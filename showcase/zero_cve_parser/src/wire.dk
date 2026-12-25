@@ -1,0 +1,292 @@
+//! Flagship Showcase #3: Zero-CVE Bounded Binary Wire Protocol Parser (`P8.5c` / `R096`).
+//!
+//! Demonstrates fail-closed binary frame parsing with zero `malloc`, zero raw
+//! pointers, zero null, strict integer widths, byte literals, `const` protocol
+//! invariants, `wire struct`, `variant region ParsedFrames[256]`, explicit
+//! `T ! ParseErr` error propagation, and zero ambient capabilities.
+//!
+//! Wire Frame Layout (Big-Endian, 14-byte envelope + `0..=256` payload bytes):
+//!   [0..2)   Magic bytes `'D'`, `'K'`
+//!   [2]      Protocol version (`1`)
+//!   [3]      FrameKind (`1 = Ping`, `2 = Telemetry`, `3 = Command`)
+//!   [4..8)   Sequence number (`u32`, big-endian)
+//!   [8..10)  Payload length (`u16`, big-endian, max `256`)
+//!   [10..10+Len) Payload bytes
+//!   [10+Len..14+Len) Non-cryptographic FNV-1a 32-bit integrity checksum over `[0..10+Len)` (big-endian; not a MAC)
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Showcase.ZeroCveParser.Wire;
+
+const u8 MagicByte0 = 'D';
+
+const u8 MagicByte1 = 'K';
+
+const u8 ProtocolVersion = 1;
+
+const u32 HeaderBytes = 10;
+
+const u32 ChecksumBytes = 4;
+
+const u32 EnvelopeBytes = 14;
+
+const u32 MaxPayloadBytes = 256;
+
+const u32 FrameSlabCapacity = 256;
+
+/// Supported binary wire frame types.
+enum FrameKind : u8 {
+    Ping = 1,
+    Telemetry = 2,
+    Command = 3,
+}
+
+/// Fail-closed parser error taxonomy (zero silent truncation or buffer over-reads).
+enum ParseErr : u8 {
+    TruncatedHeader = 1,
+    BadMagic = 2,
+    UnsupportedVersion = 3,
+    UnknownKind = 4,
+    PayloadTooLarge = 5,
+    TruncatedPayload = 6,
+    ChecksumMismatch = 7,
+    InvalidPayloadSize = 8,
+    SlabFull = 9,
+}
+
+/// Decoded wire header record (explicit fixed-width scalar layout).
+wire struct WireHeader {
+    u8 Version;
+    FrameKind Kind;
+    u32 Sequence;
+    u16 PayloadLen;
+}
+
+/// Flat SoA `variant region` holding decoded protocol frames with zero heap allocation.
+[Static]
+variant region ParsedFrames[FrameSlabCapacity] {
+    u32 Sequence;
+    u32 Checksum;
+    case Ping {
+        u8 Reserved;
+    }
+    case Telemetry {
+        u32 SensorId;
+        u32 ReadingMilli;
+    }
+    case Command {
+        u32 Opcode;
+    }
+}
+
+/// Deterministic non-cryptographic FNV-1a 32-bit integrity checksum over `[start, start + count)` inside `buf`.
+u32 Fnv1a32(in Arena buf, u32 start, u32 count) {
+    u32 hash = 2_166_136_261;
+    u32 i = 0;
+    while (i < count) {
+        u32 b = buf.ByteAt(start +% i).ProvenTo<u32>();
+        hash = (hash ^ b) *% 16_777_619;
+        i = i +% 1;
+    }
+
+    return hash;
+}
+
+/// Decodes a big-endian `u16` at `off` (caller proves `off + 2 <= buf.UsedBytes`).
+u16 ReadBeU16(in Arena buf, u32 off) {
+    u32 hi = buf.ByteAt(off).ProvenTo<u32>();
+    u32 lo = buf.ByteAt(off +% 1).ProvenTo<u32>();
+    return ((hi << 8) | lo).ClampTo<u16>();
+}
+
+/// Decodes a big-endian `u32` at `off` (caller proves `off + 4 <= buf.UsedBytes`).
+u32 ReadBeU32(in Arena buf, u32 off) {
+    u32 b0 = buf.ByteAt(off).ProvenTo<u32>();
+    u32 b1 = buf.ByteAt(off +% 1).ProvenTo<u32>();
+    u32 b2 = buf.ByteAt(off +% 2).ProvenTo<u32>();
+    u32 b3 = buf.ByteAt(off +% 3).ProvenTo<u32>();
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+}
+
+/// Appends a big-endian `u16` to `buf`.
+void WriteBeU16(Arena buf, u16 val) {
+    u32 wide = val.ProvenTo<u32>();
+    buf.AppendByte(((wide >> 8) & 255).ClampTo<u8>());
+    buf.AppendByte((wide & 255).ClampTo<u8>());
+}
+
+/// Appends a big-endian `u32` to `buf`.
+void WriteBeU32(Arena buf, u32 val) {
+    buf.AppendByte(((val >> 24) & 255).ClampTo<u8>());
+    buf.AppendByte(((val >> 16) & 255).ClampTo<u8>());
+    buf.AppendByte(((val >> 8) & 255).ClampTo<u8>());
+    buf.AppendByte((val & 255).ClampTo<u8>());
+}
+
+/// Appends a framed, FNV-1a-checksummed `Ping` packet (0-byte payload; non-cryptographic integrity check).
+void EncodePingFrame(Arena buf, u32 seq) {
+    u32 start = buf.UsedBytes;
+    buf.AppendByte(MagicByte0);
+    buf.AppendByte(MagicByte1);
+    buf.AppendByte(ProtocolVersion);
+    buf.AppendByte(1);
+    WriteBeU32(buf, seq);
+    WriteBeU16(buf, 0);
+    u32 crc = Fnv1a32(buf, start, HeaderBytes);
+    WriteBeU32(buf, crc);
+}
+
+/// Appends a framed, FNV-1a-checksummed `Telemetry` packet (8-byte payload; non-cryptographic integrity check).
+void EncodeTelemetryFrame(Arena buf, u32 seq, u32 sensorId, u32 readingMilli) {
+    u32 start = buf.UsedBytes;
+    buf.AppendByte(MagicByte0);
+    buf.AppendByte(MagicByte1);
+    buf.AppendByte(ProtocolVersion);
+    buf.AppendByte(2);
+    WriteBeU32(buf, seq);
+    WriteBeU16(buf, 8);
+    WriteBeU32(buf, sensorId);
+    WriteBeU32(buf, readingMilli);
+    u32 crc = Fnv1a32(buf, start, HeaderBytes +% 8);
+    WriteBeU32(buf, crc);
+}
+
+/// Appends a framed, FNV-1a-checksummed `Command` packet (4-byte payload; non-cryptographic integrity check).
+void EncodeCommandFrame(Arena buf, u32 seq, u32 opcode) {
+    u32 start = buf.UsedBytes;
+    buf.AppendByte(MagicByte0);
+    buf.AppendByte(MagicByte1);
+    buf.AppendByte(ProtocolVersion);
+    buf.AppendByte(3);
+    WriteBeU32(buf, seq);
+    WriteBeU16(buf, 4);
+    WriteBeU32(buf, opcode);
+    u32 crc = Fnv1a32(buf, start, HeaderBytes +% 4);
+    WriteBeU32(buf, crc);
+}
+
+/// Strictly validates and decodes a full binary wire stream into `ParsedFrames`.
+/// Fails closed on any truncation, magic/version mismatch, oversized length,
+/// unknown frame kind, checksum mismatch, or slab exhaustion.
+u32 ! ParseErr DecodeWireStream(in Arena buf, ParsedFrames outFrames) {
+    u32 totalLen = buf.UsedBytes;
+    u32 off = 0;
+    u32 decoded = 0;
+
+    while (off < totalLen) {
+        u32 avail = totalLen -% off;
+        if (avail < EnvelopeBytes) {
+            return err ParseErr.TruncatedHeader;
+        }
+
+        if (buf.ByteAt(off) != MagicByte0 || buf.ByteAt(off +% 1) != MagicByte1) {
+            return err ParseErr.BadMagic;
+        }
+
+        u8 ver = buf.ByteAt(off +% 2);
+        if (ver != ProtocolVersion) {
+            return err ParseErr.UnsupportedVersion;
+        }
+
+        u8 kindByte = buf.ByteAt(off +% 3);
+        if (kindByte != 1 && kindByte != 2 && kindByte != 3) {
+            return err ParseErr.UnknownKind;
+        }
+
+        u32 seq = ReadBeU32(buf, off +% 4);
+        u16 payloadLen16 = ReadBeU16(buf, off +% 8);
+        u32 payloadLen = payloadLen16.ProvenTo<u32>();
+        if (payloadLen > MaxPayloadBytes) {
+            return err ParseErr.PayloadTooLarge;
+        }
+
+        u32 frameBytes = EnvelopeBytes +% payloadLen;
+        if (avail < frameBytes) {
+            return err ParseErr.TruncatedPayload;
+        }
+
+        u32 crcBodyLen = HeaderBytes +% payloadLen;
+        u32 expectedCrc = Fnv1a32(buf, off, crcBodyLen);
+        u32 wireCrc = ReadBeU32(buf, off +% crcBodyLen);
+        if (wireCrc != expectedCrc) {
+            return err ParseErr.ChecksumMismatch;
+        }
+
+        u32 payloadOff = off +% HeaderBytes;
+        if (kindByte == 1) {
+            if (payloadLen != 0) {
+                return err ParseErr.InvalidPayloadSize;
+            }
+
+            var id = outFrames.Spawn(ParsedFramesTag.Ping);
+            if (!outFrames.TryGet(id, out var f)) {
+                return err ParseErr.SlabFull;
+            }
+
+            f.Sequence = seq;
+            f.Checksum = wireCrc;
+            f.Reserved = 0;
+        } else if (kindByte == 2) {
+            if (payloadLen != 8) {
+                return err ParseErr.InvalidPayloadSize;
+            }
+
+            var id = outFrames.Spawn(ParsedFramesTag.Telemetry);
+            if (!outFrames.TryGet(id, out var f)) {
+                return err ParseErr.SlabFull;
+            }
+
+            f.Sequence = seq;
+            f.Checksum = wireCrc;
+            f.SensorId = ReadBeU32(buf, payloadOff);
+            f.ReadingMilli = ReadBeU32(buf, payloadOff +% 4);
+        } else {
+            if (payloadLen != 4) {
+                return err ParseErr.InvalidPayloadSize;
+            }
+
+            var id = outFrames.Spawn(ParsedFramesTag.Command);
+            if (!outFrames.TryGet(id, out var f)) {
+                return err ParseErr.SlabFull;
+            }
+
+            f.Sequence = seq;
+            f.Checksum = wireCrc;
+            f.Opcode = ReadBeU32(buf, payloadOff);
+        }
+
+        off = off +% frameBytes;
+        decoded = decoded +% 1;
+    }
+
+    return ok decoded;
+}
+
+/// Exhaustive tag-dispatched sum across all decoded `ParsedFrames` variants.
+u64 ChecksumParsedFrames(in ParsedFrames frames) {
+    u64 acc = 0;
+    foreach (var f in frames) {
+        switch (f.Tag) {
+            case ParsedFramesTag.Ping: {
+                acc = acc +% f.Sequence.ProvenTo<u64>();
+            }
+            case ParsedFramesTag.Telemetry: {
+                acc = acc +% f.SensorId.ProvenTo<u64>() +% f.ReadingMilli.ProvenTo<u64>();
+            }
+            case ParsedFramesTag.Command: {
+                acc = acc +% f.Opcode.ProvenTo<u64>();
+            }
+        }
+    }
+
+    return acc;
+}
+
+claim "WIRE-PARSER-01: Binary wire parser is deterministic, zero-heap, and capability-free" {
+    verify policy(Showcase.ZeroCveParser.Wire, Deterministic && NoDynamicGrowth);
+}

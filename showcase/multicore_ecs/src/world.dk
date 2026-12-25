@@ -1,0 +1,142 @@
+//! Flagship Showcase #2: Multi-Core Lock-Free SoA Entity-Component-System (`P8.5b` / `R096`).
+//!
+//! Demonstrates shared `columns` schemas (`include` + `where P : has Kinematics`),
+//! static zero-vtable `interface` / `implement`, radiation-tolerant `[Tmr]` vital
+//! columns, race-free `parallel` blocks, a 3-wave Kahn-scheduled lock-free
+//! `pipeline TickWorld`, and fused `query |> where(...) |> max/sum(...)` telemetry.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Showcase.MulticoreEcs.World;
+
+/// Reusable SoA kinematics columns mixed into multiple actor regions via `include`.
+columns Kinematics {
+    f32 PosX;
+    f32 PosY;
+    f32 VelX;
+    f32 VelY;
+}
+
+/// Static zero-vtable lifecycle interface implemented by actor regions.
+interface Resettable {
+    void ClearAlerts();
+}
+
+/// Primary simulation actors: kinematics + thermal/shield/alert telemetry.
+/// `Health` and `Shield` use `[Tmr]` majority-voted storage.
+[Static]
+region Actors[1_024] {
+    include Kinematics;
+    f32 TempC;
+    [Tmr] u32 Health;
+    [Tmr] u32 Shield;
+    u32 Flags;
+    u32 AlertCount;
+}
+
+/// Separate lightweight projectile region sharing the exact same `Kinematics` schema.
+[Static]
+region Projectiles[2_048] {
+    include Kinematics;
+    u32 Damage;
+}
+
+implement Resettable for Actors {
+    void ClearAlerts() {
+        foreach (var a in self) {
+            a.AlertCount = 0;
+        }
+    }
+}
+
+/// Generic SoA integrator monomorphized over any region satisfying `has Kinematics`.
+/// Writes ONLY `PosX` and `PosY`, reading `VelX` and `VelY`.
+void IntegrateKinematics<P>(P entities, f32 dt) where P : has Kinematics {
+    parallel foreach (var e in entities) {
+        e.PosX += e.VelX * dt;
+        e.PosY += e.VelY * dt;
+    }
+}
+
+/// Wave-0 disjoint step: cools `TempC` independently of `PosX`/`PosY` and `Shield`.
+void StepThermal(Actors actors, f32 dt) {
+    parallel foreach (var a in actors) {
+        if (a.TempC > 20.0f) {
+            a.TempC -= 2.5f * dt;
+        }
+    }
+}
+
+/// Wave-0 disjoint step: regenerates `[Tmr]` `Shield` independently of kinematics & thermal.
+void StepShieldRegen(Actors actors) {
+    foreach (var a in actors) {
+        if (a.Health > 0 && a.Shield < 100) {
+            u32 nextShield = a.Shield +% 5;
+            if (nextShield > 100) {
+                nextShield = 100;
+            }
+            a.Shield = nextShield;
+        }
+    }
+}
+
+/// Wave-1 step: reads `PosX`, `TempC`, and `Shield` (produced in Wave 0) and writes `Flags`.
+void EvaluateStatusFlags(Actors actors) {
+    foreach (var a in actors) {
+        u32 nextFlags = 0;
+        if (a.PosX > 100.0f) {
+            nextFlags = nextFlags | 1;
+        }
+        if (a.TempC > 80.0f) {
+            nextFlags = nextFlags | 2;
+        }
+        if (a.Shield >= 50) {
+            nextFlags = nextFlags | 4;
+        }
+        a.Flags = nextFlags;
+    }
+}
+
+/// Wave-2 step: reads `Flags` (produced in Wave 1) and updates `AlertCount`.
+void TallyAlerts(Actors actors) {
+    foreach (var a in actors) {
+        if ((a.Flags & 2) != 0) {
+            a.AlertCount = a.AlertCount +% 1;
+        }
+    }
+}
+
+/// Kahn-verified lock-free 3-wave ECS frame pipeline:
+/// - Wave 0 (parallel): `IntegrateKinematics`, `StepThermal`, `StepShieldRegen`
+/// - Wave 1 (barrier):  `EvaluateStatusFlags`
+/// - Wave 2 (barrier):  `TallyAlerts`
+pipeline TickWorld(Actors actors, f32 dt) {
+    IntegrateKinematics(actors, dt);
+    StepThermal(actors, dt);
+    StepShieldRegen(actors);
+    EvaluateStatusFlags(actors);
+    TallyAlerts(actors);
+}
+
+/// Fused SoA query: furthest `PosX` among actors with healthy shields (`Flags[2]`).
+f32? FurthestShieldedX(in Actors actors) {
+    return query(actors)
+        |> where(a => (a.Flags & 4) != 0)
+        |> max(a => a.PosX);
+}
+
+/// Fused SoA query: total accumulated thermal alerts across all live actors.
+u32? TotalActiveAlerts(in Actors actors) {
+    return query(actors)
+        |> where(a => a.AlertCount > 0)
+        |> sum(a => a.AlertCount);
+}
+
+claim "ECS-WORLD-01: Multi-core ECS simulation is deterministic with zero dynamic heap growth" {
+    verify policy(Showcase.MulticoreEcs.World, Deterministic && NoDynamicGrowth);
+}

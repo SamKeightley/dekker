@@ -1,0 +1,601 @@
+//! Flagship Showcase #1: Deterministic Financial Price-Time Order-Matching Engine
+//! and Fault-Tolerant `[Tmr]` Settlement Ledger (`P8.5a` / `R096`).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Showcase.OrderMatching.Book;
+
+/// Order side in the limit order book.
+enum Side : u8 {
+    Bid = 1,
+    Ask = 2,
+}
+
+/// Explicit domain errors returned via `T ! MatchErr` (zero exceptions).
+enum MatchErr : u8 {
+    InvalidTrader = 1,
+    InvalidOrder = 2,
+    InsufficientCash = 3,
+    InsufficientShares = 4,
+    BookFull = 5,
+    Overflow = 6,
+}
+
+/// Receipt returned after submitting a limit order into the matching engine.
+struct MatchReceipt {
+    u64 FilledQty;
+    u64 RemainingQty;
+    u64 ExecutedNotional;
+    Id<RestingOrders>? RestingId;
+}
+
+/// Radiation/fault-tolerant `[Tmr]` trader settlement accounts.
+[Static, Tmr]
+region TraderAccounts[256] {
+    u64 CashAvailable;
+    u64 CashReserved;
+    u64 SharesAvailable;
+    u64 SharesReserved;
+    u64 TradeVolume;
+    u64 RiskScore;
+}
+
+/// Price-time priority resting limit orders stored in contiguous SoA columns.
+[Static]
+region RestingOrders[1_024] {
+    Id<TraderAccounts> Owner;
+    Side OrderSide;
+    u64 PriceTicks;
+    u64 RemainingQty;
+    u64 SeqNo;
+    u8 Active;
+}
+
+/// Immutable executed trade tape for post-trade audit.
+[Static]
+region TradeTape[1_024] {
+    Id<TraderAccounts> Buyer;
+    Id<TraderAccounts> Seller;
+    u64 PriceTicks;
+    u64 Qty;
+}
+
+/// Registers a new trader with initial `cash` and `shares`.
+Id<TraderAccounts> ! MatchErr RegisterTrader(TraderAccounts accounts, u64 cash, u64 shares) {
+    var id = accounts.Spawn();
+    if (!accounts.TryGet(id, out var acct)) {
+        return err MatchErr.BookFull;
+    }
+
+    acct.CashAvailable = cash;
+    acct.CashReserved = 0;
+    acct.SharesAvailable = shares;
+    acct.SharesReserved = 0;
+    acct.TradeVolume = 0;
+    acct.RiskScore = 0;
+    return ok id;
+}
+
+/// Returns total system cash across all live accounts (available + reserved).
+u64 TotalCash(in TraderAccounts accounts) {
+    u64 total = 0;
+    foreach (var acct in accounts) {
+        total = total +% acct.CashAvailable +% acct.CashReserved;
+    }
+
+    return total;
+}
+
+/// Returns total system shares across all live accounts (available + reserved).
+u64 TotalShares(in TraderAccounts accounts) {
+    u64 total = 0;
+    foreach (var acct in accounts) {
+        total = total +% acct.SharesAvailable +% acct.SharesReserved;
+    }
+
+    return total;
+}
+
+/// Fused SoA query returning the highest active bid price in the book, if any.
+u64? BestBidPrice(in RestingOrders orders) {
+    return query(orders)
+        |> where(o => o.Active == 1 && o.OrderSide == Side.Bid)
+        |> max(o => o.PriceTicks);
+}
+
+/// Fused SoA query returning the lowest active ask price in the book, if any.
+u64? BestAskPrice(in RestingOrders orders) {
+    return query(orders)
+        |> where(o => o.Active == 1 && o.OrderSide == Side.Ask)
+        |> min(o => o.PriceTicks);
+}
+
+/// Selects the best price-time priority resting ask slot matching a bid at `limitPrice`.
+u32 FindBestMatchingAskSlot(in RestingOrders orders, u64 limitPrice) {
+    u32 bestSlot = u32.MaxValue;
+    u64 bestPrice = u64.MaxValue;
+    u64 bestSeq = u64.MaxValue;
+    u32 i = 0;
+    while (i < orders.LiveCount) {
+        if (orders.TryGetAt(i, out var o)) {
+            if (
+                o.Active == 1
+                && o.OrderSide == Side.Ask
+                && o.RemainingQty > 0
+                && o.PriceTicks <= limitPrice
+            ) {
+                bool better = false;
+                if (o.PriceTicks < bestPrice) {
+                    better = true;
+                } else if (o.PriceTicks == bestPrice && o.SeqNo < bestSeq) {
+                    better = true;
+                }
+                if (better) {
+                    bestSlot = i;
+                    bestPrice = o.PriceTicks;
+                    bestSeq = o.SeqNo;
+                }
+            }
+        }
+
+        i = i +% 1;
+    }
+
+    return bestSlot;
+}
+
+/// Selects the best price-time priority resting bid slot matching an ask at `limitPrice`.
+u32 FindBestMatchingBidSlot(in RestingOrders orders, u64 limitPrice) {
+    u32 bestSlot = u32.MaxValue;
+    u64 bestPrice = 0;
+    u64 bestSeq = u64.MaxValue;
+    u32 i = 0;
+    while (i < orders.LiveCount) {
+        if (orders.TryGetAt(i, out var o)) {
+            if (
+                o.Active == 1
+                && o.OrderSide == Side.Bid
+                && o.RemainingQty > 0
+                && o.PriceTicks >= limitPrice
+            ) {
+                bool better = false;
+                if (bestSlot == u32.MaxValue || o.PriceTicks > bestPrice) {
+                    better = true;
+                } else if (o.PriceTicks == bestPrice && o.SeqNo < bestSeq) {
+                    better = true;
+                }
+                if (better) {
+                    bestSlot = i;
+                    bestPrice = o.PriceTicks;
+                    bestSeq = o.SeqNo;
+                }
+            }
+        }
+
+        i = i +% 1;
+    }
+
+    return bestSlot;
+}
+
+/// Refunds unspent reserved cash back to `CashAvailable` when a bid cannot complete or rest.
+void RefundBidEscrow(TraderAccounts accounts, Id<TraderAccounts> buyerId, u64 unspent) {
+    if (accounts.TryGet(buyerId, out var bRef)) {
+        if (bRef.CashReserved < unspent) {
+            return;
+        }
+        if (bRef.CashAvailable > u64.MaxValue - unspent) {
+            return;
+        }
+        bRef.CashReserved -= unspent;
+        bRef.CashAvailable += unspent;
+    }
+}
+
+/// Refunds unspent reserved shares back to `SharesAvailable` when an ask cannot complete or rest.
+void RefundAskEscrow(TraderAccounts accounts, Id<TraderAccounts> sellerId, u64 remaining) {
+    if (accounts.TryGet(sellerId, out var sRef)) {
+        if (sRef.SharesReserved < remaining) {
+            return;
+        }
+        if (sRef.SharesAvailable > u64.MaxValue - remaining) {
+            return;
+        }
+        sRef.SharesReserved -= remaining;
+        sRef.SharesAvailable += remaining;
+    }
+}
+
+/// Submits a limit BID order: matches against resting ASKs in price-time priority,
+/// settles cash & shares atomically, and rests any unfilled remainder in escrow.
+MatchReceipt ! MatchErr SubmitBid(
+    TraderAccounts accounts,
+    RestingOrders orders,
+    TradeTape tape,
+    Id<TraderAccounts> buyerId,
+    u64 limitPrice,
+    u64 qty,
+    u64 seqNo,
+) {
+    if (limitPrice == 0 || qty == 0) {
+        return err MatchErr.InvalidOrder;
+    }
+
+    if (limitPrice > u64.MaxValue / qty) {
+        return err MatchErr.Overflow;
+    }
+
+    u64 maxEscrow = limitPrice * qty;
+    if (!accounts.TryGet(buyerId, out var buyerCheck)) {
+        return err MatchErr.InvalidTrader;
+    }
+
+    if (buyerCheck.CashAvailable < maxEscrow) {
+        return err MatchErr.InsufficientCash;
+    }
+
+    if (buyerCheck.CashReserved > u64.MaxValue - maxEscrow) {
+        return err MatchErr.Overflow;
+    }
+
+    buyerCheck.CashAvailable -= maxEscrow;
+    buyerCheck.CashReserved += maxEscrow;
+
+    u64 remaining = qty;
+    u64 filled = 0;
+    u64 notional = 0;
+
+    while (remaining > 0) {
+        u32 askSlot = FindBestMatchingAskSlot(orders, limitPrice);
+        if (askSlot == u32.MaxValue) {
+            break;
+        }
+
+        Id<TraderAccounts> sellerId = buyerId;
+        u64 execPrice = 0;
+        u64 askQty = 0;
+        if (!orders.TryGetAt(askSlot, out var ask)) {
+            break;
+        }
+        sellerId = ask.Owner;
+        execPrice = ask.PriceTicks;
+        askQty = ask.RemainingQty;
+        u64 fillQty = remaining;
+        if (askQty < fillQty) {
+            fillQty = askQty;
+        }
+
+        if (fillQty > 0 && execPrice > u64.MaxValue / fillQty) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.Overflow;
+        }
+
+        u64 tradeCost = execPrice *% fillQty;
+        u64 reservedSlice = limitPrice *% fillQty;
+        if (reservedSlice < tradeCost) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.Overflow;
+        }
+
+        u64 refund = reservedSlice -% tradeCost;
+
+        // Validate BOTH buyer and seller BEFORE mutating either account to preserve conservation.
+        if (!accounts.TryGet(buyerId, out var b)) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.InvalidTrader;
+        }
+
+        if (!accounts.TryGet(sellerId, out var s)) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.InvalidTrader;
+        }
+
+        bool sameAcct = buyerId == sellerId;
+        if (b.CashReserved < reservedSlice) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.Overflow;
+        }
+
+        if (b.CashAvailable > u64.MaxValue - refund) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.Overflow;
+        }
+
+        if (b.SharesAvailable > u64.MaxValue - fillQty) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.Overflow;
+        }
+
+        if (s.SharesReserved < fillQty) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.Overflow;
+        }
+
+        if (s.CashAvailable > u64.MaxValue - tradeCost) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.Overflow;
+        }
+
+        if (sameAcct && b.CashAvailable > u64.MaxValue - reservedSlice) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.Overflow;
+        }
+
+        // All checks passed: commit atomic debit/credit updates to both sides.
+        b.CashReserved -= reservedSlice;
+        b.CashAvailable += refund;
+        b.SharesAvailable += fillQty;
+        s.SharesReserved -= fillQty;
+        s.CashAvailable += tradeCost;
+
+        if (orders.TryGetAt(askSlot, out var askMut)) {
+            askMut.RemainingQty = askMut.RemainingQty -% fillQty;
+            if (askMut.RemainingQty == 0) {
+                askMut.Active = 0;
+            }
+        }
+
+        var tId = tape.Spawn();
+        if (tape.TryGet(tId, out var t)) {
+            t.Buyer = buyerId;
+            t.Seller = sellerId;
+            t.PriceTicks = execPrice;
+            t.Qty = fillQty;
+        }
+
+        remaining = remaining -% fillQty;
+        filled = filled +% fillQty;
+        notional = notional +% tradeCost;
+    }
+
+    Id<RestingOrders>? restingId = none;
+    if (remaining > 0) {
+        var rId = orders.Spawn();
+        if (!orders.TryGet(rId, out var rest)) {
+            RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+            return err MatchErr.BookFull;
+        }
+
+        rest.Owner = buyerId;
+        rest.OrderSide = Side.Bid;
+        rest.PriceTicks = limitPrice;
+        rest.RemainingQty = remaining;
+        rest.SeqNo = seqNo;
+        rest.Active = 1;
+        restingId = rId;
+    }
+
+    return ok MatchReceipt {
+        FilledQty = filled,
+        RemainingQty = remaining,
+        ExecutedNotional = notional,
+        RestingId = restingId,
+    };
+}
+
+/// Submits a limit ASK order: matches against resting BIDs in price-time priority,
+/// settles cash & shares atomically, and rests any unfilled remainder in escrow.
+MatchReceipt ! MatchErr SubmitAsk(
+    TraderAccounts accounts,
+    RestingOrders orders,
+    TradeTape tape,
+    Id<TraderAccounts> sellerId,
+    u64 limitPrice,
+    u64 qty,
+    u64 seqNo,
+) {
+    if (limitPrice == 0 || qty == 0) {
+        return err MatchErr.InvalidOrder;
+    }
+
+    if (!accounts.TryGet(sellerId, out var sellerCheck)) {
+        return err MatchErr.InvalidTrader;
+    }
+
+    if (sellerCheck.SharesAvailable < qty) {
+        return err MatchErr.InsufficientShares;
+    }
+
+    if (sellerCheck.SharesReserved > u64.MaxValue - qty) {
+        return err MatchErr.Overflow;
+    }
+
+    sellerCheck.SharesAvailable -= qty;
+    sellerCheck.SharesReserved += qty;
+
+    u64 remaining = qty;
+    u64 filled = 0;
+    u64 notional = 0;
+
+    while (remaining > 0) {
+        u32 bidSlot = FindBestMatchingBidSlot(orders, limitPrice);
+        if (bidSlot == u32.MaxValue) {
+            break;
+        }
+
+        Id<TraderAccounts> buyerId = sellerId;
+        u64 execPrice = 0;
+        u64 bidQty = 0;
+        if (!orders.TryGetAt(bidSlot, out var bid)) {
+            break;
+        }
+        buyerId = bid.Owner;
+        execPrice = bid.PriceTicks;
+        bidQty = bid.RemainingQty;
+        u64 fillQty = remaining;
+        if (bidQty < fillQty) {
+            fillQty = bidQty;
+        }
+
+        if (fillQty > 0 && execPrice > u64.MaxValue / fillQty) {
+            RefundAskEscrow(accounts, sellerId, remaining);
+            return err MatchErr.Overflow;
+        }
+
+        u64 tradeCost = execPrice *% fillQty;
+
+        // Validate BOTH buyer and seller BEFORE mutating either account to preserve conservation.
+        if (!accounts.TryGet(buyerId, out var b)) {
+            RefundAskEscrow(accounts, sellerId, remaining);
+            return err MatchErr.InvalidTrader;
+        }
+
+        if (!accounts.TryGet(sellerId, out var s)) {
+            RefundAskEscrow(accounts, sellerId, remaining);
+            return err MatchErr.InvalidTrader;
+        }
+
+        if (b.CashReserved < tradeCost) {
+            RefundAskEscrow(accounts, sellerId, remaining);
+            return err MatchErr.Overflow;
+        }
+
+        if (b.SharesAvailable > u64.MaxValue - fillQty) {
+            RefundAskEscrow(accounts, sellerId, remaining);
+            return err MatchErr.Overflow;
+        }
+
+        if (s.SharesReserved < fillQty) {
+            RefundAskEscrow(accounts, sellerId, remaining);
+            return err MatchErr.Overflow;
+        }
+
+        if (s.CashAvailable > u64.MaxValue - tradeCost) {
+            RefundAskEscrow(accounts, sellerId, remaining);
+            return err MatchErr.Overflow;
+        }
+
+        // All checks passed: commit atomic debit/credit updates to both sides.
+        b.CashReserved -= tradeCost;
+        b.SharesAvailable += fillQty;
+        s.SharesReserved -= fillQty;
+        s.CashAvailable += tradeCost;
+
+        if (orders.TryGetAt(bidSlot, out var bidMut)) {
+            bidMut.RemainingQty = bidMut.RemainingQty -% fillQty;
+            if (bidMut.RemainingQty == 0) {
+                bidMut.Active = 0;
+            }
+        }
+
+        var tId = tape.Spawn();
+        if (tape.TryGet(tId, out var t)) {
+            t.Buyer = buyerId;
+            t.Seller = sellerId;
+            t.PriceTicks = execPrice;
+            t.Qty = fillQty;
+        }
+
+        remaining = remaining -% fillQty;
+        filled = filled +% fillQty;
+        notional = notional +% tradeCost;
+    }
+
+    Id<RestingOrders>? restingId = none;
+    if (remaining > 0) {
+        var rId = orders.Spawn();
+        if (!orders.TryGet(rId, out var rest)) {
+            RefundAskEscrow(accounts, sellerId, remaining);
+            return err MatchErr.BookFull;
+        }
+
+        rest.Owner = sellerId;
+        rest.OrderSide = Side.Ask;
+        rest.PriceTicks = limitPrice;
+        rest.RemainingQty = remaining;
+        rest.SeqNo = seqNo;
+        rest.Active = 1;
+        restingId = rId;
+    }
+
+    return ok MatchReceipt {
+        FilledQty = filled,
+        RemainingQty = remaining,
+        ExecutedNotional = notional,
+        RestingId = restingId,
+    };
+}
+
+/// Cancels an active resting order and releases its reserved escrow back to its owner.
+void ! MatchErr CancelOrder(
+    TraderAccounts accounts,
+    RestingOrders orders,
+    Id<RestingOrders> orderId,
+) {
+    if (!orders.TryGet(orderId, out var o)) {
+        return err MatchErr.InvalidOrder;
+    }
+
+    if (o.Active == 0 || o.RemainingQty == 0) {
+        return ok;
+    }
+
+    if (accounts.TryGet(o.Owner, out var owner)) {
+        if (o.OrderSide == Side.Bid) {
+            u64 escrow = o.PriceTicks *% o.RemainingQty;
+            if (owner.CashReserved < escrow) {
+                return err MatchErr.Overflow;
+            }
+
+            if (owner.CashAvailable > u64.MaxValue - escrow) {
+                return err MatchErr.Overflow;
+            }
+
+            owner.CashReserved -= escrow;
+            owner.CashAvailable += escrow;
+        } else {
+            if (owner.SharesReserved < o.RemainingQty) {
+                return err MatchErr.Overflow;
+            }
+
+            if (owner.SharesAvailable > u64.MaxValue - o.RemainingQty) {
+                return err MatchErr.Overflow;
+            }
+
+            owner.SharesReserved -= o.RemainingQty;
+            owner.SharesAvailable += o.RemainingQty;
+        }
+    }
+
+    o.RemainingQty = 0;
+    o.Active = 0;
+    return ok;
+}
+
+/// Disjoint-column step 1: writes ONLY `TraderAccounts.TradeVolume`.
+void UpdateVolumeTelemetry(TraderAccounts accounts, in TradeTape tape) {
+    foreach (var acct in accounts) {
+        acct.TradeVolume = 0;
+    }
+    foreach (var t in tape) {
+        if (accounts.TryGet(t.Buyer, out var b)) {
+            b.TradeVolume = b.TradeVolume +% t.Qty;
+        }
+
+        if (accounts.TryGet(t.Seller, out var s)) {
+            s.TradeVolume = s.TradeVolume +% t.Qty;
+        }
+    }
+}
+
+/// Disjoint-column step 2: reads reserved balances and writes ONLY `TraderAccounts.RiskScore`.
+void UpdateRiskTelemetry(TraderAccounts accounts) {
+    foreach (var acct in accounts) {
+        acct.RiskScore = acct.CashReserved +% (acct.SharesReserved *% 100);
+    }
+}
+
+/// Kahn-verified lock-free pipeline executing volume and risk sweeps in parallel Wave 0.
+pipeline EpochTelemetry(TraderAccounts accounts, in TradeTape tape) {
+    UpdateVolumeTelemetry(accounts, tape);
+    UpdateRiskTelemetry(accounts);
+}
+
+claim "ORDERBOOK-01: Matching engine is deterministic with zero dynamic heap growth" {
+    verify policy(Showcase.OrderMatching.Book, Deterministic && NoDynamicGrowth);
+}

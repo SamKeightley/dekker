@@ -1,0 +1,221 @@
+//! Entrypoint verifying multi-trader price-time matching, partial fills,
+//! cancellations, fused queries, Kahn telemetry waves, and exact conservation.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Showcase.OrderMatching;
+
+using Showcase.OrderMatching.Book;
+
+void ! MatchErr RunScenario() {
+    using var accounts = TraderAccounts.Init();
+    using var orders = RestingOrders.Init();
+    using var tape = TradeTape.Init();
+
+    var alice = RegisterTrader(accounts, 10_000, 50)?;
+    var bob = RegisterTrader(accounts, 5_000, 100)?;
+    var carol = RegisterTrader(accounts, 20_000, 20)?;
+
+    u64 initCash = TotalCash(accounts);
+    u64 initShares = TotalShares(accounts);
+    Assert(initCash == 35_000);
+    Assert(initShares == 170);
+
+    // 1. Bob posts two resting ASKs: 30 @ 100 (seq 1) and 40 @ 105 (seq 2)
+    var r1 = SubmitAsk(accounts, orders, tape, bob, 100, 30, 1)?;
+    Assert(r1.FilledQty == 0);
+    Assert(r1.RemainingQty == 30);
+
+    var r2 = SubmitAsk(accounts, orders, tape, bob, 105, 40, 2)?;
+    Assert(r2.FilledQty == 0);
+    Assert(r2.RemainingQty == 40);
+    Assert((BestAskPrice(orders) ?? 0) == 100);
+
+    // 2. Alice submits a crossing BID: 50 @ 105 -> fills 30 @ 100 + 20 @ 105 (price improvement!)
+    var r3 = SubmitBid(accounts, orders, tape, alice, 105, 50, 3)?;
+    Assert(r3.FilledQty == 50);
+    Assert(r3.RemainingQty == 0);
+    Assert(r3.ExecutedNotional == 5_100);
+    Assert((BestAskPrice(orders) ?? 0) == 105);
+
+    // 3. Carol posts a resting BID: 25 @ 102, then cancels it cleanly
+    var r4 = SubmitBid(accounts, orders, tape, carol, 102, 25, 4)?;
+    Assert(r4.FilledQty == 0);
+    Assert(r4.RemainingQty == 25);
+    Assert((BestBidPrice(orders) ?? 0) == 102);
+
+    if (r4.RestingId is some var carolOrder) {
+        CancelOrder(accounts, orders, carolOrder)?;
+    }
+
+    // 4. Execute Kahn-verified parallel telemetry pipeline
+    EpochTelemetry(accounts, tape);
+
+    // 5. Verify exact conservation of cash and shares across all accounts
+    Assert(TotalCash(accounts) == initCash);
+    Assert(TotalShares(accounts) == initShares);
+    Assert(tape.LiveCount == 2);
+
+    if (accounts.TryGet(alice, out var a)) {
+        Assert(a.CashAvailable == 4_900);
+        Assert(a.CashReserved == 0);
+        Assert(a.SharesAvailable == 100);
+        Assert(a.TradeVolume == 50);
+    }
+    if (accounts.TryGet(bob, out var b)) {
+        Assert(b.CashAvailable == 10_100);
+        Assert(b.SharesAvailable == 30);
+        Assert(b.SharesReserved == 20);
+        Assert(b.TradeVolume == 50);
+        Assert(b.RiskScore == 2_000);
+    }
+    if (accounts.TryGet(carol, out var c)) {
+        Assert(c.CashAvailable == 20_000);
+        Assert(c.CashReserved == 0);
+    }
+
+    return ok;
+}
+
+/// Verifies mid-fill `Overflow` preserves exact conservation without partial mutation (`PA-HIGH-1`).
+void ! MatchErr VerifyOverflowConservation() {
+    // Case A: SubmitBid where seller CashAvailable would overflow -> buyer must NOT be mutated
+    using var accountsA = TraderAccounts.Init();
+    using var ordersA = RestingOrders.Init();
+    using var tapeA = TradeTape.Init();
+
+    var buyerA = RegisterTrader(accountsA, 500, 0)?;
+    var sellerA = RegisterTrader(accountsA, u64.MaxValue - 50, 10)?;
+    u64 initCashA = TotalCash(accountsA);
+    u64 initSharesA = TotalShares(accountsA);
+
+    SubmitAsk(accountsA, ordersA, tapeA, sellerA, 100, 1, 1)?;
+    var resA = SubmitBid(accountsA, ordersA, tapeA, buyerA, 100, 1, 2);
+    if (resA is err var errA) {
+        Assert(errA == MatchErr.Overflow);
+    } else {
+        Assert(false);
+    }
+    Assert(TotalCash(accountsA) == initCashA);
+    Assert(TotalShares(accountsA) == initSharesA);
+    if (accountsA.TryGet(buyerA, out var bA)) {
+        Assert(bA.CashAvailable == 500);
+        Assert(bA.CashReserved == 0);
+        Assert(bA.SharesAvailable == 0);
+    }
+    if (accountsA.TryGet(sellerA, out var sA)) {
+        Assert(sA.CashAvailable == u64.MaxValue - 50);
+        Assert(sA.SharesReserved == 1);
+        Assert(sA.SharesAvailable == 9);
+    }
+
+    // Case B: SubmitAsk where seller CashAvailable would overflow -> buyer must NOT be mutated
+    using var accountsB = TraderAccounts.Init();
+    using var ordersB = RestingOrders.Init();
+    using var tapeB = TradeTape.Init();
+
+    var buyerB = RegisterTrader(accountsB, 500, 0)?;
+    var sellerB = RegisterTrader(accountsB, u64.MaxValue - 50, 10)?;
+    u64 initCashB = TotalCash(accountsB);
+    u64 initSharesB = TotalShares(accountsB);
+
+    SubmitBid(accountsB, ordersB, tapeB, buyerB, 100, 1, 1)?;
+    var resB = SubmitAsk(accountsB, ordersB, tapeB, sellerB, 100, 1, 2);
+    if (resB is err var errB) {
+        Assert(errB == MatchErr.Overflow);
+    } else {
+        Assert(false);
+    }
+    Assert(TotalCash(accountsB) == initCashB);
+    Assert(TotalShares(accountsB) == initSharesB);
+    if (accountsB.TryGet(buyerB, out var bB)) {
+        Assert(bB.CashAvailable == 400);
+        Assert(bB.CashReserved == 100);
+        Assert(bB.SharesAvailable == 0);
+    }
+    if (accountsB.TryGet(sellerB, out var sB)) {
+        Assert(sB.CashAvailable == u64.MaxValue - 50);
+        Assert(sB.SharesAvailable == 10);
+        Assert(sB.SharesReserved == 0);
+    }
+
+    return ok;
+}
+
+/// Verifies `MatchErr.BookFull` refunds reserved escrow back to available balances (`PA-HIGH-2`).
+void ! MatchErr VerifyBookFullRefund() {
+    using var accounts = TraderAccounts.Init();
+    using var orders = RestingOrders.Init();
+    using var tape = TradeTape.Init();
+
+    var maker = RegisterTrader(accounts, 10_000, 2_000)?;
+    var taker = RegisterTrader(accounts, 50_000, 500)?;
+    u64 initCash = TotalCash(accounts);
+    u64 initShares = TotalShares(accounts);
+
+    // Fill all 1_024 resting order slots with non-crossing asks at price 1_000.
+    u64 seq = 1;
+    while (seq <= 1_024) {
+        SubmitAsk(accounts, orders, tape, maker, 1_000, 1, seq)?;
+        seq = seq +% 1;
+    }
+
+    // Non-crossing BID cannot rest -> must return BookFull and refund 100 * 5 = 500 cash.
+    var bidRes = SubmitBid(accounts, orders, tape, taker, 100, 5, 2_000);
+    if (bidRes is err var bidErr) {
+        Assert(bidErr == MatchErr.BookFull);
+    } else {
+        Assert(false);
+    }
+    if (accounts.TryGet(taker, out var t1)) {
+        Assert(t1.CashAvailable == 50_000);
+        Assert(t1.CashReserved == 0);
+    }
+
+    // Non-crossing ASK cannot rest -> must return BookFull and refund 7 shares.
+    var askRes = SubmitAsk(accounts, orders, tape, taker, 2_000, 7, 2_001);
+    if (askRes is err var askErr) {
+        Assert(askErr == MatchErr.BookFull);
+    } else {
+        Assert(false);
+    }
+    if (accounts.TryGet(taker, out var t2)) {
+        Assert(t2.SharesAvailable == 500);
+        Assert(t2.SharesReserved == 0);
+    }
+
+    Assert(TotalCash(accounts) == initCash);
+    Assert(TotalShares(accounts) == initShares);
+    return ok;
+}
+
+i32 Main() {
+    PrintStr("=== Showcase #1: Verified Financial Order-Matching Engine ===");
+    var outcome = RunScenario();
+    if (outcome is err var code) {
+        PrintStr("[FAIL] Order matching scenario returned error");
+        return 1;
+    }
+    var overflowCheck = VerifyOverflowConservation();
+    if (overflowCheck is err var ovCode) {
+        PrintStr("[FAIL] Mid-fill overflow conservation check returned error");
+        return 1;
+    }
+    var bookFullCheck = VerifyBookFullRefund();
+    if (bookFullCheck is err var bfCode) {
+        PrintStr("[FAIL] BookFull escrow refund check returned error");
+        return 1;
+    }
+
+    PrintStr("[PASS] Price-time matching, [Tmr] escrow, Kahn telemetry & exact conservation verified!");
+    return 0;
+}
+
+claim "SHOWCASE-ORDERBOOK-01: Entrypoint satisfies strict determinism and zero-heap policy" {
+    verify policy(Showcase.OrderMatching, Deterministic && NoDynamicGrowth);
+}

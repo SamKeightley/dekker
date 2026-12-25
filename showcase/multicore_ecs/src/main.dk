@@ -1,0 +1,92 @@
+//! Entrypoint verifying multi-core SoA ECS kinematics, Kahn 3-wave scheduling,
+//! static interface dispatch, disjoint `parallel` blocks, and fused queries.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Showcase.MulticoreEcs;
+
+using Showcase.MulticoreEcs.World;
+
+i32 Main() {
+    PrintStr("=== Showcase #2: Multi-Core Lock-Free SoA ECS Simulation ===");
+
+    using var actors = Actors.Init();
+    using var projectiles = Projectiles.Init();
+
+    // Spawn 128 deterministic actors across 2 full 64-slot SIMD liveness blocks
+    u32 i = 0;
+    while (i < 128) {
+        var id = actors.Spawn();
+        if (actors.TryGet(id, out var a)) {
+            a.PosX = 10.0f;
+            a.PosY = 0.0f;
+            a.VelX = 25.0f;
+            a.VelY = 1.0f;
+            if (i < 16) {
+                a.TempC = 100.0f;
+            } else {
+                a.TempC = 30.0f;
+            }
+            a.Health = 100;
+            a.Shield = 40;
+            a.Flags = 0;
+            a.AlertCount = 0;
+        }
+        i = i +% 1;
+    }
+
+    // Spawn 64 projectiles sharing the exact same `Kinematics` columns schema
+    u32 j = 0;
+    while (j < 64) {
+        var pId = projectiles.Spawn();
+        if (projectiles.TryGet(pId, out var p)) {
+            p.PosX = 0.0f;
+            p.PosY = 0.0f;
+            p.VelX = 50.0f;
+            p.VelY = 0.0f;
+            p.Damage = 15;
+        }
+        j = j +% 1;
+    }
+
+    // Reset via static zero-vtable interface method
+    actors.ClearAlerts();
+
+    // Run 4 deterministic simulation ticks (dt = 1.0s each)
+    u32 tick = 0;
+    while (tick < 4) {
+        parallel {
+            TickWorld(actors, 1.0f);
+            IntegrateKinematics(projectiles, 1.0f);
+        }
+        tick = tick +% 1;
+    }
+
+    // After 4 ticks:
+    // - Actors PosX = 10 + 4 * 25 = 110.0f (> 100 -> Flags bit 0 set)
+    // - Actors Shield = 40 + 4 * 5 = 60 (>= 50 -> Flags bit 2 set)
+    // - First 16 hot actors: TempC = 100 - 4 * 2.5 = 90.0f (> 80 -> 4 alerts each = 64 total)
+    // - Projectiles PosX = 0 + 4 * 50 = 200.0f
+    f32 furthest = FurthestShieldedX(actors) ?? 0.0f;
+    u32 alerts = TotalActiveAlerts(actors) ?? 0;
+    PrintF32("Furthest shielded actor PosX", furthest);
+    PrintU64("Total thermal alerts", alerts.ProvenTo<u64>());
+    Assert(furthest > 109.5f && furthest < 110.5f);
+    Assert(alerts == 64);
+
+    if (projectiles.TryGetAt(0, out var p0)) {
+        Assert(p0.PosX > 199.5f && p0.PosX < 200.5f);
+    }
+
+    PrintStr("[PASS] Multi-core SoA ECS, Kahn 3-wave pipeline, generic `has Kinematics`, and fused queries verified!");
+    return 0;
+}
+
+claim "SHOWCASE-ECS-01: ECS entrypoint satisfies strict determinism and zero-heap policy" {
+    verify policy(Showcase.MulticoreEcs, Deterministic && NoDynamicGrowth);
+}

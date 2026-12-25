@@ -1,0 +1,98 @@
+//! Entrypoint verifying valid multi-frame stream decoding and fail-closed
+//! adversarial inputs (truncation, bad magic, bit-flip corruption, huge length).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Showcase.ZeroCveParser;
+
+using Showcase.ZeroCveParser.Wire;
+
+/// Copies `[0, copyLen)` from `src` into `dst`, optionally overriding byte `mutIdx` with `mutVal`.
+void CopyWithMutation(in Arena src, Arena dst, u32 copyLen, u32 mutIdx, u8 mutVal) {
+    dst.Reset();
+    u32 i = 0;
+    while (i < copyLen) {
+        if (i == mutIdx) {
+            dst.AppendByte(mutVal);
+        } else {
+            dst.AppendByte(src.ByteAt(i));
+        }
+        i = i +% 1;
+    }
+}
+
+i32 Main() {
+    PrintStr("=== Showcase #3: Zero-CVE Bounded Binary Wire Protocol Parser ===");
+
+    using var wireBuf = Arena.Scratch(4.KB);
+    EncodePingFrame(wireBuf, 1001);
+    EncodeTelemetryFrame(wireBuf, 1002, 42, 9850);
+    EncodeCommandFrame(wireBuf, 1003, 51966);
+
+    // 1. Positive test: decode all 3 checksummed frames into variant region
+    using var frames = ParsedFrames.Init();
+    var okRes = DecodeWireStream(wireBuf, frames);
+    if (okRes is ok var count) {
+        Assert(count == 3);
+    } else {
+        Assert(false);
+    }
+    Assert(frames.LiveCount == 3);
+    u64 digest = ChecksumParsedFrames(frames);
+
+    // 1001 (Ping seq) + (42 + 9850) (Telemetry) + 51966 (Command 0xCAFE) = 62859
+    Assert(digest == 62_859);
+    PrintU64("Decoded frames", frames.LiveCount.ProvenTo<u64>());
+    PrintU64("Decoded payload digest", digest);
+
+    // 2. Adversarial test A: truncated stream rejected with TruncatedPayload
+    using var mutBuf = Arena.Scratch(4.KB);
+    using var badFrames = ParsedFrames.Init();
+    CopyWithMutation(wireBuf, mutBuf, wireBuf.UsedBytes -% 1, u32.MaxValue, 0);
+    var truncRes = DecodeWireStream(mutBuf, badFrames);
+    if (truncRes is err var truncErr) {
+        Assert(truncErr == ParseErr.TruncatedPayload);
+    } else {
+        Assert(false);
+    }
+
+    // 3. Adversarial test B: corrupted magic byte rejected with BadMagic
+    CopyWithMutation(wireBuf, mutBuf, wireBuf.UsedBytes, 0, 'X');
+    var magicRes = DecodeWireStream(mutBuf, badFrames);
+    if (magicRes is err var magicErr) {
+        Assert(magicErr == ParseErr.BadMagic);
+    } else {
+        Assert(false);
+    }
+
+    // 4. Adversarial test C: single-bit payload tamper rejected with ChecksumMismatch
+    u8 flipped = (wireBuf.ByteAt(26) ^ 1);
+    CopyWithMutation(wireBuf, mutBuf, wireBuf.UsedBytes, 26, flipped);
+    var crcRes = DecodeWireStream(mutBuf, badFrames);
+    if (crcRes is err var crcErr) {
+        Assert(crcErr == ParseErr.ChecksumMismatch);
+    } else {
+        Assert(false);
+    }
+
+    // 5. Adversarial test D: oversized length header (> 256) rejected before read
+    CopyWithMutation(wireBuf, mutBuf, wireBuf.UsedBytes, 8, 2);
+    var bigRes = DecodeWireStream(mutBuf, badFrames);
+    if (bigRes is err var bigErr) {
+        Assert(bigErr == ParseErr.PayloadTooLarge);
+    } else {
+        Assert(false);
+    }
+
+    PrintStr("[PASS] Zero-CVE wire parser verified (3 valid frames + 4 adversarial rejections)!");
+    return 0;
+}
+
+claim "SHOWCASE-PARSER-01: Parser verification harness is deterministic and zero-heap" {
+    verify policy(Showcase.ZeroCveParser, Deterministic && NoDynamicGrowth);
+}
