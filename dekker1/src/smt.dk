@@ -1,0 +1,557 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Smt;
+
+using Dekker1.Ast;
+using Dekker1.Token;
+
+struct ProofSummary {
+    u32 ProvenCount;
+    u32 FailedCount;
+    u32 ClaimCount;
+    u32 UnderflowChecks;
+    u32 OverflowChecks;
+}
+
+// Dominating arithmetic guard facts collected along a function's happy path
+// GuardKind: 1 = UnderflowSafe (target >= val), 2 = OverflowSafe (target <= MaxValue - val)
+[Static]
+region GuardFacts[256] {
+    u32 GuardKind;
+    TextId LhsBase;
+    TextId LhsField;
+    TextId RhsName;
+}
+
+// Single-slot mutable proof counter state
+[Static]
+region ProofCounters[16] {
+    u32 ProvenCount;
+    u32 FailedCount;
+    u32 ClaimCount;
+    u32 UnderflowChecks;
+    u32 OverflowChecks;
+}
+
+u32 NumericWidth(str name) {
+    if (StrEq(name, "byte") || StrEq(name, "u8") || StrEq(name, "i8")) {
+        return 8;
+    }
+    if (StrEq(name, "u16") || StrEq(name, "i16")) {
+        return 16;
+    }
+    if (StrEq(name, "u32") || StrEq(name, "i32") || StrEq(name, "f32")) {
+        return 32;
+    }
+    if (StrEq(name, "u64") || StrEq(name, "i64") || StrEq(name, "f64")) {
+        return 64;
+    }
+    return 0;
+}
+
+bool ProvenConversionIsWidening(
+    in Params params,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 source,
+    TextId target,
+) {
+    if (!exprs.TryGetAt(source, out var value)) {
+        return false;
+    }
+    if (value.Tag != ExprsTag.Ident) {
+        return false;
+    }
+    var name = value.Sym;
+    TextId sourceType = 0;
+    u32 index = 0;
+    while (index < params.LiveCount) {
+        if (params.TryGetAt(index, out var param)) {
+            if (param.Name == name) {
+                if (sourceType != 0) {
+                    return false;
+                }
+                sourceType = param.TypeName;
+            }
+        }
+
+        index += 1;
+    }
+    if (sourceType == 0) {
+        return false;
+    }
+    index = 0;
+    while (index < stmts.LiveCount) {
+        if (stmts.TryGetAt(index, out var stmt)) {
+            if (stmt.Tag == StmtsTag.VarDecl && stmt.VarName == name) {
+                return false;
+            }
+            if (stmt.Tag == StmtsTag.ForeachStmt && stmt.LoopVar == name) {
+                return false;
+            }
+        }
+        index += 1;
+    }
+    index = 0;
+    while (index < exprs.LiveCount) {
+        if (exprs.TryGetAt(index, out var expr)) {
+            if (expr.Tag == ExprsTag.OutVar && expr.Sym == name) {
+                return false;
+            }
+            if (expr.Tag == ExprsTag.IsPat && expr.BindVar == name) {
+                return false;
+            }
+            if (expr.Tag == ExprsTag.Query && (expr.WhereParam == name || expr.AggParam == name)) {
+                return false;
+            }
+        }
+        index += 1;
+    }
+    var from = text.Get(sourceType);
+    var to = text.Get(target);
+    u32 fromWidth = NumericWidth(from);
+    u32 toWidth = NumericWidth(to);
+    if (fromWidth == 0 || toWidth == 0) {
+        return false;
+    }
+    bool fromFloat = StrByteAt(from, 0) == 102;
+    bool toFloat = StrByteAt(to, 0) == 102;
+    if (fromFloat || toFloat) {
+        return false;
+    }
+    bool fromSigned = StrByteAt(from, 0) == 105;
+    bool toSigned = StrByteAt(to, 0) == 105;
+    if (fromSigned == toSigned) {
+        return fromWidth <= toWidth;
+    }
+    return !fromSigned && toSigned && fromWidth < toWidth;
+}
+
+bool BodyEndsWithReturn(in Stmts stmts, u32 firstStmt) {
+    u32 cur = firstStmt;
+    u32 last = u32.MaxValue;
+    while (cur != u32.MaxValue) {
+        last = cur;
+        if (stmts.TryGetAt(cur, out var s)) {
+            cur = s.NextStmt;
+        } else {
+            break;
+        }
+    }
+    if (last != u32.MaxValue) {
+        if (stmts.TryGetAt(last, out var ls)) {
+            if (ls.Tag == StmtsTag.ReturnStmt) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool ExtractFieldRef(in Exprs exprs, u32 exprSlot, in Text text, Arena outBuf) {
+    outBuf.Reset();
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.Field) {
+        if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                outBuf.AppendStr(text.Get(be.Sym));
+                outBuf.AppendByte(46);
+                outBuf.AppendStr(text.Get(e.FieldName));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+TextId GetFieldBase(in Exprs exprs, u32 exprSlot) {
+    if (exprs.TryGetAt(exprSlot, out var e)) {
+        if (e.Tag == ExprsTag.Field) {
+            if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                if (be.Tag == ExprsTag.Ident) {
+                    return be.Sym;
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+TextId GetFieldCol(in Exprs exprs, u32 exprSlot) {
+    if (exprs.TryGetAt(exprSlot, out var e)) {
+        if (e.Tag == ExprsTag.Field) {
+            return e.FieldName;
+        }
+    }
+
+    return 0;
+}
+
+TextId GetIdentSym(in Exprs exprs, u32 exprSlot) {
+    if (exprs.TryGetAt(exprSlot, out var e)) {
+        if (e.Tag == ExprsTag.Ident) {
+            return e.Sym;
+        }
+    }
+
+    return 0;
+}
+
+bool IsUnsignedSmallLit(in Exprs exprs, in Text text, u32 exprSlot) {
+    if (exprs.TryGetAt(exprSlot, out var e)) {
+        if (e.Tag == ExprsTag.IntLit) {
+            if (StrLen(text.Get(e.Raw)) <= 4) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool HasGuardFact(in GuardFacts facts, u32 gKind, TextId lBase, TextId lField, TextId rSym) {
+    u32 count = facts.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (facts.TryGetAt(i, out var f)) {
+            if (
+                f.GuardKind == gKind
+                && f.LhsBase == lBase
+                && f.LhsField == lField
+                && f.RhsName == rSym
+            ) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+void RecordDominatingGuard(in Exprs exprs, in Text text, u32 condExpr, GuardFacts facts) {
+    if (!exprs.TryGetAt(condExpr, out var ce)) {
+        return;
+    }
+    if (ce.Tag != ExprsTag.Binary) {
+        return;
+    }
+    var lBase = GetFieldBase(exprs, ce.LhsExpr);
+    var lField = GetFieldCol(exprs, ce.LhsExpr);
+    if (lBase == 0 || lField == 0) {
+        return;
+    }
+    if (ce.OpKind == TokenKind.LAngle) {
+        var rSym = GetIdentSym(exprs, ce.RhsExpr);
+        if (rSym != 0) {
+            var fId = facts.Spawn();
+            if (facts.TryGet(fId, out var gf)) {
+                gf.GuardKind = 1;
+                gf.LhsBase = lBase;
+                gf.LhsField = lField;
+                gf.RhsName = rSym;
+            }
+        }
+        return;
+    }
+    if (ce.OpKind == TokenKind.RAngle || ce.OpKind == TokenKind.Ge) {
+        if (exprs.TryGetAt(ce.RhsExpr, out var re)) {
+            if (re.Tag == ExprsTag.Binary && re.OpKind == TokenKind.Minus) {
+                var maxCol = GetFieldCol(exprs, re.LhsExpr);
+                var rSym = GetIdentSym(exprs, re.RhsExpr);
+                if (maxCol != 0 && StrEq(text.Get(maxCol), "MaxValue") && rSym != 0) {
+                    var fId = facts.Spawn();
+                    if (facts.TryGet(fId, out var gf)) {
+                        gf.GuardKind = 2;
+                        gf.LhsBase = lBase;
+                        gf.LhsField = lField;
+                        gf.RhsName = rSym;
+                    }
+                }
+            }
+        }
+    }
+}
+
+bool IsUnsignedFieldType(in Decls decls, in Members members, in Text text, TextId colSym) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl || d.Tag == DeclsTag.ColumnsDecl) {
+                u32 curM = d.MemberFirst;
+                while (curM != u32.MaxValue) {
+                    if (members.TryGetAt(curM, out var m)) {
+                        if (m.IsCase == 0 && m.IsInclude == 0 && m.Name == colSym) {
+                            var ts = text.Get(m.TypeName);
+                            if (
+                                StrEq(ts, "u8")
+                                || StrEq(ts, "u16")
+                                || StrEq(ts, "u32")
+                                || StrEq(ts, "u64")
+                                || StrEq(ts, "byte")
+                            ) {
+                                return true;
+                            }
+                            return false;
+                        }
+                        curM = m.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+void VerifyFnArithmetic(
+    in Decls decls,
+    in Members members,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 bodyFirst,
+    ProofCounters pc,
+) {
+    using var facts = GuardFacts.Init();
+    using var tmpName = Arena.Scratch(1.KB);
+    u32 cur = bodyFirst;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if (s.Tag == StmtsTag.IfStmt && s.ElseFirst == u32.MaxValue) {
+            if (BodyEndsWithReturn(stmts, s.ThenFirst)) {
+                RecordDominatingGuard(exprs, text, s.CondExpr, facts);
+            }
+        } else if (s.Tag == StmtsTag.Assign) {
+            if (ExtractFieldRef(exprs, s.TargetExpr, text, tmpName)) {
+                var lBase = GetFieldBase(exprs, s.TargetExpr);
+                var lField = GetFieldCol(exprs, s.TargetExpr);
+                if (IsUnsignedFieldType(decls, members, text, lField)) {
+                    var rSym = GetIdentSym(exprs, s.ValueExpr);
+                    if (s.AssignOp == TokenKind.MinusEq) {
+                        bool safe = IsUnsignedSmallLit(exprs, text, s.ValueExpr) || HasGuardFact(facts, 1, lBase, lField, rSym);
+                        if (pc.TryGetAt(0, out var stU)) {
+                            stU.UnderflowChecks += 1;
+                            if (safe) {
+                                stU.ProvenCount += 1;
+                            } else {
+                                stU.FailedCount += 1;
+                            }
+                        }
+                    } else if (s.AssignOp == TokenKind.PlusEq) {
+                        if (!IsUnsignedSmallLit(exprs, text, s.ValueExpr)) {
+                            bool safe = HasGuardFact(facts, 2, lBase, lField, rSym);
+                            if (pc.TryGetAt(0, out var stO)) {
+                                stO.OverflowChecks += 1;
+                                if (safe) {
+                                    stO.ProvenCount += 1;
+                                } else {
+                                    stO.FailedCount += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cur = s.NextStmt;
+    }
+}
+
+ProofSummary ProveModule(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 policyDet,
+    u32 policyNoDyn,
+) {
+    using var pc = ProofCounters.Init();
+    var pId = pc.Spawn();
+    if (pc.TryGet(pId, out var initSt)) {
+        initSt.ProvenCount = 0;
+        initSt.FailedCount = 0;
+        initSt.ClaimCount = 0;
+        initSt.UnderflowChecks = 0;
+        initSt.OverflowChecks = 0;
+    }
+    u32 exprIdx = 0;
+    while (exprIdx < exprs.LiveCount) {
+        if (exprs.TryGetAt(exprIdx, out var conversion)) {
+            if (conversion.Tag == ExprsTag.NumericConversion && conversion.ConversionKind == 3) {
+                if (pc.TryGetAt(0, out var stConversion)) {
+                    if (ProvenConversionIsWidening(
+                        params,
+                        stmts,
+                        exprs,
+                        text,
+                        conversion.ConversionSource,
+                        conversion.ConversionTarget,
+                    )) {
+                        stConversion.ProvenCount += 1;
+                    } else {
+                        stConversion.FailedCount += 1;
+                    }
+                }
+            }
+        }
+        exprIdx += 1;
+    }
+    u32 declCount = decls.LiveCount;
+    u32 idx = 0;
+    while (idx < declCount) {
+        if (decls.TryGetAt(idx, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 0) {
+                VerifyFnArithmetic(decls, members, stmts, exprs, text, d.BodyFirst, pc);
+            }
+        }
+        idx += 1;
+    }
+    idx = 0;
+    while (idx < declCount) {
+        if (decls.TryGetAt(idx, out var d)) {
+            if (d.Tag == DeclsTag.ClaimDecl) {
+                if (pc.TryGetAt(0, out var stC)) {
+                    stC.ClaimCount += 1;
+                }
+                u32 curV = d.MemberFirst;
+                while (curV != u32.MaxValue) {
+                    if (members.TryGetAt(curV, out var v)) {
+                        var vk = text.Get(v.Name);
+                        if (StrEq(vk, "policy")) {
+                            bool holds = policyDet == 1 && policyNoDyn == 1;
+                            if (pc.TryGetAt(0, out var stP)) {
+                                if (holds) {
+                                    stP.ProvenCount += 1;
+                                } else {
+                                    stP.FailedCount += 1;
+                                }
+                            }
+                        } else if (StrEq(vk, "static_proof")) {
+                            bool noFail = false;
+                            if (pc.TryGetAt(0, out var stChk)) {
+                                noFail = stChk.FailedCount == 0;
+                            }
+                            if (pc.TryGetAt(0, out var stS)) {
+                                if (noFail) {
+                                    stS.ProvenCount += 1;
+                                } else {
+                                    stS.FailedCount += 1;
+                                }
+                            }
+                        }
+                        curV = v.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+    if (pc.TryGetAt(0, out var fin)) {
+        return ProofSummary {
+            ProvenCount = fin.ProvenCount,
+            FailedCount = fin.FailedCount,
+            ClaimCount = fin.ClaimCount,
+            UnderflowChecks = fin.UnderflowChecks,
+            OverflowChecks = fin.OverflowChecks,
+        };
+    }
+
+    return ProofSummary {
+        ProvenCount = 0,
+        FailedCount = 1,
+        ClaimCount = 0,
+        UnderflowChecks = 0,
+        OverflowChecks = 0,
+    };
+}
+
+void EmitProofsManifestJson(
+    in Decls decls,
+    in Text text,
+    TextId nsSym,
+    u32 policyDet,
+    u32 policyNoDyn,
+    u32 provenCount,
+    u32 failedCount,
+    Arena outBuf,
+) {
+    outBuf.AppendStr("{");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"schema_version\": \"dekker.proofs/0.1\",");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"compiler_version\": \"0.4.0-dekker1\",");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"namespace\": \"");
+    outBuf.AppendStr(text.Get(nsSym));
+    outBuf.AppendStr("\",");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"status\": \"");
+    if (failedCount == 0) {
+        outBuf.AppendStr("VERIFIED");
+    } else {
+        outBuf.AppendStr("FAILED");
+    }
+    outBuf.AppendStr("\",");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"deterministic\": ");
+    if (policyDet == 1) {
+        outBuf.AppendStr("true");
+    } else {
+        outBuf.AppendStr("false");
+    }
+    outBuf.AppendStr(",");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"no_dynamic_growth\": ");
+    if (policyNoDyn == 1) {
+        outBuf.AppendStr("true");
+    } else {
+        outBuf.AppendStr("false");
+    }
+    outBuf.AppendStr(",");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"obligations_proven\": ");
+    outBuf.AppendU64(provenCount);
+    outBuf.AppendStr(",");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"obligations_failed\": ");
+    outBuf.AppendU64(failedCount);
+    outBuf.AppendStr(",");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("  \"claims\": [");
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    u32 cIdx = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ClaimDecl) {
+                if (cIdx > 0) {
+                    outBuf.AppendStr(", ");
+                }
+                outBuf.AppendStr(text.Get(d.Name));
+                cIdx += 1;
+            }
+        }
+        i += 1;
+    }
+    outBuf.AppendStr("]");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("}");
+    outBuf.AppendByte(10);
+}

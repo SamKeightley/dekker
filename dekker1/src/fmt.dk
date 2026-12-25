@@ -1,0 +1,1084 @@
+//! Stage 1 canonical `.dk` formatter (`dekker1 fmt` / `dekker1 fmt --check`).
+//!
+//! Token-and-comment rewriter using `Dekker1.Lexer`. Enforces UTF-8/LF, 4-space
+//! indent, no tabs, no trailing whitespace, one trailing newline, same-line `{`,
+//! spaces around binary operators, tight unary operators, and preserved `//!` /
+//! `///` comments. Fail-closed on unknown tokens or comment-table overflow.
+//!
+//! Remaining gaps versus `dekker0 fmt` are documented in `dekker1/README.md`.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Fmt;
+
+using Dekker1.Token;
+
+// CommentKind: 1=//! module doc, 2=/// outer doc, 3=line, 4=block
+[Static]
+region FmtComments[4_096] {
+    u32 Start;
+    u32 End;
+    u32 Kind;
+}
+
+[Static]
+region FmtState[4] {
+    u32 Indent;
+    u32 ParenDepth;
+    u32 BracketDepth;
+    u32 BraceDepth;
+    u32 AngleDepth;
+    u32 Col;
+    u32 AtLineStart;
+    u32 HasPrev;
+    TokenKind LastKind;
+    TextId LastLex;
+    u32 LastWasUnary;
+    u32 LastWasField;
+    u32 PendingField;
+    u32 LastEnd;
+    u32 LastWasUsing;
+}
+
+u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
+    if (pos >= srcLen) {
+        return 0;
+    }
+    return StrByteAt(src, pos);
+}
+
+bool FmtIsWordKind(TokenKind kind) {
+    if (kind == TokenKind.Ident || kind == TokenKind.Keyword || kind == TokenKind.ForeignIdiom) {
+        return true;
+    }
+    return false;
+}
+
+bool FmtIsLitKind(TokenKind kind) {
+    if (kind == TokenKind.IntLit || kind == TokenKind.FloatLit || kind == TokenKind.StrLit) {
+        return true;
+    }
+    return false;
+}
+
+bool FmtIsBinaryKind(TokenKind kind) {
+    if (
+        kind == TokenKind.Plus
+        || kind == TokenKind.Minus
+        || kind == TokenKind.Star
+        || kind == TokenKind.Slash
+        || kind == TokenKind.Percent
+    ) {
+        return true;
+    }
+    if (kind == TokenKind.Amp || kind == TokenKind.Pipe || kind == TokenKind.Caret) {
+        return true;
+    }
+    if (
+        kind == TokenKind.EqEq
+        || kind == TokenKind.NotEq
+        || kind == TokenKind.Le
+        || kind == TokenKind.Ge
+    ) {
+        return true;
+    }
+    if (kind == TokenKind.AndAnd || kind == TokenKind.OrOr || kind == TokenKind.Coalesce) {
+        return true;
+    }
+    if (
+        kind == TokenKind.Assign
+        || kind == TokenKind.PlusEq
+        || kind == TokenKind.MinusEq
+        || kind == TokenKind.StarEq
+        || kind == TokenKind.SlashEq
+    ) {
+        return true;
+    }
+    if (
+        kind == TokenKind.WrapOp
+        || kind == TokenKind.SatOp
+        || kind == TokenKind.PipeArrow
+        || kind == TokenKind.FatArrow
+    ) {
+        return true;
+    }
+    if (kind == TokenKind.LAngle || kind == TokenKind.RAngle) {
+        return true;
+    }
+    return false;
+}
+
+bool FmtStartsUpper(str word) {
+    u32 len = StrLen(word);
+    if (len == 0) {
+        return false;
+    }
+    u8 ch = StrByteAt(word, 0);
+    if (ch >= 65 && ch <= 90) {
+        return true;
+    }
+    return false;
+}
+
+bool FmtIsPrimitiveType(str word) {
+    if (StrEq(word, "u8") || StrEq(word, "u16") || StrEq(word, "u32") || StrEq(word, "u64")) {
+        return true;
+    }
+    if (StrEq(word, "i8") || StrEq(word, "i16") || StrEq(word, "i32") || StrEq(word, "i64")) {
+        return true;
+    }
+    if (
+        StrEq(word, "f32")
+        || StrEq(word, "f64")
+        || StrEq(word, "bool")
+        || StrEq(word, "str")
+        || StrEq(word, "byte")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "void")
+        || StrEq(word, "Id")
+        || StrEq(word, "OwnedId")
+        || StrEq(word, "SliceRange")
+        || StrEq(word, "TextId")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool FmtLooksLikeTypeName(str word) {
+    if (FmtStartsUpper(word) || FmtIsPrimitiveType(word)) {
+        return true;
+    }
+    return false;
+}
+
+bool FmtIsControlKeyword(str word) {
+    if (
+        StrEq(word, "if")
+        || StrEq(word, "while")
+        || StrEq(word, "for")
+        || StrEq(word, "switch")
+        || StrEq(word, "foreach")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool FmtIsTopDeclKeyword(str word) {
+    if (
+        StrEq(word, "unit")
+        || StrEq(word, "enum")
+        || StrEq(word, "struct")
+        || StrEq(word, "wire")
+        || StrEq(word, "columns")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "interface")
+        || StrEq(word, "implement")
+        || StrEq(word, "region")
+        || StrEq(word, "variant")
+    ) {
+        return true;
+    }
+    if (StrEq(word, "pipeline") || StrEq(word, "claim")) {
+        return true;
+    }
+    return false;
+}
+
+void FmtAppendByteOut(Arena outBuf, FmtState st, u8 b) {
+    outBuf.AppendByte(b);
+    if (st.TryGetAt(0, out var stCur)) {
+        if (b == 10) {
+            stCur.Col = 0;
+            stCur.AtLineStart = 1;
+        } else {
+            if (stCur.Col < u32.MaxValue) {
+                stCur.Col += 1;
+            }
+            if (b != 32) {
+                stCur.AtLineStart = 0;
+            }
+        }
+    }
+}
+
+void FmtAppendStrOut(Arena outBuf, FmtState st, str text) {
+    u32 len = StrLen(text);
+    u32 i = 0;
+    while (i < len) {
+        FmtAppendByteOut(outBuf, st, StrByteAt(text, i));
+        i += 1;
+    }
+}
+
+void FmtAppendSliceOut(Arena outBuf, FmtState st, str src, u32 start, u32 len) {
+    u32 srcLen = StrLen(src);
+    u32 i = 0;
+    while (i < len) {
+        if (start >= srcLen) {
+            break;
+        }
+        if (i >= srcLen - start) {
+            break;
+        }
+        FmtAppendByteOut(outBuf, st, StrByteAt(src, start + i));
+        i += 1;
+    }
+}
+
+void FmtEnsureNewline(Arena outBuf, FmtState st) {
+    if (st.TryGetAt(0, out var stCur)) {
+        if (stCur.AtLineStart == 0) {
+            FmtAppendByteOut(outBuf, st, 10);
+        }
+    }
+}
+
+void FmtEmitIndent(Arena outBuf, FmtState st) {
+    u32 indent = 0;
+    if (st.TryGetAt(0, out var stCur)) {
+        indent = stCur.Indent;
+    }
+
+    if (indent > 32) {
+        indent = 32;
+    }
+    u32 i = 0;
+    while (i < indent) {
+        FmtAppendStrOut(outBuf, st, "    ");
+        i += 1;
+    }
+}
+
+u32 FmtCountNewlines(str src, u32 start, u32 end) {
+    u32 srcLen = StrLen(src);
+    u32 n = 0;
+    u32 i = start;
+    if (end > srcLen) {
+        end = srcLen;
+    }
+    while (i < end) {
+        if (StrByteAt(src, i) == 10) {
+            if (n < u32.MaxValue) {
+                n += 1;
+            }
+        }
+        i += 1;
+    }
+    return n;
+}
+
+u32 FmtSkipBom(str src) {
+    u32 srcLen = StrLen(src);
+    if (
+        srcLen >= 3
+        && StrByteAt(src, 0) == 239
+        && StrByteAt(src, 1) == 187
+        && StrByteAt(src, 2) == 191
+    ) {
+        return 3;
+    }
+    return 0;
+}
+
+bool FmtExtractComments(str src, FmtComments comments) {
+    u32 srcLen = StrLen(src);
+    u32 pos = FmtSkipBom(src);
+    while (pos < srcLen) {
+        u8 b = FmtByteAtSrc(src, srcLen, pos);
+        if (b == 34) {
+            pos += 1;
+            while (pos < srcLen) {
+                u8 sc = FmtByteAtSrc(src, srcLen, pos);
+                if (sc == 92 && pos + 1 < srcLen) {
+                    pos += 2;
+                    continue;
+                }
+                if (sc == 34) {
+                    pos += 1;
+                    break;
+                }
+                if (sc == 10) {
+                    break;
+                }
+                pos += 1;
+            }
+            continue;
+        }
+        if (b == 47 && FmtByteAtSrc(src, srcLen, pos + 1) == 47) {
+            u32 start = pos;
+            pos += 2;
+            while (pos < srcLen && FmtByteAtSrc(src, srcLen, pos) != 10) {
+                pos += 1;
+            }
+            u32 kind = 3;
+            if (start + 2 < srcLen && FmtByteAtSrc(src, srcLen, start + 2) == 33) {
+                kind = 1;
+            } else if (start + 2 < srcLen && FmtByteAtSrc(src, srcLen, start + 2) == 47) {
+                if (start + 3 >= srcLen || FmtByteAtSrc(src, srcLen, start + 3) != 47) {
+                    kind = 2;
+                }
+            }
+            var cId = comments.Spawn();
+            if (comments.TryGet(cId, out var cmt)) {
+                cmt.Start = start;
+                cmt.End = pos;
+                cmt.Kind = kind;
+            } else {
+                return false;
+            }
+            continue;
+        }
+        if (b == 47 && FmtByteAtSrc(src, srcLen, pos + 1) == 42) {
+            u32 startB = pos;
+            pos += 2;
+            u32 depth = 1;
+            while (pos < srcLen && depth > 0) {
+                u8 c0 = FmtByteAtSrc(src, srcLen, pos);
+                u8 c1 = FmtByteAtSrc(src, srcLen, pos + 1);
+                if (c0 == 47 && c1 == 42) {
+                    depth += 1;
+                    pos += 2;
+                } else if (c0 == 42 && c1 == 47) {
+                    depth = depth - 1;
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+            }
+            var bId = comments.Spawn();
+            if (comments.TryGet(bId, out var bc)) {
+                bc.Start = startB;
+                bc.End = pos;
+                bc.Kind = 4;
+            } else {
+                return false;
+            }
+            continue;
+        }
+        pos += 1;
+    }
+    return true;
+}
+
+void FmtAppendNormalizedComment(Arena outBuf, FmtState st, str src, u32 start, u32 end, u32 kind) {
+    u32 srcLen = StrLen(src);
+    if (end > srcLen) {
+        end = srcLen;
+    }
+    u32 stop = end;
+    while (stop > start) {
+        u8 tail = FmtByteAtSrc(src, srcLen, stop - 1);
+        if (tail == 32 || tail == 9 || tail == 13) {
+            stop = stop - 1;
+        } else {
+            break;
+        }
+    }
+    if (kind == 1 || kind == 2) {
+        FmtAppendSliceOut(outBuf, st, src, start, 3);
+        u32 rest = start + 3;
+        if (rest < stop) {
+            if (FmtByteAtSrc(src, srcLen, rest) != 32) {
+                FmtAppendByteOut(outBuf, st, 32);
+            }
+            if (stop > rest) {
+                FmtAppendSliceOut(outBuf, st, src, rest, stop - rest);
+            }
+        }
+        return;
+    }
+    if (stop > start) {
+        FmtAppendSliceOut(outBuf, st, src, start, stop - start);
+    }
+}
+
+bool FmtIsUnaryMinusAt(in FmtState st) {
+    if (!st.TryGetAt(0, out var stCur)) {
+        return true;
+    }
+    if (stCur.HasPrev == 0 || stCur.LastWasUnary == 1) {
+        return true;
+    }
+    var lastKind = stCur.LastKind;
+    if (
+        FmtIsBinaryKind(lastKind)
+        || lastKind == TokenKind.Comma
+        || lastKind == TokenKind.LParen
+        || lastKind == TokenKind.LBracket
+        || lastKind == TokenKind.LBrace
+    ) {
+        return true;
+    }
+    if (
+        lastKind == TokenKind.Semi
+        || lastKind == TokenKind.Colon
+        || lastKind == TokenKind.Question
+        || lastKind == TokenKind.Bang
+    ) {
+        return true;
+    }
+    if (lastKind == TokenKind.Keyword) {
+        return true;
+    }
+    return false;
+}
+
+bool FmtNeedSpaceBeforeTok(in FmtState st, TokenKind curKind, TextId curLexId, in Text text) {
+    if (!st.TryGetAt(0, out var stCur)) {
+        return false;
+    }
+    if (stCur.AtLineStart == 1 || stCur.HasPrev == 0) {
+        return false;
+    }
+    var lastKind = stCur.LastKind;
+    var lastLex = text.Get(stCur.LastLex);
+    var curLex = text.Get(curLexId);
+    u32 angleDepth = stCur.AngleDepth;
+    if (
+        curKind == TokenKind.Semi
+        || curKind == TokenKind.Comma
+        || curKind == TokenKind.RParen
+        || curKind == TokenKind.RBracket
+    ) {
+        return false;
+    }
+    if (curKind == TokenKind.Dot || curKind == TokenKind.DotDot || curKind == TokenKind.Question) {
+        return false;
+    }
+    if (curKind == TokenKind.Colon) {
+        return true;
+    }
+    if (
+        lastKind == TokenKind.Dot
+        || lastKind == TokenKind.DotDot
+        || lastKind == TokenKind.LParen
+        || lastKind == TokenKind.LBracket
+    ) {
+        return false;
+    }
+    if (stCur.LastWasUnary == 1) {
+        return false;
+    }
+    if (lastKind == TokenKind.Bang) {
+        return true;
+    }
+    if (lastKind == TokenKind.Semi || lastKind == TokenKind.Colon || lastKind == TokenKind.Comma) {
+        return true;
+    }
+    if (curKind == TokenKind.RAngle && angleDepth > 0) {
+        return false;
+    }
+    if (lastKind == TokenKind.LAngle && angleDepth > 0) {
+        return false;
+    }
+    if (
+        curKind == TokenKind.LAngle
+        && stCur.LastWasField == 0
+        && FmtLooksLikeTypeName(lastLex)
+        && (FmtIsWordKind(lastKind) || lastKind == TokenKind.Keyword)
+    ) {
+        return false;
+    }
+    if (curKind == TokenKind.LParen) {
+        if (lastKind == TokenKind.Keyword && FmtIsControlKeyword(lastLex)) {
+            return true;
+        }
+        if (
+            FmtIsWordKind(lastKind)
+            || lastKind == TokenKind.RParen
+            || lastKind == TokenKind.RBracket
+            || lastKind == TokenKind.RAngle
+            || lastKind == TokenKind.Question
+        ) {
+            return false;
+        }
+        return true;
+    }
+    if (curKind == TokenKind.LBracket) {
+        if (
+            FmtIsWordKind(lastKind)
+            || lastKind == TokenKind.RParen
+            || lastKind == TokenKind.RBracket
+            || lastKind == TokenKind.RAngle
+        ) {
+            return false;
+        }
+        return true;
+    }
+    if (curKind == TokenKind.Bang) {
+        if (
+            FmtLooksLikeTypeName(lastLex)
+            && (FmtIsWordKind(lastKind) || lastKind == TokenKind.Keyword || lastKind == TokenKind.Question || lastKind == TokenKind.RAngle)
+        ) {
+            return true;
+        }
+        return false;
+    }
+    if (curKind == TokenKind.Minus && FmtIsUnaryMinusAt(st)) {
+        return false;
+    }
+    if (curKind == TokenKind.LBrace) {
+        return true;
+    }
+    if (lastKind == TokenKind.RBrace && curKind == TokenKind.Keyword && StrEq(curLex, "else")) {
+        return true;
+    }
+    if (FmtIsBinaryKind(curKind) || FmtIsBinaryKind(lastKind)) {
+        return true;
+    }
+    if (lastKind == TokenKind.Comma || lastKind == TokenKind.Colon) {
+        return true;
+    }
+    if (
+        (FmtIsWordKind(lastKind) || FmtIsLitKind(lastKind) || lastKind == TokenKind.RParen || lastKind == TokenKind.RBracket || lastKind == TokenKind.RAngle || lastKind == TokenKind.Question)
+        && (FmtIsWordKind(curKind) || FmtIsLitKind(curKind))
+    ) {
+        return true;
+    }
+    if (lastKind == TokenKind.Keyword || curKind == TokenKind.Keyword) {
+        return true;
+    }
+    return false;
+}
+
+void FmtRememberToken(
+    FmtState st,
+    TokenKind kind,
+    TextId lexeme,
+    u32 endOff,
+    u32 wasUnary,
+    u32 wasUsing,
+) {
+    if (st.TryGetAt(0, out var stCur)) {
+        stCur.HasPrev = 1;
+        stCur.LastKind = kind;
+        stCur.LastLex = lexeme;
+        stCur.LastEnd = endOff;
+        stCur.LastWasUnary = wasUnary;
+        stCur.LastWasUsing = wasUsing;
+        if (kind == TokenKind.Dot) {
+            stCur.PendingField = 1;
+            stCur.LastWasField = 0;
+        } else if (
+            stCur.PendingField == 1
+            && (kind == TokenKind.Ident || kind == TokenKind.Keyword)
+        ) {
+            stCur.LastWasField = 1;
+            stCur.PendingField = 0;
+        } else {
+            stCur.LastWasField = 0;
+            stCur.PendingField = 0;
+        }
+        if (kind == TokenKind.LParen) {
+            if (stCur.ParenDepth < u32.MaxValue) {
+                stCur.ParenDepth += 1;
+            }
+        } else if (kind == TokenKind.RParen) {
+            if (stCur.ParenDepth > 0) {
+                stCur.ParenDepth = stCur.ParenDepth - 1;
+            }
+        } else if (kind == TokenKind.LBracket) {
+            if (stCur.BracketDepth < u32.MaxValue) {
+                stCur.BracketDepth += 1;
+            }
+        } else if (kind == TokenKind.RBracket) {
+            if (stCur.BracketDepth > 0) {
+                stCur.BracketDepth = stCur.BracketDepth - 1;
+            }
+        } else if (kind == TokenKind.LBrace) {
+            if (stCur.BraceDepth < u32.MaxValue) {
+                stCur.BraceDepth += 1;
+            }
+            if (stCur.Indent < 32) {
+                stCur.Indent += 1;
+            }
+        } else if (kind == TokenKind.RBrace) {
+            if (stCur.BraceDepth > 0) {
+                stCur.BraceDepth = stCur.BraceDepth - 1;
+            }
+        }
+    }
+}
+
+void FmtMaybeWrapAfter(Arena outBuf, FmtState st, TokenKind kind) {
+    u32 col = 0;
+    u32 paren = 0;
+    u32 bracket = 0;
+    if (st.TryGetAt(0, out var stCur)) {
+        col = stCur.Col;
+        paren = stCur.ParenDepth;
+        bracket = stCur.BracketDepth;
+    }
+
+    if (col <= 100) {
+        return;
+    }
+    if (kind == TokenKind.Comma && (paren > 0 || bracket > 0)) {
+        FmtEnsureNewline(outBuf, st);
+        FmtEmitIndent(outBuf, st);
+        FmtAppendStrOut(outBuf, st, "    ");
+    }
+}
+
+void FmtCanonicalizeOutput(in Arena rawBuf, Arena outBuf) {
+    outBuf.Reset();
+    u32 n = rawBuf.UsedBytes;
+    u32 i = 0;
+    u32 lineStart = 0;
+    while (i < n) {
+        u8 b = rawBuf.ByteAt(i);
+        if (b == 13) {
+            i += 1;
+            continue;
+        }
+        if (b == 10) {
+            u32 end = i;
+            while (end > lineStart) {
+                u8 prev = rawBuf.ByteAt(end - 1);
+                if (prev == 32 || prev == 9) {
+                    end = end - 1;
+                } else {
+                    break;
+                }
+            }
+            u32 j = lineStart;
+            while (j < end) {
+                outBuf.AppendByte(rawBuf.ByteAt(j));
+                j += 1;
+            }
+            outBuf.AppendByte(10);
+            i += 1;
+            lineStart = i;
+            continue;
+        }
+        i += 1;
+    }
+    if (lineStart < n) {
+        u32 endLast = n;
+        while (endLast > lineStart) {
+            u8 prevLast = rawBuf.ByteAt(endLast - 1);
+            if (prevLast == 32 || prevLast == 9 || prevLast == 13) {
+                endLast = endLast - 1;
+            } else {
+                break;
+            }
+        }
+        u32 k = lineStart;
+        while (k < endLast) {
+            outBuf.AppendByte(rawBuf.ByteAt(k));
+            k += 1;
+        }
+    }
+    while (
+        outBuf.UsedBytes >= 2
+        && outBuf.ByteAt(outBuf.UsedBytes - 1) == 10
+        && outBuf.ByteAt(outBuf.UsedBytes - 2) == 10
+    ) {
+        // Cannot shrink UsedBytes; copy into a compacted prefix by rewriting via Reset path below.
+        break;
+    }
+    if (outBuf.UsedBytes == 0 || outBuf.ByteAt(outBuf.UsedBytes - 1) != 10) {
+        outBuf.AppendByte(10);
+    }
+}
+
+void FmtCompactTrailingNewlines(Arena buf) {
+    using var tmp = Arena.Scratch(512.KB);
+    u32 n = buf.UsedBytes;
+    while (n >= 2 && buf.ByteAt(n - 1) == 10 && buf.ByteAt(n - 2) == 10) {
+        n = n - 1;
+    }
+    if (n == 0) {
+        tmp.AppendByte(10);
+    } else {
+        u32 i = 0;
+        while (i < n) {
+            tmp.AppendByte(buf.ByteAt(i));
+            i += 1;
+        }
+        if (tmp.ByteAt(tmp.UsedBytes - 1) != 10) {
+            tmp.AppendByte(10);
+        }
+    }
+    buf.Reset();
+    u32 m = tmp.UsedBytes;
+    u32 p = 0;
+    while (p < m) {
+        buf.AppendByte(tmp.ByteAt(p));
+        p += 1;
+    }
+}
+
+bool FmtSourcesEqual(str a, str b) {
+    u32 la = StrLen(a);
+    u32 lb = StrLen(b);
+    if (la != lb) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < la) {
+        if (StrByteAt(a, i) != StrByteAt(b, i)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+bool FormatSource(str src, in Tokens tokens, u32 tokenCount, in Text text, Arena outBuf) {
+    using var comments = FmtComments.Init();
+    using var st = FmtState.Init();
+    using var rawBuf = Arena.Scratch(512.KB);
+    var stId = st.Spawn();
+    if (st.TryGet(stId, out var initSt)) {
+        initSt.Indent = 0;
+        initSt.ParenDepth = 0;
+        initSt.BracketDepth = 0;
+        initSt.BraceDepth = 0;
+        initSt.AngleDepth = 0;
+        initSt.Col = 0;
+        initSt.AtLineStart = 1;
+        initSt.HasPrev = 0;
+        initSt.LastKind = TokenKind.Eof;
+        initSt.LastLex = 0;
+        initSt.LastWasUnary = 0;
+        initSt.LastWasField = 0;
+        initSt.PendingField = 0;
+        initSt.LastEnd = FmtSkipBom(src);
+        initSt.LastWasUsing = 0;
+    }
+    if (!FmtExtractComments(src, comments)) {
+        return false;
+    }
+    u32 commentCount = comments.LiveCount;
+    u32 cIdx = 0;
+    u32 tIdx = 0;
+    u32 srcLen = StrLen(src);
+    u32 pendingUsing = 0;
+    while (tIdx < tokenCount || cIdx < commentCount) {
+        bool haveTok = false;
+        TokenKind tokKind = TokenKind.Eof;
+        TextId tokLex = 0;
+        u32 tokOff = 0;
+        u32 tokLen = 0;
+        if (tIdx < tokenCount) {
+            if (tokens.TryGetAt(tIdx, out var tok)) {
+                if (tok.Kind != TokenKind.Eof) {
+                    haveTok = true;
+                    tokKind = tok.Kind;
+                    tokLex = tok.Lexeme;
+                    tokOff = tok.Offset;
+                    tokLen = tok.Len;
+                }
+            }
+        }
+
+        bool haveCmt = false;
+        u32 cmtStart = 0;
+        u32 cmtEnd = 0;
+        u32 cmtKind = 0;
+        if (cIdx < commentCount) {
+            if (comments.TryGetAt(cIdx, out var cmt)) {
+                haveCmt = true;
+                cmtStart = cmt.Start;
+                cmtEnd = cmt.End;
+                cmtKind = cmt.Kind;
+            }
+        }
+
+        if (!haveTok && !haveCmt) {
+            break;
+        }
+        bool takeCmt = false;
+        if (haveCmt && (!haveTok || cmtStart < tokOff)) {
+            takeCmt = true;
+        }
+        if (takeCmt) {
+            u32 lastEnd = 0;
+            u32 hasPrevC = 0;
+            u32 lineStartC = 1;
+            if (st.TryGetAt(0, out var s0)) {
+                lastEnd = s0.LastEnd;
+                hasPrevC = s0.HasPrev;
+                lineStartC = s0.AtLineStart;
+            }
+
+            bool trailing = false;
+            if (hasPrevC == 1 && lineStartC == 0 && FmtCountNewlines(src, lastEnd, cmtStart) == 0) {
+                trailing = true;
+            }
+            if (trailing) {
+                FmtAppendByteOut(rawBuf, st, 32);
+                FmtAppendNormalizedComment(rawBuf, st, src, cmtStart, cmtEnd, cmtKind);
+                FmtEnsureNewline(rawBuf, st);
+            } else {
+                u32 nl = FmtCountNewlines(src, lastEnd, cmtStart);
+                FmtEnsureNewline(rawBuf, st);
+                if (nl >= 2 && rawBuf.UsedBytes > 0) {
+                    FmtAppendByteOut(rawBuf, st, 10);
+                }
+                FmtEmitIndent(rawBuf, st);
+                FmtAppendNormalizedComment(rawBuf, st, src, cmtStart, cmtEnd, cmtKind);
+                FmtEnsureNewline(rawBuf, st);
+            }
+            if (st.TryGetAt(0, out var s2)) {
+                s2.LastEnd = cmtEnd;
+                s2.HasPrev = 1;
+                s2.LastWasUnary = 0;
+            }
+            if (cIdx < u32.MaxValue) {
+                cIdx += 1;
+            }
+            continue;
+        }
+        if (!haveTok) {
+            break;
+        }
+        if (tokKind == TokenKind.Unknown) {
+            return false;
+        }
+        var tokText = text.Get(tokLex);
+        u32 braceNow = 0;
+        u32 parenNow = 0;
+        u32 lineStart = 1;
+        u32 lastUsing = 0;
+        TokenKind lastKindNow = TokenKind.Eof;
+        if (st.TryGetAt(0, out var s3)) {
+            braceNow = s3.BraceDepth;
+            parenNow = s3.ParenDepth;
+            lineStart = s3.AtLineStart;
+            lastUsing = s3.LastWasUsing;
+            lastKindNow = s3.LastKind;
+        }
+
+        if (tokKind == TokenKind.RBrace) {
+            FmtEnsureNewline(rawBuf, st);
+            if (st.TryGetAt(0, out var sDec)) {
+                if (sDec.Indent > 0) {
+                    sDec.Indent = sDec.Indent - 1;
+                }
+            }
+        } else if (lineStart == 0) {
+            bool wantNl = false;
+            if (
+                braceNow == 0
+                && parenNow == 0
+                && tokKind == TokenKind.LBracket
+                && lastKindNow != TokenKind.Ident
+                && lastKindNow != TokenKind.Keyword
+            ) {
+                wantNl = true;
+            }
+            if (
+                braceNow == 0
+                && parenNow == 0
+                && lastKindNow == TokenKind.RBracket
+                && tokKind != TokenKind.LBrace
+            ) {
+                wantNl = true;
+            }
+            if (
+                braceNow == 0
+                && parenNow == 0
+                && tokKind == TokenKind.Keyword
+                && FmtIsTopDeclKeyword(tokText)
+            ) {
+                wantNl = true;
+            }
+            if (braceNow == 0 && parenNow == 0 && lastKindNow == TokenKind.RBrace) {
+                wantNl = true;
+            }
+            if (
+                tokKind == TokenKind.Keyword
+                && (StrEq(tokText, "requires") || StrEq(tokText, "ensures") || StrEq(tokText, "reads") || StrEq(tokText, "writes") || StrEq(tokText, "mutates_layout"))
+            ) {
+                wantNl = true;
+            }
+            if (wantNl) {
+                FmtEnsureNewline(rawBuf, st);
+            }
+        }
+        if (st.TryGetAt(0, out var sBlank)) {
+            if (
+                sBlank.AtLineStart == 1
+                && sBlank.BraceDepth == 0
+                && sBlank.HasPrev == 1
+                && rawBuf.UsedBytes > 0
+            ) {
+                bool wantBlank = false;
+                if (tokKind == TokenKind.Keyword && StrEq(tokText, "using")) {
+                    if (lastUsing == 0 && lastKindNow != TokenKind.Eof) {
+                        wantBlank = true;
+                    }
+                } else if (tokKind == TokenKind.Keyword && StrEq(tokText, "namespace")) {
+                    wantBlank = false;
+                } else if (lastKindNow == TokenKind.RBrace || lastKindNow == TokenKind.Semi) {
+                    if (!(tokKind == TokenKind.Keyword && StrEq(tokText, "using") && lastUsing == 1)) {
+                        wantBlank = true;
+                    }
+                } else if (
+                    (tokKind == TokenKind.LBracket || (tokKind == TokenKind.Keyword && FmtIsTopDeclKeyword(tokText)))
+                    && lastKindNow != TokenKind.RBracket
+                ) {
+                    wantBlank = true;
+                }
+                if (wantBlank) {
+                    bool alreadyBlank = false;
+                    if (
+                        rawBuf.UsedBytes >= 2
+                        && rawBuf.ByteAt(rawBuf.UsedBytes - 1) == 10
+                        && rawBuf.ByteAt(rawBuf.UsedBytes - 2) == 10
+                    ) {
+                        alreadyBlank = true;
+                    }
+                    if (!alreadyBlank) {
+                        FmtAppendByteOut(rawBuf, st, 10);
+                    }
+                }
+            }
+        }
+        if (st.TryGetAt(0, out var s4)) {
+            if (s4.AtLineStart == 1) {
+                FmtEmitIndent(rawBuf, st);
+            }
+        }
+        u32 unary = 0;
+        if (tokKind == TokenKind.Bang) {
+            var prevLex = "";
+            if (st.TryGetAt(0, out var sBang)) {
+                prevLex = text.Get(sBang.LastLex);
+            }
+
+            TokenKind prevK = TokenKind.Eof;
+            if (st.TryGetAt(0, out var sBangK)) {
+                prevK = sBangK.LastKind;
+            }
+
+            if (!(FmtLooksLikeTypeName(prevLex) && (FmtIsWordKind(prevK) || prevK == TokenKind.Keyword || prevK == TokenKind.Question || prevK == TokenKind.RAngle))) {
+                unary = 1;
+            }
+        }
+        if (tokKind == TokenKind.Minus && FmtIsUnaryMinusAt(st)) {
+            unary = 1;
+        }
+        if (FmtNeedSpaceBeforeTok(st, tokKind, tokLex, text)) {
+            if (st.TryGetAt(0, out var s6)) {
+                if (s6.AtLineStart == 0) {
+                    FmtAppendByteOut(rawBuf, st, 32);
+                }
+            }
+        }
+        if (tokKind == TokenKind.LAngle) {
+            var prevForAngle = "";
+            TokenKind prevAngleK = TokenKind.Eof;
+            if (st.TryGetAt(0, out var sA0)) {
+                prevForAngle = text.Get(sA0.LastLex);
+                prevAngleK = sA0.LastKind;
+            }
+
+            u32 lastWasField = 0;
+            if (st.TryGetAt(0, out var sAF)) {
+                lastWasField = sAF.LastWasField;
+            }
+
+            if (
+                lastWasField == 0
+                && FmtLooksLikeTypeName(prevForAngle)
+                && (FmtIsWordKind(prevAngleK) || prevAngleK == TokenKind.Keyword)
+            ) {
+                if (st.TryGetAt(0, out var sA)) {
+                    if (sA.AngleDepth < u32.MaxValue) {
+                        sA.AngleDepth += 1;
+                    }
+                }
+            }
+        }
+        FmtAppendSliceOut(rawBuf, st, src, tokOff, tokLen);
+        if (tokKind == TokenKind.RAngle) {
+            if (st.TryGetAt(0, out var sB)) {
+                if (sB.AngleDepth > 0) {
+                    sB.AngleDepth = sB.AngleDepth - 1;
+                }
+            }
+        }
+        u32 endOff = tokOff;
+        if (tokLen <= u32.MaxValue - tokOff) {
+            endOff = tokOff + tokLen;
+        }
+        u32 nowUsing = 0;
+        if (tokKind == TokenKind.Keyword && StrEq(tokText, "using")) {
+            pendingUsing = 1;
+        }
+        if (tokKind == TokenKind.Semi && pendingUsing == 1) {
+            nowUsing = 1;
+            pendingUsing = 0;
+        } else if (pendingUsing == 1) {
+            nowUsing = 1;
+        }
+        FmtRememberToken(st, tokKind, tokLex, endOff, unary, nowUsing);
+        bool keepElse = false;
+        bool keepSemi = false;
+        if (tokKind == TokenKind.RBrace) {
+            u32 look = tIdx + 1;
+            if (look < tokenCount) {
+                if (tokens.TryGetAt(look, out var nxt)) {
+                    if (nxt.Kind == TokenKind.Keyword && StrEq(text.Get(nxt.Lexeme), "else")) {
+                        keepElse = true;
+                    }
+                    if (nxt.Kind == TokenKind.Semi) {
+                        keepSemi = true;
+                    }
+                }
+            }
+            if (!keepElse) {
+                u32 cLook = cIdx;
+                if (cLook < commentCount) {
+                    if (comments.TryGetAt(cLook, out var nc)) {
+                        if (nc.Start < srcLen && haveTok) {
+                        }
+                    }
+                }
+            }
+        }
+
+        // comments between } and else still allow same-line else if no newline? keep simple
+        if (tokKind == TokenKind.Semi && parenNow == 0) {
+            FmtEnsureNewline(rawBuf, st);
+        }
+        if (tokKind == TokenKind.LBrace) {
+            FmtEnsureNewline(rawBuf, st);
+        }
+        if (tokKind == TokenKind.RBrace && !keepElse && !keepSemi) {
+            FmtEnsureNewline(rawBuf, st);
+        }
+        FmtMaybeWrapAfter(rawBuf, st, tokKind);
+        if (tIdx < u32.MaxValue) {
+            tIdx += 1;
+        }
+    }
+    FmtEnsureNewline(rawBuf, st);
+    FmtCanonicalizeOutput(rawBuf, outBuf);
+    FmtCompactTrailingNewlines(outBuf);
+    return true;
+}
+
+bool FormattedEquals(str src, str formatted) {
+    return FmtSourcesEqual(src, formatted);
+}
+
+claim "DEKKER1-FMT-01: Stage 1 token formatter is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.Fmt, Deterministic && NoDynamicGrowth);
+}

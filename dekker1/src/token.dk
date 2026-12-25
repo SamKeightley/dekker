@@ -1,0 +1,81 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Token;
+
+// Canonical Stage 1 token kinds mirroring dekker-front
+enum TokenKind : u8 {
+    Eof = 0,
+    Ident = 1,
+    IntLit = 2,
+    FloatLit = 3,
+    StrLit = 4,
+    Keyword = 5,
+    ForeignIdiom = 6,
+    LParen = 10,
+    RParen = 11,
+    LBrace = 12,
+    RBrace = 13,
+    LBracket = 14,
+    RBracket = 15,
+    LAngle = 16,
+    RAngle = 17,
+    Semi = 18,
+    Comma = 19,
+    Dot = 20,
+    DotDot = 21,
+    Colon = 22,
+    Bang = 23,
+    Question = 24,
+    Coalesce = 25,
+    Assign = 26,
+    PipeArrow = 27,
+    FatArrow = 28,
+    EqEq = 29,
+    NotEq = 30,
+    Le = 31,
+    Ge = 32,
+    AndAnd = 33,
+    OrOr = 34,
+    Plus = 35,
+    Minus = 36,
+    Star = 37,
+    Slash = 38,
+    Percent = 39,
+    Amp = 40,
+    Pipe = 41,
+    Caret = 42,
+    PlusEq = 43,
+    MinusEq = 44,
+    StarEq = 45,
+    SlashEq = 46,
+    WrapOp = 47,
+    SatOp = 48,
+    Unknown = 255,
+}
+
+// Summary telemetry returned by Dekker1.Lexer.LexSource
+struct LexStats {
+    u32 TokenCount;
+    u32 KeywordCount;
+    u32 IdentCount;
+    u32 LiteralCount;
+    u32 ForeignIdiomCount;
+    u32 UnknownCount;
+    u32 LineCount;
+}
+
+// Flat SoA Token slab: zero malloc, cache-aligned columns, guard-paged isolation
+[Static]
+region Tokens[32_768] {
+    TokenKind Kind;
+    TextId Lexeme;
+    u32 Offset;
+    u32 Len;
+    u32 Line;
+    u32 Col;
+}

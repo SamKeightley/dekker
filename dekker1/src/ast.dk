@@ -1,0 +1,319 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Ast;
+
+using Dekker1.Token;
+
+// Summary telemetry emitted by Dekker1.Parser.ParseTokens
+struct ParseSummary {
+    TextId Namespace;
+    u32 PolicyDeterministic;
+    u32 PolicyNoDynGrowth;
+    u32 PolicyConstantTime;
+    u32 PolicyCount;
+    u32 UsingCount;
+    u32 UnitCount;
+    u32 EnumCount;
+    u32 StructCount;
+    u32 ColumnsCount;
+    u32 InterfaceCount;
+    u32 RegionCount;
+    u32 VariantRegionCount;
+    u32 ImplementCount;
+    u32 FnCount;
+    u32 PipelineCount;
+    u32 ClaimCount;
+    u32 DeclCount;
+    u32 StmtCount;
+    u32 ExprCount;
+    u32 ErrorCount;
+    u32 ForeignIdiomErrors;
+}
+
+// Mutable single-slot parser cursor region (zero heap, passed by mutable pointer)
+[Static]
+region ParseState[64] {
+    u32 Pos;
+    u32 TokenCount;
+    TextId Namespace;
+    u32 PolicyDeterministic;
+    u32 PolicyNoDynGrowth;
+    u32 PolicyConstantTime;
+    u32 LastIsTmr;
+    u32 LastHasCapFs;
+    TextId LastErrType;
+    TextId LastTypeParam;
+    TextId LastHasSchema;
+    u32 PolicyCount;
+    u32 UsingCount;
+    u32 UnitCount;
+    u32 EnumCount;
+    u32 StructCount;
+    u32 ColumnsCount;
+    u32 InterfaceCount;
+    u32 RegionCount;
+    u32 VariantRegionCount;
+    u32 ImplementCount;
+    u32 FnCount;
+    u32 PipelineCount;
+    u32 ClaimCount;
+    u32 ErrorCount;
+    u32 ForeignIdiomErrors;
+}
+
+// Function and pipeline parameter list nodes
+[Static]
+region Params[4_096] {
+    TextId Name;
+    TextId TypeName;
+    u32 IsIn;
+    u32 Line;
+    u32 NameLine;
+    u32 NameCol;
+    u32 NameOffset;
+    u32 NameLen;
+    u32 NextParam;
+}
+
+// Enum variants, struct fields, columns, region members/cases, and claim verifies
+[Static]
+region Members[8_192] {
+    TextId Name;
+    TextId TypeName;
+    TextId ValLit;
+    u32 HasVal;
+    u32 IsCase;
+    u32 IsInclude;
+    u32 Line;
+    u32 NextMember;
+}
+
+// Call arguments and struct-literal field initializers
+[Static]
+region ArgLinks[32_768] {
+    TextId FieldName;
+    u32 ExprSlot;
+    u32 NextArg;
+}
+
+// Switch arm nodes linking pattern expressions to statement chains
+[Static]
+region SwitchArms[4_096] {
+    u32 PatExpr;
+    u32 BodyFirst;
+    u32 NextArm;
+}
+
+// Flat SoA variant expression arena (zero heap, zero vtables, cache-aligned columns)
+[Static]
+variant region Exprs[65_536] {
+    u32 Line;
+    case IntLit {
+        TextId Raw;
+    }
+    case FloatLit {
+        TextId Raw;
+    }
+    case StrLit {
+        TextId Raw;
+    }
+    case BoolLit {
+        u32 BoolVal;
+    }
+    case Ident {
+        TextId Sym;
+    }
+    case OutVar {
+        TextId Sym;
+    }
+    case Field {
+        u32 BaseExpr;
+        TextId FieldName;
+    }
+    case Call {
+        u32 CalleeExpr;
+        u32 ArgCount;
+        u32 ArgFirst;
+    }
+    case NumericConversion {
+        u32 ConversionSource;
+        TextId ConversionTarget;
+        TextId ConversionOptional;
+        u32 ConversionKind;
+    }
+    case Unary {
+        TokenKind OpKind;
+        u32 RhsExpr;
+    }
+    case Binary {
+        TokenKind OpKind;
+        u32 LhsExpr;
+        u32 RhsExpr;
+    }
+    case OkVal {
+        u32 InnerExpr;
+    }
+    case ErrVal {
+        u32 InnerExpr;
+    }
+    case TryOp {
+        u32 InnerExpr;
+    }
+    case IsPat {
+        u32 ScrutineeExpr;
+        u32 PatKind;
+        TextId BindVar;
+    }
+    case Query {
+        u32 SourceExpr;
+        u32 StageCount;
+        TextId WhereParam;
+        u32 WhereBody;
+        TextId AggOp;
+        TextId AggParam;
+        u32 AggBody;
+    }
+    case StructLit {
+        TextId TypeName;
+        u32 FieldInitCount;
+        u32 FieldFirst;
+    }
+}
+
+// Flat SoA variant statement arena with intrusive NextStmt links + SliceRange<Stmts>
+[Static]
+variant region Stmts[32_768] {
+    u32 Line;
+    u32 NextStmt;
+    case VarDecl {
+        TextId VarName;
+        TextId VarType;
+        u32 IsUsing;
+        u32 InitExpr;
+    }
+    case Assign {
+        u32 TargetExpr;
+        TokenKind AssignOp;
+        u32 ValueExpr;
+    }
+    case ExprStmt {
+        u32 ExprSlot;
+    }
+    case IfStmt {
+        u32 CondExpr;
+        u32 ThenFirst;
+        u32 ElseFirst;
+        SliceRange<Stmts> ThenBody;
+        SliceRange<Stmts> ElseBody;
+    }
+    case SwitchStmt {
+        u32 ScrutineeExpr;
+        u32 ArmCount;
+        u32 ArmFirst;
+    }
+    case WhileStmt {
+        u32 CondExpr;
+        u32 BodyFirst;
+        SliceRange<Stmts> LoopBody;
+    }
+    case ForStmt {
+        u32 InitStmt;
+        u32 CondExpr;
+        u32 StepStmt;
+        u32 BodyFirst;
+        SliceRange<Stmts> LoopBody;
+    }
+    case ForeachStmt {
+        TextId LoopVar;
+        u32 RegionExpr;
+        u32 IsParallel;
+        u32 BodyFirst;
+        SliceRange<Stmts> LoopBody;
+    }
+    case ParallelStmt {
+        u32 BodyFirst;
+        SliceRange<Stmts> Branches;
+    }
+    case ReturnStmt {
+        u32 ValueExpr;
+    }
+    case BreakStmt {
+        u32 Kind;
+    }
+    case ContinueStmt {
+        u32 Kind;
+    }
+}
+
+// Flat SoA variant top-level declaration arena
+[Static]
+variant region Decls[4_096] {
+    TextId Name;
+    u32 Line;
+    u32 AttrCount;
+    u32 HasCapFs;
+    case Policy {
+        u32 ArgCount;
+    }
+    case UsingDecl {
+        TextId Target;
+    }
+    case UnitDecl {
+        u32 HasExpr;
+    }
+    case EnumDecl {
+        u32 VariantCount;
+        u32 MemberFirst;
+    }
+    case StructDecl {
+        u32 FieldCount;
+        u32 IsWire;
+        u32 MemberFirst;
+    }
+    case ColumnsDecl {
+        u32 ColCount;
+        u32 MemberFirst;
+    }
+    case InterfaceDecl {
+        u32 MethodCount;
+    }
+    case RegionDecl {
+        u32 MemberCount;
+        u32 CaseCount;
+        u32 IsVariant;
+        u32 IsTmr;
+        TextId CapacityLit;
+        u32 MemberFirst;
+    }
+    case ImplementDecl {
+        TextId TargetType;
+        u32 MethodCount;
+    }
+    case FnDecl {
+        TextId RetType;
+        TextId RetErrType;
+        TextId TypeParam;
+        TextId HasSchema;
+        TextId ImplTarget;
+        u32 ParamCount;
+        u32 ParamFirst;
+        u32 IsTodo;
+        u32 BodyFirst;
+        SliceRange<Stmts> Body;
+    }
+    case PipelineDecl {
+        u32 ParamCount;
+        u32 ParamFirst;
+        u32 BodyFirst;
+        SliceRange<Stmts> Steps;
+    }
+    case ClaimDecl {
+        u32 VerifyCount;
+        u32 MemberFirst;
+    }
+}

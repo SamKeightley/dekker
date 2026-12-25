@@ -1,0 +1,810 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.App;
+
+using Dekker1.Ast;
+using Dekker1.C23;
+using Dekker1.Diag;
+using Dekker1.Dir;
+using Dekker1.Doc;
+using Dekker1.Fmt;
+using Dekker1.Lexer;
+using Dekker1.Parser;
+using Dekker1.Smt;
+using Dekker1.Token;
+using Dekker1.X64;
+
+// Capability-gated filesystem loader (Law 7: Zero Ambient Authority)
+[Capability(Fs)]
+bool ReadSourceFile(str path, Arena buf) {
+    return FsReadFile(path, buf);
+}
+
+// Capability-gated filesystem writer for native Stage 1 C23 output
+[Capability(Fs)]
+bool WriteOutputFile(str path, str content) {
+    return FsWriteFile(path, content);
+}
+
+// Capability-gated raw binary writer for Tier 1 PE32+/ELF64 native executables
+[Capability(Fs)]
+bool WriteBinaryFile(str path, Arena buf) {
+    return FsWriteArena(path, buf);
+}
+
+void ExtractDirPrefix(str filePath, Arena dirBuf) {
+    dirBuf.Reset();
+    u32 len = StrLen(filePath);
+    u32 lastSep = u32.MaxValue;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(filePath, i);
+        if (b == 47 || b == 92) {
+            lastSep = i;
+        }
+        i += 1;
+    }
+    if (lastSep != u32.MaxValue) {
+        u32 j = 0;
+        while (j <= lastSep) {
+            dirBuf.AppendByte(StrByteAt(filePath, j));
+            j += 1;
+        }
+    }
+}
+
+u32 FindModulesArrayStart(str toml) {
+    u32 len = StrLen(toml);
+    u32 i = 0;
+    while (i + 7 < len) {
+        if (
+            StrByteAt(toml, i) == 109
+            && StrByteAt(toml, i + 1) == 111
+            && StrByteAt(toml, i + 2) == 100
+            && StrByteAt(toml, i + 3) == 117
+            && StrByteAt(toml, i + 4) == 108
+            && StrByteAt(toml, i + 5) == 101
+            && StrByteAt(toml, i + 6) == 115
+        ) {
+            u32 j = i + 7;
+            while (j < len && StrByteAt(toml, j) != 91) {
+                j += 1;
+            }
+            if (j < len) {
+                return j + 1;
+            }
+        }
+        i += 1;
+    }
+    return u32.MaxValue;
+}
+
+i32 BuildPackage(str manifestPath, str outPath) {
+    using var manifestBuf = Arena.Scratch(32.KB);
+    if (!ReadSourceFile(manifestPath, manifestBuf)) {
+        PrintStr("[ERROR] Failed to read dekker.toml manifest");
+        return 1;
+    }
+    var tomlStr = manifestBuf.AsStr();
+    u32 mPos = FindModulesArrayStart(tomlStr);
+    if (mPos == u32.MaxValue) {
+        PrintStr("[ERROR] No `modules = [...]` list found in manifest");
+        return 1;
+    }
+    using var dirPrefix = Arena.Scratch(4.KB);
+    using var modPathBuf = Arena.Scratch(4.KB);
+    using var srcBuf = Arena.Scratch(256.KB);
+    ExtractDirPrefix(manifestPath, dirPrefix);
+    using var text = Text.Init(524_288);
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    u32 tomlLen = StrLen(tomlStr);
+    u32 modCount = 0;
+    u32 totalLines = 0;
+    u32 totalTokens = 0;
+    u32 totalParseErrs = 0;
+    var lastNs = text.Intern("Dekker1.App");
+    while (mPos < tomlLen) {
+        u8 ch = StrByteAt(tomlStr, mPos);
+        if (ch == 93) {
+            break;
+        }
+        if (ch == 34) {
+            if (mPos < tomlLen) {
+                mPos += 1;
+            }
+            modPathBuf.Reset();
+            modPathBuf.AppendStr(dirPrefix.AsStr());
+            while (mPos < tomlLen && StrByteAt(tomlStr, mPos) != 34) {
+                modPathBuf.AppendByte(StrByteAt(tomlStr, mPos));
+                if (mPos < tomlLen) {
+                    mPos += 1;
+                }
+            }
+            if (mPos < tomlLen) {
+                mPos += 1;
+            }
+            var fullPath = modPathBuf.AsStr();
+            if (!ReadSourceFile(fullPath, srcBuf)) {
+                PrintStr("[ERROR] Failed to read module source file");
+                PrintStr(fullPath);
+                return 1;
+            }
+            using var tokens = Tokens.Init();
+            var lexStats = LexSource(srcBuf.AsStr(), text, tokens);
+            var ast = ParseTokens(
+                tokens,
+                lexStats.TokenCount,
+                text,
+                params,
+                members,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+            );
+
+            if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0) {
+                PrintStr("[ERROR] Lex/parse error in module");
+                PrintStr(fullPath);
+                return 1;
+            }
+            if (modCount < u32.MaxValue) {
+                modCount += 1;
+            }
+            if (totalLines <= u32.MaxValue - lexStats.LineCount) {
+                totalLines += lexStats.LineCount;
+            }
+
+            if (totalTokens <= u32.MaxValue - lexStats.TokenCount) {
+                totalTokens += lexStats.TokenCount;
+            }
+
+            if (totalParseErrs <= u32.MaxValue - ast.ErrorCount) {
+                totalParseErrs += ast.ErrorCount;
+            }
+
+            lastNs = ast.Namespace;
+        } else if (mPos < tomlLen) {
+            mPos += 1;
+        }
+    }
+
+    var dir = AnalyzeModuleDir(decls, params, members, args, arms, stmts, exprs, text);
+    if (totalParseErrs > 0 || dir.ErrorCount > 0) {
+        PrintStr("[ERROR] Package DIR verification failed");
+        PrintU64("DIR errors", dir.ErrorCount);
+        return 1;
+    }
+    using var c23Buf = Arena.Scratch(2.MB);
+    EmitC23Module(decls, params, members, args, arms, stmts, exprs, text, lastNs, c23Buf);
+    if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
+        PrintStr("[ERROR] Failed to write C23 package output");
+        return 1;
+    }
+    PrintStr("=== dekker1 v0.4.0 Native Multi-Module Package Build ===");
+    PrintStr(manifestPath);
+    PrintStr(outPath);
+    PrintU64("Modules compiled", modCount);
+    PrintU64("Lines compiled", totalLines);
+    PrintU64("Tokens lexed", totalTokens);
+    PrintU64("Merged AST Decls", decls.LiveCount);
+    PrintU64("Merged AST Stmts", stmts.LiveCount);
+    PrintU64("Merged AST Exprs", exprs.LiveCount);
+    PrintU64("Interned symbols", text.Count);
+    PrintU64("Emitted C23 bytes", c23Buf.UsedBytes);
+    PrintStr("[PASS] dekker1 built multi-module package -> C23 with zero malloc!");
+    return 0;
+}
+
+void RunSelfTest() {
+    PrintStr("=== dekker1 v0.4.0 Stage 1 Native Compiler (Lex -> Parse -> DIR -> C23 Self-Test) ===");
+    using var text = Text.Init(65_536);
+    using var tokens = Tokens.Init();
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    using var c23Buf = Arena.Scratch(64.KB);
+    var sample = "[ModulePolicy(Deterministic = true)] namespace SelfHost.Demo; [Static] variant region Nodes[64] { case Lit { u64 Value; } } u64 Eval(in Nodes n, Id<Nodes> id) { if (!n.TryGet(id, out var node)) { return 0; } switch (node.Tag) { case NodesTag.Lit: { return node.Value; } } } i32 Main() { using var n = Nodes.Init(); var id = n.Spawn(NodesTag.Lit); if (n.TryGet(id, out var c)) { c.Value = 42; } Assert(Eval(n, id) == 42); return 0; }";
+    var lexStats = LexSource(sample, text, tokens);
+    var ast = ParseTokens(
+        tokens,
+        lexStats.TokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+    );
+
+    var dir = AnalyzeModuleDir(decls, params, members, args, arms, stmts, exprs, text);
+    EmitC23Module(decls, params, members, args, arms, stmts, exprs, text, ast.Namespace, c23Buf);
+    PrintStr(text.Get(ast.Namespace));
+    PrintU64("Tokens lexed", lexStats.TokenCount);
+    PrintU64("AST Decls", ast.DeclCount);
+    PrintU64("DIR Errors", dir.ErrorCount);
+    PrintU64("Emitted C23 bytes", c23Buf.UsedBytes);
+    Assert(lexStats.UnknownCount == 0);
+    Assert(ast.ErrorCount == 0);
+    Assert(dir.ErrorCount == 0);
+    Assert(c23Buf.UsedBytes > 1000);
+
+    // Negative DIR test: verify DK-E012 (camelCase) and DK-E706 (missing [Capability(Fs)])
+    using var badTokens = Tokens.Init();
+    using var badParams = Params.Init();
+    using var badMembers = Members.Init();
+    using var badArgs = ArgLinks.Init();
+    using var badArms = SwitchArms.Init();
+    using var badDecls = Decls.Init();
+    using var badStmts = Stmts.Init();
+    using var badExprs = Exprs.Init();
+    var badSrc = "namespace Bad.Dir; bool BadFn(str BadParam, Arena buf) { var bad_local = FsReadFile(BadParam, buf); return bad_local; }";
+    var badLex = LexSource(badSrc, text, badTokens);
+    var badAst = ParseTokens(
+        badTokens,
+        badLex.TokenCount,
+        text,
+        badParams,
+        badMembers,
+        badArgs,
+        badArms,
+        badDecls,
+        badStmts,
+        badExprs,
+    );
+
+    var badDir = AnalyzeModuleDir(
+        badDecls,
+        badParams,
+        badMembers,
+        badArgs,
+        badArms,
+        badStmts,
+        badExprs,
+        text,
+    );
+
+    Assert(badAst.ErrorCount == 0);
+    Assert(badDir.NamingErrors == 2);
+    Assert(badDir.CapErrors == 1);
+
+    // Formal verification self-test
+    var prGood = ProveModule(
+        decls,
+        params,
+        members,
+        stmts,
+        exprs,
+        text,
+        ast.PolicyDeterministic,
+        ast.PolicyNoDynGrowth,
+    );
+
+    Assert(prGood.FailedCount == 0);
+
+    // Tier 1 must reject the region/self-host sample, then accept a scalar x86-64 subset program
+    using var peBin = Arena.Scratch(32.KB);
+    using var elfBin = Arena.Scratch(32.KB);
+    Assert(!CompileToX64Binary(decls, params, members, args, arms, stmts, exprs, text, true, peBin));
+    using var x64Tokens = Tokens.Init();
+    using var x64Params = Params.Init();
+    using var x64Members = Members.Init();
+    using var x64Args = ArgLinks.Init();
+    using var x64Arms = SwitchArms.Init();
+    using var x64Decls = Decls.Init();
+    using var x64Stmts = Stmts.Init();
+    using var x64Exprs = Exprs.Init();
+    var x64Sample = "namespace SelfHost.X64; enum Flag : u8 { Off = 0, On = 1 } u64 Add(u64 a, u64 b) { return a + b; } u64 Pick(Flag f, u64 x) { switch (f) { case Flag.On: { return x; } default: { return 0; } } } i32 Main() { u64 s = Add(20, 22); Assert(s == 42); Assert(Pick(Flag.On, s) == 42); return 0; }";
+    var x64Lex = LexSource(x64Sample, text, x64Tokens);
+    var x64Ast = ParseTokens(
+        x64Tokens,
+        x64Lex.TokenCount,
+        text,
+        x64Params,
+        x64Members,
+        x64Args,
+        x64Arms,
+        x64Decls,
+        x64Stmts,
+        x64Exprs,
+    );
+
+    var x64Dir = AnalyzeModuleDir(
+        x64Decls,
+        x64Params,
+        x64Members,
+        x64Args,
+        x64Arms,
+        x64Stmts,
+        x64Exprs,
+        text,
+    );
+
+    Assert(x64Lex.UnknownCount == 0);
+    Assert(x64Ast.ErrorCount == 0);
+    Assert(x64Dir.ErrorCount == 0);
+    Assert(CompileToX64Binary(x64Decls, x64Params, x64Members, x64Args, x64Arms, x64Stmts, x64Exprs, text, true, peBin));
+    Assert(CompileToX64Binary(x64Decls, x64Params, x64Members, x64Args, x64Arms, x64Stmts, x64Exprs, text, false, elfBin));
+    Assert(peBin.ByteAt(0) == 77 && peBin.ByteAt(1) == 90);
+    Assert(elfBin.ByteAt(0) == 127 && elfBin.ByteAt(1) == 69 && elfBin.ByteAt(2) == 76 && elfBin.ByteAt(3) == 70);
+    PrintU64("Tier 1 PE32+ bytes", peBin.UsedBytes);
+    PrintU64("Tier 1 ELF64 bytes", elfBin.UsedBytes);
+    PrintStr("[PASS] dekker1 Lex + Parse + DIR + SMT + C23 + Tier-1 x86-64 PE/ELF verified!");
+}
+
+void PrintCliUsage() {
+    PrintStr("=== dekker1 v0.4.0 ===");
+    PrintStr("usage:");
+    PrintStr("  dekker1");
+    PrintStr("  dekker1 check <file.dk>");
+    PrintStr("  dekker1 --explain <code>");
+    PrintStr("  dekker1 context <file.dk>");
+    PrintStr("  dekker1 prove <file.dk> [out.proofs.json]");
+    PrintStr("  dekker1 build <file.dk> <out.c>");
+    PrintStr("  dekker1 build-pkg <dekker.toml> <out.c>");
+    PrintStr("  dekker1 build-pe <file.dk> <out.exe>");
+    PrintStr("  dekker1 build-elf <file.dk> <out>");
+    PrintStr("  dekker1 fmt <file.dk>");
+    PrintStr("  dekker1 fmt --check <file.dk>");
+    PrintStr("  dekker1 doc <file.dk> -o <out_dir_or_file>");
+}
+
+bool FrontEndFailed(u32 unknownCount, u32 parseErrors) {
+    if (unknownCount > 0 || parseErrors > 0) {
+        PrintStr("[ERROR] Lex/parse failed");
+        PrintU64("Unknown tokens", unknownCount);
+        PrintU64("Parse errors", parseErrors);
+        return true;
+    }
+    return false;
+}
+
+i32 RunCliMode(str cmd, str filePath, str outPath) {
+    using var srcBuf = Arena.Scratch(256.KB);
+    if (!ReadSourceFile(filePath, srcBuf)) {
+        PrintStr("[ERROR] Failed to read source file");
+        return 1;
+    }
+    using var text = Text.Init(131_072);
+    using var tokens = Tokens.Init();
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    var lexStats = LexSource(srcBuf.AsStr(), text, tokens);
+    var ast = ParseTokens(
+        tokens,
+        lexStats.TokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+    );
+
+    if (FrontEndFailed(lexStats.UnknownCount, ast.ErrorCount)) {
+        return 1;
+    }
+    using var diags = Diagnostics.Init();
+    var dir = AnalyzeModuleDirWithDiagnostics(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        text,
+        diags,
+    );
+
+    if (StrEq(cmd, "context")) {
+        if (dir.ErrorCount > 0) {
+            PrintStr("[ERROR] Cannot emit context: DIR errors");
+            PrintU64("DIR errors", dir.ErrorCount);
+            return 1;
+        }
+        using var ctxBuf = Arena.Scratch(64.KB);
+        EmitContextSkeleton(decls, params, members, text, ast.Namespace, ctxBuf);
+        PrintStr(ctxBuf.AsStr());
+        return 0;
+    }
+    if (StrEq(cmd, "prove")) {
+        if (dir.ErrorCount > 0) {
+            PrintStr("[ERROR] Cannot prove: DIR errors");
+            PrintU64("DIR errors", dir.ErrorCount);
+            return 1;
+        }
+        var pr = ProveModule(
+            decls,
+            params,
+            members,
+            stmts,
+            exprs,
+            text,
+            ast.PolicyDeterministic,
+            ast.PolicyNoDynGrowth,
+        );
+
+        PrintStr("=== dekker1 v0.4.0 Native Formal Verification Report ===");
+        PrintStr(filePath);
+        PrintStr(text.Get(ast.Namespace));
+        PrintU64("Underflow checks", pr.UnderflowChecks);
+        PrintU64("Overflow checks", pr.OverflowChecks);
+        PrintU64("Claims checked", pr.ClaimCount);
+        PrintU64("Obligations proven", pr.ProvenCount);
+        PrintU64("Obligations failed", pr.FailedCount);
+        if (StrLen(outPath) > 0) {
+            using var proofBuf = Arena.Scratch(32.KB);
+            EmitProofsManifestJson(
+                decls,
+                text,
+                ast.Namespace,
+                ast.PolicyDeterministic,
+                ast.PolicyNoDynGrowth,
+                pr.ProvenCount,
+                pr.FailedCount,
+                proofBuf,
+            );
+
+            if (!WriteOutputFile(outPath, proofBuf.AsStr())) {
+                PrintStr("[ERROR] Failed to write dekker.proofs.json");
+                return 1;
+            }
+        }
+        if (pr.FailedCount > 0) {
+            PrintStr("[FAIL] Formal verification obligations failed!");
+            return 1;
+        }
+        PrintStr("[PASS] VERIFIED natively by dekker1!");
+        return 0;
+    }
+    if (StrEq(cmd, "build-pe") || StrEq(cmd, "build-elf")) {
+        if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0 || dir.ErrorCount > 0) {
+            PrintStr("[ERROR] Cannot emit Tier 1 x86-64 binary: source has lex/parse/DIR errors");
+            return 1;
+        }
+        if (HasNumericConversions(exprs)) {
+            PrintStr("[ERROR] Numeric conversion lowering is not yet supported");
+            return 1;
+        }
+        bool isPe = StrEq(cmd, "build-pe");
+        using var binBuf = Arena.Scratch(256.KB);
+        if (!CompileToX64Binary(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            isPe,
+            binBuf,
+        )) {
+            PrintStr("[ERROR] Tier 1 x86-64 codegen failed");
+            return 1;
+        }
+        if (!WriteBinaryFile(outPath, binBuf)) {
+            PrintStr("[ERROR] Failed to write Tier 1 native executable");
+            return 1;
+        }
+        if (isPe) {
+            PrintStr("=== dekker1 v0.4.0 Tier 1 Direct x86-64 PE32+ Build (Zero C Compiler) ===");
+        } else {
+            PrintStr("=== dekker1 v0.4.0 Tier 1 Direct x86-64 ELF64 Build (Zero C Compiler) ===");
+        }
+        PrintStr(filePath);
+        PrintStr(outPath);
+        PrintU64("Emitted native binary bytes", binBuf.UsedBytes);
+        PrintStr("[PASS] dekker1 emitted runnable x86-64 machine code directly in memory!");
+        return 0;
+    }
+    if (StrEq(cmd, "build")) {
+        if (dir.ErrorCount > 0) {
+            PrintStr("[ERROR] Cannot emit C23: source has DIR errors");
+            PrintU64("DIR errors", dir.ErrorCount);
+            return 1;
+        }
+        using var c23Buf = Arena.Scratch(256.KB);
+        EmitC23Module(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            ast.Namespace,
+            c23Buf,
+        );
+
+        if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
+            PrintStr("[ERROR] Failed to write C23 output file");
+            return 1;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native Build ===");
+        PrintStr(filePath);
+        PrintStr(outPath);
+        PrintU64("Emitted C23 bytes", c23Buf.UsedBytes);
+        PrintStr("[PASS] dekker1 compiled .dk -> C23 natively with zero malloc!");
+        return 0;
+    }
+    PrintStr("=== dekker1 v0.4.0 Native Check (Lex + Parse + DIR) ===");
+    PrintStr(filePath);
+    PrintStr(text.Get(ast.Namespace));
+    PrintU64("Lines scanned", lexStats.LineCount);
+    PrintU64("Tokens lexed", lexStats.TokenCount);
+    PrintU64("AST Decls", ast.DeclCount);
+    PrintU64("AST Stmts", ast.StmtCount);
+    PrintU64("AST Exprs", ast.ExprCount);
+    PrintU64("Parse errors", ast.ErrorCount);
+    if (diags.LiveCount > 0) {
+        using var diagBuf = Arena.Scratch(256.KB);
+        RenderDiagsHuman(diags, text, filePath, srcBuf.AsStr(), diagBuf);
+        PrintStr(diagBuf.AsStr());
+    }
+    PrintU64("DIR errors", dir.ErrorCount);
+    if (dir.ErrorCount > 0) {
+        PrintStr("[ERROR] DIR verification failed");
+        PrintU64("Naming errors", dir.NamingErrors);
+        PrintU64("Capability errors", dir.CapErrors);
+        PrintU64("Duplicate column errors", dir.DupErrors);
+        return 1;
+    }
+    PrintStr("[PASS] dekker1 verified .dk source with zero malloc!");
+    return 0;
+}
+
+[Capability(Fs)]
+i32 RunFmt(str filePath, bool checkOnly) {
+    using var srcBuf = Arena.Scratch(256.KB);
+    if (!ReadSourceFile(filePath, srcBuf)) {
+        PrintStr("[ERROR] Failed to read source file");
+        return 1;
+    }
+    using var text = Text.Init(262_144);
+    using var tokens = Tokens.Init();
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    var lexStats = LexSource(srcBuf.AsStr(), text, tokens);
+    var ast = ParseTokens(
+        tokens,
+        lexStats.TokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+    );
+
+    if (FrontEndFailed(lexStats.UnknownCount, ast.ErrorCount)) {
+        return 1;
+    }
+    using var fmtBuf = Arena.Scratch(512.KB);
+    if (!FormatSource(srcBuf.AsStr(), tokens, lexStats.TokenCount, text, fmtBuf)) {
+        PrintStr("[ERROR] Formatter failed");
+        return 1;
+    }
+    if (checkOnly) {
+        if (!FormattedEquals(srcBuf.AsStr(), fmtBuf.AsStr())) {
+            PrintStr("[ERROR] Needs formatting");
+            PrintStr(filePath);
+            return 1;
+        }
+        PrintStr("OK (formatted)");
+        PrintStr(filePath);
+        return 0;
+    }
+    if (FormattedEquals(srcBuf.AsStr(), fmtBuf.AsStr())) {
+        PrintStr("Unchanged");
+        PrintStr(filePath);
+        return 0;
+    }
+    if (!WriteOutputFile(filePath, fmtBuf.AsStr())) {
+        PrintStr("[ERROR] Failed to write formatted file");
+        return 1;
+    }
+    PrintStr("Formatted");
+    PrintStr(filePath);
+    return 0;
+}
+
+[Capability(Fs)]
+bool WriteDocFile(str outPath, str content) {
+    if (WriteOutputFile(outPath, content)) {
+        return true;
+    }
+    using var alt = Arena.Scratch(4.KB);
+    alt.AppendStr(outPath);
+    u32 n = StrLen(outPath);
+    if (n > 0) {
+        u8 last = StrByteAt(outPath, n - 1);
+        if (last != 47 && last != 92) {
+            alt.AppendByte(92);
+        }
+    }
+    if (WantsHtml(outPath)) {
+        alt.AppendStr("index.html");
+    } else {
+        alt.AppendStr("index.md");
+    }
+    return WriteOutputFile(alt.AsStr(), content);
+}
+
+[Capability(Fs)]
+i32 RunDoc(str filePath, str outPath) {
+    using var srcBuf = Arena.Scratch(256.KB);
+    if (!ReadSourceFile(filePath, srcBuf)) {
+        PrintStr("[ERROR] Failed to read source file");
+        return 1;
+    }
+    using var text = Text.Init(262_144);
+    using var tokens = Tokens.Init();
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    var lexStats = LexSource(srcBuf.AsStr(), text, tokens);
+    var ast = ParseTokens(
+        tokens,
+        lexStats.TokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+    );
+
+    if (FrontEndFailed(lexStats.UnknownCount, ast.ErrorCount)) {
+        return 1;
+    }
+    bool asHtml = WantsHtml(outPath);
+    using var docBuf = Arena.Scratch(512.KB);
+    if (!EmitDocs(
+        srcBuf.AsStr(),
+        filePath,
+        tokens,
+        lexStats.TokenCount,
+        text,
+        decls,
+        params,
+        members,
+        ast.Namespace,
+        docBuf,
+        asHtml,
+    )) {
+        PrintStr("[ERROR] Documentation generator failed");
+        return 1;
+    }
+    if (!WriteDocFile(outPath, docBuf.AsStr())) {
+        PrintStr("[ERROR] Failed to write documentation output");
+        return 1;
+    }
+    PrintStr("=== dekker1 v0.4.0 Native Documentation ===");
+    PrintStr(filePath);
+    PrintStr(outPath);
+    PrintU64("Documented decls", ast.DeclCount);
+    PrintStr("[PASS] dekker1 emitted API documentation");
+    return 0;
+}
+
+i32 Main() {
+    u32 argc = CliArgCount();
+    if (argc == 1) {
+        RunSelfTest();
+        return 0;
+    }
+    var arg1 = CliArgAt(1);
+    if (StrEq(arg1, "--explain") && argc == 3) {
+        using var explainBuf = Arena.Scratch(16.KB);
+        if (!ExplainDiagCode(CliArgAt(2), explainBuf)) {
+            PrintStr("Unknown diagnostic code");
+            return 1;
+        }
+        PrintStr(explainBuf.AsStr());
+        return 0;
+    }
+    if (StrEq(arg1, "check") && argc >= 3) {
+        return RunCliMode("check", CliArgAt(2), "");
+    }
+    if (StrEq(arg1, "context") && argc >= 3) {
+        return RunCliMode("context", CliArgAt(2), "");
+    }
+    if (StrEq(arg1, "prove") && argc >= 3) {
+        if (argc >= 4) {
+            return RunCliMode("prove", CliArgAt(2), CliArgAt(3));
+        }
+        return RunCliMode("prove", CliArgAt(2), "");
+    }
+    if (StrEq(arg1, "build") && argc >= 4) {
+        return RunCliMode("build", CliArgAt(2), CliArgAt(3));
+    }
+    if (StrEq(arg1, "build-pe") && argc >= 4) {
+        return RunCliMode("build-pe", CliArgAt(2), CliArgAt(3));
+    }
+    if (StrEq(arg1, "build-elf") && argc >= 4) {
+        return RunCliMode("build-elf", CliArgAt(2), CliArgAt(3));
+    }
+    if (StrEq(arg1, "build-pkg") && argc >= 4) {
+        return BuildPackage(CliArgAt(2), CliArgAt(3));
+    }
+    if (StrEq(arg1, "fmt") && argc >= 3) {
+        if (StrEq(CliArgAt(2), "--check") && argc >= 4) {
+            return RunFmt(CliArgAt(3), true);
+        }
+        if (argc >= 4 && StrEq(CliArgAt(3), "--check")) {
+            return RunFmt(CliArgAt(2), true);
+        }
+        return RunFmt(CliArgAt(2), false);
+    }
+    if (StrEq(arg1, "doc") && argc >= 3) {
+        str outPath = "";
+        u32 ai = 2;
+        str filePath = "";
+        while (ai < argc) {
+            var a = CliArgAt(ai);
+            if (StrEq(a, "-o") || StrEq(a, "--output")) {
+                if (ai + 1 < argc) {
+                    outPath = CliArgAt(ai + 1);
+                    ai += 2;
+                    continue;
+                }
+            }
+            if (StrLen(filePath) == 0 && StrByteAt(a, 0) != 45) {
+                filePath = a;
+            }
+            ai += 1;
+        }
+        if (StrLen(filePath) == 0 || StrLen(outPath) == 0) {
+            PrintCliUsage();
+            return 1;
+        }
+        return RunDoc(filePath, outPath);
+    }
+    PrintCliUsage();
+    return 1;
+}
+
+claim "DEKKER1-01: Stage 1 native compiler (lex, parse, DIR, C23, self-hosting build-pkg) runs deterministically with zero dynamic heap growth" {
+    verify policy(Dekker1.App, Deterministic && NoDynamicGrowth);
+}

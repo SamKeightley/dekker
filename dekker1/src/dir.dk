@@ -1,0 +1,3088 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Dir;
+
+using Dekker1.Ast;
+using Dekker1.Diag;
+using Dekker1.Token;
+
+struct DirSummary {
+    u32 ErrorCount;
+    u32 NamingErrors;
+    u32 CapErrors;
+    u32 DupErrors;
+    u32 TypeErrors;
+    u32 RegionCount;
+    u32 FnCount;
+}
+
+// Compact type value used by the fail-closed checker.
+// Kind: 0 unknown, 1 void, 2 bool, 3 int, 4 float, 5 str, 6 Text, 7 Arena,
+// 8 TextId, 9 Id, 10 SliceRange, 11 enum, 12 struct, 13 region, 14 cursor,
+// 15 optional, 16 result, 17 int lit, 18 float lit, 19 none.
+struct DirTy {
+    u32 Kind;
+    TextId Name;
+    TextId ErrName;
+    u32 InnerKind;
+}
+
+// Single-slot mutable DIR verification counter region
+[Static]
+region DirCounters[16] {
+    u32 NamingErrors;
+    u32 CapErrors;
+    u32 DupErrors;
+    u32 TypeErrors;
+    u32 RegionCount;
+    u32 FnCount;
+    u32 HasUsings;
+}
+
+// Per-function type-checking context (single live slot)
+[Static]
+region DirFnCtx[16] {
+    u32 LoopDepth;
+    u32 ScopeDepth;
+    u32 RetKind;
+    TextId RetName;
+    TextId RetErrName;
+    u32 RetInnerKind;
+    TextId TypeParam;
+    TextId HasSchema;
+    TextId ImplTarget;
+}
+
+// Lexical bindings for the function currently being checked
+[Static]
+region DirLocals[32_768] {
+    TextId Name;
+    u32 TypeKind;
+    TextId TypeName;
+    TextId ErrName;
+    u32 InnerKind;
+    u32 IsIn;
+    u32 MutableRegion;
+    u32 Depth;
+    u32 Active;
+}
+
+bool IsCamelCaseName(str word) {
+    u32 len = StrLen(word);
+    if (len == 0) {
+        return false;
+    }
+    u8 first = StrByteAt(word, 0);
+    if (len == 1 && first == 95) {
+        return true;
+    }
+    if (first < 97 || first > 122) {
+        return false;
+    }
+    u32 idx = 1;
+    while (idx < len) {
+        if (StrByteAt(word, idx) == 95) {
+            return false;
+        }
+        idx += 1;
+    }
+    return true;
+}
+
+void CheckExprCapabilities(
+    in Exprs exprs,
+    in ArgLinks args,
+    in Text text,
+    u32 exprSlot,
+    u32 hasCapFs,
+    DirCounters dc,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    switch (e.Tag) {
+        case ExprsTag.Call: {
+            if (hasCapFs == 0) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (ce.Tag == ExprsTag.Ident) {
+                        var cname = text.Get(ce.Sym);
+                        if (
+                            StrEq(cname, "FsReadFile")
+                            || StrEq(cname, "FsWriteFile")
+                            || StrEq(cname, "FsWriteArena")
+                        ) {
+                            if (dc.TryGetAt(0, out var st)) {
+                                st.CapErrors += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            CheckExprCapabilities(exprs, args, text, e.CalleeExpr, hasCapFs, dc);
+            u32 curA = e.ArgFirst;
+            while (curA != u32.MaxValue) {
+                if (args.TryGetAt(curA, out var al)) {
+                    CheckExprCapabilities(exprs, args, text, al.ExprSlot, hasCapFs, dc);
+                    curA = al.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.Field: {
+            CheckExprCapabilities(exprs, args, text, e.BaseExpr, hasCapFs, dc);
+        }
+        case ExprsTag.NumericConversion: {
+            CheckExprCapabilities(exprs, args, text, e.ConversionSource, hasCapFs, dc);
+        }
+        case ExprsTag.Unary: {
+            CheckExprCapabilities(exprs, args, text, e.RhsExpr, hasCapFs, dc);
+        }
+        case ExprsTag.Binary: {
+            CheckExprCapabilities(exprs, args, text, e.LhsExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.RhsExpr, hasCapFs, dc);
+        }
+        case ExprsTag.StructLit: {
+            u32 curF = e.FieldFirst;
+            while (curF != u32.MaxValue) {
+                if (args.TryGetAt(curF, out var fl)) {
+                    CheckExprCapabilities(exprs, args, text, fl.ExprSlot, hasCapFs, dc);
+                    curF = fl.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.OkVal: {
+            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc);
+        }
+        case ExprsTag.ErrVal: {
+            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc);
+        }
+        case ExprsTag.TryOp: {
+            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc);
+        }
+        case ExprsTag.IsPat: {
+            CheckExprCapabilities(exprs, args, text, e.ScrutineeExpr, hasCapFs, dc);
+        }
+        case ExprsTag.Query: {
+            CheckExprCapabilities(exprs, args, text, e.SourceExpr, hasCapFs, dc);
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void CheckStmtChain(
+    in Stmts stmts,
+    in Exprs exprs,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Text text,
+    u32 firstStmt,
+    u32 hasCapFs,
+    DirCounters dc,
+) {
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        switch (s.Tag) {
+            case StmtsTag.VarDecl: {
+                if (!IsCamelCaseName(text.Get(s.VarName))) {
+                    if (dc.TryGetAt(0, out var st)) {
+                        st.NamingErrors += 1;
+                    }
+                }
+                CheckExprCapabilities(exprs, args, text, s.InitExpr, hasCapFs, dc);
+            }
+            case StmtsTag.Assign: {
+                CheckExprCapabilities(exprs, args, text, s.TargetExpr, hasCapFs, dc);
+                CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc);
+            }
+            case StmtsTag.ExprStmt: {
+                CheckExprCapabilities(exprs, args, text, s.ExprSlot, hasCapFs, dc);
+            }
+            case StmtsTag.IfStmt: {
+                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.ThenFirst, hasCapFs, dc);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.ElseFirst, hasCapFs, dc);
+            }
+            case StmtsTag.SwitchStmt: {
+                CheckExprCapabilities(exprs, args, text, s.ScrutineeExpr, hasCapFs, dc);
+                u32 curArm = s.ArmFirst;
+                while (curArm != u32.MaxValue) {
+                    if (arms.TryGetAt(curArm, out var arm)) {
+                        CheckStmtChain(stmts, exprs, args, arms, text, arm.BodyFirst, hasCapFs, dc);
+                        curArm = arm.NextArm;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            case StmtsTag.WhileStmt: {
+                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
+            }
+            case StmtsTag.ForStmt: {
+                CheckStmtChain(stmts, exprs, args, arms, text, s.InitStmt, hasCapFs, dc);
+                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.StepStmt, hasCapFs, dc);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
+            }
+            case StmtsTag.ForeachStmt: {
+                if (!IsCamelCaseName(text.Get(s.LoopVar))) {
+                    if (dc.TryGetAt(0, out var st)) {
+                        st.NamingErrors += 1;
+                    }
+                }
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
+            }
+            case StmtsTag.ParallelStmt: {
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
+            }
+            case StmtsTag.ReturnStmt: {
+                CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc);
+            }
+            default: {
+                u32 noop = 0;
+                Assert(noop == 0);
+            }
+        }
+        cur = s.NextStmt;
+    }
+}
+
+void CheckRegionDuplicateCols(in Members members, u32 memberFirst, DirCounters dc) {
+    u32 cur = memberFirst;
+    while (cur != u32.MaxValue) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.IsCase == 0 && m.IsInclude == 0) {
+            u32 other = m.NextMember;
+            while (other != u32.MaxValue) {
+                if (!members.TryGetAt(other, out var om)) {
+                    break;
+                }
+                if (om.IsCase == 0 && om.IsInclude == 0 && om.Name == m.Name) {
+                    if (dc.TryGetAt(0, out var st)) {
+                        st.DupErrors += 1;
+                    }
+                    break;
+                }
+                other = om.NextMember;
+            }
+        }
+
+        cur = m.NextMember;
+    }
+}
+
+void BumpTypeError(DirCounters dc) {
+    if (dc.TryGetAt(0, out var st)) {
+        st.TypeErrors += 1;
+    }
+}
+
+DirTy MakeTy(u32 kind, TextId name) {
+    return DirTy { Kind = kind, Name = name, ErrName = 0, InnerKind = 0 };
+}
+
+DirTy MakeUnknownTy() {
+    return DirTy { Kind = 0, Name = 0, ErrName = 0, InnerKind = 0 };
+}
+
+bool DirTypeEndsOptional(str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return false;
+    }
+    return StrByteAt(s, len - 1) == 63;
+}
+
+bool StrStartsUpper(str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return false;
+    }
+    u8 c = StrByteAt(s, 0);
+    if (c >= 65 && c <= 90) {
+        return true;
+    }
+    return false;
+}
+
+bool StrEndsWithTag(str s) {
+    u32 len = StrLen(s);
+    if (len < 3) {
+        return false;
+    }
+    if (StrByteAt(s, len - 3) != 84) {
+        return false;
+    }
+    if (StrByteAt(s, len - 2) != 97) {
+        return false;
+    }
+    if (StrByteAt(s, len - 1) != 103) {
+        return false;
+    }
+    return true;
+}
+
+bool TypeBaseEq(str a, str b) {
+    u32 i = 0;
+    while (i < 256) {
+        u32 la = StrLen(a);
+        u32 lb = StrLen(b);
+        u8 ca = 0;
+        u8 cb = 0;
+        if (i < la) {
+            ca = StrByteAt(a, i);
+        }
+        if (i < lb) {
+            cb = StrByteAt(b, i);
+        }
+        bool aEnd = false;
+        bool bEnd = false;
+        if (i >= la || ca == 60 || ca == 63) {
+            aEnd = true;
+        }
+        if (i >= lb || cb == 60 || cb == 63) {
+            bEnd = true;
+        }
+        if (aEnd && bEnd) {
+            return true;
+        }
+        if (aEnd || bEnd) {
+            return false;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+bool IsPrimTypeName(str s) {
+    if (TypeBaseEq(s, "void") || TypeBaseEq(s, "bool") || TypeBaseEq(s, "str")) {
+        return true;
+    }
+    if (
+        TypeBaseEq(s, "u8")
+        || TypeBaseEq(s, "byte")
+        || TypeBaseEq(s, "u16")
+        || TypeBaseEq(s, "u32")
+        || TypeBaseEq(s, "u64")
+    ) {
+        return true;
+    }
+    if (
+        TypeBaseEq(s, "i8")
+        || TypeBaseEq(s, "i16")
+        || TypeBaseEq(s, "i32")
+        || TypeBaseEq(s, "i64")
+    ) {
+        return true;
+    }
+    if (TypeBaseEq(s, "f32") || TypeBaseEq(s, "f64")) {
+        return true;
+    }
+    if (TypeBaseEq(s, "Text") || TypeBaseEq(s, "Arena") || TypeBaseEq(s, "TextId")) {
+        return true;
+    }
+    if (TypeBaseEq(s, "Id") || TypeBaseEq(s, "OwnedId") || TypeBaseEq(s, "SliceRange")) {
+        return true;
+    }
+    return false;
+}
+
+bool HasUsingsFlag(DirCounters dc) {
+    if (dc.TryGetAt(0, out var st)) {
+        if (st.HasUsings == 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsDeclaredEnumName(in Decls decls, in Text text, TextId nameSym) {
+    var nameStr = text.Get(nameSym);
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl && d.Name == nameSym) {
+                return true;
+            }
+            if (d.Tag == DeclsTag.RegionDecl && d.IsVariant == 1) {
+                if (StrEqualsDirTag(nameStr, text.Get(d.Name))) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    if (StrEndsWithTag(nameStr)) {
+        return true;
+    }
+    return false;
+}
+
+bool StrEqualsDirTag(str candidate, str baseName) {
+    u32 cLen = StrLen(candidate);
+    u32 bLen = StrLen(baseName);
+    if (cLen != bLen + 3) {
+        return false;
+    }
+    if (
+        StrByteAt(candidate, bLen) != 84
+        || StrByteAt(candidate, bLen + 1) != 97
+        || StrByteAt(candidate, bLen + 2) != 103
+    ) {
+        return false;
+    }
+    u32 idx = 0;
+    while (idx < bLen) {
+        if (StrByteAt(candidate, idx) != StrByteAt(baseName, idx)) {
+            return false;
+        }
+        idx += 1;
+    }
+    return true;
+}
+
+bool IsDeclaredStructName(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.StructDecl && d.Name == nameSym) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+bool IsDeclaredRegionName(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && d.Name == nameSym) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+bool IsDeclaredColumnsName(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ColumnsDecl && d.Name == nameSym) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+u32 FindRegionDeclSlot(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return u32.MaxValue;
+}
+
+u32 FindStructDeclSlot(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.StructDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return u32.MaxValue;
+}
+
+u32 FindColumnsDeclSlotDir(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ColumnsDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return u32.MaxValue;
+}
+
+u32 FindFnDeclSlot(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == 0 && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return u32.MaxValue;
+}
+
+u32 FindPipelineDeclSlot(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.PipelineDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return u32.MaxValue;
+}
+
+u32 FindImplMethodSlot(in Decls decls, TextId targetSym, TextId methodSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == targetSym && d.Name == methodSym) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return u32.MaxValue;
+}
+
+TextId FindRegionNameByBase(in Decls decls, in Text text, str baseName) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                    return d.Name;
+                }
+            }
+        }
+
+        i += 1;
+    }
+    return 0;
+}
+
+TextId FindStructNameByBase(in Decls decls, in Text text, str baseName) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.StructDecl) {
+                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                    return d.Name;
+                }
+            }
+        }
+
+        i += 1;
+    }
+    return 0;
+}
+
+TextId FindEnumNameByBase(in Decls decls, in Text text, str baseName) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl) {
+                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                    return d.Name;
+                }
+            }
+
+            if (d.Tag == DeclsTag.RegionDecl && d.IsVariant == 1) {
+                if (StrEqualsDirTag(baseName, text.Get(d.Name))) {
+                    return d.Name;
+                }
+            }
+        }
+
+        i += 1;
+    }
+    return 0;
+}
+
+bool TypeNameKnown(in Decls decls, in Text text, TextId tySym, TextId typeParam, DirCounters dc) {
+    if (tySym == 0) {
+        return true;
+    }
+    var s = text.Get(tySym);
+    if (IsPrimTypeName(s)) {
+        return true;
+    }
+    if (typeParam != 0 && TypeBaseEq(s, text.Get(typeParam))) {
+        return true;
+    }
+    if (FindRegionNameByBase(decls, text, s) != 0) {
+        return true;
+    }
+    if (FindStructNameByBase(decls, text, s) != 0) {
+        return true;
+    }
+    if (FindEnumNameByBase(decls, text, s) != 0) {
+        return true;
+    }
+    if (StrEndsWithTag(s)) {
+        return true;
+    }
+    u32 colCount = decls.LiveCount;
+    u32 ci = 0;
+    while (ci < colCount) {
+        if (decls.TryGetAt(ci, out var cd)) {
+            if (cd.Tag == DeclsTag.ColumnsDecl && TypeBaseEq(text.Get(cd.Name), s)) {
+                return true;
+            }
+            if (cd.Tag == DeclsTag.InterfaceDecl && TypeBaseEq(text.Get(cd.Name), s)) {
+                return true;
+            }
+        }
+        ci += 1;
+    }
+    if (HasUsingsFlag(dc) && StrStartsUpper(s)) {
+        return true;
+    }
+    return false;
+}
+
+DirTy ResolveTypeSym(in Decls decls, in Text text, TextId tySym, TextId typeParam) {
+    if (tySym == 0) {
+        return MakeUnknownTy();
+    }
+    var s = text.Get(tySym);
+    bool opt = DirTypeEndsOptional(s);
+    DirTy base = MakeUnknownTy();
+    if (TypeBaseEq(s, "void")) {
+        base = MakeTy(1, tySym);
+    } else if (TypeBaseEq(s, "bool")) {
+        base = MakeTy(2, tySym);
+    } else if (TypeBaseEq(s, "str")) {
+        base = MakeTy(5, tySym);
+    } else if (TypeBaseEq(s, "Text")) {
+        base = MakeTy(6, tySym);
+    } else if (TypeBaseEq(s, "Arena")) {
+        base = MakeTy(7, tySym);
+    } else if (TypeBaseEq(s, "TextId")) {
+        base = MakeTy(8, tySym);
+    } else if (TypeBaseEq(s, "Id") || TypeBaseEq(s, "OwnedId")) {
+        base = MakeTy(9, tySym);
+    } else if (TypeBaseEq(s, "SliceRange")) {
+        base = MakeTy(10, tySym);
+    } else if (TypeBaseEq(s, "f32") || TypeBaseEq(s, "f64")) {
+        base = MakeTy(4, tySym);
+    } else if (
+        TypeBaseEq(s, "u8")
+        || TypeBaseEq(s, "byte")
+        || TypeBaseEq(s, "u16")
+        || TypeBaseEq(s, "u32")
+        || TypeBaseEq(s, "u64")
+        || TypeBaseEq(s, "i8")
+        || TypeBaseEq(s, "i16")
+        || TypeBaseEq(s, "i32")
+        || TypeBaseEq(s, "i64")
+    ) {
+        base = MakeTy(3, tySym);
+    } else if (typeParam != 0 && TypeBaseEq(s, text.Get(typeParam))) {
+        base = MakeTy(13, tySym);
+    } else {
+        var rName = FindRegionNameByBase(decls, text, s);
+        if (rName != 0) {
+            base = MakeTy(13, rName);
+        } else {
+            var stName = FindStructNameByBase(decls, text, s);
+            if (stName != 0) {
+                base = MakeTy(12, stName);
+            } else {
+                var eName = FindEnumNameByBase(decls, text, s);
+                if (eName != 0 || StrEndsWithTag(s)) {
+                    base = MakeTy(11, tySym);
+                } else if (StrStartsUpper(s)) {
+                    base = MakeTy(13, tySym);
+                } else {
+                    base = MakeUnknownTy();
+                }
+            }
+        }
+    }
+    if (opt) {
+        DirTy o = MakeTy(15, tySym);
+        o.InnerKind = base.Kind;
+        o.ErrName = base.Name;
+        return o;
+    }
+    return base;
+}
+
+DirTy ResolveFnRetTy(in Decls decls, in Text text, TextId retTy, TextId retErr, TextId typeParam) {
+    DirTy okTy = ResolveTypeSym(decls, text, retTy, typeParam);
+    if (retErr != 0) {
+        DirTy r = MakeTy(16, retTy);
+        r.InnerKind = okTy.Kind;
+        r.ErrName = retErr;
+        return r;
+    }
+    return okTy;
+}
+
+bool KindIsUnknown(u32 kind) {
+    return kind == 0;
+}
+
+bool KindIsIntish(u32 kind) {
+    if (kind == 3 || kind == 8 || kind == 9 || kind == 11 || kind == 17) {
+        return true;
+    }
+    return false;
+}
+
+bool KindIsNumeric(u32 kind) {
+    if (KindIsIntish(kind) || kind == 4 || kind == 18) {
+        return true;
+    }
+    return false;
+}
+
+bool TypesCompatible(in Text text, DirTy expected, DirTy found) {
+    if (KindIsUnknown(expected.Kind) || KindIsUnknown(found.Kind)) {
+        return true;
+    }
+    if (expected.Kind == 15) {
+        if (found.Kind == 19) {
+            return true;
+        }
+        if (found.Kind == 15) {
+            if (expected.InnerKind == 0 || found.InnerKind == 0) {
+                return true;
+            }
+            DirTy eInner = MakeTy(expected.InnerKind, expected.ErrName);
+            DirTy fInner = MakeTy(found.InnerKind, found.ErrName);
+            return TypesCompatible(text, eInner, fInner);
+        }
+        DirTy inner = MakeTy(expected.InnerKind, expected.ErrName);
+        if (expected.InnerKind == 0) {
+            return true;
+        }
+        return TypesCompatible(text, inner, found);
+    }
+    if (found.Kind == 19 || found.Kind == 15) {
+        return false;
+    }
+    if (expected.Kind == found.Kind) {
+        if (
+            expected.Kind == 11
+            || expected.Kind == 12
+            || expected.Kind == 13
+            || expected.Kind == 14
+        ) {
+            if (expected.Name == 0 || found.Name == 0) {
+                return true;
+            }
+            return TypeBaseEq(text.Get(expected.Name), text.Get(found.Name));
+        }
+
+        if (expected.Kind == 16) {
+            return true;
+        }
+        return true;
+    }
+    if (
+        expected.Kind == 3
+        && (found.Kind == 17 || found.Kind == 11 || found.Kind == 8 || found.Kind == 9)
+    ) {
+        return true;
+    }
+    if (expected.Kind == 11 && (found.Kind == 17 || found.Kind == 3)) {
+        return true;
+    }
+    if ((expected.Kind == 8 || expected.Kind == 9) && (found.Kind == 17 || found.Kind == 3)) {
+        return true;
+    }
+    if (expected.Kind == 4 && (found.Kind == 18 || found.Kind == 17 || found.Kind == 3)) {
+        return true;
+    }
+    if (expected.Kind == 16 && found.Kind == 16) {
+        return true;
+    }
+    if (expected.Kind == 13 && found.Kind == 13) {
+        return true;
+    }
+    return false;
+}
+
+u32 CtxScopeDepth(DirFnCtx ctx) {
+    if (ctx.TryGetAt(0, out var st)) {
+        return st.ScopeDepth;
+    }
+
+    return 1;
+}
+
+void PushScope(DirFnCtx ctx) {
+    if (ctx.TryGetAt(0, out var st)) {
+        st.ScopeDepth += 1;
+    }
+}
+
+void PopScope(DirFnCtx ctx, DirLocals locals) {
+    u32 depth = CtxScopeDepth(ctx);
+    u32 n = locals.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            if (loc.Active == 1 && loc.Depth == depth) {
+                loc.Active = 0;
+            }
+        }
+        i += 1;
+    }
+    if (ctx.TryGetAt(0, out var st)) {
+        if (st.ScopeDepth > 0) {
+            st.ScopeDepth = st.ScopeDepth - 1;
+        }
+    }
+}
+
+void BindLocal(DirLocals locals, DirFnCtx ctx, TextId name, DirTy ty, u32 isIn, u32 mutableRegion) {
+    var id = locals.Spawn();
+    if (locals.TryGet(id, out var loc)) {
+        loc.Name = name;
+        loc.TypeKind = ty.Kind;
+        loc.TypeName = ty.Name;
+        loc.ErrName = ty.ErrName;
+        loc.InnerKind = ty.InnerKind;
+        loc.IsIn = isIn;
+        loc.MutableRegion = mutableRegion;
+        loc.Depth = CtxScopeDepth(ctx);
+        loc.Active = 1;
+    }
+}
+
+u32 FindLocalSlot(in DirLocals locals, TextId name) {
+    u32 n = locals.LiveCount;
+    u32 found = u32.MaxValue;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            if (loc.Active == 1 && loc.Name == name) {
+                found = i;
+            }
+        }
+        i += 1;
+    }
+    return found;
+}
+
+DirTy LocalTyAt(in DirLocals locals, u32 localIdx) {
+    if (locals.TryGetAt(localIdx, out var loc)) {
+        DirTy t = MakeTy(loc.TypeKind, loc.TypeName);
+        t.ErrName = loc.ErrName;
+        t.InnerKind = loc.InnerKind;
+        return t;
+    }
+    return MakeUnknownTy();
+}
+
+void ClearLocals(DirLocals locals) {
+    u32 n = locals.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            loc.Active = 0;
+        }
+        i += 1;
+    }
+}
+
+TextId LookupRegionColTypeName(
+    in Decls decls,
+    in Members members,
+    TextId regionSym,
+    TextId colSym,
+) {
+    u32 declIdx = FindRegionDeclSlot(decls, regionSym);
+    if (declIdx == u32.MaxValue) {
+        return 0;
+    }
+    if (!decls.TryGetAt(declIdx, out var d)) {
+        return 0;
+    }
+    u32 curM = d.MemberFirst;
+    while (curM != u32.MaxValue) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 sch = FindColumnsDeclSlotDir(decls, m.Name);
+            if (sch != u32.MaxValue) {
+                if (decls.TryGetAt(sch, out var sd)) {
+                    u32 curS = sd.MemberFirst;
+                    while (curS != u32.MaxValue) {
+                        if (members.TryGetAt(curS, out var sm)) {
+                            if (sm.Name == colSym) {
+                                return sm.TypeName;
+                            }
+
+                            curS = sm.NextMember;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (m.IsCase == 0 && m.Name == colSym) {
+            return m.TypeName;
+        }
+
+        curM = m.NextMember;
+    }
+
+    return 0;
+}
+
+TextId LookupStructFieldTypeName(
+    in Decls decls,
+    in Members members,
+    TextId structSym,
+    TextId fieldSym,
+) {
+    u32 declIdx = FindStructDeclSlot(decls, structSym);
+    if (declIdx == u32.MaxValue) {
+        return 0;
+    }
+    if (!decls.TryGetAt(declIdx, out var d)) {
+        return 0;
+    }
+    u32 curF = d.MemberFirst;
+    while (curF != u32.MaxValue) {
+        if (members.TryGetAt(curF, out var f)) {
+            if (f.Name == fieldSym) {
+                return f.TypeName;
+            }
+
+            curF = f.NextMember;
+        } else {
+            break;
+        }
+    }
+    return 0;
+}
+
+u32 GetArgExprAtDir(in ArgLinks args, u32 head, u32 targetIdx) {
+    u32 cur = head;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (args.TryGetAt(cur, out var al)) {
+            if (idx == targetIdx) {
+                return al.ExprSlot;
+            }
+
+            idx += 1;
+            cur = al.NextArg;
+        } else {
+            break;
+        }
+    }
+    return u32.MaxValue;
+}
+
+u32 CountArgLinks(in ArgLinks args, u32 head) {
+    u32 n = 0;
+    u32 cur = head;
+    while (cur != u32.MaxValue) {
+        n += 1;
+        if (args.TryGetAt(cur, out var al)) {
+            cur = al.NextArg;
+        } else {
+            break;
+        }
+    }
+    return n;
+}
+
+bool IsBuiltinName(str name) {
+    if (
+        StrEq(name, "PrintStr")
+        || StrEq(name, "PrintU64")
+        || StrEq(name, "PrintI64")
+        || StrEq(name, "PrintF32")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(name, "Assert")
+        || StrEq(name, "StrLen")
+        || StrEq(name, "StrByteAt")
+        || StrEq(name, "StrEq")
+    ) {
+        return true;
+    }
+    if (StrEq(name, "FsReadFile") || StrEq(name, "FsWriteFile") || StrEq(name, "FsWriteArena")) {
+        return true;
+    }
+    if (StrEq(name, "CliArgCount") || StrEq(name, "CliArgAt")) {
+        return true;
+    }
+    return false;
+}
+
+DirTy BuiltinReturnTy(str name, u32 argc, DirCounters dc) {
+    if (StrEq(name, "PrintStr") && argc == 1) {
+        return MakeTy(1, 0);
+    }
+    if (
+        (StrEq(name, "PrintU64") || StrEq(name, "PrintI64") || StrEq(name, "PrintF32"))
+        && argc == 2
+    ) {
+        return MakeTy(1, 0);
+    }
+    if (StrEq(name, "Assert") && argc == 1) {
+        return MakeTy(1, 0);
+    }
+    if (StrEq(name, "StrLen") && argc == 1) {
+        return MakeTy(3, 0);
+    }
+    if (StrEq(name, "StrByteAt") && argc == 2) {
+        return MakeTy(3, 0);
+    }
+    if (StrEq(name, "StrEq") && argc == 2) {
+        return MakeTy(2, 0);
+    }
+    if (
+        (StrEq(name, "FsReadFile") || StrEq(name, "FsWriteFile") || StrEq(name, "FsWriteArena"))
+        && argc == 2
+    ) {
+        return MakeTy(2, 0);
+    }
+    if (StrEq(name, "CliArgCount") && argc == 0) {
+        return MakeTy(3, 0);
+    }
+    if (StrEq(name, "CliArgAt") && argc == 1) {
+        return MakeTy(5, 0);
+    }
+    if (IsBuiltinName(name)) {
+        BumpTypeError(dc);
+        return MakeUnknownTy();
+    }
+    return MakeTy(99, 0);
+}
+
+bool IsMutatingMethod(str method) {
+    if (
+        StrEq(method, "Destroy")
+        || StrEq(method, "Spawn")
+        || StrEq(method, "Intern")
+        || StrEq(method, "InternSlice")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(method, "AppendByte")
+        || StrEq(method, "AppendStr")
+        || StrEq(method, "AppendU64")
+        || StrEq(method, "Reset")
+    ) {
+        return true;
+    }
+    if (StrEq(method, "SetByte") || StrEq(method, "PushU64") || StrEq(method, "AllocBytes")) {
+        return true;
+    }
+    return false;
+}
+
+TextId FindTextIdByStr(in Text text, str word) {
+    u32 n = text.Count;
+    TextId i = 1;
+    u32 idx = 1;
+    while (idx <= n) {
+        if (StrEq(text.Get(i), word)) {
+            return i;
+        }
+        i += 1;
+        idx += 1;
+    }
+    return 0;
+}
+
+bool StmtChainReturns(in Stmts stmts, in SwitchArms arms, u32 firstStmt) {
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if (
+            s.Tag == StmtsTag.ReturnStmt
+            || s.Tag == StmtsTag.BreakStmt
+            || s.Tag == StmtsTag.ContinueStmt
+        ) {
+            return true;
+        }
+        if (s.Tag == StmtsTag.IfStmt && s.ElseFirst != u32.MaxValue) {
+            if (
+                StmtChainReturns(stmts, arms, s.ThenFirst)
+                && StmtChainReturns(stmts, arms, s.ElseFirst)
+            ) {
+                return true;
+            }
+        }
+        if (s.Tag == StmtsTag.SwitchStmt && s.ArmFirst != u32.MaxValue) {
+            bool allRet = true;
+            u32 armCount = 0;
+            u32 curArm = s.ArmFirst;
+            while (curArm != u32.MaxValue) {
+                if (arms.TryGetAt(curArm, out var arm)) {
+                    armCount += 1;
+                    if (!StmtChainReturns(stmts, arms, arm.BodyFirst)) {
+                        allRet = false;
+                    }
+                    curArm = arm.NextArm;
+                } else {
+                    break;
+                }
+            }
+            if (armCount > 0 && allRet) {
+                return true;
+            }
+        }
+        cur = s.NextStmt;
+    }
+
+    return false;
+}
+
+u32 ExtractTryGetOut(in Exprs exprs, in ArgLinks args, in Text text, u32 condExpr, DirCounters dc) {
+    u32 inner = condExpr;
+    if (!exprs.TryGetAt(condExpr, out var ce)) {
+        return u32.MaxValue;
+    }
+
+    if (ce.Tag == ExprsTag.Unary && ce.OpKind == TokenKind.Bang) {
+        inner = ce.RhsExpr;
+    }
+
+    if (!exprs.TryGetAt(inner, out var ie)) {
+        return u32.MaxValue;
+    }
+
+    if (ie.Tag != ExprsTag.Call) {
+        return u32.MaxValue;
+    }
+
+    if (!exprs.TryGetAt(ie.CalleeExpr, out var cal)) {
+        return u32.MaxValue;
+    }
+
+    if (cal.Tag != ExprsTag.Field) {
+        return u32.MaxValue;
+    }
+
+    var method = text.Get(cal.FieldName);
+    if (!StrEq(method, "TryGet") && !StrEq(method, "TryGetAt")) {
+        return u32.MaxValue;
+    }
+
+    if (ie.ArgCount < 2) {
+        return u32.MaxValue;
+    }
+
+    u32 outE = GetArgExprAtDir(args, ie.ArgFirst, 1);
+    if (outE == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+
+    if (exprs.TryGetAt(outE, out var oe)) {
+        if (oe.Tag == ExprsTag.OutVar) {
+            return outE;
+        }
+    }
+    if (dc.TryGetAt(0, out var stKeep)) {
+        if (stKeep.TypeErrors > 0) {
+            return u32.MaxValue;
+        }
+    }
+
+    return u32.MaxValue;
+}
+
+bool TryGetIsNegated(in Exprs exprs, u32 condExpr) {
+    if (exprs.TryGetAt(condExpr, out var ce)) {
+        if (ce.Tag == ExprsTag.Unary && ce.OpKind == TokenKind.Bang) {
+            return true;
+        }
+    }
+    return false;
+}
+
+TextId TryGetRegionVar(in Exprs exprs, u32 condExpr) {
+    u32 inner = condExpr;
+    if (exprs.TryGetAt(condExpr, out var ce)) {
+        if (ce.Tag == ExprsTag.Unary && ce.OpKind == TokenKind.Bang) {
+            inner = ce.RhsExpr;
+        }
+    }
+
+    if (exprs.TryGetAt(inner, out var ie)) {
+        if (ie.Tag == ExprsTag.Call) {
+            if (exprs.TryGetAt(ie.CalleeExpr, out var cal)) {
+                if (cal.Tag == ExprsTag.Field) {
+                    if (exprs.TryGetAt(cal.BaseExpr, out var be)) {
+                        if (be.Tag == ExprsTag.Ident) {
+                            return be.Sym;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+DirTy CheckCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Exprs exprs,
+    in Text text,
+    u32 exprSlot,
+    DirLocals locals,
+    DirFnCtx ctx,
+    DirCounters dc,
+) {
+    if (!exprs.TryGetAt(exprSlot, out var callE)) {
+        return MakeUnknownTy();
+    }
+    u32 argc = callE.ArgCount;
+    u32 curA = callE.ArgFirst;
+    while (curA != u32.MaxValue) {
+        if (args.TryGetAt(curA, out var al)) {
+            if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                if (ae.Tag != ExprsTag.OutVar) {
+                    CheckExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        exprs,
+                        text,
+                        al.ExprSlot,
+                        locals,
+                        ctx,
+                        dc,
+                    );
+                }
+            }
+
+            curA = al.NextArg;
+        } else {
+            break;
+        }
+    }
+    if (!exprs.TryGetAt(callE.CalleeExpr, out var callee)) {
+        return MakeUnknownTy();
+    }
+    if (callee.Tag == ExprsTag.Field) {
+        var method = text.Get(callee.FieldName);
+        DirTy recv = MakeUnknownTy();
+        bool recvIsTypeName = false;
+        TextId recvTypeName = 0;
+        if (exprs.TryGetAt(callee.BaseExpr, out var baseE)) {
+            if (baseE.Tag == ExprsTag.Ident) {
+                var bname = text.Get(baseE.Sym);
+                if (FindLocalSlot(locals, baseE.Sym) == u32.MaxValue) {
+                    if (
+                        StrEq(bname, "Text")
+                        || StrEq(bname, "Arena")
+                        || StrEq(bname, "SliceRange")
+                        || IsDeclaredRegionName(decls, baseE.Sym)
+                        || (HasUsingsFlag(dc) && StrStartsUpper(bname))
+                    ) {
+                        recvIsTypeName = true;
+                        recvTypeName = baseE.Sym;
+                    }
+                }
+            }
+        }
+
+        if (!recvIsTypeName) {
+            recv = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                callee.BaseExpr,
+                locals,
+                ctx,
+                dc,
+            );
+        }
+
+        if (recvIsTypeName) {
+            var tn = text.Get(recvTypeName);
+            if (StrEq(tn, "Text") && StrEq(method, "Init")) {
+                return MakeTy(6, recvTypeName);
+            }
+            if (StrEq(tn, "Arena") && StrEq(method, "Scratch")) {
+                return MakeTy(7, recvTypeName);
+            }
+            if (StrEq(tn, "SliceRange") && StrEq(method, "New")) {
+                return MakeTy(10, recvTypeName);
+            }
+            if (StrEq(method, "Init")) {
+                if (IsDeclaredRegionName(decls, recvTypeName) || HasUsingsFlag(dc)) {
+                    return MakeTy(13, recvTypeName);
+                }
+            }
+            return MakeUnknownTy();
+        }
+        if (recv.Kind == 13 || recv.Kind == 0) {
+            if (StrEq(method, "Init")) {
+                return MakeTy(13, recv.Name);
+            }
+
+            if (StrEq(method, "Spawn")) {
+                return MakeTy(9, recv.Name);
+            }
+
+            if (StrEq(method, "Destroy")) {
+                if (exprs.TryGetAt(callee.BaseExpr, out var rb)) {
+                    if (rb.Tag == ExprsTag.Ident) {
+                        u32 ls = FindLocalSlot(locals, rb.Sym);
+                        if (ls != u32.MaxValue) {
+                            if (locals.TryGetAt(ls, out var loc)) {
+                                if (loc.IsIn == 1 || loc.MutableRegion == 0) {
+                                    BumpTypeError(dc);
+                                }
+                            }
+                        }
+                    }
+                }
+                return MakeTy(1, 0);
+            }
+            if (StrEq(method, "TryGet") || StrEq(method, "TryGetAt")) {
+                if (argc != 2) {
+                    BumpTypeError(dc);
+                }
+                return MakeTy(2, 0);
+            }
+            if (recv.Kind == 13 && recv.Name != 0) {
+                u32 implSlot = FindImplMethodSlot(decls, recv.Name, callee.FieldName);
+                if (implSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(implSlot, out var im)) {
+                        return ResolveFnRetTy(decls, text, im.RetType, im.RetErrType, im.TypeParam);
+                    }
+                }
+
+                if (
+                    recv.Kind == 13
+                    && IsDeclaredRegionName(decls, recv.Name)
+                    && !HasUsingsFlag(dc)
+                ) {
+                    BumpTypeError(dc);
+                    return MakeUnknownTy();
+                }
+            }
+            return MakeUnknownTy();
+        }
+        if (recv.Kind == 6) {
+            if (StrEq(method, "Intern") || StrEq(method, "InternSlice")) {
+                return MakeTy(8, 0);
+            }
+            if (StrEq(method, "Get")) {
+                return MakeTy(5, 0);
+            }
+            if (StrEq(method, "Len")) {
+                return MakeTy(3, 0);
+            }
+            BumpTypeError(dc);
+            return MakeUnknownTy();
+        }
+        if (recv.Kind == 7) {
+            if (StrEq(method, "PushU64") || StrEq(method, "AllocBytes")) {
+                return MakeTy(3, 0);
+            }
+            if (StrEq(method, "GetU64")) {
+                return MakeTy(3, 0);
+            }
+            if (StrEq(method, "ByteAt")) {
+                return MakeTy(3, 0);
+            }
+            if (StrEq(method, "AsStr")) {
+                return MakeTy(5, 0);
+            }
+            if (
+                StrEq(method, "AppendByte")
+                || StrEq(method, "SetByte")
+                || StrEq(method, "AppendStr")
+                || StrEq(method, "AppendU64")
+                || StrEq(method, "Reset")
+            ) {
+                return MakeTy(1, 0);
+            }
+            BumpTypeError(dc);
+            return MakeUnknownTy();
+        }
+        if (IsMutatingMethod(method)) {
+            if (exprs.TryGetAt(callee.BaseExpr, out var mb)) {
+                if (mb.Tag == ExprsTag.Ident) {
+                    u32 ls2 = FindLocalSlot(locals, mb.Sym);
+                    if (ls2 != u32.MaxValue) {
+                        if (locals.TryGetAt(ls2, out var loc2)) {
+                            if (loc2.IsIn == 1) {
+                                BumpTypeError(dc);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return MakeUnknownTy();
+    }
+    if (callee.Tag == ExprsTag.Ident) {
+        var fname = text.Get(callee.Sym);
+        u32 fnSlot = FindFnDeclSlot(decls, callee.Sym);
+        if (fnSlot == u32.MaxValue) {
+            fnSlot = FindPipelineDeclSlot(decls, callee.Sym);
+        }
+
+        if (fnSlot != u32.MaxValue) {
+            if (decls.TryGetAt(fnSlot, out var fd)) {
+                u32 expect = fd.ParamCount;
+                if (fd.Tag == DeclsTag.PipelineDecl) {
+                    expect = fd.ParamCount;
+                }
+
+                if (argc != expect) {
+                    BumpTypeError(dc);
+                } else {
+                    u32 pCur = fd.ParamFirst;
+                    u32 ai = 0;
+                    while (pCur != u32.MaxValue && ai < argc) {
+                        if (params.TryGetAt(pCur, out var p)) {
+                            u32 aExpr = GetArgExprAtDir(args, callE.ArgFirst, ai);
+                            DirTy argTy = CheckExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                exprs,
+                                text,
+                                aExpr,
+                                locals,
+                                ctx,
+                                dc,
+                            );
+
+                            DirTy pt = ResolveTypeSym(decls, text, p.TypeName, fd.TypeParam);
+                            if (!TypesCompatible(text, pt, argTy)) {
+                                BumpTypeError(dc);
+                            }
+                            pCur = p.NextParam;
+                            ai += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if (fd.Tag == DeclsTag.PipelineDecl) {
+                    return MakeTy(1, 0);
+                }
+                return ResolveFnRetTy(decls, text, fd.RetType, fd.RetErrType, fd.TypeParam);
+            }
+        }
+
+        DirTy bret = BuiltinReturnTy(fname, argc, dc);
+        if (bret.Kind != 99) {
+            return bret;
+        }
+        if (HasUsingsFlag(dc) && StrStartsUpper(fname)) {
+            return MakeUnknownTy();
+        }
+        BumpTypeError(dc);
+        return MakeUnknownTy();
+    }
+    CheckExpr(decls, params, members, args, exprs, text, callE.CalleeExpr, locals, ctx, dc);
+    return MakeUnknownTy();
+}
+
+DirTy CheckExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Exprs exprs,
+    in Text text,
+    u32 exprSlot,
+    DirLocals locals,
+    DirFnCtx ctx,
+    DirCounters dc,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return MakeUnknownTy();
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return MakeUnknownTy();
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            return MakeTy(17, 0);
+        }
+        case ExprsTag.FloatLit: {
+            return MakeTy(18, 0);
+        }
+        case ExprsTag.StrLit: {
+            return MakeTy(5, 0);
+        }
+        case ExprsTag.BoolLit: {
+            return MakeTy(2, 0);
+        }
+        case ExprsTag.Ident: {
+            var name = text.Get(e.Sym);
+            if (StrEq(name, "none")) {
+                return MakeTy(19, 0);
+            }
+            u32 ls = FindLocalSlot(locals, e.Sym);
+            if (ls != u32.MaxValue) {
+                return LocalTyAt(locals, ls);
+            }
+            if (StrEq(name, "Text")) {
+                return MakeTy(6, e.Sym);
+            }
+
+            if (StrEq(name, "Arena")) {
+                return MakeTy(7, e.Sym);
+            }
+
+            if (StrEq(name, "SliceRange") || StrEq(name, "self")) {
+                if (StrEq(name, "self")) {
+                    u32 ss = FindLocalSlot(locals, e.Sym);
+                    if (ss != u32.MaxValue) {
+                        return LocalTyAt(locals, ss);
+                    }
+                }
+                return MakeUnknownTy();
+            }
+            if (
+                FindFnDeclSlot(decls, e.Sym) != u32.MaxValue
+                || FindPipelineDeclSlot(decls, e.Sym) != u32.MaxValue
+            ) {
+                return MakeUnknownTy();
+            }
+            if (IsBuiltinName(name)) {
+                return MakeUnknownTy();
+            }
+            if (
+                IsPrimTypeName(name)
+                || IsDeclaredRegionName(decls, e.Sym)
+                || IsDeclaredStructName(decls, e.Sym)
+                || IsDeclaredEnumName(decls, text, e.Sym)
+            ) {
+                return MakeUnknownTy();
+            }
+            if (HasUsingsFlag(dc) && StrStartsUpper(name)) {
+                return MakeUnknownTy();
+            }
+            BumpTypeError(dc);
+            return MakeUnknownTy();
+        }
+        case ExprsTag.OutVar: {
+            return MakeUnknownTy();
+        }
+        case ExprsTag.Field: {
+            var fname = text.Get(e.FieldName);
+            if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                if (be.Tag == ExprsTag.Ident) {
+                    if (FindLocalSlot(locals, be.Sym) == u32.MaxValue) {
+                        if (
+                            IsDeclaredEnumName(decls, text, be.Sym)
+                            || StrEndsWithTag(text.Get(be.Sym))
+                        ) {
+                            return MakeTy(11, be.Sym);
+                        }
+
+                        if (StrEq(fname, "MaxValue") || StrEq(fname, "KB") || StrEq(fname, "MB")) {
+                            return MakeTy(17, 0);
+                        }
+                    }
+                }
+                if (be.Tag == ExprsTag.IntLit) {
+                    if (StrEq(fname, "KB") || StrEq(fname, "MB")) {
+                        return MakeTy(3, 0);
+                    }
+                }
+            }
+            DirTy bty = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.BaseExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (bty.Kind == 14) {
+                if (StrEq(fname, "Tag")) {
+                    return MakeTy(11, bty.Name);
+                }
+
+                if (StrEq(fname, "Slot")) {
+                    return MakeTy(3, 0);
+                }
+                if (bty.Name != 0) {
+                    TextId colTy = LookupRegionColTypeName(decls, members, bty.Name, e.FieldName);
+                    if (colTy != 0) {
+                        TextId tp = 0;
+                        if (ctx.TryGetAt(0, out var cst)) {
+                            tp = cst.TypeParam;
+                        }
+
+                        return ResolveTypeSym(decls, text, colTy, tp);
+                    }
+                    if (ctx.TryGetAt(0, out var hst)) {
+                        if (hst.HasSchema != 0) {
+                            u32 sch = FindColumnsDeclSlotDir(decls, hst.HasSchema);
+                            if (sch != u32.MaxValue) {
+                                if (decls.TryGetAt(sch, out var sd)) {
+                                    u32 curS = sd.MemberFirst;
+                                    while (curS != u32.MaxValue) {
+                                        if (members.TryGetAt(curS, out var sm)) {
+                                            if (sm.Name == e.FieldName) {
+                                                return ResolveTypeSym(
+                                                    decls,
+                                                    text,
+                                                    sm.TypeName,
+                                                    hst.TypeParam,
+                                                );
+                                            }
+
+                                            curS = sm.NextMember;
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (IsDeclaredRegionName(decls, bty.Name) && !HasUsingsFlag(dc)) {
+                        BumpTypeError(dc);
+                    }
+                }
+                return MakeUnknownTy();
+            }
+            if (bty.Kind == 12) {
+                TextId fty = LookupStructFieldTypeName(decls, members, bty.Name, e.FieldName);
+                if (fty != 0) {
+                    TextId tp2 = 0;
+                    if (ctx.TryGetAt(0, out var cst2)) {
+                        tp2 = cst2.TypeParam;
+                    }
+
+                    return ResolveTypeSym(decls, text, fty, tp2);
+                }
+                if (IsDeclaredStructName(decls, bty.Name) && !HasUsingsFlag(dc)) {
+                    BumpTypeError(dc);
+                }
+                return MakeUnknownTy();
+            }
+            if (bty.Kind == 13 && StrEq(fname, "LiveCount")) {
+                return MakeTy(3, 0);
+            }
+            if (bty.Kind == 6 && (StrEq(fname, "Count"))) {
+                return MakeTy(3, 0);
+            }
+            if (bty.Kind == 7 && (StrEq(fname, "UsedBytes") || StrEq(fname, "CapacityBytes"))) {
+                return MakeTy(3, 0);
+            }
+            if ((bty.Kind == 9 || bty.Kind == 3 || bty.Kind == 17) && StrEq(fname, "Slot")) {
+                return MakeTy(3, 0);
+            }
+            if (bty.Kind == 10 && (StrEq(fname, "Offset") || StrEq(fname, "Len"))) {
+                return MakeTy(3, 0);
+            }
+            return MakeUnknownTy();
+        }
+        case ExprsTag.Call: {
+            return CheckCall(decls, params, members, args, exprs, text, exprSlot, locals, ctx, dc);
+        }
+        case ExprsTag.NumericConversion: {
+            DirTy source = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.ConversionSource,
+                locals,
+                ctx,
+                dc,
+            );
+
+            DirTy target = ResolveTypeSym(decls, text, e.ConversionTarget, 0);
+            if (
+                (source.Kind != 3 && source.Kind != 4 && source.Kind != 17 && source.Kind != 18)
+                || (target.Kind != 3 && target.Kind != 4)
+            ) {
+                BumpTypeError(dc);
+                return MakeUnknownTy();
+            }
+            if (e.ConversionKind == 2) {
+                DirTy optional = MakeTy(15, e.ConversionTarget);
+                optional.InnerKind = target.Kind;
+                optional.ErrName = target.Name;
+                return optional;
+            }
+            return target;
+        }
+        case ExprsTag.Unary: {
+            DirTy rt = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.RhsExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (e.OpKind == TokenKind.Bang) {
+                return MakeTy(2, 0);
+            }
+            return rt;
+        }
+        case ExprsTag.Binary: {
+            DirTy lt = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.LhsExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            DirTy rt = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.RhsExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (e.OpKind == TokenKind.Coalesce) {
+                if (lt.Kind == 15) {
+                    DirTy inner = MakeTy(lt.InnerKind, lt.ErrName);
+                    if (lt.InnerKind != 0 && !TypesCompatible(text, inner, rt) && rt.Kind != 15) {
+                        BumpTypeError(dc);
+                    }
+                    if (lt.InnerKind == 0) {
+                        return rt;
+                    }
+                    return inner;
+                }
+                if (lt.Kind == 0) {
+                    return rt;
+                }
+                BumpTypeError(dc);
+                return lt;
+            }
+            if (
+                e.OpKind == TokenKind.EqEq
+                || e.OpKind == TokenKind.NotEq
+                || e.OpKind == TokenKind.Le
+                || e.OpKind == TokenKind.Ge
+                || e.OpKind == TokenKind.AndAnd
+                || e.OpKind == TokenKind.OrOr
+                || e.OpKind == TokenKind.LAngle
+                || e.OpKind == TokenKind.RAngle
+            ) {
+                return MakeTy(2, 0);
+            }
+            if (e.OpKind == TokenKind.LBracket) {
+                return MakeTy(2, 0);
+            }
+            if (lt.Kind == 4 || lt.Kind == 18 || rt.Kind == 4 || rt.Kind == 18) {
+                return MakeTy(4, 0);
+            }
+            if (lt.Kind == 3) {
+                return lt;
+            }
+            if (rt.Kind == 3) {
+                return rt;
+            }
+            return MakeTy(17, 0);
+        }
+        case ExprsTag.StructLit: {
+            if (
+                !IsDeclaredStructName(decls, e.TypeName)
+                && !(HasUsingsFlag(dc) && StrStartsUpper(text.Get(e.TypeName)))
+            ) {
+                BumpTypeError(dc);
+            }
+            u32 curF = e.FieldFirst;
+            while (curF != u32.MaxValue) {
+                if (args.TryGetAt(curF, out var fl)) {
+                    DirTy vt = CheckExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        exprs,
+                        text,
+                        fl.ExprSlot,
+                        locals,
+                        ctx,
+                        dc,
+                    );
+
+                    TextId fty = LookupStructFieldTypeName(
+                        decls,
+                        members,
+                        e.TypeName,
+                        fl.FieldName,
+                    );
+
+                    if (fty != 0) {
+                        DirTy ft = ResolveTypeSym(decls, text, fty, 0);
+                        if (!TypesCompatible(text, ft, vt)) {
+                            BumpTypeError(dc);
+                        }
+                    } else if (IsDeclaredStructName(decls, e.TypeName) && !HasUsingsFlag(dc)) {
+                        BumpTypeError(dc);
+                    }
+                    curF = fl.NextArg;
+                } else {
+                    break;
+                }
+            }
+            if (IsDeclaredStructName(decls, e.TypeName)) {
+                return MakeTy(12, e.TypeName);
+            }
+
+            return MakeUnknownTy();
+        }
+        case ExprsTag.OkVal: {
+            DirTy inner = MakeTy(1, 0);
+            if (e.InnerExpr != u32.MaxValue) {
+                inner = CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    exprs,
+                    text,
+                    e.InnerExpr,
+                    locals,
+                    ctx,
+                    dc,
+                );
+            }
+
+            if (ctx.TryGetAt(0, out var rst)) {
+                if (rst.RetKind == 16) {
+                    DirTy r = MakeTy(16, rst.RetName);
+                    r.InnerKind = inner.Kind;
+                    r.ErrName = rst.RetErrName;
+                    return r;
+                }
+            }
+            return inner;
+        }
+        case ExprsTag.ErrVal: {
+            DirTy innerE = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.InnerExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (ctx.TryGetAt(0, out var est)) {
+                if (est.RetKind == 16) {
+                    DirTy r2 = MakeTy(16, est.RetName);
+                    r2.InnerKind = est.RetInnerKind;
+                    r2.ErrName = est.RetErrName;
+                    return r2;
+                }
+            }
+            return innerE;
+        }
+        case ExprsTag.TryOp: {
+            DirTy innerT = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.InnerExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (innerT.Kind == 16) {
+                DirTy okTy = MakeTy(innerT.InnerKind, innerT.Name);
+                return okTy;
+            }
+            if (innerT.Kind == 0) {
+                return MakeUnknownTy();
+            }
+            BumpTypeError(dc);
+            return MakeUnknownTy();
+        }
+        case ExprsTag.IsPat: {
+            DirTy st = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.ScrutineeExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (e.PatKind == 3 && st.Kind != 15 && st.Kind != 0) {
+                BumpTypeError(dc);
+            }
+            return MakeTy(2, 0);
+        }
+        case ExprsTag.Query: {
+            DirTy src = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                e.SourceExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            DirTy last = MakeUnknownTy();
+            if (e.WhereBody != u32.MaxValue) {
+                PushScope(ctx);
+                DirTy curTy = MakeTy(14, src.Name);
+                if (src.Kind != 13) {
+                    curTy = MakeUnknownTy();
+                }
+                BindLocal(locals, ctx, e.WhereParam, curTy, 0, 0);
+                CheckExpr(decls, params, members, args, exprs, text, e.WhereBody, locals, ctx, dc);
+                PopScope(ctx, locals);
+            }
+            if (e.AggBody != u32.MaxValue) {
+                PushScope(ctx);
+                DirTy curTy2 = MakeTy(14, src.Name);
+                if (src.Kind != 13) {
+                    curTy2 = MakeUnknownTy();
+                }
+                BindLocal(locals, ctx, e.AggParam, curTy2, 0, 0);
+                last = CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    exprs,
+                    text,
+                    e.AggBody,
+                    locals,
+                    ctx,
+                    dc,
+                );
+
+                PopScope(ctx, locals);
+            }
+            DirTy opt = MakeTy(15, last.Name);
+            opt.InnerKind = last.Kind;
+            opt.ErrName = last.Name;
+            return opt;
+        }
+        default: {
+            return MakeUnknownTy();
+        }
+    }
+    return MakeUnknownTy();
+}
+
+void CheckWritable(in Exprs exprs, in Text text, u32 targetExpr, DirLocals locals, DirCounters dc) {
+    if (!exprs.TryGetAt(targetExpr, out var t)) {
+        return;
+    }
+    if (t.Tag == ExprsTag.Ident) {
+        u32 ls = FindLocalSlot(locals, t.Sym);
+        if (ls != u32.MaxValue) {
+            if (locals.TryGetAt(ls, out var loc)) {
+                if (loc.IsIn == 1 || loc.MutableRegion == 0) {
+                    BumpTypeError(dc);
+                }
+            }
+        }
+        return;
+    }
+    if (t.Tag == ExprsTag.Field) {
+        CheckWritable(exprs, text, t.BaseExpr, locals, dc);
+    }
+}
+
+void BindTryGetCursor(
+    in Exprs exprs,
+    in ArgLinks args,
+    in Text text,
+    u32 condExpr,
+    DirLocals locals,
+    DirFnCtx ctx,
+    DirCounters dc,
+) {
+    u32 outE = ExtractTryGetOut(exprs, args, text, condExpr, dc);
+    if (outE == u32.MaxValue) {
+        return;
+    }
+    TextId outName = 0;
+    if (exprs.TryGetAt(outE, out var oe)) {
+        outName = oe.Sym;
+    }
+
+    TextId regVar = TryGetRegionVar(exprs, condExpr);
+    DirTy cursor = MakeUnknownTy();
+    u32 mut = 1;
+    if (regVar != 0) {
+        u32 ls = FindLocalSlot(locals, regVar);
+        if (ls != u32.MaxValue) {
+            DirTy rty = LocalTyAt(locals, ls);
+            cursor = MakeTy(14, rty.Name);
+            if (locals.TryGetAt(ls, out var loc)) {
+                if (loc.IsIn == 1 || loc.MutableRegion == 0) {
+                    mut = 0;
+                }
+            }
+        }
+    }
+    BindLocal(locals, ctx, outName, cursor, 0, mut);
+}
+
+void BindIsPat(in Exprs exprs, u32 condExpr, DirLocals locals, DirFnCtx ctx) {
+    if (!exprs.TryGetAt(condExpr, out var e)) {
+        return;
+    }
+    if (e.Tag != ExprsTag.IsPat) {
+        return;
+    }
+    if (e.BindVar == 0) {
+        return;
+    }
+    DirTy bty = MakeUnknownTy();
+    BindLocal(locals, ctx, e.BindVar, bty, 0, 1);
+}
+
+void CheckStmt(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 stmtSlot,
+    DirLocals locals,
+    DirFnCtx ctx,
+    DirCounters dc,
+) {
+    if (stmtSlot == u32.MaxValue) {
+        return;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    switch (s.Tag) {
+        case StmtsTag.VarDecl: {
+            DirTy initTy = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                s.InitExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            DirTy bindTy = initTy;
+            if (s.VarType != 0) {
+                TextId tp = 0;
+                if (ctx.TryGetAt(0, out var cst)) {
+                    tp = cst.TypeParam;
+                }
+
+                if (!TypeNameKnown(decls, text, s.VarType, tp, dc)) {
+                    BumpTypeError(dc);
+                }
+                DirTy declTy = ResolveTypeSym(decls, text, s.VarType, tp);
+                if (!TypesCompatible(text, declTy, initTy)) {
+                    BumpTypeError(dc);
+                }
+                bindTy = declTy;
+            } else if (initTy.Kind == 19) {
+                BumpTypeError(dc);
+            }
+            u32 mut = 1;
+            if (bindTy.Kind == 13 || bindTy.Kind == 6 || bindTy.Kind == 7) {
+                mut = 1;
+            }
+            BindLocal(locals, ctx, s.VarName, bindTy, 0, mut);
+        }
+        case StmtsTag.Assign: {
+            DirTy lt = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                s.TargetExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            DirTy rt = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                s.ValueExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            CheckWritable(exprs, text, s.TargetExpr, locals, dc);
+            if (s.AssignOp != TokenKind.Assign && !KindIsNumeric(lt.Kind) && lt.Kind != 0) {
+                BumpTypeError(dc);
+            }
+            if (s.AssignOp == TokenKind.Assign && !TypesCompatible(text, lt, rt)) {
+                BumpTypeError(dc);
+            }
+        }
+        case StmtsTag.ExprStmt: {
+            CheckExpr(decls, params, members, args, exprs, text, s.ExprSlot, locals, ctx, dc);
+        }
+        case StmtsTag.IfStmt: {
+            DirTy ct = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                s.CondExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (ct.Kind != 2 && ct.Kind != 0) {
+                BumpTypeError(dc);
+            }
+            bool negated = TryGetIsNegated(exprs, s.CondExpr);
+            PushScope(ctx);
+            if (!negated) {
+                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+            }
+            BindIsPat(exprs, s.CondExpr, locals, ctx);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                s.ThenFirst,
+                locals,
+                ctx,
+                dc,
+            );
+
+            PopScope(ctx, locals);
+            if (negated && StmtChainReturns(stmts, arms, s.ThenFirst)) {
+                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+            }
+            PushScope(ctx);
+            if (negated) {
+                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+            }
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                s.ElseFirst,
+                locals,
+                ctx,
+                dc,
+            );
+
+            PopScope(ctx, locals);
+        }
+        case StmtsTag.SwitchStmt: {
+            CheckExpr(decls, params, members, args, exprs, text, s.ScrutineeExpr, locals, ctx, dc);
+            u32 curArm = s.ArmFirst;
+            while (curArm != u32.MaxValue) {
+                if (arms.TryGetAt(curArm, out var arm)) {
+                    if (arm.PatExpr != u32.MaxValue) {
+                        CheckExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            exprs,
+                            text,
+                            arm.PatExpr,
+                            locals,
+                            ctx,
+                            dc,
+                        );
+                    }
+
+                    PushScope(ctx);
+                    CheckStmtChainTy(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        arm.BodyFirst,
+                        locals,
+                        ctx,
+                        dc,
+                    );
+
+                    PopScope(ctx, locals);
+                    curArm = arm.NextArm;
+                } else {
+                    break;
+                }
+            }
+        }
+        case StmtsTag.WhileStmt: {
+            DirTy wt = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                s.CondExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (wt.Kind != 2 && wt.Kind != 0) {
+                BumpTypeError(dc);
+            }
+            if (ctx.TryGetAt(0, out var wst)) {
+                wst.LoopDepth += 1;
+            }
+            PushScope(ctx);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+            );
+
+            PopScope(ctx, locals);
+            if (ctx.TryGetAt(0, out var wst2)) {
+                if (wst2.LoopDepth > 0) {
+                    wst2.LoopDepth = wst2.LoopDepth - 1;
+                }
+            }
+        }
+        case StmtsTag.ForStmt: {
+            if (ctx.TryGetAt(0, out var fst)) {
+                fst.LoopDepth += 1;
+            }
+            PushScope(ctx);
+            CheckStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                s.InitStmt,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (s.CondExpr != u32.MaxValue) {
+                CheckExpr(decls, params, members, args, exprs, text, s.CondExpr, locals, ctx, dc);
+            }
+            CheckStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                s.StepStmt,
+                locals,
+                ctx,
+                dc,
+            );
+
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+            );
+
+            PopScope(ctx, locals);
+            if (ctx.TryGetAt(0, out var fst2)) {
+                if (fst2.LoopDepth > 0) {
+                    fst2.LoopDepth = fst2.LoopDepth - 1;
+                }
+            }
+        }
+        case StmtsTag.ForeachStmt: {
+            DirTy rty = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                exprs,
+                text,
+                s.RegionExpr,
+                locals,
+                ctx,
+                dc,
+            );
+
+            if (rty.Kind != 13 && rty.Kind != 0) {
+                BumpTypeError(dc);
+            }
+            if (ctx.TryGetAt(0, out var fest)) {
+                fest.LoopDepth += 1;
+            }
+            PushScope(ctx);
+            DirTy cur = MakeTy(14, rty.Name);
+            u32 mutR = 1;
+            if (exprs.TryGetAt(s.RegionExpr, out var re)) {
+                if (re.Tag == ExprsTag.Ident) {
+                    u32 ls = FindLocalSlot(locals, re.Sym);
+                    if (ls != u32.MaxValue) {
+                        if (locals.TryGetAt(ls, out var loc)) {
+                            if (loc.IsIn == 1 || loc.MutableRegion == 0) {
+                                mutR = 0;
+                            }
+                        }
+                    }
+                }
+            }
+            BindLocal(locals, ctx, s.LoopVar, cur, 0, mutR);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+            );
+
+            PopScope(ctx, locals);
+            if (ctx.TryGetAt(0, out var fest2)) {
+                if (fest2.LoopDepth > 0) {
+                    fest2.LoopDepth = fest2.LoopDepth - 1;
+                }
+            }
+        }
+        case StmtsTag.ParallelStmt: {
+            PushScope(ctx);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+            );
+
+            PopScope(ctx, locals);
+        }
+        case StmtsTag.ReturnStmt: {
+            DirTy retWant = MakeUnknownTy();
+            if (ctx.TryGetAt(0, out var rst)) {
+                retWant = MakeTy(rst.RetKind, rst.RetName);
+                retWant.ErrName = rst.RetErrName;
+                retWant.InnerKind = rst.RetInnerKind;
+            }
+
+            if (s.ValueExpr == u32.MaxValue) {
+                if (retWant.Kind != 1 && retWant.Kind != 16 && retWant.Kind != 0) {
+                    BumpTypeError(dc);
+                }
+            } else {
+                DirTy got = CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    exprs,
+                    text,
+                    s.ValueExpr,
+                    locals,
+                    ctx,
+                    dc,
+                );
+
+                bool okRet = TypesCompatible(text, retWant, got);
+                if (!okRet && retWant.Kind == 16) {
+                    if (exprs.TryGetAt(s.ValueExpr, out var ve)) {
+                        if (ve.Tag == ExprsTag.OkVal || ve.Tag == ExprsTag.ErrVal) {
+                            okRet = true;
+                        }
+                    }
+                    if (got.Kind == 16) {
+                        okRet = true;
+                    }
+                }
+                if (!okRet) {
+                    BumpTypeError(dc);
+                }
+            }
+        }
+        case StmtsTag.BreakStmt: {
+            if (ctx.TryGetAt(0, out var bst)) {
+                if (bst.LoopDepth == 0) {
+                    BumpTypeError(dc);
+                }
+            }
+        }
+        case StmtsTag.ContinueStmt: {
+            if (ctx.TryGetAt(0, out var cstn)) {
+                if (cstn.LoopDepth == 0) {
+                    BumpTypeError(dc);
+                }
+            }
+        }
+        default: {
+            u32 noop = 0;
+            Assert(noop == 0);
+        }
+    }
+}
+
+void CheckStmtChainTy(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 firstStmt,
+    DirLocals locals,
+    DirFnCtx ctx,
+    DirCounters dc,
+) {
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        CheckStmt(decls, params, members, args, arms, stmts, exprs, text, cur, locals, ctx, dc);
+        cur = s.NextStmt;
+    }
+}
+
+void CheckUnknownTypeSym(
+    in Decls decls,
+    in Text text,
+    TextId tySym,
+    TextId typeParam,
+    DirCounters dc,
+) {
+    if (tySym == 0) {
+        return;
+    }
+    if (!TypeNameKnown(decls, text, tySym, typeParam, dc)) {
+        BumpTypeError(dc);
+    }
+}
+
+void CheckFnBodyTypes(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 declSlot,
+    DirLocals locals,
+    DirFnCtx ctx,
+    DirCounters dc,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    ClearLocals(locals);
+    DirTy retTy = MakeTy(1, 0);
+    if (d.Tag == DeclsTag.FnDecl) {
+        CheckUnknownTypeSym(decls, text, d.RetType, d.TypeParam, dc);
+        if (d.RetErrType != 0) {
+            CheckUnknownTypeSym(decls, text, d.RetErrType, d.TypeParam, dc);
+        }
+        retTy = ResolveFnRetTy(decls, text, d.RetType, d.RetErrType, d.TypeParam);
+    }
+
+    if (ctx.TryGetAt(0, out var st)) {
+        st.LoopDepth = 0;
+        st.ScopeDepth = 1;
+        st.RetKind = retTy.Kind;
+        st.RetName = retTy.Name;
+        st.RetErrName = retTy.ErrName;
+        st.RetInnerKind = retTy.InnerKind;
+        st.TypeParam = 0;
+        st.HasSchema = 0;
+        st.ImplTarget = 0;
+        if (d.Tag == DeclsTag.FnDecl) {
+            st.TypeParam = d.TypeParam;
+            st.HasSchema = d.HasSchema;
+            st.ImplTarget = d.ImplTarget;
+        }
+    }
+
+    if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0) {
+        TextId selfSym = FindTextIdByStr(text, "self");
+        if (selfSym != 0) {
+            DirTy selfTy = MakeTy(13, d.ImplTarget);
+            BindLocal(locals, ctx, selfSym, selfTy, 0, 1);
+        }
+    }
+    u32 curP = d.ParamFirst;
+    while (curP != u32.MaxValue) {
+        if (params.TryGetAt(curP, out var p)) {
+            TextId tp = 0;
+            if (d.Tag == DeclsTag.FnDecl) {
+                tp = d.TypeParam;
+            }
+
+            CheckUnknownTypeSym(decls, text, p.TypeName, tp, dc);
+            DirTy pty = ResolveTypeSym(decls, text, p.TypeName, tp);
+            u32 mut = 1;
+            if (p.IsIn == 1) {
+                mut = 0;
+            }
+            BindLocal(locals, ctx, p.Name, pty, p.IsIn, mut);
+            curP = p.NextParam;
+        } else {
+            break;
+        }
+    }
+    if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 1) {
+        return;
+    }
+    PushScope(ctx);
+    CheckStmtChainTy(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        text,
+        d.BodyFirst,
+        locals,
+        ctx,
+        dc,
+    );
+
+    PopScope(ctx, locals);
+    if (d.Tag == DeclsTag.FnDecl && retTy.Kind != 1) {
+        if (!StmtChainReturns(stmts, arms, d.BodyFirst)) {
+            BumpTypeError(dc);
+        }
+    }
+}
+
+void TypeCheckModule(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    DirCounters dc,
+    DirLocals locals,
+    DirFnCtx ctx,
+) {
+    u32 declCount = decls.LiveCount;
+    u32 idx = 0;
+    while (idx < declCount) {
+        if (decls.TryGetAt(idx, out var d)) {
+            if (d.Tag == DeclsTag.UsingDecl) {
+                if (dc.TryGetAt(0, out var ust)) {
+                    ust.HasUsings = 1;
+                }
+            }
+        }
+        idx += 1;
+    }
+    idx = 0;
+    while (idx < declCount) {
+        if (decls.TryGetAt(idx, out var d2)) {
+            if (d2.Tag == DeclsTag.StructDecl) {
+                u32 curF = d2.MemberFirst;
+                while (curF != u32.MaxValue) {
+                    if (members.TryGetAt(curF, out var f)) {
+                        CheckUnknownTypeSym(decls, text, f.TypeName, 0, dc);
+                        curF = f.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+            } else if (d2.Tag == DeclsTag.RegionDecl || d2.Tag == DeclsTag.ColumnsDecl) {
+                u32 curM = d2.MemberFirst;
+                while (curM != u32.MaxValue) {
+                    if (members.TryGetAt(curM, out var m)) {
+                        if (m.IsCase == 0 && m.IsInclude == 0) {
+                            CheckUnknownTypeSym(decls, text, m.TypeName, 0, dc);
+                        }
+                        curM = m.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+    idx = 0;
+    while (idx < declCount) {
+        if (decls.TryGetAt(idx, out var d3)) {
+            if (d3.Tag == DeclsTag.FnDecl || d3.Tag == DeclsTag.PipelineDecl) {
+                CheckFnBodyTypes(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    idx,
+                    locals,
+                    ctx,
+                    dc,
+                );
+            }
+        }
+
+        idx += 1;
+    }
+}
+
+DirSummary AnalyzeModuleDir(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+) {
+    using var diags = Diagnostics.Init();
+    return AnalyzeModuleDirWithDiagnostics(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        text,
+        diags,
+    );
+}
+
+DirSummary AnalyzeModuleDirWithDiagnostics(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+    Diagnostics diags,
+) {
+    using var dc = DirCounters.Init();
+    var cId = dc.Spawn();
+    if (dc.TryGet(cId, out var initSt)) {
+        initSt.NamingErrors = 0;
+        initSt.CapErrors = 0;
+        initSt.DupErrors = 0;
+        initSt.TypeErrors = 0;
+        initSt.RegionCount = 0;
+        initSt.FnCount = 0;
+        initSt.HasUsings = 0;
+    }
+    u32 declCount = decls.LiveCount;
+    u32 idx = 0;
+    while (idx < declCount) {
+        if (decls.TryGetAt(idx, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                if (dc.TryGetAt(0, out var st)) {
+                    st.RegionCount += 1;
+                }
+                if (d.IsVariant == 0) {
+                    CheckRegionDuplicateCols(members, d.MemberFirst, dc);
+                }
+            } else if (d.Tag == DeclsTag.FnDecl) {
+                if (dc.TryGetAt(0, out var st)) {
+                    st.FnCount += 1;
+                }
+                u32 curP = d.ParamFirst;
+                while (curP != u32.MaxValue) {
+                    if (params.TryGetAt(curP, out var p)) {
+                        if (!IsCamelCaseName(text.Get(p.Name))) {
+                            if (dc.TryGetAt(0, out var stN)) {
+                                stN.NamingErrors += 1;
+                            }
+                            EmitDiag(
+                                diags,
+                                text,
+                                "DK-E012",
+                                "naming",
+                                p.NameLine,
+                                p.NameCol,
+                                p.NameOffset,
+                                p.NameOffset + p.NameLen,
+                                "parameter name must use camelCase",
+                                "rename the parameter to use camelCase",
+                                "rename the parameter and its references to camelCase",
+                            );
+                        }
+
+                        curP = p.NextParam;
+                    } else {
+                        break;
+                    }
+                }
+                if (d.IsTodo == 0) {
+                    CheckStmtChain(stmts, exprs, args, arms, text, d.BodyFirst, d.HasCapFs, dc);
+                }
+            }
+        }
+        idx += 1;
+    }
+    using var locals = DirLocals.Init();
+    using var ctx = DirFnCtx.Init();
+    var ctxId = ctx.Spawn();
+    if (ctx.TryGet(ctxId, out var ctxInit)) {
+        ctxInit.LoopDepth = 0;
+        ctxInit.ScopeDepth = 1;
+        ctxInit.RetKind = 1;
+        ctxInit.RetName = 0;
+        ctxInit.RetErrName = 0;
+        ctxInit.RetInnerKind = 0;
+        ctxInit.TypeParam = 0;
+        ctxInit.HasSchema = 0;
+        ctxInit.ImplTarget = 0;
+    }
+    TypeCheckModule(decls, params, members, args, arms, stmts, exprs, text, dc, locals, ctx);
+    if (dc.TryGetAt(0, out var fin)) {
+        u32 totalErr = fin.NamingErrors + fin.CapErrors + fin.DupErrors + fin.TypeErrors;
+        return DirSummary {
+            ErrorCount = totalErr,
+            NamingErrors = fin.NamingErrors,
+            CapErrors = fin.CapErrors,
+            DupErrors = fin.DupErrors,
+            TypeErrors = fin.TypeErrors,
+            RegionCount = fin.RegionCount,
+            FnCount = fin.FnCount,
+        };
+    }
+
+    return DirSummary {
+        ErrorCount = 1,
+        NamingErrors = 0,
+        CapErrors = 0,
+        DupErrors = 0,
+        TypeErrors = 1,
+        RegionCount = 0,
+        FnCount = 0,
+    };
+}
+
+void EmitContextSkeleton(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Text text,
+    TextId nsSym,
+    Arena outBuf,
+) {
+    outBuf.AppendStr("// dekker1 context skeleton (Stage 1 native v0.4.0)");
+    outBuf.AppendByte(10);
+    outBuf.AppendStr("namespace ");
+    outBuf.AppendStr(text.Get(nsSym));
+    outBuf.AppendStr(";");
+    outBuf.AppendByte(10);
+    outBuf.AppendByte(10);
+    u32 declCount = decls.LiveCount;
+    u32 idx = 0;
+    while (idx < declCount) {
+        if (decls.TryGetAt(idx, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl) {
+                outBuf.AppendStr("enum ");
+                outBuf.AppendStr(text.Get(d.Name));
+                outBuf.AppendStr(" { ");
+                u32 curV = d.MemberFirst;
+                u32 vIdx = 0;
+                while (curV != u32.MaxValue) {
+                    if (members.TryGetAt(curV, out var v)) {
+                        if (vIdx > 0) {
+                            outBuf.AppendStr(", ");
+                        }
+                        outBuf.AppendStr(text.Get(v.Name));
+                        vIdx += 1;
+                        curV = v.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                outBuf.AppendStr(" }");
+                outBuf.AppendByte(10);
+            } else if (d.Tag == DeclsTag.StructDecl) {
+                outBuf.AppendStr("struct ");
+                outBuf.AppendStr(text.Get(d.Name));
+                outBuf.AppendStr(" {");
+                outBuf.AppendByte(10);
+                u32 curF = d.MemberFirst;
+                while (curF != u32.MaxValue) {
+                    if (members.TryGetAt(curF, out var f)) {
+                        outBuf.AppendStr("    ");
+                        outBuf.AppendStr(text.Get(f.TypeName));
+                        outBuf.AppendStr(" ");
+                        outBuf.AppendStr(text.Get(f.Name));
+                        outBuf.AppendStr(";");
+                        outBuf.AppendByte(10);
+                        curF = f.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                outBuf.AppendStr("}");
+                outBuf.AppendByte(10);
+            } else if (d.Tag == DeclsTag.RegionDecl) {
+                if (d.IsVariant == 1) {
+                    outBuf.AppendStr("variant region ");
+                } else {
+                    outBuf.AppendStr("region ");
+                }
+                outBuf.AppendStr(text.Get(d.Name));
+                outBuf.AppendStr("[");
+                outBuf.AppendStr(text.Get(d.CapacityLit));
+                outBuf.AppendStr("] {");
+                outBuf.AppendByte(10);
+                u32 curM = d.MemberFirst;
+                while (curM != u32.MaxValue) {
+                    if (members.TryGetAt(curM, out var m)) {
+                        if (m.IsCase == 1) {
+                            outBuf.AppendStr("    // case ");
+                            outBuf.AppendStr(text.Get(m.Name));
+                            outBuf.AppendByte(10);
+                        } else if (m.IsInclude == 1) {
+                            outBuf.AppendStr("    include ");
+                            outBuf.AppendStr(text.Get(m.Name));
+                            outBuf.AppendStr(";");
+                            outBuf.AppendByte(10);
+                        } else {
+                            outBuf.AppendStr("    ");
+                            outBuf.AppendStr(text.Get(m.TypeName));
+                            outBuf.AppendStr(" ");
+                            outBuf.AppendStr(text.Get(m.Name));
+                            outBuf.AppendStr(";");
+                            outBuf.AppendByte(10);
+                        }
+                        curM = m.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                outBuf.AppendStr("}");
+                outBuf.AppendByte(10);
+            } else if (d.Tag == DeclsTag.FnDecl) {
+                if (d.HasCapFs == 1) {
+                    outBuf.AppendStr("[Capability(Fs)]");
+                    outBuf.AppendByte(10);
+                }
+                outBuf.AppendStr(text.Get(d.RetType));
+                outBuf.AppendStr(" ");
+                outBuf.AppendStr(text.Get(d.Name));
+                outBuf.AppendStr("(");
+                u32 curP = d.ParamFirst;
+                u32 pIdx = 0;
+                while (curP != u32.MaxValue) {
+                    if (params.TryGetAt(curP, out var p)) {
+                        if (pIdx > 0) {
+                            outBuf.AppendStr(", ");
+                        }
+                        if (p.IsIn == 1) {
+                            outBuf.AppendStr("in ");
+                        }
+                        outBuf.AppendStr(text.Get(p.TypeName));
+                        outBuf.AppendStr(" ");
+                        outBuf.AppendStr(text.Get(p.Name));
+                        pIdx += 1;
+                        curP = p.NextParam;
+                    } else {
+                        break;
+                    }
+                }
+                outBuf.AppendStr(")");
+                if (d.IsTodo == 1) {
+                    outBuf.AppendStr(" todo;");
+                } else {
+                    outBuf.AppendStr(" { /* body elided */ }");
+                }
+                outBuf.AppendByte(10);
+            } else if (d.Tag == DeclsTag.ClaimDecl) {
+                outBuf.AppendStr("claim ");
+                outBuf.AppendStr(text.Get(d.Name));
+                outBuf.AppendStr(" { /* ");
+                outBuf.AppendU64(d.VerifyCount);
+                outBuf.AppendStr(" verify stmt(s) */ }");
+                outBuf.AppendByte(10);
+            }
+        }
+        idx += 1;
+    }
+}

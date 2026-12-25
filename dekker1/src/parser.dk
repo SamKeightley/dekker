@@ -1,0 +1,2060 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Parser;
+
+using Dekker1.Ast;
+using Dekker1.Token;
+
+void InitParseState(ParseState ps, u32 tokenCount, TextId emptySym) {
+    var slotId = ps.Spawn();
+    if (ps.TryGet(slotId, out var st)) {
+        st.Pos = 0;
+        st.TokenCount = tokenCount;
+        st.Namespace = emptySym;
+        st.PolicyDeterministic = 0;
+        st.PolicyNoDynGrowth = 0;
+        st.PolicyConstantTime = 0;
+        st.LastIsTmr = 0;
+        st.LastHasCapFs = 0;
+        st.LastErrType = 0;
+        st.LastTypeParam = 0;
+        st.LastHasSchema = 0;
+        st.PolicyCount = 0;
+        st.UsingCount = 0;
+        st.UnitCount = 0;
+        st.EnumCount = 0;
+        st.StructCount = 0;
+        st.ColumnsCount = 0;
+        st.InterfaceCount = 0;
+        st.RegionCount = 0;
+        st.VariantRegionCount = 0;
+        st.ImplementCount = 0;
+        st.FnCount = 0;
+        st.PipelineCount = 0;
+        st.ClaimCount = 0;
+        st.ErrorCount = 0;
+        st.ForeignIdiomErrors = 0;
+    }
+}
+
+u32 GetPos(in ParseState ps) {
+    if (ps.TryGetAt(0, out var st)) {
+        return st.Pos;
+    }
+
+    return 0;
+}
+
+void Advance(ParseState ps) {
+    if (ps.TryGetAt(0, out var st)) {
+        if (st.Pos < st.TokenCount) {
+            st.Pos += 1;
+        }
+    }
+}
+
+void RecordError(ParseState ps, bool isForeign) {
+    if (ps.TryGetAt(0, out var st)) {
+        st.ErrorCount += 1;
+        if (isForeign) {
+            st.ForeignIdiomErrors += 1;
+        }
+    }
+}
+
+TokenKind PeekKindAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return tok.Kind;
+    }
+
+    return TokenKind.Eof;
+}
+
+TextId PeekLexemeAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return tok.Lexeme;
+    }
+
+    return 0;
+}
+
+u32 PeekLineAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return tok.Line;
+    }
+
+    return 0;
+}
+
+TokenKind PeekKind(in ParseState ps, in Tokens tokens) {
+    return PeekKindAt(tokens, GetPos(ps));
+}
+
+TextId PeekLexeme(in ParseState ps, in Tokens tokens) {
+    return PeekLexemeAt(tokens, GetPos(ps));
+}
+
+u32 PeekLine(in ParseState ps, in Tokens tokens) {
+    return PeekLineAt(tokens, GetPos(ps));
+}
+
+bool IsAtEof(in ParseState ps, in Tokens tokens) {
+    return PeekKind(ps, tokens) == TokenKind.Eof;
+}
+
+bool IsWordAt(in Tokens tokens, in Text text, u32 idx, str word) {
+    var k = PeekKindAt(tokens, idx);
+    if (k == TokenKind.Keyword || k == TokenKind.Ident || k == TokenKind.ForeignIdiom) {
+        return StrEq(text.Get(PeekLexemeAt(tokens, idx)), word);
+    }
+    return false;
+}
+
+bool IsKw(in ParseState ps, in Tokens tokens, in Text text, str word) {
+    return IsWordAt(tokens, text, GetPos(ps), word);
+}
+
+bool EatKind(ParseState ps, in Tokens tokens, TokenKind target) {
+    if (PeekKind(ps, tokens) == target) {
+        Advance(ps);
+        return true;
+    }
+    return false;
+}
+
+bool EatWord(ParseState ps, in Tokens tokens, in Text text, str word) {
+    if (IsKw(ps, tokens, text, word)) {
+        Advance(ps);
+        return true;
+    }
+    return false;
+}
+
+bool ExpectKind(ParseState ps, in Tokens tokens, TokenKind target) {
+    if (PeekKind(ps, tokens) == target) {
+        Advance(ps);
+        return true;
+    }
+    RecordError(ps, false);
+    return false;
+}
+
+void SkipBalanced(ParseState ps, in Tokens tokens, TokenKind openK, TokenKind closeK) {
+    if (!EatKind(ps, tokens, openK)) {
+        return;
+    }
+    u32 depth = 1;
+    while (!IsAtEof(ps, tokens) && depth > 0) {
+        var k = PeekKind(ps, tokens);
+        if (k == openK) {
+            depth += 1;
+        } else if (k == closeK) {
+            depth = depth - 1;
+        }
+        Advance(ps);
+    }
+}
+
+void SkipGenericAngles(ParseState ps, in Tokens tokens) {
+    if (PeekKind(ps, tokens) != TokenKind.LAngle) {
+        return;
+    }
+    u32 depth = 0;
+    while (!IsAtEof(ps, tokens)) {
+        var k = PeekKind(ps, tokens);
+        if (k == TokenKind.LAngle) {
+            depth += 1;
+            Advance(ps);
+        } else if (k == TokenKind.RAngle) {
+            depth = depth - 1;
+            Advance(ps);
+            if (depth == 0) {
+                return;
+            }
+        } else {
+            Advance(ps);
+        }
+    }
+}
+
+// Parses a qualified identifier (e.g. `Dekker1.Parser`) and returns its interned TextId
+TextId ParseQualIdent(ParseState ps, in Tokens tokens, Text text) {
+    var first = PeekLexeme(ps, tokens);
+    if (PeekKind(ps, tokens) == TokenKind.Ident || PeekKind(ps, tokens) == TokenKind.Keyword) {
+        Advance(ps);
+    } else {
+        RecordError(ps, false);
+        return first;
+    }
+    if (PeekKind(ps, tokens) != TokenKind.Dot) {
+        return first;
+    }
+    using var nameBuf = Arena.Scratch(4.KB);
+    nameBuf.AppendStr(text.Get(first));
+    while (EatKind(ps, tokens, TokenKind.Dot)) {
+        nameBuf.AppendByte(46);
+        var part = PeekLexeme(ps, tokens);
+        nameBuf.AppendStr(text.Get(part));
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+    }
+    return text.Intern(nameBuf.AsStr());
+}
+
+u32 SkipGenericAnglesAt(in Tokens tokens, u32 idx) {
+    if (PeekKindAt(tokens, idx) != TokenKind.LAngle) {
+        return idx;
+    }
+    u32 depth = 0;
+    u32 cur = idx;
+    while (PeekKindAt(tokens, cur) != TokenKind.Eof) {
+        var k = PeekKindAt(tokens, cur);
+        if (k == TokenKind.LAngle) {
+            depth += 1;
+            cur += 1;
+        } else if (k == TokenKind.RAngle) {
+            depth = depth - 1;
+            cur += 1;
+            if (depth == 0) {
+                return cur;
+            }
+        } else {
+            cur += 1;
+        }
+    }
+    return cur;
+}
+
+u32 SkipTypeTokensAt(in Tokens tokens, u32 idx) {
+    var k0 = PeekKindAt(tokens, idx);
+    if (k0 != TokenKind.Ident && k0 != TokenKind.Keyword) {
+        return idx;
+    }
+    u32 cur = idx + 1;
+    while (PeekKindAt(tokens, cur) == TokenKind.Dot) {
+        cur += 1;
+        if (PeekKindAt(tokens, cur) != TokenKind.Eof) {
+            cur += 1;
+        }
+    }
+    cur = SkipGenericAnglesAt(tokens, cur);
+    if (PeekKindAt(tokens, cur) == TokenKind.Question) {
+        cur += 1;
+    }
+    if (PeekKindAt(tokens, cur) == TokenKind.Bang) {
+        cur += 1;
+        cur = SkipTypeTokensAt(tokens, cur);
+    }
+    return cur;
+}
+
+bool LooksLikeTypedLocal(in ParseState ps, in Tokens tokens) {
+    u32 start = GetPos(ps);
+    var k0 = PeekKindAt(tokens, start);
+    if (k0 != TokenKind.Ident && k0 != TokenKind.Keyword) {
+        return false;
+    }
+    u32 afterTy = SkipTypeTokensAt(tokens, start);
+    if (afterTy == start) {
+        return false;
+    }
+    var nameK = PeekKindAt(tokens, afterTy);
+    if (nameK != TokenKind.Ident && nameK != TokenKind.Keyword) {
+        return false;
+    }
+    return PeekKindAt(tokens, afterTy + 1) == TokenKind.Assign;
+}
+
+TextId InternTokenRange(in Tokens tokens, Text text, u32 startIdx, u32 endIdx) {
+    using var nameBuf = Arena.Scratch(1.KB);
+    u32 i = startIdx;
+    while (i < endIdx) {
+        nameBuf.AppendStr(text.Get(PeekLexemeAt(tokens, i)));
+        i += 1;
+    }
+    return text.Intern(nameBuf.AsStr());
+}
+
+// Parses a Dekker type reference: `Type[<Args>][?][! ErrType]` and records `LastErrType`.
+// Optional types are interned with the trailing `?` (e.g. `i32?`, `Id<Accounts>?`).
+TextId ParseTypeRef(ParseState ps, in Tokens tokens, Text text) {
+    if (ps.TryGetAt(0, out var stReset)) {
+        stReset.LastErrType = 0;
+    }
+    u32 startPos = GetPos(ps);
+    var baseName = PeekLexeme(ps, tokens);
+    if (PeekKind(ps, tokens) == TokenKind.Ident || PeekKind(ps, tokens) == TokenKind.Keyword) {
+        Advance(ps);
+    } else {
+        RecordError(ps, false);
+        return baseName;
+    }
+    while (EatKind(ps, tokens, TokenKind.Dot)) {
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+    }
+    SkipGenericAngles(ps, tokens);
+    bool isOptional = EatKind(ps, tokens, TokenKind.Question);
+    u32 afterOpt = GetPos(ps);
+    if (EatKind(ps, tokens, TokenKind.Bang)) {
+        var errSym = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        SkipGenericAngles(ps, tokens);
+        if (ps.TryGetAt(0, out var stErr)) {
+            stErr.LastErrType = errSym;
+        }
+    }
+    if (isOptional) {
+        return InternTokenRange(tokens, text, startPos, afterOpt);
+    }
+    return baseName;
+}
+
+// Parses stacked `[Attr1, Attr2(...)]` lists and records `[Tmr]` / `[Capability(Fs)]` flags
+u32 ParseAttrLists(ParseState ps, in Tokens tokens, in Text text, Decls decls) {
+    u32 count = 0;
+    u32 isTmr = 0;
+    u32 hasCapFs = 0;
+    while (PeekKind(ps, tokens) == TokenKind.LBracket) {
+        u32 line = PeekLine(ps, tokens);
+        u32 startIdx = GetPos(ps);
+        u32 nextIdx = startIdx + 1;
+        bool isPolicy = IsWordAt(tokens, text, nextIdx, "ModulePolicy");
+        SkipBalanced(ps, tokens, TokenKind.LBracket, TokenKind.RBracket);
+        u32 endIdx = GetPos(ps);
+        u32 scan = startIdx;
+        while (scan < endIdx) {
+            if (IsWordAt(tokens, text, scan, "Tmr")) {
+                isTmr = 1;
+            }
+            if (IsWordAt(tokens, text, scan, "Capability")) {
+                if (IsWordAt(tokens, text, scan + 2, "Fs")) {
+                    hasCapFs = 1;
+                }
+            }
+            if (isPolicy) {
+                if (
+                    IsWordAt(tokens, text, scan, "Deterministic")
+                    && IsWordAt(tokens, text, scan + 2, "true")
+                ) {
+                    if (ps.TryGetAt(0, out var stP1)) {
+                        stP1.PolicyDeterministic = 1;
+                    }
+                }
+                if (
+                    IsWordAt(tokens, text, scan, "NoDynamicGrowth")
+                    && IsWordAt(tokens, text, scan + 2, "true")
+                ) {
+                    if (ps.TryGetAt(0, out var stP2)) {
+                        stP2.PolicyNoDynGrowth = 1;
+                    }
+                }
+                if (
+                    IsWordAt(tokens, text, scan, "ConstantTime")
+                    && IsWordAt(tokens, text, scan + 2, "true")
+                ) {
+                    if (ps.TryGetAt(0, out var stP3)) {
+                        stP3.PolicyConstantTime = 1;
+                    }
+                }
+            }
+            scan += 1;
+        }
+        count += 1;
+        if (isPolicy) {
+            var dId = decls.Spawn(DeclsTag.Policy);
+            if (decls.TryGet(dId, out var d)) {
+                d.Name = PeekLexemeAt(tokens, nextIdx);
+                d.Line = line;
+                d.AttrCount = 1;
+                d.HasCapFs = 0;
+                d.ArgCount = 1;
+            }
+            if (ps.TryGetAt(0, out var st)) {
+                st.PolicyCount += 1;
+            }
+        }
+    }
+    if (ps.TryGetAt(0, out var st)) {
+        st.LastIsTmr = isTmr;
+        st.LastHasCapFs = hasCapFs;
+    }
+    return count;
+}
+
+u32 EmitIdentExpr(Exprs exprs, TextId sym, u32 line) {
+    var id = exprs.Spawn(ExprsTag.Ident);
+    if (exprs.TryGet(id, out var e)) {
+        e.Line = line;
+        e.Sym = sym;
+    }
+    return id.Slot;
+}
+
+bool IsAssignOp(TokenKind k) {
+    if (
+        k == TokenKind.Assign
+        || k == TokenKind.PlusEq
+        || k == TokenKind.MinusEq
+        || k == TokenKind.StarEq
+        || k == TokenKind.SlashEq
+    ) {
+        return true;
+    }
+    return false;
+}
+
+u32 BinOpPrec(TokenKind k) {
+    if (k == TokenKind.Coalesce) {
+        return 1;
+    }
+    if (k == TokenKind.PipeArrow) {
+        return 2;
+    }
+    if (k == TokenKind.OrOr) {
+        return 3;
+    }
+    if (k == TokenKind.AndAnd) {
+        return 4;
+    }
+    if (k == TokenKind.Pipe) {
+        return 5;
+    }
+    if (k == TokenKind.Caret) {
+        return 6;
+    }
+    if (k == TokenKind.Amp) {
+        return 7;
+    }
+    if (k == TokenKind.EqEq || k == TokenKind.NotEq) {
+        return 8;
+    }
+    if (k == TokenKind.LAngle || k == TokenKind.RAngle || k == TokenKind.Le || k == TokenKind.Ge) {
+        return 9;
+    }
+    if (
+        k == TokenKind.Plus
+        || k == TokenKind.Minus
+        || k == TokenKind.WrapOp
+        || k == TokenKind.SatOp
+    ) {
+        return 10;
+    }
+    if (k == TokenKind.Star || k == TokenKind.Slash || k == TokenKind.Percent) {
+        return 11;
+    }
+    return 0;
+}
+
+u32 AppendArgLink(ArgLinks args, u32 head, u32 tail, TextId fname, u32 exprSlot) {
+    var aId = args.Spawn();
+    u32 linkIdx = aId.Slot;
+    if (args.TryGet(aId, out var a)) {
+        a.FieldName = fname;
+        a.ExprSlot = exprSlot;
+        a.NextArg = u32.MaxValue;
+    }
+
+    if (head != u32.MaxValue && tail != u32.MaxValue) {
+        if (args.TryGetAt(tail, out var prev)) {
+            prev.NextArg = linkIdx;
+        }
+    }
+    return linkIdx;
+}
+
+u32 AppendMember(
+    Members members,
+    u32 head,
+    u32 tail,
+    TextId mName,
+    TextId mType,
+    TextId valLit,
+    u32 hasVal,
+    u32 isCase,
+    u32 isInclude,
+    u32 line,
+) {
+    var mId = members.Spawn();
+    u32 memIdx = mId.Slot;
+    if (members.TryGet(mId, out var m)) {
+        m.Name = mName;
+        m.TypeName = mType;
+        m.ValLit = valLit;
+        m.HasVal = hasVal;
+        m.IsCase = isCase;
+        m.IsInclude = isInclude;
+        m.Line = line;
+        m.NextMember = u32.MaxValue;
+    }
+
+    if (head != u32.MaxValue && tail != u32.MaxValue) {
+        if (members.TryGetAt(tail, out var prev)) {
+            prev.NextMember = memIdx;
+        }
+    }
+    return memIdx;
+}
+
+// Parses a primary expression, postfix chain (`.Field`, `(args)`, `[idx]`, `?`), and struct literals
+u32 ParsePrimary(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Exprs exprs) {
+    var k = PeekKind(ps, tokens);
+    var lex = PeekLexeme(ps, tokens);
+    u32 line = PeekLine(ps, tokens);
+    if (k == TokenKind.ForeignIdiom) {
+        RecordError(ps, true);
+        Advance(ps);
+        return EmitIdentExpr(exprs, lex, line);
+    }
+    if (k == TokenKind.IntLit) {
+        Advance(ps);
+        var id = exprs.Spawn(ExprsTag.IntLit);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.Raw = lex;
+        }
+        return id.Slot;
+    }
+
+    if (k == TokenKind.FloatLit) {
+        Advance(ps);
+        if (PeekKind(ps, tokens) == TokenKind.LAngle) {
+            SkipGenericAngles(ps, tokens);
+        }
+        var id = exprs.Spawn(ExprsTag.FloatLit);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.Raw = lex;
+        }
+        return id.Slot;
+    }
+
+    if (k == TokenKind.StrLit) {
+        Advance(ps);
+        var id = exprs.Spawn(ExprsTag.StrLit);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.Raw = lex;
+        }
+        return id.Slot;
+    }
+
+    if ((k == TokenKind.Ident || k == TokenKind.Keyword) && StrEq(text.Get(lex), "none")) {
+        Advance(ps);
+        return EmitIdentExpr(exprs, lex, line);
+    }
+    if (k == TokenKind.Keyword && (StrEq(text.Get(lex), "true") || StrEq(text.Get(lex), "false"))) {
+        bool isTrue = StrEq(text.Get(lex), "true");
+        Advance(ps);
+        var id = exprs.Spawn(ExprsTag.BoolLit);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            if (isTrue) {
+                e.BoolVal = 1;
+            } else {
+                e.BoolVal = 0;
+            }
+        }
+        return id.Slot;
+    }
+
+    if (k == TokenKind.Keyword && StrEq(text.Get(lex), "ok")) {
+        Advance(ps);
+        var nextK = PeekKind(ps, tokens);
+        u32 inner = u32.MaxValue;
+        if (nextK != TokenKind.Semi && nextK != TokenKind.RParen && nextK != TokenKind.RBrace) {
+            inner = ParseExpr(ps, tokens, text, args, exprs, 1);
+        }
+        var id = exprs.Spawn(ExprsTag.OkVal);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.InnerExpr = inner;
+        }
+        return id.Slot;
+    }
+
+    if (k == TokenKind.Keyword && StrEq(text.Get(lex), "err")) {
+        Advance(ps);
+        u32 inner = ParseExpr(ps, tokens, text, args, exprs, 1);
+        var id = exprs.Spawn(ExprsTag.ErrVal);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.InnerExpr = inner;
+        }
+        return id.Slot;
+    }
+
+    if (k == TokenKind.Keyword && StrEq(text.Get(lex), "out")) {
+        Advance(ps);
+        EatWord(ps, tokens, text, "var");
+        var outSym = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        var oId = exprs.Spawn(ExprsTag.OutVar);
+        if (exprs.TryGet(oId, out var oe)) {
+            oe.Line = line;
+            oe.Sym = outSym;
+        }
+        return oId.Slot;
+    }
+
+    if (k == TokenKind.Keyword && StrEq(text.Get(lex), "query")) {
+        Advance(ps);
+        ExpectKind(ps, tokens, TokenKind.LParen);
+        u32 srcExpr = ParseExpr(ps, tokens, text, args, exprs, 1);
+        ExpectKind(ps, tokens, TokenKind.RParen);
+        u32 stages = 0;
+        TextId whereParam = 0;
+        u32 whereBody = u32.MaxValue;
+        TextId aggOp = 0;
+        TextId aggParam = 0;
+        u32 aggBody = u32.MaxValue;
+        while (EatKind(ps, tokens, TokenKind.PipeArrow)) {
+            var stageOp = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            if (EatKind(ps, tokens, TokenKind.LParen)) {
+                var lamParam = PeekLexeme(ps, tokens);
+                u32 firstE = ParseExpr(ps, tokens, text, args, exprs, 1);
+                u32 bodyE = firstE;
+                if (EatKind(ps, tokens, TokenKind.FatArrow)) {
+                    bodyE = ParseExpr(ps, tokens, text, args, exprs, 1);
+                }
+                ExpectKind(ps, tokens, TokenKind.RParen);
+                var opStr = text.Get(stageOp);
+                if (StrEq(opStr, "where")) {
+                    whereParam = lamParam;
+                    whereBody = bodyE;
+                } else {
+                    aggOp = stageOp;
+                    aggParam = lamParam;
+                    aggBody = bodyE;
+                }
+            }
+            stages += 1;
+        }
+        var id = exprs.Spawn(ExprsTag.Query);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.SourceExpr = srcExpr;
+            e.StageCount = stages;
+            e.WhereParam = whereParam;
+            e.WhereBody = whereBody;
+            e.AggOp = aggOp;
+            e.AggParam = aggParam;
+            e.AggBody = aggBody;
+        }
+        return id.Slot;
+    }
+
+    if (k == TokenKind.Bang || k == TokenKind.Minus) {
+        Advance(ps);
+        u32 rhs = ParsePostfix(ps, tokens, text, args, exprs);
+        var id = exprs.Spawn(ExprsTag.Unary);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.OpKind = k;
+            e.RhsExpr = rhs;
+        }
+        return id.Slot;
+    }
+
+    if (k == TokenKind.LParen) {
+        Advance(ps);
+        u32 inner = ParseExpr(ps, tokens, text, args, exprs, 1);
+        ExpectKind(ps, tokens, TokenKind.RParen);
+        return inner;
+    }
+    if (k == TokenKind.Ident || k == TokenKind.Keyword) {
+        Advance(ps);
+
+        // Disambiguate struct literal `Type { Field = expr, ... }` from block `{ ... }`
+        u32 curP = GetPos(ps);
+        if (PeekKindAt(tokens, curP) == TokenKind.LBrace) {
+            var k1 = PeekKindAt(tokens, curP + 1);
+            var k2 = PeekKindAt(tokens, curP + 2);
+            if (k1 == TokenKind.RBrace || (k1 == TokenKind.Ident && k2 == TokenKind.Assign)) {
+                Advance(ps);
+                u32 fieldCount = 0;
+                u32 fHead = u32.MaxValue;
+                u32 fTail = u32.MaxValue;
+                while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+                    var fname = PeekLexeme(ps, tokens);
+                    Advance(ps);
+                    ExpectKind(ps, tokens, TokenKind.Assign);
+                    u32 fVal = ParseExpr(ps, tokens, text, args, exprs, 1);
+                    u32 linkSlot = AppendArgLink(args, fHead, fTail, fname, fVal);
+                    if (fHead == u32.MaxValue) {
+                        fHead = linkSlot;
+                    }
+                    fTail = linkSlot;
+                    fieldCount += 1;
+                    EatKind(ps, tokens, TokenKind.Comma);
+                }
+
+                ExpectKind(ps, tokens, TokenKind.RBrace);
+                var sId = exprs.Spawn(ExprsTag.StructLit);
+                if (exprs.TryGet(sId, out var se)) {
+                    se.Line = line;
+                    se.TypeName = lex;
+                    se.FieldInitCount = fieldCount;
+                    se.FieldFirst = fHead;
+                }
+                return sId.Slot;
+            }
+        }
+
+        return EmitIdentExpr(exprs, lex, line);
+    }
+    RecordError(ps, false);
+    if (!IsAtEof(ps, tokens)) {
+        Advance(ps);
+    }
+    return EmitIdentExpr(exprs, lex, line);
+}
+
+u32 ParsePostfix(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Exprs exprs) {
+    u32 lhs = ParsePrimary(ps, tokens, text, args, exprs);
+    while (!IsAtEof(ps, tokens)) {
+        var k = PeekKind(ps, tokens);
+        u32 line = PeekLine(ps, tokens);
+        if (k == TokenKind.Dot) {
+            Advance(ps);
+            var fname = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            var method = text.Get(fname);
+            if (
+                PeekKind(ps, tokens) == TokenKind.LAngle
+                && (StrEq(method, "ClampTo") || StrEq(method, "TryTo") || StrEq(method, "ProvenTo"))
+                && PeekKindAt(tokens, GetPos(ps) + 1) == TokenKind.Ident
+                && PeekKindAt(tokens, GetPos(ps) + 2) == TokenKind.RAngle
+                && PeekKindAt(tokens, GetPos(ps) + 3) == TokenKind.LParen
+                && PeekKindAt(tokens, GetPos(ps) + 4) == TokenKind.RParen
+            ) {
+                Advance(ps);
+                var target = PeekLexeme(ps, tokens);
+                if (PeekKind(ps, tokens) != TokenKind.Ident) {
+                    RecordError(ps, false);
+                } else {
+                    Advance(ps);
+                }
+                ExpectKind(ps, tokens, TokenKind.RAngle);
+                ExpectKind(ps, tokens, TokenKind.LParen);
+                ExpectKind(ps, tokens, TokenKind.RParen);
+                u32 conversionKind = 1;
+                if (StrEq(method, "TryTo")) {
+                    conversionKind = 2;
+                } else if (StrEq(method, "ProvenTo")) {
+                    conversionKind = 3;
+                }
+                TextId optionalType = 0;
+                if (conversionKind == 2) {
+                    using var optionalBuf = Arena.Scratch(1.KB);
+                    optionalBuf.AppendStr(text.Get(target));
+                    optionalBuf.AppendStr("?");
+                    optionalType = text.Intern(optionalBuf.AsStr());
+                }
+                var conversionId = exprs.Spawn(ExprsTag.NumericConversion);
+                if (exprs.TryGet(conversionId, out var conversion)) {
+                    conversion.Line = line;
+                    conversion.ConversionSource = lhs;
+                    conversion.ConversionTarget = target;
+                    conversion.ConversionOptional = optionalType;
+                    conversion.ConversionKind = conversionKind;
+                }
+                lhs = conversionId.Slot;
+                continue;
+            }
+            var id = exprs.Spawn(ExprsTag.Field);
+            if (exprs.TryGet(id, out var e)) {
+                e.Line = line;
+                e.BaseExpr = lhs;
+                e.FieldName = fname;
+            }
+            lhs = id.Slot;
+        } else if (k == TokenKind.LParen) {
+            Advance(ps);
+            u32 argCount = 0;
+            u32 aHead = u32.MaxValue;
+            u32 aTail = u32.MaxValue;
+            while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+                u32 argE = ParseExpr(ps, tokens, text, args, exprs, 1);
+                u32 linkSlot = AppendArgLink(args, aHead, aTail, 0, argE);
+                if (aHead == u32.MaxValue) {
+                    aHead = linkSlot;
+                }
+                aTail = linkSlot;
+                argCount += 1;
+                if (!EatKind(ps, tokens, TokenKind.Comma)) {
+                    break;
+                }
+            }
+            ExpectKind(ps, tokens, TokenKind.RParen);
+            var id = exprs.Spawn(ExprsTag.Call);
+            if (exprs.TryGet(id, out var e)) {
+                e.Line = line;
+                e.CalleeExpr = lhs;
+                e.ArgCount = argCount;
+                e.ArgFirst = aHead;
+            }
+            lhs = id.Slot;
+        } else if (k == TokenKind.LBracket) {
+            Advance(ps);
+            u32 idxExpr = ParseExpr(ps, tokens, text, args, exprs, 1);
+            if (EatKind(ps, tokens, TokenKind.DotDot)) {
+                ParseExpr(ps, tokens, text, args, exprs, 1);
+            }
+            ExpectKind(ps, tokens, TokenKind.RBracket);
+            var id = exprs.Spawn(ExprsTag.Binary);
+            if (exprs.TryGet(id, out var e)) {
+                e.Line = line;
+                e.OpKind = TokenKind.LBracket;
+                e.LhsExpr = lhs;
+                e.RhsExpr = idxExpr;
+            }
+            lhs = id.Slot;
+        } else if (k == TokenKind.Question) {
+            Advance(ps);
+            var id = exprs.Spawn(ExprsTag.TryOp);
+            if (exprs.TryGet(id, out var e)) {
+                e.Line = line;
+                e.InnerExpr = lhs;
+            }
+            lhs = id.Slot;
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+u32 ParseExpr(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Exprs exprs, u32 minPrec) {
+    u32 lhs = ParsePostfix(ps, tokens, text, args, exprs);
+    while (!IsAtEof(ps, tokens)) {
+        var k = PeekKind(ps, tokens);
+        u32 line = PeekLine(ps, tokens);
+
+        // Handle `expr is ok/err/some [var x]` pattern tests
+        if (k == TokenKind.Keyword && StrEq(text.Get(PeekLexeme(ps, tokens)), "is")) {
+            Advance(ps);
+            u32 patKind = 1;
+            var kwStr = text.Get(PeekLexeme(ps, tokens));
+            if (StrEq(kwStr, "err")) {
+                patKind = 2;
+            } else if (StrEq(kwStr, "some")) {
+                patKind = 3;
+            }
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            TextId bindVar = 0;
+            if (EatWord(ps, tokens, text, "var")) {
+                bindVar = PeekLexeme(ps, tokens);
+                if (!IsAtEof(ps, tokens)) {
+                    Advance(ps);
+                }
+            }
+            var id = exprs.Spawn(ExprsTag.IsPat);
+            if (exprs.TryGet(id, out var e)) {
+                e.Line = line;
+                e.ScrutineeExpr = lhs;
+                e.PatKind = patKind;
+                e.BindVar = bindVar;
+            }
+            lhs = id.Slot;
+            continue;
+        }
+        u32 prec = BinOpPrec(k);
+        if (prec == 0 || prec < minPrec) {
+            break;
+        }
+        Advance(ps);
+        u32 rhs = ParseExpr(ps, tokens, text, args, exprs, prec + 1);
+        var bId = exprs.Spawn(ExprsTag.Binary);
+        if (exprs.TryGet(bId, out var be)) {
+            be.Line = line;
+            be.OpKind = k;
+            be.LhsExpr = lhs;
+            be.RhsExpr = rhs;
+        }
+        lhs = bId.Slot;
+    }
+
+    return lhs;
+}
+
+// Parses a simple statement (without trailing `;`) and returns its Stmts slot index
+u32 ParseSimpleStmt(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    Stmts stmts,
+    Exprs exprs,
+    bool isUsing,
+) {
+    u32 line = PeekLine(ps, tokens);
+    if (EatWord(ps, tokens, text, "var")) {
+        var vname = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        ExpectKind(ps, tokens, TokenKind.Assign);
+        u32 initE = ParseExpr(ps, tokens, text, args, exprs, 1);
+        var sId = stmts.Spawn(StmtsTag.VarDecl);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.VarName = vname;
+            s.VarType = 0;
+            if (isUsing) {
+                s.IsUsing = 1;
+            } else {
+                s.IsUsing = 0;
+            }
+            s.InitExpr = initE;
+        }
+        return sId.Slot;
+    }
+
+    // Typed local variable declaration: `u32 x = ...;`, `i32? x = ...;`, `SliceRange<R> x = ...;`
+    if (LooksLikeTypedLocal(ps, tokens)) {
+        var vTy = ParseTypeRef(ps, tokens, text);
+        var vname = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        ExpectKind(ps, tokens, TokenKind.Assign);
+        u32 initE = ParseExpr(ps, tokens, text, args, exprs, 1);
+        var sId = stmts.Spawn(StmtsTag.VarDecl);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.VarName = vname;
+            s.VarType = vTy;
+            if (isUsing) {
+                s.IsUsing = 1;
+            } else {
+                s.IsUsing = 0;
+            }
+            s.InitExpr = initE;
+        }
+        return sId.Slot;
+    }
+
+    u32 lhs = ParseExpr(ps, tokens, text, args, exprs, 1);
+    var opK = PeekKind(ps, tokens);
+    if (IsAssignOp(opK)) {
+        Advance(ps);
+        u32 rhs = ParseExpr(ps, tokens, text, args, exprs, 1);
+        var sId = stmts.Spawn(StmtsTag.Assign);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.TargetExpr = lhs;
+            s.AssignOp = opK;
+            s.ValueExpr = rhs;
+        }
+        return sId.Slot;
+    }
+
+    var eId = stmts.Spawn(StmtsTag.ExprStmt);
+    if (stmts.TryGet(eId, out var es)) {
+        es.Line = line;
+        es.NextStmt = u32.MaxValue;
+        es.ExprSlot = lhs;
+    }
+    return eId.Slot;
+}
+
+// Parses a brace-delimited `{ ... }` block and returns the first Stmts slot (`u32.MaxValue` if empty)
+u32 ParseBlock(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    if (!ExpectKind(ps, tokens, TokenKind.LBrace)) {
+        return u32.MaxValue;
+    }
+
+    u32 head = u32.MaxValue;
+    u32 tail = u32.MaxValue;
+    while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+        u32 sSlot = ParseStmt(ps, tokens, text, args, arms, stmts, exprs);
+        if (sSlot != u32.MaxValue) {
+            if (head == u32.MaxValue) {
+                head = sSlot;
+            } else if (tail != u32.MaxValue) {
+                if (stmts.TryGetAt(tail, out var prev)) {
+                    prev.NextStmt = sSlot;
+                }
+            }
+            tail = sSlot;
+        }
+    }
+    ExpectKind(ps, tokens, TokenKind.RBrace);
+    return head;
+}
+
+u32 ParseIfStmt(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    u32 line = PeekLine(ps, tokens);
+    Advance(ps);
+    ExpectKind(ps, tokens, TokenKind.LParen);
+    u32 condE = ParseExpr(ps, tokens, text, args, exprs, 1);
+    ExpectKind(ps, tokens, TokenKind.RParen);
+    u32 thenStart = stmts.LiveCount;
+    u32 thenFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+    var thenR = SliceRange.New(thenStart, stmts.LiveCount - thenStart);
+    u32 elseFirst = u32.MaxValue;
+    var elseR = SliceRange.New(0, 0);
+    if (EatWord(ps, tokens, text, "else")) {
+        u32 eStart = stmts.LiveCount;
+        if (IsKw(ps, tokens, text, "if")) {
+            elseFirst = ParseIfStmt(ps, tokens, text, args, arms, stmts, exprs);
+        } else {
+            elseFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+        }
+        elseR = SliceRange.New(eStart, stmts.LiveCount - eStart);
+    }
+    var sId = stmts.Spawn(StmtsTag.IfStmt);
+    if (stmts.TryGet(sId, out var s)) {
+        s.Line = line;
+        s.NextStmt = u32.MaxValue;
+        s.CondExpr = condE;
+        s.ThenFirst = thenFirst;
+        s.ElseFirst = elseFirst;
+        s.ThenBody = thenR;
+        s.ElseBody = elseR;
+    }
+    return sId.Slot;
+}
+
+u32 ParseStmt(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    u32 line = PeekLine(ps, tokens);
+    if (PeekKind(ps, tokens) == TokenKind.ForeignIdiom) {
+        RecordError(ps, true);
+        Advance(ps);
+        return u32.MaxValue;
+    }
+
+    if (IsKw(ps, tokens, text, "if")) {
+        return ParseIfStmt(ps, tokens, text, args, arms, stmts, exprs);
+    }
+    if (EatWord(ps, tokens, text, "switch")) {
+        ExpectKind(ps, tokens, TokenKind.LParen);
+        u32 scrE = ParseExpr(ps, tokens, text, args, exprs, 1);
+        ExpectKind(ps, tokens, TokenKind.RParen);
+        ExpectKind(ps, tokens, TokenKind.LBrace);
+        u32 armCount = 0;
+        u32 armHead = u32.MaxValue;
+        u32 armTail = u32.MaxValue;
+        while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+            u32 patE = u32.MaxValue;
+            if (EatWord(ps, tokens, text, "case")) {
+                patE = ParseExpr(ps, tokens, text, args, exprs, 1);
+                ExpectKind(ps, tokens, TokenKind.Colon);
+            } else if (EatWord(ps, tokens, text, "default")) {
+                ExpectKind(ps, tokens, TokenKind.Colon);
+            } else {
+                RecordError(ps, false);
+                Advance(ps);
+                continue;
+            }
+            u32 armBody = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+            var aId = arms.Spawn();
+            u32 aSlot = aId.Slot;
+            if (arms.TryGet(aId, out var a)) {
+                a.PatExpr = patE;
+                a.BodyFirst = armBody;
+                a.NextArm = u32.MaxValue;
+            }
+
+            if (armHead == u32.MaxValue) {
+                armHead = aSlot;
+            } else if (armTail != u32.MaxValue) {
+                if (arms.TryGetAt(armTail, out var prevA)) {
+                    prevA.NextArm = aSlot;
+                }
+            }
+            armTail = aSlot;
+            armCount += 1;
+        }
+        ExpectKind(ps, tokens, TokenKind.RBrace);
+        var sId = stmts.Spawn(StmtsTag.SwitchStmt);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.ScrutineeExpr = scrE;
+            s.ArmCount = armCount;
+            s.ArmFirst = armHead;
+        }
+        return sId.Slot;
+    }
+
+    if (EatWord(ps, tokens, text, "while")) {
+        ExpectKind(ps, tokens, TokenKind.LParen);
+        u32 condE = ParseExpr(ps, tokens, text, args, exprs, 1);
+        ExpectKind(ps, tokens, TokenKind.RParen);
+        u32 bStart = stmts.LiveCount;
+        u32 bFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+        var bodyR = SliceRange.New(bStart, stmts.LiveCount - bStart);
+        var sId = stmts.Spawn(StmtsTag.WhileStmt);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.CondExpr = condE;
+            s.BodyFirst = bFirst;
+            s.LoopBody = bodyR;
+        }
+        return sId.Slot;
+    }
+
+    if (EatWord(ps, tokens, text, "for")) {
+        ExpectKind(ps, tokens, TokenKind.LParen);
+        u32 initS = u32.MaxValue;
+        if (PeekKind(ps, tokens) != TokenKind.Semi) {
+            initS = ParseSimpleStmt(ps, tokens, text, args, stmts, exprs, false);
+        }
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        u32 condE = u32.MaxValue;
+        if (PeekKind(ps, tokens) != TokenKind.Semi) {
+            condE = ParseExpr(ps, tokens, text, args, exprs, 1);
+        }
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        u32 stepS = u32.MaxValue;
+        if (PeekKind(ps, tokens) != TokenKind.RParen) {
+            stepS = ParseSimpleStmt(ps, tokens, text, args, stmts, exprs, false);
+        }
+        ExpectKind(ps, tokens, TokenKind.RParen);
+        u32 bStart = stmts.LiveCount;
+        u32 bFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+        var bodyR = SliceRange.New(bStart, stmts.LiveCount - bStart);
+        var sId = stmts.Spawn(StmtsTag.ForStmt);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.InitStmt = initS;
+            s.CondExpr = condE;
+            s.StepStmt = stepS;
+            s.BodyFirst = bFirst;
+            s.LoopBody = bodyR;
+        }
+        return sId.Slot;
+    }
+
+    if (EatWord(ps, tokens, text, "parallel")) {
+        if (EatWord(ps, tokens, text, "foreach")) {
+            ExpectKind(ps, tokens, TokenKind.LParen);
+            EatWord(ps, tokens, text, "var");
+            var lVar = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            EatWord(ps, tokens, text, "in");
+            u32 regE = ParseExpr(ps, tokens, text, args, exprs, 1);
+            ExpectKind(ps, tokens, TokenKind.RParen);
+            u32 bStart = stmts.LiveCount;
+            u32 bFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+            var bodyR = SliceRange.New(bStart, stmts.LiveCount - bStart);
+            var sId = stmts.Spawn(StmtsTag.ForeachStmt);
+            if (stmts.TryGet(sId, out var s)) {
+                s.Line = line;
+                s.NextStmt = u32.MaxValue;
+                s.LoopVar = lVar;
+                s.RegionExpr = regE;
+                s.IsParallel = 1;
+                s.BodyFirst = bFirst;
+                s.LoopBody = bodyR;
+            }
+            return sId.Slot;
+        }
+
+        u32 brStart = stmts.LiveCount;
+        u32 brFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+        var brR = SliceRange.New(brStart, stmts.LiveCount - brStart);
+        var pId = stmts.Spawn(StmtsTag.ParallelStmt);
+        if (stmts.TryGet(pId, out var psn)) {
+            psn.Line = line;
+            psn.NextStmt = u32.MaxValue;
+            psn.BodyFirst = brFirst;
+            psn.Branches = brR;
+        }
+        return pId.Slot;
+    }
+
+    if (EatWord(ps, tokens, text, "foreach")) {
+        ExpectKind(ps, tokens, TokenKind.LParen);
+        EatWord(ps, tokens, text, "var");
+        var lVar = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        EatWord(ps, tokens, text, "in");
+        u32 regE = ParseExpr(ps, tokens, text, args, exprs, 1);
+        ExpectKind(ps, tokens, TokenKind.RParen);
+        u32 bStart = stmts.LiveCount;
+        u32 bFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+        var bodyR = SliceRange.New(bStart, stmts.LiveCount - bStart);
+        var sId = stmts.Spawn(StmtsTag.ForeachStmt);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.LoopVar = lVar;
+            s.RegionExpr = regE;
+            s.IsParallel = 0;
+            s.BodyFirst = bFirst;
+            s.LoopBody = bodyR;
+        }
+        return sId.Slot;
+    }
+
+    if (EatWord(ps, tokens, text, "return")) {
+        u32 valE = u32.MaxValue;
+        if (PeekKind(ps, tokens) != TokenKind.Semi) {
+            valE = ParseExpr(ps, tokens, text, args, exprs, 1);
+        }
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        var sId = stmts.Spawn(StmtsTag.ReturnStmt);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.ValueExpr = valE;
+        }
+        return sId.Slot;
+    }
+
+    if (EatWord(ps, tokens, text, "break")) {
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        var sId = stmts.Spawn(StmtsTag.BreakStmt);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.Kind = 1;
+        }
+        return sId.Slot;
+    }
+
+    if (EatWord(ps, tokens, text, "continue")) {
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        var sId = stmts.Spawn(StmtsTag.ContinueStmt);
+        if (stmts.TryGet(sId, out var s)) {
+            s.Line = line;
+            s.NextStmt = u32.MaxValue;
+            s.Kind = 1;
+        }
+        return sId.Slot;
+    }
+
+    if (EatWord(ps, tokens, text, "using")) {
+        u32 uSlot = ParseSimpleStmt(ps, tokens, text, args, stmts, exprs, true);
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        return uSlot;
+    }
+    u32 smSlot = ParseSimpleStmt(ps, tokens, text, args, stmts, exprs, false);
+    ExpectKind(ps, tokens, TokenKind.Semi);
+    return smSlot;
+}
+
+u32 ParseParamList(ParseState ps, in Tokens tokens, Text text, Params params) {
+    ExpectKind(ps, tokens, TokenKind.LParen);
+    u32 head = u32.MaxValue;
+    u32 tail = u32.MaxValue;
+    while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+        u32 pLine = PeekLine(ps, tokens);
+        u32 isIn = 0;
+        if (EatWord(ps, tokens, text, "in")) {
+            isIn = 1;
+        } else if (
+            IsKw(ps, tokens, text, "ref")
+            || IsKw(ps, tokens, text, "out")
+            || IsKw(ps, tokens, text, "move")
+        ) {
+            Advance(ps);
+        }
+        var pTy = ParseTypeRef(ps, tokens, text);
+        u32 namePos = GetPos(ps);
+        var pName = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+            Advance(ps);
+        }
+        var pId = params.Spawn();
+        u32 pSlot = pId.Slot;
+        if (params.TryGet(pId, out var p)) {
+            p.Name = pName;
+            p.TypeName = pTy;
+            p.IsIn = isIn;
+            p.Line = pLine;
+            if (tokens.TryGetAt(namePos, out var nameTok)) {
+                p.NameLine = nameTok.Line;
+                p.NameCol = nameTok.Col;
+                p.NameOffset = nameTok.Offset;
+                p.NameLen = nameTok.Len;
+            }
+
+            p.NextParam = u32.MaxValue;
+        }
+
+        if (head == u32.MaxValue) {
+            head = pSlot;
+        } else if (tail != u32.MaxValue) {
+            if (params.TryGetAt(tail, out var prevP)) {
+                prevP.NextParam = pSlot;
+            }
+        }
+        tail = pSlot;
+        if (!EatKind(ps, tokens, TokenKind.Comma)) {
+            break;
+        }
+    }
+    ExpectKind(ps, tokens, TokenKind.RParen);
+    return head;
+}
+
+u32 CountParamChain(in Params params, u32 head) {
+    u32 count = 0;
+    u32 cur = head;
+    while (cur != u32.MaxValue) {
+        count += 1;
+        if (params.TryGetAt(cur, out var p)) {
+            cur = p.NextParam;
+        } else {
+            break;
+        }
+    }
+    return count;
+}
+
+void SkipFnClauses(ParseState ps, in Tokens tokens, in Text text) {
+    while (!IsAtEof(ps, tokens)) {
+        if (EatWord(ps, tokens, text, "where")) {
+            while (
+                !IsAtEof(ps, tokens)
+                && PeekKind(ps, tokens) != TokenKind.LBrace
+                && PeekKind(ps, tokens) != TokenKind.Semi
+                && !IsKw(ps, tokens, text, "requires")
+                && !IsKw(ps, tokens, text, "ensures")
+                && !IsKw(ps, tokens, text, "reads")
+                && !IsKw(ps, tokens, text, "writes")
+                && !IsKw(ps, tokens, text, "todo")
+            ) {
+                if (EatWord(ps, tokens, text, "has")) {
+                    var schemaSym = PeekLexeme(ps, tokens);
+                    if (ps.TryGetAt(0, out var stS)) {
+                        stS.LastHasSchema = schemaSym;
+                    }
+                    if (!IsAtEof(ps, tokens)) {
+                        Advance(ps);
+                    }
+                } else {
+                    Advance(ps);
+                }
+            }
+            continue;
+        }
+        if (
+            IsKw(ps, tokens, text, "requires")
+            || IsKw(ps, tokens, text, "ensures")
+            || IsKw(ps, tokens, text, "reads")
+            || IsKw(ps, tokens, text, "writes")
+            || IsKw(ps, tokens, text, "mutates_layout")
+        ) {
+            Advance(ps);
+            SkipBalanced(ps, tokens, TokenKind.LParen, TokenKind.RParen);
+            continue;
+        }
+        break;
+    }
+}
+
+void ParseFnDecl(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    Params params,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    u32 attrCount,
+    u32 hasCapFs,
+    TextId implTarget,
+) {
+    u32 line = PeekLine(ps, tokens);
+    if (ps.TryGetAt(0, out var stClr)) {
+        stClr.LastTypeParam = 0;
+        stClr.LastHasSchema = 0;
+    }
+    var retTy = ParseTypeRef(ps, tokens, text);
+    TextId retErrTy = 0;
+    if (ps.TryGetAt(0, out var stRe)) {
+        retErrTy = stRe.LastErrType;
+    }
+
+    var fnName = PeekLexeme(ps, tokens);
+    if (!IsAtEof(ps, tokens)) {
+        Advance(ps);
+    }
+    TextId typeParam = 0;
+    if (PeekKind(ps, tokens) == TokenKind.LAngle) {
+        typeParam = PeekLexemeAt(tokens, GetPos(ps) + 1);
+        SkipGenericAngles(ps, tokens);
+    }
+    u32 paramFirst = ParseParamList(ps, tokens, text, params);
+    u32 paramCount = CountParamChain(params, paramFirst);
+    SkipFnClauses(ps, tokens, text);
+    TextId hasSchema = 0;
+    if (ps.TryGetAt(0, out var stHs)) {
+        hasSchema = stHs.LastHasSchema;
+    }
+
+    u32 isTodo = 0;
+    u32 bodyFirst = u32.MaxValue;
+    var bodyR = SliceRange.New(0, 0);
+    if (EatWord(ps, tokens, text, "todo")) {
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        isTodo = 1;
+    } else {
+        u32 bStart = stmts.LiveCount;
+        bodyFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+        bodyR = SliceRange.New(bStart, stmts.LiveCount - bStart);
+    }
+    var dId = decls.Spawn(DeclsTag.FnDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = fnName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = hasCapFs;
+        d.RetType = retTy;
+        d.RetErrType = retErrTy;
+        d.TypeParam = typeParam;
+        d.HasSchema = hasSchema;
+        d.ImplTarget = implTarget;
+        d.ParamCount = paramCount;
+        d.ParamFirst = paramFirst;
+        d.IsTodo = isTodo;
+        d.BodyFirst = bodyFirst;
+        d.Body = bodyR;
+    }
+    if (ps.TryGetAt(0, out var st)) {
+        st.FnCount += 1;
+    }
+}
+
+void ParseRegionDecl(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    Members members,
+    Decls decls,
+    u32 attrCount,
+    u32 isTmr,
+    bool isVariant,
+) {
+    u32 line = PeekLine(ps, tokens);
+    var rName = PeekLexeme(ps, tokens);
+    if (!IsAtEof(ps, tokens)) {
+        Advance(ps);
+    }
+    SkipGenericAngles(ps, tokens);
+    var capLit = text.Intern("256");
+    if (EatKind(ps, tokens, TokenKind.LBracket)) {
+        if (PeekKind(ps, tokens) == TokenKind.IntLit) {
+            capLit = PeekLexeme(ps, tokens);
+            Advance(ps);
+        }
+        while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBracket) {
+            Advance(ps);
+        }
+        ExpectKind(ps, tokens, TokenKind.RBracket);
+    }
+
+    ExpectKind(ps, tokens, TokenKind.LBrace);
+    u32 memberCount = 0;
+    u32 caseCount = 0;
+    u32 mHead = u32.MaxValue;
+    u32 mTail = u32.MaxValue;
+    while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (EatWord(ps, tokens, text, "case")) {
+            u32 cLine = PeekLine(ps, tokens);
+            var caseName = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            u32 cSlot = AppendMember(members, mHead, mTail, caseName, 0, 0, 0, 1, 0, cLine);
+            if (mHead == u32.MaxValue) {
+                mHead = cSlot;
+            }
+            mTail = cSlot;
+            ExpectKind(ps, tokens, TokenKind.LBrace);
+            while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+                ParseAttrLists(ps, tokens, text, decls);
+                u32 fLine = PeekLine(ps, tokens);
+                if (EatWord(ps, tokens, text, "include")) {
+                    var incName = ParseQualIdent(ps, tokens, text);
+                    ExpectKind(ps, tokens, TokenKind.Semi);
+                    u32 iSlot = AppendMember(members, mHead, mTail, incName, 0, 0, 0, 0, 1, fLine);
+                    mTail = iSlot;
+                } else {
+                    var fTy = ParseTypeRef(ps, tokens, text);
+                    var fName = PeekLexeme(ps, tokens);
+                    if (!IsAtEof(ps, tokens)) {
+                        Advance(ps);
+                    }
+                    ExpectKind(ps, tokens, TokenKind.Semi);
+                    u32 fSlot = AppendMember(members, mHead, mTail, fName, fTy, 0, 0, 0, 0, fLine);
+                    mTail = fSlot;
+                }
+                memberCount += 1;
+            }
+            ExpectKind(ps, tokens, TokenKind.RBrace);
+            caseCount += 1;
+        } else {
+            ParseAttrLists(ps, tokens, text, decls);
+            u32 mLine = PeekLine(ps, tokens);
+            if (EatWord(ps, tokens, text, "include")) {
+                var incName = ParseQualIdent(ps, tokens, text);
+                ExpectKind(ps, tokens, TokenKind.Semi);
+                u32 iSlot = AppendMember(members, mHead, mTail, incName, 0, 0, 0, 0, 1, mLine);
+                if (mHead == u32.MaxValue) {
+                    mHead = iSlot;
+                }
+                mTail = iSlot;
+            } else {
+                var mTy = ParseTypeRef(ps, tokens, text);
+                var mName = PeekLexeme(ps, tokens);
+                if (!IsAtEof(ps, tokens)) {
+                    Advance(ps);
+                }
+                ExpectKind(ps, tokens, TokenKind.Semi);
+                u32 fSlot = AppendMember(members, mHead, mTail, mName, mTy, 0, 0, 0, 0, mLine);
+                if (mHead == u32.MaxValue) {
+                    mHead = fSlot;
+                }
+                mTail = fSlot;
+            }
+            memberCount += 1;
+        }
+    }
+    ExpectKind(ps, tokens, TokenKind.RBrace);
+    var dId = decls.Spawn(DeclsTag.RegionDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = rName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.MemberCount = memberCount;
+        d.CaseCount = caseCount;
+        if (isVariant) {
+            d.IsVariant = 1;
+        } else {
+            d.IsVariant = 0;
+        }
+        d.IsTmr = isTmr;
+        d.CapacityLit = capLit;
+        d.MemberFirst = mHead;
+    }
+    if (ps.TryGetAt(0, out var st)) {
+        st.RegionCount += 1;
+        if (isVariant) {
+            st.VariantRegionCount += 1;
+        }
+    }
+}
+
+void ParseTopDecl(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    u32 attrCount = ParseAttrLists(ps, tokens, text, decls);
+    u32 isTmr = 0;
+    u32 hasCapFs = 0;
+    if (ps.TryGetAt(0, out var stAttr)) {
+        isTmr = stAttr.LastIsTmr;
+        hasCapFs = stAttr.LastHasCapFs;
+    }
+
+    if (IsAtEof(ps, tokens)) {
+        return;
+    }
+    u32 line = PeekLine(ps, tokens);
+    if (PeekKind(ps, tokens) == TokenKind.ForeignIdiom) {
+        RecordError(ps, true);
+        Advance(ps);
+        return;
+    }
+    if (EatWord(ps, tokens, text, "namespace")) {
+        var nsSym = ParseQualIdent(ps, tokens, text);
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        if (ps.TryGetAt(0, out var st)) {
+            st.Namespace = nsSym;
+        }
+        return;
+    }
+    if (EatWord(ps, tokens, text, "using")) {
+        var target = ParseQualIdent(ps, tokens, text);
+        if (EatWord(ps, tokens, text, "as")) {
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+        }
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        var dId = decls.Spawn(DeclsTag.UsingDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = target;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.Target = target;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.UsingCount += 1;
+        }
+        return;
+    }
+    if (EatWord(ps, tokens, text, "unit")) {
+        var uName = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        u32 hasExpr = 0;
+        if (EatKind(ps, tokens, TokenKind.Assign)) {
+            hasExpr = 1;
+            while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.Semi) {
+                Advance(ps);
+            }
+        }
+        ExpectKind(ps, tokens, TokenKind.Semi);
+        var dId = decls.Spawn(DeclsTag.UnitDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = uName;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.HasExpr = hasExpr;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.UnitCount += 1;
+        }
+        return;
+    }
+    if (EatWord(ps, tokens, text, "enum")) {
+        var eName = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        if (EatKind(ps, tokens, TokenKind.Colon)) {
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+        }
+        ExpectKind(ps, tokens, TokenKind.LBrace);
+        u32 vCount = 0;
+        u32 mHead = u32.MaxValue;
+        u32 mTail = u32.MaxValue;
+        while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+            u32 vLine = PeekLine(ps, tokens);
+            var vName = PeekLexeme(ps, tokens);
+            Advance(ps);
+            TextId valLit = 0;
+            u32 hasVal = 0;
+            if (EatKind(ps, tokens, TokenKind.Assign)) {
+                valLit = PeekLexeme(ps, tokens);
+                hasVal = 1;
+                if (!IsAtEof(ps, tokens)) {
+                    Advance(ps);
+                }
+            }
+            u32 vSlot = AppendMember(members, mHead, mTail, vName, 0, valLit, hasVal, 0, 0, vLine);
+            if (mHead == u32.MaxValue) {
+                mHead = vSlot;
+            }
+            mTail = vSlot;
+            vCount += 1;
+            EatKind(ps, tokens, TokenKind.Comma);
+        }
+
+        ExpectKind(ps, tokens, TokenKind.RBrace);
+        var dId = decls.Spawn(DeclsTag.EnumDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = eName;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.VariantCount = vCount;
+            d.MemberFirst = mHead;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.EnumCount += 1;
+        }
+        return;
+    }
+    if (IsKw(ps, tokens, text, "wire") || IsKw(ps, tokens, text, "struct")) {
+        u32 isWire = 0;
+        if (EatWord(ps, tokens, text, "wire")) {
+            isWire = 1;
+        }
+        EatWord(ps, tokens, text, "struct");
+        var sName = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        SkipGenericAngles(ps, tokens);
+        ExpectKind(ps, tokens, TokenKind.LBrace);
+        u32 fCount = 0;
+        u32 mHead = u32.MaxValue;
+        u32 mTail = u32.MaxValue;
+        while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+            ParseAttrLists(ps, tokens, text, decls);
+            u32 fLine = PeekLine(ps, tokens);
+            var fTy = ParseTypeRef(ps, tokens, text);
+            var fName = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            ExpectKind(ps, tokens, TokenKind.Semi);
+            u32 fSlot = AppendMember(members, mHead, mTail, fName, fTy, 0, 0, 0, 0, fLine);
+            if (mHead == u32.MaxValue) {
+                mHead = fSlot;
+            }
+            mTail = fSlot;
+            fCount += 1;
+        }
+        ExpectKind(ps, tokens, TokenKind.RBrace);
+        var dId = decls.Spawn(DeclsTag.StructDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = sName;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.FieldCount = fCount;
+            d.IsWire = isWire;
+            d.MemberFirst = mHead;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.StructCount += 1;
+        }
+        return;
+    }
+    if (EatWord(ps, tokens, text, "columns")) {
+        var cName = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        SkipGenericAngles(ps, tokens);
+        ExpectKind(ps, tokens, TokenKind.LBrace);
+        u32 colCount = 0;
+        u32 mHead = u32.MaxValue;
+        u32 mTail = u32.MaxValue;
+        while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+            ParseAttrLists(ps, tokens, text, decls);
+            u32 cLine = PeekLine(ps, tokens);
+            var cTy = ParseTypeRef(ps, tokens, text);
+            var colName = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            ExpectKind(ps, tokens, TokenKind.Semi);
+            u32 cSlot = AppendMember(members, mHead, mTail, colName, cTy, 0, 0, 0, 0, cLine);
+            if (mHead == u32.MaxValue) {
+                mHead = cSlot;
+            }
+            mTail = cSlot;
+            colCount += 1;
+        }
+        ExpectKind(ps, tokens, TokenKind.RBrace);
+        var dId = decls.Spawn(DeclsTag.ColumnsDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = cName;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.ColCount = colCount;
+            d.MemberFirst = mHead;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.ColumnsCount += 1;
+        }
+        return;
+    }
+    if (EatWord(ps, tokens, text, "interface")) {
+        var iName = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        SkipGenericAngles(ps, tokens);
+        ExpectKind(ps, tokens, TokenKind.LBrace);
+        u32 mCount = 0;
+        while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+            ParseAttrLists(ps, tokens, text, decls);
+            ParseTypeRef(ps, tokens, text);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            SkipGenericAngles(ps, tokens);
+            ParseParamList(ps, tokens, text, params);
+            SkipFnClauses(ps, tokens, text);
+            ExpectKind(ps, tokens, TokenKind.Semi);
+            mCount += 1;
+        }
+        ExpectKind(ps, tokens, TokenKind.RBrace);
+        var dId = decls.Spawn(DeclsTag.InterfaceDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = iName;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.MethodCount = mCount;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.InterfaceCount += 1;
+        }
+        return;
+    }
+    if (EatWord(ps, tokens, text, "variant")) {
+        EatWord(ps, tokens, text, "region");
+        ParseRegionDecl(ps, tokens, text, members, decls, attrCount, isTmr, true);
+        return;
+    }
+    if (EatWord(ps, tokens, text, "region")) {
+        ParseRegionDecl(ps, tokens, text, members, decls, attrCount, isTmr, false);
+        return;
+    }
+    if (EatWord(ps, tokens, text, "implement")) {
+        var iName = ParseQualIdent(ps, tokens, text);
+        EatWord(ps, tokens, text, "for");
+        var tName = ParseTypeRef(ps, tokens, text);
+        ExpectKind(ps, tokens, TokenKind.LBrace);
+        u32 mCount = 0;
+        while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+            u32 mAttrs = ParseAttrLists(ps, tokens, text, decls);
+            u32 mCapFs = 0;
+            if (ps.TryGetAt(0, out var stM)) {
+                mCapFs = stM.LastHasCapFs;
+            }
+
+            ParseFnDecl(
+                ps,
+                tokens,
+                text,
+                params,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                mAttrs,
+                mCapFs,
+                tName,
+            );
+
+            mCount += 1;
+        }
+        ExpectKind(ps, tokens, TokenKind.RBrace);
+        var dId = decls.Spawn(DeclsTag.ImplementDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = iName;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.TargetType = tName;
+            d.MethodCount = mCount;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.ImplementCount += 1;
+        }
+        return;
+    }
+    if (EatWord(ps, tokens, text, "pipeline")) {
+        var pName = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        u32 paramFirst = ParseParamList(ps, tokens, text, params);
+        u32 paramCount = CountParamChain(params, paramFirst);
+        u32 sStart = stmts.LiveCount;
+        u32 bodyFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs);
+        var stepsR = SliceRange.New(sStart, stmts.LiveCount - sStart);
+        var dId = decls.Spawn(DeclsTag.PipelineDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = pName;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.ParamCount = paramCount;
+            d.ParamFirst = paramFirst;
+            d.BodyFirst = bodyFirst;
+            d.Steps = stepsR;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.PipelineCount += 1;
+        }
+        return;
+    }
+    if (EatWord(ps, tokens, text, "claim")) {
+        var desc = PeekLexeme(ps, tokens);
+        if (!IsAtEof(ps, tokens)) {
+            Advance(ps);
+        }
+        ExpectKind(ps, tokens, TokenKind.LBrace);
+        u32 vCount = 0;
+        u32 vHead = u32.MaxValue;
+        u32 vTail = u32.MaxValue;
+        while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+            if (EatWord(ps, tokens, text, "verify")) {
+                u32 vLine = PeekLine(ps, tokens);
+                var vKind = PeekLexeme(ps, tokens);
+                if (!IsAtEof(ps, tokens)) {
+                    Advance(ps);
+                }
+                TextId vTarget = 0;
+                if (PeekKind(ps, tokens) == TokenKind.LParen) {
+                    vTarget = PeekLexemeAt(tokens, GetPos(ps) + 1);
+                }
+                SkipBalanced(ps, tokens, TokenKind.LParen, TokenKind.RParen);
+                ExpectKind(ps, tokens, TokenKind.Semi);
+                u32 vSlot = AppendMember(members, vHead, vTail, vKind, vTarget, 0, 0, 0, 0, vLine);
+                if (vHead == u32.MaxValue) {
+                    vHead = vSlot;
+                }
+                vTail = vSlot;
+                vCount += 1;
+            } else {
+                RecordError(ps, false);
+                Advance(ps);
+            }
+        }
+        ExpectKind(ps, tokens, TokenKind.RBrace);
+        var dId = decls.Spawn(DeclsTag.ClaimDecl);
+        if (decls.TryGet(dId, out var d)) {
+            d.Name = desc;
+            d.Line = line;
+            d.AttrCount = attrCount;
+            d.HasCapFs = 0;
+            d.VerifyCount = vCount;
+            d.MemberFirst = vHead;
+        }
+        if (ps.TryGetAt(0, out var st)) {
+            st.ClaimCount += 1;
+        }
+        return;
+    }
+    ParseFnDecl(ps, tokens, text, params, args, arms, decls, stmts, exprs, attrCount, hasCapFs, 0);
+}
+
+ParseSummary ParseTokens(
+    in Tokens tokens,
+    u32 tokenCount,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    using var ps = ParseState.Init();
+    var emptySym = text.Intern("");
+    InitParseState(ps, tokenCount, emptySym);
+    while (!IsAtEof(ps, tokens)) {
+        u32 beforePos = GetPos(ps);
+        ParseTopDecl(ps, tokens, text, params, members, args, arms, decls, stmts, exprs);
+        if (GetPos(ps) == beforePos && !IsAtEof(ps, tokens)) {
+            RecordError(ps, false);
+            Advance(ps);
+        }
+    }
+    if (ps.TryGetAt(0, out var st)) {
+        return ParseSummary {
+            Namespace = st.Namespace,
+            PolicyDeterministic = st.PolicyDeterministic,
+            PolicyNoDynGrowth = st.PolicyNoDynGrowth,
+            PolicyConstantTime = st.PolicyConstantTime,
+            PolicyCount = st.PolicyCount,
+            UsingCount = st.UsingCount,
+            UnitCount = st.UnitCount,
+            EnumCount = st.EnumCount,
+            StructCount = st.StructCount,
+            ColumnsCount = st.ColumnsCount,
+            InterfaceCount = st.InterfaceCount,
+            RegionCount = st.RegionCount,
+            VariantRegionCount = st.VariantRegionCount,
+            ImplementCount = st.ImplementCount,
+            FnCount = st.FnCount,
+            PipelineCount = st.PipelineCount,
+            ClaimCount = st.ClaimCount,
+            DeclCount = decls.LiveCount,
+            StmtCount = stmts.LiveCount,
+            ExprCount = exprs.LiveCount,
+            ErrorCount = st.ErrorCount,
+            ForeignIdiomErrors = st.ForeignIdiomErrors,
+        };
+    }
+
+    return ParseSummary {
+        Namespace = emptySym,
+        PolicyDeterministic = 0,
+        PolicyNoDynGrowth = 0,
+        PolicyConstantTime = 0,
+        PolicyCount = 0,
+        UsingCount = 0,
+        UnitCount = 0,
+        EnumCount = 0,
+        StructCount = 0,
+        ColumnsCount = 0,
+        InterfaceCount = 0,
+        RegionCount = 0,
+        VariantRegionCount = 0,
+        ImplementCount = 0,
+        FnCount = 0,
+        PipelineCount = 0,
+        ClaimCount = 0,
+        DeclCount = 0,
+        StmtCount = 0,
+        ExprCount = 0,
+        ErrorCount = 1,
+        ForeignIdiomErrors = 0,
+    };
+}

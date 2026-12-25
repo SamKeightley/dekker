@@ -1,0 +1,14 @@
+namespace ConversionCheck;
+
+struct Bounds {
+    i32 ClampTo;
+}
+
+bool Compare(Bounds bounds, i32 limit) {
+    return bounds.ClampTo < limit;
+}
+
+u32 Convert(u8 value) {
+    u32? maybe = value.TryTo<u32>();
+    return maybe ?? value.ClampTo<u32>();
+}

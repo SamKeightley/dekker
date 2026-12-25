@@ -1,0 +1,635 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Lexer;
+
+using Dekker1.Token;
+
+u8 PeekByte(str src, u32 srcLen, u32 pos) {
+    if (pos >= srcLen) {
+        return 0;
+    }
+    return StrByteAt(src, pos);
+}
+
+bool IsIdentStart(u8 ch) {
+    if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95) {
+        return true;
+    }
+    return false;
+}
+
+bool IsDigit(u8 ch) {
+    return ch >= 48 && ch <= 57;
+}
+
+bool IsIdentCont(u8 ch) {
+    if (IsIdentStart(ch) || IsDigit(ch)) {
+        return true;
+    }
+    return false;
+}
+
+bool IsHexDigit(u8 ch) {
+    if (IsDigit(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)) {
+        return true;
+    }
+    return false;
+}
+
+bool IsDekkerKeyword(str word) {
+    if (
+        StrEq(word, "namespace")
+        || StrEq(word, "using")
+        || StrEq(word, "unit")
+        || StrEq(word, "enum")
+        || StrEq(word, "struct")
+        || StrEq(word, "wire")
+        || StrEq(word, "columns")
+        || StrEq(word, "include")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "interface")
+        || StrEq(word, "implement")
+        || StrEq(word, "region")
+        || StrEq(word, "variant")
+        || StrEq(word, "case")
+        || StrEq(word, "pipeline")
+        || StrEq(word, "parallel")
+        || StrEq(word, "foreach")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "switch")
+        || StrEq(word, "default")
+        || StrEq(word, "if")
+        || StrEq(word, "else")
+        || StrEq(word, "while")
+        || StrEq(word, "for")
+        || StrEq(word, "return")
+        || StrEq(word, "break")
+        || StrEq(word, "continue")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "var")
+        || StrEq(word, "in")
+        || StrEq(word, "out")
+        || StrEq(word, "ref")
+        || StrEq(word, "move")
+        || StrEq(word, "ok")
+        || StrEq(word, "err")
+        || StrEq(word, "is")
+        || StrEq(word, "some")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "query")
+        || StrEq(word, "where")
+        || StrEq(word, "has")
+        || StrEq(word, "claim")
+        || StrEq(word, "verify")
+        || StrEq(word, "todo")
+        || StrEq(word, "true")
+        || StrEq(word, "false")
+        || StrEq(word, "requires")
+        || StrEq(word, "ensures")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool IsForeignIdiom(str word) {
+    if (
+        StrEq(word, "malloc")
+        || StrEq(word, "free")
+        || StrEq(word, "class")
+        || StrEq(word, "null")
+        || StrEq(word, "unsafe")
+        || StrEq(word, "trait")
+        || StrEq(word, "impl")
+        || StrEq(word, "try")
+        || StrEq(word, "catch")
+        || StrEq(word, "new")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+LexStats LexStatsNow(
+    u32 tokCount,
+    u32 kwCount,
+    u32 identCount,
+    u32 litCount,
+    u32 foreignCount,
+    u32 unknownCount,
+    u32 line,
+) {
+    return LexStats {
+        TokenCount = tokCount,
+        KeywordCount = kwCount,
+        IdentCount = identCount,
+        LiteralCount = litCount,
+        ForeignIdiomCount = foreignCount,
+        UnknownCount = unknownCount,
+        LineCount = line,
+    };
+}
+
+void EmitToken(
+    Tokens tokens,
+    TokenKind kind,
+    TextId lexeme,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    var tokId = tokens.Spawn();
+    if (tokens.TryGet(tokId, out var tok)) {
+        tok.Kind = kind;
+        tok.Lexeme = lexeme;
+        tok.Offset = offset;
+        tok.Len = tokLen;
+        tok.Line = line;
+        tok.Col = col;
+    }
+}
+
+LexStats LexSource(str src, Text text, Tokens tokens) {
+    u32 srcLen = StrLen(src);
+    u32 pos = 0;
+    u32 line = 1;
+    u32 col = 1;
+    u32 tokCount = 0;
+    u32 kwCount = 0;
+    u32 identCount = 0;
+    u32 litCount = 0;
+    u32 foreignCount = 0;
+    u32 unknownCount = 0;
+    while (pos < srcLen) {
+        u8 ch = PeekByte(src, srcLen, pos);
+
+        // Skip ASCII whitespace
+        if (ch == 32 || ch == 9 || ch == 13) {
+            pos += 1;
+            col += 1;
+            continue;
+        }
+        if (ch == 10) {
+            pos += 1;
+            line += 1;
+            col = 1;
+            continue;
+        }
+
+        // Line comments: // ...
+        if (ch == 47 && PeekByte(src, srcLen, pos + 1) == 47) {
+            if (pos > u32.MaxValue - 2) {
+                return LexStatsNow(
+                    tokCount,
+                    kwCount,
+                    identCount,
+                    litCount,
+                    foreignCount,
+                    unknownCount,
+                    line,
+                );
+            }
+
+            if (col > u32.MaxValue - 2) {
+                return LexStatsNow(
+                    tokCount,
+                    kwCount,
+                    identCount,
+                    litCount,
+                    foreignCount,
+                    unknownCount,
+                    line,
+                );
+            }
+
+            pos += 2;
+            col += 2;
+            while (pos < srcLen && PeekByte(src, srcLen, pos) != 10) {
+                pos += 1;
+                col += 1;
+            }
+            continue;
+        }
+
+        // Nestable block comments: /* ... */
+        if (ch == 47 && PeekByte(src, srcLen, pos + 1) == 42) {
+            if (pos > u32.MaxValue - 2) {
+                return LexStatsNow(
+                    tokCount,
+                    kwCount,
+                    identCount,
+                    litCount,
+                    foreignCount,
+                    unknownCount,
+                    line,
+                );
+            }
+
+            if (col > u32.MaxValue - 2) {
+                return LexStatsNow(
+                    tokCount,
+                    kwCount,
+                    identCount,
+                    litCount,
+                    foreignCount,
+                    unknownCount,
+                    line,
+                );
+            }
+
+            pos += 2;
+            col += 2;
+            u32 depth = 1;
+            while (pos < srcLen && depth > 0) {
+                u8 c0 = PeekByte(src, srcLen, pos);
+                u8 c1 = PeekByte(src, srcLen, pos + 1);
+                if (c0 == 47 && c1 == 42) {
+                    depth += 1;
+                    if (pos > u32.MaxValue - 2) {
+                        return LexStatsNow(
+                            tokCount,
+                            kwCount,
+                            identCount,
+                            litCount,
+                            foreignCount,
+                            unknownCount,
+                            line,
+                        );
+                    }
+
+                    if (col > u32.MaxValue - 2) {
+                        return LexStatsNow(
+                            tokCount,
+                            kwCount,
+                            identCount,
+                            litCount,
+                            foreignCount,
+                            unknownCount,
+                            line,
+                        );
+                    }
+
+                    pos += 2;
+                    col += 2;
+                } else if (c0 == 42 && c1 == 47) {
+                    depth = depth - 1;
+                    if (pos > u32.MaxValue - 2) {
+                        return LexStatsNow(
+                            tokCount,
+                            kwCount,
+                            identCount,
+                            litCount,
+                            foreignCount,
+                            unknownCount,
+                            line,
+                        );
+                    }
+
+                    if (col > u32.MaxValue - 2) {
+                        return LexStatsNow(
+                            tokCount,
+                            kwCount,
+                            identCount,
+                            litCount,
+                            foreignCount,
+                            unknownCount,
+                            line,
+                        );
+                    }
+
+                    pos += 2;
+                    col += 2;
+                } else if (c0 == 10) {
+                    pos += 1;
+                    line += 1;
+                    col = 1;
+                } else {
+                    pos += 1;
+                    col += 1;
+                }
+            }
+            continue;
+        }
+        u32 start = pos;
+        u32 startLine = line;
+        u32 startCol = col;
+
+        // String literals: "..." with escape handling
+        if (ch == 34) {
+            pos += 1;
+            col += 1;
+            while (pos < srcLen) {
+                u8 sc = PeekByte(src, srcLen, pos);
+                if (sc == 34) {
+                    pos += 1;
+                    col += 1;
+                    break;
+                }
+                if (sc == 92 && pos + 1 < srcLen) {
+                    if (pos > u32.MaxValue - 2) {
+                        return LexStatsNow(
+                            tokCount,
+                            kwCount,
+                            identCount,
+                            litCount,
+                            foreignCount,
+                            unknownCount,
+                            line,
+                        );
+                    }
+
+                    if (col > u32.MaxValue - 2) {
+                        return LexStatsNow(
+                            tokCount,
+                            kwCount,
+                            identCount,
+                            litCount,
+                            foreignCount,
+                            unknownCount,
+                            line,
+                        );
+                    }
+
+                    pos += 2;
+                    col += 2;
+                    continue;
+                }
+                if (sc == 10) {
+                    break;
+                }
+                pos += 1;
+                col += 1;
+            }
+            u32 strLen = pos - start;
+            var strSym = text.InternSlice(src, start, strLen);
+            EmitToken(tokens, TokenKind.StrLit, strSym, start, strLen, startLine, startCol);
+            tokCount += 1;
+            litCount += 1;
+            continue;
+        }
+
+        // Numeric literals (decimal, hex 0x, floats)
+        if (IsDigit(ch)) {
+            bool isFloat = false;
+            u8 nextCh = PeekByte(src, srcLen, pos + 1);
+            if (ch == 48 && (nextCh == 120 || nextCh == 88)) {
+                if (pos > u32.MaxValue - 2) {
+                    return LexStatsNow(
+                        tokCount,
+                        kwCount,
+                        identCount,
+                        litCount,
+                        foreignCount,
+                        unknownCount,
+                        line,
+                    );
+                }
+
+                if (col > u32.MaxValue - 2) {
+                    return LexStatsNow(
+                        tokCount,
+                        kwCount,
+                        identCount,
+                        litCount,
+                        foreignCount,
+                        unknownCount,
+                        line,
+                    );
+                }
+
+                pos += 2;
+                col += 2;
+                while (
+                    pos < srcLen
+                    && (IsHexDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                ) {
+                    pos += 1;
+                    col += 1;
+                }
+            } else {
+                while (
+                    pos < srcLen
+                    && (IsDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                ) {
+                    pos += 1;
+                    col += 1;
+                }
+                if (PeekByte(src, srcLen, pos) == 46 && IsDigit(PeekByte(src, srcLen, pos + 1))) {
+                    isFloat = true;
+                    pos += 1;
+                    col += 1;
+                    while (
+                        pos < srcLen
+                        && (IsDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                    ) {
+                        pos += 1;
+                        col += 1;
+                    }
+                }
+                u8 suf = PeekByte(src, srcLen, pos);
+                if (suf == 102 || suf == 109) {
+                    isFloat = true;
+                    pos += 1;
+                    col += 1;
+                }
+            }
+            u32 numLen = pos - start;
+            var numSym = text.InternSlice(src, start, numLen);
+            if (isFloat) {
+                EmitToken(tokens, TokenKind.FloatLit, numSym, start, numLen, startLine, startCol);
+            } else {
+                EmitToken(tokens, TokenKind.IntLit, numSym, start, numLen, startLine, startCol);
+            }
+            tokCount += 1;
+            litCount += 1;
+            continue;
+        }
+
+        // Identifiers, Dekker keywords, and Foreign-Idiom interceptors
+        if (IsIdentStart(ch)) {
+            while (pos < srcLen && IsIdentCont(PeekByte(src, srcLen, pos))) {
+                pos += 1;
+                col += 1;
+            }
+            u32 idLen = pos - start;
+            var idSym = text.InternSlice(src, start, idLen);
+            var idStr = text.Get(idSym);
+            if (IsDekkerKeyword(idStr)) {
+                EmitToken(tokens, TokenKind.Keyword, idSym, start, idLen, startLine, startCol);
+                kwCount += 1;
+            } else if (IsForeignIdiom(idStr)) {
+                EmitToken(tokens, TokenKind.ForeignIdiom, idSym, start, idLen, startLine, startCol);
+                foreignCount += 1;
+            } else {
+                EmitToken(tokens, TokenKind.Ident, idSym, start, idLen, startLine, startCol);
+                identCount += 1;
+            }
+            tokCount += 1;
+            continue;
+        }
+
+        // Two-character operators and punctuation
+        u8 nextB = PeekByte(src, srcLen, pos + 1);
+        TokenKind kind = TokenKind.Unknown;
+        u32 step = 1;
+        if (ch == 124 && nextB == 62) {
+            kind = TokenKind.PipeArrow;
+            step = 2;
+        } else if (ch == 61 && nextB == 62) {
+            kind = TokenKind.FatArrow;
+            step = 2;
+        } else if (ch == 63 && nextB == 63) {
+            kind = TokenKind.Coalesce;
+            step = 2;
+        } else if (ch == 46 && nextB == 46) {
+            kind = TokenKind.DotDot;
+            step = 2;
+        } else if (ch == 61 && nextB == 61) {
+            kind = TokenKind.EqEq;
+            step = 2;
+        } else if (ch == 33 && nextB == 61) {
+            kind = TokenKind.NotEq;
+            step = 2;
+        } else if (ch == 60 && nextB == 61) {
+            kind = TokenKind.Le;
+            step = 2;
+        } else if (ch == 62 && nextB == 61) {
+            kind = TokenKind.Ge;
+            step = 2;
+        } else if (ch == 38 && nextB == 38) {
+            kind = TokenKind.AndAnd;
+            step = 2;
+        } else if (ch == 124 && nextB == 124) {
+            kind = TokenKind.OrOr;
+            step = 2;
+        } else if (ch == 43 && nextB == 61) {
+            kind = TokenKind.PlusEq;
+            step = 2;
+        } else if (ch == 45 && nextB == 61) {
+            kind = TokenKind.MinusEq;
+            step = 2;
+        } else if (ch == 42 && nextB == 61) {
+            kind = TokenKind.StarEq;
+            step = 2;
+        } else if (ch == 47 && nextB == 61) {
+            kind = TokenKind.SlashEq;
+            step = 2;
+        } else if ((ch == 43 || ch == 45 || ch == 42) && nextB == 37) {
+            kind = TokenKind.WrapOp;
+            step = 2;
+        } else if ((ch == 43 || ch == 45 || ch == 42) && nextB == 124) {
+            kind = TokenKind.SatOp;
+            step = 2;
+        } else {
+            switch (ch) {
+                case 40: {
+                    kind = TokenKind.LParen;
+                }
+                case 41: {
+                    kind = TokenKind.RParen;
+                }
+                case 123: {
+                    kind = TokenKind.LBrace;
+                }
+                case 125: {
+                    kind = TokenKind.RBrace;
+                }
+                case 91: {
+                    kind = TokenKind.LBracket;
+                }
+                case 93: {
+                    kind = TokenKind.RBracket;
+                }
+                case 60: {
+                    kind = TokenKind.LAngle;
+                }
+                case 62: {
+                    kind = TokenKind.RAngle;
+                }
+                case 59: {
+                    kind = TokenKind.Semi;
+                }
+                case 44: {
+                    kind = TokenKind.Comma;
+                }
+                case 46: {
+                    kind = TokenKind.Dot;
+                }
+                case 58: {
+                    kind = TokenKind.Colon;
+                }
+                case 33: {
+                    kind = TokenKind.Bang;
+                }
+                case 63: {
+                    kind = TokenKind.Question;
+                }
+                case 61: {
+                    kind = TokenKind.Assign;
+                }
+                case 43: {
+                    kind = TokenKind.Plus;
+                }
+                case 45: {
+                    kind = TokenKind.Minus;
+                }
+                case 42: {
+                    kind = TokenKind.Star;
+                }
+                case 47: {
+                    kind = TokenKind.Slash;
+                }
+                case 37: {
+                    kind = TokenKind.Percent;
+                }
+                case 38: {
+                    kind = TokenKind.Amp;
+                }
+                case 124: {
+                    kind = TokenKind.Pipe;
+                }
+                case 94: {
+                    kind = TokenKind.Caret;
+                }
+                default: {
+                    kind = TokenKind.Unknown;
+                    unknownCount += 1;
+                }
+            }
+        }
+        var opSym = text.InternSlice(src, start, step);
+        EmitToken(tokens, kind, opSym, start, step, startLine, startCol);
+        pos = pos + step;
+        col = col + step;
+        tokCount += 1;
+    }
+    var eofSym = text.Intern("");
+    EmitToken(tokens, TokenKind.Eof, eofSym, pos, 0, line, col);
+    return LexStats {
+        TokenCount = tokCount,
+        KeywordCount = kwCount,
+        IdentCount = identCount,
+        LiteralCount = litCount,
+        ForeignIdiomCount = foreignCount,
+        UnknownCount = unknownCount,
+        LineCount = line,
+    };
+}

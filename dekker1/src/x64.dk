@@ -1,0 +1,2811 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.X64;
+
+using Dekker1.Ast;
+using Dekker1.Token;
+
+// Local stack-slot symbol table for the function currently being assembled
+[Static]
+region X64Locals[256] {
+    TextId Name;
+    TextId TypeName;
+    u32 FrameOff;
+}
+
+// Compiled function offset table (used to patch direct `call rel32` sites)
+[Static]
+region X64Fns[256] {
+    TextId Name;
+    u32 CodeOff;
+}
+
+// Pending direct-call relocation patches (`call rel32` resolved after all fns emit)
+[Static]
+region X64Calls[1_024] {
+    TextId CalleeName;
+    u32 PatchOff;
+}
+
+// Pending `break`/`continue` jump patches inside active loops (`IsContinue` = 1 for continue)
+[Static]
+region X64Breaks[256] {
+    u32 LoopDepth;
+    u32 PatchOff;
+    u32 IsContinue;
+}
+
+// String literal table mapped into `.rdata` at RVA `0x1000 + Offset`
+[Static]
+region X64Strs[512] {
+    TextId RawSym;
+    u32 Rva;
+    u32 ByteLen;
+}
+
+// Mutable Tier-1 emitter state (single slot at index 0)
+[Static]
+region X64State[16] {
+    u32 TextRva;
+    u32 RtExitOff;
+    u32 RtWriteOff;
+    u32 RtU64Off;
+    u32 NextFrameOff;
+    u32 LoopDepth;
+    u32 LoopContOff;
+    u32 ErrorCount;
+}
+
+void X64EmitU8(Arena buf, u32 val) {
+    buf.AppendByte(val & 255);
+}
+
+void X64EmitU16(Arena buf, u32 val) {
+    buf.AppendByte(val & 255);
+    buf.AppendByte((val / 256) & 255);
+}
+
+void X64EmitU32(Arena buf, u32 val) {
+    buf.AppendByte(val & 255);
+    buf.AppendByte((val / 256) & 255);
+    buf.AppendByte((val / 65_536) & 255);
+    buf.AppendByte((val / 16_777_216) & 255);
+}
+
+void X64EmitU64(Arena buf, u64 val) {
+    u32 lo = (val & 4_294_967_295).ProvenTo<u32>();
+    u32 hi = ((val / 4_294_967_296) & 4_294_967_295).ProvenTo<u32>();
+    X64EmitU32(buf, lo);
+    X64EmitU32(buf, hi);
+}
+
+void X64PatchU32(Arena buf, u32 off, u32 val) {
+    buf.SetByte(off, val & 255);
+    buf.SetByte(off + 1, (val / 256) & 255);
+    buf.SetByte(off + 2, (val / 65_536) & 255);
+    buf.SetByte(off + 3, (val / 16_777_216) & 255);
+}
+
+u32 X64TwosComplementU32(u32 val) {
+    if (val == 0) {
+        return 0;
+    }
+    u32 inv = u32.MaxValue - val;
+    return inv + 1;
+}
+
+void X64PatchRel32(Arena buf, u32 patchOff, u32 targetOff) {
+    u32 nextRip = patchOff + 4;
+    if (targetOff >= nextRip) {
+        X64PatchU32(buf, patchOff, targetOff - nextRip);
+    } else {
+        u32 backDist = nextRip - targetOff;
+        u32 negDisp = X64TwosComplementU32(backDist);
+        X64PatchU32(buf, patchOff, negDisp);
+    }
+}
+
+void X64EmitRipDisp32(Arena code, u32 textRva, u32 targetRva) {
+    u32 nextRipRva = textRva + code.UsedBytes + 4;
+    if (targetRva >= nextRipRva) {
+        X64EmitU32(code, targetRva - nextRipRva);
+    } else {
+        u32 backDist = nextRipRva - targetRva;
+        X64EmitU32(code, X64TwosComplementU32(backDist));
+    }
+}
+
+void X64PadTo(Arena buf, u32 align) {
+    while ((buf.UsedBytes % align) != 0) {
+        buf.AppendByte(0);
+    }
+}
+
+u32 X64AlignUp(u32 val, u32 align) {
+    u32 rem = val % align;
+    if (rem == 0) {
+        return val;
+    }
+    return val + (align - rem);
+}
+
+void X64EmitAsciiZ(Arena buf, str s) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        buf.AppendByte(StrByteAt(s, i));
+        i += 1;
+    }
+    buf.AppendByte(0);
+}
+
+void X64EmitAsciiRaw(Arena buf, str s) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        buf.AppendByte(StrByteAt(s, i));
+        i += 1;
+    }
+}
+
+void X64AppendArenaBytes(Arena dst, in Arena src) {
+    u32 len = src.UsedBytes;
+    u32 i = 0;
+    while (i < len) {
+        dst.AppendByte(src.ByteAt(i));
+        i += 1;
+    }
+}
+
+u64 X64ParseIntLit(str raw, X64State xs) {
+    u32 len = StrLen(raw);
+    if (
+        len >= 2
+        && StrByteAt(raw, 0) == 48
+        && (StrByteAt(raw, 1) == 120 || StrByteAt(raw, 1) == 88)
+    ) {
+        u64 acc = 0;
+        u32 i = 2;
+        while (i < len) {
+            u8 b = StrByteAt(raw, i);
+            if (b == 95) {
+                i += 1;
+                continue;
+            }
+            u64 dig = 0;
+            if (b >= 48 && b <= 57) {
+                dig = b.ProvenTo<u64>() - 48;
+            } else if (b >= 65 && b <= 70) {
+                dig = (b.ProvenTo<u64>() - 65) + 10;
+            } else if (b >= 97 && b <= 102) {
+                dig = (b.ProvenTo<u64>() - 97) + 10;
+            } else {
+                break;
+            }
+            if (acc > (u64.MaxValue - dig) / 16) {
+                X64BumpError(xs);
+                return 0;
+            }
+            acc = acc * 16 + dig;
+            i += 1;
+        }
+        return acc;
+    }
+    u64 dec = 0;
+    u32 j = 0;
+    while (j < len) {
+        u8 c = StrByteAt(raw, j);
+        if (c == 95) {
+            j += 1;
+            continue;
+        }
+        if (c < 48 || c > 57) {
+            break;
+        }
+        u64 d = c.ProvenTo<u64>() - 48;
+        if (dec > (u64.MaxValue - d) / 10) {
+            X64BumpError(xs);
+            return 0;
+        }
+        dec = dec * 10 + d;
+        j += 1;
+    }
+    return dec;
+}
+
+u32 X64InternString(X64Strs strs, Arena rdata, in Text text, TextId rawSym, X64State xs) {
+    u32 count = strs.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (strs.TryGetAt(i, out var existing)) {
+            if (existing.RawSym == rawSym) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    u32 startOff = rdata.UsedBytes;
+    var raw = text.Get(rawSym);
+    u32 rawLen = StrLen(raw);
+    u32 pos = 0;
+    u32 endPos = rawLen;
+    if (rawLen >= 2 && StrByteAt(raw, 0) == 34 && StrByteAt(raw, rawLen - 1) == 34) {
+        pos = 1;
+        endPos = rawLen - 1;
+    }
+    while (pos < endPos) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 92 && pos + 1 < endPos) {
+            u8 nxt = StrByteAt(raw, pos + 1);
+            if (nxt == 110) {
+                rdata.AppendByte(10);
+            } else if (nxt == 114) {
+                rdata.AppendByte(13);
+            } else if (nxt == 116) {
+                rdata.AppendByte(9);
+            } else {
+                rdata.AppendByte(nxt);
+            }
+            if (pos > u32.MaxValue - 2) {
+                u32 byteLenStop = rdata.UsedBytes - startOff;
+                rdata.AppendByte(0);
+                var sIdStop = strs.Spawn();
+                if (strs.TryGet(sIdStop, out var stStop)) {
+                    stStop.RawSym = rawSym;
+                    stStop.Rva = 4096 + startOff;
+                    stStop.ByteLen = byteLenStop;
+                } else {
+                    X64BumpError(xs);
+                }
+                return sIdStop.Slot;
+            }
+
+            pos += 2;
+        } else {
+            rdata.AppendByte(ch);
+            pos += 1;
+        }
+    }
+    u32 byteLen = rdata.UsedBytes - startOff;
+    rdata.AppendByte(0);
+    var sId = strs.Spawn();
+    if (strs.TryGet(sId, out var st)) {
+        st.RawSym = rawSym;
+        st.Rva = 4096 + startOff;
+        st.ByteLen = byteLen;
+    } else {
+        X64BumpError(xs);
+    }
+    return sId.Slot;
+}
+
+// Pre-populates `.rdata` (PE32+ KERNEL32.dll IAT/IDT/ILT + shared ": \n" + all user StrLits)
+void X64BuildRdata(in Exprs exprs, in Text text, X64Strs strs, X64State xs, Arena rdata) {
+    // RVA 0x1000: IAT (32 bytes) -> ExitProcess, GetStdHandle, WriteFile, null
+    X64EmitU64(rdata, 4216);
+    X64EmitU64(rdata, 4232);
+    X64EmitU64(rdata, 4248);
+    X64EmitU64(rdata, 0);
+
+    // RVA 0x1020: Import Directory Table (40 bytes)
+    X64EmitU32(rdata, 4168);
+    X64EmitU32(rdata, 0);
+    X64EmitU32(rdata, 0);
+    X64EmitU32(rdata, 4200);
+    X64EmitU32(rdata, 4096);
+    X64EmitU32(rdata, 0);
+    X64EmitU32(rdata, 0);
+    X64EmitU32(rdata, 0);
+    X64EmitU32(rdata, 0);
+    X64EmitU32(rdata, 0);
+
+    // RVA 0x1048: Import Lookup Table (32 bytes)
+    X64EmitU64(rdata, 4216);
+    X64EmitU64(rdata, 4232);
+    X64EmitU64(rdata, 4248);
+    X64EmitU64(rdata, 0);
+
+    // RVA 0x1068: "KERNEL32.dll\0" padded to 0x1078
+    X64EmitAsciiZ(rdata, "KERNEL32.dll");
+    X64PadTo(rdata, 8);
+
+    // RVA 0x1078: Hint(0) + "ExitProcess\0" padded to 0x1088
+    X64EmitU16(rdata, 0);
+    X64EmitAsciiZ(rdata, "ExitProcess");
+    X64PadTo(rdata, 8);
+
+    // RVA 0x1088: Hint(0) + "GetStdHandle\0" padded to 0x1098
+    X64EmitU16(rdata, 0);
+    X64EmitAsciiZ(rdata, "GetStdHandle");
+    X64PadTo(rdata, 8);
+
+    // RVA 0x1098: Hint(0) + "WriteFile\0" padded to 0x10A8
+    X64EmitU16(rdata, 0);
+    X64EmitAsciiZ(rdata, "WriteFile");
+    X64PadTo(rdata, 8);
+
+    // RVA 0x10A8: ": " (2 bytes), RVA 0x10AA: "\n" (1 byte), padded to 0x10B0
+    rdata.AppendByte(58);
+    rdata.AppendByte(32);
+    rdata.AppendByte(10);
+    X64PadTo(rdata, 16);
+
+    // Intern all StrLit expressions from the AST into `.rdata`
+    u32 eCount = exprs.LiveCount;
+    u32 i = 0;
+    while (i < eCount) {
+        if (exprs.TryGetAt(i, out var e)) {
+            if (e.Tag == ExprsTag.StrLit) {
+                X64InternString(strs, rdata, text, e.Raw, xs);
+            }
+        }
+
+        i += 1;
+    }
+}
+
+// Emits `_start`, `rt_exit`, `rt_write_bytes`, and `rt_write_u64` directly in x86-64 machine code
+u32 X64EmitRuntimeStubs(Arena code, X64State xs, u32 textRva, bool isPe) {
+    // _start: and rsp, -16; call Main; mov rdi, rax; call rt_exit
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 131);
+    X64EmitU8(code, 228);
+    X64EmitU8(code, 240);
+    X64EmitU8(code, 232);
+    u32 mainCallPatch = code.UsedBytes;
+    X64EmitU32(code, 0);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 137);
+    X64EmitU8(code, 199);
+    X64EmitU8(code, 232);
+    u32 exitCallPatch = code.UsedBytes;
+    X64EmitU32(code, 0);
+
+    // rt_exit(rdi = exitCode)
+    u32 rtExitOff = code.UsedBytes;
+    X64PatchRel32(code, exitCallPatch, rtExitOff);
+    if (isPe) {
+        // and rsp, -16; sub rsp, 32; mov ecx, edi; call [rip + IAT_ExitProcess]; ud2
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 131);
+        X64EmitU8(code, 228);
+        X64EmitU8(code, 240);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 131);
+        X64EmitU8(code, 236);
+        X64EmitU8(code, 32);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 249);
+        X64EmitU8(code, 255);
+        X64EmitU8(code, 21);
+        X64EmitRipDisp32(code, textRva, 4096);
+        X64EmitU8(code, 15);
+        X64EmitU8(code, 11);
+    } else {
+        // mov eax, 60; syscall
+        X64EmitU8(code, 184);
+        X64EmitU32(code, 60);
+        X64EmitU8(code, 15);
+        X64EmitU8(code, 5);
+    }
+
+    // rt_write_bytes(rdi = ptr, rsi = len)
+    u32 rtWriteOff = code.UsedBytes;
+    if (isPe) {
+        // push rbp; mov rbp, rsp; push rbx; push r12; and rsp, -16; sub rsp, 48
+        X64EmitU8(code, 85);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 229);
+        X64EmitU8(code, 83);
+        X64EmitU8(code, 65);
+        X64EmitU8(code, 84);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 131);
+        X64EmitU8(code, 228);
+        X64EmitU8(code, 240);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 131);
+        X64EmitU8(code, 236);
+        X64EmitU8(code, 48);
+
+        // mov rbx, rdi; mov r12, rsi; mov ecx, -11 (STD_OUTPUT_HANDLE); call [rip + IAT_GetStdHandle]
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 251);
+        X64EmitU8(code, 73);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 244);
+        X64EmitU8(code, 185);
+        X64EmitU32(code, 4_294_967_285);
+        X64EmitU8(code, 255);
+        X64EmitU8(code, 21);
+        X64EmitRipDisp32(code, textRva, 4104);
+
+        // mov rcx, rax; mov rdx, rbx; mov r8, r12; lea r9, [rsp+40]; mov qword [rsp+32], 0; call [rip + IAT_WriteFile]
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 193);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 218);
+        X64EmitU8(code, 77);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 224);
+        X64EmitU8(code, 76);
+        X64EmitU8(code, 141);
+        X64EmitU8(code, 76);
+        X64EmitU8(code, 36);
+        X64EmitU8(code, 40);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 199);
+        X64EmitU8(code, 68);
+        X64EmitU8(code, 36);
+        X64EmitU8(code, 32);
+        X64EmitU32(code, 0);
+        X64EmitU8(code, 255);
+        X64EmitU8(code, 21);
+        X64EmitRipDisp32(code, textRva, 4112);
+
+        // lea rsp, [rbp - 16]; pop r12; pop rbx; pop rbp; ret
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 141);
+        X64EmitU8(code, 101);
+        X64EmitU8(code, 240);
+        X64EmitU8(code, 65);
+        X64EmitU8(code, 92);
+        X64EmitU8(code, 91);
+        X64EmitU8(code, 93);
+        X64EmitU8(code, 195);
+    } else {
+        // mov rdx, rsi; mov rsi, rdi; mov edi, 1; mov eax, 1; syscall; ret
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 242);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 254);
+        X64EmitU8(code, 191);
+        X64EmitU32(code, 1);
+        X64EmitU8(code, 184);
+        X64EmitU32(code, 1);
+        X64EmitU8(code, 15);
+        X64EmitU8(code, 5);
+        X64EmitU8(code, 195);
+    }
+
+    // rt_write_u64(rdi = val): formats decimal digits + '\n' on stack & calls rt_write_bytes
+    u32 rtU64Off = code.UsedBytes;
+    X64EmitU8(code, 85);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 137);
+    X64EmitU8(code, 229);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 131);
+    X64EmitU8(code, 236);
+    X64EmitU8(code, 48);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 141);
+    X64EmitU8(code, 77);
+    X64EmitU8(code, 255);
+    X64EmitU8(code, 198);
+    X64EmitU8(code, 1);
+    X64EmitU8(code, 10);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 137);
+    X64EmitU8(code, 248);
+    X64EmitU8(code, 65);
+    X64EmitU8(code, 184);
+    X64EmitU32(code, 10);
+
+    // Digit loop (18 bytes -> jnz -18 = 0xEE)
+    X64EmitU8(code, 49);
+    X64EmitU8(code, 210);
+    X64EmitU8(code, 73);
+    X64EmitU8(code, 247);
+    X64EmitU8(code, 240);
+    X64EmitU8(code, 128);
+    X64EmitU8(code, 194);
+    X64EmitU8(code, 48);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 255);
+    X64EmitU8(code, 201);
+    X64EmitU8(code, 136);
+    X64EmitU8(code, 17);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 133);
+    X64EmitU8(code, 192);
+    X64EmitU8(code, 117);
+    X64EmitU8(code, 238);
+
+    // mov rdi, rcx; mov rsi, rbp; sub rsi, rcx; call rt_write_bytes; add rsp, 48; pop rbp; ret
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 137);
+    X64EmitU8(code, 207);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 137);
+    X64EmitU8(code, 238);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 41);
+    X64EmitU8(code, 206);
+    X64EmitU8(code, 232);
+    u32 wCallPatch = code.UsedBytes;
+    X64EmitU32(code, 0);
+    X64PatchRel32(code, wCallPatch, rtWriteOff);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 131);
+    X64EmitU8(code, 196);
+    X64EmitU8(code, 48);
+    X64EmitU8(code, 93);
+    X64EmitU8(code, 195);
+    if (xs.TryGetAt(0, out var st)) {
+        st.TextRva = textRva;
+        st.RtExitOff = rtExitOff;
+        st.RtWriteOff = rtWriteOff;
+        st.RtU64Off = rtU64Off;
+    }
+    return mainCallPatch;
+}
+
+u32 X64FindOrAllocLocal(X64Locals locals, X64State xs, TextId nameSym) {
+    u32 count = locals.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (locals.TryGetAt(i, out var lc)) {
+            if (lc.Name == nameSym) {
+                return lc.FrameOff;
+            }
+        }
+
+        i += 1;
+    }
+    u32 off = 8;
+    if (xs.TryGetAt(0, out var st)) {
+        off = st.NextFrameOff;
+        st.NextFrameOff += 8;
+    }
+    var lId = locals.Spawn();
+    if (locals.TryGet(lId, out var nl)) {
+        nl.Name = nameSym;
+        nl.TypeName = 0;
+        nl.FrameOff = off;
+    } else {
+        X64BumpError(xs);
+    }
+    return off;
+}
+
+void X64SetLocalType(X64Locals locals, TextId nameSym, TextId typeSym) {
+    u32 count = locals.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (locals.TryGetAt(i, out var lc)) {
+            if (lc.Name == nameSym) {
+                lc.TypeName = typeSym;
+                return;
+            }
+        }
+        i += 1;
+    }
+}
+
+TextId X64FindLocalType(in X64Locals locals, TextId nameSym) {
+    u32 count = locals.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (locals.TryGetAt(i, out var lc)) {
+            if (lc.Name == nameSym) {
+                return lc.TypeName;
+            }
+        }
+
+        i += 1;
+    }
+    return 0;
+}
+
+void X64BumpError(X64State xs) {
+    if (xs.TryGetAt(0, out var st)) {
+        if (st.ErrorCount < u32.MaxValue) {
+            st.ErrorCount += 1;
+        }
+    }
+}
+
+u32 X64ErrorCount(in X64State xs) {
+    if (xs.TryGetAt(0, out var st)) {
+        return st.ErrorCount;
+    }
+
+    return 1;
+}
+
+u32 X64FindLocalOff(in X64Locals locals, TextId nameSym) {
+    u32 count = locals.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (locals.TryGetAt(i, out var lc)) {
+            if (lc.Name == nameSym) {
+                return lc.FrameOff;
+            }
+        }
+
+        i += 1;
+    }
+    return 0;
+}
+
+bool X64LookupEnumVal(
+    in Decls decls,
+    in Members members,
+    in Text text,
+    TextId enumSym,
+    TextId varSym,
+    X64State xs,
+    Arena tmpOut,
+) {
+    tmpOut.Reset();
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl && d.Name == enumSym) {
+                u32 curV = d.MemberFirst;
+                u64 nextVal = 0;
+                bool nextOverflow = false;
+                while (curV != u32.MaxValue) {
+                    if (members.TryGetAt(curV, out var v)) {
+                        if (v.HasVal == 1) {
+                            nextVal = X64ParseIntLit(text.Get(v.ValLit), xs);
+                            nextOverflow = false;
+                        } else if (nextOverflow) {
+                            X64BumpError(xs);
+                            return false;
+                        }
+
+                        if (v.Name == varSym) {
+                            tmpOut.PushU64(nextVal);
+                            return true;
+                        }
+                        if (nextVal == u64.MaxValue) {
+                            nextOverflow = true;
+                        } else {
+                            nextVal += 1;
+                        }
+                        curV = v.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+void X64EmitLoadLocal(Arena code, u32 frameOff) {
+    // mov rax, [rbp - frameOff]
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 139);
+    X64EmitU8(code, 133);
+    X64EmitU32(code, X64TwosComplementU32(frameOff));
+}
+
+void X64EmitStoreLocal(Arena code, u32 frameOff) {
+    // mov [rbp - frameOff], rax
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 137);
+    X64EmitU8(code, 133);
+    X64EmitU32(code, X64TwosComplementU32(frameOff));
+}
+
+void X64EmitWriteRvaLen(Arena code, in X64State xs, u32 rva, u32 byteLen) {
+    u32 textRva = 8192;
+    u32 rtWriteOff = 0;
+    if (xs.TryGetAt(0, out var st)) {
+        textRva = st.TextRva;
+        rtWriteOff = st.RtWriteOff;
+    }
+
+    // lea rdi, [rip + disp32]
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 141);
+    X64EmitU8(code, 61);
+    X64EmitRipDisp32(code, textRva, rva);
+
+    // mov esi, byteLen; call rt_write_bytes
+    X64EmitU8(code, 190);
+    X64EmitU32(code, byteLen);
+    X64EmitU8(code, 232);
+    u32 callPatch = code.UsedBytes;
+    X64EmitU32(code, 0);
+    X64PatchRel32(code, callPatch, rtWriteOff);
+}
+
+u32 X64GetArgAt(in ArgLinks args, u32 head, u32 idx) {
+    u32 cur = head;
+    u32 pos = 0;
+    while (cur != u32.MaxValue) {
+        if (args.TryGetAt(cur, out var al)) {
+            if (pos == idx) {
+                return al.ExprSlot;
+            }
+
+            pos += 1;
+            cur = al.NextArg;
+        } else {
+            break;
+        }
+    }
+    return u32.MaxValue;
+}
+
+bool X64TypeIsSigned(in Text text, TextId ty) {
+    if (ty == 0) {
+        return false;
+    }
+    var s = text.Get(ty);
+    if (StrEq(s, "i8") || StrEq(s, "i16") || StrEq(s, "i32") || StrEq(s, "i64")) {
+        return true;
+    }
+    return false;
+}
+
+TextId X64FindFnRetType(in Decls decls, TextId nameSym) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.Name == nameSym && d.IsTodo == 0) {
+                return d.RetType;
+            }
+        }
+
+        i += 1;
+    }
+    return 0;
+}
+
+bool X64HasUserFn(in Decls decls, TextId nameSym) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.Name == nameSym && d.IsTodo == 0) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+bool X64ExprIsSigned(
+    in Decls decls,
+    in Exprs exprs,
+    in X64Locals locals,
+    in Text text,
+    u32 exprSlot,
+) {
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        return X64TypeIsSigned(text, X64FindLocalType(locals, e.Sym));
+    }
+
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Minus) {
+        return X64ExprIsSigned(decls, exprs, locals, text, e.RhsExpr);
+    }
+
+    if (e.Tag == ExprsTag.Binary) {
+        if (X64ExprIsSigned(decls, exprs, locals, text, e.LhsExpr)) {
+            return true;
+        }
+        if (exprs.TryGetAt(e.LhsExpr, out var le)) {
+            if (le.Tag == ExprsTag.IntLit) {
+                return X64ExprIsSigned(decls, exprs, locals, text, e.RhsExpr);
+            }
+        }
+
+        return false;
+    }
+    if (e.Tag == ExprsTag.Call) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Ident) {
+                return X64TypeIsSigned(text, X64FindFnRetType(decls, ce.Sym));
+            }
+        }
+    }
+
+    return false;
+}
+
+bool X64BinIsSigned(
+    in Decls decls,
+    in Exprs exprs,
+    in X64Locals locals,
+    in Text text,
+    u32 lhs,
+    u32 rhs,
+) {
+    if (X64ExprIsSigned(decls, exprs, locals, text, lhs)) {
+        return true;
+    }
+    if (exprs.TryGetAt(lhs, out var le)) {
+        if (le.Tag == ExprsTag.IntLit) {
+            return X64ExprIsSigned(decls, exprs, locals, text, rhs);
+        }
+    }
+    return false;
+}
+
+void X64EmitDivMod(Arena code, bool isSigned, bool isMod) {
+    // xchg rax, rcx
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 145);
+    if (isSigned) {
+        // cqo; idiv rcx
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 153);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 247);
+        X64EmitU8(code, 249);
+    } else {
+        // xor rdx, rdx; div rcx
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 49);
+        X64EmitU8(code, 210);
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 247);
+        X64EmitU8(code, 241);
+    }
+    if (isMod) {
+        X64EmitU8(code, 72);
+        X64EmitU8(code, 137);
+        X64EmitU8(code, 208);
+    }
+}
+
+void X64EmitExpr(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Exprs exprs,
+    in X64Locals locals,
+    in X64Strs strs,
+    X64Calls calls,
+    X64State xs,
+    in Text text,
+    u32 exprSlot,
+    Arena code,
+) {
+    if (exprSlot == u32.MaxValue) {
+        X64BumpError(xs);
+        X64EmitU8(code, 49);
+        X64EmitU8(code, 192);
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        X64BumpError(xs);
+        X64EmitU8(code, 49);
+        X64EmitU8(code, 192);
+        return;
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            u64 v = X64ParseIntLit(text.Get(e.Raw), xs);
+            X64EmitU8(code, 72);
+            X64EmitU8(code, 184);
+            X64EmitU64(code, v);
+        }
+        case ExprsTag.BoolLit: {
+            if (e.BoolVal == 1) {
+                X64EmitU8(code, 184);
+                X64EmitU32(code, 1);
+            } else {
+                X64EmitU8(code, 49);
+                X64EmitU8(code, 192);
+            }
+        }
+        case ExprsTag.Ident: {
+            u32 off = X64FindLocalOff(locals, e.Sym);
+            if (off > 0) {
+                X64EmitLoadLocal(code, off);
+            } else {
+                X64BumpError(xs);
+                X64EmitU8(code, 49);
+                X64EmitU8(code, 192);
+            }
+        }
+        case ExprsTag.Field: {
+            if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                if (be.Tag == ExprsTag.Ident) {
+                    var bStr = text.Get(be.Sym);
+                    var fStr = text.Get(e.FieldName);
+                    if (StrEq(fStr, "MaxValue")) {
+                        if (StrEq(bStr, "u32")) {
+                            X64EmitU8(code, 72);
+                            X64EmitU8(code, 184);
+                            X64EmitU64(code, 4_294_967_295);
+                            return;
+                        }
+                        if (StrEq(bStr, "u64")) {
+                            X64EmitU8(code, 72);
+                            X64EmitU8(code, 184);
+                            X64EmitU64(code, u64.MaxValue);
+                            return;
+                        }
+                    }
+                    using var valBuf = Arena.Scratch(1.KB);
+                    if (X64LookupEnumVal(decls, members, text, be.Sym, e.FieldName, xs, valBuf)) {
+                        u64 ev = valBuf.GetU64(0);
+                        X64EmitU8(code, 72);
+                        X64EmitU8(code, 184);
+                        X64EmitU64(code, ev);
+                        return;
+                    }
+                }
+            }
+            X64BumpError(xs);
+            X64EmitU8(code, 49);
+            X64EmitU8(code, 192);
+        }
+        case ExprsTag.Unary: {
+            X64EmitExpr(
+                decls,
+                members,
+                args,
+                exprs,
+                locals,
+                strs,
+                calls,
+                xs,
+                text,
+                e.RhsExpr,
+                code,
+            );
+
+            if (e.OpKind == TokenKind.Minus) {
+                // neg rax
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 247);
+                X64EmitU8(code, 216);
+            } else if (e.OpKind == TokenKind.Bang) {
+                // test rax, rax; sete al; movzx rax, al
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 133);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 148);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 182);
+                X64EmitU8(code, 192);
+            } else {
+                X64BumpError(xs);
+            }
+        }
+        case ExprsTag.Binary: {
+            if (e.OpKind == TokenKind.AndAnd) {
+                X64EmitExpr(
+                    decls,
+                    members,
+                    args,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    xs,
+                    text,
+                    e.LhsExpr,
+                    code,
+                );
+
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 133);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 132);
+                u32 falsePatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+                X64EmitExpr(
+                    decls,
+                    members,
+                    args,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    xs,
+                    text,
+                    e.RhsExpr,
+                    code,
+                );
+
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 133);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 149);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 182);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 233);
+                u32 endPatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+                X64PatchRel32(code, falsePatch, code.UsedBytes);
+                X64EmitU8(code, 49);
+                X64EmitU8(code, 192);
+                X64PatchRel32(code, endPatch, code.UsedBytes);
+                return;
+            }
+            if (e.OpKind == TokenKind.OrOr) {
+                X64EmitExpr(
+                    decls,
+                    members,
+                    args,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    xs,
+                    text,
+                    e.LhsExpr,
+                    code,
+                );
+
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 133);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 133);
+                u32 truePatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+                X64EmitExpr(
+                    decls,
+                    members,
+                    args,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    xs,
+                    text,
+                    e.RhsExpr,
+                    code,
+                );
+
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 133);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 149);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 182);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 233);
+                u32 endPatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+                X64PatchRel32(code, truePatch, code.UsedBytes);
+                X64EmitU8(code, 184);
+                X64EmitU32(code, 1);
+                X64PatchRel32(code, endPatch, code.UsedBytes);
+                return;
+            }
+            X64EmitExpr(
+                decls,
+                members,
+                args,
+                exprs,
+                locals,
+                strs,
+                calls,
+                xs,
+                text,
+                e.LhsExpr,
+                code,
+            );
+
+            X64EmitU8(code, 80);
+            X64EmitExpr(
+                decls,
+                members,
+                args,
+                exprs,
+                locals,
+                strs,
+                calls,
+                xs,
+                text,
+                e.RhsExpr,
+                code,
+            );
+
+            // pop rcx -> rcx = lhs, rax = rhs
+            X64EmitU8(code, 89);
+            if (e.OpKind == TokenKind.Plus) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 1);
+                X64EmitU8(code, 200);
+            } else if (e.OpKind == TokenKind.Minus) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 41);
+                X64EmitU8(code, 193);
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 137);
+                X64EmitU8(code, 200);
+            } else if (e.OpKind == TokenKind.Star) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 175);
+                X64EmitU8(code, 193);
+            } else if (e.OpKind == TokenKind.Slash || e.OpKind == TokenKind.Percent) {
+                bool isSigned = X64BinIsSigned(decls, exprs, locals, text, e.LhsExpr, e.RhsExpr);
+                bool isMod = e.OpKind == TokenKind.Percent;
+                X64EmitDivMod(code, isSigned, isMod);
+            } else if (e.OpKind == TokenKind.Amp) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 33);
+                X64EmitU8(code, 200);
+            } else if (e.OpKind == TokenKind.Pipe) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 9);
+                X64EmitU8(code, 200);
+            } else if (e.OpKind == TokenKind.Caret) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 49);
+                X64EmitU8(code, 200);
+            } else if (
+                e.OpKind == TokenKind.EqEq
+                || e.OpKind == TokenKind.NotEq
+                || e.OpKind == TokenKind.LAngle
+                || e.OpKind == TokenKind.Le
+                || e.OpKind == TokenKind.RAngle
+                || e.OpKind == TokenKind.Ge
+            ) {
+                // cmp rcx, rax; setcc al; movzx rax, al
+                bool cmpSigned = X64BinIsSigned(decls, exprs, locals, text, e.LhsExpr, e.RhsExpr);
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 57);
+                X64EmitU8(code, 193);
+                X64EmitU8(code, 15);
+                if (e.OpKind == TokenKind.EqEq) {
+                    X64EmitU8(code, 148);
+                } else if (e.OpKind == TokenKind.NotEq) {
+                    X64EmitU8(code, 149);
+                } else if (e.OpKind == TokenKind.LAngle) {
+                    if (cmpSigned) {
+                        X64EmitU8(code, 156);
+                    } else {
+                        X64EmitU8(code, 146);
+                    }
+                } else if (e.OpKind == TokenKind.Le) {
+                    if (cmpSigned) {
+                        X64EmitU8(code, 158);
+                    } else {
+                        X64EmitU8(code, 150);
+                    }
+                } else if (e.OpKind == TokenKind.RAngle) {
+                    if (cmpSigned) {
+                        X64EmitU8(code, 159);
+                    } else {
+                        X64EmitU8(code, 151);
+                    }
+                } else if (cmpSigned) {
+                    X64EmitU8(code, 157);
+                } else {
+                    X64EmitU8(code, 147);
+                }
+
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 182);
+                X64EmitU8(code, 192);
+            } else {
+                X64BumpError(xs);
+            }
+        }
+        case ExprsTag.Call: {
+            if (!exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                X64BumpError(xs);
+                return;
+            }
+            if (ce.Tag != ExprsTag.Ident) {
+                X64BumpError(xs);
+                return;
+            }
+            var fnStr = text.Get(ce.Sym);
+            if (StrEq(fnStr, "PrintStr") && e.ArgCount == 1) {
+                u32 a0 = X64GetArgAt(args, e.ArgFirst, 0);
+                bool printed = false;
+                if (exprs.TryGetAt(a0, out var se)) {
+                    if (se.Tag == ExprsTag.StrLit) {
+                        u32 sCount = strs.LiveCount;
+                        u32 si = 0;
+                        while (si < sCount) {
+                            if (strs.TryGetAt(si, out var sEnt)) {
+                                if (sEnt.RawSym == se.Raw) {
+                                    X64EmitWriteRvaLen(code, xs, sEnt.Rva, sEnt.ByteLen);
+                                    X64EmitWriteRvaLen(code, xs, 4266, 1);
+                                    printed = true;
+                                    break;
+                                }
+                            }
+                            si += 1;
+                        }
+                    }
+                }
+                if (!printed) {
+                    X64BumpError(xs);
+                }
+                return;
+            }
+            if (StrEq(fnStr, "PrintU64") && e.ArgCount == 2) {
+                u32 a0 = X64GetArgAt(args, e.ArgFirst, 0);
+                u32 a1 = X64GetArgAt(args, e.ArgFirst, 1);
+                bool printed = false;
+                if (exprs.TryGetAt(a0, out var se)) {
+                    if (se.Tag == ExprsTag.StrLit) {
+                        u32 sCount = strs.LiveCount;
+                        u32 si = 0;
+                        while (si < sCount) {
+                            if (strs.TryGetAt(si, out var sEnt)) {
+                                if (sEnt.RawSym == se.Raw) {
+                                    X64EmitWriteRvaLen(code, xs, sEnt.Rva, sEnt.ByteLen);
+                                    X64EmitWriteRvaLen(code, xs, 4264, 2);
+                                    printed = true;
+                                    break;
+                                }
+                            }
+                            si += 1;
+                        }
+                    }
+                }
+                if (!printed) {
+                    X64BumpError(xs);
+                }
+                X64EmitExpr(decls, members, args, exprs, locals, strs, calls, xs, text, a1, code);
+
+                // mov rdi, rax; call rt_write_u64
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 137);
+                X64EmitU8(code, 199);
+                u32 rtU64Off = 0;
+                if (xs.TryGetAt(0, out var stU)) {
+                    rtU64Off = stU.RtU64Off;
+                }
+
+                X64EmitU8(code, 232);
+                u32 uPatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+                X64PatchRel32(code, uPatch, rtU64Off);
+                return;
+            }
+            if (StrEq(fnStr, "Assert") && e.ArgCount == 1) {
+                u32 a0 = X64GetArgAt(args, e.ArgFirst, 0);
+                X64EmitExpr(decls, members, args, exprs, locals, strs, calls, xs, text, a0, code);
+
+                // test rax, rax; jnz ok; mov edi, 1; call rt_exit; ok:
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 133);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 133);
+                u32 okPatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+                X64EmitU8(code, 191);
+                X64EmitU32(code, 1);
+                u32 rtExitOff = 0;
+                if (xs.TryGetAt(0, out var stE)) {
+                    rtExitOff = stE.RtExitOff;
+                }
+
+                X64EmitU8(code, 232);
+                u32 exPatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+                X64PatchRel32(code, exPatch, rtExitOff);
+                X64PatchRel32(code, okPatch, code.UsedBytes);
+                return;
+            }
+
+            if (e.ArgCount > 6) {
+                X64BumpError(xs);
+                return;
+            }
+            if (!X64HasUserFn(decls, ce.Sym)) {
+                X64BumpError(xs);
+                return;
+            }
+
+            // Direct user function call: evaluate args left-to-right onto stack, then pop into ABI regs
+            u32 curA = e.ArgFirst;
+            u32 pushed = 0;
+            while (curA != u32.MaxValue && pushed < 6) {
+                if (args.TryGetAt(curA, out var al)) {
+                    X64EmitExpr(
+                        decls,
+                        members,
+                        args,
+                        exprs,
+                        locals,
+                        strs,
+                        calls,
+                        xs,
+                        text,
+                        al.ExprSlot,
+                        code,
+                    );
+
+                    X64EmitU8(code, 80);
+                    pushed += 1;
+                    curA = al.NextArg;
+                } else {
+                    break;
+                }
+            }
+            u32 popIdx = pushed;
+            while (popIdx > 0) {
+                popIdx = popIdx - 1;
+                if (popIdx == 5) {
+                    X64EmitU8(code, 65);
+                    X64EmitU8(code, 89);
+                } else if (popIdx == 4) {
+                    X64EmitU8(code, 65);
+                    X64EmitU8(code, 88);
+                } else if (popIdx == 3) {
+                    X64EmitU8(code, 89);
+                } else if (popIdx == 2) {
+                    X64EmitU8(code, 90);
+                } else if (popIdx == 1) {
+                    X64EmitU8(code, 94);
+                } else {
+                    X64EmitU8(code, 95);
+                }
+            }
+            X64EmitU8(code, 232);
+            u32 callSite = code.UsedBytes;
+            X64EmitU32(code, 0);
+            var cId = calls.Spawn();
+            if (calls.TryGet(cId, out var rec)) {
+                rec.CalleeName = ce.Sym;
+                rec.PatchOff = callSite;
+            } else {
+                X64BumpError(xs);
+            }
+        }
+        default: {
+            X64BumpError(xs);
+            X64EmitU8(code, 49);
+            X64EmitU8(code, 192);
+        }
+    }
+}
+
+void X64PatchLoopJumps(X64Breaks breaks, Arena code, u32 myDepth, u32 breakTarget, u32 contTarget) {
+    u32 bCount = breaks.LiveCount;
+    u32 bi = 0;
+    while (bi < bCount) {
+        if (breaks.TryGetAt(bi, out var br)) {
+            if (br.LoopDepth == myDepth) {
+                if (br.IsContinue == 1) {
+                    X64PatchRel32(code, br.PatchOff, contTarget);
+                } else {
+                    X64PatchRel32(code, br.PatchOff, breakTarget);
+                }
+                br.LoopDepth = 0;
+            }
+        }
+        bi += 1;
+    }
+}
+
+void X64EmitStmt(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    X64Locals locals,
+    in X64Strs strs,
+    X64Calls calls,
+    X64Breaks breaks,
+    X64State xs,
+    in Text text,
+    u32 stmtSlot,
+    Arena code,
+) {
+    if (stmtSlot == u32.MaxValue) {
+        return;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    switch (s.Tag) {
+        case StmtsTag.VarDecl: {
+            if (s.IsUsing == 1) {
+                X64BumpError(xs);
+            }
+            X64EmitExpr(
+                decls,
+                members,
+                args,
+                exprs,
+                locals,
+                strs,
+                calls,
+                xs,
+                text,
+                s.InitExpr,
+                code,
+            );
+
+            u32 off = X64FindOrAllocLocal(locals, xs, s.VarName);
+            X64SetLocalType(locals, s.VarName, s.VarType);
+            X64EmitStoreLocal(code, off);
+        }
+        case StmtsTag.Assign: {
+            if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                if (te.Tag == ExprsTag.Ident) {
+                    u32 off = X64FindOrAllocLocal(locals, xs, te.Sym);
+                    if (s.AssignOp == TokenKind.Assign) {
+                        X64EmitExpr(
+                            decls,
+                            members,
+                            args,
+                            exprs,
+                            locals,
+                            strs,
+                            calls,
+                            xs,
+                            text,
+                            s.ValueExpr,
+                            code,
+                        );
+
+                        X64EmitStoreLocal(code, off);
+                    } else {
+                        X64EmitLoadLocal(code, off);
+                        X64EmitU8(code, 80);
+                        X64EmitExpr(
+                            decls,
+                            members,
+                            args,
+                            exprs,
+                            locals,
+                            strs,
+                            calls,
+                            xs,
+                            text,
+                            s.ValueExpr,
+                            code,
+                        );
+
+                        X64EmitU8(code, 89);
+                        if (s.AssignOp == TokenKind.PlusEq) {
+                            X64EmitU8(code, 72);
+                            X64EmitU8(code, 1);
+                            X64EmitU8(code, 200);
+                        } else if (s.AssignOp == TokenKind.MinusEq) {
+                            X64EmitU8(code, 72);
+                            X64EmitU8(code, 41);
+                            X64EmitU8(code, 193);
+                            X64EmitU8(code, 72);
+                            X64EmitU8(code, 137);
+                            X64EmitU8(code, 200);
+                        } else if (s.AssignOp == TokenKind.StarEq) {
+                            X64EmitU8(code, 72);
+                            X64EmitU8(code, 15);
+                            X64EmitU8(code, 175);
+                            X64EmitU8(code, 193);
+                        } else if (s.AssignOp == TokenKind.SlashEq) {
+                            bool isSigned = X64TypeIsSigned(text, X64FindLocalType(locals, te.Sym));
+                            X64EmitDivMod(code, isSigned, false);
+                        } else {
+                            X64BumpError(xs);
+                        }
+                        X64EmitStoreLocal(code, off);
+                    }
+                } else {
+                    X64BumpError(xs);
+                }
+            } else {
+                X64BumpError(xs);
+            }
+        }
+        case StmtsTag.ExprStmt: {
+            X64EmitExpr(
+                decls,
+                members,
+                args,
+                exprs,
+                locals,
+                strs,
+                calls,
+                xs,
+                text,
+                s.ExprSlot,
+                code,
+            );
+        }
+        case StmtsTag.IfStmt: {
+            X64EmitExpr(
+                decls,
+                members,
+                args,
+                exprs,
+                locals,
+                strs,
+                calls,
+                xs,
+                text,
+                s.CondExpr,
+                code,
+            );
+
+            X64EmitU8(code, 72);
+            X64EmitU8(code, 133);
+            X64EmitU8(code, 192);
+            X64EmitU8(code, 15);
+            X64EmitU8(code, 132);
+            u32 elsePatch = code.UsedBytes;
+            X64EmitU32(code, 0);
+            X64EmitStmtList(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                locals,
+                strs,
+                calls,
+                breaks,
+                xs,
+                text,
+                s.ThenFirst,
+                code,
+            );
+
+            if (s.ElseFirst != u32.MaxValue) {
+                X64EmitU8(code, 233);
+                u32 endPatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+                X64PatchRel32(code, elsePatch, code.UsedBytes);
+                X64EmitStmtList(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    breaks,
+                    xs,
+                    text,
+                    s.ElseFirst,
+                    code,
+                );
+
+                X64PatchRel32(code, endPatch, code.UsedBytes);
+            } else {
+                X64PatchRel32(code, elsePatch, code.UsedBytes);
+            }
+        }
+        case StmtsTag.WhileStmt: {
+            u32 prevDepth = 0;
+            u32 prevCont = 0;
+            if (xs.TryGetAt(0, out var stSave)) {
+                prevDepth = stSave.LoopDepth;
+                prevCont = stSave.LoopContOff;
+            }
+
+            u32 topOff = code.UsedBytes;
+            u32 myDepth = prevDepth + 1;
+            if (xs.TryGetAt(0, out var stPush)) {
+                stPush.LoopDepth = myDepth;
+                stPush.LoopContOff = topOff;
+            }
+            X64EmitExpr(
+                decls,
+                members,
+                args,
+                exprs,
+                locals,
+                strs,
+                calls,
+                xs,
+                text,
+                s.CondExpr,
+                code,
+            );
+
+            X64EmitU8(code, 72);
+            X64EmitU8(code, 133);
+            X64EmitU8(code, 192);
+            X64EmitU8(code, 15);
+            X64EmitU8(code, 132);
+            u32 exitPatch = code.UsedBytes;
+            X64EmitU32(code, 0);
+            X64EmitStmtList(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                locals,
+                strs,
+                calls,
+                breaks,
+                xs,
+                text,
+                s.BodyFirst,
+                code,
+            );
+
+            X64EmitU8(code, 233);
+            u32 backPatch = code.UsedBytes;
+            X64EmitU32(code, 0);
+            X64PatchRel32(code, backPatch, topOff);
+            u32 afterLoop = code.UsedBytes;
+            X64PatchRel32(code, exitPatch, afterLoop);
+            X64PatchLoopJumps(breaks, code, myDepth, afterLoop, topOff);
+            if (xs.TryGetAt(0, out var stPop)) {
+                stPop.LoopDepth = prevDepth;
+                stPop.LoopContOff = prevCont;
+            }
+        }
+        case StmtsTag.ForStmt: {
+            if (s.InitStmt != u32.MaxValue) {
+                X64EmitStmt(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    breaks,
+                    xs,
+                    text,
+                    s.InitStmt,
+                    code,
+                );
+            }
+
+            u32 prevDepth = 0;
+            u32 prevCont = 0;
+            if (xs.TryGetAt(0, out var stSave)) {
+                prevDepth = stSave.LoopDepth;
+                prevCont = stSave.LoopContOff;
+            }
+
+            u32 condOff = code.UsedBytes;
+            u32 myDepth = prevDepth + 1;
+            if (xs.TryGetAt(0, out var stPush)) {
+                stPush.LoopDepth = myDepth;
+                stPush.LoopContOff = condOff;
+            }
+            u32 exitPatch = u32.MaxValue;
+            if (s.CondExpr != u32.MaxValue) {
+                X64EmitExpr(
+                    decls,
+                    members,
+                    args,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    xs,
+                    text,
+                    s.CondExpr,
+                    code,
+                );
+
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 133);
+                X64EmitU8(code, 192);
+                X64EmitU8(code, 15);
+                X64EmitU8(code, 132);
+                exitPatch = code.UsedBytes;
+                X64EmitU32(code, 0);
+            }
+            X64EmitStmtList(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                locals,
+                strs,
+                calls,
+                breaks,
+                xs,
+                text,
+                s.BodyFirst,
+                code,
+            );
+
+            u32 stepOff = code.UsedBytes;
+            if (s.StepStmt != u32.MaxValue) {
+                X64EmitStmt(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    breaks,
+                    xs,
+                    text,
+                    s.StepStmt,
+                    code,
+                );
+            }
+
+            X64EmitU8(code, 233);
+            u32 backPatch = code.UsedBytes;
+            X64EmitU32(code, 0);
+            X64PatchRel32(code, backPatch, condOff);
+            u32 afterLoop = code.UsedBytes;
+            if (exitPatch != u32.MaxValue) {
+                X64PatchRel32(code, exitPatch, afterLoop);
+            }
+            X64PatchLoopJumps(breaks, code, myDepth, afterLoop, stepOff);
+            if (xs.TryGetAt(0, out var stPop)) {
+                stPop.LoopDepth = prevDepth;
+                stPop.LoopContOff = prevCont;
+            }
+        }
+        case StmtsTag.SwitchStmt: {
+            X64EmitExpr(
+                decls,
+                members,
+                args,
+                exprs,
+                locals,
+                strs,
+                calls,
+                xs,
+                text,
+                s.ScrutineeExpr,
+                code,
+            );
+
+            u32 scrOff = 8;
+            if (xs.TryGetAt(0, out var stSc)) {
+                scrOff = stSc.NextFrameOff;
+                stSc.NextFrameOff += 8;
+            }
+            X64EmitStoreLocal(code, scrOff);
+            u32 swTag = 10_000 + stmtSlot;
+            u32 curArm = s.ArmFirst;
+            u32 defaultBody = u32.MaxValue;
+            while (curArm != u32.MaxValue) {
+                if (arms.TryGetAt(curArm, out var arm)) {
+                    if (arm.PatExpr == u32.MaxValue) {
+                        defaultBody = arm.BodyFirst;
+                    } else {
+                        X64EmitLoadLocal(code, scrOff);
+                        X64EmitU8(code, 80);
+                        X64EmitExpr(
+                            decls,
+                            members,
+                            args,
+                            exprs,
+                            locals,
+                            strs,
+                            calls,
+                            xs,
+                            text,
+                            arm.PatExpr,
+                            code,
+                        );
+
+                        X64EmitU8(code, 89);
+                        X64EmitU8(code, 72);
+                        X64EmitU8(code, 57);
+                        X64EmitU8(code, 193);
+                        X64EmitU8(code, 15);
+                        X64EmitU8(code, 133);
+                        u32 skipPatch = code.UsedBytes;
+                        X64EmitU32(code, 0);
+                        X64EmitStmtList(
+                            decls,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            locals,
+                            strs,
+                            calls,
+                            breaks,
+                            xs,
+                            text,
+                            arm.BodyFirst,
+                            code,
+                        );
+
+                        X64EmitU8(code, 233);
+                        u32 swEndPatch = code.UsedBytes;
+                        X64EmitU32(code, 0);
+                        var sbId = breaks.Spawn();
+                        if (breaks.TryGet(sbId, out var sbr)) {
+                            sbr.LoopDepth = swTag;
+                            sbr.PatchOff = swEndPatch;
+                            sbr.IsContinue = 0;
+                        } else {
+                            X64BumpError(xs);
+                        }
+                        X64PatchRel32(code, skipPatch, code.UsedBytes);
+                    }
+
+                    curArm = arm.NextArm;
+                } else {
+                    break;
+                }
+            }
+            if (defaultBody != u32.MaxValue) {
+                X64EmitStmtList(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    breaks,
+                    xs,
+                    text,
+                    defaultBody,
+                    code,
+                );
+            }
+
+            u32 swAfter = code.UsedBytes;
+            u32 sbCount = breaks.LiveCount;
+            u32 sbi = 0;
+            while (sbi < sbCount) {
+                if (breaks.TryGetAt(sbi, out var sbr2)) {
+                    if (sbr2.LoopDepth == swTag) {
+                        X64PatchRel32(code, sbr2.PatchOff, swAfter);
+                        sbr2.LoopDepth = 0;
+                    }
+                }
+                sbi += 1;
+            }
+        }
+        case StmtsTag.ReturnStmt: {
+            if (s.ValueExpr != u32.MaxValue) {
+                X64EmitExpr(
+                    decls,
+                    members,
+                    args,
+                    exprs,
+                    locals,
+                    strs,
+                    calls,
+                    xs,
+                    text,
+                    s.ValueExpr,
+                    code,
+                );
+            } else {
+                X64EmitU8(code, 49);
+                X64EmitU8(code, 192);
+            }
+
+            // mov rsp, rbp; pop rbp; ret
+            X64EmitU8(code, 72);
+            X64EmitU8(code, 137);
+            X64EmitU8(code, 236);
+            X64EmitU8(code, 93);
+            X64EmitU8(code, 195);
+        }
+        case StmtsTag.BreakStmt: {
+            u32 curD = 0;
+            if (xs.TryGetAt(0, out var stB)) {
+                curD = stB.LoopDepth;
+            }
+
+            X64EmitU8(code, 233);
+            u32 pOff = code.UsedBytes;
+            X64EmitU32(code, 0);
+            var bId = breaks.Spawn();
+            if (breaks.TryGet(bId, out var br)) {
+                br.LoopDepth = curD;
+                br.PatchOff = pOff;
+                br.IsContinue = 0;
+            } else {
+                X64BumpError(xs);
+            }
+            if (curD == 0) {
+                X64BumpError(xs);
+            }
+        }
+        case StmtsTag.ContinueStmt: {
+            u32 curD = 0;
+            if (xs.TryGetAt(0, out var stC)) {
+                curD = stC.LoopDepth;
+            }
+
+            X64EmitU8(code, 233);
+            u32 cPatch = code.UsedBytes;
+            X64EmitU32(code, 0);
+            var cId = breaks.Spawn();
+            if (breaks.TryGet(cId, out var cr)) {
+                cr.LoopDepth = curD;
+                cr.PatchOff = cPatch;
+                cr.IsContinue = 1;
+            } else {
+                X64BumpError(xs);
+            }
+            if (curD == 0) {
+                X64BumpError(xs);
+            }
+        }
+        default: {
+            X64BumpError(xs);
+        }
+    }
+}
+
+void X64EmitStmtList(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    X64Locals locals,
+    in X64Strs strs,
+    X64Calls calls,
+    X64Breaks breaks,
+    X64State xs,
+    in Text text,
+    u32 firstStmt,
+    Arena code,
+) {
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        X64EmitStmt(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            locals,
+            strs,
+            calls,
+            breaks,
+            xs,
+            text,
+            cur,
+            code,
+        );
+
+        if (stmts.TryGetAt(cur, out var s)) {
+            cur = s.NextStmt;
+        } else {
+            break;
+        }
+    }
+}
+
+void X64EmitFunction(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in X64Strs strs,
+    X64Fns fns,
+    X64Calls calls,
+    X64State xs,
+    in Text text,
+    u32 declSlot,
+    Arena code,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    if (d.IsTodo == 1) {
+        return;
+    }
+    if (d.ParamCount > 6) {
+        X64BumpError(xs);
+        return;
+    }
+    u32 fnOff = code.UsedBytes;
+    var fId = fns.Spawn();
+    if (fns.TryGet(fId, out var fe)) {
+        fe.Name = d.Name;
+        fe.CodeOff = fnOff;
+    } else {
+        X64BumpError(xs);
+    }
+    using var locals = X64Locals.Init();
+    using var breaks = X64Breaks.Init();
+    if (xs.TryGetAt(0, out var stReset)) {
+        stReset.NextFrameOff = 8;
+        stReset.LoopDepth = 0;
+        stReset.LoopContOff = 0;
+    }
+
+    // Prologue: push rbp; mov rbp, rsp; sub rsp, imm32 (patched to 16-byte aligned frame size)
+    X64EmitU8(code, 85);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 137);
+    X64EmitU8(code, 229);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 129);
+    X64EmitU8(code, 236);
+    u32 framePatch = code.UsedBytes;
+    X64EmitU32(code, 0);
+
+    // Spill up to 6 integer parameters from ABI registers into [rbp - frameOff]
+    u32 curP = d.ParamFirst;
+    u32 pIdx = 0;
+    while (curP != u32.MaxValue && pIdx < 6) {
+        if (params.TryGetAt(curP, out var p)) {
+            u32 pOff = X64FindOrAllocLocal(locals, xs, p.Name);
+            X64SetLocalType(locals, p.Name, p.TypeName);
+            if (pIdx == 0) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 137);
+                X64EmitU8(code, 189);
+            } else if (pIdx == 1) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 137);
+                X64EmitU8(code, 181);
+            } else if (pIdx == 2) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 137);
+                X64EmitU8(code, 149);
+            } else if (pIdx == 3) {
+                X64EmitU8(code, 72);
+                X64EmitU8(code, 137);
+                X64EmitU8(code, 141);
+            } else if (pIdx == 4) {
+                X64EmitU8(code, 76);
+                X64EmitU8(code, 137);
+                X64EmitU8(code, 133);
+            } else {
+                X64EmitU8(code, 76);
+                X64EmitU8(code, 137);
+                X64EmitU8(code, 141);
+            }
+            X64EmitU32(code, X64TwosComplementU32(pOff));
+            pIdx += 1;
+            curP = p.NextParam;
+        } else {
+            break;
+        }
+    }
+    X64EmitStmtList(
+        decls,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        locals,
+        strs,
+        calls,
+        breaks,
+        xs,
+        text,
+        d.BodyFirst,
+        code,
+    );
+
+    // Default epilogue: xor eax, eax; mov rsp, rbp; pop rbp; ret
+    X64EmitU8(code, 49);
+    X64EmitU8(code, 192);
+    X64EmitU8(code, 72);
+    X64EmitU8(code, 137);
+    X64EmitU8(code, 236);
+    X64EmitU8(code, 93);
+    X64EmitU8(code, 195);
+    u32 usedFrame = 16;
+    if (xs.TryGetAt(0, out var stFin)) {
+        usedFrame = X64AlignUp(stFin.NextFrameOff + 16, 16);
+    }
+    X64PatchU32(code, framePatch, usedFrame);
+}
+
+void X64EmitPeHeaderAndSections(in Arena rdata, in Arena code, u32 textRva, Arena outBin) {
+    u32 rdataVSize = rdata.UsedBytes;
+    u32 rdataFSize = X64AlignUp(rdataVSize, 512);
+    if (rdataFSize < 512) {
+        rdataFSize = 512;
+    }
+    u32 codeVSize = code.UsedBytes;
+    u32 codeFSize = X64AlignUp(codeVSize, 512);
+    if (codeFSize < 512) {
+        codeFSize = 512;
+    }
+    u32 sizeOfImage = X64AlignUp(textRva + codeVSize, 4096);
+
+    // 1. DOS Header (128 bytes): "MZ", e_lfanew = 0x80 at offset 0x3C
+    X64EmitU8(outBin, 77);
+    X64EmitU8(outBin, 90);
+    u32 padDos = 2;
+    while (padDos < 60) {
+        outBin.AppendByte(0);
+        padDos += 1;
+    }
+    X64EmitU32(outBin, 128);
+    padDos = 64;
+    while (padDos < 128) {
+        outBin.AppendByte(0);
+        padDos += 1;
+    }
+
+    // 2. PE Signature ("PE\0\0") + COFF File Header (20 bytes)
+    X64EmitAsciiRaw(outBin, "PE");
+    outBin.AppendByte(0);
+    outBin.AppendByte(0);
+    X64EmitU16(outBin, 34_404);
+    X64EmitU16(outBin, 2);
+    X64EmitU32(outBin, 0);
+    X64EmitU32(outBin, 0);
+    X64EmitU32(outBin, 0);
+    X64EmitU16(outBin, 240);
+    X64EmitU16(outBin, 34);
+
+    // 3. PE32+ Optional Header (240 bytes: 112 fixed + 128 data directories)
+    X64EmitU16(outBin, 523);
+    X64EmitU8(outBin, 14);
+    X64EmitU8(outBin, 0);
+    X64EmitU32(outBin, codeFSize);
+    X64EmitU32(outBin, rdataFSize);
+    X64EmitU32(outBin, 0);
+    X64EmitU32(outBin, textRva);
+    X64EmitU32(outBin, textRva);
+    X64EmitU64(outBin, 5_368_709_120);
+    X64EmitU32(outBin, 4096);
+    X64EmitU32(outBin, 512);
+    X64EmitU16(outBin, 6);
+    X64EmitU16(outBin, 0);
+    X64EmitU16(outBin, 0);
+    X64EmitU16(outBin, 0);
+    X64EmitU16(outBin, 6);
+    X64EmitU16(outBin, 0);
+    X64EmitU32(outBin, 0);
+    X64EmitU32(outBin, sizeOfImage);
+    X64EmitU32(outBin, 512);
+    X64EmitU32(outBin, 0);
+    X64EmitU16(outBin, 3);
+    X64EmitU16(outBin, 33_024);
+    X64EmitU64(outBin, 1_048_576);
+    X64EmitU64(outBin, 4096);
+    X64EmitU64(outBin, 1_048_576);
+    X64EmitU64(outBin, 4096);
+    X64EmitU32(outBin, 0);
+    X64EmitU32(outBin, 16);
+
+    // Data Directories (16 entries: [1]=Import Table 0x1020/40, [12]=IAT 0x1000/32)
+    u32 ddIdx = 0;
+    while (ddIdx < 16) {
+        if (ddIdx == 1) {
+            X64EmitU32(outBin, 4128);
+            X64EmitU32(outBin, 40);
+        } else if (ddIdx == 12) {
+            X64EmitU32(outBin, 4096);
+            X64EmitU32(outBin, 32);
+        } else {
+            X64EmitU32(outBin, 0);
+            X64EmitU32(outBin, 0);
+        }
+        ddIdx += 1;
+    }
+
+    // 4. Section 0: `.rdata` (RVA 0x1000, file offset 0x200, R+W+InitData = 0xC0000040)
+    X64EmitAsciiRaw(outBin, ".rdata");
+    outBin.AppendByte(0);
+    outBin.AppendByte(0);
+    X64EmitU32(outBin, rdataVSize);
+    X64EmitU32(outBin, 4096);
+    X64EmitU32(outBin, rdataFSize);
+    X64EmitU32(outBin, 512);
+    X64EmitU32(outBin, 0);
+    X64EmitU32(outBin, 0);
+    X64EmitU16(outBin, 0);
+    X64EmitU16(outBin, 0);
+    X64EmitU32(outBin, 3_221_225_536);
+
+    // 5. Section 1: `.text` (RVA textRva, file offset 0x200 + rdataFSize, R+X+Code = 0x60000020)
+    X64EmitAsciiRaw(outBin, ".text");
+    outBin.AppendByte(0);
+    outBin.AppendByte(0);
+    outBin.AppendByte(0);
+    X64EmitU32(outBin, codeVSize);
+    X64EmitU32(outBin, textRva);
+    X64EmitU32(outBin, codeFSize);
+    X64EmitU32(outBin, 512 + rdataFSize);
+    X64EmitU32(outBin, 0);
+    X64EmitU32(outBin, 0);
+    X64EmitU16(outBin, 0);
+    X64EmitU16(outBin, 0);
+    X64EmitU32(outBin, 1_610_612_768);
+
+    // Pad headers to 0x200, emit `.rdata` padded to 0x200, emit `.text` padded to 0x200
+    X64PadTo(outBin, 512);
+    X64AppendArenaBytes(outBin, rdata);
+    X64PadTo(outBin, 512);
+    X64AppendArenaBytes(outBin, code);
+    X64PadTo(outBin, 512);
+}
+
+void X64EmitElfHeaderAndSections(in Arena rdata, in Arena code, u32 textRva, Arena outBin) {
+    u64 vbase = 4_194_304;
+    u32 rdataLen = rdata.UsedBytes;
+    u32 codeLen = code.UsedBytes;
+    u32 textFOff = textRva;
+
+    // 1. ELF64 Header (64 bytes)
+    X64EmitU8(outBin, 127);
+    X64EmitAsciiRaw(outBin, "ELF");
+    X64EmitU8(outBin, 2);
+    X64EmitU8(outBin, 1);
+    X64EmitU8(outBin, 1);
+    X64EmitU8(outBin, 0);
+    u32 padId = 0;
+    while (padId < 8) {
+        outBin.AppendByte(0);
+        padId += 1;
+    }
+    X64EmitU16(outBin, 2);
+    X64EmitU16(outBin, 62);
+    X64EmitU32(outBin, 1);
+    X64EmitU64(outBin, vbase + textRva.ProvenTo<u64>());
+    X64EmitU64(outBin, 64);
+    X64EmitU64(outBin, 0);
+    X64EmitU32(outBin, 0);
+    X64EmitU16(outBin, 64);
+    X64EmitU16(outBin, 56);
+    X64EmitU16(outBin, 2);
+    X64EmitU16(outBin, 0);
+    X64EmitU16(outBin, 0);
+    X64EmitU16(outBin, 0);
+
+    // 2. Program Header 0: PT_LOAD rodata (PF_R = 4) at file 0x1000, vaddr 0x401000
+    X64EmitU32(outBin, 1);
+    X64EmitU32(outBin, 4);
+    X64EmitU64(outBin, 4096);
+    X64EmitU64(outBin, vbase + 4096);
+    X64EmitU64(outBin, vbase + 4096);
+    X64EmitU64(outBin, rdataLen.ProvenTo<u64>());
+    X64EmitU64(outBin, rdataLen.ProvenTo<u64>());
+    X64EmitU64(outBin, 4096);
+
+    // 3. Program Header 1: PT_LOAD text (PF_R|PF_X = 5) at file textFOff, vaddr 0x400000 + textRva
+    X64EmitU32(outBin, 1);
+    X64EmitU32(outBin, 5);
+    X64EmitU64(outBin, textFOff.ProvenTo<u64>());
+    X64EmitU64(outBin, vbase + textRva.ProvenTo<u64>());
+    X64EmitU64(outBin, vbase + textRva.ProvenTo<u64>());
+    X64EmitU64(outBin, codeLen.ProvenTo<u64>());
+    X64EmitU64(outBin, codeLen.ProvenTo<u64>());
+    X64EmitU64(outBin, 4096);
+
+    // Pad to 0x1000, write `.rdata`, pad to textFOff, write `.text`
+    X64PadTo(outBin, 4096);
+    X64AppendArenaBytes(outBin, rdata);
+    X64PadTo(outBin, 4096);
+    X64AppendArenaBytes(outBin, code);
+}
+
+bool X64IsPrimTypeName(str s) {
+    if (StrEq(s, "bool") || StrEq(s, "void")) {
+        return true;
+    }
+    if (StrEq(s, "u8") || StrEq(s, "u16") || StrEq(s, "u32") || StrEq(s, "u64")) {
+        return true;
+    }
+    if (StrEq(s, "i8") || StrEq(s, "i16") || StrEq(s, "i32") || StrEq(s, "i64")) {
+        return true;
+    }
+    return false;
+}
+
+bool X64IsEnumType(in Decls decls, TextId ty) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl && d.Name == ty) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+bool X64Tier1TypeOk(in Decls decls, in Text text, TextId ty) {
+    if (ty == 0) {
+        return true;
+    }
+    if (X64IsPrimTypeName(text.Get(ty))) {
+        return true;
+    }
+    return X64IsEnumType(decls, ty);
+}
+
+void X64CheckExpr(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Exprs exprs,
+    in Text text,
+    u32 exprSlot,
+    X64State xs,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        X64BumpError(xs);
+        return;
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            X64ParseIntLit(text.Get(e.Raw), xs);
+        }
+        case ExprsTag.BoolLit: {
+        }
+        case ExprsTag.Ident: {
+        }
+        case ExprsTag.Field: {
+            if (!exprs.TryGetAt(e.BaseExpr, out var be)) {
+                X64BumpError(xs);
+                return;
+            }
+            if (be.Tag != ExprsTag.Ident) {
+                X64BumpError(xs);
+                return;
+            }
+            var bStr = text.Get(be.Sym);
+            var fStr = text.Get(e.FieldName);
+            if (StrEq(fStr, "MaxValue") && (StrEq(bStr, "u32") || StrEq(bStr, "u64"))) {
+                return;
+            }
+            using var valBuf = Arena.Scratch(1.KB);
+            if (!X64LookupEnumVal(decls, members, text, be.Sym, e.FieldName, xs, valBuf)) {
+                X64BumpError(xs);
+            }
+        }
+        case ExprsTag.Unary: {
+            if (e.OpKind != TokenKind.Minus && e.OpKind != TokenKind.Bang) {
+                X64BumpError(xs);
+            }
+            X64CheckExpr(decls, members, args, exprs, text, e.RhsExpr, xs);
+        }
+        case ExprsTag.Binary: {
+            if (
+                e.OpKind == TokenKind.Coalesce
+                || e.OpKind == TokenKind.WrapOp
+                || e.OpKind == TokenKind.SatOp
+            ) {
+                X64BumpError(xs);
+            }
+            X64CheckExpr(decls, members, args, exprs, text, e.LhsExpr, xs);
+            X64CheckExpr(decls, members, args, exprs, text, e.RhsExpr, xs);
+        }
+        case ExprsTag.Call: {
+            if (!exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                X64BumpError(xs);
+                return;
+            }
+            if (ce.Tag != ExprsTag.Ident) {
+                X64BumpError(xs);
+                return;
+            }
+            var fnStr = text.Get(ce.Sym);
+            if (e.ArgCount > 6) {
+                X64BumpError(xs);
+            }
+            if (StrEq(fnStr, "PrintStr")) {
+                if (e.ArgCount != 1) {
+                    X64BumpError(xs);
+                } else {
+                    u32 a0 = X64GetArgAt(args, e.ArgFirst, 0);
+                    if (exprs.TryGetAt(a0, out var se)) {
+                        if (se.Tag != ExprsTag.StrLit) {
+                            X64BumpError(xs);
+                        }
+                    } else {
+                        X64BumpError(xs);
+                    }
+                }
+                return;
+            }
+            if (StrEq(fnStr, "PrintU64")) {
+                if (e.ArgCount != 2) {
+                    X64BumpError(xs);
+                } else {
+                    u32 a0 = X64GetArgAt(args, e.ArgFirst, 0);
+                    u32 a1 = X64GetArgAt(args, e.ArgFirst, 1);
+                    if (exprs.TryGetAt(a0, out var se)) {
+                        if (se.Tag != ExprsTag.StrLit) {
+                            X64BumpError(xs);
+                        }
+                    } else {
+                        X64BumpError(xs);
+                    }
+                    X64CheckExpr(decls, members, args, exprs, text, a1, xs);
+                }
+                return;
+            }
+            if (StrEq(fnStr, "Assert")) {
+                if (e.ArgCount != 1) {
+                    X64BumpError(xs);
+                } else {
+                    X64CheckExpr(
+                        decls,
+                        members,
+                        args,
+                        exprs,
+                        text,
+                        X64GetArgAt(args, e.ArgFirst, 0),
+                        xs,
+                    );
+                }
+
+                return;
+            }
+            if (!X64HasUserFn(decls, ce.Sym)) {
+                X64BumpError(xs);
+            }
+            u32 curA = e.ArgFirst;
+            while (curA != u32.MaxValue) {
+                if (args.TryGetAt(curA, out var al)) {
+                    X64CheckExpr(decls, members, args, exprs, text, al.ExprSlot, xs);
+                    curA = al.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        default: {
+            X64BumpError(xs);
+        }
+    }
+}
+
+void X64CheckStmt(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 stmtSlot,
+    X64State xs,
+) {
+    if (stmtSlot == u32.MaxValue) {
+        return;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        X64BumpError(xs);
+        return;
+    }
+    switch (s.Tag) {
+        case StmtsTag.VarDecl: {
+            if (s.IsUsing == 1 || !X64Tier1TypeOk(decls, text, s.VarType)) {
+                X64BumpError(xs);
+            }
+            X64CheckExpr(decls, members, args, exprs, text, s.InitExpr, xs);
+        }
+        case StmtsTag.Assign: {
+            if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                if (te.Tag != ExprsTag.Ident) {
+                    X64BumpError(xs);
+                }
+            } else {
+                X64BumpError(xs);
+            }
+            X64CheckExpr(decls, members, args, exprs, text, s.TargetExpr, xs);
+            X64CheckExpr(decls, members, args, exprs, text, s.ValueExpr, xs);
+        }
+        case StmtsTag.ExprStmt: {
+            X64CheckExpr(decls, members, args, exprs, text, s.ExprSlot, xs);
+        }
+        case StmtsTag.IfStmt: {
+            X64CheckExpr(decls, members, args, exprs, text, s.CondExpr, xs);
+            X64CheckStmtList(decls, members, args, arms, stmts, exprs, text, s.ThenFirst, xs);
+            X64CheckStmtList(decls, members, args, arms, stmts, exprs, text, s.ElseFirst, xs);
+        }
+        case StmtsTag.SwitchStmt: {
+            X64CheckExpr(decls, members, args, exprs, text, s.ScrutineeExpr, xs);
+            u32 curArm = s.ArmFirst;
+            while (curArm != u32.MaxValue) {
+                if (arms.TryGetAt(curArm, out var arm)) {
+                    X64CheckExpr(decls, members, args, exprs, text, arm.PatExpr, xs);
+                    X64CheckStmtList(
+                        decls,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        arm.BodyFirst,
+                        xs,
+                    );
+
+                    curArm = arm.NextArm;
+                } else {
+                    break;
+                }
+            }
+        }
+        case StmtsTag.WhileStmt: {
+            X64CheckExpr(decls, members, args, exprs, text, s.CondExpr, xs);
+            X64CheckStmtList(decls, members, args, arms, stmts, exprs, text, s.BodyFirst, xs);
+        }
+        case StmtsTag.ForStmt: {
+            X64CheckStmt(decls, members, args, arms, stmts, exprs, text, s.InitStmt, xs);
+            X64CheckExpr(decls, members, args, exprs, text, s.CondExpr, xs);
+            X64CheckStmt(decls, members, args, arms, stmts, exprs, text, s.StepStmt, xs);
+            X64CheckStmtList(decls, members, args, arms, stmts, exprs, text, s.BodyFirst, xs);
+        }
+        case StmtsTag.ReturnStmt: {
+            X64CheckExpr(decls, members, args, exprs, text, s.ValueExpr, xs);
+        }
+        case StmtsTag.BreakStmt: {
+        }
+        case StmtsTag.ContinueStmt: {
+        }
+        default: {
+            X64BumpError(xs);
+        }
+    }
+}
+
+void X64CheckStmtList(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 firstStmt,
+    X64State xs,
+) {
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        X64CheckStmt(decls, members, args, arms, stmts, exprs, text, cur, xs);
+        if (stmts.TryGetAt(cur, out var s)) {
+            cur = s.NextStmt;
+        } else {
+            break;
+        }
+    }
+}
+
+void X64ValidateModule(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    X64State xs,
+) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl) {
+                if (
+                    d.RetErrType != 0
+                    || d.TypeParam != 0
+                    || d.HasSchema != 0
+                    || d.ImplTarget != 0
+                ) {
+                    X64BumpError(xs);
+                }
+                if (d.ParamCount > 6 || !X64Tier1TypeOk(decls, text, d.RetType)) {
+                    X64BumpError(xs);
+                }
+                u32 curP = d.ParamFirst;
+                while (curP != u32.MaxValue) {
+                    if (params.TryGetAt(curP, out var p)) {
+                        if (
+                            !X64Tier1TypeOk(decls, text, p.TypeName)
+                            || StrEq(text.Get(p.TypeName), "void")
+                        ) {
+                            X64BumpError(xs);
+                        }
+                        curP = p.NextParam;
+                    } else {
+                        break;
+                    }
+                }
+                if (d.IsTodo == 0) {
+                    X64CheckStmtList(
+                        decls,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        d.BodyFirst,
+                        xs,
+                    );
+                }
+            } else if (
+                d.Tag != DeclsTag.Policy
+                && d.Tag != DeclsTag.UsingDecl
+                && d.Tag != DeclsTag.EnumDecl
+                && d.Tag != DeclsTag.ClaimDecl
+            ) {
+                X64BumpError(xs);
+            }
+        }
+        i += 1;
+    }
+}
+
+bool CompileToX64Binary(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    bool isPe,
+    Arena outBin,
+) {
+    outBin.Reset();
+    using var rdata = Arena.Scratch(64.KB);
+    using var code = Arena.Scratch(128.KB);
+    using var strs = X64Strs.Init();
+    using var fns = X64Fns.Init();
+    using var calls = X64Calls.Init();
+    using var xs = X64State.Init();
+    var xsId = xs.Spawn();
+    if (xs.TryGet(xsId, out var initSt)) {
+        initSt.TextRva = 8192;
+        initSt.RtExitOff = 0;
+        initSt.RtWriteOff = 0;
+        initSt.RtU64Off = 0;
+        initSt.NextFrameOff = 8;
+        initSt.LoopDepth = 0;
+        initSt.LoopContOff = 0;
+        initSt.ErrorCount = 0;
+    } else {
+        return false;
+    }
+    X64ValidateModule(decls, params, members, args, arms, stmts, exprs, text, xs);
+    if (X64ErrorCount(xs) > 0) {
+        return false;
+    }
+
+    // 1. Build `.rdata` (IAT/IDT/ILT + string literals) and compute page-aligned `.text` RVA
+    X64BuildRdata(exprs, text, strs, xs, rdata);
+    if (X64ErrorCount(xs) > 0) {
+        return false;
+    }
+    u32 textRva = X64AlignUp(4096 + rdata.UsedBytes, 4096);
+
+    // 2. Emit `_start` + OS runtime stubs (Win64 PE32+ or Linux ELF64 syscalls)
+    u32 mainCallPatch = X64EmitRuntimeStubs(code, xs, textRva, isPe);
+
+    // 3. Emit native x86-64 machine code for every function in the module
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 0) {
+                X64EmitFunction(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    strs,
+                    fns,
+                    calls,
+                    xs,
+                    text,
+                    i,
+                    code,
+                );
+            }
+        }
+
+        i += 1;
+    }
+
+    // 4. Patch `_start -> Main` and all user function `call rel32` sites
+    u32 fnCount = fns.LiveCount;
+    bool foundMain = false;
+    u32 fi = 0;
+    while (fi < fnCount) {
+        if (fns.TryGetAt(fi, out var fe)) {
+            if (StrEq(text.Get(fe.Name), "Main")) {
+                X64PatchRel32(code, mainCallPatch, fe.CodeOff);
+                foundMain = true;
+                break;
+            }
+        }
+        fi += 1;
+    }
+    if (!foundMain) {
+        return false;
+    }
+    u32 cCount = calls.LiveCount;
+    u32 ci = 0;
+    while (ci < cCount) {
+        if (calls.TryGetAt(ci, out var cr)) {
+            bool patched = false;
+            u32 fj = 0;
+            while (fj < fnCount) {
+                if (fns.TryGetAt(fj, out var fEnt)) {
+                    if (fEnt.Name == cr.CalleeName) {
+                        X64PatchRel32(code, cr.PatchOff, fEnt.CodeOff);
+                        patched = true;
+                        break;
+                    }
+                }
+                fj += 1;
+            }
+            if (!patched) {
+                X64BumpError(xs);
+            }
+        }
+        ci += 1;
+    }
+    if (X64ErrorCount(xs) > 0) {
+        return false;
+    }
+
+    // 5. Wrap `.rdata` + `.text` into a standalone PE32+ or ELF64 executable binary
+    if (isPe) {
+        X64EmitPeHeaderAndSections(rdata, code, textRva, outBin);
+    } else {
+        X64EmitElfHeaderAndSections(rdata, code, textRva, outBin);
+    }
+    return true;
+}
