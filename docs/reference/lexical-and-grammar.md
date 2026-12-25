@@ -1,0 +1,82 @@
+# Lexical Structure, Grammar & Canonical Formatting
+
+> **Status:** Core. The normative grammar lives in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. This page summarizes lexical rules and points at that grammar.
+
+## 1. Source Encoding & Comments
+
+- **Encoding:** UTF-8 without BOM, LF (`\n`) line endings.
+- **Line comments:** `// ...` until `\n`.
+- **Module doc comments:** `//! ...` at the top of a `.dk` file; parsed by `dekker doc` as Markdown describing the namespace.
+- **Outer item doc comments:** `/// ...` immediately preceding a declaration (or its `[Attributes]`); parsed by `dekker doc` as Markdown attached to that item. Comment dividers starting with four or more slashes (`////`) are ordinary comments, not doc comments.
+- **Nestable block comments:** `/* ... /* nested */ ... */`. Unterminated block comments emit `DK-E001`.
+- **Zero preprocessor:** `#include`, `#define`, `#ifdef`, and `#pragma` are forbidden (`DK-T008`).
+
+## 2. Identifiers & Naming Laws
+
+- **Types, columns, enum variants, functions, pipelines, interfaces:** `PascalCase`.
+- **Parameters, local variables, `out var` cursors, loop variables, query lambda parameters:** canonical `camelCase` (or single underscore `_`). Non-compliant names emit **`DK-E012`**.
+- **Numeric literals:** Decimal (`4_096`), hexadecimal (`0xFF_00`), float (`1.5f`, `0.0f<m>`). Underscore digit separators are permitted; `dekker fmt` groups 4+ digit region capacities in groups of three (`4_096`).
+
+## 3. Foreign-Idiom Interceptors
+
+Keywords from C, C++, C#, and Rust that violate Dekker's laws trigger dedicated diagnostics immediately during lexing/parsing:
+
+| Intercepted Token | Code | Dekker Replacement |
+|---|---|---|
+| `malloc`, `calloc`, `realloc`, `new` | `DK-T001` | `region` slabs, `using var`, `Arena.Scratch(...)` |
+| `free` | `DK-T002` | `region.Destroy`, lexical cleanup |
+| `class` | `DK-T003` | `region`, `struct`, `columns`/`include`, `interface`/`implement` |
+| `null`, `NULL`, `nullptr` | `DK-T004` | `T?` (`none`, `is some var x`, `??`) |
+| `try`, `catch`, `throw` | `DK-T005` | `T ! E`, postfix `?`, `is ok`/`is err` |
+| `unsafe` | `DK-T006` | `[Capability(Ffi\|Mmio\|Asm)]` + `[ModulePolicy]` |
+| `dyn` | `DK-T007` | static `interface` or `variant region` |
+| `#include`, `#define`, `#ifdef` | `DK-T008` | `using Qual.Name;`, `const`, `comptime if` |
+| `trait` | `DK-T009` | `interface` |
+| `impl` | `DK-T010` | `implement` |
+
+## 4. Operator Precedence (BODMAS + Partial Precedence)
+
+Dekker enforces standard BODMAS arithmetic precedence while **requiring explicit parentheses** when mixing bitwise operators with arithmetic/comparisons or mixing `&&` with `||` (**`DK-E145`**):
+
+| Level | Operators | Associativity | Notes |
+|---|---|---|---|
+| 1 (Highest) | `expr.Field`, `expr(args)`, `expr[bit]`, `expr[hi..lo]`, `expr?` | Left | Postfix chain |
+| 2 | `-expr`, `!expr` | Right | Unary prefix |
+| 3 | `*`, `/`, `%`, `*%`, `*\|` | Left | Multiplicative (`*%` wrap, `*\|` saturate) |
+| 4 | `+`, `-`, `+%`, `-%`, `+\|`, `-\|` | Left | Additive |
+| 5 | `&`, `^`, `\|` | Left | Bitwise (must parenthesize if mixed with arithmetic or comparisons) |
+| 6 | `==`, `!=`, `<`, `<=`, `>`, `>=` | Non-assoc | Comparisons |
+| 7 | `&&` | Left | Logical AND (must parenthesize when mixed with `\|\|`) |
+| 8 | `\|\|` | Left | Logical OR (must parenthesize when mixed with `&&`) |
+| 9 | `expr is ok\|err\|some [var x]` | Left | Result / optional pattern test |
+| 10 | `query(r) \|> stage(...)` | Left | Fused relational pipeline |
+| 11 (Lowest) | `lhs ?? rhs` | Right | Coalesce / default fallback |
+
+## 5. Core Grammar (EBNF)
+
+The complete Core grammar, including types, statements, and expressions, is normative in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. Control-flow bodies (`if`, `else`, `while`, `for`, `foreach`, `switch` arms) **always require `{ ... }`** (`DK-E131`). Optional trailing commas are accepted in `[ModulePolicy]`, `enum`, parameter lists, call argument lists, and struct literals.
+
+## 6. Canonical Formatting Specification (`dekker fmt`)
+
+`dekker fmt` is strictly **zero-configuration** (Law 10: One Canonical Form) and guarantees strict idempotency (`fmt(fmt(s)) == fmt(s)`). It adopts `rustfmt` whitespace defaults:
+
+1. **Encoding & line endings:** UTF-8 without BOM. CRLF input is rewritten to LF (`\n`). The file ends with exactly one trailing newline.
+2. **Indentation:** 4 spaces. Hard tabs are rewritten to spaces. Formatted output contains no tab characters.
+3. **Trailing whitespace:** Spaces and tabs at end of line are stripped.
+4. **Blank lines:** At most one consecutive blank line. Inside `{ ... }`, at most one intentional blank line is preserved between statements; consecutive blank lines collapse to one, and leading/trailing blank lines adjacent to `{` or `}` are removed.
+5. **Operators & delimiters:**
+   - Spaces around binary operators (`a + b`, `x == y`, `p && q`).
+   - Unary operators tight to their operand (`!x`, `-x`).
+   - Tight `.` and `..` (`Mode.Alpha`, `x[1..3]`).
+   - No space between a callee and `(` (`Clamp(x, lo, hi)`).
+   - No space before `,` or `;`.
+   - Space after `,` and `:` (`f(a, b)`, `enum Mode : u8`, `case Tag.Lit: {`).
+6. **Line width (`MAX_WIDTH = 100`):** Lines exceeding 100 characters are automatically wrapped using block indentation (+4 spaces, closing delimiter aligned to the opener):
+   - Function, pipeline, and interface parameter lists wrap one parameter per line with trailing commas.
+   - Multi-argument calls (`>= 2` args) and struct literals wrap one entry per line with trailing commas.
+   - Long `&&` / `||` conditions inside `if` / `while` wrap with leading `&&` / `||` operators indented +4 spaces.
+   - Single string literals (e.g., `claim "..."` descriptions) are exempt from forced line splitting.
+7. **Trailing commas:** Always emitted on multi-line lists (`[ModulePolicy(...)]`, `enum`, wrapped params, wrapped call arguments, multi-line struct literals) to minimize git diff noise.
+8. **Braces:** Same-line opening `{` (1TBS) everywhere.
+9. **Grouped `using` imports:** Deduplicated, alphabetically sorted, and partitioned by blank lines into three groups: `Std.*`, external namespaces, and local package namespaces.
+10. **Doc comments:** `//!` blocks stay at the top of the file separated by one blank line from `[ModulePolicy]`/`namespace`; `///` blocks stay glued directly above their target declaration with normalized single-space prefixing (`/// Text`). `dekker doc` treats those comments as Markdown with the `rustdoc` section model: `# Examples`, `# Errors`, `# Returns`, `# Panics` / `# Traps`, and `# Safety` become distinct HTML sections with stable anchors. Intra-doc links such as `[Transfer]` and `[Ledger.Transfer]` resolve to the documented item.

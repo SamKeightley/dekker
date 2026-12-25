@@ -1,0 +1,46 @@
+# Type System & Memory Model
+
+> **Status:** Core. Runtime packing and C23 lowering exist in `dekker0` v0.2.0, `dekker1` v0.4.1, and `poc/dekker_region.h`. `dekker0 check` type-checks programs, C23 lowering traps overflow, and `T?` lowers to tagged optionals (`Id<R>?` uses the `DK_ID_NONE` niche). Handle layout follows the runtime and spec: 22-bit slot + 10-bit epoch.
+
+## 1. Primitive Types & C ABI Mapping
+
+| Dekker Type | Width | Signedness / Format | Tier 2 C23 Type |
+|---|---|---|---|
+| `bool` | 1 byte | `true` / `false` | `bool` |
+| `u8` / `byte`, `i8` | 8-bit | Unsigned / Two's complement | `uint8_t`, `int8_t` |
+| `u16`, `i16` | 16-bit | Unsigned / Two's complement | `uint16_t`, `int16_t` |
+| `u32`, `i32` | 32-bit | Unsigned / Two's complement | `uint32_t`, `int32_t` |
+| `u64`, `i64` | 64-bit | Unsigned / Two's complement | `uint64_t`, `int64_t` |
+| `f32`, `f64` | 32 / 64-bit | IEEE-754 binary32 / binary64 | `float`, `double` |
+| `str` | Pointer | Null-terminated UTF-8 view | `const char *` |
+| `TextId` | 32-bit | 1-based interned string handle (`0` = empty) | `DkTextId` (`uint32_t`) |
+| `Id<R>`, `OwnedId<R>` | 32-bit | `[31:22]` 10-bit epoch, `[21:0]` 22-bit slot (`0` reserved as empty handle) | `DkId` (`uint32_t`) |
+| `SliceRange<R>` | 64-bit | `{ uint32_t Offset; uint32_t Len; }` | `DkSliceRange` |
+
+Physical units (`f32<m>`, `f32<s>`, `f32<mps>`) are zero-cost compile-time dimensional refinements erased to their underlying scalar type in codegen.
+
+## 2. Guard-Paged SoA Region Layout (`poc/dekker_region.h`)
+
+A `region R[Cap]` reserves a single contiguous virtual address range partitioned into OS-page-aligned slabs separated by `PROT_NONE` / `PAGE_NOACCESS` guard pages:
+
+```text
+[ Guard Page ] [ Metadata: liveness bitset + epoch array + free stack ] [ Guard Page ]
+[ Column 0 (64B-aligned) ] [ Guard Page ]
+[ Column 1 (64B-aligned) ] [ Guard Page ]
+...
+```
+
+- **Law 2 (Column Disjointness):** Every column pointer carries C `restrict` semantics; distinct columns never overlap.
+- **Law 3 (Type-Stable Memory):** Virtual backing pages for a column retain a fixed element type until `dk_region_free` releases the entire region.
+- **Dense/Sparse Iteration:** `DK_REGION_FOREACH_BLOCK` inspects 64-bit liveness words; full `0xFFFF_FFFF_FFFF_FFFF` blocks execute branchless 64-element vectorizable loops, while sparse blocks iterate only set bits via `ctzll`.
+
+## 3. Triple-Modular Redundancy (`[Tmr]`)
+
+When a region or column carries `[Tmr]`, the runtime allocates **three independent page-isolated banks** (`bank 0`, `bank 1`, `bank 2`) per column:
+- **Writes** replicate bit-exact values across all three banks (`dk_tmr_write_f32` / 64-bit / 32-bit bank broadcast).
+- **Reads** perform branchless bitwise majority voting: $(a \land b) \lor (b \land c) \lor (a \land c)$, transparently correcting any single-event upset (SEU) bit flip with zero branching.
+
+## 4. `variant region` & `T ! E` Layouts
+
+- **`variant region R[Cap]`:** Column 0 holds synthesized `enum RTag` (`1..=N`). Case-specific columns share flat SoA column slots across the region; conflicting types for the same column name across cases are rejected by **`DK-E215`** (Law 3).
+- **`T ! E`:** Lowers to `typedef struct DkRes_T_E { bool is_ok; T ok; E err; }` (omitting `.ok` when `T == void`), avoiding stack unwinding and RTTI completely.

@@ -1,0 +1,146 @@
+# Diagnostic Code Index (`DK-T*` & `DK-E*`)
+
+Every compiler diagnostic carries a stable code, category, source span, and machine-readable repair hints. Human output uses the `rustc` layout: severity and code, message, source location, the offending line with a caret underline, then `= help:` and `= repair:` lines. `--json` keeps the same object shape (`code`, `severity`, `category`, `message`, `span`, `hint`, `repair_options`, `ebnf_hint`).
+
+```text
+error[DK-E303]: cannot initialize `x` of type `u64` with value of type `str`
+  --> ledger.dk:12:14
+   |
+12 |     u64 x = "hello";
+   |             ^^^^^^^
+   |
+   = help: change the initializer to a `u64`, or change the declared type
+   = repair: u64 x = 0;
+```
+
+When a span covers more than one line, the renderer shows the first and last lines (and `...` when the range is long). Caret width comes from the source span. If the source file cannot be read, the compiler still prints the code, message, and `--> file:line:col` location.
+
+`dekker0 check` reports type errors as well as lex, parse, `DIR`, effect, and policy errors. Current type-checking codes include `DK-E301` unknown type, `DK-E302` unknown name, `DK-E303` type mismatch, `DK-E304` arity, `DK-E305` missing return, `DK-E306` write through `in`, `DK-E307` `implement` mismatch, `DK-E308` unknown field/method, and `DK-E309` `break`/`continue` outside a loop. Type errors name the identifier and both types, and they include a concrete repair.
+
+`dekker0 prove` failures use the same layout: function or claim name, the obligation, and a counterexample when the solver produced one.
+
+Package checks that start from `dekker.toml` still render. Manifest errors highlight the manifest; a span that belongs to a known `.dk` module is shown against that module source.
+
+## Foreign-Idiom Interceptors (`DK-T*`)
+
+Codes match the Stage 0 lexer (`compiler/crates/dekker-front/src/lexer.rs`):
+
+| Code | Trigger | Canonical Dekker Fix |
+|---|---|---|
+| `DK-T001` | `malloc`, `calloc`, `realloc` | Allocate in a typed `region` (`using var r = R.Init();`) or `Arena.Scratch(N)` |
+| `DK-T002` | `free` | Reclaim with `region.Destroy(id)` or lexical `Arena` / `using var` scope exit |
+| `DK-T003` | `class` | Use `region` (SoA data), `struct` (value type), `columns`/`include`, or `interface`/`implement` |
+| `DK-T004` | `null`, `NULL`, `nullptr` | Use `T?` optional types (`is some var x`, `??`) |
+| `DK-T005` | `try`, `catch`, `throw` | Return `T ! E`, propagate with `?`, match with `is ok`/`is err` |
+| `DK-T006` | `unsafe` | Declare explicit `[Capability(Ffi\|Mmio\|Asm)]` gated by `[ModulePolicy]` |
+| `DK-T007` | `dyn` | Use static `where T : Interface` bounds or a `variant region` |
+| `DK-T008` | `#include`, `#define`, `#ifdef` | Use `using Qual.Name;`, `const`, or `comptime if` |
+| `DK-T009` | `trait` | Use `interface Name { ... }` |
+| `DK-T010` | `impl` | Use `implement Name for Target { ... }` |
+
+## Lexical, Anatomy & Style Errors (`DK-E001`–`DK-E012`)
+
+### `DK-E001` — Unterminated Block Comment or String
+Triggered when a `/* ... */` block comment or `"..."` string literal reaches EOF/newline unclosed.
+
+### `DK-E010` — File Anatomy Violation
+Top-level items appeared out of canonical order (`[ModulePolicy]` -> `namespace` -> `using` -> domain types -> functions/pipelines -> `claim`).
+
+### `DK-E012` — Non-`camelCase` Parameter or Local Variable
+Parameters, local variables, `out var` cursors, loop variables, and query lambda parameters must use `camelCase` (no underscores, lowercase first character).
+
+```dekker
+// BAD (DK-E012):
+void Step(u32 BadParam) {
+    var supply_before = BadParam;
+}
+
+// GOOD:
+void Step(u32 goodParam) {
+    var supplyBefore = goodParam;
+}
+```
+
+Human output includes `= help: rename the local or parameter to camelCase` and a `= repair:` with the suggested identifier.
+
+## Parser & Precedence Errors (`DK-E100`–`DK-E145`)
+
+### `DK-E100` / `DK-E101` / `DK-E102` / `DK-E103` / `DK-E108` / `DK-E140`
+Syntax errors for missing delimiters, unexpected tokens, non-`ModulePolicy` attributes before `namespace`, missing `namespace` header, invalid enum discriminants, or missing expressions.
+
+### `DK-E131` — Missing Braces on Control Flow
+Single-statement unbraced `if`, `else`, `while`, `for`, or `foreach` bodies are forbidden.
+
+```dekker
+// BAD (DK-E131):
+if (x > 0) return x;
+
+// GOOD:
+if (x > 0) {
+    return x;
+}
+```
+
+### `DK-E145` — Ambiguous Mixed Precedence
+Mixing bitwise operators (`&`, `|`, `^`) with arithmetic/comparisons, or mixing `&&` with `||`, requires explicit parentheses.
+
+```dekker
+// BAD (DK-E145):
+if (a && b || c) { return; }
+
+// GOOD:
+if ((a && b) || c) {
+    return;
+}
+```
+
+## Type, Schema & Exhaustiveness Errors (`DK-E211`–`DK-E320`)
+
+| Code | Meaning | Fix |
+|---|---|---|
+| `DK-E211` | Duplicate `enum`, `struct`, `interface`, `region`, function, or `pipeline` name | Rename or remove duplicate declaration |
+| `DK-E212` | Duplicate `columns` schema name | Use unique schema names |
+| `DK-E213` | `include UnknownSchema;` in a `region` | Declare `columns UnknownSchema { ... }` or import its module |
+| `DK-E214` | Duplicate column name in a `region` (including via `include`) | Rename the conflicting column (zero silent shadowing) |
+| `DK-E215` | Conflicting column type across `variant region` cases | Use identical types for shared column names (Law 3) |
+| `DK-E216` / `DK-E217` | Empty `variant region` or duplicate `case` name | Declare at least one unique `case` block |
+| `DK-E220` | `implement` references an undeclared `interface` | Declare or import the target `interface` |
+| `DK-E301` | Unknown type or region name | Use a declared type, or import the defining module |
+| `DK-E302` | Unknown local, parameter, or function | Declare the name before use, or accept the suggested spelling |
+| `DK-E303` | Type mismatch | Change the value or the declared type so both sides agree |
+| `DK-E304` | Wrong number of arguments | Pass the declared argument list |
+| `DK-E305` | Missing return value | Return the declared type on every path |
+| `DK-E306` | Write through an `in` / read-only binding | Remove the write, or take the region without `in` |
+| `DK-E307` | `implement` does not match the `interface` | Implement every method with the declared signature |
+| `DK-E308` | Unknown field, column, or method | Use a member that exists on the receiver |
+| `DK-E309` | `break` / `continue` outside a loop | Move the jump inside `while` / `for` / `foreach` |
+| `DK-E320` | Non-exhaustive `switch` over an `enum` or `variant region` tag | Add the missing `case` arm(s) or an explicit `default: { ... }` |
+
+## Concurrency Errors (`DK-E501`)
+
+### `DK-E501` — Data Race in `parallel` Block
+Two branches of a `parallel { ... }` block have conflicting column effects (`W`/`W`, `W`/`R`, or `S`/`*`) on the same region column. Split writes onto disjoint columns or run the dependent step sequentially in a `pipeline`.
+
+## Policy, Capability & Package Manifest Errors (`DK-E701`–`DK-E712`)
+
+| Code | Meaning |
+|---|---|
+| `DK-E701` | Function requests `[Capability(X)]` forbidden by `[ModulePolicy]` |
+| `DK-E702` | Dependency package uses a capability not listed in its `dekker.toml` `allow = [...]` ceiling |
+| `DK-E703` | Dependency does not satisfy a `require = [...]` policy in `dekker.toml` |
+| `DK-E704` | Dependency weakens root `deterministic`, `no_dynamic_growth`, or `constant_time` policy |
+| `DK-E705` | Dependency exceeds root `max_stack_bytes` ceiling |
+| `DK-E706` | Ambient authority violation: calling `FsReadFile`/`FsWriteFile`/`FsWriteArena` without `[Capability(Fs)]` |
+| `DK-E711` | Malformed `dekker.toml` section or key/value entry |
+| `DK-E712` | Prohibited `[build-dependencies]` or `build` script in `dekker.toml` |
+
+## Proof Failures (`DK-P001`)
+
+`dekker0 prove` reports a failed or unimplemented obligation as `DK-P001`. The human diagnostic names the function or claim, states the obligation, shows the source line when it can be located, and prints `= note: counterexample:` when a falsifying assignment is available.
+
+## Anti-Abuse & IP Protection Errors (`DK-E910`–`DK-E911`)
+
+| Code | Meaning |
+|---|---|
+| `DK-E910` | `[SealLogic]` forbidden on functions holding I/O capabilities (`Fs`, `Net`, `Io`, `Process`, `Ffi`) |
+| `DK-E911` | `[SealLogic]` cannot be combined with `[Hot]` or `[Vectorize]` |
