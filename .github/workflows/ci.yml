@@ -134,37 +134,39 @@ jobs:
           mkdir -p build_stage1
           if command -v clang >/dev/null 2>&1; then CC_BIN=clang; else CC_BIN=gcc; fi
           THREAD_FLAGS=()
+          EXE=
           if [ "${{ runner.os }}" = "Linux" ]; then THREAD_FLAGS=(-pthread); fi
+          if [ "${{ runner.os }}" = "Windows" ]; then EXE=.exe; fi
           cargo run --bin dekker0 -- run ../dekker1/dekker.toml -- build examples/ast_arena.dk build_stage1/s1_ast_arena.c
-          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/s1_ast_arena.c -o build_stage1/s1_ast_arena
-          ./build_stage1/s1_ast_arena
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/s1_ast_arena.c -o "build_stage1/s1_ast_arena${EXE}"
+          "./build_stage1/s1_ast_arena${EXE}"
           cargo run --bin dekker0 -- run ../dekker1/dekker.toml -- build examples/compiler_core.dk build_stage1/s1_compiler_core.c
-          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/s1_compiler_core.c -o build_stage1/s1_compiler_core
-          ./build_stage1/s1_compiler_core
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/s1_compiler_core.c -o "build_stage1/s1_compiler_core${EXE}"
+          "./build_stage1/s1_compiler_core${EXE}"
           # 3-Stage Bit-Exact Self-Hosting Fixpoint Proof: dekker0 -> dekker1 -> dekker2 == dekker3
           cargo run --bin dekker0 -- build ../dekker1/dekker.toml -o build_stage1/dekker1.c
-          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/dekker1.c -o build_stage1/dekker1
-          ./build_stage1/dekker1 build-pkg ../dekker1/dekker.toml build_stage1/dekker2.c
-          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/dekker2.c -o build_stage1/dekker2
-          ./build_stage1/dekker2 build-pkg ../dekker1/dekker.toml build_stage1/dekker3.c
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/dekker1.c -o "build_stage1/dekker1${EXE}"
+          "./build_stage1/dekker1${EXE}" build-pkg ../dekker1/dekker.toml build_stage1/dekker2.c
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/dekker2.c -o "build_stage1/dekker2${EXE}"
+          "./build_stage1/dekker2${EXE}" build-pkg ../dekker1/dekker.toml build_stage1/dekker3.c
           cmp build_stage1/dekker2.c build_stage1/dekker3.c
-          ./build_stage1/dekker2
-          ./build_stage1/dekker2 prove examples/ledger.dk build_stage1/s2_ledger.proofs.json
+          "./build_stage1/dekker2${EXE}"
+          "./build_stage1/dekker2${EXE}" prove examples/ledger.dk build_stage1/s2_ledger.proofs.json
           for ex in ledger pipeline_sim ast_arena compiler_core; do
-            ./build_stage1/dekker2 build "examples/${ex}.dk" "build_stage1/s2_${ex}.c"
-            "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc "build_stage1/s2_${ex}.c" -o "build_stage1/s2_${ex}"
-            "./build_stage1/s2_${ex}"
+            "./build_stage1/dekker2${EXE}" build "examples/${ex}.dk" "build_stage1/s2_${ex}.c"
+            "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc "build_stage1/s2_${ex}.c" -o "build_stage1/s2_${ex}${EXE}"
+            "./build_stage1/s2_${ex}${EXE}"
           done
-          ./build_stage1/dekker2 build examples/telemetry.dk build_stage1/s2_telemetry.c
+          "./build_stage1/dekker2${EXE}" build examples/telemetry.dk build_stage1/s2_telemetry.c
           "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc -c build_stage1/s2_telemetry.c -o build_stage1/s2_telemetry.o
           # Tier 1 Direct x86-64 Machine-Code Build & Native Execution (Zero C Compiler!)
           if [ "${{ runner.os }}" = "Windows" ]; then
-            ./build_stage1/dekker2 build-pe examples/native_x64.dk build_stage1/native_x64.exe
+            "./build_stage1/dekker2${EXE}" build-pe examples/native_x64.dk build_stage1/native_x64.exe
             ./build_stage1/native_x64.exe
-            ./build_stage1/dekker2 build-pe ../tests/conformance/budgets/hello.dk build_stage1/budget_hello.exe
+            "./build_stage1/dekker2${EXE}" build-pe ../tests/conformance/budgets/hello.dk build_stage1/budget_hello.exe
             echo "B8 hello Tier-1 PE: $(wc -c < build_stage1/budget_hello.exe) bytes"
           elif [ "${{ runner.os }}" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
-            ./build_stage1/dekker2 build-elf examples/native_x64.dk build_stage1/native_x64
+            "./build_stage1/dekker2${EXE}" build-elf examples/native_x64.dk build_stage1/native_x64
             chmod +x build_stage1/native_x64
             ./build_stage1/native_x64
           fi
