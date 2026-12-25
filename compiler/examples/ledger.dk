@@ -1,0 +1,148 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace Ledger.Settlement;
+
+// Register-packed error enum for zero-exception `T ! E` error unions
+enum TxErr : u8 {
+    InvalidAccount = 1,
+    InsufficientFunds,
+    Overflow,
+}
+
+// Value-type receipt struct (zero heap, zero vtables)
+struct TxReceipt {
+    u64 Amount;
+    u64 NewBalance;
+}
+
+// Guard-paged, radiation-hardened [Tmr] account Region
+[Static, Tmr]
+region Accounts[4_096] {
+    u64 Balance;
+    u64 Nonce;
+}
+
+// Deterministic transfer with overflow check, ABA-safe TryGet, and T ! E return
+TxReceipt ! TxErr Transfer(Accounts a, Id<Accounts> from, Id<Accounts> to, u64 amt)
+    requires(amt > 0)
+    ensures(ok => a.Sum(Balance) == old(a.Sum(Balance))) {
+    if (!a.TryGet(from, out var src)) {
+        return err TxErr.InvalidAccount;
+    }
+
+    if (!a.TryGet(to, out var dst)) {
+        return err TxErr.InvalidAccount;
+    }
+
+    if (src.Balance < amt) {
+        return err TxErr.InsufficientFunds;
+    }
+
+    if (dst.Balance > u64.MaxValue - amt) {
+        return err TxErr.Overflow;
+    }
+
+    if (src.Nonce == u64.MaxValue) {
+        return err TxErr.Overflow;
+    }
+
+    src.Balance -= amt;
+    dst.Balance += amt;
+    src.Nonce += 1;
+    return ok TxReceipt { Amount = amt, NewBalance = dst.Balance };
+}
+
+// Chained settlement using postfix `?` propagation and a bounded `for` loop
+void ! TxErr RunSettlementBatch(Accounts a, Id<Accounts> alice, Id<Accounts> bob) {
+    for (u32 step = 0; step < 4; step += 1) {
+        var receipt = Transfer(a, alice, bob, 100)?;
+        Assert(receipt.Amount == 100);
+    }
+
+    return ok;
+}
+
+// Fused relational query summing all live [Tmr] balances
+u64 TotalSupply(in Accounts a) {
+    return query(a)
+        |> sum(e => e.Balance)
+        ?? 0;
+}
+
+// Standalone runnable entry point (lowers to native C23 `int main(void)`)
+i32 Main() {
+    PrintStr("=== Dekker v0.1.7 Standalone Ledger Settlement ===");
+
+    // Lexical RAII Region: automatically freed via `dk_region_free(&accounts)` on exit
+    using var accounts = Accounts.Init();
+    var alice = accounts.Spawn();
+    var bob = accounts.Spawn();
+    if (accounts.TryGet(alice, out var a)) {
+        a.Balance = 1_000;
+        a.Nonce = 0;
+    }
+
+    if (accounts.TryGet(bob, out var b)) {
+        b.Balance = 500;
+        b.Nonce = 0;
+    }
+
+    var supplyBefore = TotalSupply(accounts);
+    PrintU64("Total supply before settlement", supplyBefore);
+    Assert(supplyBefore == 1_500);
+
+    // Run 4 x 100 transfers via `?` propagation
+    if (RunSettlementBatch(accounts, alice, bob) is err var batchErr) {
+        PrintU64("Unexpected batch error", batchErr);
+        return 1;
+    }
+
+    // Verify conservation of total supply
+    var supplyAfter = TotalSupply(accounts);
+    PrintU64("Total supply after settlement ", supplyAfter);
+    Assert(supplyAfter == supplyBefore);
+    if (accounts.TryGet(alice, out var a2)) {
+        PrintU64("Alice final balance", a2.Balance);
+        PrintU64("Alice nonce        ", a2.Nonce);
+        Assert(a2.Balance == 600);
+        Assert(a2.Nonce == 4);
+    }
+
+    if (accounts.TryGet(bob, out var b2)) {
+        PrintU64("Bob final balance  ", b2.Balance);
+        Assert(b2.Balance == 900);
+    }
+
+    // Verify InsufficientFunds error path (Alice only has 600)
+    if (Transfer(accounts, alice, bob, 9_999) is err var overdraftErr) {
+        Assert(overdraftErr == TxErr.InsufficientFunds);
+        PrintStr("[PASS] Overdraft rejected cleanly with TxErr.InsufficientFunds");
+    } else {
+        return 2;
+    }
+
+    // Verify Destroy + ABA epoch rejection after slot reuse
+    accounts.Destroy(alice);
+    var charlie = accounts.Spawn();
+    if (Transfer(accounts, alice, charlie, 10) is err var staleErr) {
+        Assert(staleErr == TxErr.InvalidAccount);
+        PrintStr("[PASS] Stale ABA handle rejected with TxErr.InvalidAccount");
+    } else {
+        return 3;
+    }
+
+    PrintU64("Live accounts at shutdown", accounts.LiveCount);
+    Assert(accounts.LiveCount == 2);
+    PrintStr("[PASS] All ledger invariants verified!");
+    return 0;
+}
+
+claim "LEDGER-01: Settlement strictly conserves total balance with zero dynamic heap growth" {
+    verify static_proof(Transfer);
+    verify policy(Ledger.Settlement, Deterministic && NoDynamicGrowth);
+}

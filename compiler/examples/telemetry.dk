@@ -1,0 +1,45 @@
+[ModulePolicy(
+    Environment = Std.Env.Rt,
+    ForbidCapabilities = [Capability.Ffi, Capability.Net, Capability.Clock],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace Aerospace.Telemetry;
+
+unit m;
+unit s;
+unit mps = m / s;
+
+// Reusable SoA column schema (flattens with zero inheritance or vtables)
+columns VerticalKinematics {
+    [Align(64)] f32<m> Altitude;
+    [Align(64)] f32<mps> ClimbRate;
+}
+
+// Radiation-hardened [Tmr] region reusing VerticalKinematics
+[Static, Tmr, Scrub(50.ms)]
+region Drones[4_096] {
+    include VerticalKinematics;
+    u32 StatusWord;
+}
+
+// Generic SIMD kernel monomorphized over any region containing VerticalKinematics
+[Vectorize]
+void StepKinematics<P>(P craft, f32<s> dt) where P : has VerticalKinematics {
+    parallel foreach (var e in craft) {
+        e.Altitude += e.ClimbRate * dt;
+    }
+}
+
+// Fused relational query over a [Tmr] region with bit-index test
+f32<m> MaxArmedAltitude(in Drones d) {
+    return query(d)
+        |> where(e => e.StatusWord[12])
+        |> max(e => e.Altitude)
+        ?? 0.0f<m>;
+}
+
+claim "TEL-01: Telemetry step meets strict determinism and static stack bounds" {
+    verify policy(Aerospace.Telemetry, Deterministic && NoDynamicGrowth);
+}

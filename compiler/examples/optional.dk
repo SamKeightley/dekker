@@ -1,0 +1,39 @@
+//! Working `T?` optionals: `none`, `??`, and `is some`.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace Optional.Demo;
+
+i32? FindPositive(i32 x) {
+    if (x > 0) {
+        return x;
+    }
+
+    return none;
+}
+
+i32 Main() {
+    i32? hit = FindPositive(7);
+    i32? miss = FindPositive(-3);
+    i32 value = hit ?? 0;
+    Assert(value == 7);
+    Assert((miss ?? 11) == 11);
+    if (hit is some var n) {
+        Assert(n == 7);
+    } else {
+        return 1;
+    }
+
+    if (miss is some var unused) {
+        Assert(unused == 0);
+        return 2;
+    }
+
+    PrintStr("[PASS] T? none, ??, and is some verified!");
+    return 0;
+}

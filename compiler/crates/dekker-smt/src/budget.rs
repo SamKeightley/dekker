@@ -1,0 +1,667 @@
+//! Deterministic static memory estimates for a module.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dekker_dir::DirModule;
+use dekker_front::ast::{Expr, ExprId, FnBody, Module, Stmt, StmtId, TypeRef};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryBudgetReport {
+    pub peak_stack_bytes: u64,
+    pub peak_stack_fn: Option<String>,
+    pub max_stack_limit: Option<u32>,
+    pub has_recursion: bool,
+    pub recursive_functions: Vec<String>,
+    pub total_region_bytes: u64,
+    pub total_scratch_arena_bytes: u64,
+    pub total_memory_bytes: u64,
+}
+
+pub fn compute_memory_budget(module: &Module, dir: &DirModule) -> MemoryBudgetReport {
+    analyze(module, dir).report
+}
+
+pub(crate) struct Analysis {
+    pub report: MemoryBudgetReport,
+    pub peak_chain: Vec<String>,
+    pub frames: BTreeMap<String, u64>,
+}
+
+fn align(value: u64, alignment: u64) -> u64 {
+    value.saturating_add(alignment - 1) / alignment * alignment
+}
+
+fn type_size(
+    ty: &TypeRef,
+    module: &Module,
+    dir: &DirModule,
+    visiting: &mut BTreeSet<String>,
+) -> u64 {
+    let base = match ty.name.as_str() {
+        "void" => 0,
+        "bool" | "i8" | "u8" => 1,
+        "i16" | "u16" => 2,
+        "i32" | "u32" | "f32" | "Id" | "TextId" => 4,
+        "i64" | "u64" | "f64" | "SliceRange" => 8,
+        "Region" | "Arena" => 32,
+        name if dir.region_index.contains_key(name) => 32,
+        name if dir.struct_index.contains_key(name) && visiting.insert(name.to_string()) => {
+            let size = module.structs[dir.struct_index[name]]
+                .fields
+                .iter()
+                .fold(0u64, |sum, field| {
+                    sum.saturating_add(type_size(&field.ty, module, dir, visiting))
+                });
+            visiting.remove(name);
+            align(size, 8)
+        }
+        name if dir.enum_index.contains_key(name) => {
+            match module.enums[dir.enum_index[name]].backing_ty.as_deref() {
+                Some("i8" | "u8") => 1,
+                Some("i16" | "u16") => 2,
+                Some("i64" | "u64") => 8,
+                _ => 4,
+            }
+        }
+        _ => 32,
+    };
+    let optional = if ty.optional { 8 } else { 0 };
+    let error = ty.error_ty.as_ref().map_or(0, |err| {
+        type_size(err, module, dir, visiting).saturating_add(8)
+    });
+    base.saturating_add(optional).saturating_add(error)
+}
+
+fn size_of(ty: &TypeRef, module: &Module, dir: &DirModule) -> u64 {
+    type_size(ty, module, dir, &mut BTreeSet::new())
+}
+
+fn scratch_bytes(module: &Module, id: ExprId) -> Option<u64> {
+    let arena = &module.arena;
+    match arena.expr(id) {
+        Expr::Grouped(inner) => scratch_bytes(module, *inner),
+        Expr::IntLit(raw) => {
+            let raw = raw.replace('_', "");
+            if let Some(hex) = raw.strip_prefix("0x") {
+                u64::from_str_radix(hex, 16).ok()
+            } else if let Some(binary) = raw.strip_prefix("0b") {
+                u64::from_str_radix(binary, 2).ok()
+            } else {
+                raw.parse().ok()
+            }
+        }
+        Expr::Field { base, field } => {
+            let multiplier: u64 = match arena.text.resolve(*field) {
+                "KB" => 1024,
+                "MB" => 1024 * 1024,
+                _ => return None,
+            };
+            Some(scratch_bytes(module, *base)?.saturating_mul(multiplier))
+        }
+        _ => None,
+    }
+}
+
+fn is_scratch(module: &Module, callee: ExprId) -> bool {
+    let arena = &module.arena;
+    matches!(arena.expr(callee), Expr::Field { base, field }
+        if arena.text.resolve(*field) == "Scratch"
+        && matches!(arena.expr(*base), Expr::Ident(name) if arena.text.resolve(*name) == "Arena"))
+}
+
+struct Walker<'a> {
+    module: &'a Module,
+    dir: &'a DirModule,
+    names: &'a BTreeSet<String>,
+    calls: BTreeSet<String>,
+    local_bytes: u64,
+}
+
+impl Walker<'_> {
+    fn expr(&mut self, id: ExprId) {
+        let arena = &self.module.arena;
+        match arena.expr(id) {
+            Expr::Call { callee, args } => {
+                match arena.expr(*callee) {
+                    Expr::Ident(name) => {
+                        let name = arena.text.resolve(*name);
+                        if self.names.contains(name) {
+                            self.calls.insert(name.to_string());
+                        }
+                    }
+                    Expr::Field { base, field } => {
+                        let method = arena.text.resolve(*field);
+                        if let Expr::Ident(ty) = arena.expr(*base) {
+                            let name = format!("{}.{}", arena.text.resolve(*ty), method);
+                            if self.names.contains(&name) {
+                                self.calls.insert(name);
+                            }
+                        }
+                        for name in self.names {
+                            if name.rsplit_once('.').is_some_and(|(_, m)| m == method) {
+                                self.calls.insert(name.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.expr(*callee);
+                for &arg in args {
+                    self.expr(arg);
+                }
+            }
+            Expr::Field { base, .. } => self.expr(*base),
+            Expr::NumericConversion { receiver, .. } => self.expr(*receiver),
+            Expr::BitIndex { base, bit } => {
+                self.expr(*base);
+                self.expr(*bit);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.expr(*base);
+                self.expr(*hi);
+                self.expr(*lo);
+            }
+            Expr::Grouped(inner)
+            | Expr::Try(inner)
+            | Expr::ErrVal(inner)
+            | Expr::Unary { rhs: inner, .. } => self.expr(*inner),
+            Expr::Binary { lhs, rhs, .. } => {
+                self.expr(*lhs);
+                self.expr(*rhs);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, value) in fields {
+                    self.expr(value);
+                }
+            }
+            Expr::IsPattern { scrutinee, .. } => self.expr(*scrutinee),
+            Expr::Query { source, stages } => {
+                self.expr(*source);
+                for stage in stages {
+                    self.expr(stage.lambda_body);
+                }
+            }
+            Expr::OkVal(Some(inner)) => self.expr(*inner),
+            _ => {}
+        }
+    }
+
+    fn stmts(&mut self, stmts: &[StmtId]) {
+        for &id in stmts {
+            self.stmt(id);
+        }
+    }
+
+    fn stmt(&mut self, id: StmtId) {
+        match self.module.arena.stmt(id) {
+            Stmt::VarDecl { ty, init, .. } => {
+                let size = ty.as_ref().map_or_else(
+                    || self.inferred_size(*init),
+                    |ty| size_of(ty, self.module, self.dir),
+                );
+                self.local_bytes = self.local_bytes.saturating_add(size);
+                self.expr(*init);
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.expr(*target);
+                self.expr(*value);
+            }
+            Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => self.expr(*expr),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                self.expr(*cond);
+                self.stmts(then_body);
+                self.stmts(else_body);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.expr(*scrutinee);
+                for arm in arms {
+                    if let Some(pattern) = arm.pattern {
+                        self.expr(pattern);
+                    }
+                    self.stmts(&arm.body);
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.expr(*cond);
+                self.stmts(body);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(init) = init {
+                    self.stmt(*init);
+                }
+                if let Some(cond) = cond {
+                    self.expr(*cond);
+                }
+                if let Some(step) = step {
+                    self.stmt(*step);
+                }
+                self.stmts(body);
+            }
+            Stmt::Parallel(body) => self.stmts(body),
+            Stmt::Foreach {
+                region_expr, body, ..
+            } => {
+                self.local_bytes = self.local_bytes.saturating_add(32);
+                self.expr(*region_expr);
+                self.stmts(body);
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+        }
+    }
+
+    fn inferred_size(&self, id: ExprId) -> u64 {
+        let arena = &self.module.arena;
+        match arena.expr(id) {
+            Expr::BoolLit(_) => 1,
+            Expr::IntLit(_) | Expr::FloatLit(_) | Expr::CharLit(..) => 8,
+            Expr::Grouped(inner) => self.inferred_size(*inner),
+            Expr::StructLit { ty_name, .. } => {
+                let name = arena.text.resolve(*ty_name);
+                self.dir.struct_index.get(name).map_or(32, |&idx| {
+                    align(
+                        self.module.structs[idx].fields.iter().fold(0u64, |n, f| {
+                            n.saturating_add(size_of(&f.ty, self.module, self.dir))
+                        }),
+                        8,
+                    )
+                })
+            }
+            Expr::Call { callee, .. } => {
+                if let Expr::Ident(name) = arena.expr(*callee) {
+                    if let Some(f) = self
+                        .module
+                        .functions
+                        .iter()
+                        .find(|f| f.name == arena.text.resolve(*name))
+                    {
+                        return size_of(&f.ret_ty, self.module, self.dir);
+                    }
+                }
+                32
+            }
+            _ => 32,
+        }
+    }
+}
+
+fn tarjan_scc(adj: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let n = adj.len();
+    let mut index_counter = 0usize;
+    let mut indices = vec![None; n];
+    let mut lowlink = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut tarjan_stack = Vec::with_capacity(n);
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut sccs: Vec<Vec<usize>> = Vec::new();
+    let mut scc_of = vec![0usize; n];
+
+    for start in 0..n {
+        if indices[start].is_some() {
+            continue;
+        }
+        indices[start] = Some(index_counter);
+        lowlink[start] = index_counter;
+        index_counter += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+        call_stack.push((start, 0));
+
+        while let Some((u, edge_pos)) = call_stack.last_mut() {
+            let u = *u;
+            if *edge_pos < adj[u].len() {
+                let v = adj[u][*edge_pos];
+                *edge_pos += 1;
+                if indices[v].is_none() {
+                    indices[v] = Some(index_counter);
+                    lowlink[v] = index_counter;
+                    index_counter += 1;
+                    tarjan_stack.push(v);
+                    on_stack[v] = true;
+                    call_stack.push((v, 0));
+                } else if on_stack[v] {
+                    let v_idx = indices[v].unwrap();
+                    if v_idx < lowlink[u] {
+                        lowlink[u] = v_idx;
+                    }
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _)) = call_stack.last() {
+                    if lowlink[u] < lowlink[parent] {
+                        lowlink[parent] = lowlink[u];
+                    }
+                }
+                if lowlink[u] == indices[u].unwrap() {
+                    let scc_id = sccs.len();
+                    let mut component = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        scc_of[w] = scc_id;
+                        component.push(w);
+                        if w == u {
+                            break;
+                        }
+                    }
+                    component.sort_unstable();
+                    sccs.push(component);
+                }
+            }
+        }
+    }
+
+    (sccs, scc_of)
+}
+
+pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
+    let functions: BTreeMap<String, _> = module
+        .functions
+        .iter()
+        .map(|f| (f.name.clone(), f))
+        .chain(module.implements.iter().flat_map(|imp| {
+            imp.methods
+                .iter()
+                .map(move |f| (format!("{}.{}", imp.target_ty, f.name), f))
+        }))
+        .collect();
+    let names = functions.keys().cloned().collect();
+    let mut frames = BTreeMap::new();
+    let mut edges = BTreeMap::new();
+    for (name, func) in &functions {
+        let mut walker = Walker {
+            module,
+            dir,
+            names: &names,
+            calls: BTreeSet::new(),
+            local_bytes: 0,
+        };
+        if let FnBody::Block(body) = &func.body {
+            walker.stmts(body);
+        }
+        let params = func
+            .params
+            .iter()
+            .fold(0u64, |n, p| n.saturating_add(size_of(&p.ty, module, dir)));
+        frames.insert(
+            name.clone(),
+            align(
+                64u64
+                    .saturating_add(params)
+                    .saturating_add(walker.local_bytes),
+                16,
+            ),
+        );
+        edges.insert(name.clone(), walker.calls);
+    }
+
+    let node_names: Vec<String> = functions.keys().cloned().collect();
+    let name_to_idx: BTreeMap<&str, usize> = node_names
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| (name.as_str(), idx))
+        .collect();
+    let adj: Vec<Vec<usize>> = node_names
+        .iter()
+        .map(|name| {
+            edges[name]
+                .iter()
+                .filter_map(|callee| name_to_idx.get(callee.as_str()).copied())
+                .collect()
+        })
+        .collect();
+
+    let (sccs, scc_of) = tarjan_scc(&adj);
+    let mut recursive = BTreeSet::new();
+    for component in &sccs {
+        if component.len() > 1 {
+            for &u in component {
+                recursive.insert(node_names[u].clone());
+            }
+        } else if let Some(&u) = component.first() {
+            if adj[u].binary_search(&u).is_ok() {
+                recursive.insert(node_names[u].clone());
+            }
+        }
+    }
+
+    let scc_count = sccs.len();
+    let scc_weight: Vec<u64> = sccs
+        .iter()
+        .map(|component| {
+            component
+                .iter()
+                .fold(0u64, |acc, &u| acc.saturating_add(frames[&node_names[u]]))
+        })
+        .collect();
+    let mut dag_edges: Vec<Vec<usize>> = vec![Vec::new(); scc_count];
+    for (u, callees) in adj.iter().enumerate() {
+        let cu = scc_of[u];
+        for &v in callees {
+            let cv = scc_of[v];
+            if cu != cv {
+                dag_edges[cu].push(cv);
+            }
+        }
+    }
+    for edges_out in &mut dag_edges {
+        edges_out.sort_unstable_by_key(|&next_c| sccs[next_c][0]);
+        edges_out.dedup();
+    }
+
+    // Tarjan's algorithm emits SCCs in reverse topological order (sinks first),
+    // so every condensation edge `c -> next_c` satisfies `next_c < c`.
+    let mut best_cost = vec![0u64; scc_count];
+    let mut best_next: Vec<Option<usize>> = vec![None; scc_count];
+    for c in 0..scc_count {
+        let mut child_cost = 0u64;
+        let mut child_next = None;
+        for &next_c in &dag_edges[c] {
+            if best_cost[next_c] > child_cost {
+                child_cost = best_cost[next_c];
+                child_next = Some(next_c);
+            }
+        }
+        best_cost[c] = scc_weight[c].saturating_add(child_cost);
+        best_next[c] = child_next;
+    }
+
+    let mut scc_order: Vec<usize> = (0..scc_count).collect();
+    scc_order.sort_unstable_by_key(|&c| sccs[c][0]);
+    let mut best_total = 0u64;
+    let mut best_start = None;
+    for c in scc_order {
+        if best_cost[c] > best_total {
+            best_total = best_cost[c];
+            best_start = Some(c);
+        }
+    }
+    let mut peak_chain = Vec::new();
+    let mut cur = best_start;
+    while let Some(c) = cur {
+        for &u in &sccs[c] {
+            peak_chain.push(node_names[u].clone());
+        }
+        cur = best_next[c];
+    }
+    let best = (best_total, peak_chain);
+    let total_region_bytes = dir.regions.iter().fold(0u64, |total, region| {
+        let capacity = u64::from(region.capacity);
+        let columns = region.columns.iter().fold(0u64, |n, col| {
+            n.saturating_add(size_of(&col.ty, module, dir).saturating_mul(if col.is_tmr {
+                3
+            } else {
+                1
+            }))
+        });
+        let metadata = capacity
+            .saturating_mul(2)
+            .saturating_add(capacity.div_ceil(64).saturating_mul(16));
+        total
+            .saturating_add(capacity.saturating_mul(columns))
+            .saturating_add(metadata)
+    });
+    let total_scratch_arena_bytes = module.arena.exprs.iter().fold(0u64, |sum, expr| {
+        if let Expr::Call { callee, args } = expr {
+            if is_scratch(module, *callee) {
+                return sum.saturating_add(
+                    args.first()
+                        .and_then(|id| scratch_bytes(module, *id))
+                        .unwrap_or(0),
+                );
+            }
+        }
+        sum
+    });
+    let total_memory_bytes = best
+        .0
+        .saturating_add(total_region_bytes)
+        .saturating_add(total_scratch_arena_bytes);
+    Analysis {
+        report: MemoryBudgetReport {
+            peak_stack_bytes: best.0,
+            peak_stack_fn: best.1.first().cloned(),
+            max_stack_limit: dir.policy.max_stack_bytes,
+            has_recursion: !recursive.is_empty(),
+            recursive_functions: recursive.into_iter().collect(),
+            total_region_bytes,
+            total_scratch_arena_bytes,
+            total_memory_bytes,
+        },
+        peak_chain: best.1,
+        frames,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dekker_dir::lower_to_dir;
+    use dekker_front::{diag::DiagnosticBag, parser::parse_module};
+
+    fn budget(source: &str) -> MemoryBudgetReport {
+        let mut diagnostics = DiagnosticBag::new();
+        let module = parse_module(source, &mut diagnostics);
+        let dir = lower_to_dir(&module, &mut diagnostics);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            diagnostics.to_human("budget.dk")
+        );
+        compute_memory_budget(&module, &dir)
+    }
+
+    #[test]
+    fn stack_sizes_and_mutual_recursion_are_deterministic() {
+        let report = budget(
+            r#"
+namespace Budget.Test;
+struct Pair { u64 x; u8 y; }
+void Leaf(Pair p) { u64 a = 0; }
+void Middle() { Leaf(Pair { x = 0, y = 0 }); }
+void Root() { Middle(); }
+"#,
+        );
+        assert_eq!(report.peak_stack_bytes, 224);
+        assert_eq!(report.peak_stack_fn.as_deref(), Some("Root"));
+        assert!(!report.has_recursion);
+
+        let report = budget(
+            r#"
+namespace Budget.Test;
+void A() { B(); }
+void B() { A(); }
+void Caller() { A(); }
+"#,
+        );
+        assert!(report.has_recursion);
+        assert_eq!(report.recursive_functions, ["A", "B"]);
+        assert_eq!(report.peak_stack_bytes, 192);
+    }
+
+    #[test]
+    fn tmr_columns_metadata_and_scratch_are_counted() {
+        let report = budget(
+            r#"
+namespace Budget.Test;
+[Tmr] region Data[65] { u32 Value; u8 Flag; }
+void Main() { using var scratch = Arena.Scratch(64.KB); }
+"#,
+        );
+        assert_eq!(
+            report.total_region_bytes,
+            65 * (4 + 1) * 3 + 65 * 2 + 2 * 16
+        );
+        assert_eq!(report.total_scratch_arena_bytes, 65_536);
+        assert_eq!(
+            report.total_memory_bytes,
+            report.peak_stack_bytes + report.total_region_bytes + 65_536
+        );
+    }
+
+    #[test]
+    fn diamond_dag_into_cycle_and_recursive_clique_are_polynomial() {
+        use std::fmt::Write;
+        use std::time::{Duration, Instant};
+
+        // 35-function diamond DAG leading into a self-recursive cycle:
+        // F0 -> F1, F2; F1 -> F2, F3; ...; F32 -> F33, Cycle; F33 -> Cycle; Cycle -> Cycle
+        let mut dag_src = String::from("namespace Budget.Diamond;\n");
+        for i in 0..32 {
+            let _ = writeln!(dag_src, "void F{i}() {{ F{}(); F{}(); }}", i + 1, i + 2);
+        }
+        dag_src.push_str("void F32() { F33(); Cycle(); }\n");
+        dag_src.push_str("void F33() { Cycle(); }\n");
+        dag_src.push_str("void Cycle() { Cycle(); }\n");
+
+        let mut diags = DiagnosticBag::new();
+        let dag_mod = parse_module(&dag_src, &mut diags);
+        let dag_dir = lower_to_dir(&dag_mod, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("diamond.dk"));
+
+        let t0 = Instant::now();
+        let dag_analysis = analyze(&dag_mod, &dag_dir);
+        let dag_elapsed = t0.elapsed();
+        assert!(
+            dag_elapsed < Duration::from_millis(100),
+            "diamond DAG analysis took too long: {dag_elapsed:?}"
+        );
+        assert!(dag_analysis.report.has_recursion);
+        assert_eq!(dag_analysis.report.recursive_functions, ["Cycle"]);
+        assert_eq!(dag_analysis.report.peak_stack_bytes, 35 * 64);
+        assert_eq!(dag_analysis.report.peak_stack_fn.as_deref(), Some("F0"));
+
+        // 20-function mutual-recursion clique (previously O(20!) simple paths)
+        let mut clique_src = String::from("namespace Budget.Clique;\n");
+        for i in 0..20 {
+            let _ = write!(clique_src, "void C{i}() {{ ");
+            for j in 0..20 {
+                let _ = write!(clique_src, "C{j}(); ");
+            }
+            clique_src.push_str("}\n");
+        }
+
+        let mut diags = DiagnosticBag::new();
+        let clique_mod = parse_module(&clique_src, &mut diags);
+        let clique_dir = lower_to_dir(&clique_mod, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("clique.dk"));
+
+        let t1 = Instant::now();
+        let clique_analysis = analyze(&clique_mod, &clique_dir);
+        let clique_elapsed = t1.elapsed();
+        assert!(
+            clique_elapsed < Duration::from_millis(100),
+            "mutual-recursion clique analysis took too long: {clique_elapsed:?}"
+        );
+        assert!(clique_analysis.report.has_recursion);
+        assert_eq!(clique_analysis.report.recursive_functions.len(), 20);
+        assert_eq!(clique_analysis.report.peak_stack_bytes, 20 * 64);
+    }
+}

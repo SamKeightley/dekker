@@ -1,0 +1,2609 @@
+//! Stage 0 name resolution and type checking.
+//!
+//! `dekker0 check` must reject ill-typed programs before C23/SMT/codegen.
+//! This pass is intentionally fail-closed: unknown names, types, arity,
+//! returns, `in` writes, and non-conforming `implement` blocks are errors.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::comptime::{
+    evaluate_expr_scoped_typed, evaluate_module_constants, value_fits_type, ConstValue,
+};
+use dekker_front::ast::{
+    AssignOp, BinaryOp, Expr, ExprId, FnBody, FnDecl, Module, ParamMode, PatternKind, Stmt, StmtId,
+    TypeRef, UnaryOp,
+};
+use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
+
+pub const AGENT_BUILTINS: &[(&str, usize, &str)] = &[
+    ("PrintStr", 1, "void"),
+    ("PrintU64", 2, "void"),
+    ("PrintI64", 2, "void"),
+    ("PrintF32", 2, "void"),
+    ("Assert", 1, "void"),
+    ("StrLen", 1, "u32"),
+    ("CliArgCount", 0, "u32"),
+    ("StrByteAt", 2, "u8"),
+    ("StrEq", 2, "bool"),
+    ("FsReadFile", 2, "bool"),
+    ("FsWriteFile", 2, "bool"),
+    ("FsWriteArena", 2, "bool"),
+    ("CliArgAt", 1, "str"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ty {
+    Void,
+    Bool,
+    Int { signed: bool, bits: u8 },
+    Float { bits: u8 },
+    Str,
+    Text,
+    Arena,
+    TextId,
+    Id { region: String },
+    SliceRange { region: String },
+    Enum(String),
+    Struct(String),
+    Region(String),
+    Cursor { region: String },
+    Optional(Box<Ty>),
+    Result { ok: Box<Ty>, err: Box<Ty> },
+    IntLit,
+    FloatLit,
+    Unknown,
+}
+
+impl Ty {
+    fn display(&self) -> String {
+        match self {
+            Self::Void => "void".into(),
+            Self::Bool => "bool".into(),
+            Self::Int { signed, bits } => {
+                format!("{}{}", if *signed { "i" } else { "u" }, bits)
+            }
+            Self::Float { bits } => format!("f{bits}"),
+            Self::Str => "str".into(),
+            Self::Text => "Text".into(),
+            Self::Arena => "Arena".into(),
+            Self::TextId => "TextId".into(),
+            Self::Id { region } => format!("Id<{region}>"),
+            Self::SliceRange { region } => format!("SliceRange<{region}>"),
+            Self::Enum(n) | Self::Struct(n) | Self::Region(n) => n.clone(),
+            Self::Cursor { region } => format!("cursor<{region}>"),
+            Self::Optional(t) => format!("{}?", t.display()),
+            Self::Result { ok, err } => format!("{} ! {}", ok.display(), err.display()),
+            Self::IntLit => "integer literal".into(),
+            Self::FloatLit => "float literal".into(),
+            Self::Unknown => "<unknown>".into(),
+        }
+    }
+
+    fn is_integerish(&self) -> bool {
+        matches!(
+            self,
+            Self::Int { .. } | Self::IntLit | Self::Enum(_) | Self::TextId
+        ) || matches!(self, Self::Id { .. })
+    }
+
+    fn is_numeric(&self) -> bool {
+        self.is_integerish() || matches!(self, Self::Float { .. } | Self::FloatLit)
+    }
+}
+
+#[derive(Clone)]
+struct FnSig {
+    params: Vec<(String, Ty, ParamMode)>,
+    ret: Ty,
+    type_params: Vec<String>,
+}
+
+struct Checker<'a> {
+    module: &'a Module,
+    diags: &'a mut DiagnosticBag,
+    enums: BTreeSet<String>,
+    structs: BTreeMap<String, BTreeMap<String, Ty>>,
+    regions: BTreeMap<String, RegionInfo>,
+    functions: BTreeMap<String, FnSig>,
+    pipelines: BTreeMap<String, FnSig>,
+    schemas: BTreeMap<String, BTreeMap<String, Ty>>,
+    interfaces: BTreeMap<String, Vec<(String, FnSig)>>,
+    const_types: BTreeMap<String, Ty>,
+    const_values: BTreeMap<String, ConstValue>,
+    comptime_branches: BTreeMap<StmtId, bool>,
+    local_const_values: BTreeMap<StmtId, (ConstValue, TypeRef)>,
+}
+
+struct RegionInfo {
+    columns: BTreeMap<String, Ty>,
+}
+
+#[derive(Clone)]
+struct Local {
+    ty: Ty,
+    mode: ParamMode,
+    mutable_region: bool,
+    is_constant: bool,
+    const_value: Option<ConstValue>,
+}
+
+struct FnCtx<'a> {
+    ret: Ty,
+    scopes: Vec<BTreeMap<String, Local>>,
+    loop_depth: u32,
+    schema_bounds: BTreeMap<String, String>,
+    _marker: std::marker::PhantomData<&'a ()>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ComptimeInfo {
+    pub const_values: BTreeMap<String, ConstValue>,
+    pub branches: BTreeMap<StmtId, bool>,
+    pub local_const_values: BTreeMap<StmtId, (ConstValue, TypeRef)>,
+}
+
+pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeInfo {
+    let mut cx = Checker {
+        module,
+        diags,
+        enums: BTreeSet::new(),
+        structs: BTreeMap::new(),
+        regions: BTreeMap::new(),
+        functions: BTreeMap::new(),
+        pipelines: BTreeMap::new(),
+        schemas: BTreeMap::new(),
+        interfaces: BTreeMap::new(),
+        const_types: BTreeMap::new(),
+        const_values: BTreeMap::new(),
+        comptime_branches: BTreeMap::new(),
+        local_const_values: BTreeMap::new(),
+    };
+    cx.collect_decls();
+    cx.check_module_constants();
+    cx.check_implements();
+    cx.check_functions();
+    cx.check_pipelines();
+    ComptimeInfo {
+        const_values: cx.const_values,
+        branches: cx.comptime_branches,
+        local_const_values: cx.local_const_values,
+    }
+}
+
+impl<'a> Checker<'a> {
+    fn check_module_constants(&mut self) {
+        let evaluated = evaluate_module_constants(self.module);
+        self.const_values = evaluated.values;
+        let mut first_decl = BTreeMap::new();
+        for decl in &self.module.consts {
+            if first_decl.insert(decl.name.clone(), decl).is_some() {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate constant declaration `{}`", decl.name),
+                    decl.span,
+                );
+            }
+            self.check_unknown_type(&decl.ty, &BTreeSet::new());
+            let ty = self.resolve_type(&decl.ty);
+            self.const_types.insert(decl.name.clone(), ty);
+        }
+        for (name, error) in evaluated.errors {
+            if let Some(decl) = self.module.consts.iter().find(|decl| decl.name == name) {
+                self.err(
+                    "DK-E303",
+                    format!("constant `{name}` cannot be evaluated: {error}"),
+                    decl.span,
+                );
+            }
+        }
+
+        let decls = self.module.consts.clone();
+        let mut ctx = FnCtx {
+            ret: Ty::Void,
+            scopes: vec![BTreeMap::new()],
+            loop_depth: 0,
+            schema_bounds: BTreeMap::new(),
+            _marker: std::marker::PhantomData,
+        };
+        for decl in &decls {
+            let found = self.check_expr(&mut ctx, decl.init);
+            let expected = self.resolve_type(&decl.ty);
+            if !self.compatible_expr(&expected, &found, decl.init) {
+                self.err(
+                    "DK-E303",
+                    format!(
+                        "constant `{}` has type `{}` but declares `{}`",
+                        decl.name,
+                        found.display(),
+                        expected.display()
+                    ),
+                    self.module.arena.expr_span(decl.init),
+                );
+            }
+            if let Some(value) = self.const_values.get(&decl.name).copied() {
+                if !value_fits_type(value, &decl.ty) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "constant `{}` value does not fit declared type `{}`",
+                            decl.name,
+                            decl.ty.format_dekker()
+                        ),
+                        decl.span,
+                    );
+                }
+            }
+        }
+    }
+
+    fn collect_decls(&mut self) {
+        for en in &self.module.enums {
+            if !self.enums.insert(en.name.clone()) {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate `enum` declaration `{}`", en.name),
+                    en.span,
+                );
+            }
+            let mut seen = BTreeSet::new();
+            for v in &en.variants {
+                if !seen.insert(v.name.clone()) {
+                    self.err(
+                        "DK-E211",
+                        format!("duplicate variant `{}` in enum `{}`", v.name, en.name),
+                        v.span,
+                    );
+                }
+            }
+        }
+
+        for st in &self.module.structs {
+            if self.structs.contains_key(&st.name) {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate `struct` declaration `{}`", st.name),
+                    st.span,
+                );
+            }
+            let mut fields = BTreeMap::new();
+            for f in &st.fields {
+                let ty = self.resolve_type(&f.ty);
+                if fields.insert(f.name.clone(), ty).is_some() {
+                    self.err(
+                        "DK-E211",
+                        format!("duplicate field `{}` in struct `{}`", f.name, st.name),
+                        f.span,
+                    );
+                }
+            }
+            self.structs.insert(st.name.clone(), fields);
+        }
+
+        for schema in &self.module.columns {
+            let mut cols = BTreeMap::new();
+            for c in &schema.columns {
+                cols.insert(c.name.clone(), self.resolve_type(&c.ty));
+            }
+            self.schemas.insert(schema.name.clone(), cols);
+        }
+
+        for region in &self.module.regions {
+            if self.regions.contains_key(&region.name) {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate `region` declaration `{}`", region.name),
+                    region.span,
+                );
+            }
+            let mut columns = BTreeMap::new();
+            if region.is_variant {
+                columns.insert("Tag".into(), Ty::Enum(format!("{}Tag", region.name)));
+                self.enums.insert(format!("{}Tag", region.name));
+            }
+            for member in &region.members {
+                self.collect_region_member(member, &mut columns, region.span);
+            }
+            for case in &region.cases {
+                for member in &case.members {
+                    self.collect_region_member(member, &mut columns, case.span);
+                }
+            }
+            self.regions
+                .insert(region.name.clone(), RegionInfo { columns });
+        }
+
+        for iface in &self.module.interfaces {
+            let mut methods = Vec::new();
+            for m in &iface.methods {
+                methods.push((
+                    m.name.clone(),
+                    FnSig {
+                        params: m
+                            .params
+                            .iter()
+                            .map(|p| (p.name.clone(), self.resolve_type(&p.ty), p.mode))
+                            .collect(),
+                        ret: self.resolve_type(&m.ret_ty),
+                        type_params: Vec::new(),
+                    },
+                ));
+            }
+            self.interfaces.insert(iface.name.clone(), methods);
+        }
+
+        for func in &self.module.functions {
+            if self.functions.contains_key(&func.name) || self.pipelines.contains_key(&func.name) {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate function `{}`", func.name),
+                    func.span,
+                );
+            }
+            let sig = self.sig_of(func);
+            self.functions.insert(func.name.clone(), sig);
+        }
+
+        for pipe in &self.module.pipelines {
+            if self.functions.contains_key(&pipe.name) || self.pipelines.contains_key(&pipe.name) {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate pipeline `{}`", pipe.name),
+                    pipe.span,
+                );
+            }
+            let mut params = Vec::new();
+            for p in &pipe.params {
+                params.push((p.name.clone(), self.resolve_type(&p.ty), p.mode));
+            }
+            self.pipelines.insert(
+                pipe.name.clone(),
+                FnSig {
+                    params,
+                    ret: Ty::Void,
+                    type_params: Vec::new(),
+                },
+            );
+        }
+    }
+
+    fn collect_region_member(
+        &mut self,
+        member: &dekker_front::ast::RegionMember,
+        columns: &mut BTreeMap<String, Ty>,
+        span: Span,
+    ) {
+        match member {
+            dekker_front::ast::RegionMember::Include { schema, span } => {
+                if let Some(cols) = self.schemas.get(schema).cloned() {
+                    for (n, t) in cols {
+                        columns.insert(n, t);
+                    }
+                } else if !schema.contains('.') {
+                    self.err(
+                        "DK-E213",
+                        format!("unknown columns schema `{schema}`"),
+                        *span,
+                    );
+                }
+            }
+            dekker_front::ast::RegionMember::Column(col) => {
+                columns.insert(col.name.clone(), self.resolve_type(&col.ty));
+            }
+        }
+        let _ = span;
+    }
+
+    fn sig_of(&mut self, func: &FnDecl) -> FnSig {
+        FnSig {
+            params: func
+                .params
+                .iter()
+                .map(|p| (p.name.clone(), self.resolve_type(&p.ty), p.mode))
+                .collect(),
+            ret: self.resolve_type(&func.ret_ty),
+            type_params: func.type_params.clone(),
+        }
+    }
+
+    fn resolve_type(&mut self, ty: &TypeRef) -> Ty {
+        let mut base = self.resolve_named_type(ty);
+        if ty.optional {
+            base = Ty::Optional(Box::new(base));
+        }
+        if let Some(err) = &ty.error_ty {
+            let err_ty = self.resolve_type(err);
+            base = Ty::Result {
+                ok: Box::new(base),
+                err: Box::new(err_ty),
+            };
+        }
+        base
+    }
+
+    fn resolve_named_type(&mut self, ty: &TypeRef) -> Ty {
+        match ty.name.as_str() {
+            "void" => Ty::Void,
+            "bool" => Ty::Bool,
+            "u8" | "byte" => Ty::Int {
+                signed: false,
+                bits: 8,
+            },
+            "u16" => Ty::Int {
+                signed: false,
+                bits: 16,
+            },
+            "u32" => Ty::Int {
+                signed: false,
+                bits: 32,
+            },
+            "u64" => Ty::Int {
+                signed: false,
+                bits: 64,
+            },
+            "i8" => Ty::Int {
+                signed: true,
+                bits: 8,
+            },
+            "i16" => Ty::Int {
+                signed: true,
+                bits: 16,
+            },
+            "i32" => Ty::Int {
+                signed: true,
+                bits: 32,
+            },
+            "i64" => Ty::Int {
+                signed: true,
+                bits: 64,
+            },
+            "f32" => Ty::Float { bits: 32 },
+            "f64" => Ty::Float { bits: 64 },
+            "str" => Ty::Str,
+            "Text" => Ty::Text,
+            "Arena" => Ty::Arena,
+            "TextId" => Ty::TextId,
+            "Id" => Ty::Id {
+                region: ty.unit.clone().unwrap_or_default(),
+            },
+            "OwnedId" => Ty::Id {
+                region: ty.unit.clone().unwrap_or_default(),
+            },
+            "SliceRange" => Ty::SliceRange {
+                region: ty.unit.clone().unwrap_or_default().trim().to_string(),
+            },
+            other => {
+                if self.enums.contains(other)
+                    || self.regions.contains_key(other)
+                    || self.structs.contains_key(other)
+                    || other.ends_with("Tag")
+                {
+                    if self.structs.contains_key(other) {
+                        Ty::Struct(other.to_string())
+                    } else if self.regions.contains_key(other) {
+                        Ty::Region(other.to_string())
+                    } else {
+                        Ty::Enum(other.to_string())
+                    }
+                } else {
+                    // Generic schema parameter (`P` in `where P : has Schema`) or
+                    // not-yet-declared name. Unknown concrete names are reported
+                    // by the caller when resolving signatures.
+                    Ty::Region(other.to_string())
+                }
+            }
+        }
+    }
+
+    fn check_unknown_type(&mut self, ty: &TypeRef, type_params: &BTreeSet<String>) {
+        let name = ty.name.as_str();
+        let known = is_builtin_type_name(name)
+            || self.enums.contains(name)
+            || self.structs.contains_key(name)
+            || self.regions.contains_key(name)
+            || type_params.contains(name)
+            || name.ends_with("Tag");
+        if !known {
+            self.err_fix(
+                "DK-E301",
+                format!("unknown type `{name}`"),
+                ty.span,
+                "use a declared type, or import the module that defines it",
+                format!("replace `{name}` with a declared type such as `u64`"),
+            );
+        }
+        if matches!(name, "Id" | "OwnedId" | "SliceRange") {
+            if let Some(region) = &ty.unit {
+                if !self.regions.contains_key(region) && !type_params.contains(region) {
+                    self.err_fix(
+                        "DK-E301",
+                        format!("unknown region `{region}` in `{name}<{region}>`"),
+                        ty.span,
+                        "declare the region, or pass a schema parameter that `has` the columns",
+                        format!("region {region}[1] {{ }}"),
+                    );
+                }
+            }
+        }
+        if let Some(err) = &ty.error_ty {
+            self.check_unknown_type(err, type_params);
+        }
+    }
+
+    fn check_implements(&mut self) {
+        for imp in &self.module.implements {
+            if !self.interfaces.contains_key(&imp.interface_name) {
+                continue;
+            }
+            if !self.regions.contains_key(&imp.target_ty)
+                && !self.structs.contains_key(&imp.target_ty)
+                && !self.enums.contains(&imp.target_ty)
+            {
+                self.err_fix(
+                    "DK-E307",
+                    format!(
+                        "`implement {}` target type `{}` is not declared",
+                        imp.interface_name, imp.target_ty
+                    ),
+                    imp.span,
+                    "declare the target `region`, `struct`, or `enum` before `implement`",
+                    format!("region {}[1] {{ }}", imp.target_ty),
+                );
+            }
+            let required = self.interfaces[&imp.interface_name].clone();
+            for (method, sig) in &required {
+                let Some(found) = imp.methods.iter().find(|m| m.name == *method) else {
+                    self.err_fix(
+                        "DK-E307",
+                        format!(
+                            "`implement {} for {}` is missing method `{method}`",
+                            imp.interface_name, imp.target_ty
+                        ),
+                        imp.span,
+                        format!(
+                            "add `{method}` to `implement {} for {}` with the interface signature",
+                            imp.interface_name, imp.target_ty
+                        ),
+                        format!("{} {}() {{ }}", sig.ret.display(), method),
+                    );
+                    continue;
+                };
+                let found_sig = self.sig_of(found);
+                if found_sig.params.len() != sig.params.len()
+                    || found_sig.ret != sig.ret
+                    || found_sig
+                        .params
+                        .iter()
+                        .zip(sig.params.iter())
+                        .any(|(a, b)| a.1 != b.1)
+                {
+                    self.err_fix(
+                        "DK-E307",
+                        format!(
+                            "method `{method}` does not match interface `{}`: expected `{}` returning `{}`, found `{}` returning `{}`",
+                            imp.interface_name,
+                            format_params(&sig.params),
+                            sig.ret.display(),
+                            format_params(&found_sig.params),
+                            found_sig.ret.display()
+                        ),
+                        found.span,
+                        "change the method signature so it matches the interface exactly",
+                        format!(
+                            "{} {}({})",
+                            sig.ret.display(),
+                            method,
+                            format_params(&sig.params)
+                        ),
+                    );
+                }
+            }
+            for method in &imp.methods {
+                self.check_fn(method, Some(imp.target_ty.clone()));
+            }
+        }
+    }
+
+    fn check_functions(&mut self) {
+        let funcs = self.module.functions.clone();
+        for func in &funcs {
+            for p in &func.params {
+                let mut params = BTreeSet::new();
+                for tp in &func.type_params {
+                    params.insert(tp.clone());
+                }
+                self.check_unknown_type(&p.ty, &params);
+            }
+            let mut params = BTreeSet::new();
+            for tp in &func.type_params {
+                params.insert(tp.clone());
+            }
+            self.check_unknown_type(&func.ret_ty, &params);
+            for pred in &func.where_preds {
+                if pred.is_has && !self.schemas.contains_key(&pred.target) {
+                    self.err(
+                        "DK-E301",
+                        format!("unknown columns schema `{}` in `where` bound", pred.target),
+                        pred.span,
+                    );
+                }
+            }
+            self.check_fn(func, None);
+        }
+    }
+
+    fn check_pipelines(&mut self) {
+        let pipes = self.module.pipelines.clone();
+        for pipe in &pipes {
+            let mut ctx = FnCtx {
+                ret: Ty::Void,
+                scopes: vec![BTreeMap::new()],
+                loop_depth: 0,
+                schema_bounds: BTreeMap::new(),
+                _marker: std::marker::PhantomData,
+            };
+            for p in &pipe.params {
+                self.bind_param(&mut ctx, p);
+            }
+            self.check_stmts(&mut ctx, &pipe.steps);
+        }
+    }
+
+    fn check_fn(&mut self, func: &FnDecl, implement_self: Option<String>) {
+        let mut ctx = FnCtx {
+            ret: self.resolve_type(&func.ret_ty),
+            scopes: vec![BTreeMap::new()],
+            loop_depth: 0,
+            schema_bounds: func
+                .where_preds
+                .iter()
+                .filter(|p| p.is_has)
+                .map(|p| (p.param.clone(), p.target.clone()))
+                .collect(),
+            _marker: std::marker::PhantomData,
+        };
+        if let Some(target) = implement_self {
+            ctx.scopes[0].insert(
+                "self".into(),
+                Local {
+                    ty: Ty::Region(target),
+                    mode: ParamMode::Default,
+                    mutable_region: true,
+                    is_constant: false,
+                    const_value: None,
+                },
+            );
+        }
+        for p in &func.params {
+            self.bind_param(&mut ctx, p);
+        }
+        if let FnBody::Block(stmts) = &func.body {
+            self.check_stmts(&mut ctx, stmts);
+            if !matches!(ctx.ret, Ty::Void)
+                && !block_returns(stmts, self.module, &self.comptime_branches)
+            {
+                self.err_fix(
+                    "DK-E305",
+                    format!(
+                        "function `{}` must return a value of type `{}`",
+                        func.name,
+                        ctx.ret.display()
+                    ),
+                    func.span,
+                    format!(
+                        "return a `{}` on every path of `{}`",
+                        ctx.ret.display(),
+                        func.name
+                    ),
+                    format!("return {};", default_literal(&ctx.ret)),
+                );
+            }
+        }
+    }
+
+    fn bind_param(&mut self, ctx: &mut FnCtx<'_>, p: &dekker_front::ast::ParamDecl) {
+        let ty = self.resolve_type(&p.ty);
+        let mutable_region = !matches!(p.mode, ParamMode::In);
+        ctx.scopes[0].insert(
+            p.name.clone(),
+            Local {
+                ty,
+                mode: p.mode,
+                mutable_region,
+                is_constant: false,
+                const_value: None,
+            },
+        );
+    }
+
+    fn check_stmts(&mut self, ctx: &mut FnCtx<'_>, stmts: &[StmtId]) {
+        ctx.scopes.push(BTreeMap::new());
+        for &sid in stmts {
+            self.check_stmt(ctx, sid);
+        }
+        ctx.scopes.pop();
+    }
+
+    fn check_stmt(&mut self, ctx: &mut FnCtx<'_>, sid: StmtId) {
+        let span = self.module.arena.stmt_span(sid);
+        match self.module.arena.stmt(sid).clone() {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                if self.module.arena.const_stmts.contains(&sid) {
+                    if let Some(ty) = ty {
+                        self.check_local_const(ctx, sid, ty, name, init);
+                    } else {
+                        self.err(
+                            "DK-E303",
+                            "local constant requires a declared type".into(),
+                            span,
+                        );
+                    }
+                    return;
+                }
+                let init_ty = self.check_expr(ctx, init);
+                let declared = ty.as_ref().map(|t| self.resolve_type(t));
+                let vname = self.module.arena.text.resolve(name).to_string();
+                let init_span = self.module.arena.expr_span(init);
+                if declared.is_none() && matches!(self.module.arena.expr(init), Expr::NoneLit) {
+                    self.err_fix(
+                        "DK-E303",
+                        format!("cannot initialize `{vname}` with `none`: `none` needs an optional type annotation such as `i32?`"),
+                        init_span,
+                        "annotate the local with an optional type",
+                        format!("i32? {vname} = none;"),
+                    );
+                }
+                if let Some(decl) = &declared {
+                    if !self.compatible_expr(decl, &init_ty, init) {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "cannot initialize `{vname}` of type `{}` with value of type `{}`",
+                                decl.display(),
+                                init_ty.display()
+                            ),
+                            init_span,
+                            format!(
+                                "change the initializer to a `{}`, or change the declared type; {}",
+                                decl.display(),
+                                conversion_guidance(decl)
+                            ),
+                            format!("{} {vname} = {};", decl.display(), default_literal(decl)),
+                        );
+                    }
+                }
+                let bind_ty = declared.unwrap_or(init_ty);
+                ctx.scopes.last_mut().unwrap().insert(
+                    vname,
+                    Local {
+                        ty: bind_ty,
+                        mode: ParamMode::Default,
+                        mutable_region: true,
+                        is_constant: false,
+                        const_value: None,
+                    },
+                );
+            }
+            Stmt::Assign { target, op, value } => {
+                let lty = self.check_expr(ctx, target);
+                let rty = self.check_expr(ctx, value);
+                self.check_writable(ctx, target, span);
+                let value_span = self.module.arena.expr_span(value);
+                let target_name = expr_label(self.module, target);
+                if !matches!(op, AssignOp::Assign) && !lty.is_numeric() {
+                    self.err_fix(
+                        "DK-E303",
+                        format!(
+                            "compound assignment to `{target_name}` requires a numeric target, found `{}`",
+                            lty.display()
+                        ),
+                        span,
+                        "use a numeric local or column as the assignment target",
+                        format!("{target_name} = {};", default_literal(&lty)),
+                    );
+                }
+                if matches!(op, AssignOp::Assign) && !self.compatible_expr(&lty, &rty, value) {
+                    self.err_fix(
+                        "DK-E303",
+                        format!(
+                            "cannot assign `{target_name}` of type `{}` with value of type `{}`",
+                            lty.display(),
+                            rty.display()
+                        ),
+                        value_span,
+                        format!(
+                            "assign a `{}` to `{target_name}`, or change the declared type; {}",
+                            lty.display(),
+                            conversion_guidance(&lty)
+                        ),
+                        format!("{target_name} = {};", default_literal(&lty)),
+                    );
+                }
+                if !matches!(op, AssignOp::Assign)
+                    && !self.compatible_operands(&lty, &rty, target, value)
+                {
+                    self.err_fix(
+                        "DK-E303",
+                        format!(
+                            "compound assignment to `{target_name}` has incompatible operand types `{}` and `{}`",
+                            lty.display(),
+                            rty.display()
+                        ),
+                        value_span,
+                        "use matching numeric types for compound assignment",
+                        format!("convert the value with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()` before assigning to `{target_name}`"),
+                    );
+                }
+            }
+            Stmt::ExprStmt(e) => {
+                self.check_expr(ctx, e);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if self.module.arena.comptime_if_stmts.contains(&sid) {
+                    let cond_ty = self.check_expr(ctx, cond);
+                    if !matches!(cond_ty, Ty::Bool | Ty::Unknown) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`comptime if` condition must be `bool`, found `{}`",
+                                cond_ty.display()
+                            ),
+                            self.module.arena.expr_span(cond),
+                        );
+                    }
+                    let env = self.constant_env(ctx);
+                    let shadowed = self.shadowed_names(ctx);
+                    let types = self.constant_type_env(ctx);
+                    let selected = match evaluate_expr_scoped_typed(
+                        self.module,
+                        cond,
+                        &env,
+                        &types,
+                        &shadowed,
+                        None,
+                    ) {
+                        Ok(ConstValue::Bool(value)) => value,
+                        Ok(_) => {
+                            self.err(
+                                "DK-E303",
+                                "`comptime if` condition must evaluate to a boolean constant"
+                                    .into(),
+                                self.module.arena.expr_span(cond),
+                            );
+                            false
+                        }
+                        Err(error) => {
+                            self.err(
+                                "DK-E303",
+                                format!("`comptime if` condition is not constant: {error}"),
+                                self.module.arena.expr_span(cond),
+                            );
+                            false
+                        }
+                    };
+                    self.comptime_branches.insert(sid, selected);
+                    self.check_stmts(ctx, if selected { &then_body } else { &else_body });
+                    return;
+                }
+                let cty = self.check_expr(ctx, cond);
+                if !matches!(cty, Ty::Bool | Ty::Unknown) {
+                    self.err_fix(
+                        "DK-E303",
+                        format!("`if` condition must be `bool`, found `{}`", cty.display()),
+                        self.module.arena.expr_span(cond),
+                        "compare the value so the condition has type `bool`",
+                        "if (value != 0) { ... }",
+                    );
+                }
+                ctx.scopes.push(BTreeMap::new());
+                self.bind_try_get_cursors(ctx, cond, true);
+                for &sid in &then_body {
+                    self.check_stmt(ctx, sid);
+                }
+                ctx.scopes.pop();
+                if let Some((region_var, out_var, true)) = extract_try_get(self.module, cond) {
+                    if block_returns(&then_body, self.module, &self.comptime_branches) {
+                        if let Some(local) = self.lookup(ctx, &region_var) {
+                            if let Ty::Region(region) = local.ty {
+                                ctx.scopes.last_mut().unwrap().insert(
+                                    out_var,
+                                    Local {
+                                        ty: Ty::Cursor { region },
+                                        mode: ParamMode::Default,
+                                        mutable_region: local.mutable_region,
+                                        is_constant: false,
+                                        const_value: None,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                ctx.scopes.push(BTreeMap::new());
+                self.bind_try_get_cursors(ctx, cond, false);
+                for &sid in &else_body {
+                    self.check_stmt(ctx, sid);
+                }
+                ctx.scopes.pop();
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.check_expr(ctx, scrutinee);
+                for arm in arms {
+                    if let Some(pat) = arm.pattern {
+                        self.check_expr(ctx, pat);
+                    }
+                    self.check_stmts(ctx, &arm.body);
+                }
+            }
+            Stmt::While { cond, body } => {
+                let cty = self.check_expr(ctx, cond);
+                if !matches!(cty, Ty::Bool | Ty::Unknown) {
+                    self.err_fix(
+                        "DK-E303",
+                        format!(
+                            "`while` condition must be `bool`, found `{}`",
+                            cty.display()
+                        ),
+                        self.module.arena.expr_span(cond),
+                        "compare the value so the condition has type `bool`",
+                        "while (value != 0) { ... }",
+                    );
+                }
+                ctx.loop_depth += 1;
+                self.check_stmts(ctx, &body);
+                ctx.loop_depth -= 1;
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                ctx.loop_depth += 1;
+                ctx.scopes.push(BTreeMap::new());
+                if let Some(i) = init {
+                    self.check_stmt(ctx, i);
+                }
+                if let Some(c) = cond {
+                    self.check_expr(ctx, c);
+                }
+                if let Some(s) = step {
+                    self.check_stmt(ctx, s);
+                }
+                self.check_stmts(ctx, &body);
+                ctx.scopes.pop();
+                ctx.loop_depth -= 1;
+            }
+            Stmt::Break | Stmt::Continue => {
+                if ctx.loop_depth == 0 {
+                    self.err_fix(
+                        "DK-E309",
+                        "`break`/`continue` used outside of a loop".into(),
+                        span,
+                        "move `break` or `continue` inside a loop",
+                        "while (cond) { break; }",
+                    );
+                }
+            }
+            Stmt::Parallel(body) => {
+                self.check_stmts(ctx, &body);
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                let rty = self.check_expr(ctx, region_expr);
+                let region = match rty {
+                    Ty::Region(n) => n,
+                    _ => {
+                        self.err_fix(
+                            "DK-E303",
+                            format!("`foreach` requires a region, found `{}`", rty.display()),
+                            self.module.arena.expr_span(region_expr),
+                            "iterate a `region` value, not a scalar or optional",
+                            "foreach (var item in region) { ... }",
+                        );
+                        String::new()
+                    }
+                };
+                ctx.loop_depth += 1;
+                ctx.scopes.push(BTreeMap::new());
+                let vname = self.module.arena.text.resolve(var).to_string();
+                let mutable_region = self.region_expr_mutable(ctx, region_expr);
+                ctx.scopes.last_mut().unwrap().insert(
+                    vname,
+                    Local {
+                        ty: Ty::Cursor {
+                            region: region.clone(),
+                        },
+                        mode: ParamMode::Default,
+                        mutable_region,
+                        is_constant: false,
+                        const_value: None,
+                    },
+                );
+                self.check_stmts(ctx, &body);
+                ctx.scopes.pop();
+                ctx.loop_depth -= 1;
+            }
+            Stmt::Return(None) => {
+                if !matches!(ctx.ret, Ty::Void | Ty::Result { .. }) {
+                    self.err_fix(
+                        "DK-E303",
+                        format!(
+                            "`return;` is invalid in a function returning `{}`",
+                            ctx.ret.display()
+                        ),
+                        span,
+                        format!("return a value of type `{}`", ctx.ret.display()),
+                        format!("return {};", default_literal(&ctx.ret)),
+                    );
+                }
+            }
+            Stmt::Return(Some(e)) => {
+                let ety = self.check_expr(ctx, e);
+                if !self.compatible_expr(&ctx.ret, &ety, e) && !self.return_ok_err_ok(ctx, e, &ety)
+                {
+                    self.err_fix(
+                        "DK-E303",
+                        format!(
+                            "return type `{}` does not match function type `{}`",
+                            ety.display(),
+                            ctx.ret.display()
+                        ),
+                        self.module.arena.expr_span(e),
+                        format!(
+                            "return a `{}`, or change the function return type; {}",
+                            ctx.ret.display(),
+                            conversion_guidance(&ctx.ret)
+                        ),
+                        format!("return {};", default_literal(&ctx.ret)),
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_local_const(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        sid: StmtId,
+        ty: TypeRef,
+        symbol: dekker_front::ast::SymId,
+        init: ExprId,
+    ) {
+        let name = self.module.arena.text.resolve(symbol).to_string();
+        let init_ty = self.check_expr(ctx, init);
+        let declared = self.resolve_type(&ty);
+        if !self.compatible_expr(&declared, &init_ty, init) {
+            self.err_fix(
+                "DK-E303",
+                format!(
+                    "constant `{name}` has type `{}` but declares `{}`",
+                    init_ty.display(),
+                    declared.display()
+                ),
+                self.module.arena.expr_span(init),
+                conversion_guidance(&declared),
+                format!(
+                    "const {} {name} = {};",
+                    declared.display(),
+                    default_literal(&declared)
+                ),
+            );
+        }
+        let env = self.constant_env(ctx);
+        let mut shadowed = self.shadowed_names(ctx);
+        shadowed.insert(name.clone());
+        let types = self.constant_type_env(ctx);
+        let evaluated =
+            evaluate_expr_scoped_typed(self.module, init, &env, &types, &shadowed, Some(&ty));
+        let value = match evaluated {
+            Ok(value) if value_fits_type(value, &ty) => {
+                self.local_const_values.insert(sid, (value, ty.clone()));
+                Some(value)
+            }
+            Ok(_) => {
+                self.err(
+                    "DK-E303",
+                    format!(
+                        "constant `{name}` value does not fit declared type `{}`",
+                        ty.format_dekker()
+                    ),
+                    self.module.arena.expr_span(init),
+                );
+                None
+            }
+            Err(error) => {
+                self.err(
+                    "DK-E303",
+                    format!("constant `{name}` cannot be evaluated: {error}"),
+                    self.module.arena.expr_span(init),
+                );
+                None
+            }
+        };
+        ctx.scopes.last_mut().unwrap().insert(
+            name,
+            Local {
+                ty: declared,
+                mode: ParamMode::Default,
+                mutable_region: false,
+                is_constant: true,
+                const_value: value,
+            },
+        );
+    }
+
+    fn return_ok_err_ok(&self, ctx: &FnCtx<'_>, expr: ExprId, ety: &Ty) -> bool {
+        match (&ctx.ret, self.module.arena.expr(expr), ety) {
+            (Ty::Result { ok, .. }, Expr::OkVal(None), _) => matches!(ok.as_ref(), Ty::Void),
+            (Ty::Result { ok, .. }, Expr::OkVal(Some(_)), Ty::Result { ok: got, .. }) => {
+                self.compatible(ok, got)
+            }
+            (Ty::Result { err, .. }, Expr::ErrVal(_), Ty::Result { err: got, .. }) => {
+                self.compatible(err, got)
+            }
+            (Ty::Result { ok, err }, _, Ty::Result { ok: gok, err: gerr }) => {
+                self.compatible(ok, gok) && self.compatible(err, gerr)
+            }
+            _ => false,
+        }
+    }
+
+    fn bind_try_get_cursors(&mut self, ctx: &mut FnCtx<'_>, cond: ExprId, in_then: bool) {
+        if let Some((region_var, out_var, negated)) = extract_try_get(self.module, cond) {
+            let bind = if in_then { !negated } else { negated };
+            if bind {
+                if let Some(local) = self.lookup(ctx, &region_var) {
+                    if let Ty::Region(region) = local.ty {
+                        ctx.scopes.last_mut().unwrap().insert(
+                            out_var,
+                            Local {
+                                ty: Ty::Cursor { region },
+                                mode: ParamMode::Default,
+                                mutable_region: local.mutable_region,
+                                is_constant: false,
+                                const_value: None,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_expr(&mut self, ctx: &mut FnCtx<'_>, eid: ExprId) -> Ty {
+        let span = self.module.arena.expr_span(eid);
+        match self.module.arena.expr(eid).clone() {
+            Expr::IntLit(_) => Ty::IntLit,
+            Expr::FloatLit(raw) => {
+                let numeric = raw.split('<').next().unwrap_or(&raw);
+                if matches!(numeric.chars().last(), Some('f' | 'F')) {
+                    Ty::Float { bits: 32 }
+                } else {
+                    Ty::FloatLit
+                }
+            }
+            Expr::StrLit(_) => Ty::Str,
+            Expr::CharLit(_, _) => Ty::Int {
+                signed: false,
+                bits: 8,
+            },
+            Expr::BoolLit(_) => Ty::Bool,
+            Expr::NoneLit => Ty::Optional(Box::new(Ty::Unknown)),
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(sym).to_string();
+                if let Some(local) = self.lookup(ctx, &name) {
+                    return local.ty;
+                }
+                if let Some(ty) = self.const_types.get(&name) {
+                    return ty.clone();
+                }
+                if name == "Text" {
+                    return Ty::Text;
+                }
+                if name == "Arena" {
+                    return Ty::Arena;
+                }
+                if name == "SliceRange" {
+                    return Ty::Unknown;
+                }
+                if self.functions.contains_key(&name) || self.pipelines.contains_key(&name) {
+                    return Ty::Unknown;
+                }
+                if matches!(
+                    name.as_str(),
+                    "PrintStr"
+                        | "PrintU64"
+                        | "PrintI64"
+                        | "PrintF32"
+                        | "Assert"
+                        | "StrLen"
+                        | "StrByteAt"
+                        | "StrEq"
+                        | "CliArgCount"
+                        | "CliArgAt"
+                        | "FsReadFile"
+                        | "FsWriteFile"
+                        | "FsWriteArena"
+                ) {
+                    return Ty::Unknown;
+                }
+                if matches!(
+                    name.as_str(),
+                    "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
+                ) {
+                    return Ty::Unknown;
+                }
+                if let Some(suggest) = self.similar_name(ctx, &name) {
+                    self.err_fix(
+                        "DK-E302",
+                        format!("unknown name `{name}`; did you mean `{suggest}`?"),
+                        span,
+                        format!(
+                            "`{name}` is not in scope; `{suggest}` is the closest declared name"
+                        ),
+                        suggest,
+                    );
+                } else {
+                    self.err_fix(
+                        "DK-E302",
+                        format!("unknown name `{name}`"),
+                        span,
+                        "declare the name before use, or check the spelling",
+                        format!("u64 {name} = 0;"),
+                    );
+                }
+                Ty::Unknown
+            }
+            Expr::Field { base, field } => {
+                let fname = self.module.arena.text.resolve(field).to_string();
+                if let Expr::Ident(sym) = self.module.arena.expr(base) {
+                    let bname = self.module.arena.text.resolve(*sym);
+                    if self.enums.contains(bname) {
+                        return Ty::Enum(bname.to_string());
+                    }
+                    if fname == "MaxValue" {
+                        return Ty::IntLit;
+                    }
+                    if bname == "Text" || bname == "Arena" || bname == "SliceRange" {
+                        return Ty::Unknown;
+                    }
+                }
+                let bty = self.check_expr(ctx, base);
+                match &bty {
+                    Ty::Cursor { region } => {
+                        if fname == "Tag" {
+                            return Ty::Enum(format!("{region}Tag"));
+                        }
+                        if fname == "Slot" {
+                            return Ty::Int {
+                                signed: false,
+                                bits: 32,
+                            };
+                        }
+                        if let Some(col) = self.column_ty(ctx, region, &fname) {
+                            return col;
+                        }
+                        self.err_fix(
+                            "DK-E308",
+                            format!("region `{region}` has no column `{fname}`"),
+                            span,
+                            format!("use a column declared on `{region}`"),
+                            format!("replace `{fname}` with a column that exists on `{region}`"),
+                        );
+                        Ty::Unknown
+                    }
+                    Ty::Struct(s) => {
+                        if let Some(fields) = self.structs.get(s) {
+                            if let Some(t) = fields.get(&fname) {
+                                return t.clone();
+                            }
+                        }
+                        self.err(
+                            "DK-E308",
+                            format!("struct `{s}` has no field `{fname}`"),
+                            span,
+                        );
+                        Ty::Unknown
+                    }
+                    Ty::Region(_) if fname == "LiveCount" => Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    },
+                    Ty::Text if fname == "Count" => Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    },
+                    Ty::Arena if fname == "UsedBytes" || fname == "CapacityBytes" => Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    },
+                    Ty::Id { .. } | Ty::Int { .. } | Ty::IntLit if fname == "Slot" => Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    },
+                    Ty::IntLit if fname == "KB" || fname == "MB" => Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    },
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        // Allow method names to be typed later at the call site.
+                        let _ = other;
+                        Ty::Unknown
+                    }
+                }
+            }
+            Expr::NumericConversion {
+                receiver,
+                method,
+                target,
+            } => {
+                let source_ty = self.check_expr(ctx, receiver);
+                let method_name = self.module.arena.text.resolve(method).to_string();
+                let target_name = self.module.arena.text.resolve(target).to_string();
+                let target_ty = self.resolve_named_type(&TypeRef {
+                    name: target_name.clone(),
+                    unit: None,
+                    optional: false,
+                    error_ty: None,
+                    span,
+                });
+                if !Self::is_numeric_conversion_type(&source_ty) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`{method_name}` requires an integer, float, enum, or `TextId` receiver, found `{}`",
+                            source_ty.display()
+                        ),
+                        span,
+                    );
+                    Ty::Unknown
+                } else if !Self::is_numeric_conversion_target_type(&target_ty) {
+                    self.err(
+                        "DK-E303",
+                        format!("`{target_name}` is not a numeric conversion target"),
+                        span,
+                    );
+                    Ty::Unknown
+                } else {
+                    match method_name.as_str() {
+                        "ClampTo" | "ProvenTo" => target_ty,
+                        "TryTo" => Ty::Optional(Box::new(target_ty)),
+                        _ => {
+                            self.err(
+                                "DK-E303",
+                                format!("unknown numeric conversion `{method_name}`"),
+                                span,
+                            );
+                            Ty::Unknown
+                        }
+                    }
+                }
+            }
+            Expr::BitIndex { base, bit } => {
+                self.check_expr(ctx, base);
+                self.check_expr(ctx, bit);
+                Ty::Bool
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.check_expr(ctx, base);
+                self.check_expr(ctx, hi);
+                self.check_expr(ctx, lo);
+                Ty::Int {
+                    signed: false,
+                    bits: 32,
+                }
+            }
+            Expr::Grouped(inner) => self.check_expr(ctx, inner),
+            Expr::Unary { op, rhs } => {
+                let t = self.check_expr(ctx, rhs);
+                match op {
+                    UnaryOp::Not => {
+                        if !matches!(t, Ty::Bool | Ty::Unknown) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "logical negation requires `bool`, found `{}`",
+                                    t.display()
+                                ),
+                                span,
+                            );
+                        }
+                        Ty::Bool
+                    }
+                    UnaryOp::Neg => {
+                        if !is_arithmetic_numeric(&t) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "numeric negation requires a numeric value, found `{}`",
+                                    t.display()
+                                ),
+                                span,
+                            );
+                        }
+                        t
+                    }
+                }
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                let lt = self.check_expr(ctx, lhs);
+                let rt = self.check_expr(ctx, rhs);
+                match op {
+                    BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge => {
+                        if !self.compatible_operands(&lt, &rt, lhs, rhs) {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "comparison operands have incompatible types `{}` and `{}`",
+                                    lt.display(),
+                                    rt.display()
+                                ),
+                                span,
+                                "compare values with matching types; use an explicit numeric conversion when appropriate",
+                                "convert one operand with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()`",
+                            );
+                        }
+                        Ty::Bool
+                    }
+                    BinaryOp::And | BinaryOp::Or => {
+                        if !matches!(lt, Ty::Bool | Ty::Unknown)
+                            || !matches!(rt, Ty::Bool | Ty::Unknown)
+                        {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "logical operands must be `bool`, found `{}` and `{}`",
+                                    lt.display(),
+                                    rt.display()
+                                ),
+                                span,
+                            );
+                        }
+                        Ty::Bool
+                    }
+                    BinaryOp::Coalesce => {
+                        if let Ty::Optional(inner) = lt {
+                            if !self.compatible_expr(&inner, &rt, rhs)
+                                && !matches!(rt, Ty::Optional(_))
+                            {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "`??` fallback type `{}` does not match `{}`",
+                                        rt.display(),
+                                        inner.display()
+                                    ),
+                                    span,
+                                );
+                            }
+                            *inner
+                        } else if matches!(lt, Ty::Unknown) {
+                            rt
+                        } else {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "`??` requires an optional left-hand side, found `{}`",
+                                    lt.display()
+                                ),
+                                span,
+                            );
+                            lt
+                        }
+                    }
+                    _ => {
+                        let bitwise = matches!(
+                            op,
+                            BinaryOp::BitAnd
+                                | BinaryOp::BitOr
+                                | BinaryOp::BitXor
+                                | BinaryOp::Shl
+                                | BinaryOp::Shr
+                        );
+                        let valid_operands = if bitwise {
+                            is_integer_operand(&lt) && is_integer_operand(&rt)
+                        } else {
+                            is_arithmetic_numeric(&lt) && is_arithmetic_numeric(&rt)
+                        };
+                        if !valid_operands {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "operator requires {} operands, found `{}` and `{}`",
+                                    if bitwise { "integer" } else { "numeric" },
+                                    lt.display(),
+                                    rt.display()
+                                ),
+                                span,
+                            );
+                        } else if !self.compatible_operands(&lt, &rt, lhs, rhs) {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "numeric operands have incompatible types `{}` and `{}`",
+                                    lt.display(),
+                                    rt.display()
+                                ),
+                                span,
+                                "use operands with matching numeric types",
+                                "convert one operand with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()`",
+                            );
+                        }
+                        if let Ty::Float { .. } = lt {
+                            lt
+                        } else if let Ty::Float { .. } = rt {
+                            rt
+                        } else if let Ty::FloatLit = lt {
+                            rt
+                        } else if let Ty::FloatLit = rt {
+                            lt
+                        } else if let Ty::Int { .. } = lt {
+                            lt
+                        } else if let Ty::Int { .. } = rt {
+                            rt
+                        } else {
+                            Ty::IntLit
+                        }
+                    }
+                }
+            }
+            Expr::Call { callee, args } => self.check_call(ctx, callee, &args, span),
+            Expr::StructLit { ty_name, fields } => {
+                let name = self.module.arena.text.resolve(ty_name).to_string();
+                if let Some(decl) = self.structs.get(&name).cloned() {
+                    for (fsym, val) in fields {
+                        let fname = self.module.arena.text.resolve(fsym).to_string();
+                        let vty = self.check_expr(ctx, val);
+                        if let Some(fty) = decl.get(&fname) {
+                            if !self.compatible_expr(fty, &vty, val) {
+                                self.err_fix(
+                                    "DK-E303",
+                                    format!(
+                                        "field `{fname}` of `{name}` expects `{}`, found `{}`",
+                                        fty.display(),
+                                        vty.display()
+                                    ),
+                                    self.module.arena.expr_span(val),
+                                    format!(
+                                        "initialize `{fname}` with a `{}`; {}",
+                                        fty.display(),
+                                        conversion_guidance(fty)
+                                    ),
+                                    format!("{fname}: {}", default_literal(fty)),
+                                );
+                            }
+                        } else {
+                            self.err(
+                                "DK-E308",
+                                format!("struct `{name}` has no field `{fname}`"),
+                                span,
+                            );
+                        }
+                    }
+                    Ty::Struct(name)
+                } else {
+                    self.err("DK-E301", format!("unknown struct `{name}`"), span);
+                    Ty::Unknown
+                }
+            }
+            Expr::Try(inner) => {
+                let t = self.check_expr(ctx, inner);
+                match t {
+                    Ty::Result { ok, .. } => *ok,
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.err(
+                            "DK-E303",
+                            format!("`?` requires a `T ! E` value, found `{}`", other.display()),
+                            span,
+                        );
+                        Ty::Unknown
+                    }
+                }
+            }
+            Expr::OutVar(sym) => {
+                let name = self.module.arena.text.resolve(sym).to_string();
+                // Bound by the enclosing TryGet if/pattern; type is filled when the
+                // cursor is used. Accept as unknown here.
+                let _ = name;
+                Ty::Unknown
+            }
+            Expr::IsPattern {
+                scrutinee,
+                kind,
+                binding,
+            } => {
+                let sty = self.check_expr(ctx, scrutinee);
+                if matches!(kind, PatternKind::Some)
+                    && !matches!(sty, Ty::Optional(_) | Ty::Unknown)
+                {
+                    self.err(
+                        "DK-E303",
+                        format!("`is some` requires an optional, found `{}`", sty.display()),
+                        span,
+                    );
+                }
+                if let Some(b) = binding {
+                    let bname = self.module.arena.text.resolve(b).to_string();
+                    let bty = match (kind, sty) {
+                        (PatternKind::Ok, Ty::Result { ok, .. }) => *ok,
+                        (PatternKind::Err, Ty::Result { err, .. }) => *err,
+                        (PatternKind::Some, Ty::Optional(inner)) => *inner,
+                        (_, other) => other,
+                    };
+                    ctx.scopes.last_mut().unwrap().insert(
+                        bname,
+                        Local {
+                            ty: bty,
+                            mode: ParamMode::Default,
+                            mutable_region: true,
+                            is_constant: false,
+                            const_value: None,
+                        },
+                    );
+                }
+                Ty::Bool
+            }
+            Expr::Query { source, stages } => {
+                let sty = self.check_expr(ctx, source);
+                let region = match sty {
+                    Ty::Region(n) => n,
+                    _ => String::new(),
+                };
+                let mut last = Ty::Unknown;
+                for stage in stages {
+                    ctx.scopes.push(BTreeMap::new());
+                    let pname = self
+                        .module
+                        .arena
+                        .text
+                        .resolve(stage.lambda_param)
+                        .to_string();
+                    ctx.scopes.last_mut().unwrap().insert(
+                        pname,
+                        Local {
+                            ty: Ty::Cursor {
+                                region: region.clone(),
+                            },
+                            mode: ParamMode::Default,
+                            mutable_region: false,
+                            is_constant: false,
+                            const_value: None,
+                        },
+                    );
+                    last = self.check_expr(ctx, stage.lambda_body);
+                    ctx.scopes.pop();
+                }
+                match last {
+                    Ty::Unknown => Ty::Optional(Box::new(Ty::IntLit)),
+                    other => Ty::Optional(Box::new(other)),
+                }
+            }
+            Expr::OkVal(inner) => {
+                let ok = inner.map(|e| self.check_expr(ctx, e)).unwrap_or(Ty::Void);
+                if let Ty::Result { err, .. } = &ctx.ret {
+                    Ty::Result {
+                        ok: Box::new(ok),
+                        err: err.clone(),
+                    }
+                } else {
+                    ok
+                }
+            }
+            Expr::ErrVal(inner) => {
+                let err = self.check_expr(ctx, inner);
+                if let Ty::Result { ok, .. } = &ctx.ret {
+                    Ty::Result {
+                        ok: ok.clone(),
+                        err: Box::new(err),
+                    }
+                } else {
+                    err
+                }
+            }
+        }
+    }
+
+    fn is_numeric_conversion_type(ty: &Ty) -> bool {
+        matches!(
+            ty,
+            Ty::Int { .. }
+                | Ty::Float { .. }
+                | Ty::Enum(_)
+                | Ty::TextId
+                | Ty::IntLit
+                | Ty::FloatLit
+        )
+    }
+
+    fn is_numeric_conversion_target_type(ty: &Ty) -> bool {
+        matches!(ty, Ty::Int { .. } | Ty::Float { .. })
+    }
+
+    fn check_call(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        callee: ExprId,
+        args: &[ExprId],
+        span: Span,
+    ) -> Ty {
+        // Region / Text / Arena / SliceRange / type methods
+        if let Expr::Field { base, field } = self.module.arena.expr(callee).clone() {
+            let method = self.module.arena.text.resolve(field).to_string();
+            if let Expr::Ident(sym) = self.module.arena.expr(base) {
+                let bname = self.module.arena.text.resolve(*sym).to_string();
+                if bname == "SliceRange" && method == "New" {
+                    for &a in args {
+                        self.check_expr(ctx, a);
+                    }
+                    return Ty::SliceRange {
+                        region: String::new(),
+                    };
+                }
+                if bname == "Text" && method == "Init" {
+                    for &a in args {
+                        self.check_expr(ctx, a);
+                    }
+                    return Ty::Text;
+                }
+                if bname == "Arena" && method == "Scratch" {
+                    for &a in args {
+                        self.check_expr(ctx, a);
+                    }
+                    return Ty::Arena;
+                }
+                if self.regions.contains_key(&bname) && method == "Init" {
+                    return Ty::Region(bname);
+                }
+            }
+            let bty = self.check_expr(ctx, base);
+            for &a in args {
+                // out var is not a value
+                if !matches!(self.module.arena.expr(a), Expr::OutVar(_)) {
+                    self.check_expr(ctx, a);
+                }
+            }
+            return self.method_return(ctx, &bty, &method, args, span, base);
+        }
+
+        if let Expr::Ident(sym) = self.module.arena.expr(callee) {
+            let name = self.module.arena.text.resolve(*sym).to_string();
+            for &a in args {
+                self.check_expr(ctx, a);
+            }
+            if let Some(sig) = self
+                .functions
+                .get(&name)
+                .cloned()
+                .or_else(|| self.pipelines.get(&name).cloned())
+            {
+                if sig.type_params.is_empty() && args.len() != sig.params.len() {
+                    let expected_args = sig
+                        .params
+                        .iter()
+                        .map(|(pname, pty, _)| format!("{} {}", pty.display(), pname))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let repair_args = sig
+                        .params
+                        .iter()
+                        .map(|(_, pty, _)| default_literal(pty))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.err_fix(
+                        "DK-E304",
+                        format!(
+                            "function `{name}` expects {} argument(s), found {}",
+                            sig.params.len(),
+                            args.len()
+                        ),
+                        span,
+                        format!("`{name}` is declared as `{name}({expected_args})`"),
+                        format!("{name}({repair_args})"),
+                    );
+                } else if sig.type_params.is_empty() {
+                    for (i, &a) in args.iter().enumerate() {
+                        let at = self.check_expr(ctx, a);
+                        if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
+                            self.check_writable(ctx, a, self.module.arena.expr_span(a));
+                        }
+                        if !self.compatible_expr(&sig.params[i].1, &at, a) {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "argument {} (`{}`) of `{name}` expects `{}`, found `{}`",
+                                    i + 1,
+                                    sig.params[i].0,
+                                    sig.params[i].1.display(),
+                                    at.display()
+                                ),
+                                self.module.arena.expr_span(a),
+                                format!(
+                                    "pass a `{}` for parameter `{}`; {}",
+                                    sig.params[i].1.display(),
+                                    sig.params[i].0,
+                                    conversion_guidance(&sig.params[i].1)
+                                ),
+                                default_literal(&sig.params[i].1),
+                            );
+                        }
+                    }
+                }
+                return sig.ret;
+            }
+            if let Some(ret) = builtin_return(&name, args.len()) {
+                return ret;
+            }
+            if let Some(suggest) = self.similar_name(ctx, &name) {
+                self.err_fix(
+                    "DK-E302",
+                    format!("unknown function `{name}`; did you mean `{suggest}`?"),
+                    span,
+                    format!("`{name}` is not declared; `{suggest}` is the closest function name"),
+                    format!("{suggest}(...)"),
+                );
+            } else {
+                self.err_fix(
+                    "DK-E302",
+                    format!("unknown function `{name}`"),
+                    span,
+                    "declare the function before use, or check the spelling",
+                    format!("void {name}() {{ }}"),
+                );
+            }
+            return Ty::Unknown;
+        }
+
+        self.check_expr(ctx, callee);
+        for &a in args {
+            self.check_expr(ctx, a);
+        }
+        Ty::Unknown
+    }
+
+    fn method_return(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        recv: &Ty,
+        method: &str,
+        args: &[ExprId],
+        span: Span,
+        base: ExprId,
+    ) -> Ty {
+        match recv {
+            Ty::Region(region) => match method {
+                "Init" => Ty::Region(region.clone()),
+                "Spawn" => Ty::Id {
+                    region: region.clone(),
+                },
+                "Destroy" => {
+                    self.require_mutable_region(ctx, base, span);
+                    Ty::Void
+                }
+                "TryGet" | "TryGetAt" => Ty::Bool,
+                other => {
+                    if let Some(ret) = self.implement_method_ret(region, other) {
+                        ret
+                    } else {
+                        self.err(
+                            "DK-E308",
+                            format!("region `{region}` has no method `{other}`"),
+                            span,
+                        );
+                        Ty::Unknown
+                    }
+                }
+            },
+            Ty::Text => match method {
+                "Intern" | "InternSlice" => Ty::TextId,
+                "Get" => Ty::Str,
+                "Len" => Ty::Int {
+                    signed: false,
+                    bits: 32,
+                },
+                other => {
+                    self.err("DK-E308", format!("Text has no method `{other}`"), span);
+                    Ty::Unknown
+                }
+            },
+            Ty::Arena => match method {
+                "PushU64" | "AllocBytes" => Ty::Int {
+                    signed: false,
+                    bits: 32,
+                },
+                "GetU64" => Ty::Int {
+                    signed: false,
+                    bits: 64,
+                },
+                "ByteAt" => Ty::Int {
+                    signed: false,
+                    bits: 8,
+                },
+                "AsStr" => Ty::Str,
+                "AppendByte" | "SetByte" | "AppendStr" | "AppendU64" | "Reset" => Ty::Void,
+                other => {
+                    self.err("DK-E308", format!("Arena has no method `{other}`"), span);
+                    Ty::Unknown
+                }
+            },
+            Ty::Unknown => Ty::Unknown,
+            other => {
+                let _ = (args, ctx);
+                self.err(
+                    "DK-E308",
+                    format!("type `{}` has no method `{method}`", other.display()),
+                    span,
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn implement_method_ret(&self, region: &str, method: &str) -> Option<Ty> {
+        for imp in &self.module.implements {
+            if imp.target_ty == region {
+                if let Some(m) = imp.methods.iter().find(|m| m.name == method) {
+                    // resolve without mut: reconstruct simply
+                    return Some(simple_type(&m.ret_ty));
+                }
+            }
+        }
+        None
+    }
+
+    fn compatible(&self, expected: &Ty, found: &Ty) -> bool {
+        if matches!(expected, Ty::Unknown) || matches!(found, Ty::Unknown) {
+            return true;
+        }
+        if expected == found {
+            return true;
+        }
+        match (expected, found) {
+            (Ty::Int { .. }, Ty::IntLit)
+            | (Ty::Enum(_), Ty::IntLit)
+            | (Ty::TextId, Ty::IntLit)
+            | (Ty::Id { .. }, Ty::IntLit) => true,
+            (Ty::Float { .. }, Ty::FloatLit | Ty::IntLit) => true,
+            (Ty::Optional(e), Ty::Optional(f)) => self.compatible(e, f),
+            (Ty::Optional(e), f) => self.compatible(e, f),
+            (Ty::Result { ok: eok, err: eerr }, Ty::Result { ok: fok, err: ferr }) => {
+                self.compatible(eok, fok) && self.compatible(eerr, ferr)
+            }
+            (Ty::Id { region: a }, Ty::Id { region: b }) => a.is_empty() || b.is_empty() || a == b,
+            (Ty::SliceRange { region: a }, Ty::SliceRange { region: b }) => {
+                a.is_empty() || b.is_empty() || a == b
+            }
+            (Ty::Region(a), Ty::Region(b)) => a == b || self.schemas.contains_key(a),
+            (Ty::Cursor { region: a }, Ty::Cursor { region: b }) => a == b,
+            _ => false,
+        }
+    }
+
+    fn compatible_expr(&self, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
+        if !self.compatible(expected, found) {
+            return false;
+        }
+        let Ty::Int { signed, bits } = expected else {
+            return true;
+        };
+        if !matches!(found, Ty::IntLit) {
+            return true;
+        }
+        let Some(value) = integer_literal_value(self.module, expr) else {
+            return true;
+        };
+        if *signed {
+            let bound = 1_i128 << (bits - 1);
+            (-bound..bound).contains(&value)
+        } else {
+            value >= 0 && (value as u128) <= ((1_u128 << bits) - 1)
+        }
+    }
+
+    fn compatible_operands(
+        &self,
+        left: &Ty,
+        right: &Ty,
+        left_expr: ExprId,
+        right_expr: ExprId,
+    ) -> bool {
+        self.compatible_expr(left, right, right_expr)
+            || self.compatible_expr(right, left, left_expr)
+    }
+
+    fn column_ty(&self, ctx: &FnCtx<'_>, region: &str, col: &str) -> Option<Ty> {
+        if let Some(info) = self.regions.get(region) {
+            return info.columns.get(col).cloned();
+        }
+        if let Some(schema) = ctx.schema_bounds.get(region) {
+            return self.schemas.get(schema).and_then(|c| c.get(col).cloned());
+        }
+        None
+    }
+
+    fn lookup(&self, ctx: &FnCtx<'_>, name: &str) -> Option<Local> {
+        for scope in ctx.scopes.iter().rev() {
+            if let Some(local) = scope.get(name) {
+                return Some(local.clone());
+            }
+        }
+        None
+    }
+
+    fn constant_env(&self, ctx: &FnCtx<'_>) -> BTreeMap<String, ConstValue> {
+        let mut env = self.const_values.clone();
+        for scope in &ctx.scopes {
+            for (name, local) in scope {
+                if let Some(value) = local.const_value {
+                    env.insert(name.clone(), value);
+                } else {
+                    env.remove(name);
+                }
+            }
+        }
+        env
+    }
+
+    fn constant_type_env(&self, ctx: &FnCtx<'_>) -> BTreeMap<String, TypeRef> {
+        let mut types: BTreeMap<String, TypeRef> = self
+            .module
+            .consts
+            .iter()
+            .map(|decl| (decl.name.clone(), decl.ty.clone()))
+            .collect();
+        for scope in &ctx.scopes {
+            for (name, local) in scope {
+                if local.is_constant && local.const_value.is_some() {
+                    if let Some(ty) = type_ref_from_ty(&local.ty) {
+                        types.insert(name.clone(), ty);
+                    }
+                } else {
+                    types.remove(name);
+                }
+            }
+        }
+        types
+    }
+
+    fn shadowed_names(&self, ctx: &FnCtx<'_>) -> BTreeSet<String> {
+        ctx.scopes
+            .iter()
+            .flat_map(|scope| scope.keys().cloned())
+            .collect()
+    }
+
+    fn check_writable(&mut self, ctx: &mut FnCtx<'_>, target: ExprId, span: Span) {
+        match self.module.arena.expr(target) {
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                if let Some(local) = self.lookup(ctx, name) {
+                    if local.is_constant {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot assign to immutable constant `{name}`"),
+                            span,
+                            "constants cannot be reassigned",
+                            format!("declare a mutable local instead of `const {name}`"),
+                        );
+                    } else if matches!(local.mode, ParamMode::In) || !local.mutable_region {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot assign through read-only binding `{name}`"),
+                            span,
+                            format!(
+                                "remove the write to `{name}`, or take the region without `in`"
+                            ),
+                            format!("drop `in` from parameter `{name}`"),
+                        );
+                    }
+                } else if self.const_types.contains_key(name) {
+                    self.err_fix(
+                        "DK-E306",
+                        format!("cannot assign to immutable constant `{name}`"),
+                        span,
+                        "module constants cannot be reassigned",
+                        format!("declare a mutable local instead of assigning to `{name}`"),
+                    );
+                }
+            }
+            Expr::Field { base, .. } => {
+                self.check_writable(ctx, *base, span);
+            }
+            _ => {}
+        }
+    }
+
+    fn require_mutable_region(&mut self, ctx: &FnCtx<'_>, base: ExprId, span: Span) {
+        if let Expr::Ident(sym) = self.module.arena.expr(base) {
+            let name = self.module.arena.text.resolve(*sym);
+            if let Some(local) = self.lookup(ctx, name) {
+                if !local.mutable_region || matches!(local.mode, ParamMode::In) {
+                    self.err_fix(
+                        "DK-E306",
+                        format!("cannot mutate `in` region `{name}`"),
+                        span,
+                        format!(
+                            "`{name}` is borrowed `in`; writes require a mutable region parameter"
+                        ),
+                        format!("remove `in` from `{name}`"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn region_expr_mutable(&self, ctx: &FnCtx<'_>, expr: ExprId) -> bool {
+        if let Expr::Ident(sym) = self.module.arena.expr(expr) {
+            let name = self.module.arena.text.resolve(*sym);
+            if let Some(local) = self.lookup(ctx, name) {
+                return local.mutable_region && !matches!(local.mode, ParamMode::In);
+            }
+        }
+        true
+    }
+
+    fn err(&mut self, code: &str, message: String, span: Span) {
+        let hint = type_help(code);
+        let repair = type_repair(code, &message);
+        self.diags
+            .error_with_repair(code, "type", message, span, hint, repair);
+    }
+
+    fn err_fix(
+        &mut self,
+        code: &str,
+        message: String,
+        span: Span,
+        hint: impl Into<String>,
+        repair: impl Into<String>,
+    ) {
+        self.diags
+            .error_with_repair(code, "type", message, span, hint, repair);
+    }
+
+    fn similar_name(&self, ctx: &FnCtx<'_>, name: &str) -> Option<String> {
+        let mut candidates: Vec<String> = Vec::new();
+        for scope in &ctx.scopes {
+            candidates.extend(scope.keys().cloned());
+        }
+        candidates.extend(self.functions.keys().cloned());
+        candidates.extend(self.pipelines.keys().cloned());
+        closest_name(name, &candidates)
+    }
+}
+
+fn type_ref_from_ty(ty: &Ty) -> Option<TypeRef> {
+    let name = match ty {
+        Ty::Bool => "bool".to_string(),
+        Ty::Int { signed, bits } => format!("{}{}", if *signed { "i" } else { "u" }, bits),
+        _ => return None,
+    };
+    Some(TypeRef {
+        name,
+        unit: None,
+        optional: false,
+        error_ty: None,
+        span: Span::default(),
+    })
+}
+
+fn type_help(code: &str) -> &'static str {
+    match code {
+        "DK-E211" => "rename or remove the duplicate declaration",
+        "DK-E213" => "declare the `columns` schema or import the module that defines it",
+        "DK-E301" => "use a declared type, or import the module that defines it",
+        "DK-E302" => "declare the name before use, or check the spelling",
+        "DK-E303" => "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+        "DK-E304" => "pass the number of arguments declared by the function",
+        "DK-E305" => "return a value of the function's declared type on every path",
+        "DK-E306" => "remove the write, or take the region without `in`",
+        "DK-E307" => "implement every interface method with the declared signature",
+        "DK-E308" => "use a field, column, or method that exists on the receiver",
+        "DK-E309" => "move `break` or `continue` inside a loop",
+        _ => "fix the type error at the caret",
+    }
+}
+
+fn type_repair(code: &str, message: &str) -> String {
+    match code {
+        "DK-E301" => {
+            if let Some(name) = first_backtick(message) {
+                format!("replace `{name}` with a declared type such as `u64`")
+            } else {
+                "replace the unknown type with a declared type such as `u64`".into()
+            }
+        }
+        "DK-E302" => {
+            if let Some(name) = first_backtick(message) {
+                format!("declare `{name}` before this use")
+            } else {
+                "declare the missing name before use".into()
+            }
+        }
+        "DK-E303" => "change the value so its type matches the expected type".into(),
+        "DK-E304" => {
+            if let Some(name) = first_backtick(message) {
+                format!("call `{name}` with the declared argument list")
+            } else {
+                "pass every declared argument, in order".into()
+            }
+        }
+        "DK-E305" => {
+            if let Some(name) = first_backtick(message) {
+                format!("add `return <value>;` on every path of `{name}`")
+            } else {
+                "add `return <value>;` on every path".into()
+            }
+        }
+        "DK-E306" => "remove the write, or declare the region parameter without `in`".into(),
+        "DK-E307" => "implement every interface method with the declared signature".into(),
+        "DK-E308" => {
+            if let Some(name) = last_backtick(message) {
+                format!("replace `{name}` with a field, column, or method that exists")
+            } else {
+                "use a field, column, or method that exists on the receiver".into()
+            }
+        }
+        "DK-E309" => "move `break;` or `continue;` inside `while` / `for` / `foreach`".into(),
+        "DK-E211" => "rename or remove the duplicate declaration".into(),
+        "DK-E213" => "declare `columns Schema { ... }` or import the defining module".into(),
+        _ => "repair the construct highlighted by the caret".into(),
+    }
+}
+
+fn format_params(params: &[(String, Ty, ParamMode)]) -> String {
+    params
+        .iter()
+        .map(|(name, ty, mode)| {
+            let prefix = match mode {
+                ParamMode::In => "in ",
+                _ => "",
+            };
+            format!("{prefix}{} {name}", ty.display())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn expr_label(module: &Module, eid: ExprId) -> String {
+    match module.arena.expr(eid) {
+        Expr::Ident(sym) => module.arena.text.resolve(*sym).to_string(),
+        Expr::Field { base, field } => format!(
+            "{}.{}",
+            expr_label(module, *base),
+            module.arena.text.resolve(*field)
+        ),
+        _ => "value".into(),
+    }
+}
+
+fn integer_literal_value(module: &Module, eid: ExprId) -> Option<i128> {
+    match module.arena.expr(eid) {
+        Expr::IntLit(raw) => {
+            let clean = raw.replace('_', "");
+            if let Some(hex) = clean
+                .strip_prefix("0x")
+                .or_else(|| clean.strip_prefix("0X"))
+            {
+                i128::try_from(u128::from_str_radix(hex, 16).ok()?).ok()
+            } else if let Some(binary) = clean
+                .strip_prefix("0b")
+                .or_else(|| clean.strip_prefix("0B"))
+            {
+                i128::try_from(u128::from_str_radix(binary, 2).ok()?).ok()
+            } else {
+                clean.parse().ok()
+            }
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            rhs,
+        } => integer_literal_value(module, *rhs)?.checked_neg(),
+        Expr::Grouped(inner) => integer_literal_value(module, *inner),
+        _ => None,
+    }
+}
+
+fn default_literal(ty: &Ty) -> String {
+    match ty {
+        Ty::Bool => "false".into(),
+        Ty::Str => "\"\"".into(),
+        Ty::Float { .. } | Ty::FloatLit => "0.0".into(),
+        Ty::Optional(_) => "none".into(),
+        Ty::Void => "".into(),
+        _ => "0".into(),
+    }
+}
+
+fn conversion_guidance(target: &Ty) -> String {
+    match target {
+        Ty::Int { .. } | Ty::Float { .. } => format!(
+            "use `.ProvenTo<{}>()` when safe, `.ClampTo<{}>()`, or `.TryTo<{}>()` and handle `none`",
+            target.display(),
+            target.display(),
+            target.display()
+        ),
+        _ => "change the value to match the expected type".into(),
+    }
+}
+
+fn is_integer_operand(ty: &Ty) -> bool {
+    matches!(ty, Ty::Int { .. } | Ty::IntLit | Ty::Unknown)
+}
+
+fn is_arithmetic_numeric(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Int { .. } | Ty::Float { .. } | Ty::IntLit | Ty::FloatLit | Ty::Unknown
+    )
+}
+
+fn first_backtick(message: &str) -> Option<String> {
+    let start = message.find('`')?;
+    let rest = &message[start + 1..];
+    let end = rest.find('`')?;
+    Some(rest[..end].to_string())
+}
+
+fn last_backtick(message: &str) -> Option<String> {
+    let mut last = None;
+    let mut rest = message;
+    while let Some(start) = rest.find('`') {
+        rest = &rest[start + 1..];
+        if let Some(end) = rest.find('`') {
+            last = Some(rest[..end].to_string());
+            rest = &rest[end + 1..];
+        } else {
+            break;
+        }
+    }
+    last
+}
+
+fn closest_name(name: &str, candidates: &[String]) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for cand in candidates {
+        if cand == name {
+            continue;
+        }
+        let dist = edit_distance(name, cand);
+        let limit = if name.len() <= 3 { 1 } else { 2 };
+        if dist > 0 && dist <= limit {
+            if best.as_ref().map(|(d, _)| dist < *d).unwrap_or(true) {
+                best = Some((dist, cand.clone()));
+            }
+        } else if cand.eq_ignore_ascii_case(name) {
+            return Some(cand.clone());
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+fn simple_type(ty: &TypeRef) -> Ty {
+    let mut base = match ty.name.as_str() {
+        "void" => Ty::Void,
+        "bool" => Ty::Bool,
+        "u32" => Ty::Int {
+            signed: false,
+            bits: 32,
+        },
+        "u64" => Ty::Int {
+            signed: false,
+            bits: 64,
+        },
+        "i32" => Ty::Int {
+            signed: true,
+            bits: 32,
+        },
+        other => Ty::Region(other.to_string()),
+    };
+    if ty.optional {
+        base = Ty::Optional(Box::new(base));
+    }
+    if let Some(err) = &ty.error_ty {
+        base = Ty::Result {
+            ok: Box::new(base),
+            err: Box::new(simple_type(err)),
+        };
+    }
+    base
+}
+
+fn builtin_return(name: &str, argc: usize) -> Option<Ty> {
+    let (_, _, result) = AGENT_BUILTINS
+        .iter()
+        .find(|(builtin, arity, _)| *builtin == name && *arity == argc)?;
+    match *result {
+        "void" => Some(Ty::Void),
+        "bool" => Some(Ty::Bool),
+        "u8" => Some(Ty::Int {
+            signed: false,
+            bits: 8,
+        }),
+        "u32" => Some(Ty::Int {
+            signed: false,
+            bits: 32,
+        }),
+        "str" => Some(Ty::Str),
+        _ => None,
+    }
+}
+
+fn extract_try_get(module: &Module, expr_id: ExprId) -> Option<(String, String, bool)> {
+    let (inner, negated) = match module.arena.expr(expr_id) {
+        Expr::Unary {
+            op: UnaryOp::Not,
+            rhs,
+        } => (*rhs, true),
+        Expr::Grouped(g) => return extract_try_get(module, *g),
+        _ => (expr_id, false),
+    };
+    if let Expr::Call { callee, args } = module.arena.expr(inner) {
+        if let Expr::Field { base, field } = module.arena.expr(*callee) {
+            if matches!(module.arena.text.resolve(*field), "TryGet" | "TryGetAt") && args.len() == 2
+            {
+                if let (Expr::Ident(reg), Expr::OutVar(outv)) =
+                    (module.arena.expr(*base), module.arena.expr(args[1]))
+                {
+                    return Some((
+                        module.arena.text.resolve(*reg).to_string(),
+                        module.arena.text.resolve(*outv).to_string(),
+                        negated,
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn block_returns(
+    stmts: &[StmtId],
+    module: &Module,
+    comptime_branches: &BTreeMap<StmtId, bool>,
+) -> bool {
+    for &sid in stmts {
+        match module.arena.stmt(sid) {
+            Stmt::Return(_) | Stmt::Break | Stmt::Continue => return true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } if module.arena.comptime_if_stmts.contains(&sid) => {
+                let selected = comptime_branches.get(&sid).copied().unwrap_or(false);
+                if block_returns(
+                    if selected { then_body } else { else_body },
+                    module,
+                    comptime_branches,
+                ) {
+                    return true;
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } if !else_body.is_empty()
+                && block_returns(then_body, module, comptime_branches)
+                && block_returns(else_body, module, comptime_branches) =>
+            {
+                return true;
+            }
+            Stmt::Switch { arms, .. }
+                if !arms.is_empty()
+                    && arms
+                        .iter()
+                        .all(|a| block_returns(&a.body, module, comptime_branches)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dekker_front::parser::parse_module;
+
+    #[test]
+    fn type_mismatch_human_output_names_types_and_repair() {
+        let src = "namespace Bad.Types;\ni32 Main() {\n    u64 x = \"hello\";\n    return 0;\n}\n";
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let rendered = diags.to_human_with_source("ledger.dk", Some(src));
+        assert!(
+            rendered.contains("cannot initialize `x` of type `u64` with value of type `str`"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("\"hello\""), "{rendered}");
+        assert!(rendered.contains('^'), "{rendered}");
+        assert!(
+            rendered.contains("= help: change the initializer to a `u64`"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("= repair: u64 x = 0;"), "{rendered}");
+    }
+
+    #[test]
+    fn constants_are_typed_and_inactive_comptime_branch_is_not_checked() {
+        let src = "namespace Comptime.Check; const u8 Letter = 'A'; i32 Main() { const u8 letter = Letter; comptime if (letter == 'A') { return 0; } else { return missingName; } }";
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let info = typecheck_module(&module, &mut diags);
+        let branch = *module.arena.comptime_if_stmts.iter().next().unwrap();
+        let local = *module.arena.const_stmts.iter().next().unwrap();
+        assert_eq!(info.const_values.get("Letter"), Some(&ConstValue::Int(65)));
+        assert_eq!(info.branches.get(&branch), Some(&true));
+        let (value, ty) = info.local_const_values.get(&local).unwrap();
+        assert_eq!(*value, ConstValue::Int(65));
+        assert_eq!(ty.name, "u8");
+        assert!(!diags.has_errors(), "{}", diags.to_human("comptime.dk"));
+    }
+
+    #[test]
+    fn const_bindings_are_not_writable_or_out_arguments() {
+        let src = "namespace Comptime.ConstWrite; const u8 Letter = 1; void Mutate(out u8 value) { value = 2; } void Main() { const u8 letter = 1; letter = 2; Mutate(letter); Letter = 3; Mutate(Letter); }";
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let errors = diags.items().iter().filter(|d| d.code == "DK-E306").count();
+        assert_eq!(errors, 4, "{}", diags.to_human("const-write.dk"));
+    }
+
+    #[test]
+    fn integer_widths_are_exact_and_literals_are_range_checked() {
+        let src = "namespace Numeric.Strict; void Main() { u64 wide = 1; u32 narrow = wide; i32 signedValue = 1; u32 unsignedValue = signedValue; u8 tooLarge = 300; u32 negative = -1; }";
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let errors = diags
+            .items()
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "DK-E303")
+            .count();
+        assert_eq!(errors, 4, "{}", diags.to_human("strict-numeric.dk"));
+    }
+
+    #[test]
+    fn f64_binary_and_unary_arithmetic_preserve_width() {
+        let src = "namespace Numeric.Float; f64 Add(f64 left, f64 right) { f64 sum = left + right; return sum; } f64 Multiply(f64 left, f64 right) { return left * right; } f64 Negate(f64 value) { return -value; } f32 ExplicitF32() { return 1.0f; } f64 UnsuffixedLiteral() { return 1.0; }";
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("float-width.dk"));
+    }
+}

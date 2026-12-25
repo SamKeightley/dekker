@@ -1,0 +1,578 @@
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::diag::Span;
+
+/// Interned symbol handle (precursor to Dekker's `TextId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SymId(pub u32);
+
+/// Arena handle for expressions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExprId(pub u32);
+
+/// Arena handle for statements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StmtId(pub u32);
+
+/// Contiguous UTF-8 interned text slab mirroring Dekker's `Text` region.
+#[derive(Debug, Default, Clone)]
+pub struct TextInterner {
+    bytes: Vec<u8>,
+    offsets: Vec<u32>,
+    lens: Vec<u32>,
+    lookup: BTreeMap<String, SymId>,
+}
+
+impl TextInterner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn intern(&mut self, text: &str) -> SymId {
+        if let Some(&id) = self.lookup.get(text) {
+            return id;
+        }
+        let id = SymId(self.offsets.len() as u32);
+        let offset = self.bytes.len() as u32;
+        let len = text.len() as u32;
+        self.bytes.extend_from_slice(text.as_bytes());
+        self.offsets.push(offset);
+        self.lens.push(len);
+        self.lookup.insert(text.to_string(), id);
+        id
+    }
+
+    pub fn resolve(&self, id: SymId) -> &str {
+        let idx = id.0 as usize;
+        let start = self.offsets[idx] as usize;
+        let end = start + (self.lens[idx] as usize);
+        std::str::from_utf8(&self.bytes[start..end]).unwrap_or("")
+    }
+
+    pub fn len(&self) -> usize {
+        self.offsets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.offsets.is_empty()
+    }
+}
+
+/// SoA arena storing AST expressions and statements in flat columns with separate span arrays.
+#[derive(Debug, Default, Clone)]
+pub struct AstArena {
+    pub text: TextInterner,
+    pub exprs: Vec<Expr>,
+    pub expr_spans: Vec<Span>,
+    pub stmts: Vec<Stmt>,
+    pub stmt_spans: Vec<Span>,
+    pub const_stmts: BTreeSet<StmtId>,
+    pub comptime_if_stmts: BTreeSet<StmtId>,
+}
+
+impl AstArena {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn alloc_expr(&mut self, expr: Expr, span: Span) -> ExprId {
+        let id = ExprId(self.exprs.len() as u32);
+        self.exprs.push(expr);
+        self.expr_spans.push(span);
+        id
+    }
+
+    pub fn alloc_stmt(&mut self, stmt: Stmt, span: Span) -> StmtId {
+        let id = StmtId(self.stmts.len() as u32);
+        self.stmts.push(stmt);
+        self.stmt_spans.push(span);
+        id
+    }
+
+    pub fn expr(&self, id: ExprId) -> &Expr {
+        &self.exprs[id.0 as usize]
+    }
+
+    pub fn expr_span(&self, id: ExprId) -> Span {
+        self.expr_spans[id.0 as usize]
+    }
+
+    pub fn stmt(&self, id: StmtId) -> &Stmt {
+        &self.stmts[id.0 as usize]
+    }
+
+    pub fn stmt_span(&self, id: StmtId) -> Span {
+        self.stmt_spans[id.0 as usize]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttrArg {
+    pub key: Option<String>,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attr {
+    pub name: String,
+    pub args: Vec<AttrArg>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeRef {
+    pub name: String,
+    pub unit: Option<String>,
+    pub optional: bool,
+    pub error_ty: Option<Box<TypeRef>>,
+    pub span: Span,
+}
+
+impl TypeRef {
+    pub fn format_dekker(&self) -> String {
+        let mut s = self.name.clone();
+        if let Some(u) = &self.unit {
+            s.push('<');
+            s.push_str(u);
+            s.push('>');
+        }
+        if self.optional {
+            s.push('?');
+        }
+        if let Some(err) = &self.error_ty {
+            s.push_str(" ! ");
+            s.push_str(&err.format_dekker());
+        }
+        s
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitDecl {
+    pub name: String,
+    pub expr: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstDecl {
+    pub ty: TypeRef,
+    pub name: String,
+    pub init: ExprId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumVariant {
+    pub name: String,
+    pub value: Option<i64>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumDecl {
+    pub attrs: Vec<Attr>,
+    pub name: String,
+    pub backing_ty: Option<String>,
+    pub variants: Vec<EnumVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDecl {
+    pub attrs: Vec<Attr>,
+    pub ty: TypeRef,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDecl {
+    pub attrs: Vec<Attr>,
+    pub is_wire: bool,
+    pub name: String,
+    pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnDecl {
+    pub attrs: Vec<Attr>,
+    pub ty: TypeRef,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnsDecl {
+    pub attrs: Vec<Attr>,
+    pub name: String,
+    pub columns: Vec<ColumnDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegionMember {
+    Include { schema: String, span: Span },
+    Column(ColumnDecl),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariantCaseDecl {
+    pub name: String,
+    pub members: Vec<RegionMember>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionDecl {
+    pub attrs: Vec<Attr>,
+    pub is_variant: bool,
+    pub name: String,
+    pub capacity: u32,
+    pub capacity_const: Option<String>,
+    pub members: Vec<RegionMember>,
+    pub cases: Vec<VariantCaseDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceMethodSig {
+    pub attrs: Vec<Attr>,
+    pub ret_ty: TypeRef,
+    pub name: String,
+    pub params: Vec<ParamDecl>,
+    pub contracts: Vec<ContractClause>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceDecl {
+    pub attrs: Vec<Attr>,
+    pub name: String,
+    pub methods: Vec<InterfaceMethodSig>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplementDecl {
+    pub attrs: Vec<Attr>,
+    pub interface_name: String,
+    pub target_ty: String,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineDecl {
+    pub attrs: Vec<Attr>,
+    pub name: String,
+    pub params: Vec<ParamDecl>,
+    pub steps: Vec<StmtId>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamMode {
+    Default,
+    In,
+    Ref,
+    Out,
+    Move,
+}
+
+impl ParamMode {
+    pub const fn as_prefix(self) -> &'static str {
+        match self {
+            Self::Default => "",
+            Self::In => "in ",
+            Self::Ref => "ref ",
+            Self::Out => "out ",
+            Self::Move => "move ",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamDecl {
+    pub mode: ParamMode,
+    pub ty: TypeRef,
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WherePred {
+    pub param: String,
+    pub is_has: bool,
+    pub target: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectKind {
+    Reads,
+    Writes,
+    MutatesLayout,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectClause {
+    pub kind: EffectKind,
+    pub targets: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractKind {
+    Requires,
+    Ensures,
+    Invariant,
+}
+
+impl ContractKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Requires => "requires",
+            Self::Ensures => "ensures",
+            Self::Invariant => "invariant",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractClause {
+    pub kind: ContractKind,
+    pub expr_text: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FnBody {
+    Block(Vec<StmtId>),
+    Todo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnDecl {
+    pub attrs: Vec<Attr>,
+    pub ret_ty: TypeRef,
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub params: Vec<ParamDecl>,
+    pub where_preds: Vec<WherePred>,
+    pub effects: Vec<EffectClause>,
+    pub contracts: Vec<ContractClause>,
+    pub body: FnBody,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimVerify {
+    pub kind: String,
+    pub args: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimDecl {
+    pub description: String,
+    pub verifies: Vec<ClaimVerify>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    AddWrap,
+    SubWrap,
+    MulWrap,
+    AddSat,
+    SubSat,
+    MulSat,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Coalesce,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    AddAssign,
+    SubAssign,
+    MulAssign,
+    DivAssign,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternKind {
+    Ok,
+    Err,
+    Some,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryStage {
+    pub op: String,
+    pub lambda_param: SymId,
+    pub lambda_body: ExprId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchArm {
+    /// `Some(expr)` for `case <expr>: { ... }`, `None` for `default: { ... }`.
+    pub pattern: Option<ExprId>,
+    pub body: Vec<StmtId>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expr {
+    IntLit(String),
+    FloatLit(String),
+    StrLit(String),
+    CharLit(u8, String),
+    BoolLit(bool),
+    NoneLit,
+    Ident(SymId),
+    Field {
+        base: ExprId,
+        field: SymId,
+    },
+    NumericConversion {
+        receiver: ExprId,
+        method: SymId,
+        target: SymId,
+    },
+    BitIndex {
+        base: ExprId,
+        bit: ExprId,
+    },
+    BitSlice {
+        base: ExprId,
+        hi: ExprId,
+        lo: ExprId,
+    },
+    Grouped(ExprId),
+    Unary {
+        op: UnaryOp,
+        rhs: ExprId,
+    },
+    Binary {
+        op: BinaryOp,
+        lhs: ExprId,
+        rhs: ExprId,
+    },
+    Call {
+        callee: ExprId,
+        args: Vec<ExprId>,
+    },
+    StructLit {
+        ty_name: SymId,
+        fields: Vec<(SymId, ExprId)>,
+    },
+    Try(ExprId),
+    OutVar(SymId),
+    IsPattern {
+        scrutinee: ExprId,
+        kind: PatternKind,
+        binding: Option<SymId>,
+    },
+    Query {
+        source: ExprId,
+        stages: Vec<QueryStage>,
+    },
+    OkVal(Option<ExprId>),
+    ErrVal(ExprId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stmt {
+    VarDecl {
+        is_using: bool,
+        ty: Option<TypeRef>,
+        name: SymId,
+        init: ExprId,
+    },
+    Assign {
+        target: ExprId,
+        op: AssignOp,
+        value: ExprId,
+    },
+    ExprStmt(ExprId),
+    If {
+        cond: ExprId,
+        then_body: Vec<StmtId>,
+        else_body: Vec<StmtId>,
+    },
+    Switch {
+        scrutinee: ExprId,
+        arms: Vec<SwitchArm>,
+    },
+    While {
+        cond: ExprId,
+        body: Vec<StmtId>,
+    },
+    For {
+        init: Option<StmtId>,
+        cond: Option<ExprId>,
+        step: Option<StmtId>,
+        body: Vec<StmtId>,
+    },
+    Break,
+    Continue,
+    Parallel(Vec<StmtId>),
+    Foreach {
+        parallel: bool,
+        var: SymId,
+        region_expr: ExprId,
+        body: Vec<StmtId>,
+    },
+    Return(Option<ExprId>),
+}
+
+/// Parsed Dekker module (`.dk` compilation unit).
+#[derive(Debug, Default, Clone)]
+pub struct Module {
+    pub policy: Vec<AttrArg>,
+    pub policy_span: Option<Span>,
+    pub namespace: String,
+    pub namespace_span: Option<Span>,
+    pub usings: Vec<(String, Option<String>, Span)>,
+    pub units: Vec<UnitDecl>,
+    pub consts: Vec<ConstDecl>,
+    pub enums: Vec<EnumDecl>,
+    pub structs: Vec<StructDecl>,
+    pub columns: Vec<ColumnsDecl>,
+    pub interfaces: Vec<InterfaceDecl>,
+    pub regions: Vec<RegionDecl>,
+    pub implements: Vec<ImplementDecl>,
+    pub functions: Vec<FnDecl>,
+    pub pipelines: Vec<PipelineDecl>,
+    pub claims: Vec<ClaimDecl>,
+    pub arena: AstArena,
+}

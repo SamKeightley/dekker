@@ -1,0 +1,3400 @@
+#![forbid(unsafe_code)]
+
+//! `dekker0` — Stage 0 Bootstrap Compiler CLI for Dekker v0.2.0.
+//! Written in 100% safe Rust (`#![forbid(unsafe_code)]`) with zero external crates.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fmt::Write as FmtWrite;
+use std::fs;
+use std::io::Write as IoWrite;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use dekker_c23::{emit_c23_with_options, emit_c_header, C23EmitOptions};
+use dekker_dir::check::AGENT_BUILTINS;
+use dekker_dir::doc::{generate_docs, DocSourceModule};
+use dekker_dir::fmt::format_source;
+use dekker_dir::manifest::{load_package, resolve_manifest_path, DependencyProofRoot};
+use dekker_dir::{emit_context_skeleton, lower_to_dir, ColumnAccess, DirModule, AGENT_POLICY_KEYS};
+use dekker_front::ast::{Expr, FnBody, Module, Stmt, StmtId};
+use dekker_front::diag::{
+    agent_diagnostic_help, json_escape, Diagnostic, DiagnosticBag, Severity, Span,
+};
+use dekker_front::lexer::{lex, TokenKind, AGENT_KEYWORDS};
+use dekker_front::parser::parse_module;
+use dekker_smt::{
+    emit_verified_proofs_json_with_deps, verify_module_with_mode, ProofStatus, SolverBackend,
+    VerificationReport, VerifyMode,
+};
+
+const VERSION: &str = "dekker0 0.2.0 (Stage 0 Bootstrap, Edition 2027, #![forbid(unsafe_code)])";
+
+const AGENT_TOKEN_LIMIT: usize = 2_500;
+
+struct LoadedTarget {
+    display_label: String,
+    package_name: String,
+    artifact_stem: String,
+    single_source_file: Option<String>,
+    module: Module,
+    deps: Vec<DependencyProofRoot>,
+    module_count: usize,
+}
+
+fn load_target(input: &str, diags: &mut DiagnosticBag) -> Option<LoadedTarget> {
+    let p = Path::new(input);
+    if let Some(manifest_path) = resolve_manifest_path(p) {
+        let pkg = load_package(&manifest_path, diags)?;
+        let stem = sanitize_stem(&pkg.manifest.package.name);
+        let mod_count = pkg.module_files.len();
+        return Some(LoadedTarget {
+            display_label: manifest_path.display().to_string(),
+            package_name: pkg.manifest.package.name,
+            artifact_stem: stem,
+            single_source_file: None,
+            module: pkg.merged_module,
+            deps: pkg.dependency_proof_roots,
+            module_count: mod_count,
+        });
+    }
+
+    let source = read_source(input);
+    let module = parse_module(&source, diags);
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dekker_app")
+        .to_string();
+    Some(LoadedTarget {
+        display_label: input.to_string(),
+        package_name: stem.clone(),
+        artifact_stem: stem,
+        single_source_file: Some(input.to_string()),
+        module,
+        deps: Vec::new(),
+        module_count: 1,
+    })
+}
+
+fn sanitize_stem(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if s.is_empty() {
+        "dekker_pkg".to_string()
+    } else {
+        s
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+        print_usage();
+        return;
+    }
+    if args[0] == "--version" || args[0] == "-V" {
+        println!("{}", VERSION);
+        return;
+    }
+
+    match args[0].as_str() {
+        "check" => cmd_check(&args[1..]),
+        "build" => cmd_build(&args[1..]),
+        "run" => cmd_run(&args[1..]),
+        "prove" => cmd_prove(&args[1..]),
+        "fmt" => cmd_fmt(&args[1..]),
+        "inspect" => cmd_inspect(&args[1..]),
+        "fix" => cmd_fix(&args[1..]),
+        "doc" => cmd_doc(&args[1..]),
+        "context" => cmd_context(&args[1..]),
+        "spec" => cmd_spec(&args[1..]),
+        "--explain" | "explain" => cmd_explain(&args[1..]),
+        other => {
+            eprintln!("error: unknown subcommand `{}`\n", other);
+            print_usage();
+            process::exit(2);
+        }
+    }
+}
+
+fn print_usage() {
+    println!("{}", VERSION);
+    println!();
+    println!("USAGE:");
+    println!("    dekker0 check <file.dk|dekker.toml|pkg_dir> [--json]");
+    println!("    dekker0 build <file.dk|dekker.toml|pkg_dir> [--emit=c23|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <dekker.proofs.json>] [--no-line]");
+    println!("    dekker0 run <file.dk|dekker.toml|pkg_dir> [--cc <clang|gcc|cl>] [--runtime-dir <path/to/poc>] [--build-dir <dir>] [--no-line] [-- <program_args...>]");
+    println!("    dekker0 prove <file.dk|dekker.toml|pkg_dir> [--json] [--emit-smt <dir>] [--solver=auto|builtin|z3] [--mode=dev|release]");
+    println!("    dekker0 fmt <file.dk|dekker.toml|pkg_dir>... [--check] [--stdout]");
+    println!("    dekker0 inspect <file.dk|dekker.toml> [--layout] [--effects] [--json]");
+    println!("    dekker0 fix <file.dk> [--apply]");
+    println!("        Concurrent-edit detection during apply is best effort, not atomic.");
+    println!(
+        "    dekker0 doc <file.dk|dekker.toml|pkg_dir> [--format=html|md] [-o <out_dir_or_file>]"
+    );
+    println!("    dekker0 context <file.dk|dekker.toml|pkg_dir>");
+    println!("    dekker0 spec --agent [--write [path] | --check [path]]");
+    println!("    dekker0 --explain <CODE>  (or: dekker0 explain <CODE>)");
+}
+
+struct Explanation {
+    summary: &'static str,
+    why: &'static str,
+    failing: &'static str,
+    fixed: &'static str,
+}
+
+fn explain(code: &str) -> Option<String> {
+    let code = code.to_ascii_uppercase();
+    let detail = explanation_detail(&code)?;
+    let help = agent_diagnostic_help(&code);
+    let mut out = format!("{code}: {}\n\nWhy: {}\n", detail.summary, detail.why);
+    if let Some(help) = help {
+        writeln!(out, "\nGuidance: {help}").unwrap();
+    }
+    write!(
+        out,
+        "\nFailing example:\n{}\n\nFixed example:\n{}\n",
+        detail.failing, detail.fixed
+    )
+    .unwrap();
+    Some(out)
+}
+
+fn cmd_explain(args: &[String]) {
+    if args.len() != 1 {
+        eprintln!("error: explain requires exactly one diagnostic code; use `dekker0 spec --agent` to inspect known codes");
+        process::exit(2);
+    }
+    match explain(&args[0]) {
+        Some(text) => print!("{text}"),
+        None => {
+            eprintln!(
+                "error: unknown diagnostic code `{}`; inspect known codes with `dekker0 spec --agent` and the diagnostic index in docs/reference/diagnostics.md",
+                args[0]
+            );
+            process::exit(2);
+        }
+    }
+}
+
+fn explanation_detail(code: &str) -> Option<Explanation> {
+    let (summary, why, failing, fixed) = match code {
+        "DK-E001" => ("A block comment is not closed.", "Comment boundaries must be explicit so the rest of the file can be parsed.", "/* explanation", "/* explanation */"),
+        "DK-E002" => ("A string literal is not closed.", "A closing quote separates text from the following program.", "void F() { str s = \"hello; }", "void F() { str s = \"hello\"; }"),
+        "DK-E003" => ("The source contains an unrecognized character.", "Every character must have a defined lexical meaning.", "void F() { @ }", "void F() { return; }"),
+        "DK-E010" => ("Top-level declarations are out of order.", "Canonical file anatomy makes modules predictable to read and process.", "namespace Demo;\nvoid F() { }\nstruct S { u32 X; }", "namespace Demo;\nstruct S { u32 X; }\nvoid F() { }"),
+        "DK-E012" => ("A local or parameter is not camelCase.", "Consistent naming distinguishes local bindings from types and members.", "void F(u32 BadParam) { u32 bad_name = BadParam; }", "void F(u32 goodParam) { u32 goodName = goodParam; }"),
+        "DK-E100" => ("A required token is missing or unexpected.", "Explicit delimiters make the grammar unambiguous.", "namespace Demo", "namespace Demo;"),
+        "DK-E101" => ("An identifier was expected.", "Declarations and qualified names need an explicit name.", "namespace ;", "namespace Demo;"),
+        "DK-E102" => ("An attribute other than ModulePolicy precedes the namespace.", "Only the module policy belongs before the namespace header.", "[Hot]\nnamespace Demo;\nvoid F() { }", "namespace Demo;\n[Hot]\nvoid F() { }"),
+        "DK-E103" => ("The module has no namespace header.", "A namespace gives each module an explicit identity.", "void F() { }", "namespace Demo;\nvoid F() { }"),
+        "DK-E104" => ("A top-level token does not begin a declaration.", "Module contents must follow the declaration grammar.", "namespace Demo;\n42;", "namespace Demo;\nvoid F() { }"),
+        "DK-E105" => ("A variant declaration must declare a region.", "Variant cases belong to a typed region.", "variant Choices[8] { case One { u32 X; } }", "variant region Choices[8] { case One { u32 X; } }"),
+        "DK-E108" => ("An enum discriminant is not a valid integer.", "Enum values must be representable integer constants.", "enum Color { Red = \"red\" }", "enum Color { Red = 0 }"),
+        "DK-E110" => ("A region capacity is invalid.", "A region needs a positive capacity that fits in u32.", "region Items[0] { u32 X; }", "region Items[8] { u32 X; }"),
+        "DK-E112" => ("A case appears in an ordinary region.", "Only variant regions have tagged cases.", "region Items[8] { case One { u32 X; } }", "variant region Items[8] { case One { u32 X; } }"),
+        "DK-E120" => ("A claim is missing its string description.", "A named claim makes the proof obligation understandable.", "void F() { }\nclaim { verify static_proof(F); }", "void F() { }\nclaim \"F is safe\" { verify static_proof(F); }"),
+        "DK-E121" => ("A claim contains something other than a verify statement.", "Claims consist of explicit proof obligations.", "void F() { }\nclaim \"example\" { return; }", "void F() { }\nclaim \"example\" { verify static_proof(F); }"),
+        "DK-E130" => ("A parallel construct lacks a block or foreach.", "Parallel work must have an explicit scope.", "void Run() { }\nvoid F() { parallel Run(); }", "void Run() { }\nvoid F() { parallel { Run(); } }"),
+        "DK-E131" => ("A control-flow body is missing braces.", "Explicit blocks prevent ambiguity about which statements are conditional.", "void F(bool x) { if (x) return; }", "void F(bool x) { if (x) { return; } }"),
+        "DK-E132" => ("A switch arm is missing case or default.", "Every branch needs an explicit matching condition.", "void F(u32 x) { switch (x) { 0: { return; } } }", "void F(u32 x) { switch (x) { case 0: { return; } default: { return; } } }"),
+        "DK-E140" => ("An expression was expected.", "An operator or initializer must have an operand.", "void F() { u32 x = ; }", "void F() { u32 x = 0; }"),
+        "DK-E141" => ("A query stage name is missing.", "A pipeline must identify the operation to perform.", "region Accounts[64] { u64 Balance; }\nu64 Total(in Accounts a) { return query(a) |> ; }", "region Accounts[64] { u64 Balance; }\nu64 Total(in Accounts a) { return query(a) |> sum(e => e.Balance) ?? 0; }"),
+        "DK-E142" => ("An is-pattern is not recognized.", "Optional and result values must be matched with an explicit supported pattern.", "void F(u32? value) { if (value is present) { } }", "void F(u32? value) { if (value is some var x) { } }"),
+        "DK-E145" => ("Mixed operators need parentheses.", "Explicit grouping makes evaluation order clear.", "bool F(bool a, bool b, bool c) { return a && b || c; }", "bool F(bool a, bool b, bool c) { return (a && b) || c; }"),
+        "DK-E211" => ("A top-level declaration has a duplicate name.", "Each declaration must resolve to one definition.", "struct Item { u32 X; }\nstruct Item { u32 Y; }", "struct Item { u32 X; }\nstruct Other { u32 Y; }"),
+        "DK-E212" => ("A columns schema name is duplicated.", "An include must resolve to a single schema.", "columns Data { u32 X; }\ncolumns Data { u32 Y; }", "columns Data { u32 X; }\ncolumns More { u32 Y; }"),
+        "DK-E213" => ("An included columns schema is unknown.", "Region layout must be derived from declared schemas.", "region Items[8] { include Data; }", "columns Data { u32 X; }\nregion Items[8] { include Data; }"),
+        "DK-E214" => ("A region has a duplicate column.", "Silent column shadowing would make the layout ambiguous.", "region Items[8] { u32 X; u32 X; }", "region Items[8] { u32 X; u32 Y; }"),
+        "DK-E215" => ("A shared variant column has conflicting types.", "A shared column must have one consistent representation across cases.", "variant region V[8] { case A { u32 X; } case B { bool X; } }", "variant region V[8] { case A { u32 X; } case B { u32 X; } }"),
+        "DK-E216" => ("A variant region has no cases.", "A tagged region needs at least one possible variant.", "variant region V[8] { }", "variant region V[8] { case A { u32 X; } }"),
+        "DK-E217" => ("A variant case name is duplicated.", "Each tag must identify one case.", "variant region V[8] { case A { u32 X; } case A { u32 Y; } }", "variant region V[8] { case A { u32 X; } case B { u32 Y; } }"),
+        "DK-E220" => ("An implement block names an unknown interface.", "Implementations must conform to a declared interface.", "region R[8] { u32 X; }\nimplement Resettable for R { }", "interface Resettable { }\nregion R[8] { u32 X; }\nimplement Resettable for R { }"),
+        "DK-E230" => ("A using dependency could not be resolved.", "Package modules must form a resolvable import graph.", "// only Demo.Main is in the package\nnamespace Demo.Main;\nusing Demo.Missing;", "// only Demo.Main is in the package\nnamespace Demo.Main;"),
+        "DK-E231" => ("Modules have a circular using dependency.", "Package modules must form an acyclic import graph.", "// a.dk\nnamespace Demo.A;\nusing Demo.B;\n// b.dk\nnamespace Demo.B;\nusing Demo.A;", "// a.dk\nnamespace Demo.A;\nusing Demo.B;\n// b.dk\nnamespace Demo.B;"),
+        "DK-E301" => ("A type name is unknown.", "Types must be declared or imported before they can be checked.", "void F(Missing x) { }", "void F(u32 x) { }"),
+        "DK-E302" => ("A name is unknown.", "Names must resolve to declared bindings or functions.", "i32 F() { return missing; }", "i32 F() { i32 value = 0; return value; }"),
+        "DK-E303" => ("A value has the wrong type.", "Dekker checks that values match their declared or expected type.", "void F() { u64 x = \"hello\"; }", "void F() { u64 x = 0; }"),
+        "DK-E304" => ("A function was called with the wrong number of arguments.", "Calls must match the declared signature.", "void F(i32 a, i32 b) { }\nvoid G() { F(1); }", "void F(i32 a, i32 b) { }\nvoid G() { F(1, 2); }"),
+        "DK-E305" => ("A function may finish without returning its declared value.", "Every path through a value-returning function must produce a value.", "i32 F() { }", "i32 F() { return 0; }"),
+        "DK-E306" => ("Code writes through a read-only in binding.", "An in binding promises that the region is not modified.", "region R[8] { u32 X; }\nvoid F(in R r) { foreach (var e in r) { e.X = 1; } }", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.X = 1; } }"),
+        "DK-E307" => ("An implementation does not match its interface.", "Callers must be able to rely on every declared method signature.", "interface Resettable { u32 ResetFlags(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { }", "interface Resettable { u32 ResetFlags(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { u32 ResetFlags() { return 0; } }"),
+        "DK-E308" => ("The receiver has no such member.", "Field and method accesses must match the receiver's declared shape.", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.Missing = 1; } }", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.X = 1; } }"),
+        "DK-E309" => ("A loop jump is outside a loop.", "break and continue need an enclosing loop target.", "void F() { break; }", "void F() { while (true) { break; } }"),
+        "DK-E320" => ("A switch is not exhaustive.", "Every possible tag needs a branch so no case is silently missed.", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } } }", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } default: { return; } } }"),
+        "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
+        "DK-E701" => ("A function requests a forbidden capability.", "Module policy bounds the authority that code can exercise.", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\n[Capability(Fs)]\nvoid F() { }", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\nvoid F() { }"),
+        "DK-E702" => ("A dependency exceeds its capability ceiling.", "The root package controls which capabilities dependencies may use.", "# dekker.toml, dependency uses Fs\n[dependencies]\nlib = { path = \"../lib\", allow = [] }", "# dekker.toml, after reviewing the dependency\n[dependencies]\nlib = { path = \"../lib\", allow = [\"Fs\"] }"),
+        "DK-E703" => ("A module weakens its package policy.", "A module cannot override the guarantees required by its package.", "# dekker.toml: [policy] deterministic = true\n# module.dk:\n[ModulePolicy(Deterministic = false)]\nnamespace Demo;", "# same package policy; module.dk:\n[ModulePolicy(Deterministic = true)]\nnamespace Demo;"),
+        "DK-E704" => ("A dependency does not satisfy a required policy.", "Dependency guarantees must meet the root package's declared requirements.", "# dependency module.dk, root requires Deterministic\n[ModulePolicy(Deterministic = false)]\nnamespace Lib;", "# dependency module.dk\n[ModulePolicy(Deterministic = true)]\nnamespace Lib;"),
+        "DK-E705" => ("A dependency's pinned digest does not match.", "The pin identifies the expected dependency contents.", "# dekker.toml\n[dependencies]\nlib = { path = \"../lib\", sha256 = \"00000000\" }", "# dekker.toml: restore the expected dependency, or replace the pin\n# with its independently verified digest prefix\n[dependencies]\nlib = { path = \"../lib\", sha256 = \"<verified digest prefix>\" }"),
+        "DK-E706" => ("A filesystem operation lacks the Fs capability.", "Filesystem access must be explicit and permitted by module policy.", "namespace Demo;\nbool Load(str path, Arena buf) { return FsReadFile(path, buf); }", "namespace Demo;\n[Capability(Fs)]\nbool Load(str path, Arena buf) { return FsReadFile(path, buf); }"),
+        "DK-E709" => ("A manifest, dependency, or module file cannot be read.", "Package inputs must exist and be readable before compilation.", "# dekker.toml: path does not exist\n[dependencies]\nlib = { path = \"../missing\" }", "# dekker.toml: path contains a readable dekker.toml\n[dependencies]\nlib = { path = \"../lib\" }"),
+        "DK-E710" => ("The package name is missing.", "A package needs an explicit identity.", "# dekker.toml\n[package]\nversion = \"0.1.0\"", "# dekker.toml\n[package]\nname = \"demo\"\nversion = \"0.1.0\""),
+        "DK-E711" => ("A manifest section or entry is malformed.", "The package configuration must use recognized sections and key-value entries.", "# dekker.toml\n[package]\nname \"demo\"", "# dekker.toml\n[package]\nname = \"demo\""),
+        "DK-E712" => ("The manifest requests a build script or build dependency.", "Build-time scripts and build dependencies are prohibited by the package law.", "# dekker.toml\n[package]\nname = \"demo\"\nbuild = \"build.rs\"", "# dekker.toml\n[package]\nname = \"demo\""),
+        "DK-E713" => ("A library dependency defines Main.", "The root application, not a dependency, owns the entry point.", "// dependency module.dk\nnamespace Lib;\ni32 Main() { return 0; }", "// dependency module.dk\nnamespace Lib;\ni32 Compute() { return 0; }"),
+        "DK-E714" => ("The package has no source modules.", "A package must contain at least one .dk module to compile.", "# dekker.toml; no .dk files exist\n[package]\nname = \"demo\"", "# dekker.toml, plus src/main.dk containing `namespace Demo;`\n[package]\nname = \"demo\"\nmodules = [\"src/main.dk\"]"),
+        "DK-E910" => ("SealLogic is combined with an I/O capability.", "Sealed logic must not conceal I/O authority.", "[SealLogic, Capability(Fs)]\nvoid F() { }", "[Capability(Fs)]\nvoid F() { }"),
+        "DK-E911" => ("SealLogic is combined with Hot or Vectorize.", "Sealed logic cannot also request these optimization modes.", "[SealLogic, Hot]\nvoid F() { }", "[SealLogic]\nvoid F() { }"),
+        "DK-T001" => ("Global heap allocation is a foreign idiom.", "Typed regions and scoped arenas make memory ownership and bounds explicit.", "void F() { malloc(42); }", "region Items[8] { u32 X; }\nvoid F() { using var items = Items.Init(); }"),
+        "DK-T002" => ("Manual free is a foreign idiom.", "Region or arena lifetimes make reclamation explicit and scoped.", "void F() { free(ptr); }", "region Items[8] { u32 X; }\nvoid F() { using var items = Items.Init(); }"),
+        "DK-T003" => ("class is not a Dekker declaration.", "Dekker separates data layout and behavior instead of using classes.", "class Point { u32 X; }", "struct Point { u32 X; }"),
+        "DK-T004" => ("null is not a Dekker value.", "Optional types make absence explicit in the type system.", "void F() { u32? x = null; }", "void F() { u32? x = none; }"),
+        "DK-T005" => ("Exceptions are not a Dekker control-flow mechanism.", "Result types expose failures in function signatures and control flow.", "void F() { throw 1; }", "enum Error : u8 { Failed = 1 }\nvoid ! Error F() { return err Error.Failed; }"),
+        "DK-T006" => ("unsafe blocks are not a Dekker capability.", "Explicit capabilities identify and constrain privileged operations.", "void F() { unsafe { return; } }", "[Capability(Ffi)]\nvoid F() { return; }"),
+        "DK-T007" => ("dyn dispatch is not a Dekker type.", "Static bounds or variant regions keep dispatch and layout explicit.", "void F(dyn Worker w) { }", "interface Worker { }\nvoid F<T>(T w) where T : Worker { }"),
+        "DK-T008" => ("Preprocessor directives are not Dekker syntax.", "Imports and compile-time constructs are part of the language grammar.", "#include <Demo.Types>", "using Demo.Types;"),
+        "DK-T009" => ("trait is not a Dekker declaration.", "Interfaces express explicit contracts for implementations.", "trait Resettable { u32 Reset(); }", "interface Resettable { u32 Reset(); }"),
+        "DK-T010" => ("impl is not a Dekker declaration.", "An implement block explicitly names its interface and target.", "interface Resettable { u32 Reset(); }\nregion R[8] { u32 X; }\nimpl Resettable for R { u32 Reset() { return 0; } }", "interface Resettable { u32 Reset(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { u32 Reset() { return 0; } }"),
+        "DK-T011" => ("Wildcard imports are forbidden.", "Explicit imports keep name resolution deterministic.", "using Demo.*;", "using Demo.Types;"),
+        "DK-P001" => ("A proof obligation failed or could not be discharged.", "Verification requires evidence that a claim or safety condition holds.", "[ModulePolicy(Deterministic = false)]\nnamespace Demo;\nclaim \"policy\" { verify policy(Demo, Deterministic); }", "[ModulePolicy(Deterministic = true)]\nnamespace Demo;\nclaim \"policy\" { verify policy(Demo, Deterministic); }"),
+        _ => return None,
+    };
+    Some(Explanation {
+        summary,
+        why,
+        failing,
+        fixed,
+    })
+}
+
+fn eprint_diags(diags: &DiagnosticBag, label: &str) {
+    let owned = load_diag_sources(label);
+    if owned.is_empty() {
+        eprint!("{}", diags.to_human_with_source(label, None));
+        return;
+    }
+    let refs: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    eprint!("{}", diags.to_human_with_sources(label, &refs));
+}
+
+/// Loads source text for diagnostic snippets. Unreadable files are skipped so
+/// printing still emits code, message, and span instead of crashing.
+fn load_diag_sources(label: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let path = Path::new(label);
+    if label.ends_with(".dk") {
+        if let Ok(src) = fs::read_to_string(label) {
+            out.push((label.to_string(), src));
+        }
+        return out;
+    }
+
+    if let Some(manifest) = resolve_manifest_path(path) {
+        let manifest_label = manifest.display().to_string();
+        if let Ok(src) = fs::read_to_string(&manifest) {
+            out.push((manifest_label, src));
+        }
+        let root = manifest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        collect_dk_sources(root, &mut out);
+        return out;
+    }
+
+    if let Ok(src) = fs::read_to_string(label) {
+        out.push((label.to_string(), src));
+    }
+    out
+}
+
+fn collect_dk_sources(root: &Path, out: &mut Vec<(String, String)>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name == "target" || name == ".git" {
+                continue;
+            }
+            collect_dk_sources(&p, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("dk") {
+            if let Ok(src) = fs::read_to_string(&p) {
+                out.push((p.display().to_string(), src));
+            }
+        }
+    }
+}
+
+fn read_source(path: &str) -> String {
+    match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: failed to read `{}`: {}", path, err);
+            process::exit(1);
+        }
+    }
+}
+
+fn cmd_check(args: &[String]) {
+    let mut file: Option<&str> = None;
+    let mut json_mode = false;
+    for arg in args {
+        if arg == "--json" {
+            json_mode = true;
+        } else if !arg.starts_with('-') {
+            file = Some(arg.as_str());
+        }
+    }
+    let Some(path) = file else {
+        eprintln!("error: `dekker0 check` requires a `.dk` file or `dekker.toml` package path");
+        process::exit(2);
+    };
+
+    let mut diags = DiagnosticBag::new();
+    let Some(target) = load_target(path, &mut diags) else {
+        if json_mode {
+            print!("{}", diags.to_json(path));
+        } else {
+            eprint_diags(&diags, path);
+        }
+        process::exit(1);
+    };
+    let dir = lower_to_dir(&target.module, &mut diags);
+
+    if json_mode {
+        print!("{}", diags.to_json(&target.display_label));
+    } else if diags.has_errors() {
+        eprint_diags(&diags, &target.display_label);
+    } else {
+        println!(
+            "OK: `{}` ({}) — {} module(s), {} dep(s), {} enum(s), {} struct(s), {} interface(s), {} region(s), {} function(s), {} pipeline(s), {} claim(s) | ast_sha256={}",
+            target.display_label,
+            dir.namespace,
+            target.module_count,
+            target.deps.len(),
+            target.module.enums.len(),
+            target.module.structs.len(),
+            target.module.interfaces.len(),
+            dir.regions.len(),
+            dir.functions.len(),
+            dir.pipelines.len(),
+            target.module.claims.len(),
+            &dir.ast_sha256[..16]
+        );
+    }
+
+    if diags.has_errors() {
+        process::exit(1);
+    }
+}
+
+fn parse_inspect_args(args: &[String]) -> Result<(&str, bool, bool, bool), String> {
+    let mut path = None;
+    let mut want_layout = false;
+    let mut want_effects = false;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--layout" => want_layout = true,
+            "--effects" => want_effects = true,
+            "--json" => json = true,
+            s if s.starts_with('-') => {
+                return Err(format!("unknown inspect flag `{s}`"));
+            }
+            s => {
+                if path.replace(s).is_some() {
+                    return Err("`inspect` accepts exactly one input path".to_string());
+                }
+            }
+        }
+    }
+    let path = path.ok_or("`dekker0 inspect` requires a `.dk` file or `dekker.toml` path")?;
+    if !want_layout && !want_effects {
+        want_layout = true;
+        want_effects = true;
+    }
+    Ok((path, want_layout, want_effects, json))
+}
+
+fn cmd_inspect(args: &[String]) {
+    let (path, want_layout, want_effects, json) = match parse_inspect_args(args) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("error: {error}");
+            process::exit(2);
+        }
+    };
+
+    let mut diags = DiagnosticBag::new();
+    let Some(target) = load_target(path, &mut diags) else {
+        if json {
+            print!("{}", diags.to_json(path));
+        } else {
+            eprint_diags(&diags, path);
+        }
+        process::exit(1);
+    };
+    let dir = lower_to_dir(&target.module, &mut diags);
+    if json {
+        println!(
+            "{}",
+            inspect_json(
+                &target.display_label,
+                &target.module,
+                &dir,
+                &diags,
+                want_layout,
+                want_effects
+            )
+        );
+    } else {
+        print!(
+            "{}",
+            render_inspection(
+                &target.display_label,
+                &target.module,
+                &dir,
+                want_layout,
+                want_effects,
+            )
+        );
+        if !diags.is_empty() {
+            eprint_diags(&diags, &target.display_label);
+        }
+    }
+    if diags.has_errors() {
+        process::exit(1);
+    }
+}
+
+const RUNTIME_MAX_SLOTS: u32 = 4_194_304;
+
+fn effective_layout_capacity(requested: u32) -> Option<u32> {
+    if !(1..=RUNTIME_MAX_SLOTS).contains(&requested) {
+        return None;
+    }
+    Some(requested.div_ceil(64) * 64)
+}
+
+fn known_element_size(ty: &dekker_front::ast::TypeRef, module: &Module) -> Option<u32> {
+    if ty.optional || ty.error_ty.is_some() {
+        return None;
+    }
+    if module.enums.iter().any(|en| en.name == ty.name) {
+        return None;
+    }
+    let name = ty.name.as_str();
+    match name {
+        "u8" | "byte" | "i8" => Some(1),
+        "u16" | "i16" => Some(2),
+        "u32" | "i32" | "f32" => Some(4),
+        "u64" | "i64" | "f64" => Some(8),
+        _ => None,
+    }
+}
+
+fn metadata_payload_bytes(capacity: u32) -> Option<u64> {
+    let align64 = |n: u64| n.checked_add(63).map(|v| v / 64 * 64);
+    let live_words = u64::from(capacity / 64);
+    let l1_words = live_words.checked_add(63)? / 64;
+    let l2_words = l1_words.checked_add(63)? / 64;
+    let mut offset = l2_words.checked_mul(8)?;
+    offset = align64(offset)?;
+    offset = offset.checked_add(l1_words.checked_mul(8)?)?;
+    offset = align64(offset)?;
+    offset = offset.checked_add(live_words.checked_mul(8)?)?;
+    offset = align64(offset)?;
+    offset = offset.checked_add(live_words.checked_mul(8)?)?;
+    offset = align64(offset)?;
+    offset.checked_add(u64::from(capacity).checked_mul(2)?)
+}
+
+fn render_inspection(
+    label: &str,
+    module: &Module,
+    dir: &DirModule,
+    want_layout: bool,
+    want_effects: bool,
+) -> String {
+    let mut out = String::new();
+    writeln!(out, "Inspect: {label} ({})", dir.namespace).unwrap();
+    if want_layout {
+        writeln!(out,
+            "\nRegion layouts (runtime capacity is rounded to 64 slots; allocation granularity is target-dependent):"
+        ).unwrap();
+        for region in &dir.regions {
+            let capacity = effective_layout_capacity(region.capacity);
+            let mut payload_total = capacity.map(|_| 0u64);
+            writeln!(
+                out,
+                "\n  {}: requested_capacity={}, runtime_capacity={}, variant={}, flags=[{}]",
+                region.name,
+                region.capacity,
+                capacity
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "rejected (capacity must be 1..=4194304)".to_string()),
+                region.is_variant,
+                [
+                    (region.is_static, "static"),
+                    (region.is_tmr, "tmr"),
+                    (region.is_gpu, "gpu"),
+                    (region.is_scrambled, "scrambled"),
+                ]
+                .iter()
+                .filter_map(|(set, name)| if *set { Some(*name) } else { None })
+                .collect::<Vec<_>>()
+                .join(",")
+            )
+            .unwrap();
+            if let Some(period) = &region.scrub_period {
+                writeln!(out, "    scrub_period: {period}").unwrap();
+            }
+            for col in &region.columns {
+                let size = known_element_size(&col.ty, module);
+                let banks = if col.is_tmr { 3u32 } else { 1u32 };
+                let raw_bank = capacity
+                    .zip(size)
+                    .and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem)));
+                payload_total = payload_total.and_then(|total| {
+                    raw_bank
+                        .and_then(|n| n.checked_mul(u64::from(banks)))
+                        .and_then(|n| total.checked_add(n))
+                });
+                let raw_total = raw_bank.and_then(|n| n.checked_mul(u64::from(banks)));
+                writeln!(out,
+                    "    {}: type={}, declared_align={} B, element_size={} B, banks={}, raw_payload_per_bank={} B, raw_payload_total={} B; each bank allocation is rounded to unknown target granularity",
+                    col.name,
+                    col.ty.format_dekker(),
+                    col.align,
+                    size.map(|n| n.to_string())
+                        .unwrap_or_else(|| "unknown ABI size".to_string()),
+                    banks,
+                    raw_bank
+                        .map(|n| format!("{n} B/bank"))
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    raw_total
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "unknown".to_string())
+                ).unwrap();
+            }
+            writeln!(out,
+                "    total_raw_column_payload: {}; allocated bank/metadata/guard total: unknown (runtime granularity=max(OS allocation/page granularity, 65536), hardened layout adds randomized gaps)",
+                payload_total
+                    .map(|n| format!("{n} B"))
+                    .unwrap_or_else(|| "unknown (invalid capacity, ABI size, or overflow)".to_string())
+            ).unwrap();
+            if let Some(cap) = capacity {
+                writeln!(out,
+                    "    metadata_payload_before_granularity_rounding: {} B; metadata allocation rounds up to runtime granularity",
+                    metadata_payload_bytes(cap)
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "unknown (overflow)".to_string())
+                ).unwrap();
+            }
+        }
+    }
+    if want_effects {
+        writeln!(out, "\nInterprocedural effects:").unwrap();
+        for function in &dir.functions {
+            let reads: Vec<_> = function
+                .inferred_effects
+                .iter()
+                .filter(|e| e.access == ColumnAccess::Read)
+                .map(|e| format!("{}.{}", e.region, e.column))
+                .collect();
+            let writes: Vec<_> = function
+                .inferred_effects
+                .iter()
+                .filter(|e| e.access == ColumnAccess::Write)
+                .map(|e| format!("{}.{}", e.region, e.column))
+                .collect();
+            let layout: Vec<_> = function
+                .inferred_effects
+                .iter()
+                .filter(|e| e.access == ColumnAccess::Struct)
+                .map(|e| e.region.clone())
+                .collect();
+            let frozen: Vec<_> = module.functions[function.ast_index]
+                .params
+                .iter()
+                .filter(|param| {
+                    dir.region_index.contains_key(&param.ty.name)
+                        && function.is_structurally_frozen(&param.ty.name)
+                })
+                .map(|param| param.ty.name.clone())
+                .collect();
+            writeln!(out,
+                "  {}: capabilities=[{}], reads=[{}], writes=[{}], mutates_layout=[{}], frozen_regions=[{}]",
+                function.name,
+                function
+                    .capabilities
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(","),
+                reads.join(","),
+                writes.join(","),
+                layout.join(","),
+                frozen.join(",")
+            ).unwrap();
+        }
+        writeln!(out, "\nPipeline waves:").unwrap();
+        for pipe in &dir.pipelines {
+            writeln!(out, "  {}:", pipe.name).unwrap();
+            for (wave_index, wave) in pipe.waves.iter().enumerate() {
+                let labels = wave
+                    .iter()
+                    .filter_map(|step| pipe.step_labels.get(*step))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(out, "    wave {}: [{}]", wave_index + 1, labels).unwrap();
+            }
+        }
+    }
+    out
+}
+
+fn inspect_json(
+    label: &str,
+    module: &Module,
+    dir: &DirModule,
+    diags: &DiagnosticBag,
+    want_layout: bool,
+    want_effects: bool,
+) -> String {
+    let mut out = String::new();
+    writeln!(
+        out,
+        "{{\n  \"file\": \"{}\",\n  \"namespace\": \"{}\",\n  \"status\": \"{}\"",
+        json_escape(label),
+        json_escape(&dir.namespace),
+        if diags.has_errors() { "FAILED" } else { "OK" }
+    )
+    .unwrap();
+    if want_layout {
+        out.push_str(",\n  \"regions\": [");
+        for (region_index, region) in dir.regions.iter().enumerate() {
+            if region_index > 0 {
+                out.push(',');
+            }
+            let capacity = effective_layout_capacity(region.capacity);
+            let raw_payload = capacity.and_then(|capacity| {
+                region.columns.iter().try_fold(0u64, |sum, col| {
+                    let banks = if col.is_tmr { 3u64 } else { 1 };
+                    let bytes = u64::from(capacity)
+                        .checked_mul(u64::from(known_element_size(&col.ty, module)?))?;
+                    sum.checked_add(bytes.checked_mul(banks)?)
+                })
+            });
+            writeln!(
+                out,
+                "\n    {{\"name\":\"{}\",\"requested_capacity\":{},\"runtime_capacity\":{},\"runtime_capacity_error\":{},\"variant\":{},\"static\":{},\"tmr\":{},\"gpu\":{},\"scrambled\":{},\"scrub_period\":{},\"raw_column_payload_bytes\":{},\"allocated_bytes\":null,\"allocation_granularity\":\"max(OS allocation/page granularity, 65536)\",\"metadata_payload_before_granularity_rounding\":{},\"columns\":[",
+                json_escape(&region.name),
+                region.capacity,
+                capacity.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
+                if capacity.is_some() { "null" } else { "\"runtime rejects capacity outside 1..=4194304\"" },
+                region.is_variant,
+                region.is_static,
+                region.is_tmr,
+                region.is_gpu,
+                region.is_scrambled,
+                region.scrub_period.as_deref().map(|s| format!("\"{}\"", json_escape(s))).unwrap_or_else(|| "null".to_string()),
+                raw_payload.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
+                capacity.and_then(metadata_payload_bytes).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string())
+            )
+            .unwrap();
+            for (col_index, col) in region.columns.iter().enumerate() {
+                if col_index > 0 {
+                    out.push(',');
+                }
+                let size = known_element_size(&col.ty, module);
+                writeln!(
+                    out,
+                    "      {{\"name\":\"{}\",\"type\":\"{}\",\"declared_alignment_bytes\":{},\"abi_alignment_bytes\":null,\"element_size_bytes\":{},\"banks\":{},\"raw_payload_per_bank_bytes\":{},\"raw_payload_total_bytes\":{}}}",
+                    json_escape(&col.name),
+                    json_escape(&col.ty.format_dekker()),
+                    col.align,
+                    size.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
+                    if col.is_tmr { 3 } else { 1 },
+                    capacity.zip(size).and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem))).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
+                    capacity.zip(size).and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem))).and_then(|n| n.checked_mul(if col.is_tmr { 3 } else { 1 })).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string())
+                )
+                .unwrap();
+            }
+            out.push_str("    ]}");
+        }
+        out.push_str("\n  ]");
+    }
+    if want_effects {
+        out.push_str(",\n  \"functions\": [");
+        for (function_index, function) in dir.functions.iter().enumerate() {
+            if function_index > 0 {
+                out.push(',');
+            }
+            let frozen: Vec<_> = module.functions[function.ast_index]
+                .params
+                .iter()
+                .filter(|param| {
+                    dir.region_index.contains_key(&param.ty.name)
+                        && function.is_structurally_frozen(&param.ty.name)
+                })
+                .map(|param| param.ty.name.clone())
+                .collect();
+            let effects = |access| {
+                function
+                    .inferred_effects
+                    .iter()
+                    .filter(|effect| effect.access == access)
+                    .map(|effect| format!("{}.{}", effect.region, effect.column))
+                    .collect::<Vec<_>>()
+            };
+            let layout_regions: Vec<String> = function
+                .inferred_effects
+                .iter()
+                .filter(|effect| effect.access == ColumnAccess::Struct)
+                .map(|effect| effect.region.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let strings = |items: &[String]| {
+                items
+                    .iter()
+                    .map(|s| format!("\"{}\"", json_escape(s)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            writeln!(
+                out,
+                "\n    {{\"name\":\"{}\",\"capabilities\":[{}],\"reads\":[{}],\"writes\":[{}],\"mutates_layout\":[{}],\"frozen_regions\":[{}]}}",
+                json_escape(&function.name),
+                strings(&function.capabilities.iter().cloned().collect::<Vec<_>>()),
+                strings(&effects(ColumnAccess::Read)),
+                strings(&effects(ColumnAccess::Write)),
+                strings(&layout_regions),
+                strings(&frozen)
+            )
+            .unwrap();
+        }
+        out.push_str("\n  ],\n  \"pipelines\": [");
+        for (pipeline_index, pipeline) in dir.pipelines.iter().enumerate() {
+            if pipeline_index > 0 {
+                out.push(',');
+            }
+            let waves = pipeline
+                .waves
+                .iter()
+                .map(|wave| {
+                    format!(
+                        "[{}]",
+                        wave.iter()
+                            .filter_map(|step| pipeline.step_labels.get(*step))
+                            .map(|label| format!("\"{}\"", json_escape(label)))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(
+                out,
+                "\n    {{\"name\":\"{}\",\"waves\":[{}]}}",
+                json_escape(&pipeline.name),
+                waves
+            )
+            .unwrap();
+        }
+        out.push_str("\n  ]");
+    }
+    out.push_str(",\n  \"diagnostics\": [");
+    for (index, diag) in diags.items().iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        write!(
+            out,
+            "\n    {{\"code\":\"{}\",\"severity\":\"{}\",\"message\":\"{}\",\"line\":{},\"column\":{}}}",
+            json_escape(&diag.code),
+            diag.severity.as_str(),
+            json_escape(&diag.message),
+            diag.span.line,
+            diag.span.col
+        )
+        .unwrap();
+    }
+    if !diags.is_empty() {
+        out.push('\n');
+    }
+    out.push_str("  ]\n}");
+    out
+}
+
+fn cmd_fix(args: &[String]) {
+    let mut path = None;
+    let mut apply = false;
+    for arg in args {
+        match arg.as_str() {
+            "--apply" => apply = true,
+            s if s.starts_with('-') => {
+                eprintln!("error: unknown fix flag `{s}`");
+                process::exit(2);
+            }
+            s => {
+                if path.replace(s).is_some() {
+                    eprintln!("error: `fix` accepts exactly one `.dk` file");
+                    process::exit(2);
+                }
+            }
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("error: `dekker0 fix` requires a `.dk` file");
+        process::exit(2);
+    };
+    if !path.ends_with(".dk") {
+        eprintln!("error: `dekker0 fix` only accepts a `.dk` source file");
+        process::exit(2);
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            eprintln!("error: `dekker0 fix` refuses to replace a symbolic link");
+            process::exit(2);
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            eprintln!("error: `dekker0 fix` requires a regular `.dk` file");
+            process::exit(2);
+        }
+        Err(error) => {
+            eprintln!("error: failed to inspect `{path}`: {error}");
+            process::exit(1);
+        }
+        _ => {}
+    }
+
+    let original = read_source(path);
+    let baseline = analyze_source(&original);
+    let Ok(canonical) = format_source(&original) else {
+        let parse_diags = analyze_source(&original);
+        eprint_diags(&parse_diags, path);
+        process::exit(1);
+    };
+    let canonical_diags = analyze_source(&canonical);
+    let (renamed, renames, skipped) = plan_safe_renames(&canonical, &canonical_diags, path);
+    let proposed = match format_source(&renamed) {
+        Ok(formatted) => formatted,
+        Err(diags) => {
+            eprint_diags(&diags, path);
+            process::exit(1);
+        }
+    };
+    let proposed_diags = analyze_source(&proposed);
+    if introduces_errors(&baseline, &proposed_diags) {
+        eprintln!("error: refusing fix because the proposed output introduces compiler errors");
+        eprint_diags(&proposed_diags, path);
+        process::exit(1);
+    }
+
+    if renames.is_empty() && original == proposed {
+        println!("No formatting or safe DK-E012 rename changes for `{path}`.");
+        for (name, reason) in skipped {
+            println!("  skip `{name}`: {reason}");
+        }
+    } else {
+        println!(
+            "{} plan for `{path}`:",
+            if apply { "Applying" } else { "Dry-run" }
+        );
+        if original != proposed {
+            println!(
+                "  canonical formatting: {}",
+                if apply { "will be applied" } else { "planned" }
+            );
+        }
+        for (old, new) in &renames {
+            println!("  rename `{old}` -> `{new}`");
+        }
+        for (name, reason) in skipped {
+            println!("  skip `{name}`: {reason}");
+        }
+        if !apply {
+            println!("Run `dekker0 fix {path} --apply` to write the proposed result atomically.");
+            return;
+        }
+        if let Err(err) = apply_verified_fix(Path::new(path), &original, &proposed, &baseline) {
+            eprintln!("error: failed to apply verified fix for `{path}`: {err}");
+            process::exit(1);
+        }
+        println!("Updated `{path}`.");
+    }
+}
+
+fn analyze_source(source: &str) -> DiagnosticBag {
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(source, &mut diags);
+    let _ = lower_to_dir(&module, &mut diags);
+    diags
+}
+
+fn diagnostic_name_and_replacement(diag: &Diagnostic) -> Option<(String, String)> {
+    if diag.code != "DK-E012" {
+        return None;
+    }
+    let marker = "rename to `";
+    let start = diag.message.find(marker)? + marker.len();
+    let rest = &diag.message[start..];
+    let end = rest.find('`')?;
+    let new_name = &rest[..end];
+    let first_tick = diag.message.find('`')?;
+    let old_start = first_tick + 1;
+    let old_end = diag.message[old_start..].find('`')? + old_start;
+    Some((
+        diag.message[old_start..old_end].to_string(),
+        new_name.to_string(),
+    ))
+}
+
+fn valid_local_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_alphanumeric())
+}
+
+type SafeRenamePlan = (String, Vec<(String, String)>, Vec<(String, &'static str)>);
+
+fn plan_safe_renames(source: &str, diags: &DiagnosticBag, filename: &str) -> SafeRenamePlan {
+    let mut parse_diags = DiagnosticBag::new();
+    let module = parse_module(source, &mut parse_diags);
+    if parse_diags.has_errors() {
+        return (
+            source.to_string(),
+            Vec::new(),
+            vec![("<source>".to_string(), "source could not be parsed cleanly")],
+        );
+    }
+    let mut lexical_diags = DiagnosticBag::new();
+    let tokens = lex(source, &mut lexical_diags);
+    if lexical_diags.has_errors() {
+        return (
+            source.to_string(),
+            Vec::new(),
+            vec![(
+                "<source>".to_string(),
+                "lexical diagnostics make rewriting unsafe",
+            )],
+        );
+    }
+    let identifiers: Vec<_> = tokens
+        .iter()
+        .filter_map(|token| match &token.kind {
+            TokenKind::Ident(name) => Some((name.as_str(), token.span)),
+            _ => None,
+        })
+        .collect();
+    let mut edits = Vec::<(usize, usize, String)>::new();
+    let mut completed = Vec::new();
+    let mut skipped = Vec::new();
+    let mut claimed = BTreeSet::new();
+
+    for diag in diags.items().iter().filter(|d| d.code == "DK-E012") {
+        let Some((old_name, new_name)) = diagnostic_name_and_replacement(diag) else {
+            skipped.push(("<unknown>".to_string(), "diagnostic has no concrete rename"));
+            continue;
+        };
+        if !valid_local_name(&new_name) || new_name == old_name {
+            skipped.push((
+                old_name,
+                "suggested name is not a valid distinct local identifier",
+            ));
+            continue;
+        }
+        if identifiers.iter().any(|(name, _)| *name == new_name) {
+            skipped.push((old_name, "suggested name already exists in the source"));
+            continue;
+        }
+
+        let mut candidates = Vec::<(usize, Span, bool)>::new();
+        for (fn_index, function) in module.functions.iter().enumerate() {
+            for param in &function.params {
+                if param.name == old_name {
+                    candidates.push((fn_index, param.span, true));
+                }
+            }
+            if let FnBody::Block(stmts) = &function.body {
+                let mut declarations = Vec::new();
+                collect_local_declarations(stmts, &module, source, &tokens, &mut declarations);
+                for (name, span) in declarations {
+                    if name == old_name {
+                        candidates.push((fn_index, span, false));
+                    }
+                }
+            }
+        }
+        if candidates.len() != 1 {
+            skipped.push((old_name, "binding is not a unique function parameter/local"));
+            continue;
+        }
+        let (fn_index, declaration_span, is_param) = candidates[0];
+        if !span_matches_ident(declaration_span, &old_name, &identifiers) {
+            skipped.push((old_name, "binding token could not be verified exactly"));
+            continue;
+        }
+
+        let function = &module.functions[fn_index];
+        let mut refs = Vec::<(String, Span)>::new();
+        let mut bindings = Vec::<String>::new();
+        for param in &function.params {
+            bindings.push(param.name.clone());
+        }
+        if let FnBody::Block(stmts) = &function.body {
+            collect_function_names_and_refs(stmts, &module, &mut bindings, &mut refs);
+        }
+        if bindings.iter().filter(|name| *name == &old_name).count() != 1 {
+            skipped.push((
+                old_name,
+                "same-name shadowing or binding makes references ambiguous",
+            ));
+            continue;
+        }
+        if bindings.contains(&new_name) {
+            skipped.push((
+                old_name,
+                "suggested name collides with a binding in the function",
+            ));
+            continue;
+        }
+
+        let expected_refs: BTreeSet<(u32, u32)> = refs
+            .iter()
+            .filter(|(name, _)| name == &old_name)
+            .map(|(_, span)| (span.start, span.end))
+            .collect();
+        let actual: Vec<_> = identifiers
+            .iter()
+            .filter(|(name, _)| *name == old_name)
+            .map(|(_, span)| *span)
+            .collect();
+        let allowed: BTreeSet<(u32, u32)> = expected_refs
+            .iter()
+            .copied()
+            .chain(std::iter::once((
+                declaration_span.start,
+                declaration_span.end,
+            )))
+            .collect();
+        if actual.len() != allowed.len()
+            || actual
+                .iter()
+                .any(|span| !allowed.contains(&(span.start, span.end)))
+        {
+            skipped.push((
+                old_name,
+                "references include out-of-scope or non-binding identifier occurrences",
+            ));
+            continue;
+        }
+        if !is_param && expected_refs.is_empty() && actual.len() != 1 {
+            skipped.push((old_name, "local references could not be resolved safely"));
+            continue;
+        }
+
+        let edit_key = (declaration_span.start, declaration_span.end);
+        if !claimed.insert(edit_key) {
+            continue;
+        }
+        edits.push((
+            declaration_span.start as usize,
+            declaration_span.end as usize,
+            new_name.clone(),
+        ));
+        for (name, span) in refs {
+            if name == old_name
+                && span.start != declaration_span.start
+                && claimed.insert((span.start, span.end))
+            {
+                edits.push((span.start as usize, span.end as usize, new_name.clone()));
+            }
+        }
+        completed.push((old_name, new_name));
+    }
+
+    let mut target_counts = BTreeMap::<String, usize>::new();
+    for (_, target) in &completed {
+        *target_counts.entry(target.clone()).or_default() += 1;
+    }
+    completed.retain(|(old, target)| {
+        if target_counts[target] > 1 {
+            skipped.push((old.clone(), "another planned rename has the same target"));
+            false
+        } else {
+            true
+        }
+    });
+    edits.retain(|(_, _, target)| target_counts[target] == 1);
+    edits.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+    let mut output = source.to_string();
+    for (start, end, replacement) in edits {
+        if start > end
+            || end > output.len()
+            || !output.is_char_boundary(start)
+            || !output.is_char_boundary(end)
+        {
+            return (
+                source.to_string(),
+                Vec::new(),
+                vec![(
+                    "<source>".to_string(),
+                    "source spans are not valid UTF-8 token boundaries",
+                )],
+            );
+        }
+        output.replace_range(start..end, &replacement);
+    }
+    let _ = filename;
+    (output, completed, skipped)
+}
+
+fn span_matches_ident(span: Span, name: &str, identifiers: &[(&str, Span)]) -> bool {
+    identifiers
+        .iter()
+        .any(|(ident, token_span)| *ident == name && *token_span == span)
+}
+
+fn collect_local_declarations(
+    stmts: &[StmtId],
+    module: &Module,
+    source: &str,
+    tokens: &[dekker_front::lexer::Token],
+    out: &mut Vec<(String, Span)>,
+) {
+    for &sid in stmts {
+        match module.arena.stmt(sid) {
+            Stmt::VarDecl { name, .. } => {
+                let name = module.arena.text.resolve(*name).to_string();
+                if let Some(span) =
+                    local_decl_token_span(source, tokens, module.arena.stmt_span(sid), &name)
+                {
+                    out.push((name, span));
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_local_declarations(then_body, module, source, tokens, out);
+                collect_local_declarations(else_body, module, source, tokens, out);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    collect_local_declarations(&arm.body, module, source, tokens, out);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+                collect_local_declarations(body, module, source, tokens, out);
+            }
+            Stmt::For {
+                init, step, body, ..
+            } => {
+                if let Some(stmt) = init {
+                    collect_local_declarations(&[*stmt], module, source, tokens, out);
+                }
+                if let Some(stmt) = step {
+                    collect_local_declarations(&[*stmt], module, source, tokens, out);
+                }
+                collect_local_declarations(body, module, source, tokens, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn local_decl_token_span(
+    _source: &str,
+    tokens: &[dekker_front::lexer::Token],
+    stmt_span: Span,
+    name: &str,
+) -> Option<Span> {
+    let mut before_initializer = Vec::new();
+    for token in tokens
+        .iter()
+        .filter(|token| token.span.start >= stmt_span.start)
+    {
+        match token.kind {
+            TokenKind::Eq => {
+                let candidate = before_initializer.iter().rev().find_map(
+                    |token: &&dekker_front::lexer::Token| match &token.kind {
+                        TokenKind::Ident(ident) if ident == name => Some(token.span),
+                        _ => None,
+                    },
+                );
+                return candidate;
+            }
+            TokenKind::Semi | TokenKind::RBrace => return None,
+            _ => before_initializer.push(token),
+        }
+    }
+    None
+}
+
+fn collect_function_names_and_refs(
+    stmts: &[StmtId],
+    module: &Module,
+    bindings: &mut Vec<String>,
+    refs: &mut Vec<(String, Span)>,
+) {
+    for &sid in stmts {
+        match module.arena.stmt(sid) {
+            Stmt::VarDecl { name, init, .. } => {
+                bindings.push(module.arena.text.resolve(*name).to_string());
+                collect_expr_names_and_refs(*init, module, bindings, refs);
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_expr_names_and_refs(*target, module, bindings, refs);
+                collect_expr_names_and_refs(*value, module, bindings, refs);
+            }
+            Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
+                collect_expr_names_and_refs(*expr, module, bindings, refs);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_expr_names_and_refs(*cond, module, bindings, refs);
+                collect_function_names_and_refs(then_body, module, bindings, refs);
+                collect_function_names_and_refs(else_body, module, bindings, refs);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_expr_names_and_refs(*scrutinee, module, bindings, refs);
+                for arm in arms {
+                    if let Some(pattern) = arm.pattern {
+                        collect_expr_names_and_refs(pattern, module, bindings, refs);
+                    }
+                    collect_function_names_and_refs(&arm.body, module, bindings, refs);
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_expr_names_and_refs(*cond, module, bindings, refs);
+                collect_function_names_and_refs(body, module, bindings, refs);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(stmt) = init {
+                    collect_function_names_and_refs(&[*stmt], module, bindings, refs);
+                }
+                if let Some(expr) = cond {
+                    collect_expr_names_and_refs(*expr, module, bindings, refs);
+                }
+                if let Some(stmt) = step {
+                    collect_function_names_and_refs(&[*stmt], module, bindings, refs);
+                }
+                collect_function_names_and_refs(body, module, bindings, refs);
+            }
+            Stmt::Parallel(body) => collect_function_names_and_refs(body, module, bindings, refs),
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                bindings.push(module.arena.text.resolve(*var).to_string());
+                collect_expr_names_and_refs(*region_expr, module, bindings, refs);
+                collect_function_names_and_refs(body, module, bindings, refs);
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn collect_expr_names_and_refs(
+    id: dekker_front::ast::ExprId,
+    module: &Module,
+    bindings: &mut Vec<String>,
+    refs: &mut Vec<(String, Span)>,
+) {
+    let span = module.arena.expr_span(id);
+    match module.arena.expr(id) {
+        Expr::Ident(sym) => refs.push((module.arena.text.resolve(*sym).to_string(), span)),
+        Expr::OutVar(sym) => {
+            bindings.push(module.arena.text.resolve(*sym).to_string());
+        }
+        Expr::IsPattern {
+            scrutinee, binding, ..
+        } => {
+            if let Some(sym) = binding {
+                bindings.push(module.arena.text.resolve(*sym).to_string());
+            }
+            collect_expr_names_and_refs(*scrutinee, module, bindings, refs);
+        }
+        Expr::Grouped(inner)
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::Try(inner)
+        | Expr::OkVal(Some(inner))
+        | Expr::ErrVal(inner) => {
+            collect_expr_names_and_refs(*inner, module, bindings, refs);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_names_and_refs(*lhs, module, bindings, refs);
+            collect_expr_names_and_refs(*rhs, module, bindings, refs);
+        }
+        Expr::Call { callee, args } => {
+            collect_expr_names_and_refs(*callee, module, bindings, refs);
+            for arg in args {
+                collect_expr_names_and_refs(*arg, module, bindings, refs);
+            }
+        }
+        Expr::Field { base, .. } => collect_expr_names_and_refs(*base, module, bindings, refs),
+        Expr::NumericConversion { receiver, .. } => {
+            collect_expr_names_and_refs(*receiver, module, bindings, refs)
+        }
+        Expr::BitIndex { base, bit } => {
+            collect_expr_names_and_refs(*base, module, bindings, refs);
+            collect_expr_names_and_refs(*bit, module, bindings, refs);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_expr_names_and_refs(*base, module, bindings, refs);
+            collect_expr_names_and_refs(*hi, module, bindings, refs);
+            collect_expr_names_and_refs(*lo, module, bindings, refs);
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, value) in fields {
+                collect_expr_names_and_refs(*value, module, bindings, refs);
+            }
+        }
+        Expr::Query { source, stages } => {
+            collect_expr_names_and_refs(*source, module, bindings, refs);
+            for stage in stages {
+                bindings.push(module.arena.text.resolve(stage.lambda_param).to_string());
+                collect_expr_names_and_refs(stage.lambda_body, module, bindings, refs);
+            }
+        }
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::OkVal(None) => {}
+    }
+}
+
+fn introduces_errors(before: &DiagnosticBag, after: &DiagnosticBag) -> bool {
+    let mut existing = BTreeMap::<(String, String, String), usize>::new();
+    for diagnostic in before
+        .items()
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        *existing
+            .entry((
+                diagnostic.code.clone(),
+                diagnostic.category.clone(),
+                diagnostic.message.clone(),
+            ))
+            .or_default() += 1;
+    }
+    for diagnostic in after
+        .items()
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        let key = (
+            diagnostic.code.clone(),
+            diagnostic.category.clone(),
+            diagnostic.message.clone(),
+        );
+        let Some(count) = existing.get_mut(&key) else {
+            return true;
+        };
+        if *count == 0 {
+            return true;
+        }
+        *count -= 1;
+    }
+    false
+}
+
+static FIX_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn atomic_replace(path: &Path, expected_contents: &[u8], contents: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let initial_metadata = fs::symlink_metadata(path)?;
+    if initial_metadata.file_type().is_symlink() {
+        return Err(std::io::Error::other("refusing to replace a symbolic link"));
+    }
+    if !initial_metadata.is_file() {
+        return Err(std::io::Error::other("target is not a regular file"));
+    }
+    if fs::read(path)? != expected_contents {
+        return Err(std::io::Error::other(
+            "file changed after the fix plan was created",
+        ));
+    }
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let permissions = Some(initial_metadata.permissions());
+    let (temp_path, mut file) = loop {
+        let serial = FIX_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{file_name}.dekker-fix-{}-{serial}.tmp",
+            process::id()
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = (|| {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        if let Some(permissions) = permissions {
+            fs::set_permissions(&temp_path, permissions)?;
+        }
+        drop(file);
+        let current_metadata = fs::symlink_metadata(path)?;
+        if current_metadata.file_type().is_symlink() || !current_metadata.is_file() {
+            return Err(std::io::Error::other(
+                "target changed type while the fix was being prepared",
+            ));
+        }
+        if fs::read(path)? != expected_contents {
+            return Err(std::io::Error::other(
+                "file changed while the fix was being prepared",
+            ));
+        }
+        // The check and rename cannot be made atomic with portable safe Rust.
+        fs::rename(&temp_path, path)?;
+        if let Ok(directory) = fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
+fn apply_verified_fix(
+    path: &Path,
+    original: &str,
+    proposed: &str,
+    baseline: &DiagnosticBag,
+) -> Result<(), String> {
+    atomic_replace(path, original.as_bytes(), proposed.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let verification = (|| {
+        let written = fs::read_to_string(path).map_err(|error| error.to_string())?;
+        if written != proposed {
+            return Err("written contents do not match the planned output".to_string());
+        }
+        let written_diags = analyze_source(&written);
+        if introduces_errors(baseline, &written_diags) {
+            return Err("post-write compiler verification found new errors".to_string());
+        }
+        if fs::read_to_string(path).map_err(|error| error.to_string())? != written {
+            return Err("file changed during post-write compiler verification".to_string());
+        }
+        Ok(())
+    })();
+    if let Err(error) = verification {
+        return match atomic_replace(path, proposed.as_bytes(), original.as_bytes()) {
+            Ok(()) => Err(format!("{error}; original file was restored")),
+            Err(rollback) => Err(format!(
+                "{error}; rollback also failed ({rollback}); inspect `{}` immediately",
+                path.display()
+            )),
+        };
+    }
+    Ok(())
+}
+
+fn cmd_build(args: &[String]) {
+    let mut file: Option<&str> = None;
+    let mut out_path: Option<String> = None;
+    let mut header_path: Option<String> = None;
+    let mut proofs_path: Option<String> = None;
+    let mut emit_mode = "c23";
+    let mut no_line = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                i += 1;
+                if i < args.len() {
+                    out_path = Some(args[i].clone());
+                }
+            }
+            "--header" => {
+                i += 1;
+                if i < args.len() {
+                    header_path = Some(args[i].clone());
+                }
+            }
+            "--proofs" => {
+                i += 1;
+                if i < args.len() {
+                    proofs_path = Some(args[i].clone());
+                }
+            }
+            "--no-line" => no_line = true,
+            s if s.starts_with("--emit=") => {
+                emit_mode = &s["--emit=".len()..];
+            }
+            s if !s.starts_with('-') => {
+                file = Some(s);
+            }
+            other => {
+                eprintln!("error: unknown build flag `{}`", other);
+                process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    if !matches!(emit_mode, "c23" | "c-lib") {
+        eprintln!(
+            "error: Stage 0 (`dekker0`) supports `--emit=c23` and `--emit=c-lib` (Tier 1 direct machine code begins in Stage 1 `dekker1`); got `--emit={}`",
+            emit_mode
+        );
+        process::exit(2);
+    }
+
+    let Some(path) = file else {
+        eprintln!("error: `dekker0 build` requires a `.dk` file or `dekker.toml` package path");
+        process::exit(2);
+    };
+
+    let mut diags = DiagnosticBag::new();
+    let Some(target) = load_target(path, &mut diags) else {
+        eprint_diags(&diags, path);
+        process::exit(1);
+    };
+    let dir = lower_to_dir(&target.module, &mut diags);
+
+    if diags.has_errors() {
+        eprint_diags(&diags, &target.display_label);
+        process::exit(1);
+    }
+
+    let library_mode = emit_mode == "c-lib";
+    let opts = C23EmitOptions {
+        source_file: if no_line {
+            None
+        } else {
+            target.single_source_file.clone()
+        },
+        library_mode,
+    };
+    let c23 = emit_c23_with_options(&target.module, &dir, &opts);
+
+    let report = verify_module_with_mode(
+        &target.module,
+        &dir,
+        SolverBackend::Auto,
+        VerifyMode::Release,
+    );
+    let proofs = emit_verified_proofs_json_with_deps(
+        &target.module,
+        &dir,
+        &report,
+        &target.package_name,
+        &c23,
+        &target.deps,
+    );
+
+    if library_mode {
+        let header = emit_c_header(&target.module, &dir, &target.artifact_stem);
+        let resolved_header = header_path.or_else(|| {
+            out_path.as_deref().map(|p| {
+                Path::new(p)
+                    .with_extension("h")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        });
+        if let Some(h_file) = resolved_header {
+            write_output_file(&h_file, &header);
+            eprintln!(
+                "Wrote C ABI header to `{}` ({} bytes)",
+                h_file,
+                header.len()
+            );
+        } else {
+            println!(
+                "/* === PUBLIC C ABI HEADER ({}.h) === */",
+                target.artifact_stem
+            );
+            print!("{}", header);
+        }
+    }
+
+    if let Some(out_file) = out_path {
+        write_output_file(&out_file, &c23);
+        eprintln!("Wrote C23 output to `{}` ({} bytes)", out_file, c23.len());
+    } else {
+        print!("{}", c23);
+    }
+
+    if let Some(p_file) = proofs_path {
+        write_output_file(&p_file, &proofs);
+        eprintln!(
+            "Wrote SMT-verified proof manifest to `{}` (status: {}, deps: {})",
+            p_file,
+            report.overall_status(),
+            target.deps.len()
+        );
+    }
+
+    if report.has_failures() {
+        eprintln!(
+            "warning: `{}` built, but formal verification status is {} (use `dekker0 prove` for the fail-closed report)",
+            target.display_label,
+            report.overall_status()
+        );
+    }
+}
+
+fn write_output_file(path: &str, contents: &str) {
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    if let Err(err) = fs::write(path, contents) {
+        eprintln!("error: failed to write `{}`: {}", path, err);
+        process::exit(1);
+    }
+}
+
+fn cmd_run(args: &[String]) {
+    let exit_code = cmd_run_inner(args);
+    process::exit(exit_code);
+}
+
+fn cmd_run_inner(args: &[String]) -> i32 {
+    let mut file: Option<&str> = None;
+    let mut cc_override: Option<String> = None;
+    let mut runtime_dir_override: Option<PathBuf> = None;
+    let mut build_dir_override: Option<PathBuf> = None;
+    let mut no_line = false;
+    let mut program_args: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--" {
+            program_args.extend(args[i + 1..].iter().cloned());
+            break;
+        }
+        match args[i].as_str() {
+            "--cc" => {
+                i += 1;
+                if i < args.len() {
+                    cc_override = Some(args[i].clone());
+                }
+            }
+            "--runtime-dir" => {
+                i += 1;
+                if i < args.len() {
+                    runtime_dir_override = Some(PathBuf::from(&args[i]));
+                }
+            }
+            "--build-dir" => {
+                i += 1;
+                if i < args.len() {
+                    build_dir_override = Some(PathBuf::from(&args[i]));
+                }
+            }
+            "--no-line" => no_line = true,
+            s if !s.starts_with('-') => {
+                file = Some(s);
+            }
+            other => {
+                eprintln!("error: unknown run flag `{}`", other);
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let Some(path) = file else {
+        eprintln!("error: `dekker0 run` requires a `.dk` file or `dekker.toml` package path");
+        return 2;
+    };
+
+    let mut diags = DiagnosticBag::new();
+    let Some(target) = load_target(path, &mut diags) else {
+        eprint_diags(&diags, path);
+        return 1;
+    };
+    let dir = lower_to_dir(&target.module, &mut diags);
+    if diags.has_errors() {
+        eprint_diags(&diags, &target.display_label);
+        return 1;
+    }
+    if !dir.fn_index.contains_key("Main") {
+        eprintln!(
+            "error: `{}` does not define an entry point `Main()`",
+            target.display_label
+        );
+        return 1;
+    }
+
+    let opts = C23EmitOptions {
+        source_file: if no_line {
+            None
+        } else {
+            target.single_source_file.clone()
+        },
+        library_mode: false,
+    };
+    let c23 = emit_c23_with_options(&target.module, &dir, &opts);
+    let stem = &target.artifact_stem;
+
+    let run_dir = match RunBuildDir::resolve(build_dir_override) {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("error: {}", err);
+            return 1;
+        }
+    };
+    let build_dir = run_dir.path();
+
+    let c_path = build_dir.join(format!("{}.c", stem));
+    let bin_name = if cfg!(windows) {
+        format!("{}.exe", stem)
+    } else {
+        stem.to_string()
+    };
+    let bin_path = build_dir.join(bin_name);
+    let proofs_path = build_dir.join(format!("{}.proofs.json", stem));
+
+    if let Err(err) = run_dir.write_artifact(&c_path, c23.as_bytes()) {
+        eprintln!("error: failed to write `{}`: {}", c_path.display(), err);
+        return 1;
+    }
+    let report =
+        verify_module_with_mode(&target.module, &dir, SolverBackend::Auto, VerifyMode::Dev);
+    let proofs = emit_verified_proofs_json_with_deps(
+        &target.module,
+        &dir,
+        &report,
+        &target.package_name,
+        &c23,
+        &target.deps,
+    );
+    if let Err(err) = run_dir.write_artifact(&proofs_path, proofs.as_bytes()) {
+        eprintln!(
+            "error: failed to write `{}`: {}",
+            proofs_path.display(),
+            err
+        );
+        return 1;
+    }
+
+    let runtime_dir = runtime_dir_override.unwrap_or_else(locate_runtime_dir);
+    let cc = cc_override.unwrap_or_else(detect_c_compiler);
+
+    let is_msvc = Path::new(&cc)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("cl") || n.eq_ignore_ascii_case("cl.exe"));
+
+    let mut cmd = Command::new(&cc);
+    if is_msvc {
+        let obj_path = build_dir.join(format!("{}.obj", stem));
+        cmd.arg("/nologo")
+            .arg("/std:c11")
+            .arg("/O2")
+            .arg("/W4")
+            .arg(format!("/I{}", runtime_dir.display()))
+            .arg(&c_path)
+            .arg(format!("/Fo:{}", obj_path.display()))
+            .arg(format!("/Fe:{}", bin_path.display()));
+    } else {
+        cmd.arg("-std=c11")
+            .arg("-O2")
+            .arg("-Wall")
+            .arg("-Wextra")
+            .arg("-Wpedantic")
+            .args(if cfg!(unix) { &["-pthread"][..] } else { &[] })
+            .arg("-I")
+            .arg(&runtime_dir)
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&bin_path);
+    }
+
+    eprintln!(
+        "Compiling `{}` via `{}` (runtime: `{}`)...",
+        c_path.display(),
+        cc,
+        runtime_dir.display()
+    );
+    let status = match cmd.status() {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!(
+                "error: failed to invoke C compiler `{}`: {} (hint: pass `--cc <clang|gcc|cl>`)",
+                cc, err
+            );
+            return 1;
+        }
+    };
+    if !status.success() {
+        eprintln!("error: C23 compilation failed with status {}", status);
+        return 1;
+    }
+
+    eprintln!("Running `{}`...\n", bin_path.display());
+    let run_status = match Command::new(&bin_path).args(&program_args).status() {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: failed to run `{}`: {}", bin_path.display(), err);
+            return 1;
+        }
+    };
+    run_status.code().unwrap_or(1)
+}
+
+static RUN_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+const RUN_DIR_MAX_ATTEMPTS: usize = 64;
+
+/// RAII build directory handle for `dekker0 run`.
+///
+/// Uses a freshly created private per-run directory under `env::temp_dir()` by default
+/// (cleaned up automatically on drop), or preserves an explicit caller-provided directory
+/// from `--build-dir` / `DEKKER_BUILD_DIR`.
+struct RunBuildDir {
+    path: PathBuf,
+    cleanup: bool,
+}
+
+impl RunBuildDir {
+    fn resolve(build_dir_override: Option<PathBuf>) -> std::io::Result<Self> {
+        let env_dir = env::var("DEKKER_BUILD_DIR").ok();
+        Self::resolve_with_env(build_dir_override, env_dir.as_deref())
+    }
+
+    fn resolve_with_env(
+        build_dir_override: Option<PathBuf>,
+        env_build_dir: Option<&str>,
+    ) -> std::io::Result<Self> {
+        let explicit = build_dir_override.or_else(|| {
+            env_build_dir
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        });
+        if let Some(dir) = explicit {
+            fs::create_dir_all(&dir).map_err(|err| {
+                std::io::Error::new(
+                    err.kind(),
+                    format!(
+                        "failed to create build directory `{}`: {}",
+                        dir.display(),
+                        err
+                    ),
+                )
+            })?;
+            return Ok(Self {
+                path: dir,
+                cleanup: false,
+            });
+        }
+        Self::create_private_in(&env::temp_dir())
+    }
+
+    fn create_private_in(base_dir: &Path) -> std::io::Result<Self> {
+        let pid = process::id();
+        Self::create_private_with_names(base_dir, |_| {
+            let counter = RUN_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            format!("dekker0-run-{pid}-{counter}-{nanos}")
+        })
+    }
+
+    fn create_private_with_names<F>(base_dir: &Path, mut next_name: F) -> std::io::Result<Self>
+    where
+        F: FnMut(usize) -> String,
+    {
+        let builder = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut b = fs::DirBuilder::new();
+                b.mode(0o700);
+                b
+            }
+            #[cfg(not(unix))]
+            {
+                fs::DirBuilder::new()
+            }
+        };
+        for attempt in 0..RUN_DIR_MAX_ATTEMPTS {
+            let candidate = base_dir.join(next_name(attempt));
+            match builder.create(&candidate) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path: candidate,
+                        cleanup: true,
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(std::io::Error::new(
+                        err.kind(),
+                        format!(
+                            "failed to create private run directory `{}`: {}",
+                            candidate.display(),
+                            err
+                        ),
+                    ));
+                }
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "failed to create unique private run directory under `{}` after {} attempts",
+                base_dir.display(),
+                RUN_DIR_MAX_ATTEMPTS
+            ),
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn write_artifact(&self, path: &Path, contents: &[u8]) -> std::io::Result<()> {
+        if self.cleanup {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            file.write_all(contents)
+        } else {
+            match fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(std::io::Error::other(format!(
+                            "refusing to write through symbolic link `{}`",
+                            path.display()
+                        )));
+                    }
+                    if !meta.is_file() {
+                        return Err(std::io::Error::other(format!(
+                            "refusing to overwrite non-regular file `{}`",
+                            path.display()
+                        )));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+            fs::write(path, contents)
+        }
+    }
+
+    fn cleanup_now(&mut self) {
+        if self.cleanup {
+            self.cleanup = false;
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+impl Drop for RunBuildDir {
+    fn drop(&mut self) {
+        self.cleanup_now();
+    }
+}
+
+fn locate_runtime_dir() -> PathBuf {
+    for p in [
+        PathBuf::from("../poc"),
+        PathBuf::from("poc"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../poc"),
+    ] {
+        if p.join("dekker_region.h").exists() {
+            return p;
+        }
+    }
+    PathBuf::from("../poc")
+}
+
+fn detect_c_compiler() -> String {
+    if let Ok(env_cc) = env::var("CC") {
+        if !env_cc.trim().is_empty() {
+            return env_cc;
+        }
+    }
+    for candidate in ["clang", "gcc", "cc", "cl"] {
+        if Command::new(candidate)
+            .arg("--version")
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::null())
+            .status()
+            .is_ok()
+        {
+            return candidate.to_string();
+        }
+    }
+    if cfg!(windows) {
+        for path in [
+            r"C:\Program Files\LLVM\bin\clang.exe",
+            r"C:\Program Files (x86)\LLVM\bin\clang.exe",
+            r"C:\msys64\ucrt64\bin\gcc.exe",
+            r"C:\msys64\mingw64\bin\gcc.exe",
+        ] {
+            if Path::new(path).exists() {
+                return path.to_string();
+            }
+        }
+    }
+    "clang".to_string()
+}
+
+fn cmd_prove(args: &[String]) {
+    let mut file: Option<&str> = None;
+    let mut json_mode = false;
+    let mut emit_smt_dir: Option<PathBuf> = None;
+    let mut backend = SolverBackend::Auto;
+    let mut mode = VerifyMode::Release;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json_mode = true,
+            "--emit-smt" => {
+                i += 1;
+                if i < args.len() {
+                    emit_smt_dir = Some(PathBuf::from(&args[i]));
+                }
+            }
+            "--solver=auto" => backend = SolverBackend::Auto,
+            "--solver=builtin" => backend = SolverBackend::Builtin,
+            "--solver=z3" => backend = SolverBackend::Z3,
+            "--mode=dev" => mode = VerifyMode::Dev,
+            "--mode=release" => mode = VerifyMode::Release,
+            s if s.starts_with('-') => {
+                eprintln!("error: unknown prove flag `{}`", s);
+                process::exit(2);
+            }
+            s => file = Some(s),
+        }
+        i += 1;
+    }
+
+    let Some(path) = file else {
+        eprintln!("error: `dekker0 prove` requires a `.dk` file or `dekker.toml` package path");
+        process::exit(2);
+    };
+
+    let mut diags = DiagnosticBag::new();
+    let Some(target) = load_target(path, &mut diags) else {
+        if json_mode {
+            print!("{}", diags.to_json(path));
+        } else {
+            eprint_diags(&diags, path);
+        }
+        process::exit(1);
+    };
+    let dir = lower_to_dir(&target.module, &mut diags);
+    if diags.has_errors() {
+        if json_mode {
+            print!("{}", diags.to_json(&target.display_label));
+        } else {
+            eprint_diags(&diags, &target.display_label);
+        }
+        process::exit(1);
+    }
+
+    let report = verify_module_with_mode(&target.module, &dir, backend, mode);
+
+    if let Some(smt_dir) = emit_smt_dir {
+        if let Err(err) = fs::create_dir_all(&smt_dir) {
+            eprintln!(
+                "error: failed to create SMT output directory `{}`: {}",
+                smt_dir.display(),
+                err
+            );
+            process::exit(1);
+        }
+        for ob in &report.obligations {
+            let safe_sub = ob.subject.replace('.', "_");
+            let fname = format!(
+                "{}_{}_{}.smt2",
+                ob.id.to_ascii_lowercase(),
+                safe_sub,
+                ob.kind
+            );
+            let out_p = smt_dir.join(fname);
+            if let Err(err) = fs::write(&out_p, &ob.smt2_script) {
+                eprintln!("error: failed to write `{}`: {}", out_p.display(), err);
+                process::exit(1);
+            }
+        }
+        eprintln!(
+            "Wrote {} SMT-LIB2 verification script(s) to `{}`",
+            report.obligations.len(),
+            smt_dir.display()
+        );
+    }
+
+    if json_mode {
+        print!("{}", report.to_json(&target.display_label));
+    } else {
+        print!(
+            "{}",
+            render_prove_human(&report, &target.display_label, &target.module)
+        );
+    }
+
+    if report.has_failures() {
+        process::exit(1);
+    }
+}
+
+fn cmd_fmt(args: &[String]) {
+    let mut raw_targets: Vec<&str> = Vec::new();
+    let mut check_only = false;
+    let mut to_stdout = false;
+    for arg in args {
+        match arg.as_str() {
+            "--check" => check_only = true,
+            "--stdout" => to_stdout = true,
+            s if s.starts_with('-') => {
+                eprintln!("error: unknown fmt flag `{}`", s);
+                process::exit(2);
+            }
+            s => raw_targets.push(s),
+        }
+    }
+    if raw_targets.is_empty() {
+        eprintln!("error: `dekker0 fmt` requires at least one `.dk` file or `dekker.toml` path");
+        process::exit(2);
+    }
+
+    // Expand any `dekker.toml` or package directory into its `.dk` module files
+    let mut files: Vec<String> = Vec::new();
+    for target in raw_targets {
+        if let Some(manifest_path) = resolve_manifest_path(Path::new(target)) {
+            let mut diags = DiagnosticBag::new();
+            let Some(pkg) = load_package(&manifest_path, &mut diags) else {
+                eprint_diags(&diags, target);
+                process::exit(1);
+            };
+            for mf in pkg.module_files {
+                files.push(mf.to_string_lossy().into_owned());
+            }
+        } else {
+            files.push(target.to_string());
+        }
+    }
+
+    let mut needs_fmt = false;
+    for path in &files {
+        let source = read_source(path);
+        let normalized_in = source.replace("\r\n", "\n");
+        let formatted = match format_source(&normalized_in) {
+            Ok(out) => out,
+            Err(diags) => {
+                eprint_diags(&diags, path);
+                process::exit(1);
+            }
+        };
+
+        if to_stdout {
+            print!("{}", formatted);
+        } else if check_only {
+            if source != formatted {
+                eprintln!("Needs formatting: `{}` (run `dekker0 fmt {}`)", path, path);
+                needs_fmt = true;
+            } else {
+                println!("OK (formatted): `{}`", path);
+            }
+        } else if source != formatted {
+            if let Err(err) = fs::write(path, &formatted) {
+                eprintln!("error: failed to write `{}`: {}", path, err);
+                process::exit(1);
+            }
+            println!("Formatted `{}`", path);
+        } else {
+            println!("Unchanged `{}`", path);
+        }
+    }
+
+    if check_only && needs_fmt {
+        process::exit(1);
+    }
+}
+
+fn cmd_doc(args: &[String]) {
+    let mut target_arg: Option<&str> = None;
+    let mut out_arg: Option<String> = None;
+    let mut format = "html";
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                i += 1;
+                if i < args.len() {
+                    out_arg = Some(args[i].clone());
+                }
+            }
+            s if s.starts_with("--format=") => {
+                format = &s["--format=".len()..];
+            }
+            s if !s.starts_with('-') => {
+                target_arg = Some(s);
+            }
+            other => {
+                eprintln!("error: unknown doc flag `{}`", other);
+                process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    if !matches!(format, "html" | "md") {
+        eprintln!(
+            "error: unsupported `--format={}` (expected `html` or `md`)",
+            format
+        );
+        process::exit(2);
+    }
+
+    let Some(path) = target_arg else {
+        eprintln!("error: `dekker0 doc` requires a `.dk` file or `dekker.toml` package path");
+        process::exit(2);
+    };
+
+    let mut diags = DiagnosticBag::new();
+    let p = Path::new(path);
+    let (pkg_title, stem, entries) = if let Some(manifest_path) = resolve_manifest_path(p) {
+        let Some(pkg) = load_package(&manifest_path, &mut diags) else {
+            eprint_diags(&diags, path);
+            process::exit(1);
+        };
+        let title = format!(
+            "{} v{}",
+            pkg.manifest.package.name, pkg.manifest.package.version
+        );
+        let st = sanitize_stem(&pkg.manifest.package.name);
+        let mut mods = Vec::with_capacity(pkg.module_files.len());
+        for mf in &pkg.module_files {
+            let mf_str = mf.to_string_lossy().into_owned();
+            let src = read_source(&mf_str);
+            let parsed = parse_module(&src, &mut diags);
+            let lowered = lower_to_dir(&parsed, &mut diags);
+            mods.push((mf_str, src, parsed, lowered));
+        }
+        (title, st, mods)
+    } else {
+        let src = read_source(path);
+        let parsed = parse_module(&src, &mut diags);
+        let lowered = lower_to_dir(&parsed, &mut diags);
+        let st = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("dekker_doc")
+            .to_string();
+        (
+            lowered.namespace.clone(),
+            st,
+            vec![(path.to_string(), src, parsed, lowered)],
+        )
+    };
+
+    if diags.has_errors() {
+        eprint_diags(&diags, path);
+        process::exit(1);
+    }
+
+    let doc_mods: Vec<DocSourceModule<'_>> = entries
+        .iter()
+        .map(|(fp, src, m, d)| DocSourceModule {
+            file_path: fp.clone(),
+            source: src.as_str(),
+            module: m,
+            dir: d,
+        })
+        .collect();
+
+    let bundle = generate_docs(&pkg_title, &doc_mods);
+
+    if format == "md" {
+        let out_path = out_arg.unwrap_or_else(|| format!("target/doc/{}.md", stem));
+        let op = Path::new(&out_path);
+        if let Some(parent) = op.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if let Err(err) = fs::write(op, &bundle.markdown) {
+            eprintln!("error: failed to write `{}`: {}", out_path, err);
+            process::exit(1);
+        }
+        println!(
+            "Generated Markdown docs -> `{}` ({} module(s), {} documented item(s))",
+            out_path,
+            entries.len(),
+            bundle.item_count
+        );
+    } else {
+        let out_str = out_arg.unwrap_or_else(|| format!("target/doc/{}", stem));
+        let op = Path::new(&out_str);
+        if op.extension().and_then(|e| e.to_str()) == Some("html") {
+            if let Some(parent) = op.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            if let Err(err) = fs::write(op, &bundle.index_html) {
+                eprintln!("error: failed to write `{}`: {}", out_str, err);
+                process::exit(1);
+            }
+            println!(
+                "Generated HTML docs -> `{}` ({} module(s), {} documented item(s))",
+                out_str,
+                entries.len(),
+                bundle.item_count
+            );
+        } else {
+            if let Err(err) = fs::create_dir_all(op) {
+                eprintln!("error: failed to create `{}`: {}", out_str, err);
+                process::exit(1);
+            }
+            let idx_path = op.join("index.html");
+            let search_path = op.join("search-index.json");
+            if let Err(err) = fs::write(&idx_path, &bundle.index_html) {
+                eprintln!("error: failed to write `{}`: {}", idx_path.display(), err);
+                process::exit(1);
+            }
+            if let Err(err) = fs::write(&search_path, &bundle.search_index_json) {
+                eprintln!(
+                    "error: failed to write `{}`: {}",
+                    search_path.display(),
+                    err
+                );
+                process::exit(1);
+            }
+            println!(
+                "Generated HTML docs -> `{}` + `search-index.json` ({} module(s), {} documented item(s))",
+                idx_path.display(),
+                entries.len(),
+                bundle.item_count
+            );
+        }
+    }
+}
+
+fn cmd_context(args: &[String]) {
+    let Some(path) = args.first() else {
+        eprintln!("error: `dekker0 context` requires a `.dk` file or `dekker.toml` package path");
+        process::exit(2);
+    };
+    let mut diags = DiagnosticBag::new();
+    let Some(target) = load_target(path, &mut diags) else {
+        eprint_diags(&diags, path);
+        process::exit(1);
+    };
+    let dir = lower_to_dir(&target.module, &mut diags);
+    if diags.has_errors() {
+        eprint_diags(&diags, &target.display_label);
+        process::exit(1);
+    }
+    print!("{}", emit_context_skeleton(&target.module, &dir));
+}
+
+fn cmd_spec(args: &[String]) {
+    if !args.iter().any(|a| a == "--agent") {
+        println!("{}", VERSION);
+        println!("Run `dekker0 spec --agent` or inspect `AGENTS.dekker.md` and `docs/dekker-v0.1-spec.md`.");
+        return;
+    }
+
+    let mut action = None;
+    let mut path = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--agent" => {}
+            "--write" | "--check" => {
+                if action.is_some() {
+                    eprintln!("error: `--write` and `--check` are mutually exclusive");
+                    process::exit(2);
+                }
+                action = Some(args[i].as_str());
+                if args.get(i + 1).is_some_and(|arg| !arg.starts_with("--")) {
+                    i += 1;
+                    path = Some(PathBuf::from(&args[i]));
+                }
+            }
+            other => {
+                eprintln!("error: unknown `dekker0 spec` option `{other}`");
+                process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    let generated = generate_agent_primer();
+    match action {
+        Some("--write") => {
+            let path = path.unwrap_or_else(default_agent_path);
+            if let Err(err) = fs::write(&path, generated.as_bytes()) {
+                eprintln!("error: failed to write `{}`: {err}", path.display());
+                process::exit(1);
+            }
+            println!("Generated `{}` ({} bytes)", path.display(), generated.len());
+        }
+        Some("--check") => {
+            let path = path.unwrap_or_else(default_agent_path);
+            let actual = match fs::read(&path) {
+                Ok(actual) => actual,
+                Err(err) => {
+                    eprintln!("error: failed to read `{}`: {err}", path.display());
+                    process::exit(1);
+                }
+            };
+            if let Err(err) = check_agent_primer(&actual, generated.as_bytes()) {
+                eprintln!("error: {}: {}", path.display(), err);
+                process::exit(1);
+            }
+            let estimate = agent_token_estimate(&generated);
+            println!(
+                "`{}` matches generated primer ({} words, ≤{} estimated tokens)",
+                path.display(),
+                estimate.words,
+                estimate.upper_bound
+            );
+        }
+        _ => print!("{generated}"),
+    }
+}
+
+fn default_agent_path() -> PathBuf {
+    PathBuf::from("../AGENTS.dekker.md")
+}
+
+struct AgentTokenEstimate {
+    words: usize,
+    upper_bound: usize,
+}
+
+fn agent_token_estimate(text: &str) -> AgentTokenEstimate {
+    let words = text.split_whitespace().count();
+    let word_bound = words.saturating_mul(135).saturating_add(99) / 100;
+    let byte_bound = text.len().saturating_add(3) / 4;
+    AgentTokenEstimate {
+        words,
+        upper_bound: word_bound.max(byte_bound),
+    }
+}
+
+fn check_agent_primer(actual: &[u8], generated: &[u8]) -> Result<(), String> {
+    let generated_text =
+        std::str::from_utf8(generated).map_err(|_| "generated primer is not UTF-8".to_string())?;
+    let estimate = agent_token_estimate(generated_text);
+    if estimate.upper_bound >= AGENT_TOKEN_LIMIT {
+        return Err(format!(
+            "generated primer is over the strict {AGENT_TOKEN_LIMIT}-token budget ({} words, ≤{} estimated tokens)",
+            estimate.words, estimate.upper_bound
+        ));
+    }
+    if actual != generated {
+        return Err("file differs from `dekker0 spec --agent` output".to_string());
+    }
+    Ok(())
+}
+
+fn generate_agent_primer() -> String {
+    let mut out = String::new();
+    out.push_str(
+        "# AGENTS.dekker.md — Generated Dekker Core Primer\n\n\
+         > Generated by `dekker0 spec --agent` from the compiler's lexer, type-checker, \
+         diagnostic, and policy reference tables. Regenerate with `dekker0 spec --agent --write`.\n\n\
+         ## Core model\n\n\
+         Dekker is a statically compiled systems language. Persistent data uses typed `region` \
+         storage; there is no ad-hoc global heap, null, exceptions, implicit allocation, or \
+         ambient authority. `columns` + `include` describe shared structure, and static \
+         `interface` + `implement` provide behavior. Keep canonical source formatted and verify \
+         changes with `check`, `fmt`, and `prove`.\n\n\
+         1. **Memory:** use typed `region` slabs or lexical `Arena.Scratch`; do not use `new`, \
+         `malloc`, or `free`.\n\
+         2. **Optional values:** use `T?`, `none`, `??`, and `is some`; never use `null`.\n\
+         3. **Errors:** use `T ! E`, propagate with `?`, and inspect with `is ok` / `is err`; \
+         there is no exception unwinding.\n\
+         4. **Effects:** declare required `[Capability(...)]`; `[ModulePolicy]` and `dekker.toml` \
+         restrict authority.\n\
+         5. **Arithmetic:** checked operations require proof or trap; use `+%`/`-%`/`*%` for \
+         wrapping and `+|`/`-|`/`*|` for saturation.\n\
+         6. **Verification:** `dekker prove --mode=dev` permits checked runtime traps; \
+         `--mode=release` fails closed on unproved obligations.\n\n\
+         ## Core syntax\n\n\
+         ```ebnf\n\
+         Module       ::= Policy? \"namespace\" Name \";\" Using* Declaration* ;\n\
+         Policy       ::= \"[ModulePolicy(\" PolicyEntry (\",\" PolicyEntry)* \")]\" ;\n\
+         Declaration ::= TypeDecl | RegionDecl | InterfaceDecl | ImplementDecl | Function | Claim ;\n\
+         TypeDecl     ::= \"struct\" Name \"{\" Field* \"}\" | \"columns\" Name \"{\" Field* \"}\" ;\n\
+         RegionDecl   ::= \"region\" Name \"[\" Expr \"]\" \"{\" (Field | \"include\" Name \";\")* \"}\" ;\n\
+         InterfaceDecl::= \"interface\" Name \"{\" FunctionSignature* \"}\" ;\n\
+         ImplementDecl::= \"implement\" Name \"for\" Type \"{\" Function* \"}\" ;\n\
+         Function     ::= Attr* Type (\"!\" Type)? Name \"(\" Params? \")\" Contracts? Block ;\n\
+         Optional     ::= Type \"?\" ;\n\
+         Result       ::= Type \"!\" Type ;\n\
+         Claim        ::= \"claim\" String \"{\" \"verify\" Name \"(\" Args? \");\"* \"}\" ;\n\
+         ```\n\n\
+         Expression examples: `T? value = none;`, `value ?? fallback`, `value is some var x`, \
+         `return ok;`, and `return err ErrorKind;`. Use braces on control flow and terminate \
+         declarations/statements with `;`.\n\n\
+         ## Live lexer keywords\n\n\
+         ```text\n",
+    );
+    for (index, (keyword, _)) in AGENT_KEYWORDS.iter().enumerate() {
+        if index > 0 && index % 10 == 0 {
+            out.push('\n');
+        } else if index > 0 {
+            out.push(' ');
+        }
+        out.push_str(keyword);
+    }
+    out.push_str(
+        "\n```\n\n\
+         ## Builtin function signatures\n\n\
+         These names, arities, and return types are the type-checker's current builtin table.\n\n\
+         | Builtin | Arity | Returns |\n|---|---:|---|\n",
+    );
+    for (name, arity, result) in AGENT_BUILTINS {
+        let _ = writeln!(out, "| `{name}` | {arity} | `{result}` |");
+    }
+    out.push_str("\n## Module policy keys\n\n| Key | Effect |\n|---|---|\n");
+    for (key, description) in AGENT_POLICY_KEYS {
+        let _ = writeln!(out, "| `{key}` | {description} |");
+    }
+    out.push_str(
+        "\n## Migration and type-check diagnostics\n\n\
+         Guidance below is emitted by the compiler's diagnostic repair table. Keep codes \
+         verbatim when reporting failures.\n\n| Code | Compiler guidance |\n|---|---|\n",
+    );
+    for (prefix, first, last) in [("DK-T", 1, 10), ("DK-E", 301, 309)] {
+        for number in first..=last {
+            let code = format!("{prefix}{number:03}");
+            let help = agent_diagnostic_help(&code)
+                .expect("required agent diagnostic must exist in the compiler table")
+                .replace('|', "\\|");
+            let _ = writeln!(out, "| `{code}` | {help} |");
+        }
+    }
+    out.push_str(
+        "\n## Tool workflow\n\n\
+         - `dekker check <file.dk|dekker.toml>` — parse and type-check.\n\
+         - `dekker fmt <file.dk>` / `dekker fmt --check <file.dk>` — format or verify canonical form.\n\
+         - `dekker doc <file.dk|dekker.toml>` — generate Markdown or HTML docs from doc comments.\n\
+         - `dekker prove <file.dk|dekker.toml> [--mode=dev|release]` — verify proof obligations.\n\
+         - `dekker0 spec --agent --write [path]` — regenerate this primer.\n\
+         - `dekker0 spec --agent --check [path]` — check byte-for-byte drift and token budget.\n",
+    );
+    out
+}
+
+fn render_prove_human(report: &VerificationReport, label: &str, module: &Module) -> String {
+    if !report.has_failures() && !report.has_unimplemented() {
+        return report.to_human(label);
+    }
+
+    let owned = load_diag_sources(label);
+    let refs: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+
+    let mut out = String::new();
+    for ob in &report.obligations {
+        if !matches!(ob.status, ProofStatus::Failed | ProofStatus::Unimplemented) {
+            continue;
+        }
+        let (span, claim_name) = locate_obligation(module, &ob.subject, &ob.description);
+        let mut message = format!(
+            "proof {} for `{}`: {}",
+            ob.status.as_str().to_ascii_lowercase(),
+            ob.subject,
+            ob.description
+        );
+        if let Some(claim) = &claim_name {
+            message = format!(
+                "claim `{claim}` failed for `{}`: {}",
+                ob.subject, ob.description
+            );
+        }
+
+        let mut bag = DiagnosticBag::new();
+        bag.push(Diagnostic {
+            code: "DK-P001".to_string(),
+            severity: if ob.status == ProofStatus::Failed {
+                Severity::Error
+            } else {
+                Severity::Warning
+            },
+            category: "proof".to_string(),
+            message,
+            span,
+            hint: Some(prove_help(&ob.kind).to_string()),
+            repair_options: vec![prove_repair(&ob.kind, &ob.subject)],
+            ebnf_hint: None,
+        });
+        let rendered = if refs.is_empty() {
+            bag.to_human_with_source(label, None)
+        } else {
+            bag.to_human_with_sources(label, &refs)
+        };
+        let trimmed = rendered.trim_end();
+        out.push_str(trimmed);
+        out.push('\n');
+        out.push_str(&format!("   = note: obligation {} ({})\n", ob.id, ob.kind));
+        if let Some(cex) = &ob.counterexample {
+            out.push_str(&format!("   = note: counterexample: {cex}\n"));
+        }
+        out.push('\n');
+    }
+
+    out.push_str(&format!(
+        "Status: {} [mode={}] | ast_sha256={}\n",
+        report.overall_status(),
+        report.mode.as_str(),
+        &report.ast_sha256[..16.min(report.ast_sha256.len())]
+    ));
+    out
+}
+
+fn locate_obligation(module: &Module, subject: &str, description: &str) -> (Span, Option<String>) {
+    if let Some(func) = module.functions.iter().find(|f| f.name == subject) {
+        return (func.span, claim_for_subject(module, subject, description));
+    }
+    let method = subject.rsplit('.').next().unwrap_or(subject);
+    for imp in &module.implements {
+        if let Some(found) = imp.methods.iter().find(|m| m.name == method) {
+            if subject == format!("{}.{}", imp.target_ty, found.name) || subject == found.name {
+                return (found.span, claim_for_subject(module, subject, description));
+            }
+        }
+    }
+    if let Some(claim) = module.claims.iter().find(|c| {
+        c.description == description
+            || c.description.contains(subject)
+            || description.contains(&c.description)
+    }) {
+        return (claim.span, Some(claim.description.clone()));
+    }
+    if let Some(claim) = module.claims.iter().find(|c| {
+        c.verifies
+            .iter()
+            .any(|v| v.args.contains(subject) || v.args.contains(method))
+    }) {
+        return (claim.span, Some(claim.description.clone()));
+    }
+    (
+        Span::new(0, 0, 1, 1),
+        claim_for_subject(module, subject, description),
+    )
+}
+
+fn claim_for_subject(module: &Module, subject: &str, description: &str) -> Option<String> {
+    module.claims.iter().find_map(|c| {
+        if c.description == description
+            || c.verifies
+                .iter()
+                .any(|v| v.args.contains(subject) || description.contains(&c.description))
+        {
+            Some(c.description.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn prove_help(kind: &str) -> &'static str {
+    match kind {
+        "underflow_guard" => {
+            "guard the subtraction so the left-hand side cannot be smaller than the right-hand side"
+        }
+        "overflow_guard" => "guard the addition so the result cannot exceed the integer maximum",
+        "ensures_conservation" => {
+            "restore the conserved column sum, or weaken the `ensures` clause"
+        }
+        "ensures_non_negative" | "ensures" => "make the postcondition hold on every return path",
+        "requires" => {
+            "callers must establish the precondition, or the function must handle the failing case"
+        }
+        "policy_claim" => "enable the missing `[ModulePolicy]` flags named by the claim",
+        "static_proof_claim" => {
+            "prove every obligation of the named function, or mark the body `todo;`"
+        }
+        "todo_hole" => "replace `todo;` with an implementation that satisfies the contracts",
+        _ => "inspect the obligation and add the missing guard, contract, or policy flag",
+    }
+}
+
+fn prove_repair(kind: &str, subject: &str) -> String {
+    match kind {
+        "underflow_guard" => format!("if (lhs >= rhs) {{ /* subtract in `{subject}` */ }}"),
+        "overflow_guard" => format!("if (lhs <= MAX - rhs) {{ /* add in `{subject}` */ }}"),
+        "ensures_conservation" => {
+            "keep the column sum unchanged, or fix the `ensures` clause".into()
+        }
+        "policy_claim" => {
+            "set Deterministic = true and NoDynamicGrowth = true in `[ModulePolicy]`".into()
+        }
+        "todo_hole" => format!("replace `todo;` in `{subject}` with a complete body"),
+        _ => format!("repair `{subject}` so obligation `{kind}` holds"),
+    }
+}
+
+#[cfg(test)]
+mod agent_spec_tests {
+    use super::*;
+
+    #[test]
+    fn committed_agent_primer_matches_generation_and_budget() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../AGENTS.dekker.md");
+        let committed = fs::read(path).expect("committed AGENTS.dekker.md");
+        check_agent_primer(&committed, generate_agent_primer().as_bytes())
+            .expect("committed primer must be current and within budget");
+    }
+
+    #[cfg(test)]
+    mod inspect_fix_tests {
+        use super::*;
+
+        fn naming_diagnostics(source: &str) -> DiagnosticBag {
+            analyze_source(source)
+        }
+
+        fn fixture_path(label: &str) -> PathBuf {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+                ".{label}-{}-{}.dk",
+                process::id(),
+                FIX_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ))
+        }
+
+        #[test]
+        fn safely_renames_parameter_declaration_and_resolved_uses() {
+            let source = "namespace Demo;\nvoid Run(u32 BadParam) { u32 BadLocal = BadParam; }\n";
+            let diags = naming_diagnostics(source);
+            let (fixed, renames, skipped) = plan_safe_renames(source, &diags, "test.dk");
+            assert!(skipped.is_empty(), "{skipped:?}");
+            assert_eq!(renames.len(), 2);
+            assert!(renames.contains(&("BadParam".to_string(), "badParam".to_string())));
+            assert!(renames.contains(&("BadLocal".to_string(), "badLocal".to_string())));
+            assert!(fixed.contains("u32 badParam"));
+            assert!(fixed.contains("u32 badLocal = badParam;"));
+            assert!(fixed.contains("= badParam;"));
+            assert!(!introduces_errors(&diags, &analyze_source(&fixed)));
+        }
+
+        #[test]
+        fn refuses_rename_when_suggestion_collides_or_binding_is_shadowed() {
+            let collision = "namespace Demo;\nvoid Run(u32 BadParam, u32 badParam) { u32 result = BadParam; }\n";
+            let collision_diags = naming_diagnostics(collision);
+            let (unchanged, renames, skipped) =
+                plan_safe_renames(collision, &collision_diags, "collision.dk");
+            assert_eq!(unchanged, collision);
+            assert!(renames.is_empty());
+            assert!(skipped.iter().any(|(name, _)| name == "BadParam"));
+
+            let shadowed = "namespace Demo;\nvoid Run() { u32 BadValue = 1; if (true) { u32 BadValue = 2; } }\n";
+            let shadow_diags = naming_diagnostics(shadowed);
+            let (unchanged, renames, skipped) =
+                plan_safe_renames(shadowed, &shadow_diags, "shadow.dk");
+            assert_eq!(unchanged, shadowed);
+            assert!(renames.is_empty());
+            assert!(skipped.iter().any(|(name, _)| name == "BadValue"));
+        }
+
+        #[test]
+        fn refuses_all_conflicting_planned_targets_without_blocking_other_renames() {
+            let source = "namespace Demo;\nvoid Run(u32 BadFoo, u32 OtherName) { if (true) { u32 Bad_Foo = 1; u32 x = BadFoo + Bad_Foo + OtherName; } }\n";
+            let diags = naming_diagnostics(source);
+            let (fixed, renames, skipped) = plan_safe_renames(source, &diags, "test.dk");
+            assert_eq!(
+                renames,
+                vec![("OtherName".to_string(), "otherName".to_string())]
+            );
+            assert!(skipped
+                .iter()
+                .any(|(name, reason)| name == "BadFoo" && reason.contains("same target")));
+            assert!(skipped
+                .iter()
+                .any(|(name, reason)| name == "Bad_Foo" && reason.contains("same target")));
+            assert!(fixed.contains("u32 BadFoo, u32 otherName"));
+            assert!(fixed.contains("u32 Bad_Foo = 1;"));
+            assert!(fixed.contains("BadFoo + Bad_Foo + otherName"));
+        }
+
+        #[test]
+        fn runtime_capacity_boundaries_and_inspection_json_match_runtime() {
+            assert_eq!(effective_layout_capacity(0), None);
+            assert_eq!(effective_layout_capacity(1), Some(64));
+            assert_eq!(
+                effective_layout_capacity(RUNTIME_MAX_SLOTS - 1),
+                Some(RUNTIME_MAX_SLOTS)
+            );
+            assert_eq!(
+                effective_layout_capacity(RUNTIME_MAX_SLOTS),
+                Some(RUNTIME_MAX_SLOTS)
+            );
+            assert_eq!(effective_layout_capacity(RUNTIME_MAX_SLOTS + 1), None);
+            assert_eq!(effective_layout_capacity(u32::MAX), None);
+
+            let source = "namespace Demo;\nregion R[4194305] { u32 Value; }\n";
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(source, &mut diags);
+            let dir = lower_to_dir(&module, &mut diags);
+            let json = inspect_json("inspect.dk", &module, &dir, &diags, true, false);
+            assert!(json.contains("\"requested_capacity\":4194305,\"runtime_capacity\":null"));
+            assert!(json.contains(
+                "\"runtime_capacity_error\":\"runtime rejects capacity outside 1..=4194304\""
+            ));
+            assert!(json.contains("\"raw_column_payload_bytes\":null"));
+            assert!(json.contains("\"metadata_payload_before_granularity_rounding\":null"));
+        }
+
+        #[test]
+        fn dry_run_planning_is_non_mutating_and_invalid_source_is_rejected() {
+            let source = "namespace Demo;\nvoid Run(u32 BadParam) { }\n";
+            let before = source.to_string();
+            let diags = naming_diagnostics(source);
+            let (planned, _, _) = plan_safe_renames(source, &diags, "dry-run.dk");
+            assert_eq!(source, before);
+            assert_ne!(planned, source);
+            assert!(format_source("namespace Demo; void F( {").is_err());
+        }
+
+        #[test]
+        fn applied_fixes_are_rechecked_and_rolled_back_on_new_errors() {
+            let path = fixture_path("verify");
+            let original = "namespace Demo;\nvoid Run(u32 BadParam) { }\n";
+            let baseline = analyze_source(original);
+            let proposed = "namespace Demo;\nvoid Run(u32 badParam) { }\n";
+            fs::write(&path, original).unwrap();
+            apply_verified_fix(&path, original, proposed, &baseline).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), proposed);
+
+            let invalid = "namespace Demo;\nvoid Run(u32 badParam) { u32 output = missing; }\n";
+            fs::write(&path, original).unwrap();
+            let error = apply_verified_fix(&path, original, invalid, &baseline).unwrap_err();
+            assert!(error.contains("original file was restored"));
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+            fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn error_identity_and_concurrent_write_checks_do_not_use_counts_only() {
+            let before = analyze_source("namespace Demo;\nvoid Run(u32 BadParam) { }\n");
+            let replaced_error =
+                analyze_source("namespace Demo;\nvoid Run(u32 OtherBadParam) { }\n");
+            assert!(introduces_errors(&before, &replaced_error));
+
+            let path = fixture_path("concurrent");
+            fs::write(&path, b"planned input").unwrap();
+            fs::write(&path, b"concurrent edit").unwrap();
+            assert!(atomic_replace(&path, b"planned input", b"replacement").is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"concurrent edit");
+            fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn inspect_json_does_not_assume_enum_size_or_append_column_to_layout_effects() {
+            let source = "namespace Demo;\nenum Mode : u8 { Active = 0 }\nregion R[2] { Mode State; }\nvoid Mutate(R r) { r.Spawn(); }\n";
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(source, &mut diags);
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors(), "{}", diags.to_human("inspect.dk"));
+            let json = inspect_json("inspect.dk", &module, &dir, &diags, true, true);
+            assert!(json.contains("\"element_size_bytes\":null"));
+            assert!(json.contains("\"mutates_layout\":[\"R\"]"));
+            assert!(!json.contains("\"mutates_layout\":[\"R.*\"]"));
+        }
+
+        #[test]
+        fn inspect_renders_human_and_json_layout_effects_and_selected_sections() {
+            let source = r#"
+namespace Demo;
+[Static, Tmr]
+region Items[65] { u32 X; u32 Y; }
+void WriteX(Items items) {
+    foreach (var e in items) { e.X = 1; }
+}
+void WriteY(Items items) {
+    foreach (var e in items) { e.Y = 1; }
+}
+[Capability(Fs)]
+void Relay(Items items) { WriteX(items); }
+void After(Items items) {
+    foreach (var e in items) { e.Y = e.X; }
+}
+pipeline Tick(Items items) {
+    Relay(items);
+    WriteY(items);
+    After(items);
+}
+"#;
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(source, &mut diags);
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors(), "{}", diags.to_human("inspect.dk"));
+
+            let human = render_inspection("inspect.dk", &module, &dir, true, true);
+            for expected in [
+                "Items: requested_capacity=65, runtime_capacity=128, variant=false, flags=[static,tmr]",
+                "X: type=u32, declared_align=64 B, element_size=4 B, banks=3",
+                "Relay: capabilities=[Fs], reads=[], writes=[Items.X], mutates_layout=[], frozen_regions=[Items]",
+                "wave 1: [Relay(...), WriteY(...)]",
+                "wave 2: [After(...)]",
+            ] {
+                assert!(human.contains(expected), "missing {expected}\n{human}");
+            }
+            let json = inspect_json("inspect.dk", &module, &dir, &diags, true, true);
+            for expected in [
+                "\"requested_capacity\":65,\"runtime_capacity\":128",
+                "\"static\":true,\"tmr\":true",
+                "\"name\":\"X\",\"type\":\"u32\"",
+                "\"element_size_bytes\":4,\"banks\":3",
+                "\"name\":\"Relay\",\"capabilities\":[\"Fs\"],\"reads\":[],\"writes\":[\"Items.X\"],\"mutates_layout\":[],\"frozen_regions\":[\"Items\"]",
+                "\"name\":\"Tick\",\"waves\":[[\"Relay(...)\",\"WriteY(...)\"],[\"After(...)\"]]",
+            ] {
+                assert!(json.contains(expected), "missing {expected}\n{json}");
+            }
+            let args = ["inspect.dk", "--layout"].map(str::to_string);
+            let (path, layout, effects, json_mode) = parse_inspect_args(&args).unwrap();
+            assert!(!json_mode);
+            let human_layout = render_inspection(path, &module, &dir, layout, effects);
+            assert!(human_layout.contains("Region layouts"));
+            assert!(!human_layout.contains("Interprocedural effects"));
+            assert!(!human_layout.contains("Pipeline waves"));
+            let args = ["inspect.dk", "--effects"].map(str::to_string);
+            let (path, layout, effects, json_mode) = parse_inspect_args(&args).unwrap();
+            assert!(!json_mode);
+            let human_effects = render_inspection(path, &module, &dir, layout, effects);
+            assert!(!human_effects.contains("Region layouts"));
+            assert!(human_effects.contains("Interprocedural effects"));
+            assert!(human_effects.contains("Pipeline waves"));
+            let args = ["inspect.dk", "--layout", "--json"].map(str::to_string);
+            let (path, layout, effects, json_mode) = parse_inspect_args(&args).unwrap();
+            assert!(json_mode);
+            let json_layout = inspect_json(path, &module, &dir, &diags, layout, effects);
+            assert!(json_layout.contains("\"regions\":"));
+            assert!(!json_layout.contains("\"functions\":"));
+            assert!(!json_layout.contains("\"pipelines\":"));
+            let args = ["inspect.dk", "--effects", "--json"].map(str::to_string);
+            let (path, layout, effects, json_mode) = parse_inspect_args(&args).unwrap();
+            assert!(json_mode);
+            let json_effects = inspect_json(path, &module, &dir, &diags, layout, effects);
+            assert!(!json_effects.contains("\"regions\":"));
+            assert!(json_effects.contains("\"functions\":"));
+            assert!(json_effects.contains("\"pipelines\":"));
+            let args = ["inspect.dk", "--json"].map(str::to_string);
+            let (_, layout, effects, json_mode) = parse_inspect_args(&args).unwrap();
+            assert!(layout && effects && json_mode);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn atomic_replacement_refuses_symbolic_links() {
+            use std::os::unix::fs::symlink;
+
+            let target = fixture_path("symlink-target");
+            let link = fixture_path("symlink");
+            fs::write(&target, b"target content").unwrap();
+            symlink(&target, &link).unwrap();
+            assert!(atomic_replace(&link, b"target content", b"replacement").is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"target content");
+            assert!(fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            fs::remove_file(link).unwrap();
+            fs::remove_file(target).unwrap();
+        }
+    }
+
+    #[cfg(test)]
+    mod explain_tests {
+        use super::*;
+        use dekker_front::diag::AGENT_DIAGNOSTIC_HELP;
+
+        #[test]
+        fn registered_help_has_structured_explanations() {
+            for &(code, help) in AGENT_DIAGNOSTIC_HELP {
+                let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
+                for expected in [code, help, "Why:", "Failing example:", "Fixed example:"] {
+                    assert!(text.contains(expected), "{code} missing {expected}");
+                }
+                let detail = explanation_detail(code).unwrap();
+                assert!(!detail.summary.is_empty() && !detail.why.is_empty());
+                assert!(!detail.failing.is_empty() && !detail.fixed.is_empty());
+            }
+        }
+
+        #[test]
+        fn emitted_codes_are_explained() {
+            for code in [
+                "DK-E001", "DK-E002", "DK-E003", "DK-E010", "DK-E012", "DK-E100", "DK-E101",
+                "DK-E102", "DK-E103", "DK-E104", "DK-E105", "DK-E108", "DK-E110", "DK-E112",
+                "DK-E120", "DK-E121", "DK-E130", "DK-E131", "DK-E132", "DK-E140", "DK-E141",
+                "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
+                "DK-E216", "DK-E217", "DK-E220", "DK-E230", "DK-E231", "DK-E301", "DK-E302",
+                "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
+                "DK-E320", "DK-E501", "DK-E701", "DK-E702", "DK-E703", "DK-E704", "DK-E705",
+                "DK-E706", "DK-E709", "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714",
+                "DK-E910", "DK-E911", "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004",
+                "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+            ] {
+                let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
+                assert!(text.contains(code) && text.contains("Fixed example:"));
+            }
+        }
+
+        #[test]
+        fn lookup_is_case_insensitive_and_rejects_unknown_codes() {
+            assert_eq!(explain("dk-e501"), explain("DK-E501"));
+            assert!(explain("dk-e501").unwrap().starts_with("DK-E501:"));
+            assert!(explain("DK-E999").is_none());
+            assert!(explain("").is_none());
+        }
+
+        #[test]
+        fn representative_examples_trigger_their_code_and_fixes_check() {
+            for code in [
+                "DK-E001", "DK-E002", "DK-E003", "DK-E010", "DK-E012", "DK-E100", "DK-E101",
+                "DK-E102", "DK-E103", "DK-E104", "DK-E105", "DK-E108", "DK-E110", "DK-E112",
+                "DK-E120", "DK-E121", "DK-E130", "DK-E131", "DK-E132", "DK-E140", "DK-E141",
+                "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
+                "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
+                "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E320", "DK-E501",
+                "DK-E701", "DK-E706", "DK-E910", "DK-E911", "DK-T001", "DK-T002", "DK-T003",
+                "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010",
+                "DK-T011",
+            ] {
+                let detail = explanation_detail(code).unwrap();
+                for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {
+                    let source = if source.contains("namespace ") || code == "DK-E103" {
+                        source.to_string()
+                    } else {
+                        format!("namespace Example;\n{source}\n")
+                    };
+                    let mut diags = DiagnosticBag::new();
+                    let module = parse_module(&source, &mut diags);
+                    let _ = lower_to_dir(&module, &mut diags);
+                    if should_fail {
+                        assert!(
+                            diags.items().iter().any(|d| d.code == code),
+                            "{code} failing example: {}",
+                            diags.to_human("example.dk")
+                        );
+                    } else {
+                        assert!(
+                            !diags.has_errors(),
+                            "{code} fixed example: {}",
+                            diags.to_human("example.dk")
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn proof_example_changes_the_obligation_status() {
+            let detail = explanation_detail("DK-P001").unwrap();
+            for (source, status) in [
+                (detail.failing, ProofStatus::Failed),
+                (detail.fixed, ProofStatus::Proven),
+            ] {
+                let mut diags = DiagnosticBag::new();
+                let module = parse_module(source, &mut diags);
+                let dir = lower_to_dir(&module, &mut diags);
+                assert!(!diags.has_errors(), "{}", diags.to_human("example.dk"));
+                let report = verify_module_with_mode(
+                    &module,
+                    &dir,
+                    SolverBackend::Builtin,
+                    VerifyMode::Release,
+                );
+                assert!(report.obligations.iter().any(|o| o.status == status));
+            }
+        }
+    }
+
+    #[test]
+    fn agent_budget_uses_strict_word_and_byte_upper_bounds() {
+        let byte_limit = "x".repeat(AGENT_TOKEN_LIMIT * 4);
+        assert_eq!(
+            agent_token_estimate(&byte_limit).upper_bound,
+            AGENT_TOKEN_LIMIT
+        );
+        assert!(
+            check_agent_primer(byte_limit.as_bytes(), byte_limit.as_bytes())
+                .unwrap_err()
+                .contains("strict 2500-token budget")
+        );
+
+        let word_limit = "x ".repeat(1_852);
+        assert_eq!(
+            agent_token_estimate(&word_limit).upper_bound,
+            AGENT_TOKEN_LIMIT + 1
+        );
+        assert!(
+            check_agent_primer(word_limit.as_bytes(), word_limit.as_bytes())
+                .unwrap_err()
+                .contains("strict 2500-token budget")
+        );
+    }
+
+    #[test]
+    fn agent_check_rejects_byte_drift() {
+        assert!(check_agent_primer(b"generated\n", b"generated\n").is_ok());
+        assert!(check_agent_primer(b"generated\r\n", b"generated\n")
+            .unwrap_err()
+            .contains("differs"));
+    }
+
+    #[test]
+    fn generated_primer_includes_current_core_syntax_and_diagnostics() {
+        let primer = generate_agent_primer();
+        for expected in [
+            "`T?`",
+            "`none`",
+            "`??`",
+            "`is some`",
+            "`dekker fmt ",
+            "`dekker doc ",
+            "`dekker prove ",
+            "`DK-T010`",
+            "`DK-E309`",
+        ] {
+            assert!(primer.contains(expected), "missing {expected}");
+        }
+    }
+
+    mod run_build_dir_tests {
+        use super::*;
+
+        #[test]
+        fn default_private_run_dir_is_unique_private_and_cleaned_up_on_drop() {
+            let first = RunBuildDir::resolve_with_env(None, None)
+                .expect("first private run dir should be created");
+            let second = RunBuildDir::resolve_with_env(None, Some("   "))
+                .expect("second private run dir should be created");
+
+            let legacy_shared = env::temp_dir().join("dekker0-build");
+            let first_path = first.path().to_path_buf();
+            let second_path = second.path().to_path_buf();
+
+            assert_ne!(first_path, legacy_shared);
+            assert_ne!(second_path, legacy_shared);
+            assert_ne!(first_path, second_path);
+            assert!(first_path.is_dir());
+            assert!(second_path.is_dir());
+            assert!(first.cleanup);
+            assert!(second.cleanup);
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let first_mode = fs::metadata(&first_path)
+                    .expect("first metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                let second_mode = fs::metadata(&second_path)
+                    .expect("second metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(first_mode, 0o700);
+                assert_eq!(second_mode, 0o700);
+            }
+
+            let c_path = first_path.join("demo.c");
+            first
+                .write_artifact(&c_path, b"int main(void) { return 0; }\n")
+                .expect("fresh artifact write in private dir should succeed");
+            assert!(c_path.is_file());
+            let dup_err = first.write_artifact(&c_path, b"overwrite").expect_err(
+                "private dir artifact write must use create_new and refuse existing files",
+            );
+            assert_eq!(dup_err.kind(), std::io::ErrorKind::AlreadyExists);
+
+            drop(first);
+            drop(second);
+
+            assert!(
+                !first_path.exists(),
+                "first private dir must be removed on drop"
+            );
+            assert!(
+                !second_path.exists(),
+                "second private dir must be removed on drop"
+            );
+        }
+
+        #[test]
+        fn explicit_build_dir_and_env_preserve_directory_on_drop() {
+            let sandbox = RunBuildDir::create_private_in(&env::temp_dir()).expect("sandbox root");
+
+            let flag_dir = sandbox.path().join("explicit-flag-dir");
+            let env_dir = sandbox.path().join("explicit-env-dir");
+
+            {
+                let from_flag = RunBuildDir::resolve_with_env(
+                    Some(flag_dir.clone()),
+                    Some(&env_dir.to_string_lossy()),
+                )
+                .expect("flag override should succeed");
+                assert_eq!(from_flag.path(), flag_dir.as_path());
+                assert!(!from_flag.cleanup);
+
+                let c_path = from_flag.path().join("app.c");
+                from_flag
+                    .write_artifact(&c_path, b"// v1\n")
+                    .expect("initial write in explicit dir");
+                from_flag
+                    .write_artifact(&c_path, b"// v2\n")
+                    .expect("overwrite regular file in explicit dir");
+                assert_eq!(fs::read(&c_path).expect("read app.c"), b"// v2\n");
+            }
+            assert!(
+                flag_dir.is_dir(),
+                "--build-dir directory must remain after drop"
+            );
+            assert!(
+                !env_dir.exists(),
+                "--build-dir flag must take precedence over DEKKER_BUILD_DIR"
+            );
+
+            {
+                let from_env = RunBuildDir::resolve_with_env(
+                    None,
+                    Some(&format!("  {}  ", env_dir.to_string_lossy())),
+                )
+                .expect("DEKKER_BUILD_DIR should succeed");
+                assert_eq!(from_env.path(), env_dir.as_path());
+                assert!(!from_env.cleanup);
+
+                let proofs_path = from_env.path().join("app.proofs.json");
+                from_env
+                    .write_artifact(&proofs_path, b"{}\n")
+                    .expect("write proofs in explicit env dir");
+            }
+            assert!(
+                env_dir.is_dir(),
+                "DEKKER_BUILD_DIR directory must remain after drop"
+            );
+            assert!(env_dir.join("app.proofs.json").is_file());
+        }
+
+        #[test]
+        fn private_dir_skips_preexisting_collision_and_fails_closed_when_exhausted() {
+            let sandbox = RunBuildDir::create_private_in(&env::temp_dir()).expect("sandbox root");
+            let precreated = sandbox.path().join("collision-0");
+            fs::create_dir(&precreated).expect("pre-create colliding dir");
+            let sentinel = precreated.join("attacker.txt");
+            fs::write(&sentinel, b"untouched").expect("write sentinel");
+
+            let created = RunBuildDir::create_private_with_names(sandbox.path(), |attempt| {
+                format!("collision-{attempt}")
+            })
+            .expect("should skip pre-created collision-0 and create collision-1");
+
+            assert_eq!(created.path(), sandbox.path().join("collision-1").as_path());
+            assert!(created.cleanup);
+            assert_eq!(
+                fs::read(&sentinel).expect("sentinel should remain untouched"),
+                b"untouched"
+            );
+
+            let exhausted = RunBuildDir::create_private_with_names(sandbox.path(), |_| {
+                "collision-0".to_string()
+            });
+            let err = match exhausted {
+                Ok(_) => panic!("must fail closed when every candidate already exists"),
+                Err(err) => err,
+            };
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+            let created_path = created.path().to_path_buf();
+            drop(created);
+            assert!(!created_path.exists());
+            assert!(precreated.is_dir(), "pre-existing dir must not be deleted");
+        }
+
+        #[test]
+        fn explicit_build_dir_refuses_symlink_artifact_target() {
+            let sandbox = RunBuildDir::create_private_in(&env::temp_dir()).expect("sandbox root");
+            let explicit_path = sandbox.path().join("user-build");
+            let victim = sandbox.path().join("victim.txt");
+            fs::write(&victim, b"original").expect("create victim file");
+
+            let build_dir = RunBuildDir::resolve_with_env(Some(explicit_path), None)
+                .expect("create explicit dir");
+            let link_path = build_dir.path().join("app.c");
+
+            #[cfg(unix)]
+            let symlink_created = {
+                std::os::unix::fs::symlink(&victim, &link_path).expect("create unix symlink");
+                true
+            };
+            #[cfg(windows)]
+            let symlink_created = match std::os::windows::fs::symlink_file(&victim, &link_path) {
+                Ok(()) => true,
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::PermissionDenied
+                        || err.raw_os_error() == Some(1314) =>
+                {
+                    false
+                }
+                Err(err) => panic!("unexpected error creating symlink: {err}"),
+            };
+            #[cfg(not(any(unix, windows)))]
+            let symlink_created = false;
+
+            if symlink_created {
+                let err = build_dir
+                    .write_artifact(&link_path, b"clobbered")
+                    .expect_err("must refuse to write through symlink");
+                assert!(
+                    err.to_string().contains("symbolic link"),
+                    "unexpected error: {err}"
+                );
+                assert_eq!(
+                    fs::read(&victim).expect("victim must remain unchanged"),
+                    b"original"
+                );
+            }
+        }
+    }
+}

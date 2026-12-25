@@ -1,0 +1,3415 @@
+//! Builtin SMT-LIB2 parser and QF_BV / QF_LIA / QF_BOOL solver engine.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SmtAnswer {
+    Unsat,
+    Sat,
+    Unknown,
+}
+
+#[cfg(test)]
+pub(crate) fn interpret_smt2(script: &str) -> SmtAnswer {
+    interpret_smt2_with_model(script).0
+}
+
+pub(crate) fn interpret_smt2_with_model(
+    script: &str,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    let cleaned = strip_smt_comments(script);
+    let Some(parsed) = parse_smt_script(&cleaned) else {
+        if let Ok(commands) = super::sexpr::parse(&cleaned) {
+            if super::uf::has_qf_uf_logic(&commands) {
+                return match super::uf::solve_commands(&commands, MAX_CDCL_CONFLICTS) {
+                    super::Result::Sat(model) => (SmtAnswer::Sat, Some(model.values)),
+                    super::Result::Unsat => (SmtAnswer::Unsat, None),
+                    super::Result::Unknown => (SmtAnswer::Unknown, None),
+                };
+            }
+        }
+        return (SmtAnswer::Unknown, None);
+    };
+    if !parsed.saw_check_sat {
+        return (SmtAnswer::Unknown, None);
+    }
+    if super::is_pure_boolean(&parsed) {
+        return match super::solve_boolean(&parsed, MAX_CDCL_CONFLICTS) {
+            super::Result::Sat(model) => (SmtAnswer::Sat, Some(model.values)),
+            super::Result::Unsat => (SmtAnswer::Unsat, None),
+            super::Result::Unknown => (SmtAnswer::Unknown, None),
+        };
+    }
+    solve_parsed_with_model(&parsed, MAX_CDCL_CONFLICTS)
+}
+
+fn strip_smt_comments(script: &str) -> String {
+    let mut out = String::new();
+    for line in script.lines() {
+        let code = line.split(';').next().unwrap_or("");
+        out.push_str(code);
+        out.push('\n');
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Builtin SMT-LIB2 solver (parser + QF_BV bit-blast/CDCL + QF_LIA)
+// ---------------------------------------------------------------------------
+
+const MAX_BV_WIDTH: u32 = 128;
+const MAX_SAT_VARS: usize = 250_000;
+const MAX_SAT_CLAUSES: usize = 1_000_000;
+const MAX_CDCL_CONFLICTS: usize = 2_000_000;
+const MAX_ENUM_BITS: u32 = 16;
+const MAX_LIA_BRANCHES: u32 = 20_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Sexp {
+    Atom(String),
+    List(Vec<Sexp>),
+}
+
+impl Sexp {
+    fn atom(&self) -> Option<&str> {
+        match self {
+            Self::Atom(s) => Some(s.as_str()),
+            Self::List(_) => None,
+        }
+    }
+
+    fn list(&self) -> Option<&[Sexp]> {
+        match self {
+            Self::List(xs) => Some(xs.as_slice()),
+            Self::Atom(_) => None,
+        }
+    }
+}
+
+struct SexpParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> SexpParser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn parse_all(&mut self) -> Option<Vec<Sexp>> {
+        let mut out = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.pos >= self.bytes.len() {
+                return Some(out);
+            }
+            out.push(self.parse_sexp()?);
+        }
+    }
+
+    fn parse_sexp(&mut self) -> Option<Sexp> {
+        self.skip_ws_and_comments();
+        if self.pos >= self.bytes.len() {
+            return None;
+        }
+        match self.bytes[self.pos] {
+            b'(' => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                loop {
+                    self.skip_ws_and_comments();
+                    if self.pos >= self.bytes.len() {
+                        return None;
+                    }
+                    if self.bytes[self.pos] == b')' {
+                        self.pos += 1;
+                        return Some(Sexp::List(items));
+                    }
+                    items.push(self.parse_sexp()?);
+                }
+            }
+            b')' => None,
+            b'|' => self.parse_quoted_symbol().map(Sexp::Atom),
+            b'"' => self.parse_string().map(Sexp::Atom),
+            _ => self.parse_atom().map(Sexp::Atom),
+        }
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        loop {
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b';' {
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn parse_quoted_symbol(&mut self) -> Option<String> {
+        self.pos += 1;
+        let start = self.pos;
+        while self.pos < self.bytes.len() && self.bytes[self.pos] != b'|' {
+            self.pos += 1;
+        }
+        if self.pos >= self.bytes.len() {
+            return None;
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .ok()?
+            .to_string();
+        self.pos += 1;
+        Some(s)
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        self.pos += 1;
+        let mut out = String::from("\"");
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            if b == b'"' {
+                if self.pos < self.bytes.len() && self.bytes[self.pos] == b'"' {
+                    out.push('"');
+                    self.pos += 1;
+                    continue;
+                }
+                out.push('"');
+                return Some(out);
+            }
+            out.push(b as char);
+        }
+        None
+    }
+
+    fn parse_atom(&mut self) -> Option<String> {
+        let start = self.pos;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii_whitespace() || b == b'(' || b == b')' || b == b';' {
+                break;
+            }
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return None;
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .ok()
+            .map(|s| s.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sort {
+    Bool,
+    Int,
+    BitVec(u32),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DefineFun {
+    pub(super) sort: Sort,
+    pub(super) body: Sexp,
+}
+
+pub(super) struct ParsedScript {
+    pub(super) logic: Option<String>,
+    pub(super) decls: BTreeMap<String, Sort>,
+    pub(super) defs: BTreeMap<String, DefineFun>,
+    pub(super) asserts: Vec<Sexp>,
+    pub(super) saw_check_sat: bool,
+}
+
+pub(super) fn parse_smt_script(src: &str) -> Option<ParsedScript> {
+    let mut parser = SexpParser::new(src);
+    let commands = parser.parse_all()?;
+    let mut script = ParsedScript {
+        logic: None,
+        decls: BTreeMap::new(),
+        defs: BTreeMap::new(),
+        asserts: Vec::new(),
+        saw_check_sat: false,
+    };
+    for cmd in commands {
+        let list = cmd.list()?;
+        let head = list.first()?.atom()?;
+        match head {
+            "set-logic" => {
+                script.logic = Some(list.get(1)?.atom()?.to_string());
+            }
+            "set-info" | "set-option" | "exit" => {}
+            "declare-const" => {
+                let name = list.get(1)?.atom()?.to_string();
+                let sort = parse_sort(list.get(2)?)?;
+                if script.decls.contains_key(&name) || script.defs.contains_key(&name) {
+                    return None;
+                }
+                script.decls.insert(name, sort);
+            }
+            "declare-fun" => {
+                let name = list.get(1)?.atom()?.to_string();
+                let args = list.get(2)?.list()?;
+                if !args.is_empty() {
+                    return None;
+                }
+                let sort = parse_sort(list.get(3)?)?;
+                if script.decls.contains_key(&name) || script.defs.contains_key(&name) {
+                    return None;
+                }
+                script.decls.insert(name, sort);
+            }
+            "define-fun" => {
+                let name = list.get(1)?.atom()?.to_string();
+                let args = list.get(2)?.list()?;
+                if !args.is_empty() {
+                    return None;
+                }
+                let sort = parse_sort(list.get(3)?)?;
+                let body = list.get(4)?.clone();
+                if script.decls.contains_key(&name) || script.defs.contains_key(&name) {
+                    return None;
+                }
+                script.defs.insert(name, DefineFun { sort, body });
+            }
+            "assert" => {
+                script.asserts.push(list.get(1)?.clone());
+            }
+            "check-sat" => {
+                script.saw_check_sat = true;
+            }
+            "reset" | "reset-assertions" => {
+                script.asserts.clear();
+                if head == "reset" {
+                    script.decls.clear();
+                    script.defs.clear();
+                    script.logic = None;
+                    script.saw_check_sat = false;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(script)
+}
+
+fn parse_sort(sexp: &Sexp) -> Option<Sort> {
+    if let Some(a) = sexp.atom() {
+        return match a {
+            "Bool" => Some(Sort::Bool),
+            "Int" => Some(Sort::Int),
+            _ => None,
+        };
+    }
+    let list = sexp.list()?;
+    if list.len() == 3 && list[0].atom() == Some("_") && list[1].atom() == Some("BitVec") {
+        let n: u32 = list[2].atom()?.parse().ok()?;
+        if n == 0 || n > MAX_BV_WIDTH {
+            return None;
+        }
+        return Some(Sort::BitVec(n));
+    }
+    None
+}
+
+pub(super) fn solve_parsed_with_model(
+    script: &ParsedScript,
+    max_decisions: usize,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    if !script.saw_check_sat {
+        return (SmtAnswer::Unknown, None);
+    }
+    let logic = script.logic.as_deref().unwrap_or("");
+    match logic {
+        "QF_BV" => solve_qf_bv_with_model(script, max_decisions),
+        "QF_LIA" => solve_qf_lia_with_model(script, max_decisions),
+        "QF_UF" | "QF_BOOL" | "QF_UF_BOOL" => (solve_qf_bool(script), None),
+        "" => {
+            let mut has_bv = false;
+            let mut has_int = false;
+            for sort in script
+                .decls
+                .values()
+                .chain(script.defs.values().map(|d| &d.sort))
+            {
+                match sort {
+                    Sort::BitVec(_) => has_bv = true,
+                    Sort::Int => has_int = true,
+                    Sort::Bool => {}
+                }
+            }
+            if has_bv && has_int {
+                (SmtAnswer::Unknown, None)
+            } else if has_bv {
+                solve_qf_bv_with_model(script, max_decisions)
+            } else if has_int {
+                solve_qf_lia_with_model(script, max_decisions)
+            } else {
+                (solve_qf_bool(script), None)
+            }
+        }
+        _ => (SmtAnswer::Unknown, None),
+    }
+}
+
+#[cfg(test)]
+pub(super) fn solve_smt_script_with_limit(src: &str, max_decisions: usize) -> SmtAnswer {
+    let Some(script) = parse_smt_script(src) else {
+        if let Ok(commands) = super::sexpr::parse(src) {
+            if super::uf::has_qf_uf_logic(&commands) {
+                return match super::uf::solve_commands(&commands, max_decisions) {
+                    super::Result::Sat(_) => SmtAnswer::Sat,
+                    super::Result::Unsat => SmtAnswer::Unsat,
+                    super::Result::Unknown => SmtAnswer::Unknown,
+                };
+            }
+        }
+        return SmtAnswer::Unknown;
+    };
+    if !script.saw_check_sat {
+        return SmtAnswer::Unknown;
+    }
+    let logic = script.logic.as_deref().unwrap_or("");
+    match logic {
+        "QF_BV" => solve_qf_bv_with_model(&script, max_decisions).0,
+        "QF_LIA" => solve_qf_lia_with_limit(&script, max_decisions),
+        "QF_UF" | "QF_BOOL" | "QF_UF_BOOL" => solve_qf_bool(&script),
+        "" => infer_and_solve(&script),
+        _ => SmtAnswer::Unknown,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn smt_model_with_limit(
+    src: &str,
+    max_decisions: usize,
+) -> Option<BTreeMap<String, String>> {
+    let script = parse_smt_script(src)?;
+    let logic = script.logic.as_deref().unwrap_or("");
+    match logic {
+        "QF_BV" => solve_qf_bv_with_model(&script, max_decisions).1,
+        "QF_LIA" => {
+            let formula = elab_lia_formula(&script)?;
+            let max_branches = max_decisions.min(MAX_LIA_BRANCHES as usize) as u32;
+            lia_model_for_formula(&formula, &script, max_branches)
+        }
+        "" => {
+            let sorts = script
+                .decls
+                .values()
+                .chain(script.defs.values().map(|def| &def.sort));
+            let has_bv = sorts.clone().any(|sort| matches!(sort, Sort::BitVec(_)));
+            let has_int = sorts.clone().any(|sort| *sort == Sort::Int);
+            if has_bv {
+                solve_qf_bv_with_model(&script, max_decisions).1
+            } else if has_int {
+                let formula = elab_lia_formula(&script)?;
+                let max_branches = max_decisions.min(MAX_LIA_BRANCHES as usize) as u32;
+                lia_model_for_formula(&formula, &script, max_branches)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn infer_and_solve(script: &ParsedScript) -> SmtAnswer {
+    let mut has_bv = false;
+    let mut has_int = false;
+    for sort in script
+        .decls
+        .values()
+        .chain(script.defs.values().map(|d| &d.sort))
+    {
+        match sort {
+            Sort::BitVec(_) => has_bv = true,
+            Sort::Int => has_int = true,
+            Sort::Bool => {}
+        }
+    }
+    if has_bv && has_int {
+        SmtAnswer::Unknown
+    } else if has_bv {
+        solve_qf_bv_with_model(script, MAX_CDCL_CONFLICTS).0
+    } else if has_int {
+        solve_qf_lia_with_limit(script, MAX_LIA_BRANCHES as usize)
+    } else {
+        solve_qf_bool(script)
+    }
+}
+
+fn solve_qf_bool(script: &ParsedScript) -> SmtAnswer {
+    for sort in script
+        .decls
+        .values()
+        .chain(script.defs.values().map(|d| &d.sort))
+    {
+        if *sort != Sort::Bool {
+            return SmtAnswer::Unknown;
+        }
+    }
+    let mut env = BoolEnv {
+        decls: &script.decls,
+        defs: &script.defs,
+        expanding: BTreeSet::new(),
+    };
+    let mut formula = BoolForm::True;
+    for a in &script.asserts {
+        let Some(f) = env.elab(a) else {
+            return SmtAnswer::Unknown;
+        };
+        formula = BoolForm::And(vec![formula, f]);
+    }
+    sat_bool_formula(&formula)
+}
+
+pub(super) struct BoolEnv<'a> {
+    pub(super) decls: &'a BTreeMap<String, Sort>,
+    pub(super) defs: &'a BTreeMap<String, DefineFun>,
+    pub(super) expanding: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum BoolForm {
+    True,
+    False,
+    Var(String),
+    Not(Box<BoolForm>),
+    And(Vec<BoolForm>),
+    Or(Vec<BoolForm>),
+    Imp(Box<BoolForm>, Box<BoolForm>),
+    Eq(Box<BoolForm>, Box<BoolForm>),
+    Ite(Box<BoolForm>, Box<BoolForm>, Box<BoolForm>),
+}
+
+impl BoolEnv<'_> {
+    pub(super) fn elab(&mut self, sexp: &Sexp) -> Option<BoolForm> {
+        if let Some(a) = sexp.atom() {
+            return match a {
+                "true" => Some(BoolForm::True),
+                "false" => Some(BoolForm::False),
+                name => {
+                    if let Some(def) = self.defs.get(name) {
+                        if def.sort != Sort::Bool {
+                            return None;
+                        }
+                        if !self.expanding.insert(name.to_string()) {
+                            return None;
+                        }
+                        let body = def.body.clone();
+                        let out = self.elab(&body);
+                        self.expanding.remove(name);
+                        return out;
+                    }
+                    match self.decls.get(name) {
+                        Some(Sort::Bool) => Some(BoolForm::Var(name.to_string())),
+                        _ => None,
+                    }
+                }
+            };
+        }
+        let list = sexp.list()?;
+        if list.is_empty() {
+            return None;
+        }
+        if list[0].atom() == Some("let") {
+            return self.elab_let(list);
+        }
+        let op = list[0].atom()?;
+        match op {
+            "not" if list.len() == 2 => Some(BoolForm::Not(Box::new(self.elab(&list[1])?))),
+            "and" => {
+                let mut xs = Vec::new();
+                for x in &list[1..] {
+                    xs.push(self.elab(x)?);
+                }
+                Some(BoolForm::And(xs))
+            }
+            "or" => {
+                let mut xs = Vec::new();
+                for x in &list[1..] {
+                    xs.push(self.elab(x)?);
+                }
+                Some(BoolForm::Or(xs))
+            }
+            "=>" if list.len() >= 3 => {
+                let mut acc = self.elab(list.last()?)?;
+                for x in list[1..list.len() - 1].iter().rev() {
+                    acc = BoolForm::Imp(Box::new(self.elab(x)?), Box::new(acc));
+                }
+                Some(acc)
+            }
+            "xor" if list.len() >= 3 => {
+                let mut acc = self.elab(&list[1])?;
+                for x in &list[2..] {
+                    let rhs = self.elab(x)?;
+                    acc = BoolForm::And(vec![
+                        BoolForm::Or(vec![acc.clone(), rhs.clone()]),
+                        BoolForm::Not(Box::new(BoolForm::And(vec![acc, rhs]))),
+                    ]);
+                }
+                Some(acc)
+            }
+            "=" if list.len() >= 3 => {
+                let first = self.elab(&list[1])?;
+                let mut parts = Vec::new();
+                for x in &list[2..] {
+                    parts.push(BoolForm::Eq(
+                        Box::new(first.clone()),
+                        Box::new(self.elab(x)?),
+                    ));
+                }
+                Some(BoolForm::And(parts))
+            }
+            "ite" if list.len() == 4 => Some(BoolForm::Ite(
+                Box::new(self.elab(&list[1])?),
+                Box::new(self.elab(&list[2])?),
+                Box::new(self.elab(&list[3])?),
+            )),
+            _ => None,
+        }
+    }
+
+    fn elab_let(&mut self, list: &[Sexp]) -> Option<BoolForm> {
+        if list.len() != 3 {
+            return None;
+        }
+        let binds = list[1].list()?;
+        let mut saved = Vec::new();
+        // `let` is encoded by expanding: only Bool lets in this solver.
+        let mut local_defs: Vec<(String, DefineFun)> = Vec::new();
+        for b in binds {
+            let pair = b.list()?;
+            if pair.len() != 2 {
+                return None;
+            }
+            let name = pair[0].atom()?.to_string();
+            local_defs.push((
+                name,
+                DefineFun {
+                    sort: Sort::Bool,
+                    body: pair[1].clone(),
+                },
+            ));
+        }
+        // Elaborate body with temporary defs by substitution through recursive elab
+        // after installing names as Bool vars is unsound; expand immediately.
+        let mut subst_body = list[2].clone();
+        for (name, def) in local_defs.iter().rev() {
+            subst_body = subst_sexp(&subst_body, name, &def.body);
+            saved.push(name.clone());
+        }
+        let _ = saved;
+        self.elab(&subst_body)
+    }
+}
+
+fn subst_sexp(sexp: &Sexp, name: &str, value: &Sexp) -> Sexp {
+    match sexp {
+        Sexp::Atom(a) if a == name => value.clone(),
+        Sexp::Atom(_) => sexp.clone(),
+        Sexp::List(xs) => Sexp::List(xs.iter().map(|x| subst_sexp(x, name, value)).collect()),
+    }
+}
+
+fn sat_bool_formula(formula: &BoolForm) -> SmtAnswer {
+    let mut blaster = SatBlaster::new();
+    let Some(lit) = blast_bool_form(formula, &mut blaster) else {
+        return SmtAnswer::Unknown;
+    };
+    match lit {
+        BlastLit::Const(true) => SmtAnswer::Sat,
+        BlastLit::Const(false) => SmtAnswer::Unsat,
+        BlastLit::Lit(l) => {
+            if !blaster.add_clause(vec![l]) {
+                return SmtAnswer::Unknown;
+            }
+            blaster.solve()
+        }
+    }
+}
+
+fn blast_bool_form(form: &BoolForm, sat: &mut SatBlaster) -> Option<BlastLit> {
+    match form {
+        BoolForm::True => Some(BlastLit::Const(true)),
+        BoolForm::False => Some(BlastLit::Const(false)),
+        BoolForm::Var(v) => Some(BlastLit::Lit(sat.bool_var(v)?)),
+        BoolForm::Not(x) => Some(blast_bool_form(x, sat)?.negate()),
+        BoolForm::And(xs) => {
+            let mut acc = BlastLit::Const(true);
+            for x in xs {
+                let rhs = blast_bool_form(x, sat)?;
+                acc = sat.blast_and(acc, rhs)?;
+            }
+            Some(acc)
+        }
+        BoolForm::Or(xs) => {
+            let mut acc = BlastLit::Const(false);
+            for x in xs {
+                let rhs = blast_bool_form(x, sat)?;
+                acc = sat.blast_or(acc, rhs)?;
+            }
+            Some(acc)
+        }
+        BoolForm::Imp(a, b) => {
+            let na = blast_bool_form(a, sat)?.negate();
+            let rhs = blast_bool_form(b, sat)?;
+            sat.blast_or(na, rhs)
+        }
+        BoolForm::Eq(a, b) => {
+            let la = blast_bool_form(a, sat)?;
+            let lb = blast_bool_form(b, sat)?;
+            sat.blast_eq_lit(la, lb)
+        }
+        BoolForm::Ite(c, t, e) => {
+            let lc = blast_bool_form(c, sat)?;
+            let lt = blast_bool_form(t, sat)?;
+            let le = blast_bool_form(e, sat)?;
+            sat.blast_ite(lc, lt, le)
+        }
+    }
+}
+
+// ----- QF_BV -----
+
+#[derive(Debug, Clone)]
+enum BvTerm {
+    Const { width: u32, bits: Vec<bool> },
+    Var { width: u32, name: String },
+    Not(Box<BvTerm>),
+    And(Box<BvTerm>, Box<BvTerm>),
+    Or(Box<BvTerm>, Box<BvTerm>),
+    Xor(Box<BvTerm>, Box<BvTerm>),
+    Neg(Box<BvTerm>),
+    Add(Box<BvTerm>, Box<BvTerm>),
+    Sub(Box<BvTerm>, Box<BvTerm>),
+    Mul(Box<BvTerm>, Box<BvTerm>),
+    ZeroExtend { extra: u32, arg: Box<BvTerm> },
+    SignExtend { extra: u32, arg: Box<BvTerm> },
+    Extract { hi: u32, lo: u32, arg: Box<BvTerm> },
+    Concat(Box<BvTerm>, Box<BvTerm>),
+    Ite(Box<BvBool>, Box<BvTerm>, Box<BvTerm>),
+}
+
+impl BvTerm {
+    fn width(&self) -> u32 {
+        match self {
+            Self::Const { width, .. } | Self::Var { width, .. } => *width,
+            Self::Not(a)
+            | Self::Neg(a)
+            | Self::SignExtend { arg: a, .. }
+            | Self::ZeroExtend { arg: a, .. } => match self {
+                Self::ZeroExtend { extra, arg } | Self::SignExtend { extra, arg } => {
+                    arg.width() + extra
+                }
+                _ => a.width(),
+            },
+            Self::And(a, _)
+            | Self::Or(a, _)
+            | Self::Xor(a, _)
+            | Self::Add(a, _)
+            | Self::Sub(a, _)
+            | Self::Mul(a, _)
+            | Self::Ite(_, a, _) => a.width(),
+            Self::Extract { hi, lo, .. } => hi - lo + 1,
+            Self::Concat(a, b) => a.width() + b.width(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum BvBool {
+    True,
+    False,
+    Var(String),
+    Not(Box<BvBool>),
+    And(Vec<BvBool>),
+    Or(Vec<BvBool>),
+    Imp(Box<BvBool>, Box<BvBool>),
+    EqBool(Box<BvBool>, Box<BvBool>),
+    EqBv(Box<BvTerm>, Box<BvTerm>),
+    Ult(Box<BvTerm>, Box<BvTerm>),
+    Ule(Box<BvTerm>, Box<BvTerm>),
+    Ugt(Box<BvTerm>, Box<BvTerm>),
+    Uge(Box<BvTerm>, Box<BvTerm>),
+    Ite(Box<BvBool>, Box<BvBool>, Box<BvBool>),
+}
+
+struct BvEnv<'a> {
+    decls: &'a BTreeMap<String, Sort>,
+    defs: &'a BTreeMap<String, DefineFun>,
+    expanding: BTreeSet<String>,
+}
+
+fn solve_qf_bv_with_model(
+    script: &ParsedScript,
+    max_decisions: usize,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    for sort in script
+        .decls
+        .values()
+        .chain(script.defs.values().map(|d| &d.sort))
+    {
+        if !matches!(sort, Sort::Bool | Sort::BitVec(_)) {
+            return (SmtAnswer::Unknown, None);
+        }
+    }
+    let mut env = BvEnv {
+        decls: &script.decls,
+        defs: &script.defs,
+        expanding: BTreeSet::new(),
+    };
+    let mut asserts = Vec::new();
+    for a in &script.asserts {
+        let Some(f) = env.elab_bool(a) else {
+            return (SmtAnswer::Unknown, None);
+        };
+        asserts.push(f);
+    }
+    let formula = BvBool::And(asserts);
+    if count_free_bits(script) <= MAX_ENUM_BITS {
+        enum_solve_bv_with_model(&formula, script, max_decisions)
+    } else {
+        blast_solve_bv_with_model(&formula, script, max_decisions)
+    }
+}
+
+impl BvEnv<'_> {
+    fn expand_if_def(&mut self, name: &str) -> Option<Sexp> {
+        let def = self.defs.get(name)?;
+        if !self.expanding.insert(name.to_string()) {
+            return None;
+        }
+        Some(def.body.clone())
+    }
+
+    fn finish_expand(&mut self, name: &str) {
+        self.expanding.remove(name);
+    }
+
+    fn elab_bool(&mut self, sexp: &Sexp) -> Option<BvBool> {
+        if let Some(a) = sexp.atom() {
+            return match a {
+                "true" => Some(BvBool::True),
+                "false" => Some(BvBool::False),
+                name => {
+                    if self.defs.contains_key(name) {
+                        let body = self.expand_if_def(name)?;
+                        let out = self.elab_bool(&body);
+                        self.finish_expand(name);
+                        return out;
+                    }
+                    match self.decls.get(name) {
+                        Some(Sort::Bool) => Some(BvBool::Var(name.to_string())),
+                        _ => None,
+                    }
+                }
+            };
+        }
+        let list = sexp.list()?;
+        if list.is_empty() {
+            return None;
+        }
+        if list[0].atom() == Some("let") {
+            return self.elab_bool(&expand_let(list)?);
+        }
+        if indexed_op(list).is_some() {
+            return None;
+        }
+        let op = list[0].atom()?;
+        match op {
+            "not" if list.len() == 2 => Some(BvBool::Not(Box::new(self.elab_bool(&list[1])?))),
+            "and" => {
+                let mut xs = Vec::new();
+                for x in &list[1..] {
+                    xs.push(self.elab_bool(x)?);
+                }
+                Some(BvBool::And(xs))
+            }
+            "or" => {
+                let mut xs = Vec::new();
+                for x in &list[1..] {
+                    xs.push(self.elab_bool(x)?);
+                }
+                Some(BvBool::Or(xs))
+            }
+            "=>" if list.len() >= 3 => {
+                let mut acc = self.elab_bool(list.last()?)?;
+                for x in list[1..list.len() - 1].iter().rev() {
+                    acc = BvBool::Imp(Box::new(self.elab_bool(x)?), Box::new(acc));
+                }
+                Some(acc)
+            }
+            "xor" if list.len() >= 3 => {
+                let mut acc = self.elab_bool(&list[1])?;
+                for x in &list[2..] {
+                    let rhs = self.elab_bool(x)?;
+                    acc = BvBool::And(vec![
+                        BvBool::Or(vec![acc.clone(), rhs.clone()]),
+                        BvBool::Not(Box::new(BvBool::And(vec![acc, rhs]))),
+                    ]);
+                }
+                Some(acc)
+            }
+            "=" if list.len() >= 3 => self.elab_eq(list),
+            "distinct" if list.len() >= 3 => {
+                let mut parts = Vec::new();
+                for i in 1..list.len() {
+                    for j in (i + 1)..list.len() {
+                        parts.push(BvBool::Not(Box::new(
+                            self.elab_eq_pair(&list[i], &list[j])?,
+                        )));
+                    }
+                }
+                Some(BvBool::And(parts))
+            }
+            "ite" if list.len() == 4 => Some(BvBool::Ite(
+                Box::new(self.elab_bool(&list[1])?),
+                Box::new(self.elab_bool(&list[2])?),
+                Box::new(self.elab_bool(&list[3])?),
+            )),
+            "bvult" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvBool::Ult(Box::new(a), Box::new(b)))
+            }
+            "bvule" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvBool::Ule(Box::new(a), Box::new(b)))
+            }
+            "bvugt" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvBool::Ugt(Box::new(a), Box::new(b)))
+            }
+            "bvuge" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvBool::Uge(Box::new(a), Box::new(b)))
+            }
+            _ => None,
+        }
+    }
+
+    fn elab_eq(&mut self, list: &[Sexp]) -> Option<BvBool> {
+        let mut parts = Vec::new();
+        for x in &list[2..] {
+            parts.push(self.elab_eq_pair(&list[1], x)?);
+        }
+        Some(BvBool::And(parts))
+    }
+
+    fn elab_eq_pair(&mut self, a: &Sexp, b: &Sexp) -> Option<BvBool> {
+        if let (Some(ta), Some(tb)) = (self.try_elab_bv(a), self.try_elab_bv(b)) {
+            if ta.width() != tb.width() {
+                return None;
+            }
+            return Some(BvBool::EqBv(Box::new(ta), Box::new(tb)));
+        }
+        Some(BvBool::EqBool(
+            Box::new(self.elab_bool(a)?),
+            Box::new(self.elab_bool(b)?),
+        ))
+    }
+
+    fn try_elab_bv(&mut self, sexp: &Sexp) -> Option<BvTerm> {
+        self.elab_bv(sexp)
+    }
+
+    fn elab_bv_pair(&mut self, a: &Sexp, b: &Sexp) -> Option<(BvTerm, BvTerm)> {
+        let ta = self.elab_bv(a)?;
+        let tb = self.elab_bv(b)?;
+        if ta.width() != tb.width() {
+            return None;
+        }
+        Some((ta, tb))
+    }
+
+    fn elab_bv(&mut self, sexp: &Sexp) -> Option<BvTerm> {
+        if let Some(a) = sexp.atom() {
+            if let Some(c) = parse_bv_literal(a, None) {
+                return Some(c);
+            }
+            if self.defs.contains_key(a) {
+                let body = self.expand_if_def(a)?;
+                let out = self.elab_bv(&body);
+                self.finish_expand(a);
+                return out;
+            }
+            return match self.decls.get(a) {
+                Some(Sort::BitVec(w)) => Some(BvTerm::Var {
+                    width: *w,
+                    name: a.to_string(),
+                }),
+                _ => None,
+            };
+        }
+        let list = sexp.list()?;
+        if list.is_empty() {
+            return None;
+        }
+        if list[0].atom() == Some("let") {
+            return self.elab_bv(&expand_let(list)?);
+        }
+        if list[0].atom() == Some("_") {
+            return parse_bv_indexed_const(list);
+        }
+        if let Some((op, indices, arg_start)) = indexed_op(list) {
+            return self.elab_bv_indexed(op, &indices, &list[arg_start..]);
+        }
+        let op = list[0].atom()?;
+        match op {
+            "bvnot" if list.len() == 2 => Some(BvTerm::Not(Box::new(self.elab_bv(&list[1])?))),
+            "bvneg" if list.len() == 2 => Some(BvTerm::Neg(Box::new(self.elab_bv(&list[1])?))),
+            "bvand" => self.elab_bv_nary(list, |a, b| BvTerm::And(Box::new(a), Box::new(b))),
+            "bvor" => self.elab_bv_nary(list, |a, b| BvTerm::Or(Box::new(a), Box::new(b))),
+            "bvxor" => self.elab_bv_nary(list, |a, b| BvTerm::Xor(Box::new(a), Box::new(b))),
+            "bvadd" => self.elab_bv_nary(list, |a, b| BvTerm::Add(Box::new(a), Box::new(b))),
+            "bvsub" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Sub(Box::new(a), Box::new(b)))
+            }
+            "bvmul" => self.elab_bv_nary(list, |a, b| BvTerm::Mul(Box::new(a), Box::new(b))),
+            "concat" if list.len() >= 3 => {
+                let mut acc = self.elab_bv(&list[1])?;
+                for x in &list[2..] {
+                    let rhs = self.elab_bv(x)?;
+                    let w = acc.width() + rhs.width();
+                    if w > MAX_BV_WIDTH {
+                        return None;
+                    }
+                    acc = BvTerm::Concat(Box::new(acc), Box::new(rhs));
+                }
+                Some(acc)
+            }
+            "ite" if list.len() == 4 => {
+                let c = self.elab_bool(&list[1])?;
+                let (t, e) = self.elab_bv_pair(&list[2], &list[3])?;
+                Some(BvTerm::Ite(Box::new(c), Box::new(t), Box::new(e)))
+            }
+            _ => None,
+        }
+    }
+
+    fn elab_bv_nary<F>(&mut self, list: &[Sexp], mut cons: F) -> Option<BvTerm>
+    where
+        F: FnMut(BvTerm, BvTerm) -> BvTerm,
+    {
+        if list.len() < 3 {
+            return None;
+        }
+        let mut acc = self.elab_bv(&list[1])?;
+        for x in &list[2..] {
+            let rhs = self.elab_bv(x)?;
+            if acc.width() != rhs.width() {
+                return None;
+            }
+            acc = cons(acc, rhs);
+        }
+        Some(acc)
+    }
+
+    fn elab_bv_indexed(&mut self, op: &str, indices: &[u32], args: &[Sexp]) -> Option<BvTerm> {
+        match op {
+            "zero_extend" if indices.len() == 1 && args.len() == 1 => {
+                let arg = self.elab_bv(&args[0])?;
+                let extra = indices[0];
+                if arg.width() + extra > MAX_BV_WIDTH {
+                    return None;
+                }
+                Some(BvTerm::ZeroExtend {
+                    extra,
+                    arg: Box::new(arg),
+                })
+            }
+            "sign_extend" if indices.len() == 1 && args.len() == 1 => {
+                let arg = self.elab_bv(&args[0])?;
+                let extra = indices[0];
+                if arg.width() + extra > MAX_BV_WIDTH {
+                    return None;
+                }
+                Some(BvTerm::SignExtend {
+                    extra,
+                    arg: Box::new(arg),
+                })
+            }
+            "extract" if indices.len() == 2 && args.len() == 1 => {
+                let arg = self.elab_bv(&args[0])?;
+                let hi = indices[0];
+                let lo = indices[1];
+                if hi < lo || hi >= arg.width() {
+                    return None;
+                }
+                Some(BvTerm::Extract {
+                    hi,
+                    lo,
+                    arg: Box::new(arg),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn indexed_op(list: &[Sexp]) -> Option<(&str, Vec<u32>, usize)> {
+    let head = list.first()?.list()?;
+    if head.len() < 3 || head[0].atom() != Some("_") {
+        return None;
+    }
+    let op = head[1].atom()?;
+    let mut indices = Vec::new();
+    for ix in &head[2..] {
+        indices.push(ix.atom()?.parse().ok()?);
+    }
+    Some((op, indices, 1))
+}
+
+fn parse_bv_indexed_const(list: &[Sexp]) -> Option<BvTerm> {
+    if list.len() != 3 || list[0].atom() != Some("_") {
+        return None;
+    }
+    let name = list[1].atom()?;
+    let width: u32 = list[2].atom()?.parse().ok()?;
+    if width == 0 || width > MAX_BV_WIDTH {
+        return None;
+    }
+    let digits = name.strip_prefix("bv")?;
+    parse_bv_literal(digits, Some(width))
+}
+
+fn parse_bv_literal(atom: &str, width: Option<u32>) -> Option<BvTerm> {
+    if let Some(hex) = atom.strip_prefix("#x").or_else(|| atom.strip_prefix("#X")) {
+        if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let w = (hex.len() as u32).checked_mul(4)?;
+        if w == 0 || w > MAX_BV_WIDTH {
+            return None;
+        }
+        if let Some(expect) = width {
+            if expect != w {
+                return None;
+            }
+        }
+        let mut bits = vec![false; w as usize];
+        for (i, ch) in hex.chars().rev().enumerate() {
+            let v = ch.to_digit(16)?;
+            for b in 0..4 {
+                bits[i * 4 + b] = ((v >> b) & 1) == 1;
+            }
+        }
+        return Some(BvTerm::Const { width: w, bits });
+    }
+    if let Some(bin) = atom.strip_prefix("#b").or_else(|| atom.strip_prefix("#B")) {
+        if bin.is_empty() || !bin.chars().all(|c| c == '0' || c == '1') {
+            return None;
+        }
+        let w = bin.len() as u32;
+        if w == 0 || w > MAX_BV_WIDTH {
+            return None;
+        }
+        if let Some(expect) = width {
+            if expect != w {
+                return None;
+            }
+        }
+        let bits = bin.chars().rev().map(|c| c == '1').collect();
+        return Some(BvTerm::Const { width: w, bits });
+    }
+    if let Some(w) = width {
+        if !atom.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let mut bits = vec![false; w as usize];
+        // Parse decimal into bits by repeated division, fail if overflow.
+        let mut digits: Vec<u8> = atom.bytes().map(|b| b - b'0').collect();
+        for bit in bits.iter_mut() {
+            let mut carry = 0u8;
+            for d in digits.iter_mut() {
+                let cur = carry * 10 + *d;
+                *d = cur / 2;
+                carry = cur % 2;
+            }
+            *bit = carry == 1;
+            while digits.len() > 1 && digits[0] == 0 {
+                digits.remove(0);
+            }
+        }
+        if digits.iter().any(|d| *d != 0) {
+            return None;
+        }
+        return Some(BvTerm::Const { width: w, bits });
+    }
+    None
+}
+
+fn expand_let(list: &[Sexp]) -> Option<Sexp> {
+    if list.len() != 3 || list[0].atom() != Some("let") {
+        return None;
+    }
+    let binds = list[1].list()?;
+    let mut body = list[2].clone();
+    for b in binds.iter().rev() {
+        let pair = b.list()?;
+        if pair.len() != 2 {
+            return None;
+        }
+        let name = pair[0].atom()?;
+        body = subst_sexp(&body, name, &pair[1]);
+    }
+    Some(body)
+}
+
+fn count_free_bits(script: &ParsedScript) -> u32 {
+    let mut bits = 0u32;
+    for sort in script.decls.values() {
+        match sort {
+            Sort::Bool => bits = bits.saturating_add(1),
+            Sort::BitVec(w) => bits = bits.saturating_add(*w),
+            Sort::Int => return u32::MAX,
+        }
+    }
+    bits
+}
+
+fn verify_and_format_bv_model(
+    formula: &BvBool,
+    script: &ParsedScript,
+    mut bv: BTreeMap<String, Vec<bool>>,
+    mut boolean: BTreeMap<String, bool>,
+) -> Option<BTreeMap<String, String>> {
+    for (name, sort) in &script.decls {
+        match sort {
+            Sort::Bool => {
+                boolean.entry(name.clone()).or_insert(false);
+            }
+            Sort::BitVec(width) => {
+                bv.entry(name.clone())
+                    .or_insert_with(|| vec![false; *width as usize]);
+            }
+            Sort::Int => return None,
+        }
+    }
+    if eval_bv_bool(formula, &bv, &boolean, script) != Some(true) {
+        return None;
+    }
+
+    let mut values = BTreeMap::new();
+    for (name, sort) in &script.decls {
+        let value = match sort {
+            Sort::Bool => {
+                if *boolean.get(name)? {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            Sort::BitVec(_) => {
+                let bits = bv.get(name)?;
+                let mut value = String::from("#b");
+                value.extend(bits.iter().rev().map(|bit| if *bit { '1' } else { '0' }));
+                value
+            }
+            Sort::Int => return None,
+        };
+        values.insert(name.clone(), value);
+    }
+    Some(values)
+}
+
+fn enum_solve_bv_with_model(
+    formula: &BvBool,
+    script: &ParsedScript,
+    max_decisions: usize,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    let mut vars: Vec<(String, u32)> = Vec::new();
+    for (name, sort) in &script.decls {
+        match sort {
+            Sort::Bool => vars.push((name.clone(), 1)),
+            Sort::BitVec(w) => vars.push((name.clone(), *w)),
+            Sort::Int => return (SmtAnswer::Unknown, None),
+        }
+    }
+    let total: u32 = vars.iter().map(|(_, w)| *w).sum();
+    if total > MAX_ENUM_BITS {
+        return (SmtAnswer::Unknown, None);
+    }
+    let limit = 1u32 << total;
+    for (decisions, mask) in (0..limit).enumerate() {
+        if decisions >= max_decisions {
+            return (SmtAnswer::Unknown, None);
+        }
+        let mut assign_bv: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+        let mut assign_bool: BTreeMap<String, bool> = BTreeMap::new();
+        let mut offset = 0u32;
+        for (name, w) in &vars {
+            if *w == 1 && matches!(script.decls.get(name), Some(Sort::Bool)) {
+                assign_bool.insert(name.clone(), ((mask >> offset) & 1) == 1);
+                offset += 1;
+            } else {
+                let mut bits = vec![false; *w as usize];
+                for i in 0..*w {
+                    bits[i as usize] = ((mask >> (offset + i)) & 1) == 1;
+                }
+                assign_bv.insert(name.clone(), bits);
+                offset += *w;
+            }
+        }
+        match eval_bv_bool(formula, &assign_bv, &assign_bool, script) {
+            Some(true) => {
+                let model = verify_and_format_bv_model(formula, script, assign_bv, assign_bool);
+                return (SmtAnswer::Sat, model);
+            }
+            Some(false) => {}
+            None => return (SmtAnswer::Unknown, None),
+        }
+    }
+    (SmtAnswer::Unsat, None)
+}
+
+fn blast_solve_bv_with_model(
+    formula: &BvBool,
+    script: &ParsedScript,
+    max_decisions: usize,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    let mut blaster = SatBlaster::new();
+    let Some(lit) = blast_bv_bool(formula, &mut blaster) else {
+        return (SmtAnswer::Unknown, None);
+    };
+    match lit {
+        BlastLit::Const(false) => (SmtAnswer::Unsat, None),
+        BlastLit::Const(true) => {
+            let model =
+                verify_and_format_bv_model(formula, script, BTreeMap::new(), BTreeMap::new());
+            (SmtAnswer::Sat, model)
+        }
+        BlastLit::Lit(l) => {
+            if !blaster.add_clause(vec![l]) {
+                return (SmtAnswer::Unknown, None);
+            }
+            let (answer, assignment) = blaster.solve_model_with_limit(max_decisions);
+            if answer != SmtAnswer::Sat {
+                return (answer, None);
+            }
+            let model = assignment.and_then(|assignment| {
+                let mut bv = BTreeMap::new();
+                for (name, bits) in &blaster.bv_vars {
+                    bv.insert(
+                        name.clone(),
+                        bits.iter()
+                            .map(|variable| assignment.get(*variable as usize).copied())
+                            .collect::<Option<_>>()?,
+                    );
+                }
+                let mut boolean = BTreeMap::new();
+                for (name, &variable) in &blaster.bool_vars {
+                    boolean.insert(name.clone(), *assignment.get(variable as usize)?);
+                }
+                verify_and_format_bv_model(formula, script, bv, boolean)
+            });
+            (SmtAnswer::Sat, model)
+        }
+    }
+}
+
+fn eval_bv_bool(
+    form: &BvBool,
+    bv: &BTreeMap<String, Vec<bool>>,
+    boolean: &BTreeMap<String, bool>,
+    script: &ParsedScript,
+) -> Option<bool> {
+    match form {
+        BvBool::True => Some(true),
+        BvBool::False => Some(false),
+        BvBool::Var(v) => boolean.get(v).copied(),
+        BvBool::Not(x) => Some(!eval_bv_bool(x, bv, boolean, script)?),
+        BvBool::And(xs) => {
+            for x in xs {
+                if !eval_bv_bool(x, bv, boolean, script)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        BvBool::Or(xs) => {
+            for x in xs {
+                if eval_bv_bool(x, bv, boolean, script)? {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        }
+        BvBool::Imp(a, b) => {
+            Some(!eval_bv_bool(a, bv, boolean, script)? || eval_bv_bool(b, bv, boolean, script)?)
+        }
+        BvBool::EqBool(a, b) => {
+            Some(eval_bv_bool(a, bv, boolean, script)? == eval_bv_bool(b, bv, boolean, script)?)
+        }
+        BvBool::EqBv(a, b) => {
+            Some(eval_bv_term(a, bv, boolean, script)? == eval_bv_term(b, bv, boolean, script)?)
+        }
+        BvBool::Ult(a, b) => Some(bv_bits_ult(
+            &eval_bv_term(a, bv, boolean, script)?,
+            &eval_bv_term(b, bv, boolean, script)?,
+        )),
+        BvBool::Ule(a, b) => Some(!bv_bits_ult(
+            &eval_bv_term(b, bv, boolean, script)?,
+            &eval_bv_term(a, bv, boolean, script)?,
+        )),
+        BvBool::Ugt(a, b) => Some(bv_bits_ult(
+            &eval_bv_term(b, bv, boolean, script)?,
+            &eval_bv_term(a, bv, boolean, script)?,
+        )),
+        BvBool::Uge(a, b) => Some(!bv_bits_ult(
+            &eval_bv_term(a, bv, boolean, script)?,
+            &eval_bv_term(b, bv, boolean, script)?,
+        )),
+        BvBool::Ite(c, t, e) => {
+            if eval_bv_bool(c, bv, boolean, script)? {
+                eval_bv_bool(t, bv, boolean, script)
+            } else {
+                eval_bv_bool(e, bv, boolean, script)
+            }
+        }
+    }
+}
+
+fn bv_bits_ult(a: &[bool], b: &[bool]) -> bool {
+    let n = a.len().max(b.len());
+    for i in (0..n).rev() {
+        let ai = *a.get(i).unwrap_or(&false);
+        let bi = *b.get(i).unwrap_or(&false);
+        if ai != bi {
+            return !ai && bi;
+        }
+    }
+    false
+}
+
+fn eval_bv_term(
+    term: &BvTerm,
+    bv: &BTreeMap<String, Vec<bool>>,
+    boolean: &BTreeMap<String, bool>,
+    script: &ParsedScript,
+) -> Option<Vec<bool>> {
+    match term {
+        BvTerm::Const { bits, .. } => Some(bits.clone()),
+        BvTerm::Var { name, width } => {
+            if let Some(bits) = bv.get(name) {
+                return Some(bits.clone());
+            }
+            let _ = (width, script);
+            None
+        }
+        BvTerm::Not(a) => Some(
+            eval_bv_term(a, bv, boolean, script)?
+                .into_iter()
+                .map(|b| !b)
+                .collect(),
+        ),
+        BvTerm::And(a, b) => bv_zip(
+            eval_bv_term(a, bv, boolean, script)?,
+            eval_bv_term(b, bv, boolean, script)?,
+            |x, y| x & y,
+        ),
+        BvTerm::Or(a, b) => bv_zip(
+            eval_bv_term(a, bv, boolean, script)?,
+            eval_bv_term(b, bv, boolean, script)?,
+            |x, y| x | y,
+        ),
+        BvTerm::Xor(a, b) => bv_zip(
+            eval_bv_term(a, bv, boolean, script)?,
+            eval_bv_term(b, bv, boolean, script)?,
+            |x, y| x ^ y,
+        ),
+        BvTerm::Neg(a) => {
+            let bits = eval_bv_term(a, bv, boolean, script)?;
+            let not: Vec<bool> = bits.iter().map(|b| !b).collect();
+            Some(bv_add_bits(&not, &one_bit(bits.len())))
+        }
+        BvTerm::Add(a, b) => Some(bv_add_bits(
+            &eval_bv_term(a, bv, boolean, script)?,
+            &eval_bv_term(b, bv, boolean, script)?,
+        )),
+        BvTerm::Sub(a, b) => {
+            let aa = eval_bv_term(a, bv, boolean, script)?;
+            let bb = eval_bv_term(b, bv, boolean, script)?;
+            let not: Vec<bool> = bb.iter().map(|x| !x).collect();
+            Some(bv_add_bits(&bv_add_bits(&aa, &not), &one_bit(aa.len())))
+        }
+        BvTerm::Mul(a, b) => Some(bv_mul_bits(
+            &eval_bv_term(a, bv, boolean, script)?,
+            &eval_bv_term(b, bv, boolean, script)?,
+        )),
+        BvTerm::ZeroExtend { extra, arg } => {
+            let mut bits = eval_bv_term(arg, bv, boolean, script)?;
+            bits.resize(bits.len() + *extra as usize, false);
+            Some(bits)
+        }
+        BvTerm::SignExtend { extra, arg } => {
+            let mut bits = eval_bv_term(arg, bv, boolean, script)?;
+            let sign = *bits.last().unwrap_or(&false);
+            bits.resize(bits.len() + *extra as usize, sign);
+            Some(bits)
+        }
+        BvTerm::Extract { hi, lo, arg } => {
+            let bits = eval_bv_term(arg, bv, boolean, script)?;
+            Some(bits[*lo as usize..=*hi as usize].to_vec())
+        }
+        BvTerm::Concat(a, b) => {
+            // SMT concat: first arg is high bits.
+            let hi = eval_bv_term(a, bv, boolean, script)?;
+            let mut lo = eval_bv_term(b, bv, boolean, script)?;
+            lo.extend(hi);
+            Some(lo)
+        }
+        BvTerm::Ite(c, t, e) => {
+            if eval_bv_bool(c, bv, boolean, script)? {
+                eval_bv_term(t, bv, boolean, script)
+            } else {
+                eval_bv_term(e, bv, boolean, script)
+            }
+        }
+    }
+}
+
+fn bv_zip(a: Vec<bool>, b: Vec<bool>, f: impl Fn(bool, bool) -> bool) -> Option<Vec<bool>> {
+    if a.len() != b.len() {
+        return None;
+    }
+    Some(a.into_iter().zip(b).map(|(x, y)| f(x, y)).collect())
+}
+
+fn one_bit(width: usize) -> Vec<bool> {
+    let mut v = vec![false; width];
+    if width > 0 {
+        v[0] = true;
+    }
+    v
+}
+
+fn bv_add_bits(a: &[bool], b: &[bool]) -> Vec<bool> {
+    let n = a.len();
+    let mut out = vec![false; n];
+    let mut carry = false;
+    for i in 0..n {
+        let ai = a[i];
+        let bi = *b.get(i).unwrap_or(&false);
+        out[i] = ai ^ bi ^ carry;
+        carry = (ai && bi) || (ai && carry) || (bi && carry);
+    }
+    out
+}
+
+fn bv_mul_bits(a: &[bool], b: &[bool]) -> Vec<bool> {
+    let n = a.len();
+    let mut acc = vec![false; n];
+    for i in 0..n {
+        if b[i] {
+            let mut row = vec![false; n];
+            for j in 0..n {
+                if j >= i {
+                    row[j] = a[j - i];
+                }
+            }
+            acc = bv_add_bits(&acc, &row);
+        }
+    }
+    acc
+}
+
+fn blast_bv_bool(form: &BvBool, sat: &mut SatBlaster) -> Option<BlastLit> {
+    match form {
+        BvBool::True => Some(BlastLit::Const(true)),
+        BvBool::False => Some(BlastLit::Const(false)),
+        BvBool::Var(v) => Some(BlastLit::Lit(sat.bool_var(v)?)),
+        BvBool::Not(x) => Some(blast_bv_bool(x, sat)?.negate()),
+        BvBool::And(xs) => {
+            let mut acc = BlastLit::Const(true);
+            for x in xs {
+                let rhs = blast_bv_bool(x, sat)?;
+                acc = sat.blast_and(acc, rhs)?;
+            }
+            Some(acc)
+        }
+        BvBool::Or(xs) => {
+            let mut acc = BlastLit::Const(false);
+            for x in xs {
+                let rhs = blast_bv_bool(x, sat)?;
+                acc = sat.blast_or(acc, rhs)?;
+            }
+            Some(acc)
+        }
+        BvBool::Imp(a, b) => {
+            let na = blast_bv_bool(a, sat)?.negate();
+            let rhs = blast_bv_bool(b, sat)?;
+            sat.blast_or(na, rhs)
+        }
+        BvBool::EqBool(a, b) => {
+            let la = blast_bv_bool(a, sat)?;
+            let lb = blast_bv_bool(b, sat)?;
+            sat.blast_eq_lit(la, lb)
+        }
+        BvBool::EqBv(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            sat.blast_eq_bv(&aa, &bb)
+        }
+        BvBool::Ult(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            sat.blast_ult(&aa, &bb)
+        }
+        BvBool::Ule(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            Some(sat.blast_ult(&bb, &aa)?.negate())
+        }
+        BvBool::Ugt(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            sat.blast_ult(&bb, &aa)
+        }
+        BvBool::Uge(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            Some(sat.blast_ult(&aa, &bb)?.negate())
+        }
+        BvBool::Ite(c, t, e) => {
+            let lc = blast_bv_bool(c, sat)?;
+            let lt = blast_bv_bool(t, sat)?;
+            let le = blast_bv_bool(e, sat)?;
+            sat.blast_ite(lc, lt, le)
+        }
+    }
+}
+
+fn blast_bv_term(term: &BvTerm, sat: &mut SatBlaster) -> Option<Vec<BlastLit>> {
+    match term {
+        BvTerm::Const { bits, .. } => Some(bits.iter().map(|b| BlastLit::Const(*b)).collect()),
+        BvTerm::Var { width, name } => sat.bv_var(name, *width),
+        BvTerm::Not(a) => Some(
+            blast_bv_term(a, sat)?
+                .into_iter()
+                .map(BlastLit::negate)
+                .collect(),
+        ),
+        BvTerm::And(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_and)
+        }
+        BvTerm::Or(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_or)
+        }
+        BvTerm::Xor(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_xor)
+        }
+        BvTerm::Neg(a) => {
+            let bits = blast_bv_term(a, sat)?;
+            let not: Vec<BlastLit> = bits.into_iter().map(BlastLit::negate).collect();
+            let one = {
+                let mut v = vec![BlastLit::Const(false); not.len()];
+                if !v.is_empty() {
+                    v[0] = BlastLit::Const(true);
+                }
+                v
+            };
+            sat.blast_add(&not, &one)
+        }
+        BvTerm::Add(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            sat.blast_add(&aa, &bb)
+        }
+        BvTerm::Sub(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            let not: Vec<BlastLit> = bb.into_iter().map(BlastLit::negate).collect();
+            let sum = sat.blast_add(&aa, &not)?;
+            let mut one = vec![BlastLit::Const(false); sum.len()];
+            if !one.is_empty() {
+                one[0] = BlastLit::Const(true);
+            }
+            sat.blast_add(&sum, &one)
+        }
+        BvTerm::Mul(a, b) => {
+            let aa = blast_bv_term(a, sat)?;
+            let bb = blast_bv_term(b, sat)?;
+            sat.blast_mul(&aa, &bb)
+        }
+        BvTerm::ZeroExtend { extra, arg } => {
+            let mut bits = blast_bv_term(arg, sat)?;
+            bits.resize(bits.len() + *extra as usize, BlastLit::Const(false));
+            Some(bits)
+        }
+        BvTerm::SignExtend { extra, arg } => {
+            let mut bits = blast_bv_term(arg, sat)?;
+            let sign = *bits.last().unwrap_or(&BlastLit::Const(false));
+            bits.resize(bits.len() + *extra as usize, sign);
+            Some(bits)
+        }
+        BvTerm::Extract { hi, lo, arg } => {
+            let bits = blast_bv_term(arg, sat)?;
+            Some(bits[*lo as usize..=*hi as usize].to_vec())
+        }
+        BvTerm::Concat(a, b) => {
+            let hi = blast_bv_term(a, sat)?;
+            let mut lo = blast_bv_term(b, sat)?;
+            lo.extend(hi);
+            Some(lo)
+        }
+        BvTerm::Ite(c, t, e) => {
+            let lc = blast_bv_bool(c, sat)?;
+            let tt = blast_bv_term(t, sat)?;
+            let ee = blast_bv_term(e, sat)?;
+            if tt.len() != ee.len() {
+                return None;
+            }
+            let mut out = Vec::with_capacity(tt.len());
+            for i in 0..tt.len() {
+                out.push(sat.blast_ite(lc, tt[i], ee[i])?);
+            }
+            Some(out)
+        }
+    }
+}
+
+// ----- SAT / CDCL -----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlastLit {
+    Const(bool),
+    Lit(i32),
+}
+
+impl BlastLit {
+    fn negate(self) -> Self {
+        match self {
+            Self::Const(b) => Self::Const(!b),
+            Self::Lit(l) => Self::Lit(-l),
+        }
+    }
+}
+
+struct SatBlaster {
+    next_var: i32,
+    clauses: Vec<Vec<i32>>,
+    bool_vars: BTreeMap<String, i32>,
+    bv_vars: BTreeMap<String, Vec<i32>>,
+    overflow: bool,
+}
+
+impl SatBlaster {
+    fn new() -> Self {
+        Self {
+            next_var: 1,
+            clauses: Vec::new(),
+            bool_vars: BTreeMap::new(),
+            bv_vars: BTreeMap::new(),
+            overflow: false,
+        }
+    }
+
+    fn fresh(&mut self) -> Option<i32> {
+        if self.next_var as usize > MAX_SAT_VARS {
+            self.overflow = true;
+            return None;
+        }
+        let v = self.next_var;
+        self.next_var += 1;
+        Some(v)
+    }
+
+    fn add_clause(&mut self, clause: Vec<i32>) -> bool {
+        if self.clauses.len() >= MAX_SAT_CLAUSES {
+            self.overflow = true;
+            return false;
+        }
+        self.clauses.push(clause);
+        true
+    }
+
+    fn bool_var(&mut self, name: &str) -> Option<i32> {
+        if let Some(&v) = self.bool_vars.get(name) {
+            return Some(v);
+        }
+        let v = self.fresh()?;
+        self.bool_vars.insert(name.to_string(), v);
+        Some(v)
+    }
+
+    fn bv_var(&mut self, name: &str, width: u32) -> Option<Vec<BlastLit>> {
+        if let Some(bits) = self.bv_vars.get(name) {
+            return Some(bits.iter().copied().map(BlastLit::Lit).collect());
+        }
+        let mut bits = Vec::with_capacity(width as usize);
+        for _ in 0..width {
+            bits.push(self.fresh()?);
+        }
+        self.bv_vars.insert(name.to_string(), bits.clone());
+        Some(bits.into_iter().map(BlastLit::Lit).collect())
+    }
+
+    fn blast_and(&mut self, a: BlastLit, b: BlastLit) -> Option<BlastLit> {
+        match (a, b) {
+            (BlastLit::Const(false), _) | (_, BlastLit::Const(false)) => {
+                Some(BlastLit::Const(false))
+            }
+            (BlastLit::Const(true), x) | (x, BlastLit::Const(true)) => Some(x),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) if x == y => Some(a),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) if x == -y => Some(BlastLit::Const(false)),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) => {
+                let z = self.fresh()?;
+                self.add_clause(vec![-z, x]);
+                self.add_clause(vec![-z, y]);
+                self.add_clause(vec![z, -x, -y]);
+                Some(BlastLit::Lit(z))
+            }
+        }
+    }
+
+    fn blast_or(&mut self, a: BlastLit, b: BlastLit) -> Option<BlastLit> {
+        match (a, b) {
+            (BlastLit::Const(true), _) | (_, BlastLit::Const(true)) => Some(BlastLit::Const(true)),
+            (BlastLit::Const(false), x) | (x, BlastLit::Const(false)) => Some(x),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) if x == y => Some(a),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) if x == -y => Some(BlastLit::Const(true)),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) => {
+                let z = self.fresh()?;
+                self.add_clause(vec![z, -x]);
+                self.add_clause(vec![z, -y]);
+                self.add_clause(vec![-z, x, y]);
+                Some(BlastLit::Lit(z))
+            }
+        }
+    }
+
+    fn blast_xor(&mut self, a: BlastLit, b: BlastLit) -> Option<BlastLit> {
+        match (a, b) {
+            (BlastLit::Const(false), x) | (x, BlastLit::Const(false)) => Some(x),
+            (BlastLit::Const(true), x) | (x, BlastLit::Const(true)) => Some(x.negate()),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) if x == y => Some(BlastLit::Const(false)),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) if x == -y => Some(BlastLit::Const(true)),
+            (BlastLit::Lit(x), BlastLit::Lit(y)) => {
+                let z = self.fresh()?;
+                self.add_clause(vec![-z, x, y]);
+                self.add_clause(vec![-z, -x, -y]);
+                self.add_clause(vec![z, -x, y]);
+                self.add_clause(vec![z, x, -y]);
+                Some(BlastLit::Lit(z))
+            }
+        }
+    }
+
+    fn blast_eq_lit(&mut self, a: BlastLit, b: BlastLit) -> Option<BlastLit> {
+        self.blast_xor(a, b).map(BlastLit::negate)
+    }
+
+    fn blast_ite(&mut self, c: BlastLit, t: BlastLit, e: BlastLit) -> Option<BlastLit> {
+        match c {
+            BlastLit::Const(true) => Some(t),
+            BlastLit::Const(false) => Some(e),
+            BlastLit::Lit(_) => {
+                let a = self.blast_and(c, t)?;
+                let b = self.blast_and(c.negate(), e)?;
+                self.blast_or(a, b)
+            }
+        }
+    }
+
+    fn blast_bv_zip(
+        &mut self,
+        a: &[BlastLit],
+        b: &[BlastLit],
+        mut f: impl FnMut(&mut Self, BlastLit, BlastLit) -> Option<BlastLit>,
+    ) -> Option<Vec<BlastLit>> {
+        if a.len() != b.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(a.len());
+        for i in 0..a.len() {
+            out.push(f(self, a[i], b[i])?);
+        }
+        Some(out)
+    }
+
+    fn blast_add(&mut self, a: &[BlastLit], b: &[BlastLit]) -> Option<Vec<BlastLit>> {
+        if a.len() != b.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(a.len());
+        let mut carry = BlastLit::Const(false);
+        for i in 0..a.len() {
+            let axb = self.blast_xor(a[i], b[i])?;
+            let sum = self.blast_xor(axb, carry)?;
+            let c1 = self.blast_and(a[i], b[i])?;
+            let c2 = self.blast_and(axb, carry)?;
+            carry = self.blast_or(c1, c2)?;
+            out.push(sum);
+        }
+        Some(out)
+    }
+
+    fn blast_mul(&mut self, a: &[BlastLit], b: &[BlastLit]) -> Option<Vec<BlastLit>> {
+        let n = a.len();
+        if n != b.len() {
+            return None;
+        }
+        let mut acc = vec![BlastLit::Const(false); n];
+        for i in 0..n {
+            let mut row = vec![BlastLit::Const(false); n];
+            for j in 0..n {
+                if j >= i {
+                    row[j] = self.blast_and(a[j - i], b[i])?;
+                }
+            }
+            acc = self.blast_add(&acc, &row)?;
+        }
+        Some(acc)
+    }
+
+    fn blast_eq_bv(&mut self, a: &[BlastLit], b: &[BlastLit]) -> Option<BlastLit> {
+        if a.len() != b.len() {
+            return None;
+        }
+        let mut acc = BlastLit::Const(true);
+        for i in 0..a.len() {
+            let eq = self.blast_eq_lit(a[i], b[i])?;
+            acc = self.blast_and(acc, eq)?;
+        }
+        Some(acc)
+    }
+
+    fn blast_ult(&mut self, a: &[BlastLit], b: &[BlastLit]) -> Option<BlastLit> {
+        if a.len() != b.len() {
+            return None;
+        }
+        let mut lt = BlastLit::Const(false);
+        let mut eq = BlastLit::Const(true);
+        for i in (0..a.len()).rev() {
+            let a_lt_b = self.blast_and(a[i].negate(), b[i])?;
+            let this = self.blast_and(eq, a_lt_b)?;
+            lt = self.blast_or(lt, this)?;
+            let bit_eq = self.blast_eq_lit(a[i], b[i])?;
+            eq = self.blast_and(eq, bit_eq)?;
+        }
+        Some(lt)
+    }
+
+    fn solve(&self) -> SmtAnswer {
+        self.solve_with_limit(MAX_CDCL_CONFLICTS)
+    }
+
+    fn solve_with_limit(&self, max_decisions: usize) -> SmtAnswer {
+        if self.overflow {
+            return SmtAnswer::Unknown;
+        }
+        cdcl_solve_with_limit(self.next_var as usize - 1, &self.clauses, max_decisions)
+    }
+
+    fn solve_model_with_limit(&self, max_decisions: usize) -> (SmtAnswer, Option<Vec<bool>>) {
+        if self.overflow {
+            return (SmtAnswer::Unknown, None);
+        }
+        cdcl_solve_model_with_limit(self.next_var as usize - 1, &self.clauses, max_decisions)
+    }
+}
+
+fn cdcl_solve_with_limit(nvars: usize, clauses: &[Vec<i32>], max_decisions: usize) -> SmtAnswer {
+    cdcl_solve_model_with_limit(nvars, clauses, max_decisions).0
+}
+
+fn cdcl_solve_model_with_limit(
+    nvars: usize,
+    clauses: &[Vec<i32>],
+    max_decisions: usize,
+) -> (SmtAnswer, Option<Vec<bool>>) {
+    if nvars == 0 {
+        return if clauses.iter().any(|c| c.is_empty()) {
+            (SmtAnswer::Unsat, None)
+        } else {
+            (SmtAnswer::Sat, Some(vec![false]))
+        };
+    }
+    let mut solver = Cdcl::new(nvars, clauses);
+    let answer = solver.solve(max_decisions);
+    (answer, solver.model)
+}
+
+struct Cdcl {
+    nvars: usize,
+    clauses: Vec<Vec<i32>>,
+    occ: Vec<Vec<usize>>,
+    value: Vec<i8>,
+    level: Vec<i32>,
+    reason: Vec<i32>,
+    trail: Vec<i32>,
+    trail_lim: Vec<usize>,
+    qhead: usize,
+    dlevel: i32,
+    conflicts: usize,
+    model: Option<Vec<bool>>,
+}
+
+impl Cdcl {
+    fn new(nvars: usize, clauses: &[Vec<i32>]) -> Self {
+        let mut occ = vec![Vec::new(); (nvars + 1) * 2];
+        let mut stored = Vec::new();
+        for cl in clauses {
+            let mut c = cl.clone();
+            c.sort_unstable();
+            c.dedup();
+            if c.iter().any(|&l| c.contains(&-l)) {
+                continue;
+            }
+            let idx = stored.len();
+            for &lit in &c {
+                let li = lit_index(lit);
+                if li < occ.len() {
+                    occ[li].push(idx);
+                }
+            }
+            stored.push(c);
+        }
+        Self {
+            nvars,
+            clauses: stored,
+            occ,
+            value: vec![0; nvars + 1],
+            level: vec![0; nvars + 1],
+            reason: vec![-1; nvars + 1],
+            trail: Vec::new(),
+            trail_lim: Vec::new(),
+            qhead: 0,
+            dlevel: 0,
+            conflicts: 0,
+            model: None,
+        }
+    }
+
+    fn lit_value(&self, lit: i32) -> i8 {
+        let var = lit.unsigned_abs() as usize;
+        if var == 0 || var > self.nvars {
+            return 0;
+        }
+        let v = self.value[var];
+        if lit > 0 {
+            v
+        } else {
+            -v
+        }
+    }
+
+    fn enqueue(&mut self, lit: i32, reason: i32) -> bool {
+        match self.lit_value(lit) {
+            1 => true,
+            -1 => false,
+            _ => {
+                let var = lit.unsigned_abs() as usize;
+                self.value[var] = if lit > 0 { 1 } else { -1 };
+                self.level[var] = self.dlevel;
+                self.reason[var] = reason;
+                self.trail.push(lit);
+                true
+            }
+        }
+    }
+
+    fn propagate(&mut self) -> Option<usize> {
+        while self.qhead < self.trail.len() {
+            let lit = self.trail[self.qhead];
+            self.qhead += 1;
+            let watched = self.occ[lit_index(-lit)].clone();
+            for ci in watched {
+                let mut undef = None;
+                let mut sat = false;
+                let mut undef_count = 0usize;
+                for &l in &self.clauses[ci] {
+                    match self.lit_value(l) {
+                        1 => {
+                            sat = true;
+                            break;
+                        }
+                        0 => {
+                            undef_count += 1;
+                            undef = Some(l);
+                            if undef_count > 1 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if sat {
+                    continue;
+                }
+                if undef_count == 0 {
+                    return Some(ci);
+                }
+                if undef_count == 1 && !self.enqueue(undef.unwrap(), ci as i32) {
+                    return Some(ci);
+                }
+            }
+        }
+        None
+    }
+
+    fn pick_branch(&self) -> Option<i32> {
+        (1..=self.nvars)
+            .rev()
+            .find(|&v| self.value[v] == 0)
+            .map(|v| v as i32)
+    }
+
+    fn cancel_until(&mut self, level: i32) {
+        if self.dlevel <= level {
+            return;
+        }
+        let limit = self.trail_lim[level as usize];
+        while self.trail.len() > limit {
+            let lit = self.trail.pop().unwrap();
+            let var = lit.unsigned_abs() as usize;
+            self.value[var] = 0;
+            self.reason[var] = -1;
+            self.level[var] = 0;
+        }
+        self.trail_lim.truncate(level as usize);
+        self.dlevel = level;
+        self.qhead = self.trail.len();
+    }
+
+    fn analyze(&self, conflict: usize) -> Option<(Vec<i32>, i32)> {
+        let mut seen = vec![false; self.nvars + 1];
+        let mut learned: Vec<i32> = vec![0];
+        let mut counter = 0i32;
+        let mut p: Option<i32> = None;
+        let mut ci = conflict;
+        let mut idx = self.trail.len();
+        loop {
+            for &q in &self.clauses[ci] {
+                if let Some(plit) = p {
+                    if q == plit {
+                        continue;
+                    }
+                }
+                let v = q.unsigned_abs() as usize;
+                if v == 0 || v > self.nvars {
+                    continue;
+                }
+                if !seen[v] && self.level[v] > 0 {
+                    seen[v] = true;
+                    if self.level[v] >= self.dlevel {
+                        counter += 1;
+                    } else {
+                        learned.push(q);
+                    }
+                }
+            }
+            loop {
+                if idx == 0 {
+                    return None;
+                }
+                idx -= 1;
+                let t = self.trail[idx];
+                if seen[t.unsigned_abs() as usize] {
+                    p = Some(t);
+                    break;
+                }
+            }
+            let plit = p?;
+            seen[plit.unsigned_abs() as usize] = false;
+            counter -= 1;
+            if counter <= 0 {
+                learned[0] = -plit;
+                break;
+            }
+            let r = self.reason[plit.unsigned_abs() as usize];
+            if r < 0 {
+                return None;
+            }
+            ci = r as usize;
+        }
+        let mut back = 0;
+        let mut max_i = 1usize;
+        for i in 1..learned.len() {
+            let lv = self.level[learned[i].unsigned_abs() as usize];
+            if lv > back {
+                back = lv;
+                max_i = i;
+            }
+        }
+        if learned.len() > 2 {
+            learned.swap(1, max_i);
+        }
+        Some((learned, back))
+    }
+
+    fn add_learned(&mut self, clause: &[i32]) -> usize {
+        let idx = self.clauses.len();
+        for &lit in clause {
+            let li = lit_index(lit);
+            if li < self.occ.len() {
+                self.occ[li].push(idx);
+            }
+        }
+        self.clauses.push(clause.to_vec());
+        idx
+    }
+
+    fn solve(&mut self, max_decisions: usize) -> SmtAnswer {
+        let n = self.clauses.len();
+        for i in 0..n {
+            if self.clauses[i].is_empty() {
+                return SmtAnswer::Unsat;
+            }
+            if self.clauses[i].len() == 1 {
+                let lit = self.clauses[i][0];
+                if !self.enqueue(lit, i as i32) {
+                    return SmtAnswer::Unsat;
+                }
+            }
+        }
+        if self.propagate().is_some() {
+            return SmtAnswer::Unsat;
+        }
+        loop {
+            if let Some(conflict) = self.propagate() {
+                self.conflicts += 1;
+                if self.conflicts > max_decisions.min(MAX_CDCL_CONFLICTS) {
+                    return SmtAnswer::Unknown;
+                }
+                if self.dlevel == 0 {
+                    return SmtAnswer::Unsat;
+                }
+                let Some((learned, back)) = self.analyze(conflict) else {
+                    return SmtAnswer::Unknown;
+                };
+                if learned.is_empty() || learned[0] == 0 {
+                    return SmtAnswer::Unknown;
+                }
+                self.cancel_until(back);
+                let asserting = learned[0];
+                let idx = self.add_learned(&learned);
+                if !self.enqueue(asserting, idx as i32) {
+                    if self.dlevel == 0 {
+                        return SmtAnswer::Unsat;
+                    }
+                    return SmtAnswer::Unknown;
+                }
+            } else if let Some(var) = self.pick_branch() {
+                if self.dlevel as usize >= max_decisions {
+                    return SmtAnswer::Unknown;
+                }
+                self.dlevel += 1;
+                self.trail_lim.push(self.trail.len());
+                if !self.enqueue(-var, -1) {
+                    return SmtAnswer::Unknown;
+                }
+            } else {
+                self.model = Some(self.value.iter().map(|value| *value > 0).collect());
+                return SmtAnswer::Sat;
+            }
+        }
+    }
+}
+
+fn lit_index(lit: i32) -> usize {
+    let v = lit.unsigned_abs() as usize;
+    if lit > 0 {
+        v * 2
+    } else {
+        v * 2 + 1
+    }
+}
+
+// ----- QF_LIA -----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rat {
+    n: i128,
+    d: i128,
+}
+
+impl Rat {
+    fn new(n: i128, d: i128) -> Option<Self> {
+        if d == 0 {
+            return None;
+        }
+        let mut n = n;
+        let mut d = d;
+        if d < 0 {
+            n = n.checked_neg()?;
+            d = d.checked_neg()?;
+        }
+        let g = gcd_i128(n, d)?;
+        Some(Self { n: n / g, d: d / g })
+    }
+
+    fn int(n: i128) -> Self {
+        Self { n, d: 1 }
+    }
+
+    fn zero() -> Self {
+        Self { n: 0, d: 1 }
+    }
+
+    fn is_zero(self) -> bool {
+        self.n == 0
+    }
+
+    fn is_integer(self) -> bool {
+        self.d == 1
+    }
+
+    fn checked_add(self, other: Self) -> Option<Self> {
+        let n = self
+            .n
+            .checked_mul(other.d)?
+            .checked_add(other.n.checked_mul(self.d)?)?;
+        let d = self.d.checked_mul(other.d)?;
+        Self::new(n, d)
+    }
+
+    fn checked_mul(self, other: Self) -> Option<Self> {
+        Self::new(self.n.checked_mul(other.n)?, self.d.checked_mul(other.d)?)
+    }
+
+    fn checked_div(self, other: Self) -> Option<Self> {
+        Self::new(self.n.checked_mul(other.d)?, self.d.checked_mul(other.n)?)
+    }
+
+    fn cmp_rat(self, other: Self) -> Option<std::cmp::Ordering> {
+        let lhs = self.n.checked_mul(other.d)?;
+        let rhs = other.n.checked_mul(self.d)?;
+        Some(lhs.cmp(&rhs))
+    }
+
+    fn floor(self) -> Option<i128> {
+        if self.d == 1 {
+            return Some(self.n);
+        }
+        if self.n >= 0 {
+            Some(self.n / self.d)
+        } else {
+            let q = self.n / self.d;
+            let r = self.n % self.d;
+            if r == 0 {
+                Some(q)
+            } else {
+                q.checked_sub(1)
+            }
+        }
+    }
+
+    fn ceil(self) -> Option<i128> {
+        if self.d == 1 {
+            return Some(self.n);
+        }
+        if self.n >= 0 {
+            let q = self.n / self.d;
+            let r = self.n % self.d;
+            if r == 0 {
+                Some(q)
+            } else {
+                q.checked_add(1)
+            }
+        } else {
+            Some(self.n / self.d)
+        }
+    }
+}
+
+fn gcd_i128(a: i128, b: i128) -> Option<i128> {
+    let mut x = a
+        .checked_abs()
+        .or_else(|| if a == i128::MIN { None } else { Some(a.abs()) })?;
+    let mut y = b
+        .checked_abs()
+        .or_else(|| if b == i128::MIN { None } else { Some(b.abs()) })?;
+    if a == i128::MIN || b == i128::MIN {
+        return None;
+    }
+    while y != 0 {
+        let t = x % y;
+        x = y;
+        y = t;
+    }
+    Some(if x == 0 { 1 } else { x })
+}
+
+#[derive(Clone, Debug)]
+struct Lin {
+    constant: Rat,
+    coeffs: BTreeMap<String, Rat>,
+}
+
+impl Lin {
+    fn zero() -> Self {
+        Self {
+            constant: Rat::zero(),
+            coeffs: BTreeMap::new(),
+        }
+    }
+
+    fn constant(n: i128) -> Self {
+        Self {
+            constant: Rat::int(n),
+            coeffs: BTreeMap::new(),
+        }
+    }
+
+    fn var(name: &str) -> Self {
+        let mut coeffs = BTreeMap::new();
+        coeffs.insert(name.to_string(), Rat::int(1));
+        Self {
+            constant: Rat::zero(),
+            coeffs,
+        }
+    }
+
+    fn is_constant(&self) -> bool {
+        self.coeffs.values().all(|c| c.is_zero())
+    }
+
+    fn cleanup(&mut self) {
+        self.coeffs.retain(|_, c| !c.is_zero());
+    }
+
+    fn checked_add(&self, other: &Self) -> Option<Self> {
+        let mut out = self.clone();
+        out.constant = out.constant.checked_add(other.constant)?;
+        for (k, v) in &other.coeffs {
+            let cur = out.coeffs.get(k).copied().unwrap_or_else(Rat::zero);
+            out.coeffs.insert(k.clone(), cur.checked_add(*v)?);
+        }
+        out.cleanup();
+        Some(out)
+    }
+
+    fn checked_sub(&self, other: &Self) -> Option<Self> {
+        self.checked_add(&other.checked_scale(Rat::int(-1))?)
+    }
+
+    fn checked_scale(&self, s: Rat) -> Option<Self> {
+        let mut out = Self {
+            constant: self.constant.checked_mul(s)?,
+            coeffs: BTreeMap::new(),
+        };
+        for (k, v) in &self.coeffs {
+            out.coeffs.insert(k.clone(), v.checked_mul(s)?);
+        }
+        out.cleanup();
+        Some(out)
+    }
+
+    fn eval(&self, sample: &BTreeMap<String, Rat>) -> Option<Rat> {
+        let mut acc = self.constant;
+        for (k, c) in &self.coeffs {
+            let v = sample.get(k).copied().unwrap_or_else(Rat::zero);
+            acc = acc.checked_add(c.checked_mul(v)?)?;
+        }
+        Some(acc)
+    }
+}
+
+#[derive(Clone, Debug)]
+enum LiaForm {
+    True,
+    False,
+    AtomLe(Lin),
+    AtomEq(Lin),
+    BoolVar(String),
+    Not(Box<LiaForm>),
+    And(Vec<LiaForm>),
+    Or(Vec<LiaForm>),
+}
+
+type LiaWitness = (BTreeMap<String, Rat>, BTreeSet<String>, BTreeSet<String>);
+
+struct LiaEnv<'a> {
+    decls: &'a BTreeMap<String, Sort>,
+    defs: &'a BTreeMap<String, DefineFun>,
+    expanding: BTreeSet<String>,
+}
+
+fn elab_lia_formula(script: &ParsedScript) -> Option<LiaForm> {
+    for sort in script
+        .decls
+        .values()
+        .chain(script.defs.values().map(|d| &d.sort))
+    {
+        if !matches!(sort, Sort::Bool | Sort::Int) {
+            return None;
+        }
+    }
+    let mut env = LiaEnv {
+        decls: &script.decls,
+        defs: &script.defs,
+        expanding: BTreeSet::new(),
+    };
+    let mut parts = Vec::new();
+    for a in &script.asserts {
+        parts.push(env.elab_form(a)?);
+    }
+    Some(simplify_lia(LiaForm::And(parts)))
+}
+
+#[cfg(test)]
+fn solve_qf_lia_with_limit(script: &ParsedScript, max_decisions: usize) -> SmtAnswer {
+    let Some(formula) = elab_lia_formula(script) else {
+        return SmtAnswer::Unknown;
+    };
+    let max_branches = max_decisions.min(MAX_LIA_BRANCHES as usize) as u32;
+    lia_decide(&formula, &mut 0, max_branches)
+}
+
+fn solve_qf_lia_with_model(
+    script: &ParsedScript,
+    max_decisions: usize,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    let Some(formula) = elab_lia_formula(script) else {
+        return (SmtAnswer::Unknown, None);
+    };
+    let max_branches = max_decisions.min(MAX_LIA_BRANCHES as usize) as u32;
+    match lia_decide(&formula, &mut 0, max_branches) {
+        SmtAnswer::Unsat => (SmtAnswer::Unsat, None),
+        SmtAnswer::Unknown => (SmtAnswer::Unknown, None),
+        SmtAnswer::Sat if script.decls.is_empty() => (SmtAnswer::Sat, Some(BTreeMap::new())),
+        SmtAnswer::Sat => (
+            SmtAnswer::Sat,
+            lia_model_for_formula(&formula, script, max_branches),
+        ),
+    }
+}
+
+fn lia_model_for_formula(
+    formula: &LiaForm,
+    script: &ParsedScript,
+    max_branches: u32,
+) -> Option<BTreeMap<String, String>> {
+    let mut branches = 0;
+    let (mut integers, true_bools, _) = lia_witness(formula, &mut branches, max_branches)?;
+    let mut booleans = BTreeMap::new();
+    for (name, sort) in &script.decls {
+        match sort {
+            Sort::Bool => {
+                booleans.insert(name.clone(), true_bools.contains(name));
+            }
+            Sort::Int => {
+                integers.entry(name.clone()).or_insert_with(Rat::zero);
+            }
+            Sort::BitVec(_) => return None,
+        }
+    }
+    if !eval_lia_form(formula, &integers, &booleans) {
+        return None;
+    }
+
+    let mut values = BTreeMap::new();
+    for (name, sort) in &script.decls {
+        let value = match sort {
+            Sort::Bool => {
+                if *booleans.get(name)? {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            Sort::Int => {
+                let value = integers.get(name)?;
+                if !value.is_integer() {
+                    return None;
+                }
+                value.n.to_string()
+            }
+            Sort::BitVec(_) => return None,
+        };
+        values.insert(name.clone(), value);
+    }
+    Some(values)
+}
+
+fn lia_witness(formula: &LiaForm, branches: &mut u32, max_branches: u32) -> Option<LiaWitness> {
+    *branches += 1;
+    if *branches > max_branches {
+        return None;
+    }
+    if let Some((left, right)) = find_or(formula) {
+        if let Some(witness) = lia_witness(&simplify_lia(left), branches, max_branches) {
+            return Some(witness);
+        }
+        return lia_witness(&simplify_lia(right), branches, max_branches);
+    }
+
+    let mut equalities = Vec::new();
+    let mut inequalities = Vec::new();
+    let mut true_bools = BTreeSet::new();
+    let mut false_bools = BTreeSet::new();
+    if !collect_lia_lits(
+        formula,
+        &mut equalities,
+        &mut inequalities,
+        &mut true_bools,
+        &mut false_bools,
+    ) || true_bools.iter().any(|name| false_bools.contains(name))
+    {
+        return None;
+    }
+    let sample = lia_integer_witness(&equalities, &inequalities, branches, max_branches)?;
+    Some((sample, true_bools, false_bools))
+}
+
+fn lia_integer_witness(
+    equalities: &[Lin],
+    inequalities: &[Lin],
+    branches: &mut u32,
+    max_branches: u32,
+) -> Option<BTreeMap<String, Rat>> {
+    let mut constraints = inequalities.to_vec();
+    for equality in equalities {
+        constraints.push(equality.clone());
+        constraints.push(equality.checked_scale(Rat::int(-1))?);
+    }
+    lia_bnb_witness(&constraints, branches, max_branches)
+}
+
+fn lia_bnb_witness(
+    inequalities: &[Lin],
+    branches: &mut u32,
+    max_branches: u32,
+) -> Option<BTreeMap<String, Rat>> {
+    *branches += 1;
+    if *branches > max_branches {
+        return None;
+    }
+    let mut sample = match fm_sample(inequalities) {
+        FmResult::Sat(sample) => sample,
+        FmResult::Unsat | FmResult::Unknown => return None,
+    };
+    let fractional = sample
+        .iter()
+        .find(|(_, value)| !value.is_integer())
+        .map(|(name, value)| (name.clone(), *value));
+    let Some((name, value)) = fractional else {
+        return Some(sample);
+    };
+    let floor = value.floor()?;
+    let ceil = value.ceil()?;
+    let mut left = inequalities.to_vec();
+    left.push(Lin::var(&name).checked_sub(&Lin::constant(floor))?);
+    if let Some(witness) = lia_bnb_witness(&left, branches, max_branches) {
+        return Some(witness);
+    }
+    let mut right = inequalities.to_vec();
+    right.push(
+        Lin::var(&name)
+            .checked_scale(Rat::int(-1))?
+            .checked_add(&Lin::constant(ceil))?,
+    );
+    sample = lia_bnb_witness(&right, branches, max_branches)?;
+    Some(sample)
+}
+
+fn eval_lia_form(
+    formula: &LiaForm,
+    integers: &BTreeMap<String, Rat>,
+    booleans: &BTreeMap<String, bool>,
+) -> bool {
+    match formula {
+        LiaForm::True => true,
+        LiaForm::False => false,
+        LiaForm::AtomLe(expression) => expression
+            .eval(integers)
+            .and_then(|value| value.cmp_rat(Rat::zero()))
+            .is_some_and(|ordering| ordering != std::cmp::Ordering::Greater),
+        LiaForm::AtomEq(expression) => expression
+            .eval(integers)
+            .and_then(|value| value.cmp_rat(Rat::zero()))
+            .is_some_and(|ordering| ordering == std::cmp::Ordering::Equal),
+        LiaForm::BoolVar(name) => booleans.get(name).copied().unwrap_or(false),
+        LiaForm::Not(value) => !eval_lia_form(value, integers, booleans),
+        LiaForm::And(values) => values
+            .iter()
+            .all(|value| eval_lia_form(value, integers, booleans)),
+        LiaForm::Or(values) => values
+            .iter()
+            .any(|value| eval_lia_form(value, integers, booleans)),
+    }
+}
+
+impl LiaEnv<'_> {
+    fn elab_form(&mut self, sexp: &Sexp) -> Option<LiaForm> {
+        if let Some(a) = sexp.atom() {
+            return match a {
+                "true" => Some(LiaForm::True),
+                "false" => Some(LiaForm::False),
+                name => {
+                    if self.defs.contains_key(name) {
+                        if !self.expanding.insert(name.to_string()) {
+                            return None;
+                        }
+                        let body = self.defs.get(name)?.body.clone();
+                        let out = self.elab_form(&body);
+                        self.expanding.remove(name);
+                        return out;
+                    }
+                    match self.decls.get(name) {
+                        Some(Sort::Bool) => Some(LiaForm::BoolVar(name.to_string())),
+                        _ => None,
+                    }
+                }
+            };
+        }
+        let list = sexp.list()?;
+        if list.is_empty() {
+            return None;
+        }
+        if list[0].atom() == Some("let") {
+            return self.elab_form(&expand_let(list)?);
+        }
+        let op = list[0].atom()?;
+        match op {
+            "not" if list.len() == 2 => Some(LiaForm::Not(Box::new(self.elab_form(&list[1])?))),
+            "and" => {
+                let mut xs = Vec::new();
+                for x in &list[1..] {
+                    xs.push(self.elab_form(x)?);
+                }
+                Some(LiaForm::And(xs))
+            }
+            "or" => {
+                let mut xs = Vec::new();
+                for x in &list[1..] {
+                    xs.push(self.elab_form(x)?);
+                }
+                Some(LiaForm::Or(xs))
+            }
+            "=>" if list.len() >= 3 => {
+                let mut acc = self.elab_form(list.last()?)?;
+                for x in list[1..list.len() - 1].iter().rev() {
+                    acc = LiaForm::Or(vec![LiaForm::Not(Box::new(self.elab_form(x)?)), acc]);
+                }
+                Some(acc)
+            }
+            "xor" if list.len() >= 3 => {
+                let mut acc = self.elab_form(&list[1])?;
+                for x in &list[2..] {
+                    let rhs = self.elab_form(x)?;
+                    acc = LiaForm::And(vec![
+                        LiaForm::Or(vec![acc.clone(), rhs.clone()]),
+                        LiaForm::Not(Box::new(LiaForm::And(vec![acc, rhs]))),
+                    ]);
+                }
+                Some(acc)
+            }
+            "ite" if list.len() == 4 => {
+                let c = self.elab_form(&list[1])?;
+                let t = self.elab_form(&list[2])?;
+                let e = self.elab_form(&list[3])?;
+                Some(LiaForm::Or(vec![
+                    LiaForm::And(vec![c.clone(), t]),
+                    LiaForm::And(vec![LiaForm::Not(Box::new(c)), e]),
+                ]))
+            }
+            "=" if list.len() >= 3 => self.elab_lia_eq(list),
+            "<" | "<=" | ">" | ">=" if list.len() == 3 => {
+                let a = self.elab_lin(&list[1])?;
+                let b = self.elab_lin(&list[2])?;
+                lia_cmp(op, a, b)
+            }
+            "distinct" if list.len() >= 3 => {
+                let mut parts = Vec::new();
+                for i in 1..list.len() {
+                    for j in (i + 1)..list.len() {
+                        let eq = self.elab_eq_pair(&list[i], &list[j])?;
+                        parts.push(LiaForm::Not(Box::new(eq)));
+                    }
+                }
+                Some(LiaForm::And(parts))
+            }
+            _ => None,
+        }
+    }
+
+    fn elab_lia_eq(&mut self, list: &[Sexp]) -> Option<LiaForm> {
+        let mut parts = Vec::new();
+        for x in &list[2..] {
+            parts.push(self.elab_eq_pair(&list[1], x)?);
+        }
+        Some(LiaForm::And(parts))
+    }
+
+    fn elab_eq_pair(&mut self, a: &Sexp, b: &Sexp) -> Option<LiaForm> {
+        if let (Some(la), Some(lb)) = (self.try_lin(a), self.try_lin(b)) {
+            return Some(LiaForm::AtomEq(la.checked_sub(&lb)?));
+        }
+        self.bool_eq(a, b)
+    }
+
+    fn bool_eq(&mut self, a: &Sexp, b: &Sexp) -> Option<LiaForm> {
+        let fa = self.elab_form(a)?;
+        let fb = self.elab_form(b)?;
+        Some(LiaForm::Or(vec![
+            LiaForm::And(vec![fa.clone(), fb.clone()]),
+            LiaForm::And(vec![LiaForm::Not(Box::new(fa)), LiaForm::Not(Box::new(fb))]),
+        ]))
+    }
+
+    fn try_lin(&mut self, sexp: &Sexp) -> Option<Lin> {
+        self.elab_lin(sexp)
+    }
+
+    fn elab_lin(&mut self, sexp: &Sexp) -> Option<Lin> {
+        if let Some(a) = sexp.atom() {
+            if let Ok(n) = a.parse::<i128>() {
+                return Some(Lin::constant(n));
+            }
+            if self.defs.contains_key(a) {
+                if self.defs.get(a)?.sort != Sort::Int {
+                    return None;
+                }
+                if !self.expanding.insert(a.to_string()) {
+                    return None;
+                }
+                let body = self.defs.get(a)?.body.clone();
+                let out = self.elab_lin(&body);
+                self.expanding.remove(a);
+                return out;
+            }
+            return match self.decls.get(a) {
+                Some(Sort::Int) => Some(Lin::var(a)),
+                _ => None,
+            };
+        }
+        let list = sexp.list()?;
+        if list.is_empty() {
+            return None;
+        }
+        if list[0].atom() == Some("let") {
+            return self.elab_lin(&expand_let(list)?);
+        }
+        let op = list[0].atom()?;
+        match op {
+            "+" => {
+                let mut acc = Lin::zero();
+                if list.len() < 2 {
+                    return None;
+                }
+                for x in &list[1..] {
+                    acc = acc.checked_add(&self.elab_lin(x)?)?;
+                }
+                Some(acc)
+            }
+            "-" if list.len() == 2 => self.elab_lin(&list[1])?.checked_scale(Rat::int(-1)),
+            "-" if list.len() >= 3 => {
+                let mut acc = self.elab_lin(&list[1])?;
+                for x in &list[2..] {
+                    acc = acc.checked_sub(&self.elab_lin(x)?)?;
+                }
+                Some(acc)
+            }
+            "*" => {
+                if list.len() < 2 {
+                    return None;
+                }
+                let mut acc = Lin::constant(1);
+                for x in &list[1..] {
+                    let t = self.elab_lin(x)?;
+                    acc = mul_lin(&acc, &t)?;
+                }
+                Some(acc)
+            }
+            "ite" if list.len() == 4 => None, // Int ite is not linear in general
+            _ => None,
+        }
+    }
+}
+
+fn mul_lin(a: &Lin, b: &Lin) -> Option<Lin> {
+    if a.is_constant() {
+        if !a.constant.is_integer() {
+            return None;
+        }
+        return b.checked_scale(a.constant);
+    }
+    if b.is_constant() {
+        if !b.constant.is_integer() {
+            return None;
+        }
+        return a.checked_scale(b.constant);
+    }
+    None
+}
+
+fn lia_cmp(op: &str, a: Lin, b: Lin) -> Option<LiaForm> {
+    let diff = a.checked_sub(&b)?;
+    match op {
+        "<=" => Some(LiaForm::AtomLe(diff)),
+        "<" => Some(LiaForm::AtomLe(diff.checked_add(&Lin::constant(1))?)),
+        ">=" => Some(LiaForm::AtomLe(diff.checked_scale(Rat::int(-1))?)),
+        ">" => Some(LiaForm::AtomLe(
+            diff.checked_scale(Rat::int(-1))?
+                .checked_add(&Lin::constant(1))?,
+        )),
+        _ => None,
+    }
+}
+
+fn simplify_lia(form: LiaForm) -> LiaForm {
+    match form {
+        LiaForm::Not(x) => match simplify_lia(*x) {
+            LiaForm::True => LiaForm::False,
+            LiaForm::False => LiaForm::True,
+            LiaForm::Not(y) => *y,
+            LiaForm::AtomLe(l) => {
+                // not (l <= 0) <=> -l + 1 <= 0
+                match l
+                    .checked_scale(Rat::int(-1))
+                    .and_then(|t| t.checked_add(&Lin::constant(1)))
+                {
+                    Some(t) => LiaForm::AtomLe(t),
+                    None => LiaForm::Not(Box::new(LiaForm::AtomLe(l))),
+                }
+            }
+            LiaForm::AtomEq(l) => LiaForm::Or(vec![
+                LiaForm::AtomLe(match l.checked_add(&Lin::constant(1)) {
+                    Some(t) => t,
+                    None => return LiaForm::Not(Box::new(LiaForm::AtomEq(l))),
+                }),
+                LiaForm::AtomLe(
+                    match l
+                        .checked_scale(Rat::int(-1))
+                        .and_then(|t| t.checked_add(&Lin::constant(1)))
+                    {
+                        Some(t) => t,
+                        None => return LiaForm::Not(Box::new(LiaForm::AtomEq(l))),
+                    },
+                ),
+            ]),
+            other => LiaForm::Not(Box::new(other)),
+        },
+        LiaForm::And(xs) => {
+            let mut out = Vec::new();
+            for x in xs {
+                match simplify_lia(x) {
+                    LiaForm::True => {}
+                    LiaForm::False => return LiaForm::False,
+                    LiaForm::And(ys) => out.extend(ys),
+                    other => out.push(other),
+                }
+            }
+            if out.is_empty() {
+                LiaForm::True
+            } else if out.len() == 1 {
+                out.pop().unwrap()
+            } else {
+                LiaForm::And(out)
+            }
+        }
+        LiaForm::Or(xs) => {
+            let mut out = Vec::new();
+            for x in xs {
+                match simplify_lia(x) {
+                    LiaForm::False => {}
+                    LiaForm::True => return LiaForm::True,
+                    LiaForm::Or(ys) => out.extend(ys),
+                    other => out.push(other),
+                }
+            }
+            if out.is_empty() {
+                LiaForm::False
+            } else if out.len() == 1 {
+                out.pop().unwrap()
+            } else {
+                LiaForm::Or(out)
+            }
+        }
+        LiaForm::AtomLe(mut l) => {
+            l.cleanup();
+            if l.is_constant() {
+                match l.constant.cmp_rat(Rat::zero()) {
+                    Some(std::cmp::Ordering::Greater) => LiaForm::False,
+                    Some(_) => LiaForm::True,
+                    None => LiaForm::AtomLe(l),
+                }
+            } else {
+                LiaForm::AtomLe(l)
+            }
+        }
+        LiaForm::AtomEq(mut l) => {
+            l.cleanup();
+            if l.is_constant() {
+                if l.constant.is_zero() {
+                    LiaForm::True
+                } else {
+                    LiaForm::False
+                }
+            } else {
+                LiaForm::AtomEq(l)
+            }
+        }
+        other => other,
+    }
+}
+
+fn lia_decide(form: &LiaForm, branches: &mut u32, max_branches: u32) -> SmtAnswer {
+    *branches += 1;
+    if *branches > max_branches {
+        return SmtAnswer::Unknown;
+    }
+    match form {
+        LiaForm::True => SmtAnswer::Sat,
+        LiaForm::False => SmtAnswer::Unsat,
+        LiaForm::Or(xs) => {
+            let mut saw_unknown = false;
+            for x in xs {
+                match lia_decide(x, branches, max_branches) {
+                    SmtAnswer::Sat => return SmtAnswer::Sat,
+                    SmtAnswer::Unknown => saw_unknown = true,
+                    SmtAnswer::Unsat => {}
+                }
+            }
+            if saw_unknown {
+                SmtAnswer::Unknown
+            } else {
+                SmtAnswer::Unsat
+            }
+        }
+        LiaForm::And(_)
+        | LiaForm::AtomLe(_)
+        | LiaForm::AtomEq(_)
+        | LiaForm::BoolVar(_)
+        | LiaForm::Not(_) => {
+            if let Some(split) = find_or(form) {
+                let (left, right) = split;
+                match lia_decide(&simplify_lia(left), branches, max_branches) {
+                    SmtAnswer::Sat => SmtAnswer::Sat,
+                    SmtAnswer::Unsat => lia_decide(&simplify_lia(right), branches, max_branches),
+                    SmtAnswer::Unknown => {
+                        match lia_decide(&simplify_lia(right), branches, max_branches) {
+                            SmtAnswer::Sat => SmtAnswer::Sat,
+                            _ => SmtAnswer::Unknown,
+                        }
+                    }
+                }
+            } else {
+                lia_conjunction(form, branches, max_branches)
+            }
+        }
+    }
+}
+
+fn find_or(form: &LiaForm) -> Option<(LiaForm, LiaForm)> {
+    match form {
+        LiaForm::Or(xs) if !xs.is_empty() => {
+            let left = xs[0].clone();
+            let right = if xs.len() == 2 {
+                xs[1].clone()
+            } else {
+                LiaForm::Or(xs[1..].to_vec())
+            };
+            Some((left, right))
+        }
+        LiaForm::And(xs) => {
+            for (i, x) in xs.iter().enumerate() {
+                if let Some((l, r)) = find_or(x) {
+                    let mut left = xs.clone();
+                    left[i] = l;
+                    let mut right = xs.clone();
+                    right[i] = r;
+                    return Some((LiaForm::And(left), LiaForm::And(right)));
+                }
+            }
+            None
+        }
+        LiaForm::Not(x) => {
+            find_or(x).map(|(l, r)| (LiaForm::Not(Box::new(l)), LiaForm::Not(Box::new(r))))
+        }
+        _ => None,
+    }
+}
+
+fn lia_conjunction(form: &LiaForm, branches: &mut u32, max_branches: u32) -> SmtAnswer {
+    let mut eqs = Vec::new();
+    let mut les = Vec::new();
+    let mut bools_true = BTreeSet::new();
+    let mut bools_false = BTreeSet::new();
+    if !collect_lia_lits(form, &mut eqs, &mut les, &mut bools_true, &mut bools_false) {
+        return SmtAnswer::Unknown;
+    }
+    for b in &bools_true {
+        if bools_false.contains(b) {
+            return SmtAnswer::Unsat;
+        }
+    }
+    lia_integer_feasible(&eqs, &les, branches, max_branches)
+}
+
+fn collect_lia_lits(
+    form: &LiaForm,
+    eqs: &mut Vec<Lin>,
+    les: &mut Vec<Lin>,
+    t: &mut BTreeSet<String>,
+    f: &mut BTreeSet<String>,
+) -> bool {
+    match form {
+        LiaForm::True => true,
+        LiaForm::False => {
+            eqs.push(Lin::constant(1));
+            true
+        }
+        LiaForm::AtomLe(l) => {
+            les.push(l.clone());
+            true
+        }
+        LiaForm::AtomEq(l) => {
+            eqs.push(l.clone());
+            true
+        }
+        LiaForm::BoolVar(v) => {
+            t.insert(v.clone());
+            true
+        }
+        LiaForm::Not(x) => match x.as_ref() {
+            LiaForm::BoolVar(v) => {
+                f.insert(v.clone());
+                true
+            }
+            LiaForm::True => {
+                eqs.push(Lin::constant(1));
+                true
+            }
+            LiaForm::False => true,
+            other => collect_lia_lits(
+                &simplify_lia(LiaForm::Not(Box::new(other.clone()))),
+                eqs,
+                les,
+                t,
+                f,
+            ),
+        },
+        LiaForm::And(xs) => xs.iter().all(|x| collect_lia_lits(x, eqs, les, t, f)),
+        LiaForm::Or(_) => false,
+    }
+}
+
+fn lia_integer_feasible(
+    eqs: &[Lin],
+    les: &[Lin],
+    branches: &mut u32,
+    max_branches: u32,
+) -> SmtAnswer {
+    let mut eqs = eqs.to_vec();
+    let mut les = les.to_vec();
+    if !substitute_equalities(&mut eqs, &mut les) {
+        return SmtAnswer::Unknown;
+    }
+    for e in &eqs {
+        if e.is_constant() && !e.constant.is_zero() {
+            return SmtAnswer::Unsat;
+        }
+        if !e.is_constant() {
+            // leftover equality with non-unit coeff: encode as two inequalities
+            les.push(e.clone());
+            match e.checked_scale(Rat::int(-1)) {
+                Some(n) => les.push(n),
+                None => return SmtAnswer::Unknown,
+            }
+        }
+    }
+    lia_bnb(&les, branches, max_branches)
+}
+
+fn substitute_equalities(eqs: &mut Vec<Lin>, les: &mut [Lin]) -> bool {
+    let mut i = 0;
+    while i < eqs.len() {
+        eqs[i].cleanup();
+        if eqs[i].is_constant() {
+            i += 1;
+            continue;
+        }
+        let mut chosen: Option<(String, Rat)> = None;
+        for (v, c) in &eqs[i].coeffs {
+            if c.n.abs() == 1 && c.d == 1 {
+                chosen = Some((v.clone(), *c));
+                break;
+            }
+        }
+        let Some((var, coeff)) = chosen else {
+            i += 1;
+            continue;
+        };
+        // If coeff is 1, var = -rest; if coeff is -1, var = rest.
+        let mut rest = eqs[i].clone();
+        rest.coeffs.remove(&var);
+        let subst = if coeff.n == 1 {
+            match rest.checked_scale(Rat::int(-1)) {
+                Some(s) => s,
+                None => return false,
+            }
+        } else {
+            rest
+        };
+        eqs.remove(i);
+        for e in eqs.iter_mut() {
+            if !subst_var_lin(e, &var, &subst) {
+                return false;
+            }
+        }
+        for l in les.iter_mut() {
+            if !subst_var_lin(l, &var, &subst) {
+                return false;
+            }
+        }
+        i = 0;
+    }
+    true
+}
+
+fn subst_var_lin(lin: &mut Lin, var: &str, subst: &Lin) -> bool {
+    let Some(coeff) = lin.coeffs.remove(var) else {
+        return true;
+    };
+    let Some(scaled) = subst.checked_scale(coeff) else {
+        return false;
+    };
+    match lin.checked_add(&scaled) {
+        Some(sum) => {
+            *lin = sum;
+            true
+        }
+        None => false,
+    }
+}
+
+fn lia_bnb(les: &[Lin], branches: &mut u32, max_branches: u32) -> SmtAnswer {
+    *branches += 1;
+    if *branches > max_branches {
+        return SmtAnswer::Unknown;
+    }
+    match fm_sample(les) {
+        FmResult::Unknown => SmtAnswer::Unknown,
+        FmResult::Unsat => SmtAnswer::Unsat,
+        FmResult::Sat(sample) => {
+            let mut frac: Option<(String, Rat)> = None;
+            for (k, v) in &sample {
+                if !v.is_integer() {
+                    frac = Some((k.clone(), *v));
+                    break;
+                }
+            }
+            let Some((var, val)) = frac else {
+                return SmtAnswer::Sat;
+            };
+            let Some(fl) = val.floor() else {
+                return SmtAnswer::Unknown;
+            };
+            let Some(cl) = val.ceil() else {
+                return SmtAnswer::Unknown;
+            };
+            // var <= floor
+            let mut left = les.to_vec();
+            let mut le_floor = Lin::var(&var);
+            le_floor = match le_floor.checked_sub(&Lin::constant(fl)) {
+                Some(x) => x,
+                None => return SmtAnswer::Unknown,
+            };
+            left.push(le_floor);
+            // var >= ceil <=> -var + ceil <= 0
+            let mut right = les.to_vec();
+            let mut ge_ceil = match Lin::var(&var).checked_scale(Rat::int(-1)) {
+                Some(x) => x,
+                None => return SmtAnswer::Unknown,
+            };
+            ge_ceil = match ge_ceil.checked_add(&Lin::constant(cl)) {
+                Some(x) => x,
+                None => return SmtAnswer::Unknown,
+            };
+            right.push(ge_ceil);
+            match lia_bnb(&left, branches, max_branches) {
+                SmtAnswer::Sat => SmtAnswer::Sat,
+                SmtAnswer::Unknown => match lia_bnb(&right, branches, max_branches) {
+                    SmtAnswer::Sat => SmtAnswer::Sat,
+                    _ => SmtAnswer::Unknown,
+                },
+                SmtAnswer::Unsat => lia_bnb(&right, branches, max_branches),
+            }
+        }
+    }
+}
+
+enum FmResult {
+    Sat(BTreeMap<String, Rat>),
+    Unsat,
+    Unknown,
+}
+
+fn fm_sample(les: &[Lin]) -> FmResult {
+    let mut vars = BTreeSet::new();
+    for l in les {
+        for v in l.coeffs.keys() {
+            vars.insert(v.clone());
+        }
+        if l.coeffs.values().any(|c| !c.is_integer())
+            || !l.constant.is_integer() && l.constant.d != 1
+        {
+            // rational coeffs allowed
+        }
+    }
+    let vars: Vec<String> = vars.into_iter().collect();
+    fm_elim(&vars, les, 0)
+}
+
+fn fm_elim(vars: &[String], les: &[Lin], idx: usize) -> FmResult {
+    if idx >= vars.len() {
+        for l in les {
+            if !l.is_constant() {
+                return FmResult::Unknown;
+            }
+            match l.constant.cmp_rat(Rat::zero()) {
+                Some(std::cmp::Ordering::Greater) => return FmResult::Unsat,
+                Some(_) => {}
+                None => return FmResult::Unknown,
+            }
+        }
+        return FmResult::Sat(BTreeMap::new());
+    }
+    let x = &vars[idx];
+    let mut lowers: Vec<Lin> = Vec::new(); // x >= bound  stored as bound - x <= 0? we'll store expressions for bounds
+    let mut uppers: Vec<Lin> = Vec::new();
+    let mut rest: Vec<Lin> = Vec::new();
+    for l in les {
+        let c = l.coeffs.get(x).copied().unwrap_or_else(Rat::zero);
+        if c.is_zero() {
+            rest.push(l.clone());
+            continue;
+        }
+        // c * x + t <= 0
+        let mut t = l.clone();
+        t.coeffs.remove(x);
+        if c.cmp_rat(Rat::zero()) == Some(std::cmp::Ordering::Greater) {
+            // x <= -t/c
+            let Some(bound) = t
+                .checked_scale(Rat::int(-1))
+                .and_then(|n| n.checked_scale_div(c))
+            else {
+                return FmResult::Unknown;
+            };
+            uppers.push(bound);
+        } else {
+            // x >= -t/c
+            let Some(bound) = t
+                .checked_scale(Rat::int(-1))
+                .and_then(|n| n.checked_scale_div(c))
+            else {
+                return FmResult::Unknown;
+            };
+            lowers.push(bound);
+        }
+    }
+    for lo in &lowers {
+        for hi in &uppers {
+            // lo <= hi <=> lo - hi <= 0
+            let Some(diff) = lo.checked_sub(hi) else {
+                return FmResult::Unknown;
+            };
+            rest.push(diff);
+        }
+    }
+    match fm_elim(vars, &rest, idx + 1) {
+        FmResult::Unsat => FmResult::Unsat,
+        FmResult::Unknown => FmResult::Unknown,
+        FmResult::Sat(mut sample) => {
+            let mut lower_v: Option<Rat> = None;
+            let mut upper_v: Option<Rat> = None;
+            for lo in &lowers {
+                let Some(v) = lo.eval(&sample) else {
+                    return FmResult::Unknown;
+                };
+                lower_v = Some(match lower_v {
+                    Some(cur) => {
+                        if v.cmp_rat(cur) == Some(std::cmp::Ordering::Greater) {
+                            v
+                        } else {
+                            cur
+                        }
+                    }
+                    None => v,
+                });
+            }
+            for hi in &uppers {
+                let Some(v) = hi.eval(&sample) else {
+                    return FmResult::Unknown;
+                };
+                upper_v = Some(match upper_v {
+                    Some(cur) => {
+                        if v.cmp_rat(cur) == Some(std::cmp::Ordering::Less) {
+                            v
+                        } else {
+                            cur
+                        }
+                    }
+                    None => v,
+                });
+            }
+            let Some(chosen) = pick_rat(lower_v, upper_v) else {
+                return FmResult::Unknown;
+            };
+            sample.insert(x.clone(), chosen);
+            FmResult::Sat(sample)
+        }
+    }
+}
+
+impl Lin {
+    fn checked_scale_div(&self, d: Rat) -> Option<Self> {
+        let inv = Rat::int(1).checked_div(d)?;
+        self.checked_scale(inv)
+    }
+}
+
+fn pick_rat(lower: Option<Rat>, upper: Option<Rat>) -> Option<Rat> {
+    match (lower, upper) {
+        (None, None) => Some(Rat::zero()),
+        (Some(l), None) => {
+            if l.is_integer() {
+                Some(l)
+            } else {
+                Some(Rat::int(l.ceil()?))
+            }
+        }
+        (None, Some(u)) => {
+            if u.is_integer() {
+                Some(u)
+            } else {
+                Some(Rat::int(u.floor()?))
+            }
+        }
+        (Some(l), Some(u)) => {
+            if l.cmp_rat(u) == Some(std::cmp::Ordering::Greater) {
+                return None;
+            }
+            // Prefer an integer in range.
+            let start = l.ceil()?;
+            let end = u.floor()?;
+            if start <= end {
+                if start <= 0 && 0 <= end {
+                    return Some(Rat::zero());
+                }
+                return Some(Rat::int(start));
+            }
+            l.checked_add(u)?.checked_div(Rat::int(2))
+        }
+    }
+}

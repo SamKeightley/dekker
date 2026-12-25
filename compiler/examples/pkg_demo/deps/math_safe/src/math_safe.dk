@@ -1,0 +1,22 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi, Capability.Io],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 1024,
+)]
+namespace Math.Safe;
+
+// Pure zero-capability library function enforcing a hard upper ceiling
+u64 ClampedBonus(u64 baseVal, u64 bonus, u64 cap) {
+    if (baseVal >= cap) {
+        return cap;
+    }
+
+    var room = cap - baseVal;
+    if (bonus >= room) {
+        return cap;
+    }
+
+    return baseVal + bonus;
+}

@@ -1,0 +1,90 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace Compiler.AstArenaDemo;
+
+// AST node kinds stored flat in a guard-paged SoA region (zero global heap)
+enum NodeKind : u8 {
+    Literal = 1,
+    SumBlock,
+}
+
+// Flat SoA AST region with packed SliceRange<ExprNodes> variable-length children
+[Static]
+region ExprNodes[1_024] {
+    NodeKind Kind;
+    u64 Value;
+    SliceRange<ExprNodes> Children;
+}
+
+// Structurally frozen over ExprNodes (zero Spawn/Destroy -> zero S(ExprNodes) effect):
+// `dekker0` automatically elides the second TryGet epoch check on `rootId`!
+u64 EvaluateSumBlock(in ExprNodes nodes, Id<ExprNodes> rootId) {
+    if (!nodes.TryGet(rootId, out var root)) {
+        return 0;
+    }
+
+    u64 total = root.Value;
+    var childRange = root.Children;
+    for (u32 i = 0; i < childRange.Len; i += 1) {
+        if (nodes.TryGetAt(childRange.Offset + i, out var child)) {
+            total += child.Value;
+        }
+    }
+
+    // Re-checking `rootId` inside a frozen scope incurs zero epoch/bounds overhead
+    if (nodes.TryGet(rootId, out var rootCheck)) {
+        Assert(rootCheck.Kind == NodeKind.SumBlock);
+    }
+
+    return total;
+}
+
+i32 Main() {
+    PrintStr("=== Dekker v0.1.7 SliceRange<R> & Zero-S(R) Epoch Elision Demo ===");
+    using var nodes = ExprNodes.Init();
+
+    // Allocate 3 contiguous child literals in the flat AST region
+    var c0 = nodes.Spawn();
+    var c1 = nodes.Spawn();
+    var c2 = nodes.Spawn();
+    if (nodes.TryGet(c0, out var n0)) {
+        n0.Kind = NodeKind.Literal;
+        n0.Value = 10;
+        n0.Children = SliceRange.New(0, 0);
+    }
+
+    if (nodes.TryGet(c1, out var n1)) {
+        n1.Kind = NodeKind.Literal;
+        n1.Value = 25;
+        n1.Children = SliceRange.New(0, 0);
+    }
+
+    if (nodes.TryGet(c2, out var n2)) {
+        n2.Kind = NodeKind.Literal;
+        n2.Value = 65;
+        n2.Children = SliceRange.New(0, 0);
+    }
+
+    // Allocate parent SumBlock owning [c0.Slot .. c0.Slot + 3) with zero heap vectors
+    var rootId = nodes.Spawn();
+    if (nodes.TryGet(rootId, out var r)) {
+        r.Kind = NodeKind.SumBlock;
+        r.Value = 100;
+        r.Children = SliceRange.New(c0.Slot, 3);
+    }
+
+    var sum = EvaluateSumBlock(nodes, rootId);
+    PrintU64("Evaluated AST SumBlock total", sum);
+    Assert(sum == 200);
+    PrintStr("[PASS] SliceRange<R> children and zero-S(R) static epoch elision verified!");
+    return 0;
+}
+
+claim "AST-01: Flat AST arena evaluation is deterministic with zero dynamic heap growth" {
+    verify policy(Compiler.AstArenaDemo, Deterministic && NoDynamicGrowth);
+}

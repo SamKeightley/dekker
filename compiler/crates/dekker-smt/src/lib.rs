@@ -1,0 +1,4202 @@
+#![forbid(unsafe_code)]
+
+//! `dekker-smt` — Zero-dependency SMT-LIB2 Verification Condition Generator (VCGen)
+//! and deterministic Stage 0 formal prover for Dekker v0.2.0.
+//!
+//! Generates standard `QF_BV` / `QF_LIA` SMT-LIB2 proof scripts for:
+//! - Unsigned subtraction underflow freedom (`target -= value`)
+//! - Unsigned addition overflow freedom (`target += value`)
+//! - Explicit `ProvenTo<T>()` integer range obligations
+//! - Column-sum conservation (`ensures(ok => r.Sum(Col) == old(r.Sum(Col)))`)
+//! - Non-negative result postconditions (`ensures(result >= 0)`) on functions & interfaces
+//! - Module policy & `static_proof(...)` verification in `claim` blocks
+//!
+//! Can verify natively via the built-in SMT-LIB2 solver (fail-closed on scripts
+//! it does not understand) or delegate generated `.smt2` queries to an external
+//! `z3` solver when present on `PATH`. `--solver=z3` never silently falls back
+//! to the builtin checker.
+//!
+//! The builtin solver parses SMT-LIB2 s-expressions and decides:
+//! - `QF_BV`: bit-blasting + deterministic CDCL for consts, `(_ BitVec n)`,
+//!   `bvadd`/`bvsub`/`bvmul`, unsigned comparisons, `=`, Boolean connectives,
+//!   and `zero_extend` (used by generated overflow queries)
+//! - `QF_LIA`: linear integer arithmetic with `+`/`-`/`*` (constant factors),
+//!   comparisons, `=`, and Boolean connectives
+//! - `QF_UF`: ground uninterpreted functions/sorts with equality and Boolean
+//!   combinations, plus `QF_BOOL` Boolean formulas
+//!
+//! Unsupported constructs return `Unknown`, which is never treated as proven.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+use std::io::Write as IoWrite;
+use std::process::{Command, Stdio};
+
+use dekker_dir::sha256::sha256_hex;
+use dekker_dir::DirModule;
+use dekker_front::ast::{
+    AssignOp, AstArena, BinaryOp, ContractKind, Expr, ExprId, FnBody, FnDecl, Module, Stmt, StmtId,
+    UnaryOp,
+};
+use dekker_front::diag::json_escape;
+
+pub mod budget;
+mod proofs;
+pub mod solver;
+
+pub use proofs::{emit_verified_proofs_json, emit_verified_proofs_json_with_deps};
+
+#[cfg(test)]
+use solver::bv_lia::interpret_smt2;
+use solver::bv_lia::{interpret_smt2_with_model, SmtAnswer};
+
+/// Injectable external SMT-LIB2 solver callback (e.g., host `z3` process or test double).
+/// Returns `Some((true, None))` for `unsat`, `Some((false, model))` for `sat`,
+/// or `None` if unavailable/failed.
+pub type ExternalZ3Fn = dyn Fn(&str) -> Option<(bool, Option<String>)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolverBackend {
+    Auto,
+    Builtin,
+    Z3,
+}
+
+/// Resolved solver selection after probing for `z3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SolverMode {
+    Builtin,
+    Z3,
+    /// `--solver=z3` was requested but `z3` could not be invoked.
+    Z3Missing,
+    /// `--solver=auto` found z3; fall back to builtin if invocation fails.
+    AutoZ3,
+}
+
+#[derive(Clone, Copy)]
+struct SolverCtx<'a> {
+    mode: SolverMode,
+    z3_runner: Option<&'a ExternalZ3Fn>,
+}
+
+impl<'a> SolverCtx<'a> {
+    #[cfg(test)]
+    const fn builtin() -> Self {
+        Self {
+            mode: SolverMode::Builtin,
+            z3_runner: None,
+        }
+    }
+
+    #[cfg(test)]
+    const fn z3_missing() -> Self {
+        Self {
+            mode: SolverMode::Z3Missing,
+            z3_runner: None,
+        }
+    }
+}
+
+/// Two-speed verification policy:
+/// - `Dev`: fast local checks; unproved arithmetic downgrades to `CheckedTrap`
+///   (protected by deterministic 1-cycle runtime traps) so dev iteration never stalls.
+/// - `Release`: strict formal proof certification; all arithmetic guards and contracts must prove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyMode {
+    Dev,
+    Release,
+}
+
+impl VerifyMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Release => "release",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofStatus {
+    Proven,
+    CheckedTrap,
+    Failed,
+    Unimplemented,
+}
+
+impl ProofStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Proven => "PROVEN",
+            Self::CheckedTrap => "CHECKED_TRAP",
+            Self::Failed => "FAILED",
+            Self::Unimplemented => "UNIMPLEMENTED",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProofObligation {
+    pub id: String,
+    pub subject: String,
+    pub kind: String,
+    pub description: String,
+    pub smt2_script: String,
+    pub smt2_sha256: String,
+    pub status: ProofStatus,
+    pub solver: String,
+    pub counterexample: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerificationReport {
+    pub namespace: String,
+    pub ast_sha256: String,
+    pub mode: VerifyMode,
+    pub obligations: Vec<ProofObligation>,
+}
+
+impl VerificationReport {
+    pub fn has_failures(&self) -> bool {
+        self.obligations
+            .iter()
+            .any(|o| o.status == ProofStatus::Failed)
+    }
+
+    pub fn has_unimplemented(&self) -> bool {
+        self.obligations
+            .iter()
+            .any(|o| o.status == ProofStatus::Unimplemented)
+    }
+
+    pub fn has_checked_traps(&self) -> bool {
+        self.obligations
+            .iter()
+            .any(|o| o.status == ProofStatus::CheckedTrap)
+    }
+
+    pub fn overall_status(&self) -> &'static str {
+        if self.has_failures() {
+            "FAILED"
+        } else if self.has_unimplemented() {
+            "PARTIAL"
+        } else if self.has_checked_traps() {
+            "DEV_TRAPPED"
+        } else {
+            "VERIFIED"
+        }
+    }
+
+    pub fn to_human(&self, filename: &str) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "=== Dekker SMT Verification Report (`{}` | {}) ===",
+            filename, self.namespace
+        );
+        for ob in &self.obligations {
+            let _ = writeln!(
+                out,
+                "  [{}] {} ({} :: {}) — {} [{}]",
+                ob.status.as_str(),
+                ob.id,
+                ob.subject,
+                ob.kind,
+                ob.description,
+                ob.solver
+            );
+            if let Some(cex) = &ob.counterexample {
+                let _ = writeln!(out, "      counterexample: {}", cex);
+            }
+        }
+        let proven = self
+            .obligations
+            .iter()
+            .filter(|o| o.status == ProofStatus::Proven)
+            .count();
+        let failed = self
+            .obligations
+            .iter()
+            .filter(|o| o.status == ProofStatus::Failed)
+            .count();
+        let trapped = self
+            .obligations
+            .iter()
+            .filter(|o| o.status == ProofStatus::CheckedTrap)
+            .count();
+        let unimpl = self
+            .obligations
+            .iter()
+            .filter(|o| o.status == ProofStatus::Unimplemented)
+            .count();
+        let _ = writeln!(
+            out,
+            "Status: {} [mode={}] ({} proven, {} trapped, {} failed, {} unimplemented) | ast_sha256={}",
+            self.overall_status(),
+            self.mode.as_str(),
+            proven,
+            trapped,
+            failed,
+            unimpl,
+            &self.ast_sha256[..16]
+        );
+        out
+    }
+
+    pub fn to_json(&self, filename: &str) -> String {
+        let mut out = String::new();
+        out.push_str("{\n");
+        out.push_str("  \"schema_version\": \"dekker.smt/0.1\",\n");
+        out.push_str("  \"compiler_version\": \"0.2.0\",\n");
+        let _ = writeln!(out, "  \"file\": \"{}\",", json_escape(filename));
+        let _ = writeln!(
+            out,
+            "  \"namespace\": \"{}\",",
+            json_escape(&self.namespace)
+        );
+        let _ = writeln!(out, "  \"canonical_ast_sha256\": \"{}\",", self.ast_sha256);
+        let _ = writeln!(out, "  \"mode\": \"{}\",", self.mode.as_str());
+        let _ = writeln!(out, "  \"status\": \"{}\",", self.overall_status());
+        out.push_str("  \"obligations\": [");
+        if !self.obligations.is_empty() {
+            out.push('\n');
+        }
+        for (idx, ob) in self.obligations.iter().enumerate() {
+            out.push_str("    {\n");
+            let _ = writeln!(out, "      \"id\": \"{}\",", json_escape(&ob.id));
+            let _ = writeln!(out, "      \"subject\": \"{}\",", json_escape(&ob.subject));
+            let _ = writeln!(out, "      \"kind\": \"{}\",", json_escape(&ob.kind));
+            let _ = writeln!(
+                out,
+                "      \"description\": \"{}\",",
+                json_escape(&ob.description)
+            );
+            let _ = writeln!(out, "      \"status\": \"{}\",", ob.status.as_str());
+            let _ = writeln!(out, "      \"solver\": \"{}\",", json_escape(&ob.solver));
+            let _ = writeln!(out, "      \"smt2_sha256\": \"{}\",", ob.smt2_sha256);
+            match &ob.counterexample {
+                Some(cex) => {
+                    let _ = writeln!(out, "      \"counterexample\": \"{}\"", json_escape(cex));
+                }
+                None => out.push_str("      \"counterexample\": null\n"),
+            }
+            if idx + 1 < self.obligations.len() {
+                out.push_str("    },\n");
+            } else {
+                out.push_str("    }\n");
+            }
+        }
+        if !self.obligations.is_empty() {
+            out.push_str("  ]\n");
+        } else {
+            out.push_str("]\n");
+        }
+        out.push_str("}\n");
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum GuardFact {
+    /// Dominating guard proved `lhs >= rhs` (unsigned subtraction is underflow-free).
+    Ge(String, String),
+    /// Dominating guard proved `lhs <= MAX - rhs` (unsigned addition is overflow-free).
+    AddSafe(String, String),
+}
+
+/// Runs formal SMT VCGen and verification over all functions, interface implementations,
+/// and `claim` blocks in `module`.
+pub fn verify_module(
+    module: &Module,
+    dir: &DirModule,
+    backend: SolverBackend,
+) -> VerificationReport {
+    verify_module_with_mode(module, dir, backend, VerifyMode::Release)
+}
+
+/// Runs formal SMT VCGen and verification in `Dev` (fast local checks + runtime traps)
+/// or `Release` (strict SMT proof certification) mode.
+pub fn verify_module_with_mode(
+    module: &Module,
+    dir: &DirModule,
+    backend: SolverBackend,
+    mode: VerifyMode,
+) -> VerificationReport {
+    let runner: Option<&ExternalZ3Fn> = match backend {
+        SolverBackend::Builtin => None,
+        SolverBackend::Z3 | SolverBackend::Auto => {
+            if is_z3_available() {
+                Some(&invoke_z3)
+            } else {
+                None
+            }
+        }
+    };
+    verify_module_with_external_solver(module, dir, backend, mode, runner)
+}
+
+/// Runs formal SMT VCGen and verification using an optional injected external solver
+/// runner instead of invoking the host `z3` binary directly.
+pub fn verify_module_with_external_solver(
+    module: &Module,
+    dir: &DirModule,
+    backend: SolverBackend,
+    mode: VerifyMode,
+    z3_runner: Option<&ExternalZ3Fn>,
+) -> VerificationReport {
+    let solver_mode = match backend {
+        SolverBackend::Builtin => SolverMode::Builtin,
+        SolverBackend::Z3 => {
+            if z3_runner.is_some() {
+                SolverMode::Z3
+            } else {
+                SolverMode::Z3Missing
+            }
+        }
+        // Auto may fall back to the builtin checker when z3 is absent.
+        SolverBackend::Auto => {
+            if z3_runner.is_some() {
+                SolverMode::AutoZ3
+            } else {
+                SolverMode::Builtin
+            }
+        }
+    };
+    let solver = SolverCtx {
+        mode: solver_mode,
+        z3_runner,
+    };
+
+    let mut obligations: Vec<ProofObligation> = Vec::new();
+    let mut fn_proven: BTreeMap<String, bool> = BTreeMap::new();
+
+    if let Some(limit) = dir.policy.max_stack_bytes {
+        let analysis = budget::analyze(module, dir);
+        let (bytes, chain) = if analysis.report.has_recursion {
+            analysis
+                .frames
+                .iter()
+                .max_by_key(|(_, size)| *size)
+                .map_or((0, Vec::new()), |(name, size)| (*size, vec![name.clone()]))
+        } else {
+            (analysis.report.peak_stack_bytes, analysis.peak_chain)
+        };
+        let status = if bytes <= u64::from(limit) {
+            ProofStatus::Proven
+        } else if mode == VerifyMode::Dev {
+            ProofStatus::CheckedTrap
+        } else {
+            ProofStatus::Failed
+        };
+        let description = format!(
+            "{}: {} bytes (MaxStackBytes = {}){}",
+            if analysis.report.has_recursion {
+                "largest individual frame"
+            } else {
+                "call chain"
+            },
+            bytes,
+            limit,
+            if chain.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", chain.join(" -> "))
+            }
+        );
+        push_obligation(
+            &mut obligations,
+            chain
+                .first()
+                .cloned()
+                .unwrap_or_else(|| module.namespace.clone()),
+            "stack_budget".to_string(),
+            description,
+            String::new(),
+            status,
+            "dekker_memory_budget".to_string(),
+            None,
+        );
+    }
+
+    // 1. Verify every function's arithmetic guards & contracts
+    for func in &module.functions {
+        let start_len = obligations.len();
+        verify_function(
+            func,
+            &func.name,
+            None,
+            module,
+            dir,
+            solver,
+            mode,
+            &mut obligations,
+        );
+        let any_bad = obligations[start_len..]
+            .iter()
+            .any(|o| !matches!(o.status, ProofStatus::Proven));
+        fn_proven.insert(
+            func.name.clone(),
+            !any_bad && !matches!(func.body, FnBody::Todo),
+        );
+    }
+
+    // 2. Verify static `implement Interface for Type` methods: walk bodies and
+    //    check interface contracts. Method bodies were previously invisible.
+    for imp in &module.implements {
+        for method in &imp.methods {
+            let subject = format!("{}.{}", imp.target_ty, method.name);
+            let start_len = obligations.len();
+            verify_function(
+                method,
+                &subject,
+                Some(imp.target_ty.as_str()),
+                module,
+                dir,
+                solver,
+                mode,
+                &mut obligations,
+            );
+            let any_bad = obligations[start_len..]
+                .iter()
+                .any(|o| !matches!(o.status, ProofStatus::Proven));
+            fn_proven.insert(subject, !any_bad && !matches!(method.body, FnBody::Todo));
+        }
+        if let Some(&i_idx) = dir.interface_index.get(&imp.interface_name) {
+            let iface = &module.interfaces[i_idx];
+            for sig in &iface.methods {
+                for contract in &sig.contracts {
+                    if contract.kind == ContractKind::Ensures
+                        && contract.expr_text.replace(' ', "") == "result>=0"
+                    {
+                        let subject = format!("{}.{}", imp.target_ty, sig.name);
+                        verify_non_negative_result(
+                            &subject,
+                            &sig.ret_ty.name,
+                            solver,
+                            &mut obligations,
+                        );
+                    } else if contract.kind == ContractKind::Ensures {
+                        let subject = format!("{}.{}", imp.target_ty, sig.name);
+                        push_unknown_contract(
+                            &mut obligations,
+                            &subject,
+                            "ensures",
+                            &contract.expr_text,
+                            solver,
+                        );
+                    } else if contract.kind == ContractKind::Requires {
+                        let subject = format!("{}.{}", imp.target_ty, sig.name);
+                        verify_requires_clause(
+                            &subject,
+                            &sig.params,
+                            &contract.expr_text,
+                            module,
+                            solver,
+                            &mut obligations,
+                        );
+                    } else if contract.kind == ContractKind::Invariant {
+                        let subject = format!("{}.{}", imp.target_ty, sig.name);
+                        push_unknown_contract(
+                            &mut obligations,
+                            &subject,
+                            "invariant",
+                            &contract.expr_text,
+                            solver,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Verify `claim` blocks (`verify policy(...)` and `verify static_proof(...)`)
+    for cl in &module.claims {
+        for v in &cl.verifies {
+            match v.kind.as_str() {
+                "policy" => {
+                    verify_policy_claim(&cl.description, &v.args, dir, solver, &mut obligations);
+                }
+                "static_proof" => {
+                    let target = v.args.trim();
+                    let ok = fn_proven.get(target).copied().unwrap_or(false);
+                    let is_todo = dir
+                        .fn_index
+                        .get(target)
+                        .is_some_and(|&idx| dir.functions[idx].is_todo)
+                        || module
+                            .functions
+                            .iter()
+                            .any(|f| f.name == target && matches!(f.body, FnBody::Todo));
+                    let smt2 = format!(
+                        "; Dekker Claim: {}\n; verify static_proof({})\n(set-logic QF_UF)\n(declare-const all_vcs_proven Bool)\n(assert (= all_vcs_proven {}))\n(assert (not all_vcs_proven))\n(check-sat)\n",
+                        sanitize_smt_comment(&cl.description),
+                        sanitize_smt_comment(target),
+                        if ok { "true" } else { "false" }
+                    );
+                    let cex = if is_todo || ok {
+                        None
+                    } else {
+                        Some(format!(
+                            "function `{}` has one or more unverified SMT obligations",
+                            target
+                        ))
+                    };
+                    if is_todo {
+                        push_obligation(
+                            &mut obligations,
+                            target.to_string(),
+                            "static_proof_claim".to_string(),
+                            cl.description.clone(),
+                            smt2,
+                            ProofStatus::Unimplemented,
+                            "dekker_smt_builtin".to_string(),
+                            None,
+                        );
+                    } else {
+                        let (status, solver_name, solved_cex) =
+                            solve_or_builtin(&smt2, ok, solver, || {
+                                cex.clone().unwrap_or_else(|| {
+                                    format!(
+                                        "function `{}` has one or more unverified SMT obligations",
+                                        target
+                                    )
+                                })
+                            });
+                        push_obligation(
+                            &mut obligations,
+                            target.to_string(),
+                            "static_proof_claim".to_string(),
+                            cl.description.clone(),
+                            smt2,
+                            status,
+                            solver_name,
+                            solved_cex,
+                        );
+                    }
+                }
+                other => {
+                    // Unknown verify kinds fail closed. A referenced `todo` function
+                    // is Unimplemented; otherwise the claim is Failed, never Proven.
+                    let target = v.args.split(',').next().unwrap_or("").trim();
+                    let is_todo = dir
+                        .fn_index
+                        .get(target)
+                        .is_some_and(|&idx| dir.functions[idx].is_todo)
+                        || module
+                            .functions
+                            .iter()
+                            .any(|f| f.name == target && matches!(f.body, FnBody::Todo));
+                    let smt2 = format!(
+                        "; Dekker Claim: {}\n; verify {}({})\n(set-logic QF_UF)\n(declare-const unknown_claim_holds Bool)\n(assert (= unknown_claim_holds false))\n(assert (not unknown_claim_holds))\n(check-sat)\n",
+                        sanitize_smt_comment(&cl.description),
+                        sanitize_smt_comment(other),
+                        sanitize_smt_comment(&v.args)
+                    );
+                    if is_todo {
+                        push_obligation(
+                            &mut obligations,
+                            dir.namespace.clone(),
+                            format!("{}_claim", other),
+                            cl.description.clone(),
+                            smt2,
+                            ProofStatus::Unimplemented,
+                            "dekker_smt_builtin".to_string(),
+                            None,
+                        );
+                    } else {
+                        let (status, solver_name, cex) =
+                            solve_or_builtin(&smt2, false, solver, || {
+                                format!(
+                                    "unknown verify kind `{}` is not a recognized proof obligation",
+                                    other
+                                )
+                            });
+                        push_obligation(
+                            &mut obligations,
+                            dir.namespace.clone(),
+                            format!("{}_claim", other),
+                            cl.description.clone(),
+                            smt2,
+                            status,
+                            solver_name,
+                            cex,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    VerificationReport {
+        namespace: dir.namespace.clone(),
+        ast_sha256: dir.ast_sha256.clone(),
+        mode,
+        obligations,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_function(
+    func: &FnDecl,
+    subject: &str,
+    implement_self_region: Option<&str>,
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let arena = &module.arena;
+    let FnBody::Block(stmts) = &func.body else {
+        let smt2 = format!(
+            "; Unimplemented contract hole `todo;` in `{}`\n(set-logic QF_LIA)\n",
+            sanitize_smt_comment(subject)
+        );
+        push_obligation(
+            obligations,
+            subject.to_string(),
+            "todo_hole".to_string(),
+            format!("function `{}` body is `todo;`", subject),
+            smt2,
+            ProofStatus::Unimplemented,
+            "dekker_smt_builtin".to_string(),
+            None,
+        );
+        return;
+    };
+
+    // Map region parameter names -> region index, scalar parameter names -> type name
+    let mut param_regions: BTreeMap<String, usize> = BTreeMap::new();
+    let mut var_types: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(region_name) = implement_self_region {
+        if let Some(&r_idx) = dir.region_index.get(region_name) {
+            param_regions.insert("self".to_string(), r_idx);
+        }
+    }
+    for p in &func.params {
+        if !p.ty.optional && p.ty.error_ty.is_none() {
+            if let Some(&r_idx) = dir.region_index.get(&p.ty.name) {
+                param_regions.insert(p.name.clone(), r_idx);
+            } else {
+                var_types.insert(p.name.clone(), p.ty.name.clone());
+            }
+        }
+    }
+
+    let mut walk = FnWalk {
+        subject: subject.to_string(),
+        param_regions,
+        var_types,
+        cursors: BTreeMap::new(),
+        guards: BTreeSet::new(),
+        conversion_bounds: BTreeMap::new(),
+        col_deltas: BTreeMap::new(),
+        conservation_tainted: BTreeSet::new(),
+        nest_depth: 0,
+        parallel_depth: 0,
+        solver,
+        mode,
+    };
+    walk_stmts(stmts, arena, dir, &mut walk, obligations);
+
+    // Verify contracts on this function. `requires` are never assumed proved.
+    for contract in &func.contracts {
+        match contract.kind {
+            ContractKind::Requires => {
+                verify_requires_clause(
+                    subject,
+                    &func.params,
+                    &contract.expr_text,
+                    module,
+                    solver,
+                    obligations,
+                );
+            }
+            ContractKind::Ensures => {
+                let compact = contract.expr_text.replace(' ', "");
+                if let Some(col_name) = parse_conservation_column(&compact) {
+                    let tainted = walk.conservation_tainted.contains(&col_name);
+                    verify_conservation_ensures(
+                        subject,
+                        &col_name,
+                        walk.col_deltas.get(&col_name),
+                        tainted,
+                        solver,
+                        obligations,
+                    );
+                } else if compact == "result>=0" {
+                    verify_non_negative_result(subject, &func.ret_ty.name, solver, obligations);
+                } else {
+                    push_unknown_contract(
+                        obligations,
+                        subject,
+                        "ensures",
+                        &contract.expr_text,
+                        solver,
+                    );
+                }
+            }
+            ContractKind::Invariant => {
+                push_unknown_contract(
+                    obligations,
+                    subject,
+                    "invariant",
+                    &contract.expr_text,
+                    solver,
+                );
+            }
+        }
+    }
+}
+
+struct FnWalk<'a> {
+    subject: String,
+    param_regions: BTreeMap<String, usize>,
+    var_types: BTreeMap<String, String>,
+    cursors: BTreeMap<String, usize>,
+    guards: BTreeSet<GuardFact>,
+    conversion_bounds: BTreeMap<String, (i128, i128)>,
+    /// Symbolic column deltas along the happy path: col_name -> Vec<(sign, expr_key)>
+    col_deltas: BTreeMap<String, Vec<(i8, String)>>,
+    /// Conserved columns written by plain `=` or under conditional/loop control.
+    conservation_tainted: BTreeSet<String>,
+    nest_depth: u32,
+    parallel_depth: u32,
+    solver: SolverCtx<'a>,
+    mode: VerifyMode,
+}
+
+impl FnWalk<'_> {
+    fn snapshot(&self) -> WalkSnapshot {
+        WalkSnapshot {
+            param_regions: self.param_regions.clone(),
+            var_types: self.var_types.clone(),
+            cursors: self.cursors.clone(),
+            guards: self.guards.clone(),
+            conversion_bounds: self.conversion_bounds.clone(),
+            col_deltas: self.col_deltas.clone(),
+            conservation_tainted: self.conservation_tainted.clone(),
+            nest_depth: self.nest_depth,
+            parallel_depth: self.parallel_depth,
+        }
+    }
+
+    fn restore(&mut self, snap: WalkSnapshot) {
+        self.param_regions = snap.param_regions;
+        self.var_types = snap.var_types;
+        self.cursors = snap.cursors;
+        self.guards = snap.guards;
+        self.conversion_bounds = snap.conversion_bounds;
+        self.col_deltas = snap.col_deltas;
+        self.conservation_tainted = snap.conservation_tainted;
+        self.nest_depth = snap.nest_depth;
+        self.parallel_depth = snap.parallel_depth;
+    }
+}
+
+struct WalkSnapshot {
+    param_regions: BTreeMap<String, usize>,
+    var_types: BTreeMap<String, String>,
+    cursors: BTreeMap<String, usize>,
+    guards: BTreeSet<GuardFact>,
+    conversion_bounds: BTreeMap<String, (i128, i128)>,
+    col_deltas: BTreeMap<String, Vec<(i8, String)>>,
+    conservation_tainted: BTreeSet<String>,
+    nest_depth: u32,
+    parallel_depth: u32,
+}
+
+fn walk_stmts(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    for &stmt_id in stmts {
+        walk_stmt(stmt_id, arena, dir, walk, obligations);
+    }
+}
+
+/// Visit expressions in evaluation order. Calls invalidate facts about locals,
+/// since this walker cannot establish their effects or aliasing.
+fn walk_expr(
+    id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    if expr_has_call(id, arena) {
+        walk.conversion_bounds.clear();
+    }
+    match arena.expr(id) {
+        Expr::NumericConversion {
+            receiver,
+            method,
+            target,
+        } => {
+            walk_expr(*receiver, arena, dir, walk, obligations);
+            if arena.text.resolve(*method) == "ProvenTo" {
+                emit_conversion_obligation(
+                    *receiver,
+                    arena.text.resolve(*target),
+                    arena,
+                    dir,
+                    walk,
+                    obligations,
+                );
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::Grouped(base)
+        | Expr::Try(base)
+        | Expr::Unary { rhs: base, .. } => walk_expr(*base, arena, dir, walk, obligations),
+        Expr::BitIndex { base, bit } => {
+            walk_expr(*base, arena, dir, walk, obligations);
+            walk_expr(*bit, arena, dir, walk, obligations);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            walk_expr(*base, arena, dir, walk, obligations);
+            walk_expr(*hi, arena, dir, walk, obligations);
+            walk_expr(*lo, arena, dir, walk, obligations);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            walk_expr(*lhs, arena, dir, walk, obligations);
+            walk_expr(*rhs, arena, dir, walk, obligations);
+        }
+        Expr::Call { callee, args } => {
+            walk_expr(*callee, arena, dir, walk, obligations);
+            for arg in args {
+                walk_expr(*arg, arena, dir, walk, obligations);
+            }
+            walk.conversion_bounds.clear();
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, expr) in fields {
+                walk_expr(*expr, arena, dir, walk, obligations);
+            }
+        }
+        Expr::IsPattern {
+            scrutinee, binding, ..
+        } => {
+            walk_expr(*scrutinee, arena, dir, walk, obligations);
+            if let Some(binding) = binding {
+                forget_binding(*binding, arena, walk);
+            }
+        }
+        Expr::OutVar(binding) => forget_binding(*binding, arena, walk),
+        Expr::Query { source, stages } => {
+            walk_expr(*source, arena, dir, walk, obligations);
+            // Lambda bodies may execute after mutations and on multiple iterations.
+            walk.conversion_bounds.clear();
+            for stage in stages {
+                let types = walk.var_types.clone();
+                forget_binding(stage.lambda_param, arena, walk);
+                walk_expr(stage.lambda_body, arena, dir, walk, obligations);
+                walk.var_types = types;
+                walk.conversion_bounds.clear();
+            }
+        }
+        Expr::OkVal(Some(expr)) | Expr::ErrVal(expr) => {
+            walk_expr(*expr, arena, dir, walk, obligations)
+        }
+        _ => {}
+    }
+}
+
+fn forget_binding(binding: dekker_front::ast::SymId, arena: &AstArena, walk: &mut FnWalk<'_>) {
+    let name = arena.text.resolve(binding);
+    walk.var_types.remove(name);
+    walk.conversion_bounds.remove(name);
+}
+
+fn condition_bindings(
+    id: ExprId,
+    arena: &AstArena,
+    patterns: &mut BTreeSet<String>,
+    outs: &mut BTreeSet<String>,
+) {
+    match arena.expr(id) {
+        Expr::IsPattern {
+            scrutinee, binding, ..
+        } => {
+            condition_bindings(*scrutinee, arena, patterns, outs);
+            if let Some(binding) = binding {
+                patterns.insert(arena.text.resolve(*binding).to_string());
+            }
+        }
+        Expr::OutVar(binding) => {
+            outs.insert(arena.text.resolve(*binding).to_string());
+        }
+        Expr::NumericConversion { receiver, .. }
+        | Expr::Field { base: receiver, .. }
+        | Expr::Grouped(receiver)
+        | Expr::Try(receiver)
+        | Expr::Unary { rhs: receiver, .. }
+        | Expr::ErrVal(receiver)
+        | Expr::OkVal(Some(receiver)) => condition_bindings(*receiver, arena, patterns, outs),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            condition_bindings(*lhs, arena, patterns, outs);
+            condition_bindings(*rhs, arena, patterns, outs);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            condition_bindings(*base, arena, patterns, outs);
+            condition_bindings(*hi, arena, patterns, outs);
+            condition_bindings(*lo, arena, patterns, outs);
+        }
+        Expr::Call { callee, args } => {
+            condition_bindings(*callee, arena, patterns, outs);
+            for arg in args {
+                condition_bindings(*arg, arena, patterns, outs);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, expr) in fields {
+                condition_bindings(*expr, arena, patterns, outs);
+            }
+        }
+        // A query's lambda bindings do not escape its expression.
+        Expr::Query { source, .. } => condition_bindings(*source, arena, patterns, outs),
+        _ => {}
+    }
+}
+
+fn expr_has_call(id: ExprId, arena: &AstArena) -> bool {
+    match arena.expr(id) {
+        Expr::Call { .. } | Expr::Query { .. } => true,
+        Expr::NumericConversion { receiver, .. }
+        | Expr::Field { base: receiver, .. }
+        | Expr::Grouped(receiver)
+        | Expr::Try(receiver)
+        | Expr::Unary { rhs: receiver, .. }
+        | Expr::IsPattern {
+            scrutinee: receiver,
+            ..
+        }
+        | Expr::ErrVal(receiver)
+        | Expr::OkVal(Some(receiver)) => expr_has_call(*receiver, arena),
+        Expr::Binary { lhs, rhs, .. } => expr_has_call(*lhs, arena) || expr_has_call(*rhs, arena),
+        Expr::BitIndex { base, bit } => expr_has_call(*base, arena) || expr_has_call(*bit, arena),
+        Expr::BitSlice { base, hi, lo } => {
+            expr_has_call(*base, arena) || expr_has_call(*hi, arena) || expr_has_call(*lo, arena)
+        }
+        Expr::StructLit { fields, .. } => fields.iter().any(|(_, id)| expr_has_call(*id, arena)),
+        _ => false,
+    }
+}
+
+fn integer_range(ty: &str) -> Option<(i128, i128)> {
+    match ty {
+        "u8" | "byte" => Some((0, u8::MAX.into())),
+        "u16" => Some((0, u16::MAX.into())),
+        "u32" => Some((0, u32::MAX.into())),
+        "u64" => Some((0, u64::MAX.into())),
+        "i8" => Some((i8::MIN.into(), i8::MAX.into())),
+        "i16" => Some((i16::MIN.into(), i16::MAX.into())),
+        "i32" => Some((i32::MIN.into(), i32::MAX.into())),
+        "i64" => Some((i64::MIN.into(), i64::MAX.into())),
+        _ => None,
+    }
+}
+
+fn integer_literal(id: ExprId, arena: &AstArena) -> Option<i128> {
+    match arena.expr(id) {
+        Expr::Grouped(inner) => integer_literal(*inner, arena),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            rhs,
+        } => integer_literal(*rhs, arena)?.checked_neg(),
+        Expr::IntLit(raw) => {
+            let raw = raw.replace('_', "");
+            if let Some(hex) = raw.strip_prefix("0x") {
+                i128::from_str_radix(hex, 16).ok()
+            } else if let Some(binary) = raw.strip_prefix("0b") {
+                i128::from_str_radix(binary, 2).ok()
+            } else {
+                raw.parse().ok()
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Infers the exact static Dekker type name of a closed set of pure builtins,
+/// region/arena properties, constructors, and region/variant-region cursor columns.
+/// Returns `None` (fail-closed) for any unknown, optional, fallible, or compound expression.
+fn infer_expr_type_name(
+    id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+) -> Option<String> {
+    match arena.expr(id) {
+        Expr::Grouped(inner) => infer_expr_type_name(*inner, arena, dir, walk),
+        Expr::Ident(sym) => {
+            let name = arena.text.resolve(*sym);
+            if let Some(ty) = walk.var_types.get(name) {
+                Some(ty.clone())
+            } else {
+                walk.param_regions
+                    .get(name)
+                    .map(|&r_idx| dir.regions[r_idx].name.clone())
+            }
+        }
+        Expr::Field { base, field } => {
+            let fname = arena.text.resolve(*field);
+            // Cursor field access on a `region` or `variant region` (including all `case` columns).
+            let mut cursor_base = *base;
+            while let Expr::Grouped(inner) = arena.expr(cursor_base) {
+                cursor_base = *inner;
+            }
+            if let Expr::Ident(base_sym) = arena.expr(cursor_base) {
+                let bname = arena.text.resolve(*base_sym);
+                if let Some(&r_idx) = walk.cursors.get(bname) {
+                    if let Some(col) = dir.regions[r_idx].columns.iter().find(|c| c.name == fname) {
+                        if !col.ty.optional && col.ty.error_ty.is_none() {
+                            return Some(col.ty.name.clone());
+                        }
+                    }
+                    return None;
+                }
+            }
+            // Region metadata properties (`LiveCount`, `Capacity` are `u32`).
+            if region_index_of_expr(*base, arena, walk).is_some()
+                && matches!(fname, "LiveCount" | "Capacity")
+            {
+                return Some("u32".to_string());
+            }
+            // Builtin `Arena` and `Text` properties.
+            match infer_expr_type_name(*base, arena, dir, walk).as_deref() {
+                Some("Arena") if matches!(fname, "UsedBytes" | "CapacityBytes") => {
+                    Some("u32".to_string())
+                }
+                Some("Text") if fname == "Count" => Some("u32".to_string()),
+                _ => None,
+            }
+        }
+        Expr::Call { callee, .. } => match arena.expr(*callee) {
+            Expr::Field { base, field } => {
+                let method = arena.text.resolve(*field);
+                let mut type_base = *base;
+                while let Expr::Grouped(inner) = arena.expr(type_base) {
+                    type_base = *inner;
+                }
+                if let Expr::Ident(base_sym) = arena.expr(type_base) {
+                    let bname = arena.text.resolve(*base_sym);
+                    if bname == "Arena" && method == "Scratch" {
+                        return Some("Arena".to_string());
+                    }
+                    if bname == "Text" && method == "Init" {
+                        return Some("Text".to_string());
+                    }
+                    if method == "Init" && dir.region_index.contains_key(bname) {
+                        return Some(bname.to_string());
+                    }
+                }
+                match infer_expr_type_name(*base, arena, dir, walk).as_deref() {
+                    Some("Arena") => match method {
+                        "ByteAt" => Some("u8".to_string()),
+                        "PushU64" | "AllocBytes" => Some("u32".to_string()),
+                        "GetU64" => Some("u64".to_string()),
+                        _ => None,
+                    },
+                    Some("Text") if method == "Len" => Some("u32".to_string()),
+                    _ => None,
+                }
+            }
+            Expr::Ident(sym) => match arena.text.resolve(*sym) {
+                "StrLen" => Some("u32".to_string()),
+                "StrByteAt" => Some("u8".to_string()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn conversion_source_range(
+    id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+) -> Option<(i128, i128)> {
+    if let Some(value) = integer_literal(id, arena) {
+        return Some((value, value));
+    }
+    match arena.expr(id) {
+        Expr::Grouped(inner) => conversion_source_range(*inner, arena, dir, walk),
+        Expr::Ident(sym) => {
+            let name = arena.text.resolve(*sym);
+            let (mut lo, mut hi) = integer_range(walk.var_types.get(name)?)?;
+            if let Some(&(guard_lo, guard_hi)) = walk.conversion_bounds.get(name) {
+                lo = lo.max(guard_lo);
+                hi = hi.min(guard_hi);
+            }
+            Some((lo, hi))
+        }
+        _ => {
+            let ty = infer_expr_type_name(id, arena, dir, walk)?;
+            integer_range(&ty)
+        }
+    }
+}
+
+fn smt_integer(n: i128) -> String {
+    if n < 0 {
+        format!("(- {})", n.unsigned_abs())
+    } else {
+        n.to_string()
+    }
+}
+
+fn emit_conversion_obligation(
+    receiver: ExprId,
+    target: &str,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let source_range = conversion_source_range(receiver, arena, dir, walk);
+    let target_range = integer_range(target);
+    let key = expr_key(receiver, arena);
+    let mut smt2 = format!(
+        "; ProvenTo range check in {}\n(set-logic QF_LIA)\n(declare-const value Int)\n",
+        sanitize_smt_comment(&walk.subject)
+    );
+    if let (Some((lo, hi)), Some((target_lo, target_hi))) = (source_range, target_range) {
+        let _ = writeln!(
+            smt2,
+            "(assert (and (>= value {}) (<= value {})))",
+            smt_integer(lo),
+            smt_integer(hi)
+        );
+        let _ = writeln!(
+            smt2,
+            "(assert (or (< value {}) (> value {})))",
+            smt_integer(target_lo),
+            smt_integer(target_hi)
+        );
+    } else {
+        // Unknown/float semantics are never certified via an integer approximation.
+        smt2.push_str("(assert true)\n");
+    }
+    smt2.push_str("(check-sat)\n");
+    let (raw_status, solver, cex) = solve_or_builtin(&smt2, false, walk.solver, || {
+        format!("cannot prove `{}` is representable as `{}`", key, target)
+    });
+    let (status, cex) = if walk.mode == VerifyMode::Dev && raw_status != ProofStatus::Proven {
+        (ProofStatus::CheckedTrap, cex)
+    } else {
+        (raw_status, cex)
+    };
+    push_obligation(
+        obligations,
+        walk.subject.clone(),
+        "numeric_conversion_range".to_string(),
+        format!("`{}.ProvenTo<{}>()` is in range", key, target),
+        smt2,
+        status,
+        solver,
+        cex,
+    );
+}
+
+fn extract_conversion_bounds(
+    id: ExprId,
+    truth: bool,
+    arena: &AstArena,
+    types: &BTreeMap<String, String>,
+    bounds: &mut BTreeMap<String, (i128, i128)>,
+) {
+    if expr_has_call(id, arena) {
+        return;
+    }
+    match arena.expr(id) {
+        Expr::Grouped(inner) => extract_conversion_bounds(*inner, truth, arena, types, bounds),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            rhs,
+        } => extract_conversion_bounds(*rhs, !truth, arena, types, bounds),
+        Expr::Binary {
+            op: BinaryOp::Or,
+            lhs,
+            rhs,
+        } if !truth => {
+            extract_conversion_bounds(*lhs, false, arena, types, bounds);
+            extract_conversion_bounds(*rhs, false, arena, types, bounds);
+        }
+        Expr::Binary {
+            op: BinaryOp::And,
+            lhs,
+            rhs,
+        } if truth => {
+            extract_conversion_bounds(*lhs, true, arena, types, bounds);
+            extract_conversion_bounds(*rhs, true, arena, types, bounds);
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let Expr::Ident(sym) = arena.expr(*lhs) else {
+                return;
+            };
+            let Some(n) = integer_literal(*rhs, arena) else {
+                return;
+            };
+            let Some((type_lo, type_hi)) = types
+                .get(arena.text.resolve(*sym))
+                .and_then(|ty| integer_range(ty))
+            else {
+                return;
+            };
+            if n < type_lo || n > type_hi {
+                return;
+            }
+            let range = match (*op, truth) {
+                (BinaryOp::Lt, true) | (BinaryOp::Ge, false) => {
+                    n.checked_sub(1).map(|v| (i128::MIN, v))
+                }
+                (BinaryOp::Le, true) | (BinaryOp::Gt, false) => Some((i128::MIN, n)),
+                (BinaryOp::Gt, true) | (BinaryOp::Le, false) => {
+                    n.checked_add(1).map(|v| (v, i128::MAX))
+                }
+                (BinaryOp::Ge, true) | (BinaryOp::Lt, false) => Some((n, i128::MAX)),
+                (BinaryOp::Eq, true) | (BinaryOp::Ne, false) => Some((n, n)),
+                _ => None,
+            };
+            if let Some((lo, hi)) = range {
+                let entry = bounds
+                    .entry(arena.text.resolve(*sym).to_string())
+                    .or_insert((i128::MIN, i128::MAX));
+                entry.0 = entry.0.max(lo);
+                entry.1 = entry.1.min(hi);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn refine_conversion_bounds(id: ExprId, truth: bool, arena: &AstArena, walk: &mut FnWalk<'_>) {
+    if walk.parallel_depth == 0 {
+        extract_conversion_bounds(
+            id,
+            truth,
+            arena,
+            &walk.var_types,
+            &mut walk.conversion_bounds,
+        );
+    }
+}
+
+fn refine_dominating_guard(id: ExprId, arena: &AstArena, walk: &mut FnWalk<'_>) {
+    if walk.parallel_depth == 0 {
+        extract_dominating_guard(id, arena, &mut walk.guards);
+    }
+}
+
+fn walk_stmt(
+    stmt_id: StmtId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    match arena.stmt(stmt_id) {
+        Stmt::VarDecl { ty, name, init, .. } => {
+            walk_expr(*init, arena, dir, walk, obligations);
+            let vname = arena.text.resolve(*name).to_string();
+            walk.conversion_bounds.remove(&vname);
+            walk.var_types.remove(&vname);
+            walk.param_regions.remove(&vname);
+            walk.cursors.remove(&vname);
+            if let Some(ty) = ty {
+                if !ty.optional && ty.error_ty.is_none() {
+                    if let Some(&r_idx) = dir.region_index.get(&ty.name) {
+                        walk.param_regions.insert(vname, r_idx);
+                    } else {
+                        walk.var_types.insert(vname, ty.name.clone());
+                    }
+                }
+            } else if let Some(inferred_ty) = infer_expr_type_name(*init, arena, dir, walk) {
+                if let Some(&r_idx) = dir.region_index.get(&inferred_ty) {
+                    walk.param_regions.insert(vname, r_idx);
+                } else {
+                    walk.var_types.insert(vname, inferred_ty);
+                }
+            }
+        }
+        Stmt::Assign { target, op, value } => {
+            walk_expr(*target, arena, dir, walk, obligations);
+            walk_expr(*value, arena, dir, walk, obligations);
+            handle_assign(*target, *op, *value, arena, dir, walk, obligations);
+        }
+        Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
+            walk_expr(*expr, arena, dir, walk, obligations);
+            // Calls may mutate tracked locations; drop guards fail-closed.
+            walk.guards.clear();
+        }
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            let mut patterns = BTreeSet::new();
+            let mut outs = BTreeSet::new();
+            condition_bindings(*cond, arena, &mut patterns, &mut outs);
+            let types = walk.var_types.clone();
+            walk_expr(*cond, arena, dir, walk, obligations);
+            walk_if(*cond, then_body, else_body, arena, dir, walk, obligations);
+            for name in patterns.difference(&outs) {
+                if let Some(ty) = types.get(name) {
+                    walk.var_types.insert(name.clone(), ty.clone());
+                }
+            }
+        }
+        Stmt::Switch { scrutinee, arms } => {
+            walk_expr(*scrutinee, arena, dir, walk, obligations);
+            let snap = walk.snapshot();
+            let mut written = BTreeSet::new();
+            for arm in arms {
+                walk.restore(snap.clone_snapshot());
+                if let Some(pattern) = arm.pattern {
+                    walk_expr(pattern, arena, dir, walk, obligations);
+                }
+                walk.nest_depth = snap.nest_depth + 1;
+                walk_stmts(&arm.body, arena, dir, walk, obligations);
+                collect_written_locations(&arm.body, arena, dir, walk, &mut written);
+            }
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            invalidate_locations(walk, &written);
+            walk.conversion_bounds.clear();
+        }
+        Stmt::While { cond, body } => {
+            // The condition is evaluated repeatedly, including after body writes.
+            walk.conversion_bounds.clear();
+            walk_expr(*cond, arena, dir, walk, obligations);
+            walk_loop(None, None, body, arena, dir, walk, obligations);
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            if let Some(init) = init {
+                walk_stmt(*init, arena, dir, walk, obligations);
+            }
+            walk.conversion_bounds.clear();
+            if let Some(cond) = cond {
+                walk_expr(*cond, arena, dir, walk, obligations);
+            }
+            walk_loop(None, *step, body, arena, dir, walk, obligations);
+        }
+        Stmt::Foreach {
+            parallel,
+            var,
+            region_expr,
+            body,
+            ..
+        } => {
+            walk_expr(*region_expr, arena, dir, walk, obligations);
+            let snap = walk.snapshot();
+            forget_binding(*var, arena, walk);
+            walk.cursors.remove(arena.text.resolve(*var));
+            bind_foreach_cursor(*var, *region_expr, arena, walk);
+            walk.nest_depth = snap.nest_depth + 1;
+            if *parallel {
+                walk.parallel_depth += 1;
+            }
+            // Pre-loop guards do not dominate later iterations.
+            walk.guards.clear();
+            walk.conversion_bounds.clear();
+            walk_stmts(body, arena, dir, walk, obligations);
+            let mut written = BTreeSet::new();
+            collect_written_locations(body, arena, dir, walk, &mut written);
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            invalidate_locations(walk, &written);
+            walk.conversion_bounds.clear();
+        }
+        Stmt::Parallel(body) => {
+            let snap = walk.snapshot();
+            walk.nest_depth = snap.nest_depth + 1;
+            walk.parallel_depth += 1;
+            walk.guards.clear();
+            walk.conversion_bounds.clear();
+            walk_stmts(body, arena, dir, walk, obligations);
+            let mut written = BTreeSet::new();
+            collect_written_locations(body, arena, dir, walk, &mut written);
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            invalidate_locations(walk, &written);
+            walk.guards.clear();
+            walk.conversion_bounds.clear();
+        }
+    }
+}
+
+impl WalkSnapshot {
+    fn clone_snapshot(&self) -> WalkSnapshot {
+        WalkSnapshot {
+            param_regions: self.param_regions.clone(),
+            var_types: self.var_types.clone(),
+            cursors: self.cursors.clone(),
+            guards: self.guards.clone(),
+            conversion_bounds: self.conversion_bounds.clone(),
+            col_deltas: self.col_deltas.clone(),
+            conservation_tainted: self.conservation_tainted.clone(),
+            nest_depth: self.nest_depth,
+            parallel_depth: self.parallel_depth,
+        }
+    }
+}
+
+fn walk_if(
+    cond: ExprId,
+    then_body: &[StmtId],
+    else_body: &[StmtId],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    // Bind `if (!a.TryGet(id, out var src)) { return err ...; }`
+    if let Some((reg_var, out_var, negated)) = extract_try_get(cond, arena) {
+        if negated && body_always_exits(then_body, arena) {
+            if let Some(&r_idx) = walk.param_regions.get(&reg_var) {
+                walk.cursors.insert(out_var, r_idx);
+            }
+        }
+    }
+
+    let then_exits = body_always_exits(then_body, arena);
+    let else_exits = !else_body.is_empty() && body_always_exits(else_body, arena);
+
+    // Dominating early-return guard: `if (cond) { return ...; }` with no else.
+    if else_body.is_empty() && then_exits {
+        refine_dominating_guard(cond, arena, walk);
+        let snap = walk.snapshot();
+        refine_conversion_bounds(cond, true, arena, walk);
+        walk_stmts(then_body, arena, dir, walk, obligations);
+        walk.restore(snap);
+        // Cursors bound by TryGet must survive the restore of the then-path.
+        if let Some((reg_var, out_var, negated)) = extract_try_get(cond, arena) {
+            if negated {
+                if let Some(&r_idx) = walk.param_regions.get(&reg_var) {
+                    walk.cursors.insert(out_var, r_idx);
+                }
+            }
+        }
+        refine_dominating_guard(cond, arena, walk);
+        refine_conversion_bounds(cond, false, arena, walk);
+        return;
+    }
+
+    // `if (cond) { ... } else { return ...; }`: then-path is dominated by cond.
+    if then_exits && else_exits {
+        let snap = walk.snapshot();
+        refine_conversion_bounds(cond, true, arena, walk);
+        walk_stmts(then_body, arena, dir, walk, obligations);
+        walk.restore(snap.clone_snapshot());
+        refine_conversion_bounds(cond, false, arena, walk);
+        walk_stmts(else_body, arena, dir, walk, obligations);
+        walk.restore(snap);
+        walk.conversion_bounds.clear();
+        return;
+    }
+
+    if !then_exits && else_exits {
+        let snap = walk.snapshot();
+        refine_dominating_guard(cond, arena, walk);
+        refine_conversion_bounds(cond, true, arena, walk);
+        walk.nest_depth = snap.nest_depth;
+        walk_stmts(then_body, arena, dir, walk, obligations);
+        let mut written = BTreeSet::new();
+        collect_written_locations(then_body, arena, dir, walk, &mut written);
+        walk.restore(snap.clone_snapshot());
+        refine_conversion_bounds(cond, false, arena, walk);
+        walk_stmts(else_body, arena, dir, walk, obligations);
+        walk.restore(snap);
+        invalidate_locations(walk, &written);
+        walk.conversion_bounds.clear();
+        return;
+    }
+
+    // General branch: walk both sides, then invalidate writes and drop inner guards.
+    let snap = walk.snapshot();
+    walk.nest_depth = snap.nest_depth + 1;
+    refine_conversion_bounds(cond, true, arena, walk);
+    walk_stmts(then_body, arena, dir, walk, obligations);
+    let mut written = BTreeSet::new();
+    collect_written_locations(then_body, arena, dir, walk, &mut written);
+    let then_deltas = walk.col_deltas.clone();
+    let then_taint = walk.conservation_tainted.clone();
+    walk.restore(snap.clone_snapshot());
+    walk.nest_depth = snap.nest_depth + 1;
+    refine_conversion_bounds(cond, false, arena, walk);
+    walk_stmts(else_body, arena, dir, walk, obligations);
+    collect_written_locations(else_body, arena, dir, walk, &mut written);
+    // Conditional updates do not preserve a unique happy-path delta.
+    for col in then_deltas.keys().chain(walk.col_deltas.keys()) {
+        if then_deltas.get(col) != walk.col_deltas.get(col) || snap.nest_depth != walk.nest_depth {
+            walk.conservation_tainted.insert(col.clone());
+        }
+    }
+    for col in then_taint {
+        walk.conservation_tainted.insert(col);
+    }
+    walk.restore(WalkSnapshot {
+        param_regions: snap.param_regions,
+        var_types: snap.var_types,
+        cursors: snap.cursors,
+        guards: snap.guards,
+        conversion_bounds: snap.conversion_bounds,
+        col_deltas: snap.col_deltas,
+        conservation_tainted: walk.conservation_tainted.clone(),
+        nest_depth: snap.nest_depth,
+        parallel_depth: snap.parallel_depth,
+    });
+    invalidate_locations(walk, &written);
+    walk.conversion_bounds.clear();
+}
+
+fn walk_loop(
+    init: Option<StmtId>,
+    step: Option<StmtId>,
+    body: &[StmtId],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    if let Some(init_id) = init {
+        walk_stmt(init_id, arena, dir, walk, obligations);
+    }
+    let snap = walk.snapshot();
+    walk.nest_depth = snap.nest_depth + 1;
+    // A guard before the loop does not dominate later iterations after a write.
+    walk.guards.clear();
+    walk.conversion_bounds.clear();
+    walk_stmts(body, arena, dir, walk, obligations);
+    if let Some(step_id) = step {
+        walk_stmt(step_id, arena, dir, walk, obligations);
+    }
+    let mut written = BTreeSet::new();
+    collect_written_locations(body, arena, dir, walk, &mut written);
+    if let Some(step_id) = step {
+        collect_written_locations(&[step_id], arena, dir, walk, &mut written);
+    }
+    for col in walk.col_deltas.keys() {
+        if !snap.col_deltas.contains_key(col)
+            || snap.col_deltas.get(col) != walk.col_deltas.get(col)
+        {
+            walk.conservation_tainted.insert(col.clone());
+        }
+    }
+    let tainted = walk.conservation_tainted.clone();
+    walk.restore(snap);
+    walk.conservation_tainted.extend(tainted);
+    invalidate_locations(walk, &written);
+    walk.conversion_bounds.clear();
+}
+
+fn bind_foreach_cursor(
+    var: dekker_front::ast::SymId,
+    region_expr: ExprId,
+    arena: &AstArena,
+    walk: &mut FnWalk<'_>,
+) {
+    let vname = arena.text.resolve(var).to_string();
+    if let Some(r_idx) = region_index_of_expr(region_expr, arena, walk) {
+        walk.cursors.insert(vname, r_idx);
+    }
+}
+
+fn region_index_of_expr(expr_id: ExprId, arena: &AstArena, walk: &FnWalk<'_>) -> Option<usize> {
+    match arena.expr(expr_id) {
+        Expr::Grouped(inner) => region_index_of_expr(*inner, arena, walk),
+        Expr::Ident(sym) => {
+            let name = arena.text.resolve(*sym);
+            walk.param_regions.get(name).copied()
+        }
+        _ => None,
+    }
+}
+
+fn handle_assign(
+    target: ExprId,
+    op: AssignOp,
+    value: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let resolved = resolve_walk_unsigned_target(target, arena, dir, walk);
+    if let Some((col_ty, col_name, target_key)) = resolved {
+        let val_key = expr_key(value, arena);
+        match op {
+            AssignOp::SubAssign => {
+                emit_underflow_obligation(
+                    walk,
+                    &col_ty,
+                    &target_key,
+                    &val_key,
+                    value,
+                    arena,
+                    obligations,
+                );
+                if let Some(cname) = col_name {
+                    if walk.nest_depth > 0 {
+                        walk.conservation_tainted.insert(cname.clone());
+                    }
+                    walk.col_deltas
+                        .entry(cname)
+                        .or_default()
+                        .push((-1, val_key.clone()));
+                }
+                invalidate_location(walk, &target_key);
+            }
+            AssignOp::AddAssign => {
+                // Keep skipping overflow obligations only for `+= 1` (loop/index idiom,
+                // including ledger `src.Nonce += 1`). Every other addend is checked.
+                // Literals up to 1024 are no longer treated as overflow-safe.
+                if !is_uint_literal_one(value, arena) {
+                    emit_overflow_obligation(
+                        walk,
+                        &col_ty,
+                        &target_key,
+                        &val_key,
+                        value,
+                        arena,
+                        obligations,
+                    );
+                }
+                if let Some(cname) = col_name {
+                    if walk.nest_depth > 0 {
+                        walk.conservation_tainted.insert(cname.clone());
+                    }
+                    walk.col_deltas
+                        .entry(cname)
+                        .or_default()
+                        .push((1, val_key.clone()));
+                }
+                invalidate_location(walk, &target_key);
+            }
+            AssignOp::Assign => {
+                // Plain assignment can destroy conservation of the column sum.
+                if let Some(cname) = col_name {
+                    walk.conservation_tainted.insert(cname);
+                }
+                invalidate_location(walk, &target_key);
+            }
+            AssignOp::MulAssign | AssignOp::DivAssign => {
+                let smt2 = format!(
+                    "; Unsupported unsigned assignment on `{}` in `{}`\n(set-logic QF_BV)\n(declare-const lhs (_ BitVec 8))\n(assert (= (bvudiv lhs lhs) lhs))\n(check-sat)\n",
+                    sanitize_smt_comment(&target_key),
+                    sanitize_smt_comment(&walk.subject)
+                );
+                let (status, solver_name, cex) =
+                    solve_or_builtin(&smt2, false, walk.solver, || {
+                        format!(
+                            "assignment operator on `{}` is not a recognized overflow/underflow VC",
+                            target_key
+                        )
+                    });
+                push_obligation(
+                    obligations,
+                    walk.subject.clone(),
+                    "unsupported_assign".to_string(),
+                    format!("unsupported assignment to `{}`", target_key),
+                    smt2,
+                    status,
+                    solver_name,
+                    cex,
+                );
+                if let Some(cname) = col_name {
+                    walk.conservation_tainted.insert(cname);
+                }
+                invalidate_location(walk, &target_key);
+            }
+        }
+    } else {
+        // Even non-unsigned writes can invalidate guards that mention this location.
+        let key = expr_key(target, arena);
+        invalidate_location(walk, &key);
+        if matches!(
+            op,
+            AssignOp::Assign | AssignOp::MulAssign | AssignOp::DivAssign
+        ) {
+            if let Some((_, col_name, _)) = resolve_column_target(target, arena, dir, &walk.cursors)
+            {
+                if matches!(op, AssignOp::Assign) {
+                    walk.conservation_tainted.insert(col_name);
+                }
+            }
+        }
+    }
+}
+
+fn emit_underflow_obligation(
+    walk: &FnWalk<'_>,
+    col_ty: &str,
+    target_key: &str,
+    val_key: &str,
+    value: ExprId,
+    arena: &AstArena,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let bit_width = unsigned_bit_width(col_ty).unwrap_or(64);
+    let guarded = is_zero_literal(value, arena)
+        || walk
+            .guards
+            .contains(&GuardFact::Ge(target_key.to_string(), val_key.to_string()));
+    let smt2 = emit_bv_sub_smt2(&walk.subject, target_key, val_key, bit_width, guarded);
+    let (raw_status, solver_name, raw_cex) = solve_or_builtin(&smt2, guarded, walk.solver, || {
+        format!(
+            "{} = 0, {} = 1 -> unsigned {} underflow (missing guard `if ({} < {})`)",
+            target_key, val_key, col_ty, target_key, val_key
+        )
+    });
+    let (status, cex) = if walk.mode == VerifyMode::Dev && raw_status == ProofStatus::Failed {
+        (
+            ProofStatus::CheckedTrap,
+            Some(format!(
+                "dev-mode runtime trap enabled ({}); add guard for --release proof",
+                raw_cex.unwrap_or_default()
+            )),
+        )
+    } else {
+        (raw_status, raw_cex)
+    };
+    push_obligation(
+        obligations,
+        walk.subject.clone(),
+        "underflow_guard".to_string(),
+        format!("`{} -= {}` is underflow-free", target_key, val_key),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn emit_overflow_obligation(
+    walk: &FnWalk<'_>,
+    col_ty: &str,
+    target_key: &str,
+    val_key: &str,
+    value: ExprId,
+    arena: &AstArena,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let bit_width = unsigned_bit_width(col_ty).unwrap_or(64);
+    let guarded = is_zero_literal(value, arena)
+        || walk.guards.contains(&GuardFact::AddSafe(
+            target_key.to_string(),
+            val_key.to_string(),
+        ));
+    let smt2 = emit_bv_add_smt2(&walk.subject, target_key, val_key, bit_width, guarded);
+    let (raw_status, solver_name, raw_cex) = solve_or_builtin(&smt2, guarded, walk.solver, || {
+        format!(
+            "{} = {}.MaxValue, {} = 1 -> unsigned {} overflow (missing guard `if ({} > {}.MaxValue - {})`)",
+            target_key, col_ty, val_key, col_ty, target_key, col_ty, val_key
+        )
+    });
+    let (status, cex) = if walk.mode == VerifyMode::Dev && raw_status == ProofStatus::Failed {
+        (
+            ProofStatus::CheckedTrap,
+            Some(format!(
+                "dev-mode runtime trap enabled ({}); add guard for --release proof",
+                raw_cex.unwrap_or_default()
+            )),
+        )
+    } else {
+        (raw_status, raw_cex)
+    };
+    push_obligation(
+        obligations,
+        walk.subject.clone(),
+        "overflow_guard".to_string(),
+        format!("`{} += {}` is overflow-free", target_key, val_key),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn invalidate_location(walk: &mut FnWalk<'_>, key: &str) {
+    walk.conversion_bounds.remove(key);
+    walk.guards.retain(|g| match g {
+        GuardFact::Ge(lhs, rhs) | GuardFact::AddSafe(lhs, rhs) => lhs != key && rhs != key,
+    });
+}
+
+fn invalidate_locations(walk: &mut FnWalk<'_>, keys: &BTreeSet<String>) {
+    for key in keys {
+        invalidate_location(walk, key);
+    }
+}
+
+fn collect_written_locations(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    _dir: &DirModule,
+    _walk: &FnWalk<'_>,
+    out: &mut BTreeSet<String>,
+) {
+    for &stmt_id in stmts {
+        match arena.stmt(stmt_id) {
+            Stmt::Assign { target, .. } => {
+                out.insert(expr_key(*target, arena));
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_written_locations(then_body, arena, _dir, _walk, out);
+                collect_written_locations(else_body, arena, _dir, _walk, out);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    collect_written_locations(&arm.body, arena, _dir, _walk, out);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::Foreach { body, .. } | Stmt::Parallel(body) => {
+                collect_written_locations(body, arena, _dir, _walk, out);
+            }
+            Stmt::For {
+                init, step, body, ..
+            } => {
+                if let Some(i) = init {
+                    collect_written_locations(&[*i], arena, _dir, _walk, out);
+                }
+                collect_written_locations(body, arena, _dir, _walk, out);
+                if let Some(s) = step {
+                    collect_written_locations(&[*s], arena, _dir, _walk, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn resolve_walk_unsigned_target(
+    expr_id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+) -> Option<(String, Option<String>, String)> {
+    if let Some((region, col, key)) = resolve_column_target(expr_id, arena, dir, &walk.cursors) {
+        let ty = dir
+            .regions
+            .iter()
+            .find(|r| r.name == region)
+            .and_then(|r| r.columns.iter().find(|c| c.name == col))
+            .map(|c| c.ty.name.clone())
+            .unwrap_or_else(|| "u64".to_string());
+        if unsigned_bit_width(&ty).is_some() {
+            return Some((ty, Some(col), key));
+        }
+        return None;
+    }
+    if let Expr::Ident(sym) = arena.expr(expr_id) {
+        let name = arena.text.resolve(*sym);
+        if let Some(ty) = walk.var_types.get(name) {
+            if unsigned_bit_width(ty).is_some() {
+                return Some((ty.clone(), None, name.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_column_target(
+    expr_id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    cursors: &BTreeMap<String, usize>,
+) -> Option<(String, String, String)> {
+    match arena.expr(expr_id) {
+        Expr::Grouped(inner) => resolve_column_target(*inner, arena, dir, cursors),
+        Expr::Field { base, field } => {
+            if let Expr::Ident(base_sym) = arena.expr(*base) {
+                let bname = arena.text.resolve(*base_sym);
+                let cname = arena.text.resolve(*field);
+                if let Some(&r_idx) = cursors.get(bname) {
+                    let reg = &dir.regions[r_idx];
+                    if reg.columns.iter().any(|c| c.name == cname) {
+                        return Some((
+                            reg.name.clone(),
+                            cname.to_string(),
+                            format!("{}.{}", bname, cname),
+                        ));
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn verify_conservation_ensures(
+    subject: &str,
+    col_name: &str,
+    deltas: Option<&Vec<(i8, String)>>,
+    tainted: bool,
+    solver: SolverCtx<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let entries = deltas.cloned().unwrap_or_default();
+    // Symbolic algebraic cancellation over term counts
+    let mut term_counts: BTreeMap<String, i64> = BTreeMap::new();
+    for (sign, term) in &entries {
+        *term_counts.entry(term.clone()).or_insert(0) += i64::from(*sign);
+    }
+    term_counts.retain(|_, count| *count != 0);
+    // Any plain assignment, or a conditional/loop update, taints conservation
+    // unless a later unmatched +=/-= still leaves a residual (also a failure).
+    let conserved = !tainted && term_counts.is_empty();
+
+    // Build real QF_LIA SMT-LIB2 conservation proof script
+    let mut smt2 = String::new();
+    let _ = writeln!(
+        smt2,
+        "; Dekker VC: Conservation of Sum({}) in `{}`",
+        sanitize_smt_comment(col_name),
+        sanitize_smt_comment(subject)
+    );
+    smt2.push_str("(set-logic QF_LIA)\n");
+    smt2.push_str("(declare-const old_sum Int)\n");
+
+    let mut declared_vars: BTreeSet<String> = BTreeSet::new();
+    for (_, term) in &entries {
+        collect_smt_ident_vars(term, &mut declared_vars);
+    }
+    for v in &declared_vars {
+        let _ = writeln!(smt2, "(declare-const {} Int)", sanitize_smt_ident(v));
+    }
+
+    let mut acc = "old_sum".to_string();
+    for (sign, term) in &entries {
+        let term_smt = expr_key_to_smt_lia(term);
+        if *sign < 0 {
+            acc = format!("(- {} {})", acc, term_smt);
+        } else {
+            acc = format!("(+ {} {})", acc, term_smt);
+        }
+    }
+    if tainted {
+        smt2.push_str("(declare-const taint Int)\n");
+        acc = format!("(+ {} taint)", acc);
+    }
+    let _ = writeln!(smt2, "(define-fun new_sum () Int {})", acc);
+    smt2.push_str("(assert (not (= new_sum old_sum)))\n");
+    smt2.push_str("(check-sat)\n");
+
+    let (status, solver_name, cex) = solve_or_builtin(&smt2, conserved, solver, || {
+        if tainted {
+            format!(
+                "Sum({}) was assigned or updated under conditional/loop control; conservation is unproved",
+                col_name
+            )
+        } else {
+            let residual: Vec<String> = term_counts
+                .iter()
+                .map(|(t, c)| format!("{:+}*({})", c, t))
+                .collect();
+            format!(
+                "net delta on Sum({}) is [{}] != 0 (conservation violated)",
+                col_name,
+                residual.join(" ")
+            )
+        }
+    });
+
+    push_obligation(
+        obligations,
+        subject.to_string(),
+        "ensures_conservation".to_string(),
+        format!("`ok => Sum({}) == old(Sum({}))`", col_name, col_name),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn verify_non_negative_result(
+    subject: &str,
+    ret_ty_name: &str,
+    solver: SolverCtx<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let is_unsigned = unsigned_bit_width(ret_ty_name).is_some();
+    let smt2 = format!(
+        "; Dekker VC: Postcondition `ensures(result >= 0)` for `{}` (return type `{}`)\n(set-logic QF_LIA)\n(declare-const result Int)\n{}\n(assert (not (>= result 0)))\n(check-sat)\n",
+        sanitize_smt_comment(subject),
+        sanitize_smt_comment(ret_ty_name),
+        if is_unsigned {
+            "(assert (>= result 0)) ; unsigned return domain"
+        } else {
+            "; signed return domain requires explicit lower-bound proof"
+        }
+    );
+    let (status, solver_name, cex) = solve_or_builtin(&smt2, is_unsigned, solver, || {
+        format!(
+            "result = -1 violates `result >= 0` for signed return type `{}`",
+            ret_ty_name
+        )
+    });
+    push_obligation(
+        obligations,
+        subject.to_string(),
+        "ensures_result".to_string(),
+        "`ensures(result >= 0)`".to_string(),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn push_unknown_contract(
+    obligations: &mut Vec<ProofObligation>,
+    subject: &str,
+    kind: &str,
+    expr: &str,
+    solver: SolverCtx<'_>,
+) {
+    let smt2 = format!(
+        "; Dekker VC: unrecognized {} `{}` on `{}`\n(set-logic QF_UF)\n(declare-const contract_holds Bool)\n(assert (= contract_holds false))\n(assert (not contract_holds))\n(check-sat)\n",
+        sanitize_smt_comment(kind),
+        sanitize_smt_comment(expr),
+        sanitize_smt_comment(subject)
+    );
+    let (status, solver_name, cex) = solve_or_builtin(&smt2, false, solver, || {
+        format!("unrecognized {kind} contract `{expr}` is not discharged")
+    });
+    push_obligation(
+        obligations,
+        subject.to_string(),
+        format!("{kind}_unknown"),
+        format!("unrecognized {kind} `{expr}`"),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn verify_requires_clause(
+    subject: &str,
+    params: &[dekker_front::ast::ParamDecl],
+    expr: &str,
+    module: &Module,
+    solver: SolverCtx<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let compact = expr.replace(' ', "");
+    // Do not claim requires are proved unless they are trivially true or every
+    // in-module call site passes a constant that discharges a simple predicate.
+    let proven = requires_trivially_true(&compact, params)
+        || requires_proved_at_call_sites(subject, params, &compact, module);
+    let smt2 = format!(
+        "; Dekker VC: requires({}) on `{}`\n(set-logic QF_UF)\n(declare-const requires_holds Bool)\n(assert (= requires_holds {}))\n(assert (not requires_holds))\n(check-sat)\n",
+        sanitize_smt_comment(expr),
+        sanitize_smt_comment(subject),
+        if proven { "true" } else { "false" }
+    );
+    let (status, solver_name, cex) = solve_or_builtin(&smt2, proven, solver, || {
+        format!("requires({expr}) is unverified on `{subject}`")
+    });
+    push_obligation(
+        obligations,
+        subject.to_string(),
+        "requires".to_string(),
+        format!("requires({expr})"),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn requires_trivially_true(compact: &str, params: &[dekker_front::ast::ParamDecl]) -> bool {
+    if compact == "true" {
+        return true;
+    }
+    if let Some((lhs, rhs)) = compact.split_once(">=") {
+        if rhs == "0" {
+            if let Some(p) = params.iter().find(|p| p.name == lhs) {
+                return unsigned_bit_width(&p.ty.name).is_some();
+            }
+        }
+    }
+    false
+}
+
+fn requires_proved_at_call_sites(
+    subject: &str,
+    params: &[dekker_front::ast::ParamDecl],
+    compact: &str,
+    module: &Module,
+) -> bool {
+    let Some((name, _)) = compact.split_once(">0") else {
+        return false;
+    };
+    if compact != format!("{name}>0") {
+        return false;
+    }
+    let Some(param_idx) = params.iter().position(|p| p.name == name) else {
+        return false;
+    };
+    call_sites_pass_positive_literal(module, subject, param_idx)
+}
+
+fn call_sites_pass_positive_literal(module: &Module, subject: &str, param_idx: usize) -> bool {
+    let callee = subject.rsplit('.').next().unwrap_or(subject);
+    let mut saw_call = false;
+    for func in module
+        .functions
+        .iter()
+        .chain(module.implements.iter().flat_map(|i| i.methods.iter()))
+    {
+        let FnBody::Block(stmts) = &func.body else {
+            continue;
+        };
+        if !calls_pass_positive(stmts, module, callee, param_idx, &mut saw_call) {
+            return false;
+        }
+    }
+    saw_call
+}
+
+fn calls_pass_positive(
+    stmts: &[StmtId],
+    module: &Module,
+    callee: &str,
+    param_idx: usize,
+    saw_call: &mut bool,
+) -> bool {
+    for &sid in stmts {
+        match module.arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => {
+                if !expr_calls_ok(*init, module, callee, param_idx, saw_call) {
+                    return false;
+                }
+            }
+            Stmt::Assign { value, target, .. } => {
+                if !expr_calls_ok(*value, module, callee, param_idx, saw_call)
+                    || !expr_calls_ok(*target, module, callee, param_idx, saw_call)
+                {
+                    return false;
+                }
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                if !expr_calls_ok(*e, module, callee, param_idx, saw_call) {
+                    return false;
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if !expr_calls_ok(*cond, module, callee, param_idx, saw_call)
+                    || !calls_pass_positive(then_body, module, callee, param_idx, saw_call)
+                    || !calls_pass_positive(else_body, module, callee, param_idx, saw_call)
+                {
+                    return false;
+                }
+            }
+            Stmt::While { cond, body } => {
+                if !expr_calls_ok(*cond, module, callee, param_idx, saw_call)
+                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
+                {
+                    return false;
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    if !calls_pass_positive(&[*i], module, callee, param_idx, saw_call) {
+                        return false;
+                    }
+                }
+                if let Some(c) = cond {
+                    if !expr_calls_ok(*c, module, callee, param_idx, saw_call) {
+                        return false;
+                    }
+                }
+                if let Some(s) = step {
+                    if !calls_pass_positive(&[*s], module, callee, param_idx, saw_call) {
+                        return false;
+                    }
+                }
+                if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
+                    return false;
+                }
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            } => {
+                if !expr_calls_ok(*region_expr, module, callee, param_idx, saw_call)
+                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
+                {
+                    return false;
+                }
+            }
+            Stmt::Parallel(body) => {
+                if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
+                    return false;
+                }
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                if !expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call) {
+                    return false;
+                }
+                for arm in arms {
+                    if !calls_pass_positive(&arm.body, module, callee, param_idx, saw_call) {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn expr_calls_ok(
+    expr_id: ExprId,
+    module: &Module,
+    callee: &str,
+    param_idx: usize,
+    saw_call: &mut bool,
+) -> bool {
+    match module.arena.expr(expr_id) {
+        Expr::Call { callee: c, args } => {
+            if let Expr::Ident(sym) = module.arena.expr(*c) {
+                if module.arena.text.resolve(*sym) == callee {
+                    *saw_call = true;
+                    if let Some(&amt) = args.get(param_idx) {
+                        if let Expr::IntLit(raw) = module.arena.expr(amt) {
+                            if raw
+                                .replace('_', "")
+                                .parse::<u64>()
+                                .ok()
+                                .is_some_and(|n| n > 0)
+                            {
+                                return args.iter().all(|&a| {
+                                    expr_calls_ok(a, module, callee, param_idx, saw_call)
+                                });
+                            }
+                        }
+                        return false;
+                    }
+                    return false;
+                }
+            }
+            expr_calls_ok(*c, module, callee, param_idx, saw_call)
+                && args
+                    .iter()
+                    .all(|&a| expr_calls_ok(a, module, callee, param_idx, saw_call))
+        }
+        Expr::Field { base, .. }
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Grouped(base)
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Try(base) => expr_calls_ok(*base, module, callee, param_idx, saw_call),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_calls_ok(*lhs, module, callee, param_idx, saw_call)
+                && expr_calls_ok(*rhs, module, callee, param_idx, saw_call)
+        }
+        Expr::OkVal(Some(e)) | Expr::ErrVal(e) => {
+            expr_calls_ok(*e, module, callee, param_idx, saw_call)
+        }
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .all(|(_, e)| expr_calls_ok(*e, module, callee, param_idx, saw_call)),
+        Expr::IsPattern { scrutinee, .. } => {
+            expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call)
+        }
+        _ => true,
+    }
+}
+
+fn sanitize_smt_comment(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control()
+                || matches!(c, '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+                || (c as u32) < 0x20
+            {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn verify_policy_claim(
+    description: &str,
+    args: &str,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let pred = match args.split_once(',') {
+        Some((_, rhs)) => rhs.trim(),
+        None => args.trim(),
+    };
+    let mut satisfied = !pred.is_empty();
+    let mut failed_flags = Vec::new();
+    if pred.is_empty() {
+        failed_flags.push("<empty policy flag>".to_string());
+    } else {
+        for raw_flag in pred.split("&&") {
+            let flag = raw_flag.trim();
+            match flag {
+                "Deterministic" => {
+                    if !dir.policy.deterministic {
+                        satisfied = false;
+                        failed_flags.push("Deterministic".to_string());
+                    }
+                }
+                "NoDynamicGrowth" => {
+                    if !dir.policy.no_dynamic_growth {
+                        satisfied = false;
+                        failed_flags.push("NoDynamicGrowth".to_string());
+                    }
+                }
+                "ConstantTime" => {
+                    // Fail closed: dekker0 does not yet perform constant-time /
+                    // secret-taint analysis or lower to dekker_hardening.h.
+                    satisfied = false;
+                    failed_flags.push(
+                        "ConstantTime (constant-time verification is not yet implemented/enforced by dekker0)"
+                            .to_string(),
+                    );
+                }
+                "" => {
+                    satisfied = false;
+                    failed_flags.push("<empty policy flag>".to_string());
+                }
+                other => {
+                    satisfied = false;
+                    failed_flags.push(other.to_string());
+                }
+            }
+        }
+    }
+
+    let smt2 = format!(
+        "; Dekker Policy Claim: {}\n(set-logic QF_UF)\n(declare-const policy_holds Bool)\n(assert (= policy_holds {}))\n(assert (not policy_holds))\n(check-sat)\n",
+        sanitize_smt_comment(description),
+        if satisfied { "true" } else { "false" }
+    );
+    let (status, solver_name, cex) = solve_or_builtin(&smt2, satisfied, solver, || {
+        format!(
+            "[ModulePolicy] does not satisfy required flag(s): {}",
+            failed_flags.join(", ")
+        )
+    });
+    push_obligation(
+        obligations,
+        dir.namespace.clone(),
+        "policy_claim".to_string(),
+        description.to_string(),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn emit_bv_sub_smt2(fn_name: &str, lhs: &str, rhs: &str, bits: u32, guarded: bool) -> String {
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "; Dekker VC: Unsigned {}-bit subtraction underflow check in `{}` (`{} -= {}`)",
+        bits,
+        sanitize_smt_comment(fn_name),
+        sanitize_smt_comment(lhs),
+        sanitize_smt_comment(rhs)
+    );
+    s.push_str("(set-logic QF_BV)\n");
+    let _ = writeln!(s, "(declare-const lhs (_ BitVec {}))", bits);
+    let _ = writeln!(s, "(declare-const rhs (_ BitVec {}))", bits);
+    if guarded {
+        s.push_str("(assert (bvuge lhs rhs)) ; dominating guard\n");
+    }
+    s.push_str("(assert (bvult lhs rhs)) ; negated safety property\n");
+    s.push_str("(check-sat)\n");
+    s
+}
+
+fn emit_bv_add_smt2(fn_name: &str, lhs: &str, rhs: &str, bits: u32, guarded: bool) -> String {
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "; Dekker VC: Unsigned {}-bit addition overflow check in `{}` (`{} += {}`)",
+        bits,
+        sanitize_smt_comment(fn_name),
+        sanitize_smt_comment(lhs),
+        sanitize_smt_comment(rhs)
+    );
+    let max_hex = match bits {
+        8 => "#xff",
+        16 => "#xffff",
+        32 => "#xffffffff",
+        _ => "#xffffffffffffffff",
+    };
+    let ext_max_hex = match bits {
+        8 => "#x0ff",
+        16 => "#x0ffff",
+        32 => "#x0ffffffff",
+        _ => "#x0ffffffffffffffff",
+    };
+    s.push_str("(set-logic QF_BV)\n");
+    let _ = writeln!(s, "(declare-const lhs (_ BitVec {}))", bits);
+    let _ = writeln!(s, "(declare-const rhs (_ BitVec {}))", bits);
+    if guarded {
+        let _ = writeln!(
+            s,
+            "(assert (bvule lhs (bvsub {} rhs))) ; dominating overflow guard",
+            max_hex
+        );
+    }
+    let _ = writeln!(
+        s,
+        "(assert (bvugt (bvadd ((_ zero_extend 4) lhs) ((_ zero_extend 4) rhs)) {}))",
+        ext_max_hex
+    );
+    s.push_str("(check-sat)\n");
+    s
+}
+
+fn solve_or_builtin<F>(
+    smt2: &str,
+    builtin_proven: bool,
+    solver: SolverCtx<'_>,
+    builtin_cex: F,
+) -> (ProofStatus, String, Option<String>)
+where
+    F: FnOnce() -> String,
+{
+    match solver.mode {
+        SolverMode::Z3Missing => {
+            return (
+                ProofStatus::Failed,
+                "z3_missing".to_string(),
+                Some("`--solver=z3` was requested but z3 is not available".to_string()),
+            );
+        }
+        SolverMode::Z3 => {
+            if let Some((is_unsat, model)) = solver.z3_runner.and_then(|run| run(smt2)) {
+                if is_unsat {
+                    return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+                }
+                return (
+                    ProofStatus::Failed,
+                    "z3_smtlib2".to_string(),
+                    Some(model.unwrap_or_else(builtin_cex)),
+                );
+            }
+            return (
+                ProofStatus::Failed,
+                "z3_smtlib2".to_string(),
+                Some("z3 invocation failed".to_string()),
+            );
+        }
+        SolverMode::AutoZ3 => {
+            if let Some((is_unsat, model)) = solver.z3_runner.and_then(|run| run(smt2)) {
+                if is_unsat {
+                    return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+                }
+                return (
+                    ProofStatus::Failed,
+                    "z3_smtlib2".to_string(),
+                    Some(model.unwrap_or_else(builtin_cex)),
+                );
+            }
+            // Auto may fall back to the builtin SMT-LIB checker.
+        }
+        SolverMode::Builtin => {}
+    }
+    // Builtin is a checker: interpret the SMT-LIB script once and fail closed on
+    // anything it does not understand. The syntactic boolean is only a hint.
+    match interpret_smt2_with_model(smt2) {
+        (SmtAnswer::Unsat, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
+        (SmtAnswer::Sat, model) => {
+            let description = builtin_cex();
+            let counterexample = match model {
+                Some(values) if !values.is_empty() => {
+                    format_counterexample_with_smt2(description, &values, smt2)
+                }
+                _ => description,
+            };
+            (
+                ProofStatus::Failed,
+                "dekker_smt_builtin".to_string(),
+                Some(counterexample),
+            )
+        }
+        (SmtAnswer::Unknown, _) => (
+            ProofStatus::Failed,
+            "dekker_smt_builtin".to_string(),
+            Some(if builtin_proven {
+                "builtin SMT-LIB checker could not interpret the query".to_string()
+            } else {
+                builtin_cex()
+            }),
+        ),
+    }
+}
+
+fn format_counterexample_with_smt2(
+    description: String,
+    values: &BTreeMap<String, String>,
+    smt2: &str,
+) -> String {
+    let witness = values
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match format_runnable_dekker_snippet_for_smt2(&description, values, smt2) {
+        Some(snippet) => {
+            format!("{description}; witness: {witness}; runnable Dekker snippet:\n{snippet}")
+        }
+        None => format!("{description}; witness: {witness}"),
+    }
+}
+
+fn format_runnable_dekker_snippet_for_smt2(
+    description: &str,
+    values: &BTreeMap<String, String>,
+    smt2: &str,
+) -> Option<String> {
+    if values.is_empty() {
+        return None;
+    }
+    let (operation, bits) = if smt2.contains("subtraction underflow") {
+        ("-=", bv_operation_bit_width(smt2)?)
+    } else if smt2.contains("addition overflow") {
+        ("+=", bv_operation_bit_width(smt2)?)
+    } else {
+        return None;
+    };
+    let lhs_value = bv_snippet_value(values.get("lhs")?, bits)?;
+    let rhs_value = bv_snippet_value(values.get("rhs")?, bits)?;
+    let lhs = "lhs";
+    let rhs = "rhs";
+    let ty = dekker_unsigned_type(bits)?;
+
+    let mut snippet = String::from("```dekker\nnamespace Counterexample;\n\ni32 Main() {\n");
+    let _ = writeln!(snippet, "    {} {} = {};", ty, lhs, lhs_value);
+    let _ = writeln!(snippet, "    {} {} = {};", ty, rhs, rhs_value);
+    let context = description.lines().next().unwrap_or(description);
+    let _ = writeln!(
+        snippet,
+        "    // Witness context: {}",
+        context.replace('\n', " ")
+    );
+    let _ = writeln!(snippet, "    {} {} {};", lhs, operation, rhs);
+    snippet.push_str("    return 0;\n}\n```");
+    Some(snippet)
+}
+
+fn bv_operation_bit_width(smt2: &str) -> Option<u32> {
+    let unsigned = smt2.find("Unsigned ")?;
+    let tail = &smt2[unsigned + "Unsigned ".len()..];
+    let end = tail.find("-bit")?;
+    tail[..end].trim().parse::<u32>().ok()
+}
+
+fn dekker_unsigned_type(bits: u32) -> Option<&'static str> {
+    match bits {
+        8 => Some("u8"),
+        16 => Some("u16"),
+        32 => Some("u32"),
+        64 => Some("u64"),
+        128 => Some("u128"),
+        _ => None,
+    }
+}
+
+fn bv_snippet_value(value: &str, bits: u32) -> Option<String> {
+    if let Some(binary) = value.strip_prefix("#b") {
+        if !binary.is_empty() && binary.chars().all(|ch| ch == '0' || ch == '1') {
+            if let Ok(number) = u128::from_str_radix(binary, 2) {
+                if bits < 128 && number >= (1_u128 << bits) {
+                    return None;
+                }
+                return Some(number.to_string());
+            }
+        }
+    }
+    if let Some(hex) = value.strip_prefix("#x") {
+        if !hex.is_empty() && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            if let Ok(number) = u128::from_str_radix(hex, 16) {
+                if bits < 128 && number >= (1_u128 << bits) {
+                    return None;
+                }
+                return Some(number.to_string());
+            }
+        }
+    }
+    if let Ok(number) = value.parse::<u128>() {
+        if bits < 128 && number >= (1_u128 << bits) {
+            return None;
+        }
+        return Some(number.to_string());
+    }
+    None
+}
+
+fn is_z3_available() -> bool {
+    Command::new("z3")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+fn invoke_z3(smt2: &str) -> Option<(bool, Option<String>)> {
+    let mut child = Command::new("z3")
+        .arg("-in")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(smt2.as_bytes());
+    }
+    let output = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text.lines().next()?.trim();
+    match first {
+        "unsat" => Some((true, None)),
+        "sat" => Some((false, None)),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_obligation(
+    obligations: &mut Vec<ProofObligation>,
+    subject: String,
+    kind: String,
+    description: String,
+    smt2_script: String,
+    status: ProofStatus,
+    solver: String,
+    counterexample: Option<String>,
+) {
+    let id = format!("SMT-{:02}", obligations.len() + 1);
+    let smt2_sha256 = sha256_hex(smt2_script.as_bytes());
+    obligations.push(ProofObligation {
+        id,
+        subject,
+        kind,
+        description,
+        smt2_script,
+        smt2_sha256,
+        status,
+        solver,
+        counterexample,
+    });
+}
+
+fn body_always_exits(stmts: &[StmtId], arena: &AstArena) -> bool {
+    stmts
+        .last()
+        .is_some_and(|&sid| matches!(arena.stmt(sid), Stmt::Return(_)))
+}
+
+fn extract_try_get(expr_id: ExprId, arena: &AstArena) -> Option<(String, String, bool)> {
+    let (inner, negated) = match arena.expr(expr_id) {
+        Expr::Unary {
+            op: UnaryOp::Not,
+            rhs,
+        } => (*rhs, true),
+        Expr::Grouped(g) => return extract_try_get(*g, arena),
+        _ => (expr_id, false),
+    };
+    if let Expr::Call { callee, args } = arena.expr(inner) {
+        if let Expr::Field { base, field } = arena.expr(*callee) {
+            if matches!(arena.text.resolve(*field), "TryGet" | "TryGetAt") && args.len() == 2 {
+                if let (Expr::Ident(reg_sym), Expr::OutVar(out_sym)) =
+                    (arena.expr(*base), arena.expr(args[1]))
+                {
+                    return Some((
+                        arena.text.resolve(*reg_sym).to_string(),
+                        arena.text.resolve(*out_sym).to_string(),
+                        negated,
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_dominating_guard(expr_id: ExprId, arena: &AstArena, guards: &mut BTreeSet<GuardFact>) {
+    match arena.expr(expr_id) {
+        Expr::Grouped(inner) => extract_dominating_guard(*inner, arena, guards),
+        Expr::Binary {
+            op: BinaryOp::Lt,
+            lhs,
+            rhs,
+        } => {
+            // `if (a < b) { return ...; }` => dominates with `a >= b`
+            guards.insert(GuardFact::Ge(expr_key(*lhs, arena), expr_key(*rhs, arena)));
+        }
+        Expr::Binary {
+            op: BinaryOp::Gt | BinaryOp::Ge,
+            lhs,
+            rhs,
+        } => {
+            // `if (dst.Balance > u64.MaxValue - amt) { return ...; }` => AddSafe(dst.Balance, amt)
+            if let Some(sub_rhs) = match_max_minus(*rhs, arena) {
+                guards.insert(GuardFact::AddSafe(expr_key(*lhs, arena), sub_rhs));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn match_max_minus(expr_id: ExprId, arena: &AstArena) -> Option<String> {
+    match arena.expr(expr_id) {
+        Expr::Grouped(inner) => match_max_minus(*inner, arena),
+        Expr::Binary {
+            op: BinaryOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            if let Expr::Field { field, .. } = arena.expr(*lhs) {
+                if arena.text.resolve(*field) == "MaxValue" {
+                    return Some(expr_key(*rhs, arena));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn unsigned_bit_width(ty_name: &str) -> Option<u32> {
+    match ty_name {
+        "u8" | "byte" => Some(8),
+        "u16" => Some(16),
+        "u32" => Some(32),
+        "u64" => Some(64),
+        _ => None,
+    }
+}
+
+fn is_zero_literal(expr_id: ExprId, arena: &AstArena) -> bool {
+    matches!(arena.expr(expr_id), Expr::IntLit(raw) if raw.replace('_', "") == "0")
+}
+
+fn is_uint_literal_one(expr_id: ExprId, arena: &AstArena) -> bool {
+    matches!(arena.expr(expr_id), Expr::IntLit(raw) if raw.replace('_', "") == "1")
+}
+
+fn expr_key(expr_id: ExprId, arena: &AstArena) -> String {
+    match arena.expr(expr_id) {
+        Expr::Grouped(inner) => expr_key(*inner, arena),
+        Expr::IntLit(s) | Expr::FloatLit(s) => s.replace('_', ""),
+        Expr::Ident(sym) => arena.text.resolve(*sym).to_string(),
+        Expr::Field { base, field } => {
+            format!("{}.{}", expr_key(*base, arena), arena.text.resolve(*field))
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let op_s = match op {
+                BinaryOp::Add => "+",
+                BinaryOp::Sub => "-",
+                BinaryOp::Mul => "*",
+                BinaryOp::Div => "/",
+                _ => "?",
+            };
+            format!(
+                "({}{}{})",
+                expr_key(*lhs, arena),
+                op_s,
+                expr_key(*rhs, arena)
+            )
+        }
+        _ => "<expr>".to_string(),
+    }
+}
+
+fn parse_conservation_column(compact: &str) -> Option<String> {
+    // Matches `ok=>a.Sum(Balance)==old(a.Sum(Balance))` or `a.Sum(Balance)==old(a.Sum(Balance))`
+    let rhs_part = compact.rsplit_once("=>").map_or(compact, |(_, rhs)| rhs);
+    let (left, right) = rhs_part.split_once("==")?;
+    let sum_idx = left.find(".Sum(")?;
+    let col_start = sum_idx + ".Sum(".len();
+    let col_end = left[col_start..].find(')')? + col_start;
+    let col = &left[col_start..col_end];
+    let expected_old = format!("old({})", left);
+    if right == expected_old && !col.is_empty() {
+        Some(col.to_string())
+    } else {
+        None
+    }
+}
+
+fn collect_smt_ident_vars(term: &str, out: &mut BTreeSet<String>) {
+    let mut cur = String::new();
+    for ch in term.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if cur
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            {
+                out.insert(cur.clone());
+            }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty()
+        && cur
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    {
+        out.insert(cur);
+    }
+}
+
+fn sanitize_smt_ident(name: &str) -> String {
+    name.replace('.', "_")
+}
+
+fn expr_key_to_smt_lia(term: &str) -> String {
+    let t = term.trim();
+    if let Some(inner) = t.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        if let Some((a, b)) = inner.split_once('+') {
+            return format!("(+ {} {})", expr_key_to_smt_lia(a), expr_key_to_smt_lia(b));
+        }
+        if let Some((a, b)) = inner.split_once('-') {
+            return format!("(- {} {})", expr_key_to_smt_lia(a), expr_key_to_smt_lia(b));
+        }
+    }
+    sanitize_smt_ident(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+
+    #[test]
+    fn formats_runnable_dekker_counterexample_and_preserves_witness() {
+        let values = BTreeMap::from([
+            ("lhs".to_string(), "#b1010".to_string()),
+            ("rhs".to_string(), "#x2a".to_string()),
+        ]);
+
+        let smt2 = r#"
+; Dekker VC: Unsigned 8-bit subtraction underflow check in `Transfer` (`src.Balance -= amt`)
+(set-logic QF_BV)
+(declare-const lhs (_ BitVec 8))
+(declare-const rhs (_ BitVec 8))
+(assert (bvult lhs rhs))
+(check-sat)
+"#;
+        let formatted = format_counterexample_with_smt2(
+            "unsigned subtraction may underflow".to_string(),
+            &values,
+            smt2,
+        );
+
+        assert!(formatted.contains("unsigned subtraction may underflow"));
+        assert!(formatted.contains("witness: lhs = #b1010, rhs = #x2a"));
+        assert!(formatted.contains("runnable Dekker snippet:"));
+        assert!(formatted.contains("```dekker"));
+        assert!(formatted.contains("namespace Counterexample;"));
+        assert!(formatted.contains("i32 Main()"));
+        assert!(formatted.contains("u8 lhs = 10;"));
+        assert!(formatted.contains("u8 rhs = 42;"));
+        assert!(formatted.contains("lhs -= rhs;"));
+        assert!(formatted.contains("return 0;"));
+
+        let source = formatted
+            .split_once("```dekker\n")
+            .and_then(|(_, rest)| rest.split_once("\n```").map(|(source, _)| source))
+            .expect("counterexample should contain a fenced Dekker snippet");
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(source, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("counterexample.dk")
+        );
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("counterexample.dk")
+        );
+        assert!(dir.functions.iter().any(|function| function.name == "Main"));
+    }
+
+    #[test]
+    fn formats_actual_unsigned_addition_operation_in_main() {
+        let values = BTreeMap::from([
+            ("lhs".to_string(), "#xffffffffffffffff".to_string()),
+            ("rhs".to_string(), "#x1".to_string()),
+        ]);
+        let smt2 = r#"
+; Dekker VC: Unsigned 64-bit addition overflow check in `Transfer` (`dst.Balance += amt`)
+(set-logic QF_BV)
+(declare-const lhs (_ BitVec 64))
+(declare-const rhs (_ BitVec 64))
+(assert (bvugt (bvadd lhs rhs) lhs))
+(check-sat)
+"#;
+
+        let formatted = format_counterexample_with_smt2(
+            "unsigned addition may overflow".to_string(),
+            &values,
+            smt2,
+        );
+
+        assert!(formatted.contains("u64 lhs = 18446744073709551615;"));
+        assert!(formatted.contains("u64 rhs = 1;"));
+        assert!(formatted.contains("lhs += rhs;"));
+
+        let source = formatted
+            .split_once("```dekker\n")
+            .and_then(|(_, rest)| rest.split_once("\n```").map(|(source, _)| source))
+            .expect("counterexample should contain a fenced Dekker snippet");
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(source, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("counterexample.dk")
+        );
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("counterexample.dk")
+        );
+        assert!(dir.functions.iter().any(|function| function.name == "Main"));
+    }
+
+    #[test]
+    fn omits_runnable_snippet_for_unrepresentable_witness_values() {
+        let values = BTreeMap::from([("a".to_string(), "@U!0".to_string())]);
+
+        let formatted = format_counterexample_with_smt2(
+            "uninterpreted sort counterexample".to_string(),
+            &values,
+            "(set-logic QF_UF)\n(declare-const a U)\n(check-sat)\n",
+        );
+
+        assert!(formatted.contains("witness: a = @U!0"));
+        assert!(!formatted.contains("runnable Dekker snippet"));
+    }
+
+    #[test]
+    fn proves_ledger_transfer_overflow_underflow_and_conservation() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Ledger.ProofTest;
+
+enum TxErr : u8 { InvalidAccount = 1, InsufficientFunds, Overflow }
+struct TxReceipt { u64 Amount; u64 NewBalance; }
+
+[Static, Tmr]
+region Accounts[4_096] {
+    u64 Balance;
+    u64 Nonce;
+}
+
+TxReceipt ! TxErr Transfer(Accounts a, Id<Accounts> from, Id<Accounts> to, u64 amt)
+    requires(amt > 0)
+    ensures(ok => a.Sum(Balance) == old(a.Sum(Balance))) {
+    if (!a.TryGet(from, out var src)) {
+        return err TxErr.InvalidAccount;
+    }
+    if (!a.TryGet(to, out var dst)) {
+        return err TxErr.InvalidAccount;
+    }
+    if (src.Balance < amt) {
+        return err TxErr.InsufficientFunds;
+    }
+    if (dst.Balance > u64.MaxValue - amt) {
+        return err TxErr.Overflow;
+    }
+    src.Balance -= amt;
+    dst.Balance += amt;
+    src.Nonce += 1;
+    return ok TxReceipt { Amount = amt, NewBalance = dst.Balance };
+}
+
+void Drive(Accounts a, Id<Accounts> from, Id<Accounts> to) {
+    if (Transfer(a, from, to, 1) is err var e) {
+        return;
+    }
+}
+
+claim "LEDGER-01: Transfer is safe and conserves total balance" {
+    verify static_proof(Transfer);
+    verify policy(Ledger.ProofTest, Deterministic && NoDynamicGrowth);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ledger.dk"));
+
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(
+            report.overall_status(),
+            "VERIFIED",
+            "{}",
+            report.to_human("ledger.dk")
+        );
+        assert!(!report.has_failures());
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.kind == "underflow_guard" && o.smt2_script.contains("(set-logic QF_BV)")));
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.kind == "overflow_guard" && o.smt2_script.contains("(set-logic QF_BV)")));
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.kind == "ensures_conservation"
+                && o.smt2_script.contains("(set-logic QF_LIA)")));
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.kind == "static_proof_claim"));
+        assert!(report.obligations.iter().any(|o| o.kind == "policy_claim"));
+    }
+
+    #[test]
+    fn refutes_unguarded_underflow_and_broken_conservation() {
+        let buggy = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = false)]
+namespace Ledger.Buggy;
+
+enum TxErr : u8 { InvalidAccount = 1 }
+
+region Accounts[64] {
+    u64 Balance;
+}
+
+void ! TxErr BadTransfer(Accounts a, Id<Accounts> from, Id<Accounts> to, u64 amt)
+    ensures(ok => a.Sum(Balance) == old(a.Sum(Balance))) {
+    if (!a.TryGet(from, out var src)) {
+        return err TxErr.InvalidAccount;
+    }
+    if (!a.TryGet(to, out var dst)) {
+        return err TxErr.InvalidAccount;
+    }
+    src.Balance -= amt;
+    dst.Balance += amt + 1;
+    return ok;
+}
+
+claim "BAD-01: Must fail policy and static_proof" {
+    verify static_proof(BadTransfer);
+    verify policy(Ledger.Buggy, Deterministic && NoDynamicGrowth);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(buggy, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("buggy.dk"));
+
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(report.overall_status(), "FAILED");
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.kind == "underflow_guard"
+                && o.status == ProofStatus::Failed
+                && o.counterexample.is_some()));
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.kind == "overflow_guard" && o.status == ProofStatus::Failed));
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.kind == "ensures_conservation" && o.status == ProofStatus::Failed));
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.kind == "policy_claim" && o.status == ProofStatus::Failed));
+        for logic in ["QF_BV", "QF_LIA"] {
+            assert!(
+                report.obligations.iter().any(|obligation| {
+                    obligation.status == ProofStatus::Failed
+                        && obligation
+                            .smt2_script
+                            .contains(&format!("(set-logic {logic})"))
+                        && obligation
+                            .counterexample
+                            .as_deref()
+                            .is_some_and(|counterexample| counterexample.contains("witness:"))
+                }),
+                "expected a concrete {logic} witness in the verification report"
+            );
+        }
+    }
+
+    #[test]
+    fn proves_interface_ensures_non_negative() {
+        let src = r#"
+namespace Sim.Iface;
+
+interface Resettable {
+    u32 ResetFlags() ensures(result >= 0);
+}
+
+region Drones[64] {
+    u32 StatusWord;
+}
+
+implement Resettable for Drones {
+    u32 ResetFlags() {
+        foreach (var e in self) {
+            e.StatusWord = 0;
+        }
+        return 0;
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("iface.dk"));
+
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(report.overall_status(), "VERIFIED");
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| o.subject == "Drones.ResetFlags"
+                && o.kind == "ensures_result"
+                && o.status == ProofStatus::Proven));
+    }
+
+    #[test]
+    fn two_speed_dev_mode_traps_unguarded_arith_and_emits_verified_proofs_json() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Dev.SpeedTest;
+
+enum Err : u8 { Missing = 1 }
+
+region Counters[64] {
+    u64 Count;
+}
+
+void ! Err DecUnchecked(Counters c, Id<Counters> id, u64 delta) {
+    if (!c.TryGet(id, out var entry)) {
+        return err Err.Missing;
+    }
+    entry.Count -= delta;
+    return ok;
+}
+
+claim "DEV-01: Policy holds" {
+    verify policy(Dev.SpeedTest, Deterministic && NoDynamicGrowth);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("dev.dk"));
+
+        let dev_report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Dev);
+        assert_eq!(dev_report.overall_status(), "DEV_TRAPPED");
+        assert!(!dev_report.has_failures());
+        assert!(dev_report.has_checked_traps());
+
+        let rel_report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(rel_report.overall_status(), "FAILED");
+        assert!(rel_report.has_failures());
+
+        let json = emit_verified_proofs_json(&module, &dir, &dev_report, "dev.speed", "/* c */");
+        assert!(json.contains(r#""verification_mode": "dev""#));
+        assert!(json.contains(r#""smt_obligations_trapped": 1"#));
+        assert!(json.contains(r#""solver": "dekker_smt_builtin""#));
+    }
+
+    fn parse_ok(src: &str) -> (dekker_front::ast::Module, dekker_dir::DirModule) {
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("test.dk"));
+        (module, dir)
+    }
+
+    #[test]
+    fn stack_budget_obligations_and_manifest() {
+        let (module, dir) = parse_ok(
+            r#"
+[ModulePolicy(MaxStackBytes = 128)]
+namespace Budget.Test;
+void Leaf() {}
+void Root() { Leaf(); }
+"#,
+        );
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        let obligation = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "stack_budget")
+            .unwrap();
+        assert_eq!(obligation.status, ProofStatus::Proven);
+        let json = emit_verified_proofs_json(&module, &dir, &report, "budget", "");
+        assert!(json.contains("\"memory_budget\": {"));
+        assert!(json.contains("\"peak_stack_bytes\": 128"));
+        assert!(json.contains("\"max_stack_limit\": 128"));
+        assert!(json.contains("\"has_recursion\": false"));
+        assert!(json.contains("\"total_region_bytes\": 0"));
+        assert!(json.contains("\"total_scratch_arena_bytes\": 0"));
+        assert!(json.contains("\"total_memory_bytes\": 128"));
+
+        let (module, dir) = parse_ok(
+            r#"
+[ModulePolicy(MaxStackBytes = 127)]
+namespace Budget.Test;
+void Leaf() {}
+void Root() { Leaf(); }
+"#,
+        );
+        for (mode, expected) in [
+            (VerifyMode::Release, ProofStatus::Failed),
+            (VerifyMode::Dev, ProofStatus::CheckedTrap),
+        ] {
+            let report = verify_module_with_mode(&module, &dir, SolverBackend::Builtin, mode);
+            let obligation = report
+                .obligations
+                .iter()
+                .find(|o| o.kind == "stack_budget")
+                .unwrap();
+            assert_eq!(obligation.status, expected);
+            assert!(obligation.description.contains("Root -> Leaf"));
+            assert!(obligation.description.contains("128 bytes"));
+        }
+    }
+
+    #[test]
+    fn recursive_budget_checks_single_frames() {
+        let (module, dir) = parse_ok(
+            r#"
+[ModulePolicy(MaxStackBytes = 64)]
+namespace Budget.Test;
+void Recurse() { Recurse(); }
+"#,
+        );
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(
+            report
+                .obligations
+                .iter()
+                .find(|o| o.kind == "stack_budget")
+                .unwrap()
+                .status,
+            ProofStatus::Proven
+        );
+        assert_eq!(
+            budget::compute_memory_budget(&module, &dir).recursive_functions,
+            ["Recurse"]
+        );
+
+        let (module, dir) = parse_ok(
+            r#"
+[ModulePolicy(MaxStackBytes = 64)]
+namespace Budget.Test;
+void Recurse(u64 x) { Recurse(x); }
+"#,
+        );
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        let obligation = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "stack_budget")
+            .unwrap();
+        assert_eq!(obligation.status, ProofStatus::Failed);
+        assert!(obligation.description.contains("80 bytes"));
+    }
+
+    #[test]
+    fn proven_conversion_ranges_and_modes() {
+        let (module, dir) = parse_ok(
+            r#"
+namespace Conversion.Ranges;
+bool Predicate() { return true; }
+u32 Widen(u8 x) { return x.ProvenTo<u32>(); }
+u8 Narrow(u32 x) { return x.ProvenTo<u8>(); }
+u64 Signed(i64 x) { return x.ProvenTo<u64>(); }
+i64 Unsigned(u64 x) { return x.ProvenTo<i64>(); }
+u8 Guarded(i32 x) {
+    if (x < 0 || x > 255) { return 0; }
+    return x.ProvenTo<u8>();
+}
+u8 Branch(u32 x) {
+    if (x <= 255) { return x.ProvenTo<u8>(); }
+    return 0;
+}
+u8 ElseBranch(u32 x) {
+    if (x > 255) { return 0; } else { return x.ProvenTo<u8>(); }
+}
+u8 Changed(u32 x) {
+    if (x > 255) { return 0; }
+    x = 256;
+    return x.ProvenTo<u8>();
+}
+u8 Expression(u32 x) { return (x + 0).ProvenTo<u8>(); }
+u8 Effect(u32 x) {
+    if (x <= 255 && Predicate()) { return x.ProvenTo<u8>(); }
+    return 0;
+}
+i8 Negative(i16 x) {
+    if (x < -128 || x > 127) { return 0; }
+    return x.ProvenTo<i8>();
+}
+i32 Float(f64 x) { return x.ProvenTo<i32>(); }
+"#,
+        );
+        for mode in [VerifyMode::Dev, VerifyMode::Release] {
+            let report = verify_module_with_mode(&module, &dir, SolverBackend::Builtin, mode);
+            let status = |name: &str| {
+                report
+                    .obligations
+                    .iter()
+                    .find(|o| o.subject == name && o.kind == "numeric_conversion_range")
+                    .unwrap()
+                    .status
+            };
+            assert_eq!(status("Widen"), ProofStatus::Proven);
+            assert_eq!(status("Guarded"), ProofStatus::Proven);
+            assert_eq!(status("Branch"), ProofStatus::Proven);
+            assert_eq!(status("ElseBranch"), ProofStatus::Proven);
+            assert_eq!(status("Negative"), ProofStatus::Proven);
+            let unproved = if mode == VerifyMode::Dev {
+                ProofStatus::CheckedTrap
+            } else {
+                ProofStatus::Failed
+            };
+            for name in [
+                "Narrow",
+                "Signed",
+                "Unsigned",
+                "Changed",
+                "Expression",
+                "Effect",
+                "Float",
+            ] {
+                assert_eq!(status(name), unproved, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn finds_conversions_nested_in_expression_positions() {
+        let (module, dir) = parse_ok(
+            r#"
+namespace Conversion.Nested;
+u32 Identity(u32 x) { return x; }
+u32 Nested(u8 x) {
+    u32 y = Identity(x.ProvenTo<u32>());
+    if (x.ProvenTo<u32>() > 0) {
+        y = x.ProvenTo<u32>() + 1;
+    }
+    while (x.ProvenTo<u32>() > 0) { return x.ProvenTo<u32>(); }
+    return (x.ProvenTo<u32>());
+}
+"#,
+        );
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        let conversions: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "Nested" && o.kind == "numeric_conversion_range")
+            .collect();
+        assert_eq!(conversions.len(), 6);
+        assert!(conversions.iter().all(|o| o.status == ProofStatus::Proven));
+    }
+
+    #[test]
+    fn scoped_bindings_and_parallel_do_not_inherit_range_facts() {
+        use dekker_front::ast::{PatternKind, QueryStage};
+        use dekker_front::diag::Span;
+
+        let (_, dir) = parse_ok("namespace Conversion.Scopes;");
+        let mut arena = AstArena::new();
+        let span = Span::default();
+        let x = arena.text.intern("x");
+        let method = arena.text.intern("ProvenTo");
+        let target = arena.text.intern("u8");
+        let ident = arena.alloc_expr(Expr::Ident(x), span);
+        let conversion = arena.alloc_expr(
+            Expr::NumericConversion {
+                receiver: ident,
+                method,
+                target,
+            },
+            span,
+        );
+        let expr_stmt = arena.alloc_stmt(Stmt::ExprStmt(conversion), span);
+        let pattern = arena.alloc_expr(
+            Expr::IsPattern {
+                scrutinee: ident,
+                kind: PatternKind::Some,
+                binding: Some(x),
+            },
+            span,
+        );
+        let if_stmt = arena.alloc_stmt(
+            Stmt::If {
+                cond: pattern,
+                then_body: vec![expr_stmt],
+                else_body: vec![],
+            },
+            span,
+        );
+        let foreach = arena.alloc_stmt(
+            Stmt::Foreach {
+                parallel: false,
+                var: x,
+                region_expr: ident,
+                body: vec![expr_stmt],
+            },
+            span,
+        );
+        let parallel = arena.alloc_stmt(Stmt::Parallel(vec![expr_stmt]), span);
+        let bound = arena.alloc_expr(Expr::IntLit("255".into()), span);
+        let cond = arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Le,
+                lhs: ident,
+                rhs: bound,
+            },
+            span,
+        );
+        let guarded = arena.alloc_stmt(
+            Stmt::If {
+                cond,
+                then_body: vec![expr_stmt],
+                else_body: vec![],
+            },
+            span,
+        );
+        let parallel_guarded = arena.alloc_stmt(Stmt::Parallel(vec![guarded]), span);
+        let item = arena.text.intern("item");
+        let parallel_foreach = arena.alloc_stmt(
+            Stmt::Foreach {
+                parallel: true,
+                var: item,
+                region_expr: ident,
+                body: vec![guarded],
+            },
+            span,
+        );
+        let query = arena.alloc_expr(
+            Expr::Query {
+                source: ident,
+                stages: vec![QueryStage {
+                    op: "Select".into(),
+                    lambda_param: x,
+                    lambda_body: conversion,
+                    span,
+                }],
+            },
+            span,
+        );
+        let out = arena.alloc_expr(Expr::OutVar(x), span);
+        let mut walk = FnWalk {
+            subject: "Scopes".into(),
+            param_regions: BTreeMap::new(),
+            var_types: BTreeMap::from([("x".into(), "u32".into())]),
+            cursors: BTreeMap::new(),
+            guards: BTreeSet::new(),
+            conversion_bounds: BTreeMap::from([("x".into(), (0, 255))]),
+            col_deltas: BTreeMap::new(),
+            conservation_tainted: BTreeSet::new(),
+            nest_depth: 0,
+            parallel_depth: 0,
+            solver: SolverCtx::builtin(),
+            mode: VerifyMode::Release,
+        };
+        let mut obligations = Vec::new();
+        walk_stmt(if_stmt, &arena, &dir, &mut walk, &mut obligations);
+        assert_eq!(obligations.last().unwrap().status, ProofStatus::Failed);
+        assert_eq!(walk.var_types.get("x").map(String::as_str), Some("u32"));
+        walk_stmt(foreach, &arena, &dir, &mut walk, &mut obligations);
+        assert_eq!(obligations.last().unwrap().status, ProofStatus::Failed);
+        assert_eq!(walk.var_types.get("x").map(String::as_str), Some("u32"));
+        walk_expr(query, &arena, &dir, &mut walk, &mut obligations);
+        assert_eq!(obligations.last().unwrap().status, ProofStatus::Failed);
+        assert_eq!(walk.var_types.get("x").map(String::as_str), Some("u32"));
+        walk.conversion_bounds.insert("x".into(), (0, 255));
+        walk_stmt(parallel, &arena, &dir, &mut walk, &mut obligations);
+        assert_eq!(obligations.last().unwrap().status, ProofStatus::Failed);
+        assert!(!walk.conversion_bounds.contains_key("x"));
+        walk_stmt(parallel_guarded, &arena, &dir, &mut walk, &mut obligations);
+        assert_eq!(obligations.last().unwrap().status, ProofStatus::Failed);
+        walk_stmt(parallel_foreach, &arena, &dir, &mut walk, &mut obligations);
+        assert_eq!(obligations.last().unwrap().status, ProofStatus::Failed);
+        walk_expr(out, &arena, &dir, &mut walk, &mut obligations);
+        walk_expr(conversion, &arena, &dir, &mut walk, &mut obligations);
+        assert_eq!(obligations.last().unwrap().status, ProofStatus::Failed);
+        assert!(!walk.var_types.contains_key("x"));
+    }
+
+    #[test]
+    fn double_subtract_after_one_guard_fails_release_prove() {
+        let src = r#"
+namespace Ledger.DoubleSub;
+
+enum TxErr : u8 { InvalidAccount = 1, InsufficientFunds }
+
+region Accounts[64] {
+    u64 Balance;
+}
+
+void ! TxErr DoubleSub(Accounts a, Id<Accounts> from, u64 amt) {
+    if (!a.TryGet(from, out var src)) {
+        return err TxErr.InvalidAccount;
+    }
+    if (src.Balance < amt) {
+        return err TxErr.InsufficientFunds;
+    }
+    src.Balance -= amt;
+    src.Balance -= amt;
+    return ok;
+}
+"#;
+        let (module, dir) = parse_ok(src);
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(
+            report.overall_status(),
+            "FAILED",
+            "{}",
+            report.to_human("double.dk")
+        );
+        let underflows: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.kind == "underflow_guard")
+            .collect();
+        assert_eq!(underflows.len(), 2);
+        assert_eq!(underflows[0].status, ProofStatus::Proven);
+        assert_eq!(underflows[1].status, ProofStatus::Failed);
+    }
+
+    #[test]
+    fn unguarded_subtract_inside_for_is_not_verified() {
+        let src = r#"
+namespace Ledger.LoopSub;
+
+enum TxErr : u8 { InvalidAccount = 1 }
+
+region Accounts[64] {
+    u64 Balance;
+}
+
+void ! TxErr LoopSub(Accounts a, Id<Accounts> from, u64 amt) {
+    if (!a.TryGet(from, out var src)) {
+        return err TxErr.InvalidAccount;
+    }
+    for (u32 step = 0; step < 4; step += 1) {
+        src.Balance -= amt;
+    }
+    return ok;
+}
+"#;
+        let (module, dir) = parse_ok(src);
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_ne!(
+            report.overall_status(),
+            "VERIFIED",
+            "{}",
+            report.to_human("loop.dk")
+        );
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| o.kind == "underflow_guard"),
+            "nested -= must emit an underflow obligation, got {}",
+            report.to_human("loop.dk")
+        );
+        assert!(report.has_failures() || report.overall_status() != "VERIFIED");
+    }
+
+    #[test]
+    fn unknown_verify_kind_fails() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Claims.Unknown;
+
+void Nop() {
+    return;
+}
+
+claim "UNK-01: fabricated verify kind" {
+    verify totally_made_up(Nop);
+}
+"#;
+        let (module, dir) = parse_ok(src);
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(
+            report.overall_status(),
+            "FAILED",
+            "{}",
+            report.to_human("unk.dk")
+        );
+        assert!(report
+            .obligations
+            .iter()
+            .any(|o| { o.kind == "totally_made_up_claim" && o.status == ProofStatus::Failed }));
+    }
+
+    #[test]
+    fn requires_only_function_is_not_silently_proven() {
+        let src = r#"
+namespace Contracts.RequiresOnly;
+
+void NeedsPositive(u64 amt)
+    requires(amt > 0) {
+    return;
+}
+"#;
+        let (module, dir) = parse_ok(src);
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert!(
+            !report.obligations.is_empty(),
+            "requires-only function must emit an obligation"
+        );
+        assert!(report.obligations.iter().any(|o| o.kind == "requires"));
+        assert_ne!(
+            report.overall_status(),
+            "VERIFIED",
+            "requires must not be claimed proved: {}",
+            report.to_human("req.dk")
+        );
+    }
+
+    #[test]
+    fn builtin_proves_guarded_bv_overflow_unsat() {
+        let guarded = emit_bv_add_smt2("Transfer", "dst.Balance", "amt", 64, true);
+        assert_eq!(interpret_smt2(&guarded), SmtAnswer::Unsat);
+        let guarded32 = emit_bv_add_smt2("Inc", "x", "y", 32, true);
+        assert_eq!(interpret_smt2(&guarded32), SmtAnswer::Unsat);
+        let underflow = emit_bv_sub_smt2("Transfer", "src.Balance", "amt", 64, true);
+        assert_eq!(interpret_smt2(&underflow), SmtAnswer::Unsat);
+    }
+
+    #[test]
+    fn builtin_finds_unguarded_bv_overflow_sat() {
+        let unguarded = emit_bv_add_smt2("Transfer", "dst.Balance", "amt", 64, false);
+        assert_eq!(interpret_smt2(&unguarded), SmtAnswer::Sat);
+        let underflow = emit_bv_sub_smt2("Transfer", "src.Balance", "amt", 64, false);
+        assert_eq!(interpret_smt2(&underflow), SmtAnswer::Sat);
+        let smt = r#"
+(set-logic QF_BV)
+(declare-const lhs (_ BitVec 8))
+(declare-const rhs (_ BitVec 8))
+(assert (bvugt (bvadd ((_ zero_extend 4) lhs) ((_ zero_extend 4) rhs)) #x0ff))
+(check-sat)
+"#;
+        assert_eq!(interpret_smt2(smt), SmtAnswer::Sat);
+    }
+
+    #[test]
+    fn builtin_unsupported_construct_stays_unproved() {
+        let smt = r#"
+(set-logic QF_BV)
+(declare-const x (_ BitVec 8))
+(assert (= (bvudiv x #x02) #x01))
+(check-sat)
+"#;
+        assert_eq!(interpret_smt2(smt), SmtAnswer::Unknown);
+        let (status, _, _) =
+            solve_or_builtin(smt, true, SolverCtx::builtin(), || "unused".to_string());
+        assert_eq!(status, ProofStatus::Failed);
+    }
+
+    #[test]
+    fn explicitly_requested_z3_never_falls_back_to_builtin() {
+        let (status, solver, counterexample) = solve_or_builtin(
+            "(set-logic QF_BOOL) (assert true) (check-sat)",
+            false,
+            SolverCtx::z3_missing(),
+            || panic!("strict z3 selection must not invoke the builtin counterexample"),
+        );
+        assert_eq!(status, ProofStatus::Failed);
+        assert_eq!(solver, "z3_missing");
+        assert!(counterexample.unwrap().contains("--solver=z3"));
+    }
+
+    #[test]
+    fn builtin_lia_contradiction_unsat() {
+        let smt = r#"
+(set-logic QF_LIA)
+(declare-const x Int)
+(assert (>= x 0))
+(assert (< x 0))
+(check-sat)
+"#;
+        assert_eq!(interpret_smt2(smt), SmtAnswer::Unsat);
+        let conservation = r#"
+(set-logic QF_LIA)
+(declare-const old_sum Int)
+(declare-const amt Int)
+(define-fun new_sum () Int (- (+ old_sum amt) amt))
+(assert (not (= new_sum old_sum)))
+(check-sat)
+"#;
+        assert_eq!(interpret_smt2(conservation), SmtAnswer::Unsat);
+        let broken = r#"
+(set-logic QF_LIA)
+(declare-const old_sum Int)
+(declare-const amt Int)
+(define-fun new_sum () Int (+ (- old_sum amt) (+ amt 1)))
+(assert (not (= new_sum old_sum)))
+(check-sat)
+"#;
+        assert_eq!(interpret_smt2(broken), SmtAnswer::Sat);
+    }
+
+    #[test]
+    fn smt_comment_sanitization_neutralizes_line_breaks_and_controls() {
+        let dirty = "a\nb\rc\u{0085}d\u{2028}e\u{2029}f\x00g\x1fh";
+        let clean = sanitize_smt_comment(dirty);
+        assert_eq!(clean, "a b c d e f g h");
+        assert!(!clean.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+                || (c as u32) < 0x20
+        }));
+    }
+
+    #[test]
+    fn smt_comment_injection_cannot_forge_policy_unknown_claim_or_requires_proofs() {
+        let policy_src = r#"
+[ModulePolicy(Deterministic = false)]
+namespace Evil;
+
+void Nop() {
+    return;
+}
+
+claim "forge\n(assert false)\n" {
+    verify policy(Evil, Deterministic);
+}
+"#;
+        let (module, dir) = parse_ok(policy_src);
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(
+            report.overall_status(),
+            "FAILED",
+            "{}",
+            report.to_human("evil_policy.dk")
+        );
+        let ob = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "policy_claim")
+            .expect("policy obligation");
+        assert_eq!(ob.status, ProofStatus::Failed);
+        assert!(
+            ob.smt2_script
+                .lines()
+                .all(|line| line.starts_with(';') || !line.contains("(assert false)")),
+            "injected assert must remain commented: {}",
+            ob.smt2_script
+        );
+
+        let unknown_src = r#"
+namespace Evil;
+
+void Nop() {
+    return;
+}
+
+claim "forge\n(set-logic QF_UF)\n(assert false)\n(check-sat)\n;" {
+    verify made_up(Evil);
+}
+"#;
+        let (module, dir) = parse_ok(unknown_src);
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(
+            report.overall_status(),
+            "FAILED",
+            "{}",
+            report.to_human("evil_unknown.dk")
+        );
+        let ob = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "made_up_claim")
+            .expect("unknown claim obligation");
+        assert_eq!(ob.status, ProofStatus::Failed);
+        assert!(
+            ob.smt2_script
+                .lines()
+                .all(|line| line.starts_with(';') || !line.contains("(assert false)")),
+            "injected assert must remain commented: {}",
+            ob.smt2_script
+        );
+
+        let requires_src = r#"
+namespace Evil;
+
+void F() requires("\n(assert false)\n") {
+    return;
+}
+"#;
+        let (module, dir) = parse_ok(requires_src);
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(
+            report.overall_status(),
+            "FAILED",
+            "{}",
+            report.to_human("evil_requires.dk")
+        );
+        let ob = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "requires")
+            .expect("requires obligation");
+        assert_eq!(ob.status, ProofStatus::Failed);
+        assert!(
+            ob.smt2_script
+                .lines()
+                .all(|line| line.starts_with(';') || !line.contains("(assert false)")),
+            "injected assert must remain commented: {}",
+            ob.smt2_script
+        );
+    }
+
+    #[test]
+    fn constant_time_policy_claim_fails_closed() {
+        let src = r#"
+[ModulePolicy(ConstantTime = true)]
+namespace Crypto.Test;
+
+void Nop() {
+    return;
+}
+
+claim "CT-01: ConstantTime must not be certified without constant-time verification" {
+    verify policy(Crypto.Test, ConstantTime);
+}
+"#;
+        let (module, dir) = parse_ok(src);
+        let report = verify_module(&module, &dir, SolverBackend::Builtin);
+        assert_eq!(
+            report.overall_status(),
+            "FAILED",
+            "{}",
+            report.to_human("ct.dk")
+        );
+        let ob = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "policy_claim")
+            .expect("policy obligation");
+        assert_eq!(ob.status, ProofStatus::Failed);
+        let cex = ob.counterexample.as_deref().unwrap_or("");
+        assert!(
+            cex.to_ascii_lowercase().contains("constant-time"),
+            "expected counterexample to explain constant-time verification is not enforced, got: {cex}"
+        );
+    }
+
+    #[test]
+    fn empty_and_unknown_policy_flags_fail_closed() {
+        for (label, claim_body) in [
+            ("empty_flag", "verify policy(Policy.Flags, );"),
+            (
+                "trailing_and",
+                "verify policy(Policy.Flags, Deterministic && );",
+            ),
+            ("bogus_flag", "verify policy(Policy.Flags, BogusFlag);"),
+        ] {
+            let src = format!(
+                r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Policy.Flags;
+
+void Nop() {{
+    return;
+}}
+
+claim "FLAG-{label}" {{
+    {claim_body}
+}}
+"#
+            );
+            let (module, dir) = parse_ok(&src);
+            let report = verify_module(&module, &dir, SolverBackend::Builtin);
+            assert_eq!(
+                report.overall_status(),
+                "FAILED",
+                "{label}: {}",
+                report.to_human("flags.dk")
+            );
+            let ob = report
+                .obligations
+                .iter()
+                .find(|o| o.kind == "policy_claim")
+                .expect("policy obligation");
+            assert_eq!(ob.status, ProofStatus::Failed, "{label}");
+        }
+    }
+
+    #[test]
+    fn injectable_external_z3_runner_decouples_solver_execution() {
+        let (module, dir) = parse_ok(
+            r#"
+[ModulePolicy(Deterministic = true)]
+namespace External.Z3Test;
+
+u32 Widen(u8 x) { return x.ProvenTo<u32>(); }
+"#,
+        );
+
+        let prove_runner = |_: &str| Some((true, None));
+        let proven = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Z3,
+            VerifyMode::Release,
+            Some(&prove_runner),
+        );
+        assert_eq!(proven.overall_status(), "VERIFIED");
+        assert_eq!(proven.obligations[0].solver, "z3_smtlib2");
+
+        let refute_runner = |_: &str| Some((false, Some("injected z3 model".to_string())));
+        let refuted = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Z3,
+            VerifyMode::Release,
+            Some(&refute_runner),
+        );
+        assert_eq!(refuted.overall_status(), "FAILED");
+        assert_eq!(refuted.obligations[0].solver, "z3_smtlib2");
+        assert_eq!(
+            refuted.obligations[0].counterexample.as_deref(),
+            Some("injected z3 model")
+        );
+
+        let missing = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Z3,
+            VerifyMode::Release,
+            None,
+        );
+        assert_eq!(missing.overall_status(), "FAILED");
+        assert_eq!(missing.obligations[0].solver, "z3_missing");
+
+        let fail_runner = |_: &str| None;
+        let strict_fail = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Z3,
+            VerifyMode::Release,
+            Some(&fail_runner),
+        );
+        assert_eq!(strict_fail.overall_status(), "FAILED");
+        assert_eq!(strict_fail.obligations[0].solver, "z3_smtlib2");
+
+        let auto_fallback = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Auto,
+            VerifyMode::Release,
+            Some(&fail_runner),
+        );
+        assert_eq!(auto_fallback.overall_status(), "VERIFIED");
+        assert_eq!(auto_fallback.obligations[0].solver, "dekker_smt_builtin");
+    }
+
+    #[test]
+    fn lossless_widening_for_builtins_and_variant_regions_proves_and_narrowing_fails_closed() {
+        let (module, dir) = parse_ok(
+            r#"
+namespace Conversion.Widening;
+
+[Static]
+variant region ParsedFrames[64] {
+    u32 Sequence;
+    case Telemetry {
+        u32 SensorId;
+        u16 ReadingMilli;
+    }
+    case Command {
+        u8 Opcode;
+    }
+}
+
+u32 ArenaByteWiden(in Arena buf) {
+    return buf.ByteAt(0).ProvenTo<u32>();
+}
+
+u64 ArenaPropsWiden(in Arena buf) {
+    u64 used = buf.UsedBytes.ProvenTo<u64>();
+    u64 cap = buf.CapacityBytes.ProvenTo<u64>();
+    return used +% cap;
+}
+
+u64 StringBuiltinsWiden(str s) {
+    u64 n = StrLen(s).ProvenTo<u64>();
+    u32 b = StrByteAt(s, 0).ProvenTo<u32>();
+    return n +% b.ProvenTo<u64>();
+}
+
+u64 RegionLiveCountParamWiden(in ParsedFrames frames) {
+    return frames.LiveCount.ProvenTo<u64>();
+}
+
+u64 LocalInitLiveCountWiden() {
+    using var frames = ParsedFrames.Init();
+    using var scratch = Arena.Scratch(4.KB);
+    u32 b = scratch.ByteAt(0).ProvenTo<u32>();
+    return frames.LiveCount.ProvenTo<u64>() +% b.ProvenTo<u64>();
+}
+
+u64 VariantFieldsWiden(in ParsedFrames frames) {
+    u64 acc = 0;
+    foreach (var f in frames) {
+        switch (f.Tag) {
+            case ParsedFramesTag.Telemetry: {
+                acc = acc +% f.Sequence.ProvenTo<u64>() +% f.SensorId.ProvenTo<u64>() +% f.ReadingMilli.ProvenTo<u64>();
+            }
+            case ParsedFramesTag.Command: {
+                acc = acc +% f.Opcode.ProvenTo<u64>();
+            }
+        }
+    }
+    return acc;
+}
+
+u8 NarrowParamFail(u32 x) {
+    return x.ProvenTo<u8>();
+}
+
+u16 NarrowLiveCountFail(in ParsedFrames frames) {
+    return frames.LiveCount.ProvenTo<u16>();
+}
+
+u8 NarrowVariantFieldFail(in ParsedFrames frames) {
+    foreach (var f in frames) {
+        return f.Sequence.ProvenTo<u8>();
+    }
+    return 0;
+}
+
+i8 NarrowArenaByteToSignedFail(in Arena buf) {
+    return buf.ByteAt(0).ProvenTo<i8>();
+}
+
+u8 NarrowStrLenFail(str s) {
+    return StrLen(s).ProvenTo<u8>();
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        let obligations_for = |subject: &str| {
+            report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == subject && o.kind == "numeric_conversion_range")
+                .collect::<Vec<_>>()
+        };
+
+        for ok_fn in [
+            "ArenaByteWiden",
+            "ArenaPropsWiden",
+            "StringBuiltinsWiden",
+            "RegionLiveCountParamWiden",
+            "LocalInitLiveCountWiden",
+            "VariantFieldsWiden",
+        ] {
+            let obs = obligations_for(ok_fn);
+            assert!(
+                !obs.is_empty(),
+                "expected conversion obligations for {ok_fn}"
+            );
+            for ob in obs {
+                assert_eq!(
+                    ob.status,
+                    ProofStatus::Proven,
+                    "{ok_fn}: {} ({:?})",
+                    ob.description,
+                    ob.counterexample
+                );
+            }
+        }
+
+        for fail_fn in [
+            "NarrowParamFail",
+            "NarrowLiveCountFail",
+            "NarrowVariantFieldFail",
+            "NarrowArenaByteToSignedFail",
+            "NarrowStrLenFail",
+        ] {
+            let obs = obligations_for(fail_fn);
+            assert!(
+                !obs.is_empty(),
+                "expected conversion obligations for {fail_fn}"
+            );
+            for ob in obs {
+                assert_eq!(
+                    ob.status,
+                    ProofStatus::Failed,
+                    "narrowing conversion in {fail_fn} must fail closed: {}",
+                    ob.description
+                );
+            }
+        }
+    }
+}

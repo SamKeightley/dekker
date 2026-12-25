@@ -1,0 +1,78 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Native.X64Demo;
+
+enum OpCode : u8 {
+    Add = 1,
+    Mul = 2,
+}
+
+// Recursive Fibonacci compiled directly to x86-64 machine code (zero C compiler!)
+u64 Fib(u64 n) {
+    if (n <= 1) {
+        return n;
+    }
+
+    return Fib(n - 1) + Fib(n - 2);
+}
+
+// Iterative Euclidean GCD exercising `while`, `%`, and local stack slots
+u64 Gcd(u64 a, u64 b) {
+    while (b != 0) {
+        u64 t = a % b;
+        a = b;
+        b = t;
+    }
+
+    return a;
+}
+
+// Exercises `for` loops, `+=`, `*`, and `switch` over enums
+u64 SumSquares(u64 limit) {
+    u64 acc = 0;
+    for (u64 i = 1; i <= limit; i += 1) {
+        acc += i * i;
+    }
+
+    return acc;
+}
+
+u64 ApplyOp(OpCode op, u64 x, u64 y) {
+    switch (op) {
+        case OpCode.Add: {
+            return x + y;
+        }
+        case OpCode.Mul: {
+            return x * y;
+        }
+    }
+
+    return 0;
+}
+
+i32 Main() {
+    PrintStr("=== Dekker v0.4.0 Tier 1 Direct x86-64 Native Binary (Zero C Compiler!) ===");
+    u64 f20 = Fib(20);
+    PrintU64("Fib(20)", f20);
+    Assert(f20 == 6_765);
+    u64 g = Gcd(1_071, 462);
+    PrintU64("Gcd(1071, 462)", g);
+    Assert(g == 21);
+    u64 sq = SumSquares(10);
+    PrintU64("SumSquares(10)", sq);
+    Assert(sq == 385);
+    u64 prod = ApplyOp(OpCode.Mul, 6, 7);
+    PrintU64("ApplyOp(Mul, 6, 7)", prod);
+    Assert(prod == 42);
+    PrintStr("[PASS] Tier 1 direct x86-64 machine code executed natively!");
+    return 0;
+}
+
+claim "X64-01: Tier 1 direct x86-64 executable runs deterministically with zero dynamic heap growth" {
+    verify policy(Native.X64Demo, Deterministic && NoDynamicGrowth);
+}

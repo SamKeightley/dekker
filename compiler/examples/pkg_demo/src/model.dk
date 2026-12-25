@@ -1,0 +1,26 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace PkgDemo.Model;
+
+struct BatchSummary {
+    u64 Total;
+    u32 EventCount;
+}
+
+// Variant SoA region shared across modules via `using PkgDemo.Model;`
+[Static]
+variant region LedgerEvents[512] {
+    u32 Sequence;
+    case Deposit {
+        u64 Amount;
+    }
+    case Bonus {
+        TextId Label;
+        u64 Amount;
+    }
+}

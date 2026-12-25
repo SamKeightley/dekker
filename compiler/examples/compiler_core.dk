@@ -1,0 +1,112 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace Compiler.CoreDemo;
+
+// Variant SoA region representing heterogeneous AST expressions with zero heap and zero vtables
+[Static]
+variant region Exprs[1_024] {
+    u32 Line;
+    case Literal {
+        u64 Value;
+    }
+    case Symbol {
+        TextId Name;
+        u64 BoundValue;
+    }
+    case Add {
+        Id<Exprs> Left;
+        Id<Exprs> Right;
+    }
+}
+
+// Exhaustive switch over synthesized ExprsTag (missing cases rejected at compile time via DK-E320)
+u64 EvalExpr(in Exprs exprs, Id<Exprs> id) {
+    if (!exprs.TryGet(id, out var node)) {
+        return 0;
+    }
+
+    switch (node.Tag) {
+        case ExprsTag.Literal: {
+            return node.Value;
+        }
+        case ExprsTag.Symbol: {
+            return node.BoundValue;
+        }
+        case ExprsTag.Add: {
+            u64 left = EvalExpr(exprs, node.Left);
+            u64 right = EvalExpr(exprs, node.Right);
+            if (left > u64.MaxValue - right) {
+                return u64.MaxValue;
+            }
+
+            return left + right;
+        }
+    }
+}
+
+i32 Main() {
+    PrintStr("=== Dekker v0.1.8 Variant Region, Text Interning & Arena.Scratch Demo ===");
+
+    // 1. Guard-paged UTF-8 Text interning pool (zero malloc, O(1) deduplication)
+    using var text = Text.Init();
+    var symAlpha = text.Intern("alpha");
+    var symAlphaDup = text.Intern("alpha");
+    var symBeta = text.Intern("beta");
+    Assert(symAlpha == symAlphaDup);
+    Assert(symAlpha != symBeta);
+    Assert(text.Count == 2);
+    Assert(text.Len(symAlpha) == 5);
+    PrintStr(text.Get(symAlpha));
+    PrintU64("Interned unique symbols", text.Count);
+
+    // 2. Guard-paged lexical Arena.Scratch bump allocator (zero malloc, RAII cleanup)
+    using var scratch = Arena.Scratch(64.KB);
+    var slot0 = scratch.PushU64(40);
+    var slot1 = scratch.PushU64(2);
+    u64 scratchLeft = scratch.GetU64(slot0);
+    u64 scratchRight = scratch.GetU64(slot1);
+    Assert(scratchLeft <= u64.MaxValue - scratchRight);
+    var scratchSum = scratchLeft + scratchRight;
+    PrintU64("Arena.Scratch computed value", scratchSum);
+    Assert(scratchSum == 42);
+    Assert(scratch.UsedBytes == 16);
+    scratch.Reset();
+    Assert(scratch.UsedBytes == 0);
+
+    // 3. Variant SoA region + exhaustive switch evaluation
+    using var exprs = Exprs.Init();
+    var litId = exprs.Spawn(ExprsTag.Literal);
+    var symId = exprs.Spawn(ExprsTag.Symbol);
+    var addId = exprs.Spawn(ExprsTag.Add);
+    if (exprs.TryGet(litId, out var lit)) {
+        lit.Line = 1;
+        lit.Value = 100;
+    }
+
+    if (exprs.TryGet(symId, out var sym)) {
+        sym.Line = 2;
+        sym.Name = symAlpha;
+        sym.BoundValue = scratchSum;
+    }
+
+    if (exprs.TryGet(addId, out var add)) {
+        add.Line = 3;
+        add.Left = litId;
+        add.Right = symId;
+    }
+
+    var result = EvalExpr(exprs, addId);
+    PrintU64("Variant region AST EvalExpr result", result);
+    Assert(result == 142);
+    PrintStr("[PASS] variant region, Text interning, and Arena.Scratch verified!");
+    return 0;
+}
+
+claim "CORE-01: Compiler core primitives run deterministically with zero dynamic heap growth" {
+    verify policy(Compiler.CoreDemo, Deterministic && NoDynamicGrowth);
+}

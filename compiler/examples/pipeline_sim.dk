@@ -1,0 +1,144 @@
+[ModulePolicy(
+    Environment = Std.Env.Rt,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace Sim.PipelineDemo;
+
+unit m;
+unit s;
+unit mps = m / s;
+
+// Reusable SoA column schema (zero inheritance, zero shadowing)
+columns Kinematics1D {
+    [Align(64)] f32<m> PosX;
+    [Align(64)] f32<mps> VelX;
+}
+
+// Strictly static, zero-vtable behavioral interface
+interface Resettable {
+    u32 ResetFlags() ensures(result >= 0);
+}
+
+// Guard-paged, radiation-hardened [Tmr] region combining Kinematics1D + thermal/status columns
+[Static, Tmr]
+region Drones[1_024] {
+    include Kinematics1D;
+    f32 TempC;
+    u32 StatusWord;
+}
+
+implement Resettable for Drones {
+    u32 ResetFlags() {
+        foreach (var e in self) {
+            e.StatusWord = 0;
+        }
+
+        return 0;
+    }
+}
+
+// Writes PosX (reads PosX, VelX) — completely disjoint from TempC and StatusWord
+[Vectorize]
+void StepMotion(Drones d, f32<s> dt) {
+    parallel foreach (var e in d) {
+        e.PosX += e.VelX * dt;
+    }
+}
+
+// Writes TempC only — disjoint from PosX/VelX so Kahn's scheduler puts it in Wave 0 with StepMotion!
+void CoolThermals(Drones d) {
+    parallel foreach (var e in d) {
+        e.TempC *= 0.5f;
+    }
+}
+
+// Reads PosX and TempC, writes StatusWord — depends on BOTH Wave 0 systems, so scheduled in Wave 1!
+void EvaluateAlerts(Drones d) {
+    foreach (var e in d) {
+        if (e.PosX > 50.0f && e.TempC < 40.0f) {
+            e.StatusWord = 1;
+        }
+    }
+}
+
+// Compiler statically computes dependency DAG via Kahn's topological sort:
+// Wave 0: StepMotion(d, dt), CoolThermals(d) [disjoint columns -> lock-free parallel]
+// Wave 1: EvaluateAlerts(d) [depends on PosX & TempC from Wave 0]
+pipeline TickFrame(Drones d, f32<s> dt) {
+    StepMotion(d, dt);
+    CoolThermals(d);
+    EvaluateAlerts(d);
+}
+
+// Explicit parallel block verified disjoint by dekker-dir (zero data races)
+void ParallelPrep(Drones d, f32<s> dt) {
+    parallel {
+        StepMotion(d, dt);
+        CoolThermals(d);
+    }
+}
+
+u32 CountAlerts(in Drones d) {
+    u32 count = 0;
+    foreach (var e in d) {
+        if (e.StatusWord == 1) {
+            count += 1;
+        }
+    }
+
+    return count;
+}
+
+i32 Main() {
+    PrintStr("=== Dekker v0.1.7 Pipeline & Parallel Concurrency Demo ===");
+    using var drones = Drones.Init();
+    var d0 = drones.Spawn();
+    var d1 = drones.Spawn();
+    if (drones.TryGet(d0, out var a)) {
+        a.PosX = 40.0f;
+        a.VelX = 15.0f;
+        a.TempC = 60.0f;
+        a.StatusWord = 0;
+    }
+
+    if (drones.TryGet(d1, out var b)) {
+        b.PosX = 10.0f;
+        b.VelX = 5.0f;
+        b.TempC = 100.0f;
+        b.StatusWord = 0;
+    }
+
+    // Run 1 frame via Kahn-scheduled pipeline:
+    // d0: PosX = 40 + 15*1 = 55 (>50), TempC = 30 (<40) -> StatusWord = 1
+    // d1: PosX = 10 + 5*1 = 15 (<=50), TempC = 50 (>=40) -> StatusWord = 0
+    TickFrame(drones, 1.0f);
+    var alerts = CountAlerts(drones);
+    PrintU64("Alerts after Wave 0+1 pipeline tick", alerts);
+    Assert(alerts == 1);
+
+    // Run verified disjoint parallel block:
+    // d0: PosX = 70, TempC = 15
+    // d1: PosX = 20, TempC = 25
+    ParallelPrep(drones, 1.0f);
+    if (drones.TryGet(d0, out var a2)) {
+        PrintF32("Drone 0 PosX ", a2.PosX);
+        PrintF32("Drone 0 TempC", a2.TempC);
+        Assert(a2.PosX > 69.9f && a2.PosX < 70.1f);
+        Assert(a2.TempC > 14.9f && a2.TempC < 15.1f);
+    }
+
+    // Invoke zero-vtable static interface implementation
+    drones.ResetFlags();
+    var afterReset = CountAlerts(drones);
+    PrintU64("Alerts after Resettable.ResetFlags()", afterReset);
+    Assert(afterReset == 0);
+    PrintStr("[PASS] Pipeline DAG waves, parallel block, and static interface verified!");
+    return 0;
+}
+
+claim "SIM-01: TickFrame pipeline is race-free and deterministic" {
+    verify policy(Sim.PipelineDemo, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,66 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace PkgDemo.App;
+
+using Math.Safe;
+
+using PkgDemo.Model;
+
+u64 ScoreEvent(in LedgerEvents events, Id<LedgerEvents> id) {
+    if (!events.TryGet(id, out var ev)) {
+        return 0;
+    }
+
+    switch (ev.Tag) {
+        case LedgerEventsTag.Deposit: {
+            return ev.Amount;
+        }
+        case LedgerEventsTag.Bonus: {
+            return ClampedBonus(ev.Amount, 25, 100);
+        }
+    }
+}
+
+i32 Main() {
+    PrintStr("=== Dekker v0.1.9 Multi-Module Package & Capability Ceiling Demo ===");
+    using var text = Text.Init();
+    var promoTag = text.Intern("EARLY_BIRD");
+    Assert(text.Len(promoTag) == 10);
+    using var scratch = Arena.Scratch(32.KB);
+    var s0 = scratch.PushU64(90);
+    var bonusBase = scratch.GetU64(s0);
+    using var events = LedgerEvents.Init();
+    var e1 = events.Spawn(LedgerEventsTag.Deposit);
+    var e2 = events.Spawn(LedgerEventsTag.Bonus);
+    if (events.TryGet(e1, out var d)) {
+        d.Sequence = 1;
+        d.Amount = 250;
+    }
+
+    if (events.TryGet(e2, out var b)) {
+        b.Sequence = 2;
+        b.Label = promoTag;
+        b.Amount = bonusBase;
+    }
+
+    var summary = BatchSummary {
+        Total = ScoreEvent(events, e1) + ScoreEvent(events, e2),
+        EventCount = events.LiveCount,
+    };
+
+    PrintU64("Multi-module BatchSummary.Total", summary.Total);
+    PrintU64("Multi-module BatchSummary.EventCount", summary.EventCount);
+    Assert(summary.Total == 350);
+    Assert(summary.EventCount == 2);
+    PrintStr("[PASS] Multi-module dekker.toml package, using resolution, and dependency ceiling verified!");
+    return 0;
+}
+
+claim "PKG-01: Multi-module package meets deterministic and zero-heap policy" {
+    verify policy(PkgDemo.App, Deterministic && NoDynamicGrowth);
+}
