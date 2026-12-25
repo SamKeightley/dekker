@@ -6208,7 +6208,12 @@ mod tests {
         }
         let mut c = String::from(
             "#include <stdint.h>\n#include <stdbool.h>\n#include <float.h>\n#include <math.h>\n#include <stdlib.h>\n\
-             #define DK_MAYBE_UNUSED\nstatic inline void dk_assert(bool c, const char *s) { (void)s; if (!c) abort(); }\n",
+             #if defined(__GNUC__) || defined(__clang__)\n\
+             #define DK_MAYBE_UNUSED __attribute__((unused))\n\
+             #else\n\
+             #define DK_MAYBE_UNUSED\n\
+             #endif\n\
+             DK_MAYBE_UNUSED static inline void dk_assert(bool c, const char *s) { (void)s; if (!c) abort(); }\n",
         );
         emit_optional_typedefs(&module, &mut c);
         emit_numeric_conversion_helpers(&module, &mut c);
