@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dekker Interactive Playground</title>
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --border: #30363d; --fg: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --ok: #3fb950; --err: #f85149; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0 12px 0 0; color: var(--accent); }
+  button, select { background: #21262d; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #1f6feb; border-color: #388bfd; font-weight: 600; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+  .pane { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+  .pane:last-child { border-right: none; }
+  .pane-bar { padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+  textarea { flex: 1; width: 100%; resize: none; border: 0; outline: none; padding: 14px; background: var(--bg); color: var(--fg); font: 13px/1.5 ui-monospace, Consolas, monospace; tab-size: 4; }
+  pre { flex: 1; margin: 0; padding: 14px; overflow: auto; font: 13px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+  .status-ok { color: var(--ok); font-weight: 600; }
+  .status-err { color: var(--err); font-weight: 600; }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dekker Playground</h1>
+  <select id="exampleSelect" aria-label="Examples">
+    <option value="ledger">Example: [Tmr] Guarded Ledger</option>
+    <option value="pipeline">Example: Kahn Lock-Free Pipeline</option>
+  </select>
+  <button class="primary" onclick="runAction('check')">Check</button>
+  <button onclick="runAction('prove')">Prove (Release)</button>
+  <button onclick="runAction('fmt')">Format</button>
+  <button onclick="runAction('context')">Context</button>
+  <button onclick="runAction('inspect')">Inspect JSON</button>
+</header>
+<main>
+  <section class="pane">
+    <div class="pane-bar"><span>playground.dk</span><span>Edition 2027</span></div>
+    <textarea id="editor" spellcheck="false"></textarea>
+  </section>
+  <section class="pane">
+    <div class="pane-bar"><span id="outTitle">Output</span><span id="statusBadge">Ready</span></div>
+    <pre id="output">Select an action above (Check, Prove, Format, Context, Inspect JSON).</pre>
+  </section>
+</main>
+<script>
+let examples = {};
+async function loadExamples() {
+  const res = await fetch('/api/examples');
+  const data = await res.json();
+  examples = data.examples || {};
+  document.getElementById('editor').value = examples.ledger || '';
+}
+document.getElementById('exampleSelect').addEventListener('change', e => {
+  if (examples[e.target.value]) {
+    document.getElementById('editor').value = examples[e.target.value];
+  }
+});
+async function runAction(action) {
+  const source = document.getElementById('editor').value;
+  const badge = document.getElementById('statusBadge');
+  const out = document.getElementById('output');
+  document.getElementById('outTitle').textContent = 'dekker0 ' + action;
+  badge.textContent = 'Running...';
+  badge.className = '';
+  const res = await fetch('/api/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, source, mode: 'release' })
+  });
+  const data = await res.json();
+  if (action === 'fmt' && data.ok && data.stdout) {
+    document.getElementById('editor').value = data.stdout;
+  }
+  out.textContent = (data.stdout || '') + (data.stderr ? '\n' + data.stderr : '');
+  badge.textContent = data.ok ? 'OK (exit 0)' : 'FAILED (exit ' + data.exit_code + ')';
+  badge.className = data.ok ? 'status-ok' : 'status-err';
+}
+loadExamples();
+</script>
+</body>
+</html>

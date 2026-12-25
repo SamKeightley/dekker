@@ -1,0 +1,33 @@
+namespace Eval.Ast;
+
+[Static]
+variant region Exprs[16] {
+    case Literal {
+        u64 Value;
+    }
+    case Symbol {
+        TextId Name;
+    }
+}
+
+i32 Main() {
+    using var text = Text.Init();
+    var name = text.Intern("alpha");
+    Assert(name == text.Intern("alpha"));
+    using var scratch = Arena.Scratch(64.KB);
+    var entry = scratch.PushU64(42);
+    using var exprs = Exprs.Init();
+    var id = exprs.Spawn(ExprsTag.Literal);
+    if (exprs.TryGet(id, out var expr)) {
+        expr.Value = scratch.GetU64(entry);
+        Assert(expr.Value == 42);
+        Assert(expr.Tag == ExprsTag.Literal);
+    } else {
+        return 1;
+    }
+
+    scratch.Reset();
+    Assert(scratch.UsedBytes == 0);
+    PrintStr("T12 OK");
+    return 0;
+}

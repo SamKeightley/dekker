@@ -1,0 +1,38 @@
+namespace Eval.Parallel;
+
+[Static]
+region Counters[16] {
+    u64 Left;
+    u64 Right;
+}
+
+void IncrementLeft(Counters counters) {
+    parallel foreach (var item in counters) {
+        item.Left = item.Left +% 1;
+    }
+}
+
+void IncrementRight(Counters counters) {
+    parallel foreach (var item in counters) {
+        item.Right = item.Right +% 2;
+    }
+}
+
+i32 Main() {
+    using var counters = Counters.Init();
+    var id = counters.Spawn();
+    parallel {
+        IncrementLeft(counters);
+        IncrementRight(counters);
+    }
+
+    if (counters.TryGet(id, out var item)) {
+        Assert(item.Left == 1);
+        Assert(item.Right == 2);
+    } else {
+        return 1;
+    }
+
+    PrintStr("T31 OK");
+    return 0;
+}

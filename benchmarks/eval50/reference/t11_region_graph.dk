@@ -1,0 +1,33 @@
+namespace Eval.Graph;
+
+[Static]
+region Nodes[16] {
+    u64 Value;
+    SliceRange<Nodes> Children;
+}
+
+i32 Main() {
+    using var nodes = Nodes.Init();
+    var child = nodes.Spawn();
+    if (nodes.TryGet(child, out var c)) {
+        c.Value = 42;
+        c.Children = SliceRange.New(0, 0);
+    }
+
+    var root = nodes.Spawn();
+    if (nodes.TryGet(root, out var r)) {
+        r.Value = 10;
+        r.Children = SliceRange.New(child.Slot, 1);
+        var children = r.Children;
+        if (nodes.TryGetAt(children.Offset, out var found)) {
+            Assert(found.Value + r.Value == 52);
+        } else {
+            return 1;
+        }
+    } else {
+        return 2;
+    }
+
+    PrintStr("T11 OK");
+    return 0;
+}

@@ -1,0 +1,32 @@
+{
+  "name": "dekker",
+  "displayName": "Dekker Language Support",
+  "description": "Dekker syntax highlighting and language server integration",
+  "version": "0.1.0",
+  "publisher": "dekker-lang",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:dekker"],
+  "contributes": {
+    "languages": [{
+      "id": "dekker",
+      "aliases": ["Dekker", "dekker"],
+      "extensions": [".dk"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "dekker",
+      "scopeName": "source.dekker",
+      "path": "./syntaxes/dekker.tmLanguage.json"
+    }],
+    "configuration": {
+      "title": "Dekker",
+      "properties": {
+        "dekker.pythonPath": { "type": "string", "default": "python3", "description": "Python 3 executable." },
+        "dekker.serverPath": { "type": "string", "default": "", "description": "Absolute path to dekker_lsp_server.py (defaults to the adjacent tools/lsp directory)." },
+        "dekker.dekker0Path": { "type": "string", "default": "", "description": "Path to dekker0; empty uses DEKKER0_BIN or auto-detection." }
+      }
+    }
+  }
+}

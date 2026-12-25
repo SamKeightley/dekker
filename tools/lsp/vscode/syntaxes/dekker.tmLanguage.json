@@ -1,0 +1,17 @@
+{
+  "name": "Dekker",
+  "scopeName": "source.dekker",
+  "patterns": [
+    { "name": "comment.line.documentation.dekker", "match": "///.*$|//!.*$" },
+    { "name": "comment.line.double-slash.dekker", "match": "//.*$" },
+    { "name": "comment.block.dekker", "begin": "/\\*", "end": "\\*/" },
+    { "name": "string.quoted.double.dekker", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.dekker", "match": "\\\\." }] },
+    { "name": "string.quoted.single.dekker", "begin": "'", "end": "'", "patterns": [{ "name": "constant.character.escape.dekker", "match": "\\\\." }] },
+    { "name": "meta.attribute.dekker", "match": "\\[\\s*(?:ModulePolicy|Capability|Static|Tmr|Gpu|Scrambled|[A-Z][A-Za-z0-9_]*)(?:\\s*\\([^\\]\\n]*\\))?\\s*(?:,\\s*[A-Za-z_][A-Za-z0-9_]*(?:\\([^\\]\\n]*\\))?\\s*)*\\]" },
+    { "name": "keyword.control.dekker", "match": "\\b(?:namespace|using|as|unit|space|lattice|environment|enum|struct|wire|mmio|at|columns|interface|implement|for|region|variant|case|include|where|has|reads|writes|mutates_layout|requires|ensures|invariant|pipeline|schedule|slot|protocol|state|on|parallel|foreach|in|ref|out|move|var|if|else|switch|default|while|break|continue|is|some|return|ok|err|todo|query|claim|verify|const|ghost|comptime|async|extern)\\b" },
+    { "name": "constant.language.dekker", "match": "\\b(?:true|false|none)\\b" },
+    { "name": "storage.type.dekker", "match": "\\b(?:void|bool|char|str|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|Id|Arena)\\b" },
+    { "name": "constant.numeric.dekker", "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|[0-9][0-9_]*(?:\\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?[fFuU]?)\\b" },
+    { "name": "keyword.operator.dekker", "match": "\\|>|\\?\\?|\\?|!|=>|[+*/%<>=&|^-]+" }
+  ]
+}

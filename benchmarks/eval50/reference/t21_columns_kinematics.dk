@@ -1,0 +1,36 @@
+namespace Eval.Kinematics;
+
+columns Position {
+    u64 X;
+    u64 Velocity;
+}
+
+[Static]
+region Bodies[16] {
+    include Position;
+}
+
+void Step(Bodies bodies) {
+    foreach (var body in bodies) {
+        body.X = body.X +% body.Velocity;
+    }
+}
+
+i32 Main() {
+    using var bodies = Bodies.Init();
+    var id = bodies.Spawn();
+    if (bodies.TryGet(id, out var body)) {
+        body.X = 10;
+        body.Velocity = 5;
+    }
+
+    Step(bodies);
+    if (bodies.TryGet(id, out var result)) {
+        Assert(result.X == 15);
+    } else {
+        return 1;
+    }
+
+    PrintStr("T21 OK");
+    return 0;
+}

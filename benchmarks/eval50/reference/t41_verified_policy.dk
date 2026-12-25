@@ -1,0 +1,18 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace Eval.Policy;
+
+i32 Main() {
+    Assert(2 + 3 == 5);
+    PrintStr("T41 OK");
+    return 0;
+}
+
+claim "POLICY: deterministic and no dynamic growth" {
+    verify policy(Eval.Policy, Deterministic && NoDynamicGrowth);
+}

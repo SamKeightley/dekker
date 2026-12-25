@@ -1,0 +1,46 @@
+namespace Eval.Pipeline;
+
+[Static]
+region Counters[16] {
+    u64 Left;
+    u64 Right;
+    u64 Total;
+}
+
+void IncrementLeft(Counters counters) {
+    foreach (var item in counters) {
+        item.Left = item.Left +% 1;
+    }
+}
+
+void IncrementRight(Counters counters) {
+    foreach (var item in counters) {
+        item.Right = item.Right +% 2;
+    }
+}
+
+void Combine(Counters counters) {
+    foreach (var item in counters) {
+        item.Total = item.Left +% item.Right;
+    }
+}
+
+pipeline Tick(Counters counters) {
+    IncrementLeft(counters);
+    IncrementRight(counters);
+    Combine(counters);
+}
+
+i32 Main() {
+    using var counters = Counters.Init();
+    var id = counters.Spawn();
+    Tick(counters);
+    if (counters.TryGet(id, out var item)) {
+        Assert(item.Total == 3);
+    } else {
+        return 1;
+    }
+
+    PrintStr("T32 OK");
+    return 0;
+}

@@ -1,0 +1,24 @@
+namespace Eval.Optional;
+
+i32? Positive(i32 value) {
+    if (value > 0) {
+        return value;
+    }
+
+    return none;
+}
+
+i32 Main() {
+    i32? hit = Positive(7);
+    i32? miss = Positive(-3);
+    Assert((hit ?? 0) == 7);
+    Assert((miss ?? 11) == 11);
+    if (hit is some var value) {
+        Assert(value == 7);
+    } else {
+        return 1;
+    }
+
+    PrintStr("T02 OK");
+    return 0;
+}

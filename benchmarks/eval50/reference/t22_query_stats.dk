@@ -1,0 +1,29 @@
+namespace Eval.Query;
+
+[Static]
+region Samples[16] {
+    u64 Value;
+}
+
+u64 Total(in Samples samples) {
+    return query(samples)
+        |> sum(e => e.Value)
+        ?? 0;
+}
+
+i32 Main() {
+    using var samples = Samples.Init();
+    var first = samples.Spawn();
+    var second = samples.Spawn();
+    if (samples.TryGet(first, out var a)) {
+        a.Value = 10;
+    }
+
+    if (samples.TryGet(second, out var b)) {
+        b.Value = 20;
+    }
+
+    Assert(Total(samples) == 30);
+    PrintStr("T22 OK");
+    return 0;
+}

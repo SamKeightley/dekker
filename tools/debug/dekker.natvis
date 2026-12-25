@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="DkRegion">
+    <DisplayString>DkRegion(live={live_count}/{capacity}, cols={col_count}, high_water_words={high_water_word})</DisplayString>
+    <Expand>
+      <Item Name="capacity">capacity</Item>
+      <Item Name="committed_slots">committed_slots</Item>
+      <Item Name="live_count">live_count</Item>
+      <Item Name="high_water_word">high_water_word</Item>
+      <Item Name="liveness_words">liveness_words</Item>
+      <Item Name="liveness">liveness</Item>
+      <Item Name="generations">generations</Item>
+      <Item Name="summary_l1">summary_l1</Item>
+      <Item Name="summary_l2">summary_l2</Item>
+      <Item Name="vm_base">vm_base</Item>
+      <Item Name="vm_total_bytes">vm_total_bytes</Item>
+      <Item Name="granularity">granularity</Item>
+      <ArrayItems>
+        <Size>col_count &lt; 32 ? col_count : 32</Size>
+        <ValuePointer>cols</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="DkColMapping">
+    <DisplayString>DkColMapping(elem_size={elem_size}, flags={flags}, committed={bank_committed_bytes}/{bank_reserved_bytes} bytes per bank)</DisplayString>
+    <Expand>
+      <Item Name="elem_size">elem_size</Item>
+      <Item Name="flags">flags</Item>
+      <Item Name="bank_reserved_bytes">bank_reserved_bytes</Item>
+      <Item Name="bank_committed_bytes">bank_committed_bytes</Item>
+      <Item Name="bank[0]">banks[0]</Item>
+      <Item Name="bank[1]" Condition="(flags &amp; 1) != 0">banks[1]</Item>
+      <Item Name="bank[2]" Condition="(flags &amp; 1) != 0">banks[2]</Item>
+    </Expand>
+  </Type>
+  <Type Name="DkSliceRange">
+    <DisplayString>SliceRange[{Offset}..{Offset + Len}] (len={Len})</DisplayString>
+    <Expand>
+      <Item Name="offset">Offset</Item>
+      <Item Name="len">Len</Item>
+    </Expand>
+  </Type>
+  <Type Name="DkScratchArena">
+    <DisplayString>DkScratchArena(used={used}/{capacity} bytes)</DisplayString>
+    <Expand>
+      <Item Name="used">used</Item>
+      <Item Name="capacity">capacity</Item>
+      <Item Name="data">data</Item>
+      <Item Name="vm_base">vm_base</Item>
+      <Item Name="vm_total_bytes">vm_total_bytes</Item>
+    </Expand>
+  </Type>
+  <Type Name="DkTextPool">
+    <DisplayString>DkTextPool(entries={count}/{entry_cap}, bytes={byte_used}/{byte_cap})</DisplayString>
+    <Expand>
+      <Item Name="count">count</Item>
+      <Item Name="entry_cap">entry_cap</Item>
+      <Item Name="table_cap">table_cap</Item>
+      <Item Name="byte_cap">byte_cap</Item>
+      <Item Name="byte_used">byte_used</Item>
+      <Item Name="offsets">offsets</Item>
+      <Item Name="lens">lens</Item>
+      <Item Name="hashes">hashes</Item>
+      <Item Name="table">table</Item>
+      <Item Name="bytes">bytes</Item>
+      <Item Name="vm_base">vm_base</Item>
+      <Item Name="vm_total_bytes">vm_total_bytes</Item>
+    </Expand>
+  </Type>
+</AutoVisualizer>

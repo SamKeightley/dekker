@@ -1,0 +1,20 @@
+namespace Eval.Fib;
+
+u64 Fib(u32 n) {
+    u64 a = 0;
+    u64 b = 1;
+    for (u32 i = 0; i < n; i += 1) {
+        u64 next = a + b;
+        a = b;
+        b = next;
+    }
+
+    return a;
+}
+
+i32 Main() {
+    Assert(Fib(10) == 55);
+    Assert(Fib(0) == 0);
+    PrintStr("T01 OK");
+    return 0;
+}

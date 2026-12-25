@@ -1,0 +1,31 @@
+[ModulePolicy(
+    Environment = Std.Env.Rt,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 2048,
+)]
+namespace Eval.Telemetry;
+
+[Static, Tmr]
+region Sensors[16] {
+    u64 Reading;
+}
+
+i32 Main() {
+    using var sensors = Sensors.Init();
+    var id = sensors.Spawn();
+    if (sensors.TryGet(id, out var sensor)) {
+        sensor.Reading = 42;
+        Assert(sensor.Reading == 42);
+    } else {
+        return 1;
+    }
+
+    PrintStr("T42 OK");
+    return 0;
+}
+
+claim "TELEMETRY: deterministic and no dynamic growth" {
+    verify policy(Eval.Telemetry, Deterministic && NoDynamicGrowth);
+}
