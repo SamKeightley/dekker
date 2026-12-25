@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result.returncode == 0, result.stdout + result.stderr
     cc = os.environ.get("CC") or shutil.which("clang") or shutil.which("gcc")
     assert cc, "C compiler required"
-    exe = tmp / "conversions"
+    exe = tmp / ("conversions.exe" if os.name == "nt" else "conversions")
     subprocess.run([cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
                     "-I", root / "poc", cfile, "-o", exe], check=True)
     result = subprocess.run([exe], capture_output=True, text=True)

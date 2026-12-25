@@ -1448,6 +1448,7 @@ static void run_benchmarks(uint32_t n, uint32_t iters) {
 }
 
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     uint32_t n = 262144u;
     uint32_t iters = 400u;
     if (argc >= 2) n = (uint32_t)strtoul(argv[1], NULL, 10);
