@@ -1,0 +1,98 @@
+//! Executable verification suite proving CRDT lattice laws (commutativity,
+//! associativity, idempotency, and add-wins convergence) for `Std.Crdt`.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Crdt.Verify;
+
+using Std.Crdt;
+
+i32 Main() {
+    PrintStr("=== Std.Crdt Lattice Law Verification (F22) ===");
+
+    // 1. GCounter commutativity + idempotency
+    using var gA = GCounterSlots.Init();
+    using var gB = GCounterSlots.Init();
+    using var gAB = GCounterSlots.Init();
+    using var gBA = GCounterSlots.Init();
+    GCounterInit(gA, 4);
+    GCounterInit(gB, 4);
+    GCounterInit(gAB, 4);
+    GCounterInit(gBA, 4);
+
+    GCounterInc(gA, 0, 10);
+    GCounterInc(gA, 1, 5);
+    GCounterInc(gB, 1, 9);
+    GCounterInc(gB, 2, 7);
+
+    GCounterMerge(gAB, gA);
+    GCounterMerge(gAB, gB);
+    GCounterMerge(gBA, gB);
+    GCounterMerge(gBA, gA);
+    Assert(GCounterValue(gAB) == 26);
+    Assert(GCounterValue(gBA) == 26);
+
+    // Idempotency: merging B again changes nothing
+    GCounterMerge(gAB, gB);
+    Assert(GCounterValue(gAB) == 26);
+
+    // 2. PNCounter convergence to signed balance
+    using var pnA = PNCounterSlots.Init();
+    using var pnB = PNCounterSlots.Init();
+    PNCounterInit(pnA, 4);
+    PNCounterInit(pnB, 4);
+    PNCounterInc(pnA, 0, 15);
+    PNCounterDec(pnA, 0, 20);
+    PNCounterInc(pnB, 1, 3);
+    PNCounterDec(pnB, 1, 8);
+    PNCounterMerge(pnA, pnB);
+    Assert(PNCounterValue(pnA) == -10);
+
+    // 3. LWWRegister deterministic tie-breaking on equal timestamp
+    using var lwwA = LWWRegisters.Init();
+    using var lwwB = LWWRegisters.Init();
+    LWWInit(lwwA, 4);
+    LWWInit(lwwB, 4);
+    LWWWrite(lwwA, 0, 111, 50, 1);
+    LWWWrite(lwwB, 0, 222, 50, 2);
+    LWWMerge(lwwA, lwwB);
+    LWWMerge(lwwB, lwwA);
+    bool lwwOk = false;
+    if (lwwA.TryGetAt(0, out var rA)) {
+        if (lwwB.TryGetAt(0, out var rB)) {
+            Assert(rA.Value == 222);
+            Assert(rB.Value == 222);
+            lwwOk = true;
+        }
+    }
+    Assert(lwwOk);
+
+    // 4. ORSet add-wins convergence on concurrent add/remove at same epoch
+    using var sA = ORSetSlots.Init();
+    using var sB = ORSetSlots.Init();
+    ORSetInit(sA, 16);
+    ORSetInit(sB, 16);
+    ORSetAdd(sA, 3, 5);
+    ORSetRemove(sB, 3, 5);
+    ORSetMerge(sA, sB);
+    ORSetMerge(sB, sA);
+    Assert(ORSetContains(sA, 3));
+    Assert(ORSetContains(sB, 3));
+
+    // Subsequent removal at strictly newer epoch 6 removes element everywhere
+    ORSetRemove(sB, 3, 6);
+    ORSetMerge(sA, sB);
+    Assert(!ORSetContains(sA, 3));
+
+    PrintStr("[PASS] Std.Crdt verified (GCounter, PNCounter, LWWRegister, ORSet)");
+    return 0;
+}
+
+claim "STD-CRDT-VERIFY-01: Verification harness is deterministic and zero-heap" {
+    verify policy(Std.Crdt.Verify, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,287 @@
+//! `Std.Formats.Json` — Zero-Heap Bounded JSON Tokenizer & Key Lookup (`P7.3b` / `#67`).
+//!
+//! Scans UTF-8 JSON payloads into a flat `[Static] region JsonTokens[1_024]`
+//! with zero `malloc`, fail-closed syntax/depth checks, and zero capabilities.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Formats.Json;
+
+/// Token categories emitted by `JsonTokenize`.
+enum JsonTokKind : u8 {
+    LBrace = 1,
+    RBrace = 2,
+    LBracket = 3,
+    RBracket = 4,
+    Colon = 5,
+    Comma = 6,
+    String = 7,
+    Number = 8,
+    BoolTrue = 9,
+    BoolFalse = 10,
+    NullLit = 11,
+}
+
+/// Fail-closed JSON tokenization error codes.
+enum JsonErr : u8 {
+    UnexpectedByte = 1,
+    UnterminatedString = 2,
+    InvalidLiteral = 3,
+    InvalidNumber = 4,
+    TokenSlabFull = 5,
+    UnbalancedNesting = 6,
+}
+
+/// Flat SoA token table storing byte offsets (`Start`, `Len`) into the input `str`.
+[Static]
+region JsonTokens[1_024] {
+    JsonTokKind Kind;
+    u32 Start;
+    u32 Len;
+}
+
+bool JsonIsSpace(u8 ch) {
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+}
+
+bool JsonIsDigit(u8 ch) {
+    return ch >= '0' && ch <= '9';
+}
+
+bool JsonSliceEq(str src, u32 start, u32 len, str expected) {
+    if (len != StrLen(expected)) {
+        return false;
+    }
+
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(src, start +% i) != StrByteAt(expected, i)) {
+            return false;
+        }
+        i = i +% 1;
+    }
+
+    return true;
+}
+
+bool JsonPushTok(JsonTokens outToks, JsonTokKind kind, u32 start, u32 len) {
+    var id = outToks.Spawn();
+    if (!outToks.TryGet(id, out var t)) {
+        return false;
+    }
+
+    t.Kind = kind;
+    t.Start = start;
+    t.Len = len;
+    return true;
+}
+
+/// Tokenizes `src` into `outToks` and validates balanced `{}`/`[]` nesting.
+/// Returns the total token count on success or `JsonErr` on malformed input.
+u32 ! JsonErr JsonTokenize(str src, JsonTokens outToks) {
+    u32 n = StrLen(src);
+    u32 pos = 0;
+    u32 depth = 0;
+    u32 count = 0;
+
+    while (pos < n) {
+        u8 ch = StrByteAt(src, pos);
+        if (JsonIsSpace(ch)) {
+            pos = pos +% 1;
+            continue;
+        }
+
+        if (ch == '{') {
+            if (!JsonPushTok(outToks, JsonTokKind.LBrace, pos, 1)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            depth = depth +% 1;
+            pos = pos +% 1;
+            count = count +% 1;
+            continue;
+        }
+        if (ch == '}') {
+            if (depth == 0) {
+                return err JsonErr.UnbalancedNesting;
+            }
+
+            if (!JsonPushTok(outToks, JsonTokKind.RBrace, pos, 1)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            depth = depth -% 1;
+            pos = pos +% 1;
+            count = count +% 1;
+            continue;
+        }
+        if (ch == '[') {
+            if (!JsonPushTok(outToks, JsonTokKind.LBracket, pos, 1)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            depth = depth +% 1;
+            pos = pos +% 1;
+            count = count +% 1;
+            continue;
+        }
+        if (ch == ']') {
+            if (depth == 0) {
+                return err JsonErr.UnbalancedNesting;
+            }
+
+            if (!JsonPushTok(outToks, JsonTokKind.RBracket, pos, 1)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            depth = depth -% 1;
+            pos = pos +% 1;
+            count = count +% 1;
+            continue;
+        }
+        if (ch == ':') {
+            if (!JsonPushTok(outToks, JsonTokKind.Colon, pos, 1)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            pos = pos +% 1;
+            count = count +% 1;
+            continue;
+        }
+        if (ch == ',') {
+            if (!JsonPushTok(outToks, JsonTokKind.Comma, pos, 1)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            pos = pos +% 1;
+            count = count +% 1;
+            continue;
+        }
+        if (ch == '"') {
+            u32 strStart = pos +% 1;
+            pos = pos +% 1;
+            bool closed = false;
+            while (pos < n) {
+                u8 c = StrByteAt(src, pos);
+                if (c == '\\') {
+                    if (pos +% 1 >= n) {
+                        return err JsonErr.UnterminatedString;
+                    }
+
+                    pos = pos +% 2;
+                    continue;
+                }
+                if (c == '"') {
+                    u32 strLen = pos -% strStart;
+                    if (!JsonPushTok(outToks, JsonTokKind.String, strStart, strLen)) {
+                        return err JsonErr.TokenSlabFull;
+                    }
+
+                    pos = pos +% 1;
+                    count = count +% 1;
+                    closed = true;
+                    break;
+                }
+                pos = pos +% 1;
+            }
+            if (!closed) {
+                return err JsonErr.UnterminatedString;
+            }
+
+            continue;
+        }
+        if (ch == '-' || JsonIsDigit(ch)) {
+            u32 numStart = pos;
+            if (ch == '-') {
+                pos = pos +% 1;
+                if (pos >= n || !JsonIsDigit(StrByteAt(src, pos))) {
+                    return err JsonErr.InvalidNumber;
+                }
+            }
+
+            while (pos < n && JsonIsDigit(StrByteAt(src, pos))) {
+                pos = pos +% 1;
+            }
+            if (pos < n && StrByteAt(src, pos) == '.') {
+                pos = pos +% 1;
+                if (pos >= n || !JsonIsDigit(StrByteAt(src, pos))) {
+                    return err JsonErr.InvalidNumber;
+                }
+
+                while (pos < n && JsonIsDigit(StrByteAt(src, pos))) {
+                    pos = pos +% 1;
+                }
+            }
+            if (!JsonPushTok(outToks, JsonTokKind.Number, numStart, pos -% numStart)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            count = count +% 1;
+            continue;
+        }
+        if (ch == 't' && pos +% 4 <= n && JsonSliceEq(src, pos, 4, "true")) {
+            if (!JsonPushTok(outToks, JsonTokKind.BoolTrue, pos, 4)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            pos = pos +% 4;
+            count = count +% 1;
+            continue;
+        }
+        if (ch == 'f' && pos +% 5 <= n && JsonSliceEq(src, pos, 5, "false")) {
+            if (!JsonPushTok(outToks, JsonTokKind.BoolFalse, pos, 5)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            pos = pos +% 5;
+            count = count +% 1;
+            continue;
+        }
+        if (ch == 'n' && pos +% 4 <= n && JsonSliceEq(src, pos, 4, "null")) {
+            if (!JsonPushTok(outToks, JsonTokKind.NullLit, pos, 4)) {
+                return err JsonErr.TokenSlabFull;
+            }
+
+            pos = pos +% 4;
+            count = count +% 1;
+            continue;
+        }
+
+        return err JsonErr.UnexpectedByte;
+    }
+
+    if (depth != 0) {
+        return err JsonErr.UnbalancedNesting;
+    }
+
+    return ok count;
+}
+
+/// Finds the token slot of the value immediately following `"key" :` in `toks`.
+u32? JsonFindFieldValueSlot(str src, in JsonTokens toks, str key) {
+    u32 n = toks.LiveCount;
+    u32 i = 0;
+    while (i +% 2 < n) {
+        if (toks.TryGetAt(i, out var kTok)) {
+            if (kTok.Kind == JsonTokKind.String && JsonSliceEq(src, kTok.Start, kTok.Len, key)) {
+                if (toks.TryGetAt(i +% 1, out var colTok)) {
+                    if (colTok.Kind == JsonTokKind.Colon) {
+                        return i +% 2;
+                    }
+                }
+            }
+        }
+        i = i +% 1;
+    }
+
+    return none;
+}
+
+claim "STD-JSON-01: Bounded JSON tokenizer is deterministic and zero-heap" {
+    verify policy(Std.Formats.Json, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,334 @@
+//! `Std.Lir` — Zero-Heap SoA SSA Low-Level IR Prototype (`P5.1` / `#51`).
+//!
+//! Defines flat Struct-of-Arrays SSA LIR regions (`LirFns`, `LirBlocks`,
+//! `LirInsts`) designed to drop directly into `dekker1/src/lir.dk` for Tier-1
+//! native machine-code generation (x86-64 / ARM64 / WASM32), together with
+//! an SSA well-formedness verifier, constant-folding + dead-instruction pass,
+//! and textual IR dumper.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Lir;
+
+/// LIR SSA opcode table covering scalar integer/control-flow/memory/trap ops.
+enum LirOp : u8 {
+    Nop = 0,
+    ConstI64 = 1,
+    AddI64 = 2,
+    SubI64 = 3,
+    MulI64 = 4,
+    CmpLtI64 = 5,
+    CmpEqI64 = 6,
+    Branch = 7,
+    CondBranch = 8,
+    Return = 9,
+    Trap = 10,
+}
+
+/// SSA LIR verification error codes.
+enum LirVerifyErr : u8 {
+    EmptyFunction = 1,
+    MissingTerminator = 2,
+    UndefinedOperand = 3,
+    InvalidBranchTarget = 4,
+    SlabFull = 5,
+}
+
+/// Top-level compiled function descriptors.
+[Static]
+region LirFns[256] {
+    TextId Name;
+    u32 FirstBlock;
+    u32 BlockCount;
+    u32 ParamCount;
+    u8 Live;
+}
+
+/// Basic blocks belonging to functions in `LirFns`.
+[Static]
+region LirBlocks[1_024] {
+    u32 FnIdx;
+    u32 FirstInst;
+    u32 InstCount;
+    u32 Succ0;
+    u32 Succ1;
+}
+
+/// Flat SSA instruction stream (each instruction's slot index is its SSA value ID).
+[Static]
+region LirInsts[8_192] {
+    LirOp Op;
+    u32 BlockIdx;
+    u32 Src0;
+    u32 Src1;
+    i64 Imm;
+    u8 Dead;
+}
+
+/// Returns `true` if `op` terminates a basic block.
+bool LirOpIsTerminator(LirOp op) {
+    return op == LirOp.Branch || op == LirOp.CondBranch || op == LirOp.Return || op == LirOp.Trap;
+}
+
+/// Returns `true` if `op` reads `Src0` and `Src1` as binary SSA value indices.
+bool LirOpIsBinary(LirOp op) {
+    return op == LirOp.AddI64 || op == LirOp.SubI64 || op == LirOp.MulI64 || op == LirOp.CmpLtI64 || op == LirOp.CmpEqI64;
+}
+
+/// Appends a new function record to `fns` and returns its slot index.
+u32 ! LirVerifyErr LirAddFn(LirFns fns, TextId name, u32 firstBlock, u32 paramCount) {
+    var id = fns.Spawn();
+    if (!fns.TryGet(id, out var f)) {
+        return err LirVerifyErr.SlabFull;
+    }
+
+    f.Name = name;
+    f.FirstBlock = firstBlock;
+    f.BlockCount = 0;
+    f.ParamCount = paramCount;
+    f.Live = 1;
+    return ok id.Slot;
+}
+
+/// Appends a new basic block to `blocks` and links it into function `fnIdx`.
+u32 ! LirVerifyErr LirAddBlock(LirFns fns, LirBlocks blocks, u32 fnIdx, u32 firstInst) {
+    var id = blocks.Spawn();
+    if (!blocks.TryGet(id, out var b)) {
+        return err LirVerifyErr.SlabFull;
+    }
+
+    b.FnIdx = fnIdx;
+    b.FirstInst = firstInst;
+    b.InstCount = 0;
+    b.Succ0 = u32.MaxValue;
+    b.Succ1 = u32.MaxValue;
+    if (fns.TryGetAt(fnIdx, out var f)) {
+        f.BlockCount = f.BlockCount +% 1;
+    }
+    return ok id.Slot;
+}
+
+/// Emits an SSA instruction into `blockIdx` and returns its SSA value index.
+u32 ! LirVerifyErr LirEmitInst(
+    LirBlocks blocks,
+    LirInsts insts,
+    u32 blockIdx,
+    LirOp op,
+    u32 src0,
+    u32 src1,
+    i64 imm,
+) {
+    var id = insts.Spawn();
+    if (!insts.TryGet(id, out var ins)) {
+        return err LirVerifyErr.SlabFull;
+    }
+
+    ins.Op = op;
+    ins.BlockIdx = blockIdx;
+    ins.Src0 = src0;
+    ins.Src1 = src1;
+    ins.Imm = imm;
+    ins.Dead = 0;
+    if (blocks.TryGetAt(blockIdx, out var b)) {
+        b.InstCount = b.InstCount +% 1;
+    }
+    return ok id.Slot;
+}
+
+/// Verifies SSA invariants across all functions:
+/// - every function has at least one basic block
+/// - every basic block ends with a terminator instruction
+/// - binary / return operands reference strictly earlier SSA definitions
+void ! LirVerifyErr LirVerifyModule(in LirFns fns, in LirBlocks blocks, in LirInsts insts) {
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var f)) {
+            if (f.BlockCount == 0) {
+                return err LirVerifyErr.EmptyFunction;
+            }
+
+            u32 bi = 0;
+            while (bi < f.BlockCount) {
+                u32 bSlot = f.FirstBlock +% bi;
+                if (!blocks.TryGetAt(bSlot, out var b)) {
+                    return err LirVerifyErr.InvalidBranchTarget;
+                }
+
+                if (b.InstCount == 0) {
+                    return err LirVerifyErr.MissingTerminator;
+                }
+
+                u32 lastInst = b.FirstInst +% (b.InstCount -% 1);
+                if (!insts.TryGetAt(lastInst, out var term)) {
+                    return err LirVerifyErr.MissingTerminator;
+                }
+
+                if (!LirOpIsTerminator(term.Op)) {
+                    return err LirVerifyErr.MissingTerminator;
+                }
+
+                u32 k = 0;
+                while (k < b.InstCount) {
+                    u32 idx = b.FirstInst +% k;
+                    if (insts.TryGetAt(idx, out var ins)) {
+                        if (LirOpIsBinary(ins.Op)) {
+                            if (ins.Src0 >= idx || ins.Src1 >= idx) {
+                                return err LirVerifyErr.UndefinedOperand;
+                            }
+                        } else if (ins.Op == LirOp.Return && ins.Src0 != u32.MaxValue) {
+                            if (ins.Src0 >= idx) {
+                                return err LirVerifyErr.UndefinedOperand;
+                            }
+                        }
+                    }
+
+                    k = k +% 1;
+                }
+                bi = bi +% 1;
+            }
+        }
+        fi = fi +% 1;
+    }
+
+    return ok;
+}
+
+/// Constant-folding optimization pass over SSA `AddI64`/`SubI64`/`MulI64` instructions.
+/// Returns the number of instructions folded into `ConstI64`.
+u32 LirFoldConstants(LirInsts insts) {
+    u32 folded = 0;
+    u32 n = insts.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        LirOp op = LirOp.Nop;
+        u32 s0 = 0;
+        u32 s1 = 0;
+        if (insts.TryGetAt(i, out var cur)) {
+            op = cur.Op;
+            s0 = cur.Src0;
+            s1 = cur.Src1;
+        }
+
+        if (op == LirOp.AddI64 || op == LirOp.SubI64 || op == LirOp.MulI64) {
+            bool c0 = false;
+            bool c1 = false;
+            i64 v0 = 0;
+            i64 v1 = 0;
+            if (insts.TryGetAt(s0, out var lhs)) {
+                if (lhs.Op == LirOp.ConstI64) {
+                    c0 = true;
+                    v0 = lhs.Imm;
+                }
+            }
+
+            if (insts.TryGetAt(s1, out var rhs)) {
+                if (rhs.Op == LirOp.ConstI64) {
+                    c1 = true;
+                    v1 = rhs.Imm;
+                }
+            }
+
+            if (c0 && c1) {
+                i64 res = 0;
+                if (op == LirOp.AddI64) {
+                    res = v0 +% v1;
+                } else if (op == LirOp.SubI64) {
+                    res = v0 -% v1;
+                } else {
+                    res = v0 *% v1;
+                }
+                if (insts.TryGetAt(i, out var dst)) {
+                    dst.Op = LirOp.ConstI64;
+                    dst.Src0 = u32.MaxValue;
+                    dst.Src1 = u32.MaxValue;
+                    dst.Imm = res;
+                    folded = folded +% 1;
+                }
+            }
+        }
+        i = i +% 1;
+    }
+
+    return folded;
+}
+
+/// Dumps a human-readable textual representation of `LirInsts` into `outBuf`.
+void LirDumpText(
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var f)) {
+            outBuf.AppendStr("fn ");
+            outBuf.AppendStr(text.Get(f.Name));
+            outBuf.AppendStr(":\n");
+            u32 bi = 0;
+            while (bi < f.BlockCount) {
+                u32 bSlot = f.FirstBlock +% bi;
+                if (blocks.TryGetAt(bSlot, out var b)) {
+                    outBuf.AppendStr("  bb");
+                    outBuf.AppendU64(bSlot.ProvenTo<u64>());
+                    outBuf.AppendStr(":\n");
+                    u32 k = 0;
+                    while (k < b.InstCount) {
+                        u32 idx = b.FirstInst +% k;
+                        if (insts.TryGetAt(idx, out var ins)) {
+                            outBuf.AppendStr("    %");
+                            outBuf.AppendU64(idx.ProvenTo<u64>());
+                            outBuf.AppendStr(" = ");
+                            if (ins.Op == LirOp.ConstI64) {
+                                outBuf.AppendStr("const.i64 ");
+                                i64 imm = ins.Imm;
+                                if (imm < 0) {
+                                    outBuf.AppendByte('-');
+                                    if (imm == -9223372036854775808) {
+                                        outBuf.AppendStr("9223372036854775808");
+                                    } else {
+                                        i64 pos = 0 -% imm;
+                                        if (pos >= 0) {
+                                            u64 mag = pos.ProvenTo<u64>();
+                                            outBuf.AppendU64(mag);
+                                        }
+                                    }
+                                } else {
+                                    u64 mag = imm.ProvenTo<u64>();
+                                    outBuf.AppendU64(mag);
+                                }
+                            } else if (ins.Op == LirOp.AddI64) {
+                                outBuf.AppendStr("add.i64");
+                            } else if (ins.Op == LirOp.SubI64) {
+                                outBuf.AppendStr("sub.i64");
+                            } else if (ins.Op == LirOp.MulI64) {
+                                outBuf.AppendStr("mul.i64");
+                            } else if (ins.Op == LirOp.Return) {
+                                outBuf.AppendStr("ret %");
+                                u32 src0 = ins.Src0;
+                                u64 src0Wide = src0.ProvenTo<u64>();
+                                outBuf.AppendU64(src0Wide);
+                            } else {
+                                outBuf.AppendStr("op");
+                            }
+                            outBuf.AppendByte('\n');
+                        }
+                        k = k +% 1;
+                    }
+                }
+                bi = bi +% 1;
+            }
+        }
+        fi = fi +% 1;
+    }
+}
+
+claim "STD-LIR-01: SoA SSA Low-Level IR is deterministic and zero-heap" {
+    verify policy(Std.Lir, Deterministic && NoDynamicGrowth);
+}

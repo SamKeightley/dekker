@@ -1,0 +1,107 @@
+//! `Std.Core.Math` — Checked, Clamping, Alignment & Bitwise Integer Helpers (`P7.1`).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Core.Math;
+
+/// Returns the smaller of two `u64` values.
+u64 MinU64(u64 a, u64 b) {
+    if (a < b) {
+        return a;
+    }
+
+    return b;
+}
+
+/// Returns the larger of two `u64` values.
+u64 MaxU64(u64 a, u64 b) {
+    if (a > b) {
+        return a;
+    }
+
+    return b;
+}
+
+/// Clamps `val` into the closed interval `[lo, hi]`.
+u64 ClampU64(u64 val, u64 lo, u64 hi) {
+    if (val < lo) {
+        return lo;
+    }
+    if (val > hi) {
+        return hi;
+    }
+
+    return val;
+}
+
+/// Returns `true` if `val` is a non-zero power of two.
+bool IsPowerOfTwoU64(u64 val) {
+    return val != 0 && (val & (val -% 1)) == 0;
+}
+
+/// Aligns `val` upward to a power-of-two `alignment`, returning `none` if
+/// `alignment` is not a power of two or the result would overflow `u64`.
+u64? AlignUpU64(u64 val, u64 alignment) {
+    if (!IsPowerOfTwoU64(alignment)) {
+        return none;
+    }
+
+    u64 mask = alignment -% 1;
+    if (val > u64.MaxValue -% mask) {
+        return none;
+    }
+
+    return (val +% mask) & (u64.MaxValue ^ mask);
+}
+
+/// Checked `u64` addition returning `none` on overflow.
+u64? CheckedAddU64(u64 a, u64 b) {
+    if (a > u64.MaxValue -% b) {
+        return none;
+    }
+
+    return a +% b;
+}
+
+/// Checked `u64` subtraction returning `none` on underflow.
+u64? CheckedSubU64(u64 a, u64 b) {
+    if (a < b) {
+        return none;
+    }
+
+    return a -% b;
+}
+
+/// Checked `u64` multiplication returning `none` on overflow.
+u64? CheckedMulU64(u64 a, u64 b) {
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    if (a > u64.MaxValue / b) {
+        return none;
+    }
+
+    return a *% b;
+}
+
+/// Computes the greatest common divisor of `a` and `b` via Euclid's algorithm.
+u64 GcdU64(u64 a, u64 b) {
+    u64 x = a;
+    u64 y = b;
+    while (y != 0) {
+        u64 rem = x % y;
+        x = y;
+        y = rem;
+    }
+
+    return x;
+}
+
+claim "STD-CORE-MATH-01: Checked integer math helpers are deterministic and zero-heap" {
+    verify policy(Std.Core.Math, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,156 @@
+//! `Std.Math.Dekker` — Exact Error-Free Floating-Point & Double-Double Arithmetic.
+//!
+//! Honors Theodorus Dekker's 1971 paper, *"A floating-point technique for extending
+//! the available precision"* (Numerische Mathematik 18, 224–242). Provides ~106 bits
+//! (~31 decimal digits) of significand precision in pure, deterministic, zero-heap
+//! Core Dekker with zero ambient capabilities.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Math.Dekker;
+
+/// Double-double number representing the exact unevaluated sum `Hi + Lo`
+/// with `|Lo| <= 0.5 * ulp(Hi)` (~106 bits of significand precision).
+struct F64x2 {
+    f64 Hi;
+    f64 Lo;
+}
+
+/// Veltkamp-Dekker 27-bit high/low mantissa split of a single IEEE-754 `f64`.
+struct SplitF64 {
+    f64 Hi;
+    f64 Lo;
+}
+
+/// Fixed-capacity SoA region holding `f64` samples for compensated summation.
+[Static]
+region DoubleDoubleSamples[256] {
+    f64 Value;
+}
+
+/// Promotes a single `f64` to an exact double-double `F64x2`.
+F64x2 F64x2From(f64 x) {
+    return F64x2 { Hi = x, Lo = 0.0 };
+}
+
+/// Returns the absolute value of `x`.
+f64 AbsF64(f64 x) {
+    if (x < 0.0) {
+        return -x;
+    }
+
+    return x;
+}
+
+/// Negates a double-double value exactly.
+F64x2 F64x2Neg(F64x2 a) {
+    return F64x2 { Hi = -a.Hi, Lo = -a.Lo };
+}
+
+/// Dekker's fast error-free sum assuming `|a| >= |b|`.
+///
+/// # Returns
+/// Exact pair `(s, err)` satisfying `s + err == a + b`.
+F64x2 QuickTwoSum(f64 a, f64 b) {
+    f64 s = a + b;
+    f64 errTerm = b - (s - a);
+    return F64x2 { Hi = s, Lo = errTerm };
+}
+
+/// Knuth-Moller branch-free error-free sum for arbitrary finite `f64` operands.
+///
+/// # Returns
+/// Exact pair `(s, err)` satisfying `s + err == a + b`.
+F64x2 TwoSum(f64 a, f64 b) {
+    f64 s = a + b;
+    f64 bb = s - a;
+    f64 errTerm = (a - (s - bb)) + (b - bb);
+    return F64x2 { Hi = s, Lo = errTerm };
+}
+
+/// Veltkamp-Dekker 27-bit mantissa splitter (`2^27 + 1 = 134217729.0`).
+SplitF64 VeltkampSplit(f64 a) {
+    f64 c = 134217729.0 * a;
+    f64 hi = c - (c - a);
+    f64 lo = a - hi;
+    return SplitF64 { Hi = hi, Lo = lo };
+}
+
+/// Dekker's (1971) exact error-free product `a * b == Hi + Lo` without FMA.
+F64x2 TwoProd(f64 a, f64 b) {
+    f64 p = a * b;
+    SplitF64 sa = VeltkampSplit(a);
+    SplitF64 sb = VeltkampSplit(b);
+    f64 saHi = sa.Hi;
+    f64 saLo = sa.Lo;
+    f64 sbHi = sb.Hi;
+    f64 sbLo = sb.Lo;
+    f64 errTerm = (((saHi * sbHi) - p) + (saHi * sbLo) + (saLo * sbHi)) + (saLo * sbLo);
+    return F64x2 { Hi = p, Lo = errTerm };
+}
+
+/// Accurate double-double addition (`a + b`) preserving ~106-bit significand precision.
+F64x2 F64x2Add(F64x2 a, F64x2 b) {
+    F64x2 s = TwoSum(a.Hi, b.Hi);
+    F64x2 t = TwoSum(a.Lo, b.Lo);
+    f64 sHi = s.Hi;
+    f64 sLo = s.Lo;
+    f64 tHi = t.Hi;
+    f64 tLo = t.Lo;
+    f64 midLo = sLo + tHi;
+    F64x2 norm1 = QuickTwoSum(sHi, midLo);
+    f64 n1Lo = norm1.Lo;
+    f64 tailLo = n1Lo + tLo;
+    return QuickTwoSum(norm1.Hi, tailLo);
+}
+
+/// Accurate double-double subtraction (`a - b`).
+F64x2 F64x2Sub(F64x2 a, F64x2 b) {
+    return F64x2Add(a, F64x2Neg(b));
+}
+
+/// Accurate double-double multiplication (`a * b`).
+F64x2 F64x2Mul(F64x2 a, F64x2 b) {
+    f64 aHi = a.Hi;
+    f64 aLo = a.Lo;
+    f64 bHi = b.Hi;
+    f64 bLo = b.Lo;
+    F64x2 p = TwoProd(aHi, bHi);
+    f64 pLo = p.Lo;
+    f64 cross = (aHi * bLo) + (aLo * bHi);
+    return QuickTwoSum(p.Hi, pLo + cross);
+}
+
+/// Accurate double-double division (`a / b`, requires `b.Hi != 0.0`).
+F64x2 F64x2Div(F64x2 a, F64x2 b) {
+    f64 aHi = a.Hi;
+    f64 bHi = b.Hi;
+    f64 q1 = aHi / bHi;
+    F64x2 r1 = F64x2Sub(a, F64x2Mul(b, F64x2From(q1)));
+    f64 r1Hi = r1.Hi;
+    f64 q2 = r1Hi / bHi;
+    F64x2 r2 = F64x2Sub(r1, F64x2Mul(b, F64x2From(q2)));
+    f64 r2Hi = r2.Hi;
+    f64 q3 = r2Hi / bHi;
+    F64x2 qSum = QuickTwoSum(q1, q2);
+    return F64x2Add(qSum, F64x2From(q3));
+}
+
+/// Dekker-compensated summation over all live rows in a `DoubleDoubleSamples` SoA region.
+F64x2 ExactRegionSum(in DoubleDoubleSamples samples) {
+    F64x2 acc = F64x2From(0.0);
+    foreach (var row in samples) {
+        acc = F64x2Add(acc, F64x2From(row.Value));
+    }
+
+    return acc;
+}
+
+claim "DEKKER-MATH-01: Error-free double-double arithmetic is deterministic and zero-heap" {
+    verify policy(Std.Math.Dekker, Deterministic && NoDynamicGrowth);
+}

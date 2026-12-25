@@ -1,0 +1,127 @@
+//! `Std.Formats.Cli` — Zero-Heap Deterministic CLI Flag & Argument Scanner (`P7.3b` / `#67`).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Formats.Cli;
+
+/// Flat SoA table of parsed `--flag` / `--key=value` / positional CLI arguments.
+[Static]
+region CliFlags[64] {
+    u32 KeyStart;
+    u32 KeyLen;
+    u32 ValStart;
+    u32 ValLen;
+    u8 HasVal;
+}
+
+bool CliSliceEq(str src, u32 start, u32 len, str expected) {
+    if (len != StrLen(expected)) {
+        return false;
+    }
+
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(src, start +% i) != StrByteAt(expected, i)) {
+            return false;
+        }
+        i = i +% 1;
+    }
+
+    return true;
+}
+
+/// Splits a whitespace-separated command line string into `CliFlags`.
+/// Recognizes `--flag`, `--key=value`, and positional arguments.
+u32 CliParseLine(str cmdLine, CliFlags outFlags) {
+    u32 n = StrLen(cmdLine);
+    u32 pos = 0;
+    u32 count = 0;
+
+    while (pos < n) {
+        while (pos < n && (StrByteAt(cmdLine, pos) == ' ' || StrByteAt(cmdLine, pos) == '\t')) {
+            pos = pos +% 1;
+        }
+        if (pos >= n) {
+            break;
+        }
+
+        u32 tokStart = pos;
+        while (pos < n && StrByteAt(cmdLine, pos) != ' ' && StrByteAt(cmdLine, pos) != '\t') {
+            pos = pos +% 1;
+        }
+        u32 tokEnd = pos;
+        u32 keyStart = tokStart;
+        if (
+            tokEnd >= tokStart +% 2
+            && StrByteAt(cmdLine, tokStart) == '-'
+            && StrByteAt(cmdLine, tokStart +% 1) == '-'
+        ) {
+            keyStart = tokStart +% 2;
+        }
+
+        u32 eqPos = keyStart;
+        bool hasEq = false;
+        while (eqPos < tokEnd) {
+            if (StrByteAt(cmdLine, eqPos) == '=') {
+                hasEq = true;
+                break;
+            }
+            eqPos = eqPos +% 1;
+        }
+
+        var id = outFlags.Spawn();
+        if (outFlags.TryGet(id, out var f)) {
+            if (hasEq) {
+                f.KeyStart = keyStart;
+                f.KeyLen = eqPos -% keyStart;
+                f.ValStart = eqPos +% 1;
+                f.ValLen = tokEnd -% (eqPos +% 1);
+                f.HasVal = 1;
+            } else {
+                f.KeyStart = keyStart;
+                f.KeyLen = tokEnd -% keyStart;
+                f.ValStart = 0;
+                f.ValLen = 0;
+                f.HasVal = 0;
+            }
+            count = count +% 1;
+        }
+    }
+
+    return count;
+}
+
+/// Returns `true` if flag `name` was present in `flags`.
+bool CliHasFlag(str cmdLine, in CliFlags flags, str name) {
+    foreach (var f in flags) {
+        if (CliSliceEq(cmdLine, f.KeyStart, f.KeyLen, name)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/// Returns `true` if `--name=expectedVal` was present in `flags`.
+bool CliFlagEquals(str cmdLine, in CliFlags flags, str name, str expectedVal) {
+    foreach (var f in flags) {
+        if (
+            f.HasVal == 1
+            && CliSliceEq(cmdLine, f.KeyStart, f.KeyLen, name)
+            && CliSliceEq(cmdLine, f.ValStart, f.ValLen, expectedVal)
+        ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+claim "STD-CLI-01: Bounded CLI parser is deterministic and zero-heap" {
+    verify policy(Std.Formats.Cli, Deterministic && NoDynamicGrowth);
+}

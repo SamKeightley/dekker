@@ -1,0 +1,75 @@
+//! Executable verification suite for `Std.Formats` (`Json`, `Toml`, `Cli`).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Formats.Verify;
+
+using Std.Formats.Cli;
+using Std.Formats.Json;
+using Std.Formats.Toml;
+
+i32 Main() {
+    PrintStr("=== Std.Formats Zero-Heap JSON / TOML / CLI Verification ===");
+
+    // 1. JSON tokenization, field lookup, and fail-closed error rejection
+    str jsonDoc = "{\"pkg\":\"dekker\",\"version\":2027,\"verified\":true}";
+    using var jToks = JsonTokens.Init();
+    var jRes = JsonTokenize(jsonDoc, jToks);
+    bool tokOk = false;
+    if (jRes is ok var tokCount) {
+        Assert(tokCount == 13);
+        tokOk = true;
+    }
+    Assert(tokOk);
+    Assert(jToks.LiveCount == 13);
+
+    u32? pkgSlotOpt = JsonFindFieldValueSlot(jsonDoc, jToks, "pkg");
+    bool pkgFound = false;
+    if (pkgSlotOpt is some var pkgSlot) {
+        if (jToks.TryGetAt(pkgSlot, out var pt)) {
+            Assert(pt.Kind == JsonTokKind.String);
+            Assert(JsonSliceEq(jsonDoc, pt.Start, pt.Len, "dekker"));
+            pkgFound = true;
+        }
+    }
+    Assert(pkgFound);
+
+    using var badToks = JsonTokens.Init();
+    var badJson = JsonTokenize("{\"unclosed\": [1, 2}", badToks);
+    bool badRejected = false;
+    if (badJson is err var jErr) {
+        Assert(jErr == JsonErr.UnbalancedNesting);
+        badRejected = true;
+    }
+    Assert(badRejected);
+
+    // 2. TOML section & key/value parsing
+    str tomlDoc = "[package]\nname = \"demo\"\nedition = \"2027\" # comment\n[policy]\ndeterministic = true\n";
+    using var tEntries = TomlEntries.Init();
+    u32 tCount = TomlParse(tomlDoc, tEntries);
+    Assert(tCount == 3);
+    Assert(TomlMatchesValue(tomlDoc, tEntries, "package", "name", "demo"));
+    Assert(TomlMatchesValue(tomlDoc, tEntries, "package", "edition", "2027"));
+    Assert(TomlMatchesValue(tomlDoc, tEntries, "policy", "deterministic", "true"));
+
+    // 3. CLI flag & key=value scanner
+    str cmd = "prove --mode=release --json ledger.dk";
+    using var flags = CliFlags.Init();
+    u32 fCount = CliParseLine(cmd, flags);
+    Assert(fCount == 4);
+    Assert(CliHasFlag(cmd, flags, "json"));
+    Assert(CliFlagEquals(cmd, flags, "mode", "release"));
+    Assert(!CliHasFlag(cmd, flags, "missing"));
+
+    PrintStr("[PASS] Std.Formats verified (Json, Toml, Cli)");
+    return 0;
+}
+
+claim "STD-FORMATS-VERIFY-01: Verification harness is deterministic and zero-heap" {
+    verify policy(Std.Formats.Verify, Deterministic && NoDynamicGrowth);
+}

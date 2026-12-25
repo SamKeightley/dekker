@@ -1,0 +1,130 @@
+//! `Std.Tensor` — Zero-Heap Fixed-Shape 2D Matrix & Contraction Library (`F19` / `P2.9c`, `#34`).
+//!
+//! Stores dense row-major 2D matrices in a flat `[Static] region TensorSlab[1_024]`
+//! with explicit shape descriptors (`Matrix2D`) and deterministic `EinsumMatMul`
+//! (`C[i, j] = sum_k A[i, k] * B[k, j]`), `MatrixTrace`, and `VectorDot`.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Tensor;
+
+/// Explicit tensor contraction error codes (fail-closed shape validation).
+enum TensorErr : u8 {
+    ShapeMismatch = 1,
+    OutOfBounds = 2,
+}
+
+/// Row-major matrix view referencing a slice `[BaseOffset .. BaseOffset + Rows * Cols)` inside `TensorSlab`.
+struct Matrix2D {
+    u32 BaseOffset;
+    u32 Rows;
+    u32 Cols;
+}
+
+/// Flat contiguous `f64` tensor storage slab (1,024 elements = 8 KiB).
+[Static]
+region TensorSlab[1_024] {
+    f64 Elem;
+}
+
+/// Pre-allocates `count` (`<= 1_024`) zeroed elements in `slab`.
+void TensorSlabReserve(TensorSlab slab, u32 count) {
+    u32 i = 0;
+    while (i < count && i < 1_024) {
+        var id = slab.Spawn();
+        if (slab.TryGet(id, out var row)) {
+            row.Elem = 0.0;
+        }
+        i = i +% 1;
+    }
+}
+
+/// Writes `val` to `(row, col)` of matrix `m` inside `slab`.
+void ! TensorErr MatrixSet(TensorSlab slab, Matrix2D m, u32 row, u32 col, f64 val) {
+    if (row >= m.Rows || col >= m.Cols) {
+        return err TensorErr.OutOfBounds;
+    }
+
+    u32 idx = m.BaseOffset +% (row *% m.Cols) +% col;
+    if (!slab.TryGetAt(idx, out var cell)) {
+        return err TensorErr.OutOfBounds;
+    }
+
+    cell.Elem = val;
+    return ok;
+}
+
+/// Reads `(row, col)` of matrix `m` inside `slab`.
+f64 ! TensorErr MatrixGet(in TensorSlab slab, Matrix2D m, u32 row, u32 col) {
+    if (row >= m.Rows || col >= m.Cols) {
+        return err TensorErr.OutOfBounds;
+    }
+
+    u32 idx = m.BaseOffset +% (row *% m.Cols) +% col;
+    if (!slab.TryGetAt(idx, out var cell)) {
+        return err TensorErr.OutOfBounds;
+    }
+
+    return ok cell.Elem;
+}
+
+/// Deterministic tensor contraction `einsum("ik,kj->ij", A, B) -> C`.
+/// Fails closed with `TensorErr.ShapeMismatch` if dimensions disagree.
+void ! TensorErr EinsumMatMul(
+    in TensorSlab srcA,
+    Matrix2D a,
+    in TensorSlab srcB,
+    Matrix2D b,
+    TensorSlab dstC,
+    Matrix2D c,
+) {
+    if (a.Cols != b.Rows || c.Rows != a.Rows || c.Cols != b.Cols) {
+        return err TensorErr.ShapeMismatch;
+    }
+
+    u32 i = 0;
+    while (i < a.Rows) {
+        u32 j = 0;
+        while (j < b.Cols) {
+            f64 acc = 0.0;
+            u32 k = 0;
+            while (k < a.Cols) {
+                f64 av = MatrixGet(srcA, a, i, k)?;
+                f64 bv = MatrixGet(srcB, b, k, j)?;
+                acc = acc + (av * bv);
+                k = k +% 1;
+            }
+            MatrixSet(dstC, c, i, j, acc)?;
+            j = j +% 1;
+        }
+        i = i +% 1;
+    }
+
+    return ok;
+}
+
+/// Computes the trace `sum_i M[i, i]` of a square matrix (`TensorErr.ShapeMismatch` if non-square).
+f64 ! TensorErr MatrixTrace(in TensorSlab slab, Matrix2D m) {
+    if (m.Rows != m.Cols) {
+        return err TensorErr.ShapeMismatch;
+    }
+
+    f64 acc = 0.0;
+    u32 i = 0;
+    while (i < m.Rows) {
+        f64 diag = MatrixGet(slab, m, i, i)?;
+        acc = acc + diag;
+        i = i +% 1;
+    }
+
+    return ok acc;
+}
+
+claim "STD-TENSOR-01: Fixed-shape tensor contractions are deterministic and zero-heap" {
+    verify policy(Std.Tensor, Deterministic && NoDynamicGrowth);
+}

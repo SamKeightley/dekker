@@ -1,0 +1,182 @@
+//! `Std.Core.TextBuf` — Zero-Heap Arena Text Formatting & ASCII Utilities (`P7.1`).
+//!
+//! Provides deterministic, bounded, allocation-free formatting and scanning
+//! helpers operating directly on `str` and lexical `Arena.Scratch` buffers.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Core.TextBuf;
+
+/// Returns `true` if `ch` is an ASCII decimal digit (`'0'`..`'9'`).
+bool IsAsciiDigit(u8 ch) {
+    return ch >= '0' && ch <= '9';
+}
+
+/// Returns `true` if `ch` is an ASCII uppercase letter (`'A'`..`'Z'`).
+bool IsAsciiUpper(u8 ch) {
+    return ch >= 'A' && ch <= 'Z';
+}
+
+/// Returns `true` if `ch` is an ASCII lowercase letter (`'a'`..`'z'`).
+bool IsAsciiLower(u8 ch) {
+    return ch >= 'a' && ch <= 'z';
+}
+
+/// Returns `true` if `ch` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`).
+bool IsAsciiWhitespace(u8 ch) {
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+}
+
+/// Returns `true` if `text` begins with `prefix`.
+bool StrStartsWith(str text, str prefix) {
+    u32 tLen = StrLen(text);
+    u32 pLen = StrLen(prefix);
+    if (pLen > tLen) {
+        return false;
+    }
+
+    u32 i = 0;
+    while (i < pLen) {
+        if (StrByteAt(text, i) != StrByteAt(prefix, i)) {
+            return false;
+        }
+        i = i +% 1;
+    }
+
+    return true;
+}
+
+/// Returns `true` if `text` ends with `suffix`.
+bool StrEndsWith(str text, str suffix) {
+    u32 tLen = StrLen(text);
+    u32 sLen = StrLen(suffix);
+    if (sLen > tLen) {
+        return false;
+    }
+
+    u32 base = tLen -% sLen;
+    u32 i = 0;
+    while (i < sLen) {
+        if (StrByteAt(text, base +% i) != StrByteAt(suffix, i)) {
+            return false;
+        }
+        i = i +% 1;
+    }
+
+    return true;
+}
+
+/// Returns the first byte index of `needle` in `text`, or `none` if absent.
+u32? StrFindByte(str text, u8 needle) {
+    u32 len = StrLen(text);
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(text, i) == needle) {
+            return i;
+        }
+        i = i +% 1;
+    }
+
+    return none;
+}
+
+/// Parses an unsigned base-10 integer from `text`, returning `none` on empty,
+/// non-digit, or overflowing input.
+u64? ParseU64Decimal(str text) {
+    u32 len = StrLen(text);
+    if (len == 0) {
+        return none;
+    }
+
+    u64 acc = 0;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(text, i);
+        if (!IsAsciiDigit(ch)) {
+            return none;
+        }
+        u8 d = ch -% '0';
+        u64 digit = d.ProvenTo<u64>();
+        if (acc > (u64.MaxValue -% digit) / 10) {
+            return none;
+        }
+        acc = (acc *% 10) +% digit;
+        i = i +% 1;
+    }
+
+    return acc;
+}
+
+/// Appends a signed 64-bit integer in decimal into `buf`.
+void AppendI64(Arena buf, i64 val) {
+    if (val < 0) {
+        if (val < -9_223_372_036_854_775_807) {
+            buf.AppendStr("-9223372036854775808");
+            return;
+        }
+        buf.AppendByte('-');
+        i64 pos = -val;
+        if (pos >= 0) {
+            u64 mag = pos.ProvenTo<u64>();
+            buf.AppendU64(mag);
+        }
+    } else {
+        u64 mag = val.ProvenTo<u64>();
+        buf.AppendU64(mag);
+    }
+}
+
+/// Appends a `bool` (`"true"` or `"false"`) into `buf`.
+void AppendBool(Arena buf, bool val) {
+    if (val) {
+        buf.AppendStr("true");
+    } else {
+        buf.AppendStr("false");
+    }
+}
+
+/// Appends a lower-case hexadecimal representation of `val` (`0x...`) into `buf`.
+void AppendHexU64(Arena buf, u64 val) {
+    buf.AppendStr("0x");
+    if (val == 0) {
+        buf.AppendByte('0');
+        return;
+    }
+
+    u64 shift = 60;
+    bool started = false;
+    u8 zeroCh = '0';
+    u8 aCh = 'a';
+    while (true) {
+        u32 nib = ((val >> shift) & 15).ClampTo<u32>();
+        if (nib != 0 || started || shift == 0) {
+            started = true;
+            if (nib < 10) {
+                buf.AppendByte((zeroCh.ProvenTo<u32>() +% nib).ClampTo<u8>());
+            } else {
+                buf.AppendByte((aCh.ProvenTo<u32>() +% (nib -% 10)).ClampTo<u8>());
+            }
+        }
+        if (shift == 0) {
+            break;
+        }
+        shift = shift -% 4;
+    }
+}
+
+/// Appends `"key=value"` followed by `'\n'` into `buf`.
+void AppendKeyValueU64(Arena buf, str key, u64 val) {
+    buf.AppendStr(key);
+    buf.AppendByte('=');
+    buf.AppendU64(val);
+    buf.AppendByte('\n');
+}
+
+claim "STD-CORE-TEXTBUF-01: TextBuf utilities are deterministic and zero-heap" {
+    verify policy(Std.Core.TextBuf, Deterministic && NoDynamicGrowth);
+}

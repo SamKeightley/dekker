@@ -1,0 +1,97 @@
+//! `Std.Core.Bytes` — Bounded Big/Little-Endian Codecs & Deterministic Checksums (`P7.1`).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Core.Bytes;
+
+/// Appends a little-endian `u32` to `buf`.
+void PutLeU32(Arena buf, u32 val) {
+    buf.AppendByte((val & 255).ClampTo<u8>());
+    buf.AppendByte(((val >> 8) & 255).ClampTo<u8>());
+    buf.AppendByte(((val >> 16) & 255).ClampTo<u8>());
+    buf.AppendByte(((val >> 24) & 255).ClampTo<u8>());
+}
+
+/// Appends a big-endian `u32` to `buf`.
+void PutBeU32(Arena buf, u32 val) {
+    buf.AppendByte(((val >> 24) & 255).ClampTo<u8>());
+    buf.AppendByte(((val >> 16) & 255).ClampTo<u8>());
+    buf.AppendByte(((val >> 8) & 255).ClampTo<u8>());
+    buf.AppendByte((val & 255).ClampTo<u8>());
+}
+
+/// Bounds-checked little-endian `u32` read from `buf` at `off`, or `none` if out of range.
+u32? GetLeU32(in Arena buf, u32 off) {
+    if (off > buf.UsedBytes || buf.UsedBytes -% off < 4) {
+        return none;
+    }
+
+    u8 r0 = buf.ByteAt(off);
+    u8 r1 = buf.ByteAt(off +% 1);
+    u8 r2 = buf.ByteAt(off +% 2);
+    u8 r3 = buf.ByteAt(off +% 3);
+    u32 b0 = r0.ProvenTo<u32>();
+    u32 b1 = r1.ProvenTo<u32>();
+    u32 b2 = r2.ProvenTo<u32>();
+    u32 b3 = r3.ProvenTo<u32>();
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+/// Bounds-checked big-endian `u32` read from `buf` at `off`, or `none` if out of range.
+u32? GetBeU32(in Arena buf, u32 off) {
+    if (off > buf.UsedBytes || buf.UsedBytes -% off < 4) {
+        return none;
+    }
+
+    u8 r0 = buf.ByteAt(off);
+    u8 r1 = buf.ByteAt(off +% 1);
+    u8 r2 = buf.ByteAt(off +% 2);
+    u8 r3 = buf.ByteAt(off +% 3);
+    u32 b0 = r0.ProvenTo<u32>();
+    u32 b1 = r1.ProvenTo<u32>();
+    u32 b2 = r2.ProvenTo<u32>();
+    u32 b3 = r3.ProvenTo<u32>();
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+}
+
+/// Constant-time byte-range equality over two arenas (`len` bytes starting at `offA`/`offB`).
+bool CtBytesEq(in Arena a, u32 offA, in Arena b, u32 offB, u32 len) {
+    if (offA > a.UsedBytes || a.UsedBytes -% offA < len) {
+        return false;
+    }
+    if (offB > b.UsedBytes || b.UsedBytes -% offB < len) {
+        return false;
+    }
+
+    u8 diff = 0;
+    u32 i = 0;
+    while (i < len) {
+        diff = diff | (a.ByteAt(offA +% i) ^ b.ByteAt(offB +% i));
+        i = i +% 1;
+    }
+
+    return diff == 0;
+}
+
+/// Deterministic 64-bit FNV-1a digest over `[start, start + len)` of `buf`.
+u64 Fnv1a64(in Arena buf, u32 start, u32 len) {
+    u64 hash = 14_695_981_039_346_656_037;
+    u32 i = 0;
+    while (i < len) {
+        u8 raw = buf.ByteAt(start +% i);
+        u64 b = raw.ProvenTo<u64>();
+        hash = (hash ^ b) *% 1_099_511_628_211;
+        i = i +% 1;
+    }
+
+    return hash;
+}
+
+claim "STD-CORE-BYTES-01: Bounded byte codecs are deterministic and zero-heap" {
+    verify policy(Std.Core.Bytes, Deterministic && NoDynamicGrowth);
+}

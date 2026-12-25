@@ -1,0 +1,444 @@
+//! `Std.Collections` — Canonical Zero-Heap SoA Data Structures (`R089`).
+//!
+//! Provides fixed-capacity, guard-paged Struct-of-Arrays (SoA) data structures
+//! implemented in pure, deterministic Core Dekker with zero `malloc` and zero
+//! ambient capabilities:
+//! - `RingU64`: bounded FIFO circular queue
+//! - `HashMapU64`: power-of-two linear-probing key/value map
+//! - `MinHeapU64`: binary min-priority queue
+//! - `GraphNodes` / `GraphEdges`: flat relational directed graph with reachability
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Collections;
+
+/// Metadata state for a single `RingU64` queue instance.
+[Static]
+region RingMeta[16] {
+    u32 Head;
+    u32 Tail;
+    u32 Count;
+    u32 Cap;
+}
+
+/// Contiguous circular buffer storage for `RingU64` (256-slot power-of-two ring).
+[Static]
+region RingSlots[256] {
+    u64 Value;
+}
+
+/// Open-addressed 256-bucket linear-probing hash table (`u64 -> u64`).
+/// State: `0 = empty`, `1 = occupied`, `2 = tombstone`.
+[Static]
+region HashMapBuckets[256] {
+    u64 Key;
+    u64 Value;
+    u8 State;
+}
+
+/// Binary min-heap element slab (256 entries, 0-indexed binary tree).
+[Static]
+region MinHeapItems[256] {
+    u64 Priority;
+    u64 Payload;
+}
+
+/// Single-slot size header for `MinHeapItems`.
+[Static]
+region MinHeapMeta[16] {
+    u32 Len;
+}
+
+/// Flat relational graph vertex slab.
+[Static]
+region GraphNodes[256] {
+    u64 Label;
+    u8 Visited;
+}
+
+/// Flat relational directed edge slab referencing `GraphNodes` by epoch handle.
+[Static]
+region GraphEdges[1_024] {
+    Id<GraphNodes> FromNode;
+    Id<GraphNodes> ToNode;
+    u64 Weight;
+}
+
+/// Initializes a 256-slot `RingU64` circular buffer.
+void RingInit(RingMeta meta, RingSlots slots) {
+    var mId = meta.Spawn();
+    if (meta.TryGet(mId, out var m)) {
+        m.Head = 0;
+        m.Tail = 0;
+        m.Count = 0;
+        m.Cap = 256;
+    }
+
+    u32 i = 0;
+    while (i < 256) {
+        var sId = slots.Spawn();
+        if (slots.TryGet(sId, out var s)) {
+            s.Value = 0;
+        }
+        i = i +% 1;
+    }
+}
+
+/// Enqueues `value` into the bounded circular queue; returns `false` when full.
+bool RingPush(RingMeta meta, RingSlots slots, u64 value) {
+    if (!meta.TryGetAt(0, out var m)) {
+        return false;
+    }
+    if (m.Count >= m.Cap) {
+        return false;
+    }
+    if (!slots.TryGetAt(m.Tail, out var entry)) {
+        return false;
+    }
+
+    entry.Value = value;
+    m.Tail = (m.Tail +% 1) & 255;
+    m.Count = m.Count +% 1;
+    return true;
+}
+
+/// Dequeues the oldest element from the circular queue, or `none` if empty.
+u64? RingPop(RingMeta meta, in RingSlots slots) {
+    if (!meta.TryGetAt(0, out var m)) {
+        return none;
+    }
+    if (m.Count == 0) {
+        return none;
+    }
+    if (!slots.TryGetAt(m.Head, out var entry)) {
+        return none;
+    }
+
+    u64 outVal = entry.Value;
+    m.Head = (m.Head +% 1) & 255;
+    m.Count = m.Count -% 1;
+    return outVal;
+}
+
+/// Pre-allocates all 256 buckets of a `HashMapBuckets` table to the empty state.
+void HashMapInit(HashMapBuckets table) {
+    u32 i = 0;
+    while (i < 256) {
+        var id = table.Spawn();
+        if (table.TryGet(id, out var b)) {
+            b.Key = 0;
+            b.Value = 0;
+            b.State = 0;
+        }
+        i = i +% 1;
+    }
+}
+
+/// SplitMix64-inspired deterministic hash returning a bucket index in `[0, 256)`.
+u32 HashBucketIndex(u64 key) {
+    u64 mixed = (key ^ (key / 65536)) *% 2654435761;
+    return (mixed & 255).ClampTo<u32>();
+}
+
+/// Inserts or updates `(key, value)` in `HashMapBuckets`; returns `false` if full.
+bool HashMapPut(HashMapBuckets table, u64 key, u64 value) {
+    u32 start = HashBucketIndex(key);
+    u32 firstTomb = 256;
+    u32 step = 0;
+    while (step < 256) {
+        u32 idx = (start +% step) & 255;
+        if (table.TryGetAt(idx, out var b)) {
+            if (b.State == 1 && b.Key == key) {
+                b.Value = value;
+                return true;
+            }
+            if (b.State == 2 && firstTomb == 256) {
+                firstTomb = idx;
+            }
+            if (b.State == 0) {
+                u32 target = idx;
+                if (firstTomb < 256) {
+                    target = firstTomb;
+                }
+                if (table.TryGetAt(target, out var dst)) {
+                    dst.Key = key;
+                    dst.Value = value;
+                    dst.State = 1;
+                    return true;
+                }
+                return false;
+            }
+        }
+        step = step +% 1;
+    }
+
+    if (firstTomb < 256) {
+        if (table.TryGetAt(firstTomb, out var dst)) {
+            dst.Key = key;
+            dst.Value = value;
+            dst.State = 1;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/// Looks up `key` in `HashMapBuckets`, returning `none` if absent.
+u64? HashMapGet(in HashMapBuckets table, u64 key) {
+    u32 start = HashBucketIndex(key);
+    u32 step = 0;
+    while (step < 256) {
+        u32 idx = (start +% step) & 255;
+        if (table.TryGetAt(idx, out var b)) {
+            if (b.State == 0) {
+                return none;
+            }
+            if (b.State == 1 && b.Key == key) {
+                return b.Value;
+            }
+        }
+
+        step = step +% 1;
+    }
+
+    return none;
+}
+
+/// Removes `key` from `HashMapBuckets` using a tombstone; returns `true` if removed.
+bool HashMapRemove(HashMapBuckets table, u64 key) {
+    u32 start = HashBucketIndex(key);
+    u32 step = 0;
+    while (step < 256) {
+        u32 idx = (start +% step) & 255;
+        if (table.TryGetAt(idx, out var b)) {
+            if (b.State == 0) {
+                return false;
+            }
+            if (b.State == 1 && b.Key == key) {
+                b.State = 2;
+                return true;
+            }
+        }
+        step = step +% 1;
+    }
+
+    return false;
+}
+
+/// Initializes a 256-entry binary min-heap.
+void MinHeapInit(MinHeapMeta meta, MinHeapItems items) {
+    var mId = meta.Spawn();
+    if (meta.TryGet(mId, out var m)) {
+        m.Len = 0;
+    }
+
+    u32 i = 0;
+    while (i < 256) {
+        var sId = items.Spawn();
+        if (items.TryGet(sId, out var item)) {
+            item.Priority = 0;
+            item.Payload = 0;
+        }
+        i = i +% 1;
+    }
+}
+
+/// Pushes `(priority, payload)` into `MinHeapItems`; returns `false` when full.
+bool MinHeapPush(MinHeapMeta meta, MinHeapItems items, u64 priority, u64 payload) {
+    if (!meta.TryGetAt(0, out var m)) {
+        return false;
+    }
+    if (m.Len >= 256) {
+        return false;
+    }
+
+    u32 idx = m.Len;
+    m.Len = m.Len +% 1;
+    if (items.TryGetAt(idx, out var leaf)) {
+        leaf.Priority = priority;
+        leaf.Payload = payload;
+    }
+
+    while (idx > 0) {
+        u32 parent = (idx -% 1) / 2;
+        u64 curPrio = 0;
+        u64 curPay = 0;
+        u64 parPrio = 0;
+        u64 parPay = 0;
+        if (items.TryGetAt(idx, out var c)) {
+            curPrio = c.Priority;
+            curPay = c.Payload;
+        }
+
+        if (items.TryGetAt(parent, out var p)) {
+            parPrio = p.Priority;
+            parPay = p.Payload;
+        }
+
+        if (curPrio >= parPrio) {
+            break;
+        }
+        if (items.TryGetAt(idx, out var cDst)) {
+            cDst.Priority = parPrio;
+            cDst.Payload = parPay;
+        }
+        if (items.TryGetAt(parent, out var pDst)) {
+            pDst.Priority = curPrio;
+            pDst.Payload = curPay;
+        }
+        idx = parent;
+    }
+
+    return true;
+}
+
+/// Pops the payload with minimum `Priority` from `MinHeapItems`, or `none` if empty.
+u64? MinHeapPop(MinHeapMeta meta, MinHeapItems items) {
+    if (!meta.TryGetAt(0, out var m)) {
+        return none;
+    }
+    if (m.Len == 0) {
+        return none;
+    }
+
+    u64 minPayload = 0;
+    if (items.TryGetAt(0, out var root)) {
+        minPayload = root.Payload;
+    }
+
+    u32 lastIdx = m.Len -% 1;
+    m.Len = lastIdx;
+    if (lastIdx == 0) {
+        return minPayload;
+    }
+
+    u64 tailPrio = 0;
+    u64 tailPay = 0;
+    if (items.TryGetAt(lastIdx, out var tail)) {
+        tailPrio = tail.Priority;
+        tailPay = tail.Payload;
+    }
+
+    if (items.TryGetAt(0, out var rootDst)) {
+        rootDst.Priority = tailPrio;
+        rootDst.Payload = tailPay;
+    }
+
+    u32 idx = 0;
+    while (idx < lastIdx) {
+        u32 left = (idx *% 2) +% 1;
+        u32 right = left +% 1;
+        if (left >= lastIdx) {
+            break;
+        }
+
+        u32 smallest = idx;
+        u64 bestPrio = 0;
+        if (items.TryGetAt(idx, out var cur)) {
+            bestPrio = cur.Priority;
+        }
+
+        if (items.TryGetAt(left, out var l)) {
+            if (l.Priority < bestPrio) {
+                smallest = left;
+                bestPrio = l.Priority;
+            }
+        }
+
+        if (right < lastIdx) {
+            if (items.TryGetAt(right, out var r)) {
+                if (r.Priority < bestPrio) {
+                    smallest = right;
+                }
+            }
+        }
+        if (smallest == idx) {
+            break;
+        }
+
+        u64 aPrio = 0;
+        u64 aPay = 0;
+        u64 bPrio = 0;
+        u64 bPay = 0;
+        if (items.TryGetAt(idx, out var a)) {
+            aPrio = a.Priority;
+            aPay = a.Payload;
+        }
+
+        if (items.TryGetAt(smallest, out var b)) {
+            bPrio = b.Priority;
+            bPay = b.Payload;
+        }
+
+        if (items.TryGetAt(idx, out var aDst)) {
+            aDst.Priority = bPrio;
+            aDst.Payload = bPay;
+        }
+        if (items.TryGetAt(smallest, out var bDst)) {
+            bDst.Priority = aPrio;
+            bDst.Payload = aPay;
+        }
+        idx = smallest;
+    }
+
+    return minPayload;
+}
+
+/// Computes directed reachability from `start` to `goal` over `(GraphNodes, GraphEdges)`
+/// using fixed-iteration relaxation with zero dynamic allocation.
+bool GraphIsReachable(
+    GraphNodes nodes,
+    in GraphEdges edges,
+    Id<GraphNodes> start,
+    Id<GraphNodes> goal,
+) {
+    foreach (var n in nodes) {
+        n.Visited = 0;
+    }
+    if (nodes.TryGet(start, out var s)) {
+        s.Visited = 1;
+    } else {
+        return false;
+    }
+
+    u32 pass = 0;
+    while (pass < nodes.LiveCount) {
+        bool changed = false;
+        foreach (var e in edges) {
+            bool fromVis = false;
+            if (nodes.TryGet(e.FromNode, out var src)) {
+                if (src.Visited == 1) {
+                    fromVis = true;
+                }
+            }
+            if (fromVis) {
+                if (nodes.TryGet(e.ToNode, out var dst)) {
+                    if (dst.Visited == 0) {
+                        dst.Visited = 1;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if (!changed) {
+            break;
+        }
+        pass = pass +% 1;
+    }
+
+    if (nodes.TryGet(goal, out var g)) {
+        return g.Visited == 1;
+    }
+
+    return false;
+}
+
+claim "STD-COLLECTIONS-01: Canonical SoA collections are deterministic and zero-heap" {
+    verify policy(Std.Collections, Deterministic && NoDynamicGrowth);
+}

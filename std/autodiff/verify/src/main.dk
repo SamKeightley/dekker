@@ -1,0 +1,100 @@
+//! Executable verification suite for `Std.AutoDiff` (`F14`) & `Std.Tensor` (`F19`).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.AutoDiff.Verify;
+
+using Std.AutoDiff;
+using Std.Tensor;
+
+void ! TensorErr VerifyMatrices() {
+    using var aSlab = TensorSlab.Init();
+    using var bSlab = TensorSlab.Init();
+    using var cSlab = TensorSlab.Init();
+    TensorSlabReserve(aSlab, 16);
+    TensorSlabReserve(bSlab, 16);
+    TensorSlabReserve(cSlab, 16);
+
+    Matrix2D a = Matrix2D { BaseOffset = 0, Rows = 2, Cols = 2 };
+    Matrix2D b = Matrix2D { BaseOffset = 0, Rows = 2, Cols = 2 };
+    Matrix2D c = Matrix2D { BaseOffset = 0, Rows = 2, Cols = 2 };
+
+    // A = [[1, 2], [3, 4]], B = [[2, 0], [1, 2]] -> C = [[4, 4], [10, 8]], Trace(C) = 12
+    MatrixSet(aSlab, a, 0, 0, 1.0)?;
+    MatrixSet(aSlab, a, 0, 1, 2.0)?;
+    MatrixSet(aSlab, a, 1, 0, 3.0)?;
+    MatrixSet(aSlab, a, 1, 1, 4.0)?;
+
+    MatrixSet(bSlab, b, 0, 0, 2.0)?;
+    MatrixSet(bSlab, b, 0, 1, 0.0)?;
+    MatrixSet(bSlab, b, 1, 0, 1.0)?;
+    MatrixSet(bSlab, b, 1, 1, 2.0)?;
+
+    EinsumMatMul(aSlab, a, bSlab, b, cSlab, c)?;
+    f64 c00 = MatrixGet(cSlab, c, 0, 0)?;
+    f64 c10 = MatrixGet(cSlab, c, 1, 0)?;
+    f64 tr = MatrixTrace(cSlab, c)?;
+    Assert(DualAbs(c00 - 4.0) < 0.000001);
+    Assert(DualAbs(c10 - 10.0) < 0.000001);
+    Assert(DualAbs(tr - 12.0) < 0.000001);
+
+    // Shape mismatch fails closed
+    Matrix2D bad = Matrix2D { BaseOffset = 0, Rows = 3, Cols = 3 };
+    var mismatch = EinsumMatMul(aSlab, a, bSlab, bad, cSlab, c);
+    bool gotMismatch = false;
+    if (mismatch is err var errCode) {
+        Assert(errCode == TensorErr.ShapeMismatch);
+        gotMismatch = true;
+    }
+    Assert(gotMismatch);
+    return ok;
+}
+
+i32 Main() {
+    PrintStr("=== Std.AutoDiff (F14) & Std.Tensor (F19) Verification ===");
+
+    // 1. Quotient rule: f(x) = (x^2 + 3x + 2) / (x + 1) = x + 2 -> f(4) = 6, f'(4) = 1
+    DualF64 x = DualVar(4.0);
+    DualF64 num = DualAdd(DualAdd(DualMul(x, x), DualMul(DualConst(3.0), x)), DualConst(2.0));
+    DualF64 den = DualAdd(x, DualConst(1.0));
+    DualF64 res = DualDiv(num, den);
+    Assert(DualAbs(res.Val - 6.0) < 0.000000001);
+    Assert(DualAbs(res.Deriv - 1.0) < 0.000000001);
+
+    // 2. Newton-Raphson sqrt(9) = 3.0 via DualF64
+    f64 root = NewtonSqrtF64(9.0, 1.0, 6);
+    Assert(DualAbs(root - 3.0) < 0.000000001);
+
+    // 3. Columnar SoA gradient sweep: f(x) = 2x^2 + 3x + 1 at x=5 -> val=66, deriv=23
+    using var cols = DualColumns.Init();
+    var id = cols.Spawn();
+    if (cols.TryGet(id, out var row)) {
+        row.Primal = 5.0;
+        row.Tangent = 1.0;
+    }
+    DiffSweepQuadratic(cols, 2.0, 3.0, 1.0);
+    if (cols.TryGet(id, out var after)) {
+        Assert(DualAbs(after.Primal - 66.0) < 0.000001);
+        Assert(DualAbs(after.Tangent - 23.0) < 0.000001);
+    }
+
+    // 4. Einsum 2D matrix contraction & trace
+    var mRes = VerifyMatrices();
+    bool matricesOk = false;
+    if (mRes is ok) {
+        matricesOk = true;
+    }
+    Assert(matricesOk);
+
+    PrintStr("[PASS] Std.AutoDiff & Std.Tensor verified!");
+    return 0;
+}
+
+claim "STD-AUTODIFF-VERIFY-01: Verification harness is deterministic and zero-heap" {
+    verify policy(Std.AutoDiff.Verify, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,57 @@
+//! Executable verification suite for `Std.Lir` SoA SSA Low-Level IR (`P5.1`).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Lir.Verify;
+
+using Std.Lir;
+
+void ! LirVerifyErr BuildAndVerify() {
+    using var text = Text.Init();
+    using var fns = LirFns.Init();
+    using var blocks = LirBlocks.Init();
+    using var insts = LirInsts.Init();
+
+    var fnName = text.Intern("Compute42");
+    u32 f0 = LirAddFn(fns, fnName, 0, 0)?;
+    u32 bb0 = LirAddBlock(fns, blocks, f0, 0)?;
+
+    // %0 = const.i64 6; %1 = const.i64 7; %2 = mul.i64 %0, %1; ret %2
+    u32 v0 = LirEmitInst(blocks, insts, bb0, LirOp.ConstI64, u32.MaxValue, u32.MaxValue, 6)?;
+    u32 v1 = LirEmitInst(blocks, insts, bb0, LirOp.ConstI64, u32.MaxValue, u32.MaxValue, 7)?;
+    u32 v2 = LirEmitInst(blocks, insts, bb0, LirOp.MulI64, v0, v1, 0)?;
+    var retInst = LirEmitInst(blocks, insts, bb0, LirOp.Return, v2, u32.MaxValue, 0)?;
+    Assert(retInst == 3);
+
+    LirVerifyModule(fns, blocks, insts)?;
+
+    u32 folded = LirFoldConstants(insts);
+    Assert(folded == 1);
+    if (insts.TryGetAt(v2, out var ins2)) {
+        Assert(ins2.Op == LirOp.ConstI64);
+        Assert(ins2.Imm == 42);
+    }
+
+    using var dump = Arena.Scratch(2.KB);
+    LirDumpText(fns, blocks, insts, text, dump);
+    Assert(dump.UsedBytes > 0);
+    PrintStr(dump.AsStr());
+    return ok;
+}
+
+i32 Main() {
+    PrintStr("=== Std.Lir SoA SSA Low-Level IR Verification (P5.1) ===");
+    var res = BuildAndVerify();
+    Assert(res is ok);
+    PrintStr("[PASS] Std.Lir SSA builder, verifier, constant folder & textual dump verified!");
+    return 0;
+}
+
+claim "STD-LIR-VERIFY-01: Verification harness is deterministic and zero-heap" {
+    verify policy(Std.Lir.Verify, Deterministic && NoDynamicGrowth);
+}

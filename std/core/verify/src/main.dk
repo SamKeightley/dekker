@@ -1,0 +1,74 @@
+//! Executable verification suite for `Std.Core` (`TextBuf`, `Math`, `Bytes`).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Core.Verify;
+
+using Std.Core.Bytes;
+using Std.Core.Math;
+using Std.Core.TextBuf;
+
+i32 Main() {
+    PrintStr("=== Std.Core Zero-Heap Everyday Primitives Verification ===");
+
+    // 1. TextBuf parsing & formatting
+    Assert(IsAsciiDigit('7'));
+    Assert(!IsAsciiDigit('a'));
+    Assert(StrStartsWith("dekker_region", "dekker_"));
+    Assert(StrEndsWith("dekker_region", "region"));
+    Assert((StrFindByte("hello=world", '=') ?? 999) == 5);
+    Assert((ParseU64Decimal("42019") ?? 0) == 42_019);
+    Assert((ParseU64Decimal("12x") ?? 777) == 777);
+
+    using var buf = Arena.Scratch(1.KB);
+    AppendHexU64(buf, 48_879);
+    Assert(StrEq(buf.AsStr(), "0xbeef"));
+
+    buf.Reset();
+    AppendKeyValueU64(buf, "slots", 64);
+    Assert(StrEq(buf.AsStr(), "slots=64\n"));
+
+    buf.Reset();
+    AppendI64(buf, -42);
+    Assert(StrEq(buf.AsStr(), "-42"));
+
+    buf.Reset();
+    AppendI64(buf, -9_223_372_036_854_775_807 - 1);
+    Assert(StrEq(buf.AsStr(), "-9223372036854775808"));
+
+    // 2. Checked math & alignment
+    Assert(ClampU64(500, 10, 100) == 100);
+    Assert(IsPowerOfTwoU64(64));
+    Assert(!IsPowerOfTwoU64(48));
+    Assert((AlignUpU64(65, 64) ?? 0) == 128);
+    Assert((AlignUpU64(64, 3) ?? 999) == 999);
+    Assert((CheckedAddU64(u64.MaxValue, 1) ?? 777) == 777);
+    Assert((CheckedSubU64(5, 10) ?? 777) == 777);
+    Assert((CheckedMulU64(12, 34) ?? 0) == 408);
+    Assert(GcdU64(48, 18) == 6);
+
+    // 3. Bounded endian codecs & constant-time byte compare
+    using var a = Arena.Scratch(1.KB);
+    using var b = Arena.Scratch(1.KB);
+    PutLeU32(a, 305_419_896);
+    PutBeU32(a, 305_419_896);
+    PutLeU32(b, 305_419_896);
+    PutBeU32(b, 305_419_896);
+    Assert((GetLeU32(a, 0) ?? 0) == 305_419_896);
+    Assert((GetBeU32(a, 4) ?? 0) == 305_419_896);
+    Assert((GetBeU32(a, 6) ?? 999) == 999);
+    Assert(CtBytesEq(a, 0, b, 0, 8));
+    Assert(Fnv1a64(a, 0, 8) == Fnv1a64(b, 0, 8));
+
+    PrintStr("[PASS] Std.Core verified (TextBuf, Math, Bytes)");
+    return 0;
+}
+
+claim "STD-CORE-VERIFY-01: Verification harness is deterministic and zero-heap" {
+    verify policy(Std.Core.Verify, Deterministic && NoDynamicGrowth);
+}

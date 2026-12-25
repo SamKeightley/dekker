@@ -1,0 +1,83 @@
+//! Executable verification suite for `Std.Collections`.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Collections.Verify;
+
+using Std.Collections;
+
+i32 Main() {
+    PrintStr("=== Std.Collections SoA Data Structures Verification ===");
+
+    // 1. Bounded FIFO RingU64
+    using var rMeta = RingMeta.Init();
+    using var rSlots = RingSlots.Init();
+    RingInit(rMeta, rSlots);
+    Assert(RingPush(rMeta, rSlots, 10));
+    Assert(RingPush(rMeta, rSlots, 20));
+    Assert(RingPush(rMeta, rSlots, 30));
+    Assert((RingPop(rMeta, rSlots) ?? 0) == 10);
+    Assert((RingPop(rMeta, rSlots) ?? 0) == 20);
+    Assert((RingPop(rMeta, rSlots) ?? 0) == 30);
+    Assert((RingPop(rMeta, rSlots) ?? 999) == 999);
+
+    // 2. Open-addressed HashMapU64 with tombstones
+    using var map = HashMapBuckets.Init();
+    HashMapInit(map);
+    Assert(HashMapPut(map, 101, 500));
+    Assert(HashMapPut(map, 202, 900));
+    Assert(HashMapPut(map, 101, 555));
+    Assert((HashMapGet(map, 101) ?? 0) == 555);
+    Assert((HashMapGet(map, 202) ?? 0) == 900);
+    Assert(HashMapRemove(map, 101));
+    Assert((HashMapGet(map, 101) ?? 777) == 777);
+    Assert((HashMapGet(map, 202) ?? 0) == 900);
+
+    // 3. Binary MinHeapU64
+    using var hMeta = MinHeapMeta.Init();
+    using var hItems = MinHeapItems.Init();
+    MinHeapInit(hMeta, hItems);
+    Assert(MinHeapPush(hMeta, hItems, 50, 500));
+    Assert(MinHeapPush(hMeta, hItems, 10, 100));
+    Assert(MinHeapPush(hMeta, hItems, 30, 300));
+    Assert(MinHeapPush(hMeta, hItems, 20, 200));
+    Assert((MinHeapPop(hMeta, hItems) ?? 0) == 100);
+    Assert((MinHeapPop(hMeta, hItems) ?? 0) == 200);
+    Assert((MinHeapPop(hMeta, hItems) ?? 0) == 300);
+    Assert((MinHeapPop(hMeta, hItems) ?? 0) == 500);
+    Assert((MinHeapPop(hMeta, hItems) ?? 888) == 888);
+
+    // 4. Relational GraphNodes / GraphEdges reachability
+    using var nodes = GraphNodes.Init();
+    using var edges = GraphEdges.Init();
+    var n0 = nodes.Spawn();
+    var n1 = nodes.Spawn();
+    var n2 = nodes.Spawn();
+    var n3 = nodes.Spawn();
+    var e01 = edges.Spawn();
+    if (edges.TryGet(e01, out var edge01)) {
+        edge01.FromNode = n0;
+        edge01.ToNode = n1;
+        edge01.Weight = 1;
+    }
+    var e12 = edges.Spawn();
+    if (edges.TryGet(e12, out var edge12)) {
+        edge12.FromNode = n1;
+        edge12.ToNode = n2;
+        edge12.Weight = 2;
+    }
+    Assert(GraphIsReachable(nodes, edges, n0, n2));
+    Assert(!GraphIsReachable(nodes, edges, n0, n3));
+
+    PrintStr("[PASS] Std.Collections verified (RingU64, HashMapU64, MinHeapU64, GraphRegion)");
+    return 0;
+}
+
+claim "STD-COLLECTIONS-VERIFY-01: Verification harness is deterministic and zero-heap" {
+    verify policy(Std.Collections.Verify, Deterministic && NoDynamicGrowth);
+}

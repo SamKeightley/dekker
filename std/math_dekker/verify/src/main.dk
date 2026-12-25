@@ -1,0 +1,68 @@
+//! Executable verification suite for `Std.Math.Dekker`.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Fs, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Std.Math.Dekker.Verify;
+
+using Std.Math.Dekker;
+
+i32 Main() {
+    PrintStr("=== Std.Math.Dekker Double-Double Verification ===");
+
+    // 1. Catastrophic cancellation: (1e16 + 1.0) - 1e16 loses 1.0 in f64, exact in F64x2
+    F64x2 big = F64x2From(10000000000000000.0);
+    F64x2 one = F64x2From(1.0);
+    F64x2 cancel = F64x2Sub(F64x2Add(big, one), big);
+    Assert(cancel.Hi == 1.0);
+    Assert(cancel.Lo == 0.0);
+
+    // 2. TwoProd exact residual recovery on (1 + 2^-27)^2
+    f64 step = 1.0 / 134217728.0;
+    f64 u = 1.0 + step;
+    F64x2 sq = TwoProd(u, u);
+    f64 expectedLo = step * step;
+    Assert(sq.Lo > 0.0);
+    Assert(AbsF64(sq.Lo - expectedLo) < 0.000000000000000000000000000001);
+
+    // 3. Double-double division precision: (1 / 3) * 3 == 1.0 to < 1e-30
+    F64x2 three = F64x2From(3.0);
+    F64x2 third = F64x2Div(one, three);
+    F64x2 roundTrip = F64x2Mul(third, three);
+    F64x2 residual = F64x2Sub(roundTrip, one);
+    Assert(AbsF64(residual.Hi) < 0.000000000000000000000000000001);
+    Assert(AbsF64(residual.Lo) < 0.000000000000000000000000000001);
+
+    // 4. Compensated SoA region summation over canceling values
+    using var samples = DoubleDoubleSamples.Init();
+    var id0 = samples.Spawn();
+    var id1 = samples.Spawn();
+    var id2 = samples.Spawn();
+    var id3 = samples.Spawn();
+    if (samples.TryGet(id0, out var s0)) {
+        s0.Value = 10000000000000000.0;
+    }
+    if (samples.TryGet(id1, out var s1)) {
+        s1.Value = 1.0;
+    }
+    if (samples.TryGet(id2, out var s2)) {
+        s2.Value = -10000000000000000.0;
+    }
+    if (samples.TryGet(id3, out var s3)) {
+        s3.Value = 2.5;
+    }
+    F64x2 total = ExactRegionSum(samples);
+    Assert(total.Hi == 3.5);
+    Assert(total.Lo == 0.0);
+
+    PrintStr("[PASS] Std.Math.Dekker verified (TwoSum, TwoProd, F64x2Div, ExactRegionSum)");
+    return 0;
+}
+
+claim "DEKKER-MATH-VERIFY-01: Verification harness is deterministic and zero-heap" {
+    verify policy(Std.Math.Dekker.Verify, Deterministic && NoDynamicGrowth);
+}
