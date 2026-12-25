@@ -41,6 +41,7 @@
 #include <stdlib.h>
 
 #ifdef _WIN32
+#include <malloc.h>
 #include <windows.h>
 #else
 #include <errno.h>
@@ -1237,17 +1238,36 @@ static DK_NOINLINE float query_dekker_max_armed(const DkRegion * restrict p) {
  * Benchmark Runner
  * ------------------------------------------------------------------------- */
 
+static void *bench_aligned_calloc(size_t align, size_t size) {
+    size_t rounded = (size + align - 1u) & ~(align - 1u);
+#ifdef _WIN32
+    void *p = _aligned_malloc(rounded, align);
+#else
+    void *p = aligned_alloc(align, rounded);
+#endif
+    if (p) memset(p, 0, rounded);
+    return p;
+}
+
+static void bench_aligned_free(void *p) {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    free(p);
+#endif
+}
+
 static void run_benchmarks(uint32_t n, uint32_t iters) {
     printf("\n=== Part 2: Head-to-Head Benchmarks (N = %u entities, %u sweeps) ===\n", n, iters);
     const float dt = 0.0166667f;
 
-    /* 1. Allocate C AoS array (128B struct) */
-    EntityAoS *aos = (EntityAoS *)calloc(n, sizeof(EntityAoS));
+    /* 1. Allocate C AoS array (128B struct, 64B aligned to satisfy alignas(64)) */
+    EntityAoS *aos = (EntityAoS *)bench_aligned_calloc(64u, (size_t)n * sizeof(EntityAoS));
 
     /* 2. Allocate OOP-style individual heap pointers (shuffled for realistic fragmentation) */
     EntityAoS **ptrs = (EntityAoS **)malloc(n * sizeof(EntityAoS *));
     for (uint32_t i = 0u; i < n; i++) {
-        ptrs[i] = (EntityAoS *)calloc(1u, sizeof(EntityAoS));
+        ptrs[i] = (EntityAoS *)bench_aligned_calloc(64u, sizeof(EntityAoS));
     }
     for (uint32_t i = n - 1u; i > 0u; i--) {
         uint32_t j = (uint32_t)(rng_next() % (i + 1u));
@@ -1442,9 +1462,9 @@ static void run_benchmarks(uint32_t n, uint32_t iters) {
     free(handles);
     dk_region_free(&plane);
     dk_region_free(&tmr_plane);
-    for (uint32_t i = 0u; i < n; i++) free(ptrs[i]);
+    for (uint32_t i = 0u; i < n; i++) bench_aligned_free(ptrs[i]);
     free(ptrs);
-    free(aos);
+    bench_aligned_free(aos);
 }
 
 int main(int argc, char **argv) {
