@@ -29,17 +29,9 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
 #endif
-
-#if defined(__SANITIZE_THREAD__)
-#define DK_BENCH_THREAD_SANITIZER 1
-#elif defined(__has_feature)
-#if __has_feature(thread_sanitizer)
-#define DK_BENCH_THREAD_SANITIZER 1
-#endif
-#endif
-#ifndef DK_BENCH_THREAD_SANITIZER
-#define DK_BENCH_THREAD_SANITIZER 0
 #endif
 
 #include "dekker_region.h"
@@ -51,14 +43,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#if DK_BENCH_THREAD_SANITIZER
 #include <errno.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
-#include <setjmp.h>
 #include <signal.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 
 /* -------------------------------------------------------------------------
@@ -124,19 +113,9 @@ enum {
  * ------------------------------------------------------------------------- */
 
 #ifndef _WIN32
-#if !DK_BENCH_THREAD_SANITIZER
-static sigjmp_buf g_guard_jmp;
-static volatile sig_atomic_t g_caught_sig = 0;
-
-static void guard_sig_handler(int sig) {
-    g_caught_sig = sig;
-    siglongjmp(g_guard_jmp, 1);
-}
-#endif
-
 static bool test_write_fault(volatile uint8_t *guard_probe, bool read_only) {
     (void)read_only;
-#if DK_BENCH_THREAD_SANITIZER
+    fflush(NULL);
     pid_t child = fork();
     if (child < 0) return false;
     if (child == 0) {
@@ -158,34 +137,10 @@ static bool test_write_fault(volatile uint8_t *guard_probe, bool read_only) {
         return WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS;
     }
     return false;
-#else
-    struct sigaction sa, old_segv, old_bus;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = guard_sig_handler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_NODEFER;
-
-    sigaction(SIGSEGV, &sa, &old_segv);
-    sigaction(SIGBUS,  &sa, &old_bus);
-
-    g_caught_sig = 0;
-    bool trapped = false;
-
-    if (sigsetjmp(g_guard_jmp, 1) == 0) {
-        /* Deliberately write 1 byte past the end of Column 0 into the PROT_NONE guard gap */
-        *guard_probe = 0xAAu;
-    } else {
-        trapped = (g_caught_sig == SIGSEGV || g_caught_sig == SIGBUS);
-    }
-
-    sigaction(SIGSEGV, &old_segv, NULL);
-    sigaction(SIGBUS,  &old_bus,  NULL);
-    return trapped;
-#endif
 }
 #else
 static bool test_write_fault(volatile uint8_t *guard_probe, bool read_only) {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
     (void)read_only;
     __try {
         *guard_probe = 0xAAu;
@@ -196,7 +151,7 @@ static bool test_write_fault(volatile uint8_t *guard_probe, bool read_only) {
         return true;
     }
 #else
-    /* MinGW/GCC on Windows: query VirtualQuery to verify PAGE_NOACCESS / MEM_RESERVE guard */
+    /* Clang/MinGW on Windows: query VirtualQuery to verify PAGE_NOACCESS / MEM_RESERVE guard */
     MEMORY_BASIC_INFORMATION mbi;
     if (VirtualQuery((const void *)guard_probe, &mbi, sizeof(mbi)) == 0) return false;
     return (mbi.State == MEM_RESERVE) || (mbi.Protect == PAGE_NOACCESS) ||
