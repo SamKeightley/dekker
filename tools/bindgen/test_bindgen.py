@@ -178,23 +178,31 @@ class RealHeaderTests(unittest.TestCase):
 
         clang = shutil.which("clang++")
         if clang:
-            cpp_file = self.output_dir / "ledger.hpp"
-            cpp_file.write_text(
-                generate_cpp(self.ledger, self.ledger_header.name), encoding="utf-8"
-            )
-            subprocess.run(
-                [
-                    clang,
-                    "-std=c++20",
-                    "-fsyntax-only",
-                    "-I",
-                    str(ROOT / "poc"),
-                    str(cpp_file),
-                ],
-                check=True,
+            probe = subprocess.run(
+                [clang, "-std=c++20", "-fsyntax-only", "-x", "c++", "-"],
+                input="#include <cstddef>\n",
                 capture_output=True,
                 text=True,
             )
+            if probe.returncode == 0:
+                cpp_file = self.output_dir / "ledger.hpp"
+                cpp_file.write_text(
+                    generate_cpp(self.ledger, self.ledger_header.name),
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    [
+                        clang,
+                        "-std=c++20",
+                        "-fsyntax-only",
+                        "-I",
+                        str(ROOT / "poc"),
+                        str(cpp_file),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
 
 
 class SyntheticHeaderTests(unittest.TestCase):
