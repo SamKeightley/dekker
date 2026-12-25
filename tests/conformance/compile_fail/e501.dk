@@ -1,0 +1,8 @@
+// EXPECT_ERROR: DK-E501
+namespace Conformance.Bad;
+region Drones[64] { f32 PosX; }
+void WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }
+void ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }
+void BadParallel(Drones d) {
+    parallel { WritePos(d); ReadPos(d); }
+}

@@ -1,0 +1,9 @@
+namespace Conformance.Optional;
+i32? Maybe(bool present) {
+    if (present) { return 7; }
+    return none;
+}
+i32 Main() {
+    i32? value = Maybe(true);
+    return value ?? 0;
+}

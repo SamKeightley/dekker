@@ -1,0 +1,18 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: Comptime OK\n
+namespace Conformance.ComptimeRun;
+
+const u8 Letter = 'A';
+
+i32 Main() {
+    const u8 letter = Letter;
+    comptime if (letter == 'A') {
+        Assert(letter == '\x41');
+        Assert('\n' == '\x0a');
+        Assert('\\' == '\x5c');
+        PrintStr("Comptime OK");
+    } else {
+        missingFunction();
+    }
+    return 0;
+}

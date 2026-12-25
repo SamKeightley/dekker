@@ -1,0 +1,23 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: Conversions OK\n
+namespace Conformance.NumericConversions;
+
+i32 Main() {
+    i32 high = 300;
+    i32 negative = -3;
+    f64 fraction = 12.5;
+    f64 tooHigh = 300.0;
+    u8 wide = 42;
+    Assert(high.ClampTo<u8>() == 255);
+    Assert(negative.ClampTo<u8>() == 0);
+    Assert(high.ClampTo<i8>() == 127);
+    Assert(fraction.ClampTo<i32>() == 12);
+    Assert((high.TryTo<u8>() ?? 7) == 7);
+    Assert((negative.TryTo<u8>() ?? 7) == 7);
+    Assert((fraction.TryTo<i32>() ?? 0) == 12);
+    Assert((tooHigh.TryTo<u8>() ?? 7) == 7);
+    Assert((wide.TryTo<i32>() ?? 0) == 42);
+    Assert(wide.ProvenTo<u32>() == 42);
+    PrintStr("Conversions OK");
+    return 0;
+}

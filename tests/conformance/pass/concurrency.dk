@@ -1,0 +1,18 @@
+namespace Conformance.Concurrency;
+region Drones[128] { f32 PosX; f32 VelX; f32 TempC; }
+interface Resettable { u32 ResetFlags(); }
+implement Resettable for Drones {
+    u32 ResetFlags() { return 0; }
+}
+void StepPos(Drones d) { foreach (var e in d) { e.PosX += e.VelX; } }
+void StepTemp(Drones d) { foreach (var e in d) { e.TempC *= 0.5f; } }
+void Both(Drones d) {
+    parallel {
+        StepPos(d);
+        StepTemp(d);
+    }
+}
+pipeline Frame(Drones d) {
+    StepPos(d);
+    StepTemp(d);
+}

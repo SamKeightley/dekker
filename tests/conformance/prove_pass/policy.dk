@@ -1,0 +1,6 @@
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.Policy;
+void Nop() { return; }
+claim "policy holds" {
+    verify policy(Conformance.Policy, Deterministic && NoDynamicGrowth);
+}

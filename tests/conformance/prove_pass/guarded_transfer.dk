@@ -1,0 +1,25 @@
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.GuardedTransfer;
+enum TxErr : u8 { InvalidAccount = 1, InsufficientFunds, Overflow }
+struct TxReceipt { u64 Amount; u64 NewBalance; }
+region Accounts[64] { u64 Balance; u64 Nonce; }
+TxReceipt ! TxErr Transfer(Accounts a, Id<Accounts> from, Id<Accounts> to, u64 amt)
+    requires(amt > 0)
+    ensures(ok => a.Sum(Balance) == old(a.Sum(Balance))) {
+    if (!a.TryGet(from, out var src)) { return err TxErr.InvalidAccount; }
+    if (!a.TryGet(to, out var dst)) { return err TxErr.InvalidAccount; }
+    if (src.Balance < amt) { return err TxErr.InsufficientFunds; }
+    if (dst.Balance > u64.MaxValue - amt) { return err TxErr.Overflow; }
+    if (src.Nonce == u64.MaxValue) { return err TxErr.Overflow; }
+    src.Balance -= amt;
+    dst.Balance += amt;
+    src.Nonce += 1;
+    return ok TxReceipt { Amount = amt, NewBalance = dst.Balance };
+}
+void Drive(Accounts a, Id<Accounts> from, Id<Accounts> to) {
+    if (Transfer(a, from, to, 1) is err var e) { return; }
+}
+claim "transfer is safe and conserves balance" {
+    verify static_proof(Transfer);
+    verify policy(Conformance.GuardedTransfer, Deterministic && NoDynamicGrowth);
+}

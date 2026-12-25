@@ -1,0 +1,16 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: Scalar OK\n
+// TIER1_X64
+namespace Conformance.Scalar;
+u64 Sum(u64 limit) {
+    u64 total = 0;
+    for (u64 i = 0; i < limit; i += 1) {
+        total += i;
+    }
+    return total;
+}
+i32 Main() {
+    Assert(Sum(5) == 10);
+    PrintStr("Scalar OK");
+    return 0;
+}

@@ -1,0 +1,10 @@
+namespace Conformance.ResultQuery;
+enum Err : u8 { Missing = 1 }
+region Accounts[64] { u64 Balance; }
+void ! Err Lookup(Accounts a, Id<Accounts> id) {
+    if (!a.TryGet(id, out var item)) { return err Err.Missing; }
+    return ok;
+}
+u64 Total(in Accounts a) {
+    return query(a) |> sum(e => e.Balance) ?? 0;
+}

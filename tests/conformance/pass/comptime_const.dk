@@ -1,0 +1,14 @@
+namespace Conformance.Comptime;
+
+const u32 Capacity = 8;
+const u8 Letter = 'A';
+region Items[Capacity] { u8 Value; }
+
+u8 Select() {
+    const u8 letter = Letter;
+    comptime if (letter == 'A') {
+        return '\x7f';
+    } else {
+        return missingName;
+    }
+}

@@ -1,0 +1,7 @@
+// EXPECT_ERROR: DK-E307
+namespace Conformance.Bad;
+interface Resettable { u32 ResetFlags(); }
+region Drones[8] { u32 StatusWord; }
+implement Resettable for Drones {
+    u32 TotallyDifferent() { return 0; }
+}

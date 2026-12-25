@@ -1,0 +1,15 @@
+namespace Conformance.RegionBudget;
+region Counters[64] { u64 Value; }
+i32 Main() {
+    using var counters = Counters.Init();
+    var id = counters.Spawn();
+    if (counters.TryGet(id, out var item)) {
+        item.Value = 42;
+    }
+    u64 total = 0;
+    foreach (var item in counters) {
+        total += item.Value;
+    }
+    Assert(total == 42);
+    return 0;
+}

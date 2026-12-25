@@ -1,0 +1,10 @@
+namespace Conformance.DoubleSub;
+enum TxErr : u8 { InvalidAccount = 1, InsufficientFunds }
+region Accounts[64] { u64 Balance; }
+void ! TxErr DoubleSub(Accounts a, Id<Accounts> from, u64 amt) {
+    if (!a.TryGet(from, out var src)) { return err TxErr.InvalidAccount; }
+    if (src.Balance < amt) { return err TxErr.InsufficientFunds; }
+    src.Balance -= amt;
+    src.Balance -= amt;
+    return ok;
+}

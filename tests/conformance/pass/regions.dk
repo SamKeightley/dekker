@@ -1,0 +1,16 @@
+namespace Conformance.Regions;
+columns Motion { u64 Value; }
+region Nodes[64] { include Motion; SliceRange<Nodes> Children; }
+variant region Exprs[64] {
+    case Literal { u64 Value; }
+    case Add { Id<Exprs> Left; }
+}
+u64 Sum(in Nodes nodes, SliceRange<Nodes> range) {
+    u64 total = 0;
+    for (u32 i = 0; i < range.Len; i += 1) {
+        if (nodes.TryGetAt(range.Offset + i, out var child)) {
+            total += child.Value;
+        }
+    }
+    return total;
+}

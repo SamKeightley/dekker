@@ -1,0 +1,9 @@
+namespace Conformance.Unguarded;
+enum Err : u8 { Missing = 1 }
+region Accounts[64] { u64 Balance; }
+void ! Err Change(Accounts a, Id<Accounts> id, u64 amount) {
+    if (!a.TryGet(id, out var entry)) { return err Err.Missing; }
+    entry.Balance -= amount;
+    entry.Balance += amount;
+    return ok;
+}

@@ -1,0 +1,11 @@
+namespace Conformance.Broken;
+enum TxErr : u8 { InvalidAccount = 1 }
+region Accounts[64] { u64 Balance; }
+void ! TxErr BadTransfer(Accounts a, Id<Accounts> from, Id<Accounts> to, u64 amt)
+    ensures(ok => a.Sum(Balance) == old(a.Sum(Balance))) {
+    if (!a.TryGet(from, out var src)) { return err TxErr.InvalidAccount; }
+    if (!a.TryGet(to, out var dst)) { return err TxErr.InvalidAccount; }
+    src.Balance -= amt;
+    dst.Balance += amt + 1;
+    return ok;
+}

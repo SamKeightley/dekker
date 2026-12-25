@@ -1,0 +1,21 @@
+namespace Conformance.StrictNumeric;
+enum Flag : u8 { Off = 0, On = 1 }
+region Items[4] { u64 Value; }
+
+u64 Add(u64 left, u64 right) { return left + right; }
+f64 Calculate(f64 left, f64 right) { return -(left + right) * 2.0; }
+f32 CalculateSingle(f32 left, f32 right) { return left + right + 1.0f; }
+
+void CheckWidths() {
+    i8 signed8 = -128;
+    u8 unsigned8 = 255;
+    i16 signed16 = -1;
+    u16 unsigned16 = 1;
+    i32 signed32 = -1;
+    u32 unsigned32 = 1;
+    i64 signed64 = -1;
+    u64 unsigned64 = 1;
+    Flag flag = 0;
+    TextId textId = 0;
+    Id<Items> item = 0;
+}

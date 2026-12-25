@@ -1,0 +1,15 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: Optional OK\n
+namespace Conformance.OptionalRun;
+i32? Maybe(bool present) {
+    if (present) { return 7; }
+    return none;
+}
+i32 Main() {
+    i32? hit = Maybe(true);
+    i32? miss = Maybe(false);
+    Assert((hit ?? 0) == 7);
+    Assert((miss ?? 11) == 11);
+    PrintStr("Optional OK");
+    return 0;
+}

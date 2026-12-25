@@ -1,0 +1,12 @@
+// EXPECT_ERROR: DK-E320
+namespace Conformance.Bad;
+variant region Exprs[64] {
+    case Literal { u64 Value; }
+    case Add { Id<Exprs> Left; }
+}
+u64 Eval(in Exprs exprs, Id<Exprs> id) {
+    if (!exprs.TryGet(id, out var node)) { return 0; }
+    switch (node.Tag) {
+        case ExprsTag.Literal: { return node.Value; }
+    }
+}
