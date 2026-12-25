@@ -1,0 +1,337 @@
+name: Dekker CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  stage0-compiler-and-runtime:
+    name: Stage 0 Compiler, C23 Region Runtime & E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+        # Opt in only when the repository has access to GitHub-hosted ARM runners.
+        include: ${{ fromJSON(vars.ENABLE_LINUX_ARM64 == 'true' && '[{"os":"ubuntu-24.04-arm"}]' || '[]') }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Run Rust formatting check
+        working-directory: compiler
+        run: cargo fmt --all -- --check
+
+      - name: Run architecture fitness gate
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; else PYTHON=python3; fi
+          "$PYTHON" scripts/arch_fitness.py
+          "$PYTHON" -m unittest scripts/test_arch_fitness.py
+
+      - name: Run dekker0 unit tests
+        working-directory: compiler
+        run: cargo test --workspace
+
+      - name: Run strict Clippy lints
+        working-directory: compiler
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Verify generated agent primer
+        working-directory: compiler
+        run: cargo run --bin dekker0 -- spec --agent --check
+
+      - name: Run conformance harness and tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; else PYTHON=python3; fi
+          "$PYTHON" -m unittest scripts/test_conformance.py
+          "$PYTHON" scripts/conformance.py
+
+      - name: Run deterministic fuzz smoke
+        working-directory: compiler
+        run: cargo test -p dekker-fuzz-smoke
+
+      - name: Verify C23 Guard-Paged Region & TMR PoC (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          gcc -std=c2x -O3 -Wall -Wextra -Wpedantic -Werror -pthread poc/bench_region_vs_aos.c -o poc/bench_region_vs_aos -lm
+          ./poc/bench_region_vs_aos 4096 10
+
+      - name: Verify C23 Guard-Paged Region & TMR PoC (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror poc/bench_region_vs_aos.c -o poc/bench_region_vs_aos.exe
+          .\poc\bench_region_vs_aos.exe 4096 10
+
+      - name: Verify companion C11 runtime tests (poc/test_*.c)
+        shell: bash
+        run: |
+          mkdir -p build/poc_ci
+          if command -v clang >/dev/null 2>&1; then CC_BIN=clang; else CC_BIN=gcc; fi
+          THREAD_FLAGS=()
+          EXTRA_LIBS=()
+          if [ "${{ runner.os }}" = "Linux" ]; then THREAD_FLAGS=(-pthread); EXTRA_LIBS=(-lm); fi
+          for src in poc/test_*.c; do
+            name=$(basename "$src" .c)
+            "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I poc "$src" -o "build/poc_ci/${name}" "${EXTRA_LIBS[@]}"
+            "./build/poc_ci/${name}"
+          done
+          rm -rf build/poc_ci
+
+      - name: Verify zero-config canonical formatting (dekker0 fmt --check)
+        working-directory: compiler
+        shell: bash
+        run: |
+          cargo run --bin dekker0 -- fmt --check examples/telemetry.dk examples/ledger.dk examples/pipeline_sim.dk examples/ast_arena.dk examples/compiler_core.dk examples/native_x64.dk examples/pkg_demo/dekker.toml examples/pkg_demo/deps/math_safe/dekker.toml ../dekker1/dekker.toml
+
+      - name: Run SMT formal verification (dekker0 prove)
+        working-directory: compiler
+        shell: bash
+        run: |
+          cargo run --bin dekker0 -- prove examples/telemetry.dk
+          cargo run --bin dekker0 -- prove examples/ledger.dk --json
+          cargo run --bin dekker0 -- prove examples/pipeline_sim.dk
+          cargo run --bin dekker0 -- prove examples/ast_arena.dk --mode=dev
+          cargo run --bin dekker0 -- prove examples/compiler_core.dk
+          cargo run --bin dekker0 -- prove examples/native_x64.dk --mode=dev
+          cargo run --bin dekker0 -- prove examples/pkg_demo/dekker.toml
+          cargo run --bin dekker0 -- prove ../dekker1/dekker.toml --mode=dev
+
+      - name: End-to-End dekker0 check, context & native execution
+        working-directory: compiler
+        shell: bash
+        run: |
+          cargo run --bin dekker0 -- check examples/telemetry.dk
+          cargo run --bin dekker0 -- check examples/ledger.dk --json
+          cargo run --bin dekker0 -- check examples/pipeline_sim.dk
+          cargo run --bin dekker0 -- context examples/ledger.dk
+          cargo run --bin dekker0 -- context examples/pipeline_sim.dk
+          cargo run --bin dekker0 -- doc examples/ledger.dk --format=html -o build_docs/ledger
+          cargo run --bin dekker0 -- doc examples/pkg_demo/deps/math_safe/dekker.toml --format=md -o build_docs/math_safe.md
+          test -s build_docs/ledger/index.html && test -s build_docs/ledger/search-index.json && test -s build_docs/math_safe.md
+          rm -rf build_docs
+          cargo run --bin dekker0 -- run examples/ledger.dk
+          cargo run --bin dekker0 -- run examples/pipeline_sim.dk
+          cargo run --bin dekker0 -- run examples/ast_arena.dk
+          cargo run --bin dekker0 -- run examples/compiler_core.dk
+          cargo run --bin dekker0 -- run examples/pkg_demo/dekker.toml
+          cargo run --bin dekker0 -- run ../dekker1/dekker.toml
+          cargo run --bin dekker0 -- run ../dekker1/dekker.toml -- check examples/ledger.dk
+          cargo run --bin dekker0 -- run ../dekker1/dekker.toml -- check ../dekker1/src/c23.dk
+          cargo run --bin dekker0 -- run ../dekker1/dekker.toml -- context examples/compiler_core.dk
+          mkdir -p build_stage1
+          if command -v clang >/dev/null 2>&1; then CC_BIN=clang; else CC_BIN=gcc; fi
+          THREAD_FLAGS=()
+          if [ "${{ runner.os }}" = "Linux" ]; then THREAD_FLAGS=(-pthread); fi
+          cargo run --bin dekker0 -- run ../dekker1/dekker.toml -- build examples/ast_arena.dk build_stage1/s1_ast_arena.c
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/s1_ast_arena.c -o build_stage1/s1_ast_arena
+          ./build_stage1/s1_ast_arena
+          cargo run --bin dekker0 -- run ../dekker1/dekker.toml -- build examples/compiler_core.dk build_stage1/s1_compiler_core.c
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/s1_compiler_core.c -o build_stage1/s1_compiler_core
+          ./build_stage1/s1_compiler_core
+          # 3-Stage Bit-Exact Self-Hosting Fixpoint Proof: dekker0 -> dekker1 -> dekker2 == dekker3
+          cargo run --bin dekker0 -- build ../dekker1/dekker.toml -o build_stage1/dekker1.c
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/dekker1.c -o build_stage1/dekker1
+          ./build_stage1/dekker1 build-pkg ../dekker1/dekker.toml build_stage1/dekker2.c
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc build_stage1/dekker2.c -o build_stage1/dekker2
+          ./build_stage1/dekker2 build-pkg ../dekker1/dekker.toml build_stage1/dekker3.c
+          cmp build_stage1/dekker2.c build_stage1/dekker3.c
+          ./build_stage1/dekker2
+          ./build_stage1/dekker2 prove examples/ledger.dk build_stage1/s2_ledger.proofs.json
+          for ex in ledger pipeline_sim ast_arena compiler_core; do
+            ./build_stage1/dekker2 build "examples/${ex}.dk" "build_stage1/s2_${ex}.c"
+            "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc "build_stage1/s2_${ex}.c" -o "build_stage1/s2_${ex}"
+            "./build_stage1/s2_${ex}"
+          done
+          ./build_stage1/dekker2 build examples/telemetry.dk build_stage1/s2_telemetry.c
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc -c build_stage1/s2_telemetry.c -o build_stage1/s2_telemetry.o
+          # Tier 1 Direct x86-64 Machine-Code Build & Native Execution (Zero C Compiler!)
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ./build_stage1/dekker2 build-pe examples/native_x64.dk build_stage1/native_x64.exe
+            ./build_stage1/native_x64.exe
+            ./build_stage1/dekker2 build-pe ../tests/conformance/budgets/hello.dk build_stage1/budget_hello.exe
+            echo "B8 hello Tier-1 PE: $(wc -c < build_stage1/budget_hello.exe) bytes"
+          elif [ "${{ runner.os }}" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
+            ./build_stage1/dekker2 build-elf examples/native_x64.dk build_stage1/native_x64
+            chmod +x build_stage1/native_x64
+            ./build_stage1/native_x64
+          fi
+
+      - name: Run Stage 1 conversion & diagnostic tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; SUFFIX=.exe; else PYTHON=python3; SUFFIX=; fi
+          "$PYTHON" dekker1/tests/test_conversions.py "compiler/build_stage1/dekker2${SUFFIX}"
+          "$PYTHON" dekker1/tests/test_diagnostics.py "compiler/build_stage1/dekker2${SUFFIX}"
+
+      - name: Verify std/ and showcase/ packages (dekker_test.py)
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; else PYTHON=python3; fi
+          "$PYTHON" tools/test_runner/dekker_test.py std/ showcase/
+
+      - name: Run Python tooling & eval50 unit tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; else PYTHON=python3; fi
+          for dir in tools/bench tools/bindgen tools/debug tools/import_c tools/lift tools/lsp tools/mcp tools/packet tools/playground tools/supply_chain tools/templates tools/test_runner tools/trace benchmarks/eval50; do
+            echo "=== unittest: $dir ==="
+            "$PYTHON" -m unittest discover -s "$dir" -p "test_*.py"
+          done
+
+      - name: Report compile throughput and binary sizes
+        working-directory: compiler
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; else PYTHON=python3; fi
+          "$PYTHON" - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import time
+
+          suffix = ".exe" if os.name == "nt" else ""
+          stage0 = Path("target/debug/dekker0" + suffix).resolve()
+          stage1 = Path("build_stage1/dekker1" + suffix).resolve()
+          sources = list(Path("../dekker1/src").glob("*.dk"))
+          loc = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in sources)
+          lines = ["### Compile throughput and binary size", "",
+                   f"Workload: dekker1 package, {loc} source lines; wall time includes process startup and C emission."]
+          for name, command in (
+              ("dekker0", [stage0, "build", "../dekker1/dekker.toml", "-o", "build_stage1/throughput.c"]),
+              ("dekker1", [stage1, "build-pkg", "../dekker1/dekker.toml", "build_stage1/throughput.c"]),
+          ):
+              start = time.perf_counter()
+              subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+              elapsed = time.perf_counter() - start
+              lines.append(f"- {name}: {loc / elapsed:.0f} LOC/sec ({elapsed:.3f} s)")
+          for path in (stage1, Path("build_stage1/native_x64" + suffix), Path("build_stage1/budget_hello.exe")):
+              if path.exists():
+                  lines.append(f"- B8 {path.name}: {path.stat().st_size} bytes (baseline)")
+          report = "\n".join(lines) + "\n"
+          print(report)
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(report)
+          PY
+
+      - name: Report Linux instruction counts and Tier-1 sizes
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        working-directory: compiler
+        shell: bash
+        run: |
+          {
+            echo '### E8 static instruction counts and B8 sizes (baselines)'
+            for fixture in ../tests/conformance/budgets/*.dk; do
+              name=$(basename "$fixture" .dk)
+              ./build_stage1/dekker1 build "$fixture" "build_stage1/budget_${name}.c"
+              clang -std=c2x -O2 -Wall -Wextra -Wpedantic -Werror -pthread -I ../poc "build_stage1/budget_${name}.c" -o "build_stage1/budget_${name}"
+              count=$(objdump -d --no-show-raw-insn "build_stage1/budget_${name}" | awk '/^[[:space:]]*[[:xdigit:]]+:[[:space:]]/ { n++ } END { print n+0 }')
+              echo "- ${name} C executable: ${count} disassembled instructions, $(wc -c < "build_stage1/budget_${name}") bytes"
+            done
+            ./build_stage1/dekker1 build-elf ../tests/conformance/budgets/hello.dk build_stage1/budget_hello_elf
+            echo "- hello Tier-1 ELF: $(wc -c < build_stage1/budget_hello_elf) bytes"
+          } > build_stage1/budget_report.txt
+          cat build_stage1/budget_report.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify C ABI Library Export (--emit=c-lib + .h header)
+        working-directory: compiler
+        shell: bash
+        run: |
+          mkdir -p build_clib
+          cargo run --bin dekker0 -- build examples/ledger.dk --emit=c-lib -o build_clib/ledger_lib.c --header build_clib/ledger_lib.h --proofs build_clib/ledger_lib.proofs.json
+          if command -v clang >/dev/null 2>&1; then CC_BIN=clang; else CC_BIN=gcc; fi
+          THREAD_FLAGS=()
+          if [ "${{ runner.os }}" = "Linux" ]; then THREAD_FLAGS=(-pthread); fi
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc -c build_clib/ledger_lib.c -o build_clib/ledger_lib.o
+          cargo run --bin dekker0 -- build examples/pkg_demo/dekker.toml --emit=c-lib -o build_clib/pkg_lib.c --header build_clib/pkg_lib.h --proofs build_clib/pkg_lib.proofs.json
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I ../poc -c build_clib/pkg_lib.c -o build_clib/pkg_lib.o
+          rm -rf build_clib
+
+  sanitizers:
+    name: Clang emitted C sanitizers
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [ 'address,undefined', thread ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build stage 0 and stage 1
+        run: |
+          cargo build --manifest-path compiler/Cargo.toml --bin dekker0
+          mkdir -p build
+          compiler/target/debug/dekker0 build dekker1/dekker.toml -o build/dekker1.c
+          clang -std=c2x -O2 -Wall -Wextra -Wpedantic -Werror -pthread -I poc build/dekker1.c -o build/dekker1
+      - name: Compile and run emitted programs with ${{ matrix.sanitizer }}
+        shell: bash
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          ASAN_OPTIONS: halt_on_error=1
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          fixtures=(compiler/examples/{ledger,pipeline_sim,ast_arena,compiler_core}.dk tests/conformance/run_output/{hello,optional,scalar}.dk)
+          if [ "$SANITIZER" = thread ]; then
+            fixtures=(compiler/examples/pipeline_sim.dk)
+          fi
+          for fixture in "${fixtures[@]}"; do
+            for stage in 0 1; do
+              if [ "$stage" = 0 ]; then
+                compiler/target/debug/dekker0 build "$fixture" -o build/test.c
+              else
+                ./build/dekker1 build "$fixture" build/test.c
+              fi
+              echo "Sanitizing dekker${stage}: $fixture"
+              clang -std=c2x -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -I poc \
+                "-fsanitize=$SANITIZER" -fno-sanitize-recover=all build/test.c -o build/test
+              ./build/test
+            done
+            if [ "$SANITIZER" != thread ]; then
+              compiler/target/debug/dekker0 build tests/conformance/run_output/arithmetic.dk -o build/arithmetic.c
+              clang -std=c2x -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -I poc \
+                "-fsanitize=$SANITIZER" -fno-sanitize-recover=all build/arithmetic.c -o build/arithmetic
+              ./build/arithmetic
+            fi
+          done
+
+  windows-msvc:
+    name: Windows MSVC emitted C bootstrap
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build stage 0
+        run: cargo build --manifest-path compiler/Cargo.toml --bin dekker0
+      - name: Compile emitted C and verify fixpoint with MSVC
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          where cl
+          if errorlevel 1 exit /b 1
+          mkdir build
+          compiler\target\debug\dekker0.exe build dekker1\dekker.toml -o build\dekker1.c
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c11 /O2 /I poc build\dekker1.c /Fe:build\dekker1.exe
+          if errorlevel 1 exit /b 1
+          build\dekker1.exe build-pkg dekker1\dekker.toml build\dekker2.c
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c11 /O2 /I poc build\dekker2.c /Fe:build\dekker2.exe
+          if errorlevel 1 exit /b 1
+          build\dekker2.exe build-pkg dekker1\dekker.toml build\dekker3.c
+          if errorlevel 1 exit /b 1
+          fc /b build\dekker2.c build\dekker3.c
+          if errorlevel 1 exit /b 1
