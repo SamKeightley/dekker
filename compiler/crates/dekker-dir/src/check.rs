@@ -10,8 +10,8 @@ use crate::comptime::{
     evaluate_expr_scoped_typed, evaluate_module_constants, value_fits_type, ConstValue,
 };
 use dekker_front::ast::{
-    AssignOp, BinaryOp, Expr, ExprId, FnBody, FnDecl, InterpPart, Module, ParamMode, PatternKind,
-    Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
+    AssignOp, BinaryOp, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, LambdaParam, Module,
+    ParamMode, PatternKind, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
 
@@ -50,6 +50,7 @@ enum Ty {
     Cursor { region: String },
     Optional(Box<Ty>),
     Result { ok: Box<Ty>, err: Box<Ty> },
+    Fn { params: Vec<Ty>, ret: Box<Ty> },
     IntLit,
     FloatLit,
     Unknown,
@@ -74,6 +75,10 @@ impl Ty {
             Self::Cursor { region } => format!("cursor<{region}>"),
             Self::Optional(t) => format!("{}?", t.display()),
             Self::Result { ok, err } => format!("{} ! {}", ok.display(), err.display()),
+            Self::Fn { params, ret } => {
+                let ps: Vec<String> = params.iter().map(Self::display).collect();
+                format!("fn({}) -> {}", ps.join(", "), ret.display())
+            }
             Self::IntLit => "integer literal".into(),
             Self::FloatLit => "float literal".into(),
             Self::Unknown => "<unknown>".into(),
@@ -137,8 +142,18 @@ struct FnCtx<'a> {
     loop_depth: u32,
     defer_base_loop_depth: Option<u32>,
     allow_interp_expr: Option<ExprId>,
+    in_parallel: bool,
     schema_bounds: BTreeMap<String, String>,
     _marker: std::marker::PhantomData<&'a ()>,
+}
+
+fn contains_fn_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::Fn { .. } => true,
+        Ty::Optional(inner) => contains_fn_ty(inner),
+        Ty::Result { ok, err } => contains_fn_ty(ok) || contains_fn_ty(err),
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -216,6 +231,7 @@ impl<'a> Checker<'a> {
             loop_depth: 0,
             defer_base_loop_depth: None,
             allow_interp_expr: None,
+            in_parallel: false,
             schema_bounds: BTreeMap::new(),
             _marker: std::marker::PhantomData,
         };
@@ -282,6 +298,18 @@ impl<'a> Checker<'a> {
             let mut fields = BTreeMap::new();
             for f in &st.fields {
                 let ty = self.resolve_type(&f.ty);
+                if contains_fn_ty(&ty) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "non-escaping closure type `{}` cannot be stored in struct field `{}.{}`",
+                            ty.display(),
+                            st.name,
+                            f.name
+                        ),
+                        f.span,
+                    );
+                }
                 if fields.insert(f.name.clone(), ty).is_some() {
                     self.err(
                         "DK-E211",
@@ -296,7 +324,20 @@ impl<'a> Checker<'a> {
         for schema in &self.module.columns {
             let mut cols = BTreeMap::new();
             for c in &schema.columns {
-                cols.insert(c.name.clone(), self.resolve_type(&c.ty));
+                let cty = self.resolve_type(&c.ty);
+                if contains_fn_ty(&cty) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "non-escaping closure type `{}` cannot be stored in columns schema `{}.{}`",
+                            cty.display(),
+                            schema.name,
+                            c.name
+                        ),
+                        c.span,
+                    );
+                }
+                cols.insert(c.name.clone(), cty);
             }
             self.schemas.insert(schema.name.clone(), cols);
         }
@@ -315,10 +356,40 @@ impl<'a> Checker<'a> {
                 self.enums.insert(format!("{}Tag", region.name));
             }
             for member in &region.members {
+                if let dekker_front::ast::RegionMember::Column(col) = member {
+                    let cty = self.resolve_type(&col.ty);
+                    if contains_fn_ty(&cty) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "non-escaping closure type `{}` cannot be stored in region column `{}.{}`",
+                                cty.display(),
+                                region.name,
+                                col.name
+                            ),
+                            col.span,
+                        );
+                    }
+                }
                 self.collect_region_member(member, &mut columns, region.span);
             }
             for case in &region.cases {
                 for member in &case.members {
+                    if let dekker_front::ast::RegionMember::Column(col) = member {
+                        let cty = self.resolve_type(&col.ty);
+                        if contains_fn_ty(&cty) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "non-escaping closure type `{}` cannot be stored in variant region column `{}.{}`",
+                                    cty.display(),
+                                    region.name,
+                                    col.name
+                                ),
+                                col.span,
+                            );
+                        }
+                    }
                     self.collect_region_member(member, &mut columns, case.span);
                 }
             }
@@ -490,6 +561,21 @@ impl<'a> Checker<'a> {
             "SliceRange" => Ty::SliceRange {
                 region: ty.unit.clone().unwrap_or_default().trim().to_string(),
             },
+            "fn" => {
+                if let Some((param_strs, ret_str)) = ty.split_fn_sig() {
+                    let params = param_strs
+                        .iter()
+                        .map(|p| self.resolve_type(&parse_fn_type_piece(p, ty.span)))
+                        .collect();
+                    let ret = self.resolve_type(&parse_fn_type_piece(&ret_str, ty.span));
+                    Ty::Fn {
+                        params,
+                        ret: Box::new(ret),
+                    }
+                } else {
+                    Ty::Unknown
+                }
+            }
             other => {
                 if self.enums.contains(other)
                     || self.regions.contains_key(other)
@@ -515,6 +601,40 @@ impl<'a> Checker<'a> {
 
     fn check_unknown_type(&mut self, ty: &TypeRef, type_params: &BTreeSet<String>) {
         let name = ty.name.as_str();
+        if name == "fn" {
+            if ty.optional || ty.error_ty.is_some() {
+                self.err(
+                    "DK-E303",
+                    "non-escaping closure type `fn(...)` cannot be wrapped in `?` or `!`".into(),
+                    ty.span,
+                );
+            }
+            if let Some((param_strs, ret_str)) = ty.split_fn_sig() {
+                for p in &param_strs {
+                    self.check_unknown_type(&parse_fn_type_piece(p, ty.span), type_params);
+                }
+                let ret_tr = parse_fn_type_piece(&ret_str, ty.span);
+                self.check_unknown_type(&ret_tr, type_params);
+                if contains_fn_ty(&self.resolve_type(&ret_tr)) {
+                    self.err(
+                        "DK-E303",
+                        "non-escaping closure type cannot return another closure".into(),
+                        ty.span,
+                    );
+                }
+                return;
+            }
+        }
+        if let Some(err) = &ty.error_ty {
+            if err.name == "fn" {
+                self.err(
+                    "DK-E303",
+                    "non-escaping closure type `fn(...)` cannot be used as an error type in `T ! E`"
+                        .into(),
+                    err.span,
+                );
+            }
+        }
         let known = is_builtin_type_name(name)
             || self.enums.contains(name)
             || self.structs.contains_key(name)
@@ -659,6 +779,7 @@ impl<'a> Checker<'a> {
                 loop_depth: 0,
                 defer_base_loop_depth: None,
                 allow_interp_expr: None,
+                in_parallel: false,
                 schema_bounds: BTreeMap::new(),
                 _marker: std::marker::PhantomData,
             };
@@ -670,12 +791,25 @@ impl<'a> Checker<'a> {
     }
 
     fn check_fn(&mut self, func: &FnDecl, implement_self: Option<String>) {
+        let ret_ty = self.resolve_type(&func.ret_ty);
+        if contains_fn_ty(&ret_ty) {
+            self.err(
+                "DK-E303",
+                format!(
+                    "non-escaping closure type `{}` cannot be returned from function `{}`",
+                    ret_ty.display(),
+                    func.name
+                ),
+                func.ret_ty.span,
+            );
+        }
         let mut ctx = FnCtx {
-            ret: self.resolve_type(&func.ret_ty),
+            ret: ret_ty,
             scopes: vec![BTreeMap::new()],
             loop_depth: 0,
             defer_base_loop_depth: None,
             allow_interp_expr: None,
+            in_parallel: false,
             schema_bounds: func
                 .where_preds
                 .iter()
@@ -811,6 +945,16 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let bind_ty = declared.unwrap_or(init_ty);
+                if !matches!(bind_ty, Ty::Fn { .. }) && contains_fn_ty(&bind_ty) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "non-escaping closure type `{}` cannot be wrapped in `?` or `!`",
+                            bind_ty.display()
+                        ),
+                        span,
+                    );
+                }
                 ctx.scopes.last_mut().unwrap().insert(
                     vname,
                     Local {
@@ -829,6 +973,13 @@ impl<'a> Checker<'a> {
                 } else {
                     self.check_expr(ctx, value)
                 };
+                if contains_fn_ty(&lty) || contains_fn_ty(&rty) {
+                    self.err(
+                        "DK-E303",
+                        "non-escaping closure bindings cannot be reassigned (prevents inner-scope capture escape)".into(),
+                        span,
+                    );
+                }
                 self.check_writable(ctx, target, span);
                 let value_span = self.module.arena.expr_span(value);
                 let target_name = expr_label(self.module, target);
@@ -1079,7 +1230,10 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Parallel(body) => {
+                let prev_par = ctx.in_parallel;
+                ctx.in_parallel = true;
                 self.check_stmts(ctx, &body);
+                ctx.in_parallel = prev_par;
             }
             Stmt::Foreach {
                 var,
@@ -1146,6 +1300,14 @@ impl<'a> Checker<'a> {
             Stmt::Return(Some(e)) => {
                 let expected_ret = ctx.ret.clone();
                 let ety = self.check_expr_expected(ctx, e, Some(&expected_ret));
+                if contains_fn_ty(&ety) {
+                    self.err(
+                        "DK-E303",
+                        "non-escaping closure cannot escape via `return`".into(),
+                        self.module.arena.expr_span(e),
+                    );
+                    return;
+                }
                 if ctx.defer_base_loop_depth.is_some() {
                     self.err(
                         "DK-E309",
@@ -1866,6 +2028,9 @@ impl<'a> Checker<'a> {
                     other => Ty::Optional(Box::new(other)),
                 }
             }
+            Expr::Lambda { params, body } => {
+                self.check_lambda_expr(ctx, &params, &body, expected, span)
+            }
             Expr::OkVal(inner) => {
                 let target_res = match expected {
                     Some(Ty::Result { ok, err }) => {
@@ -1929,6 +2094,178 @@ impl<'a> Checker<'a> {
                     err: Box::new(err),
                 }
             }
+        }
+    }
+
+    fn check_lambda_expr(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        params: &[LambdaParam],
+        body: &LambdaBody,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let (exp_params, exp_ret) = match expected {
+            Some(Ty::Fn { params, ret }) => (Some(params.as_slice()), Some(ret.as_ref())),
+            _ => (None, None),
+        };
+        if let Some(ep) = exp_params {
+            if ep.len() != params.len() {
+                self.err(
+                    "DK-E304",
+                    format!(
+                        "closure expects {} parameter(s), found {}",
+                        ep.len(),
+                        params.len()
+                    ),
+                    span,
+                );
+            }
+        }
+
+        if ctx.in_parallel {
+            self.err(
+                "DK-E501",
+                "non-escaping closures cannot be created inside `parallel` blocks".into(),
+                span,
+            );
+        }
+        let mut resolved_params = Vec::with_capacity(params.len());
+        let mut seen_params = BTreeSet::new();
+        ctx.scopes.push(BTreeMap::new());
+        for (i, lp) in params.iter().enumerate() {
+            let pname = self.module.arena.text.resolve(lp.name).to_string();
+            if pname != "_" && !seen_params.insert(pname.clone()) {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate closure parameter `{pname}`"),
+                    lp.span,
+                );
+            }
+            let pty = match (&lp.ty, exp_params.and_then(|ep| ep.get(i))) {
+                (Some(ann), Some(exp)) => {
+                    let ann_ty = self.resolve_type(ann);
+                    if !self.compatible(exp, &ann_ty) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "closure parameter `{pname}` declares `{}` but expected `{}`",
+                                ann_ty.display(),
+                                exp.display()
+                            ),
+                            lp.span,
+                        );
+                    }
+                    ann_ty
+                }
+                (Some(ann), None) => self.resolve_type(ann),
+                (None, Some(exp)) => exp.clone(),
+                (None, None) => {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "closure parameter `{pname}` requires a type annotation when no `fn(...)` target type is known"
+                        ),
+                        lp.span,
+                    );
+                    Ty::Unknown
+                }
+            };
+            if pname != "_" {
+                ctx.scopes.last_mut().unwrap().insert(
+                    pname,
+                    Local {
+                        ty: pty.clone(),
+                        mode: ParamMode::Default,
+                        mutable_region: true,
+                        is_constant: false,
+                        const_value: None,
+                    },
+                );
+            }
+            resolved_params.push(pty);
+        }
+
+        let prev_ret = ctx.ret.clone();
+        let prev_loop = ctx.loop_depth;
+        let prev_defer = ctx.defer_base_loop_depth;
+        ctx.loop_depth = 0;
+        ctx.defer_base_loop_depth = None;
+
+        let ret_ty = match body {
+            LambdaBody::Expr(expr_id) => {
+                let bty = self.check_expr_expected(ctx, *expr_id, exp_ret);
+                if contains_fn_ty(&bty) {
+                    self.err(
+                        "DK-E303",
+                        "non-escaping closure cannot return another closure".into(),
+                        self.module.arena.expr_span(*expr_id),
+                    );
+                }
+                if let Some(er) = exp_ret {
+                    if !self.compatible_expr(er, &bty, *expr_id) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "closure body has type `{}`, expected `{}`",
+                                bty.display(),
+                                er.display()
+                            ),
+                            self.module.arena.expr_span(*expr_id),
+                        );
+                    }
+                    er.clone()
+                } else if matches!(bty, Ty::IntLit) {
+                    let is_neg =
+                        integer_literal_value(self.module, *expr_id).is_some_and(|v| v < 0);
+                    Ty::Int {
+                        signed: is_neg,
+                        bits: 64,
+                    }
+                } else {
+                    bty
+                }
+            }
+            LambdaBody::Block(stmts) => {
+                let target_ret = exp_ret.cloned().unwrap_or(Ty::Unknown);
+                ctx.ret = target_ret.clone();
+                let mut inferred_ret = exp_ret.cloned();
+                for &sid in stmts {
+                    self.check_stmt(ctx, sid);
+                    if inferred_ret.is_none() {
+                        if let Stmt::Return(Some(e)) = self.module.arena.stmt(sid) {
+                            let rty = self.check_expr(ctx, *e);
+                            if !matches!(rty, Ty::Unknown) {
+                                inferred_ret = Some(rty);
+                            }
+                        }
+                    }
+                }
+                let final_ret = inferred_ret.unwrap_or(Ty::Void);
+                if !matches!(final_ret, Ty::Void | Ty::Unknown)
+                    && !block_returns(stmts, self.module, &self.comptime_branches)
+                {
+                    self.err(
+                        "DK-E305",
+                        format!(
+                            "closure block must return a value of type `{}` on every path",
+                            final_ret.display()
+                        ),
+                        span,
+                    );
+                }
+                final_ret
+            }
+        };
+
+        ctx.ret = prev_ret;
+        ctx.loop_depth = prev_loop;
+        ctx.defer_base_loop_depth = prev_defer;
+        ctx.scopes.pop();
+
+        Ty::Fn {
+            params: resolved_params,
+            ret: Box::new(ret_ty),
         }
     }
 
@@ -2387,6 +2724,13 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        if contains_fn_ty(&unified) {
+            self.err(
+                "DK-E303",
+                "non-escaping closure cannot be produced by a `switch` expression arm".into(),
+                span,
+            );
+        }
         unified
     }
 
@@ -2470,6 +2814,52 @@ impl<'a> Checker<'a> {
 
         if let Expr::Ident(sym) = self.module.arena.expr(callee) {
             let name = self.module.arena.text.resolve(*sym).to_string();
+            if let Some(local) = self.lookup(ctx, &name) {
+                if let Ty::Fn { params, ret } = local.ty {
+                    if ctx.in_parallel {
+                        self.err(
+                            "DK-E501",
+                            format!(
+                                "non-escaping closure `{name}` cannot be invoked inside a `parallel` block"
+                            ),
+                            span,
+                        );
+                    }
+                    if args.len() != params.len() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "closure `{name}` expects {} argument(s), found {}",
+                                params.len(),
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    for (i, &a) in args.iter().enumerate() {
+                        let expected_arg = params.get(i);
+                        let at = self.check_expr_expected(ctx, a, expected_arg);
+                        if let Some(exp) = expected_arg {
+                            if matches!(exp, Ty::Region(_)) {
+                                self.require_mutable_region(ctx, a, self.module.arena.expr_span(a));
+                            }
+                            if !self.compatible_expr(exp, &at, a) {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "argument {} of closure `{name}` expects `{}`, found `{}`",
+                                        i + 1,
+                                        exp.display(),
+                                        at.display()
+                                    ),
+                                    self.module.arena.expr_span(a),
+                                );
+                            }
+                        }
+                    }
+                    return *ret;
+                }
+            }
             if let Some(sig) = self
                 .functions
                 .get(&name)
@@ -2907,6 +3297,20 @@ impl<'a> Checker<'a> {
             (Ty::Result { ok: eok, err: eerr }, Ty::Result { ok: fok, err: ferr }) => {
                 self.compatible(eok, fok) && self.compatible(eerr, ferr)
             }
+            (
+                Ty::Fn {
+                    params: ep,
+                    ret: er,
+                },
+                Ty::Fn {
+                    params: fp,
+                    ret: fr,
+                },
+            ) => {
+                ep.len() == fp.len()
+                    && ep.iter().zip(fp.iter()).all(|(a, b)| self.compatible(a, b))
+                    && self.compatible(er, fr)
+            }
             (Ty::Id { region: a }, Ty::Id { region: b }) => a.is_empty() || b.is_empty() || a == b,
             (Ty::SliceRange { region: a }, Ty::SliceRange { region: b }) => {
                 a.is_empty() || b.is_empty() || a == b
@@ -3155,7 +3559,79 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
             ok_tr.error_ty = Some(Box::new(err_tr));
             Some(ok_tr)
         }
+        Ty::Fn { params, ret } => {
+            let mut p_strs = Vec::with_capacity(params.len());
+            for p in params {
+                p_strs.push(type_ref_from_concrete_ty(p, expr, module)?.format_dekker());
+            }
+            let r_str = type_ref_from_concrete_ty(ret, expr, module)?.format_dekker();
+            Some(TypeRef {
+                name: "fn".to_string(),
+                unit: Some(format!("({}) -> {}", p_strs.join(", "), r_str)),
+                optional: false,
+                error_ty: None,
+                span,
+            })
+        }
         _ => None,
+    }
+}
+
+fn parse_fn_type_piece(raw: &str, span: Span) -> TypeRef {
+    let s = raw.trim();
+    if let Some(sig) = s.strip_prefix("fn") {
+        let sig = sig.trim();
+        if sig.starts_with('(') {
+            return TypeRef {
+                name: "fn".to_string(),
+                unit: Some(sig.to_string()),
+                optional: false,
+                error_ty: None,
+                span,
+            };
+        }
+    }
+    let mut depth: u32 = 0;
+    let mut bang_pos = None;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth = depth.saturating_sub(1),
+            '!' if depth == 0 => {
+                bang_pos = Some(idx);
+                break;
+            }
+            _ => {}
+        }
+    }
+    if let Some(pos) = bang_pos {
+        let mut base = parse_fn_type_piece(&s[..pos], span);
+        base.error_ty = Some(Box::new(parse_fn_type_piece(&s[pos + 1..], span)));
+        return base;
+    }
+    let (body, optional) = match s.strip_suffix('?') {
+        Some(rest) => (rest.trim(), true),
+        None => (s, false),
+    };
+    if let Some(open) = body.find('<') {
+        if let Some(close) = body.rfind('>') {
+            if close > open {
+                return TypeRef {
+                    name: body[..open].trim().to_string(),
+                    unit: Some(body[open + 1..close].trim().to_string()),
+                    optional,
+                    error_ty: None,
+                    span,
+                };
+            }
+        }
+    }
+    TypeRef {
+        name: body.to_string(),
+        unit: None,
+        optional,
+        error_ty: None,
+        span,
     }
 }
 
@@ -3955,5 +4431,157 @@ void Main() {
             .filter(|d| d.code == "DK-E303")
             .count();
         assert_eq!(e303, 2, "{}", bad_diags.to_human("bad_p15a.dk"));
+    }
+
+    #[test]
+    fn nonescaping_closures_typecheck_format_and_reject_escapes() {
+        let ok_src = r#"namespace Ok.P15C;
+
+u32 Apply(u32 x, fn(u32) -> u32 f) {
+    return f(x);
+}
+
+T Fold<T>(T seed, u32 count, fn(T, u32) -> T combine) {
+    var acc = seed;
+    for (var i in 0..count) {
+        acc = combine(acc, i);
+    }
+    return acc;
+}
+
+void Repeat(u32 count, fn(u32) -> void body) {
+    for (var i in 0..count) {
+        body(i);
+    }
+}
+
+void Main() {
+    u32 factor = 3;
+    fn(u32, u32) -> u32 add = (a, b) => a + b;
+    var scaled = Apply(5, x => x * factor);
+    var sum = Fold<u32>(0, 5, (acc, i) => acc + i);
+    u32 total = 0;
+    Repeat(4, (u32 i) => {
+        if (i > 0) {
+            total += i * 2;
+        }
+    });
+    Print(add(scaled, sum) + total);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        crate::lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ok_p15c.dk"));
+        let formatted = crate::fmt::format_source(ok_src).expect("format ok_p15c");
+        assert!(formatted.contains("fn(u32) -> u32 f"));
+        assert!(formatted.contains("(a, b) => a + b"));
+        assert!(formatted.contains("if (i > 0) { total += i * 2; }"));
+        assert_eq!(
+            crate::fmt::format_source(&formatted).expect("reformat ok_p15c"),
+            formatted
+        );
+
+        let bad_src = r#"namespace Bad.P15C;
+
+region Items[8] {
+    u32 Val;
+}
+
+struct BoxedCb {
+    fn(u32) -> u32 Cb;
+    u32 ! fn(u32) -> u32 Wrapped;
+}
+
+columns BadCols {
+    fn(u32) -> u32 ColCb;
+}
+
+region CbTable[8] {
+    fn(u32) -> u32 Handler;
+    include BadCols;
+}
+
+variant region VarCb[8] {
+    case A {
+        fn(u32) -> u32 CaseCb;
+    }
+}
+
+fn(u32) -> u32 EscapeReturn() {
+    return (u32 x) => x + 1;
+}
+
+u32 ! fn(u32) -> u32 EscapeWrapped() {
+    return err (u32 x) => x + 1;
+}
+
+u32 Apply(u32 x, fn(u32) -> u32 f) {
+    return f(x);
+}
+
+u32 ReadOnlyRegion(in Items r, fn(Items) -> u32 cb) {
+    return cb(r);
+}
+
+void Main() {
+    var untyped = (a, b) => a + b;
+    fn(u32) -> u32 cb = x => x + 1;
+    cb = x => x + 2;
+    u32 badArity = Apply(1, (a, b) => a + b);
+    var dup = (u32 a, u32 a) => a;
+    fn(u32) -> u32 fromSwitch = switch (true) {
+        case true: x => x + 1;
+        case false: x => x + 2;
+    };
+    parallel {
+        cb(1);
+        cb(2);
+    }
+    Print(badArity);
+    Print(cb(1));
+    Print(untyped(1, 2));
+    Print(dup(1, 2));
+    Print(fromSwitch(1));
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        crate::lower_to_dir(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e501 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E501")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        let e211 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E211")
+            .count();
+        assert!(
+            e303 >= 11,
+            "expected >= 11 DK-E303 closure diagnostics, got {}:\n{}",
+            e303,
+            bad_diags.to_human("bad_p15c.dk")
+        );
+        assert!(e501 >= 2, "expected DK-E501 for closure call in parallel");
+        assert!(
+            e306 >= 1,
+            "expected DK-E306 for `in` region passed to closure"
+        );
+        assert!(
+            e211 >= 1,
+            "expected DK-E211 for duplicate closure parameter"
+        );
     }
 }

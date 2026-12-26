@@ -1423,6 +1423,19 @@ fn collect_expr_names_and_refs(
                 }
             }
         }
+        Expr::Lambda { params, body } => {
+            for p in params {
+                bindings.push(module.arena.text.resolve(p.name).to_string());
+            }
+            match body {
+                dekker_front::ast::LambdaBody::Expr(e) => {
+                    collect_expr_names_and_refs(*e, module, bindings, refs);
+                }
+                dekker_front::ast::LambdaBody::Block(stmts) => {
+                    collect_function_names_and_refs(stmts, module, bindings, refs);
+                }
+            }
+        }
         Expr::IntLit(_)
         | Expr::FloatLit(_)
         | Expr::StrLit(_)

@@ -198,6 +198,10 @@ impl Walker<'_> {
                     }
                 }
             }
+            Expr::Lambda { body, .. } => match body {
+                dekker_front::ast::LambdaBody::Expr(e) => self.expr(*e),
+                dekker_front::ast::LambdaBody::Block(stmts) => self.stmts(stmts),
+            },
             Expr::OkVal(Some(inner)) => self.expr(*inner),
             _ => {}
         }

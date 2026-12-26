@@ -21,8 +21,8 @@ use std::fmt::Write;
 use dekker_front::ast::{
     AssignOp, AstArena, Attr, BinaryOp, ClaimDecl, ColumnDecl, ColumnsDecl, ContractClause,
     EffectClause, EffectKind, EnumDecl, Expr, ExprId, FnBody, FnDecl, ImplementDecl, InterfaceDecl,
-    InterpPart, Module, ParamDecl, PatternKind, PipelineDecl, RegionDecl, RegionMember, Stmt,
-    StmtId, StructDecl, SwitchPattern, UnaryOp, UnitDecl,
+    InterpPart, LambdaBody, Module, ParamDecl, PatternKind, PipelineDecl, RegionDecl, RegionMember,
+    Stmt, StmtId, StructDecl, SwitchPattern, UnaryOp, UnitDecl,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_module;
@@ -1271,6 +1271,19 @@ fn expr_end_offset(expr_id: ExprId, arena: &AstArena) -> u32 {
                 }
             }
         }
+        Expr::Lambda { params, body } => {
+            for p in params {
+                best = best.max(p.span.end);
+            }
+            match body {
+                LambdaBody::Expr(e) => best = best.max(expr_end_offset(*e, arena)),
+                LambdaBody::Block(stmts) => {
+                    for &s in stmts {
+                        best = best.max(arena.stmt_span(s).end);
+                    }
+                }
+            }
+        }
         Expr::IntLit(_)
         | Expr::FloatLit(_)
         | Expr::StrLit(_)
@@ -1784,9 +1797,148 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
             }
         }
         Expr::Query { .. } => format_query_multiline(expr_id, arena, ""),
+        Expr::Lambda { params, body } => {
+            let params_s: Vec<String> = params
+                .iter()
+                .map(|p| {
+                    let pname = arena.text.resolve(p.name);
+                    match &p.ty {
+                        Some(ty) => format!("{} {}", ty.format_dekker(), pname),
+                        None => pname.to_string(),
+                    }
+                })
+                .collect();
+            let head = format!("({})", params_s.join(", "));
+            match body {
+                LambdaBody::Expr(e) => format!("{head} => {}", format_expr(*e, arena)),
+                LambdaBody::Block(stmts) => {
+                    let body_s: Vec<String> = stmts
+                        .iter()
+                        .map(|&s| format_lambda_block_stmt(s, arena))
+                        .collect();
+                    format!("{head} => {{ {} }}", body_s.join(" "))
+                }
+            }
+        }
         Expr::OkVal(None) => "ok".to_string(),
         Expr::OkVal(Some(e)) => format!("ok {}", format_expr(*e, arena)),
         Expr::ErrVal(e) => format!("err {}", format_expr(*e, arena)),
+    }
+}
+
+fn format_lambda_block_stmts(stmts: &[StmtId], arena: &AstArena) -> String {
+    let rendered: Vec<String> = stmts
+        .iter()
+        .map(|&s| format_lambda_block_stmt(s, arena))
+        .collect();
+    if rendered.is_empty() {
+        "{ }".to_string()
+    } else {
+        format!("{{ {} }}", rendered.join(" "))
+    }
+}
+
+fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
+    match arena.stmt(stmt_id) {
+        Stmt::Return(Some(e)) => format!("return {};", format_expr(*e, arena)),
+        Stmt::Return(None) => "return;".to_string(),
+        Stmt::Break => "break;".to_string(),
+        Stmt::Continue => "continue;".to_string(),
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            let kw = if arena.comptime_if_stmts.contains(&stmt_id) {
+                "comptime if"
+            } else {
+                "if"
+            };
+            let mut s = format!(
+                "{} ({}) {}",
+                kw,
+                format_expr(*cond, arena),
+                format_lambda_block_stmts(then_body, arena)
+            );
+            if !else_body.is_empty() {
+                s.push_str(" else ");
+                s.push_str(&format_lambda_block_stmts(else_body, arena));
+            }
+            s
+        }
+        Stmt::While { cond, body } => format!(
+            "while ({}) {}",
+            format_expr(*cond, arena),
+            format_lambda_block_stmts(body, arena)
+        ),
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            let init_s = init
+                .map(|i| format_simple_stmt(i, arena))
+                .unwrap_or_default();
+            let cond_s = cond.map(|c| format_expr(c, arena)).unwrap_or_default();
+            let step_s = step
+                .map(|s| format_simple_stmt(s, arena))
+                .unwrap_or_default();
+            format!(
+                "for ({}; {}; {}) {}",
+                init_s,
+                cond_s,
+                step_s,
+                format_lambda_block_stmts(body, arena)
+            )
+        }
+        Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => format!(
+            "for (var {} in {}..{}) {}",
+            arena.text.resolve(*var),
+            format_expr(*start, arena),
+            format_expr(*end, arena),
+            format_lambda_block_stmts(body, arena)
+        ),
+        Stmt::Foreach {
+            parallel,
+            var,
+            region_expr,
+            body,
+        } => {
+            let pfx = if *parallel { "parallel " } else { "" };
+            format!(
+                "{}foreach (var {} in {}) {}",
+                pfx,
+                arena.text.resolve(*var),
+                format_expr(*region_expr, arena),
+                format_lambda_block_stmts(body, arena)
+            )
+        }
+        Stmt::Switch { scrutinee, arms } => {
+            let arms_s: Vec<String> = arms
+                .iter()
+                .map(|arm| {
+                    format!(
+                        "{}: {}",
+                        format_switch_pattern(&arm.pattern, arena),
+                        format_lambda_block_stmts(&arm.body, arena)
+                    )
+                })
+                .collect();
+            format!(
+                "switch ({}) {{ {} }}",
+                format_expr(*scrutinee, arena),
+                arms_s.join(" ")
+            )
+        }
+        Stmt::Defer { body } => format!("defer {}", format_lambda_block_stmts(body, arena)),
+        Stmt::Parallel(body) => format!("parallel {}", format_lambda_block_stmts(body, arena)),
+        _ => format!("{};", format_simple_stmt(stmt_id, arena)),
     }
 }
 

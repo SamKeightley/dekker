@@ -927,6 +927,37 @@ fn walk_expr(
                 }
             }
         }
+        Expr::Lambda { params, body } => {
+            let snap = walk.snapshot();
+            // Lambda bodies may execute after outer mutations and across multiple invocations.
+            walk.conversion_bounds.clear();
+            walk.guards.clear();
+            let mut bound = BTreeSet::new();
+            for p in params {
+                bound.insert(arena.text.resolve(p.name).to_string());
+                forget_binding(p.name, arena, walk);
+            }
+            let mut mutated_outer = BTreeSet::new();
+            match body {
+                dekker_front::ast::LambdaBody::Expr(e) => {
+                    collect_mutated_vars_expr(*e, arena, &bound, &mut mutated_outer);
+                    walk_expr(*e, arena, dir, walk, obligations);
+                }
+                dekker_front::ast::LambdaBody::Block(stmts) => {
+                    collect_mutated_vars_stmts(stmts, arena, &bound, &mut mutated_outer);
+                    walk_stmts(stmts, arena, dir, walk, obligations);
+                }
+            }
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            if !mutated_outer.is_empty() {
+                for v in &mutated_outer {
+                    walk.conversion_bounds.remove(v);
+                }
+                walk.guards.clear();
+            }
+        }
         _ => {}
     }
 }
@@ -935,6 +966,196 @@ fn forget_binding(binding: dekker_front::ast::SymId, arena: &AstArena, walk: &mu
     let name = arena.text.resolve(binding);
     walk.var_types.remove(name);
     walk.conversion_bounds.remove(name);
+}
+
+fn smt_assign_root(expr_id: ExprId, arena: &AstArena) -> Option<String> {
+    match arena.expr(expr_id) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        Expr::Field { base, .. }
+        | Expr::BitIndex { base, .. }
+        | Expr::BitSlice { base, .. }
+        | Expr::Grouped(base) => smt_assign_root(*base, arena),
+        _ => None,
+    }
+}
+
+fn collect_mutated_vars_expr(
+    expr_id: ExprId,
+    arena: &AstArena,
+    bound: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    match arena.expr(expr_id) {
+        Expr::Field { base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        }
+        | Expr::NumericConversion { receiver: base, .. } => {
+            collect_mutated_vars_expr(*base, arena, bound, out);
+        }
+        Expr::BitIndex { base, bit } => {
+            collect_mutated_vars_expr(*base, arena, bound, out);
+            collect_mutated_vars_expr(*bit, arena, bound, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_mutated_vars_expr(*base, arena, bound, out);
+            collect_mutated_vars_expr(*hi, arena, bound, out);
+            collect_mutated_vars_expr(*lo, arena, bound, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_mutated_vars_expr(*lhs, arena, bound, out);
+            collect_mutated_vars_expr(*rhs, arena, bound, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_mutated_vars_expr(*callee, arena, bound, out);
+            for &a in args {
+                collect_mutated_vars_expr(a, arena, bound, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, v) in fields {
+                collect_mutated_vars_expr(v, arena, bound, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_mutated_vars_expr(*scrutinee, arena, bound, out);
+            for arm in arms {
+                let mut arm_bound = bound.clone();
+                if let dekker_front::ast::SwitchPattern::Expr(p) = arm.pattern {
+                    collect_mutated_vars_expr(p, arena, bound, out);
+                } else if let Some(sym) = arm.pattern.binding() {
+                    arm_bound.insert(arena.text.resolve(sym).to_string());
+                }
+                collect_mutated_vars_expr(arm.value, arena, &arm_bound, out);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(e) = part {
+                    collect_mutated_vars_expr(*e, arena, bound, out);
+                }
+            }
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner_bound = bound.clone();
+            for p in params {
+                inner_bound.insert(arena.text.resolve(p.name).to_string());
+            }
+            match body {
+                dekker_front::ast::LambdaBody::Expr(e) => {
+                    collect_mutated_vars_expr(*e, arena, &inner_bound, out);
+                }
+                dekker_front::ast::LambdaBody::Block(stmts) => {
+                    collect_mutated_vars_stmts(stmts, arena, &inner_bound, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_mutated_vars_stmts(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    bound: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    let mut local_bound = bound.clone();
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { name, init, .. } => {
+                collect_mutated_vars_expr(*init, arena, &local_bound, out);
+                local_bound.insert(arena.text.resolve(*name).to_string());
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_mutated_vars_expr(*value, arena, &local_bound, out);
+                if let Some(root) = smt_assign_root(*target, arena) {
+                    if !local_bound.contains(&root) {
+                        out.insert(root);
+                    }
+                }
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                collect_mutated_vars_expr(*e, arena, &local_bound, out);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_mutated_vars_expr(*cond, arena, &local_bound, out);
+                collect_mutated_vars_stmts(then_body, arena, &local_bound, out);
+                collect_mutated_vars_stmts(else_body, arena, &local_bound, out);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_mutated_vars_expr(*scrutinee, arena, &local_bound, out);
+                for arm in arms {
+                    let mut arm_bound = local_bound.clone();
+                    if let Some(sym) = arm.pattern.binding() {
+                        arm_bound.insert(arena.text.resolve(sym).to_string());
+                    }
+                    collect_mutated_vars_stmts(&arm.body, arena, &arm_bound, out);
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_mutated_vars_expr(*cond, arena, &local_bound, out);
+                collect_mutated_vars_stmts(body, arena, &local_bound, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let mut loop_bound = local_bound.clone();
+                if let Some(i_stmt) = init {
+                    collect_mutated_vars_stmts(&[*i_stmt], arena, &loop_bound, out);
+                    if let Stmt::VarDecl { name, .. } = arena.stmt(*i_stmt) {
+                        loop_bound.insert(arena.text.resolve(*name).to_string());
+                    }
+                }
+                if let Some(c) = cond {
+                    collect_mutated_vars_expr(*c, arena, &loop_bound, out);
+                }
+                collect_mutated_vars_stmts(body, arena, &loop_bound, out);
+                if let Some(st_stmt) = step {
+                    collect_mutated_vars_stmts(&[*st_stmt], arena, &loop_bound, out);
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                collect_mutated_vars_expr(*start, arena, &local_bound, out);
+                collect_mutated_vars_expr(*end, arena, &local_bound, out);
+                let mut loop_bound = local_bound.clone();
+                loop_bound.insert(arena.text.resolve(*var).to_string());
+                collect_mutated_vars_stmts(body, arena, &loop_bound, out);
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                collect_mutated_vars_expr(*region_expr, arena, &local_bound, out);
+                let mut loop_bound = local_bound.clone();
+                loop_bound.insert(arena.text.resolve(*var).to_string());
+                collect_mutated_vars_stmts(body, arena, &loop_bound, out);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                collect_mutated_vars_stmts(body, arena, &local_bound, out);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn condition_bindings(
@@ -1020,6 +1241,7 @@ fn expr_has_call(id: ExprId, arena: &AstArena) -> bool {
             expr_has_call(*base, arena) || expr_has_call(*hi, arena) || expr_has_call(*lo, arena)
         }
         Expr::StructLit { fields, .. } => fields.iter().any(|(_, id)| expr_has_call(*id, arena)),
+        Expr::Lambda { .. } => true,
         Expr::InterpStr(parts) => parts.iter().any(|part| match part {
             dekker_front::ast::InterpPart::Expr(id) => expr_has_call(*id, arena),
             dekker_front::ast::InterpPart::Literal(_) => false,
@@ -2478,6 +2700,14 @@ fn expr_calls_ok(
             }
             dekker_front::ast::InterpPart::Literal(_) => true,
         }),
+        Expr::Lambda { body, .. } => match body {
+            dekker_front::ast::LambdaBody::Expr(e) => {
+                expr_calls_ok(*e, module, callee, param_idx, saw_call)
+            }
+            dekker_front::ast::LambdaBody::Block(stmts) => {
+                calls_pass_positive(stmts, module, callee, param_idx, saw_call)
+            }
+        },
         _ => true,
     }
 }
@@ -4339,5 +4569,76 @@ u8 NarrowStrLenFail(str s) {
                 );
             }
         }
+    }
+
+    #[test]
+    fn closures_invalidate_mutated_bounds_and_check_nested_requires() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.ClosureSmt;
+
+void Repeat(u32 n, fn(u32) -> void body) {
+    for (var i in 0..n) {
+        body(i);
+    }
+}
+
+void NeedPos(u32 x)
+    requires(x > 0)
+{
+    Print(x);
+}
+
+u8 MutatedOuterBounds() {
+    u32 d = 5;
+    Repeat(1, _ => {
+        d = 400;
+    });
+    return d.ProvenTo<u8>();
+}
+
+u8 CapturedBeforeMutation() {
+    u32 d = 5;
+    fn(u32) -> u8 f = _ => d.ProvenTo<u8>();
+    d = 400;
+    return f(0);
+}
+
+void BadRequiresInsideClosure() {
+    NeedPos(1);
+    Repeat(1, _ => {
+        NeedPos(0);
+    });
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        for fn_name in ["MutatedOuterBounds", "CapturedBeforeMutation"] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == fn_name && o.kind == "numeric_conversion_range")
+                .collect();
+            assert!(
+                !obs.is_empty(),
+                "expected conversion obligation for {fn_name}"
+            );
+            assert!(
+                obs.iter().all(|o| o.status == ProofStatus::Failed),
+                "closure bound check in {fn_name} must fail closed: {:?}",
+                obs
+            );
+        }
+        let req_obs: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "NeedPos" && o.kind == "requires")
+            .collect();
+        assert!(!req_obs.is_empty());
+        assert!(
+            req_obs.iter().all(|o| o.status == ProofStatus::Failed),
+            "requires(x > 0) called with 0 inside closure must fail closed: {:?}",
+            req_obs
+        );
     }
 }

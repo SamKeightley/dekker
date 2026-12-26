@@ -1,0 +1,70 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: scaled=21 sum=20 inf=15 base=7 add=28 total=12 nested=15 while=3 wild=7 region=10\n
+namespace Test.P15Closures;
+
+region Items[16] {
+    u32 Val;
+}
+
+u32 Apply(u32 x, fn(u32) -> u32 f) {
+    return f(x);
+}
+
+u32 RunNullary(fn() -> u32 f) {
+    return f();
+}
+
+T Fold<T>(T seed, u32 count, fn(T, u32) -> T combine) {
+    var acc = seed;
+    for (var i in 0..count) {
+        acc = combine(acc, i);
+    }
+    return acc;
+}
+
+void Repeat(u32 count, fn(u32) -> void body) {
+    for (var i in 0..count) {
+        body(i);
+    }
+}
+
+void Main() {
+    u32 factor = 3;
+    fn(u32, u32) -> u32 add = (a, b) => a + b;
+    var scaled = Apply(7, x => x * factor);
+    var sum = Fold<u32>(10, 5, (acc, i) => acc + i);
+    u32 seed = 5;
+    var inf = Fold(seed, 5, (acc, i) => acc + i);
+    var base = RunNullary(() => factor + 4);
+
+    using var items = Items.Init();
+    u32 total = 0;
+    Repeat(4, i => {
+        total += i * 2;
+        var id = items.Spawn();
+        if (items.TryGet(id, out var e)) {
+            e.Val = i + 1;
+        }
+    });
+
+    u32 nested = 0;
+    Repeat(3, i => {
+        Repeat(2, j => {
+            nested += i + j + 1;
+        });
+    });
+
+    u32 w = 0;
+    while (Apply(w, y => y + 1) < 4) {
+        w += 1;
+    }
+
+    fn(u32, u32) -> u32 wild = (_, _) => 7;
+
+    u32 regionSum = 0;
+    foreach (var e in items) {
+        regionSum += e.Val;
+    }
+
+    Print($"scaled={scaled} sum={sum} inf={inf} base={base} add={add(scaled, base)} total={total} nested={nested} while={w} wild={wild(1, 2)} region={regionSum}");
+}

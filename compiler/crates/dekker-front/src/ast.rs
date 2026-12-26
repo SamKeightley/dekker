@@ -132,12 +132,21 @@ pub struct TypeRef {
 
 impl TypeRef {
     pub fn format_dekker(&self) -> String {
-        let mut s = self.name.clone();
-        if let Some(u) = &self.unit {
-            s.push('<');
-            s.push_str(u);
-            s.push('>');
-        }
+        let mut s = if self.name == "fn" {
+            if let Some(sig) = &self.unit {
+                format!("fn{sig}")
+            } else {
+                self.name.clone()
+            }
+        } else {
+            let mut base = self.name.clone();
+            if let Some(u) = &self.unit {
+                base.push('<');
+                base.push_str(u);
+                base.push('>');
+            }
+            base
+        };
         if self.optional {
             s.push('?');
         }
@@ -146,6 +155,76 @@ impl TypeRef {
             s.push_str(&err.format_dekker());
         }
         s
+    }
+
+    /// If this `TypeRef` represents a non-escaping callable type `fn(P1, P2) -> R`,
+    /// returns `(param_type_strings, return_type_string)`.
+    pub fn split_fn_sig(&self) -> Option<(Vec<String>, String)> {
+        if self.name != "fn" {
+            return None;
+        }
+        let sig = self.unit.as_deref()?.trim();
+        let rest = sig.strip_prefix('(')?;
+        let mut depth_paren: u32 = 1;
+        let mut depth_angle: u32 = 0;
+        let mut close_idx = None;
+        for (i, ch) in rest.char_indices() {
+            match ch {
+                '(' => depth_paren += 1,
+                ')' => {
+                    depth_paren -= 1;
+                    if depth_paren == 0 {
+                        close_idx = Some(i);
+                        break;
+                    }
+                }
+                '<' => depth_angle += 1,
+                '>' => depth_angle = depth_angle.saturating_sub(1),
+                _ => {}
+            }
+        }
+        let close = close_idx?;
+        let params_raw = &rest[..close];
+        let after = rest[close + 1..].trim();
+        let ret_raw = after.strip_prefix("->")?.trim();
+        let mut params = Vec::new();
+        let mut cur = String::new();
+        let mut p_depth: u32 = 0;
+        let mut a_depth: u32 = 0;
+        for ch in params_raw.chars() {
+            match ch {
+                '(' => {
+                    p_depth += 1;
+                    cur.push(ch);
+                }
+                ')' => {
+                    p_depth = p_depth.saturating_sub(1);
+                    cur.push(ch);
+                }
+                '<' => {
+                    a_depth += 1;
+                    cur.push(ch);
+                }
+                '>' => {
+                    a_depth = a_depth.saturating_sub(1);
+                    cur.push(ch);
+                }
+                ',' if p_depth == 0 && a_depth == 0 => {
+                    let t = cur.trim();
+                    if !t.is_empty() {
+                        params.push(t.to_string());
+                    }
+                    cur.clear();
+                }
+                _ => cur.push(ch),
+            }
+        }
+        let t = cur.trim();
+        if !t.is_empty() {
+            params.push(t.to_string());
+        }
+        let _ = depth_angle;
+        Some((params, ret_raw.to_string()))
     }
 }
 
@@ -522,6 +601,19 @@ pub enum InterpPart {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LambdaParam {
+    pub ty: Option<TypeRef>,
+    pub name: SymId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LambdaBody {
+    Expr(ExprId),
+    Block(Vec<StmtId>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     IntLit(String),
     FloatLit(String),
@@ -589,6 +681,10 @@ pub enum Expr {
     Query {
         source: ExprId,
         stages: Vec<QueryStage>,
+    },
+    Lambda {
+        params: Vec<LambdaParam>,
+        body: LambdaBody,
     },
     OkVal(Option<ExprId>),
     ErrVal(ExprId),

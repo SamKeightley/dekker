@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::comptime::{evaluate_module_constants, ConstValue};
 use dekker_front::ast::{
     AstArena, ColumnDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, InterpPart,
-    Module, ParamDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm,
-    SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
+    LambdaBody, LambdaParam, Module, ParamDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
+    StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -725,6 +725,29 @@ impl<'a> Monomorphizer<'a> {
             .as_ref()
             .map(|e| Box::new(self.rewrite_type(e, env)));
 
+        // Handle non-escaping callable types `fn(P1, P2) -> R`
+        if ty.name == "fn" {
+            if let Some((param_strs, ret_str)) = ty.split_fn_sig() {
+                let new_params: Vec<String> = param_strs
+                    .iter()
+                    .map(|p| {
+                        let parsed = parse_type_ref_str(p, ty.span);
+                        self.rewrite_type(&parsed, env).format_dekker()
+                    })
+                    .collect();
+                let new_ret = self
+                    .rewrite_type(&parse_type_ref_str(&ret_str, ty.span), env)
+                    .format_dekker();
+                return TypeRef {
+                    name: "fn".to_string(),
+                    unit: Some(format!("({}) -> {}", new_params.join(", "), new_ret)),
+                    optional: ty.optional,
+                    error_ty,
+                    span: ty.span,
+                };
+            }
+        }
+
         // Handle Id<Region<...>> / OwnedId<Region<...>> / SliceRange<Region<...>>
         if matches!(ty.name.as_str(), "Id" | "OwnedId" | "SliceRange") {
             let unit = ty.unit.as_ref().map(|inner| {
@@ -1265,6 +1288,40 @@ impl<'a> Monomorphizer<'a> {
                     stages: new_stages,
                 }
             }
+            Expr::Lambda { params, body } => {
+                let mut lam_env = env.clone();
+                let new_params: Vec<LambdaParam> = params
+                    .iter()
+                    .map(|lp| {
+                        let new_ty = lp.ty.as_ref().map(|t| self.rewrite_type(t, env));
+                        let pname = self.src.arena.text.resolve(lp.name).to_string();
+                        lam_env.shadowed.insert(pname.clone());
+                        if let Some(t) = &new_ty {
+                            lam_env.locals.insert(pname, t.clone());
+                        } else {
+                            lam_env.locals.remove(&pname);
+                        }
+                        LambdaParam {
+                            ty: new_ty,
+                            name: self.remap_sym(lp.name),
+                            span: lp.span,
+                        }
+                    })
+                    .collect();
+                let new_body = match body {
+                    LambdaBody::Expr(e) => LambdaBody::Expr(self.rewrite_expr(e, &mut lam_env)),
+                    LambdaBody::Block(stmts) => LambdaBody::Block(
+                        stmts
+                            .iter()
+                            .map(|&s| self.rewrite_stmt(s, &mut lam_env))
+                            .collect(),
+                    ),
+                };
+                Expr::Lambda {
+                    params: new_params,
+                    body: new_body,
+                }
+            }
             Expr::OkVal(opt) => Expr::OkVal(opt.map(|e| self.rewrite_expr(e, env))),
             Expr::ErrVal(e) => Expr::ErrVal(self.rewrite_expr(e, env)),
         };
@@ -1587,11 +1644,11 @@ fn split_generic_args(raw: &str) -> Vec<String> {
     let mut depth: u32 = 0;
     for ch in raw.chars() {
         match ch {
-            '<' => {
+            '<' | '(' => {
                 depth += 1;
                 cur.push(ch);
             }
-            '>' => {
+            '>' | ')' => {
                 depth = depth.saturating_sub(1);
                 cur.push(ch);
             }
@@ -1614,13 +1671,25 @@ fn split_generic_args(raw: &str) -> Vec<String> {
 
 fn parse_type_ref_str(raw: &str, span: Span) -> TypeRef {
     let s = raw.trim();
+    if let Some(sig) = s.strip_prefix("fn") {
+        let sig = sig.trim();
+        if sig.starts_with('(') {
+            return TypeRef {
+                name: "fn".to_string(),
+                unit: Some(sig.to_string()),
+                optional: false,
+                error_ty: None,
+                span,
+            };
+        }
+    }
     // Split top-level `T ! E`
     let mut depth: u32 = 0;
     let mut bang_pos = None;
     for (idx, ch) in s.char_indices() {
         match ch {
-            '<' => depth += 1,
-            '>' => depth = depth.saturating_sub(1),
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth = depth.saturating_sub(1),
             '!' if depth == 0 => {
                 bang_pos = Some(idx);
                 break;

@@ -10,8 +10,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use dekker_front::ast::{
-    AstArena, Attr, AttrArg, Expr, ExprId, FnBody, FnDecl, InterpPart, Module, Stmt, StmtId,
-    SwitchArm, SwitchExprArm, SwitchPattern, SymId,
+    AstArena, Attr, AttrArg, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, LambdaParam,
+    Module, Stmt, StmtId, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 use dekker_front::parser::parse_module;
@@ -1278,6 +1278,22 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
                     span: st.span,
                 })
                 .collect(),
+        },
+        Expr::Lambda { params, body } => Expr::Lambda {
+            params: params
+                .iter()
+                .map(|lp| LambdaParam {
+                    ty: lp.ty.clone(),
+                    name: remap_sym(lp.name, src, dst),
+                    span: lp.span,
+                })
+                .collect(),
+            body: match body {
+                LambdaBody::Expr(e) => LambdaBody::Expr(remap_expr(*e, src, dst)),
+                LambdaBody::Block(stmts) => {
+                    LambdaBody::Block(stmts.iter().map(|&s| remap_stmt(s, src, dst)).collect())
+                }
+            },
         },
         Expr::OkVal(opt) => Expr::OkVal(opt.map(|e| remap_expr(e, src, dst))),
         Expr::ErrVal(e) => Expr::ErrVal(remap_expr(*e, src, dst)),
