@@ -28,8 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use dekker_front::ast::{
-    AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, Module, PipelineDecl,
-    RegionMember, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
+    AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, Module,
+    PipelineDecl, RegionMember, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -1638,6 +1638,20 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
                 }
             }
         }
+        Expr::Lambda { params, body } => {
+            for p in params {
+                let pname = arena.text.resolve(p.name);
+                if !is_canonical_camel_case(pname) {
+                    emit_camel_case_diag(diags, "lambda parameter", pname, p.span);
+                }
+            }
+            match body {
+                LambdaBody::Expr(e) => check_expr_bindings_camel_case(*e, arena, diags),
+                LambdaBody::Block(stmts) => {
+                    check_stmts_camel_case(stmts, arena, &BTreeMap::new(), diags);
+                }
+            }
+        }
         Expr::Switch { scrutinee, arms } => {
             check_expr_bindings_camel_case(*scrutinee, arena, diags);
             for arm in arms {
@@ -2066,6 +2080,10 @@ fn collect_expr_builtin_capabilities(
                 }
             }
         }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => collect_expr_builtin_capabilities(*e, arena, caps),
+            LambdaBody::Block(stmts) => collect_stmt_builtin_capabilities(stmts, arena, caps),
+        },
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -2166,6 +2184,21 @@ fn check_expr_builtin_caps(
                 }
             }
         }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => {
+                check_expr_builtin_caps(*e, arena, fn_name, declared_caps, diags);
+            }
+            LambdaBody::Block(stmts) => {
+                check_builtin_capabilities(
+                    stmts,
+                    arena,
+                    &BTreeMap::new(),
+                    fn_name,
+                    declared_caps,
+                    diags,
+                );
+            }
+        },
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -2302,6 +2335,14 @@ fn check_expr_switch_exhaustiveness(
                 }
             }
         }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => {
+                check_expr_switch_exhaustiveness(*e, arena, enum_variants, diags);
+            }
+            LambdaBody::Block(stmts) => {
+                check_switch_exhaustiveness(stmts, arena, &BTreeMap::new(), enum_variants, diags);
+            }
+        },
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -3059,6 +3100,27 @@ fn collect_expr_reads(
                 }
             }
         }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => {
+                collect_expr_reads(*e, module, param_region, cursor_region, effects, calls);
+            }
+            LambdaBody::Block(stmts) => {
+                let mut inner_param_region = param_region.clone();
+                let mut inner_cursor_region = cursor_region.clone();
+                for &s in stmts {
+                    collect_stmt_effects(
+                        s,
+                        module,
+                        &BTreeMap::new(),
+                        &[],
+                        &mut inner_param_region,
+                        &mut inner_cursor_region,
+                        effects,
+                        calls,
+                    );
+                }
+            }
+        },
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -3356,6 +3418,30 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
                 push_len_str(out, &stage.op);
                 push_len_str(out, arena.text.resolve(stage.lambda_param));
                 push_expr(out, arena, stage.lambda_body);
+            }
+            out.push(')');
+        }
+        Expr::Lambda { params, body } => {
+            let _ = write!(out, "lam[{}](", params.len());
+            for p in params {
+                match &p.ty {
+                    Some(ty) => {
+                        out.push_str("1:");
+                        push_type_ref(out, ty);
+                    }
+                    None => out.push_str("0;"),
+                }
+                push_len_str(out, arena.text.resolve(p.name));
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    out.push_str("e:");
+                    push_expr(out, arena, *e);
+                }
+                LambdaBody::Block(stmts) => {
+                    out.push_str("b:");
+                    push_stmts(out, arena, stmts);
+                }
             }
             out.push(')');
         }

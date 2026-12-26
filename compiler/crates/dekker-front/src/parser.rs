@@ -4,9 +4,9 @@ use crate::ast::{
     AssignOp, Attr, AttrArg, BinaryOp, ClaimDecl, ClaimVerify, ColumnDecl, ColumnsDecl, ConstDecl,
     ContractClause, ContractKind, EffectClause, EffectKind, EnumDecl, EnumVariant, Expr, ExprId,
     FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl, InterfaceMethodSig,
-    InterpPart, Module, ParamDecl, ParamMode, PatternKind, PipelineDecl, QueryStage, RegionDecl,
-    RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
-    TypeRef, UnaryOp, UnitDecl, VariantCaseDecl, WherePred,
+    InterpPart, LambdaBody, LambdaParam, Module, ParamDecl, ParamMode, PatternKind, PipelineDecl,
+    QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm,
+    SwitchPattern, SymId, TypeRef, UnaryOp, UnitDecl, VariantCaseDecl, WherePred,
 };
 use crate::diag::{DiagnosticBag, Span};
 use crate::lexer::{lex, Token, TokenKind};
@@ -626,6 +626,31 @@ impl<'a> Parser<'a> {
     fn parse_type(&mut self) -> Option<TypeRef> {
         self.with_depth(None, |this| {
             let (mut name, span) = this.expect_ident("type")?;
+            if name == "fn" && matches!(this.peek(), TokenKind::LParen) {
+                this.advance(); // `(`
+                let mut param_strs = Vec::new();
+                while !matches!(this.peek(), TokenKind::RParen | TokenKind::Eof) {
+                    if let Some(pty) = this.parse_type() {
+                        param_strs.push(pty.format_dekker());
+                    } else {
+                        break;
+                    }
+                    if !this.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                this.expect(&TokenKind::RParen, "`)` closing `fn(...)` parameter types");
+                this.expect(&TokenKind::ThinArrow, "`->` in `fn(...) -> Ret` type");
+                let ret_ty = this.parse_type()?;
+                let sig = format!("({}) -> {}", param_strs.join(", "), ret_ty.format_dekker());
+                return Some(TypeRef {
+                    name,
+                    unit: Some(sig),
+                    optional: false,
+                    error_ty: None,
+                    span,
+                });
+            }
             while this.eat(&TokenKind::Dot) {
                 if let Some((seg, _)) = this.expect_ident("type segment") {
                     name.push('.');
@@ -674,8 +699,34 @@ impl<'a> Parser<'a> {
     /// Skip a `TypeRef` spelling (`Ident`, `Ident.Seg`, `T<...>`, `T?`, `T ! E`) and
     /// return the offset of the first token after that type, if the lookahead is a type.
     fn skip_type_tokens_at(&self, mut off: usize, depth: u32) -> Option<usize> {
-        if depth > 8 || !matches!(self.peek_at(off), TokenKind::Ident(_)) {
+        if depth > 8 {
             return None;
+        }
+        let first_ident = match self.peek_at(off) {
+            TokenKind::Ident(s) => s.as_str(),
+            _ => return None,
+        };
+        if first_ident == "fn" && matches!(self.peek_at(off + 1), TokenKind::LParen) {
+            off += 2;
+            let mut paren_depth: u32 = 1;
+            let limit = off.saturating_add(128);
+            while paren_depth > 0 {
+                if off >= limit {
+                    return None;
+                }
+                match self.peek_at(off) {
+                    TokenKind::LParen => paren_depth += 1,
+                    TokenKind::RParen => paren_depth -= 1,
+                    TokenKind::Eof | TokenKind::Semi | TokenKind::LBrace => return None,
+                    _ => {}
+                }
+                off += 1;
+            }
+            if !matches!(self.peek_at(off), TokenKind::ThinArrow) {
+                return None;
+            }
+            off += 1;
+            return self.skip_type_tokens_at(off, depth + 1);
         }
         off += 1;
         while matches!(self.peek_at(off), TokenKind::Dot) {
@@ -2129,6 +2180,21 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(name) => {
                 self.advance();
                 let sym = self.module.arena.text.intern(&name);
+                // Single-parameter lambda shorthand: `x => expr` or `x => { ... }`
+                if self.eat(&TokenKind::FatArrow) {
+                    let body = self.parse_lambda_body()?;
+                    return Some(self.module.arena.alloc_expr(
+                        Expr::Lambda {
+                            params: vec![LambdaParam {
+                                ty: None,
+                                name: sym,
+                                span,
+                            }],
+                            body,
+                        },
+                        span,
+                    ));
+                }
                 // Check for explicit generic instantiation:
                 // `Pair<u32, i32> { ... }`, `Ring<u32, 16>.Init()`, or `Swap<u32, i32>(p)`
                 if let Some(after_args) = self.scan_generic_args_end(0) {
@@ -2189,6 +2255,9 @@ impl<'a> Parser<'a> {
                 ))
             }
             TokenKind::LParen => {
+                if self.looks_like_lambda_params() {
+                    return self.parse_lambda_expr(span);
+                }
                 self.advance();
                 let inner = self.parse_expr(0)?;
                 self.expect(&TokenKind::RParen, "`)` closing grouped expression");
@@ -2204,6 +2273,71 @@ impl<'a> Parser<'a> {
                 None
             }
         }
+    }
+
+    fn looks_like_lambda_params(&self) -> bool {
+        if !matches!(self.peek(), TokenKind::LParen) {
+            return false;
+        }
+        let mut depth: u32 = 1;
+        let mut off = 1usize;
+        let limit = 128usize;
+        while depth > 0 {
+            if off >= limit {
+                return false;
+            }
+            match self.peek_at(off) {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => depth -= 1,
+                TokenKind::Eof | TokenKind::Semi | TokenKind::LBrace => return false,
+                _ => {}
+            }
+            off += 1;
+        }
+        matches!(self.peek_at(off), TokenKind::FatArrow)
+    }
+
+    fn parse_lambda_body(&mut self) -> Option<LambdaBody> {
+        if matches!(self.peek(), TokenKind::LBrace) {
+            Some(LambdaBody::Block(self.parse_block()))
+        } else {
+            Some(LambdaBody::Expr(self.parse_expr(0)?))
+        }
+    }
+
+    fn parse_lambda_expr(&mut self, span: Span) -> Option<ExprId> {
+        self.advance(); // `(`
+        let mut params = Vec::new();
+        while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
+            let p_span = self.peek_span();
+            let (ty, name) = if matches!(self.peek(), TokenKind::Ident(_))
+                && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
+            {
+                let (n, _) = self.expect_ident("lambda parameter")?;
+                (None, n)
+            } else {
+                let pty = self.parse_type()?;
+                let (n, _) = self.expect_ident("lambda parameter")?;
+                (Some(pty), n)
+            };
+            let sym = self.module.arena.text.intern(&name);
+            params.push(LambdaParam {
+                ty,
+                name: sym,
+                span: p_span,
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen, "`)` closing lambda parameters");
+        self.expect(&TokenKind::FatArrow, "`=>` in lambda expression");
+        let body = self.parse_lambda_body()?;
+        Some(
+            self.module
+                .arena
+                .alloc_expr(Expr::Lambda { params, body }, span),
+        )
     }
 
     fn parse_interp_str(&mut self, span: Span) -> Option<ExprId> {

@@ -14,9 +14,9 @@ use std::fmt::Write;
 use dekker_dir::comptime::{evaluate_expr, ConstValue};
 use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion};
 use dekker_front::ast::{
-    AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, Module,
-    ParamMode, PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm, SwitchPattern, TypeRef,
-    UnaryOp,
+    AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
+    LambdaParam, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm,
+    SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::json_escape;
 
@@ -127,11 +127,12 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
         }
     }
 
-    // 3. Emit distinct Result union structs (`T ! E`)
+    // 3. Emit distinct Result union structs (`T ! E`) and non-escaping closure fat-pointer structs (`fn(...) -> R`)
     let result_types = collect_result_types(module, dir);
     for (ok_name, err_name) in &result_types {
         emit_result_def(ok_name, err_name, module, &mut out);
     }
+    emit_fn_typedefs(module, dir, &mut out);
     emit_numeric_conversion_helpers(module, &mut out);
 
     // 4. Emit Region column enums, initializers, and per-column inline accessors
@@ -437,6 +438,7 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     for (ok_name, err_name) in &result_types {
         emit_result_def(ok_name, err_name, module, &mut out);
     }
+    emit_fn_typedefs(module, dir, &mut out);
 
     for plane in &dir.regions {
         let upper = plane.name.to_ascii_uppercase();
@@ -1369,6 +1371,9 @@ fn module_const_types(module: &Module) -> BTreeMap<String, TypeRef> {
 }
 
 fn c_type_of(ty: &TypeRef, module: &Module) -> String {
+    if ty.name == "fn" {
+        return fn_struct_name(ty);
+    }
     if ty.error_ty.is_some() {
         return c_return_type(ty, module);
     }
@@ -1376,6 +1381,176 @@ fn c_type_of(ty: &TypeRef, module: &Module) -> String {
         return opt_struct_name(&ty.name);
     }
     c_scalar_type(&ty.name, Some(module))
+}
+
+fn parse_c23_type_ref(raw: &str) -> TypeRef {
+    let s = raw.trim();
+    if let Some(sig) = s.strip_prefix("fn") {
+        if sig.trim_start().starts_with('(') {
+            return TypeRef {
+                name: "fn".to_string(),
+                unit: Some(sig.trim().to_string()),
+                optional: false,
+                error_ty: None,
+                span: Default::default(),
+            };
+        }
+    }
+    if let Some(idx) = s.find('!') {
+        let ok_raw = s[..idx].trim();
+        let err_raw = s[idx + 1..].trim();
+        let mut ok_tr = parse_c23_type_ref(ok_raw);
+        ok_tr.error_ty = Some(Box::new(parse_c23_type_ref(err_raw)));
+        return ok_tr;
+    }
+    let (base_raw, optional) = if let Some(stripped) = s.strip_suffix('?') {
+        (stripped.trim(), true)
+    } else {
+        (s, false)
+    };
+    if let Some(lt) = base_raw.find('<') {
+        if base_raw.ends_with('>') {
+            return TypeRef {
+                name: base_raw[..lt].trim().to_string(),
+                unit: Some(base_raw[lt + 1..base_raw.len() - 1].trim().to_string()),
+                optional,
+                error_ty: None,
+                span: Default::default(),
+            };
+        }
+    }
+    TypeRef {
+        name: base_raw.to_string(),
+        unit: None,
+        optional,
+        error_ty: None,
+        span: Default::default(),
+    }
+}
+
+fn sanitize_fn_type_atom(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let norm = if trimmed == "byte" { "u8" } else { trimmed };
+    let mut out = String::new();
+    for ch in norm.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else if ch == '?' {
+            out.push_str("_opt");
+        } else if ch == '!' {
+            out.push_str("_err_");
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let s = out.trim_matches('_').to_string();
+    if s.is_empty() {
+        "void".to_string()
+    } else {
+        s
+    }
+}
+
+fn fn_struct_name(ty: &TypeRef) -> String {
+    if let Some((params, ret)) = ty.split_fn_sig() {
+        let p_part = if params.is_empty() {
+            "void".to_string()
+        } else {
+            params
+                .iter()
+                .map(|p| sanitize_fn_type_atom(p))
+                .collect::<Vec<_>>()
+                .join("_")
+        };
+        let r_part = sanitize_fn_type_atom(&ret);
+        format!("DkFn_{}__{}", p_part, r_part)
+    } else {
+        "DkFn_void__void".to_string()
+    }
+}
+
+fn fn_param_c_type(param_tr: &TypeRef, module: &Module, dir: &DirModule) -> String {
+    if dir.region_index.contains_key(&param_tr.name) {
+        "DkRegion *".to_string()
+    } else if param_tr.name == "Text" {
+        "DkTextPool *".to_string()
+    } else if param_tr.name == "Arena" {
+        "DkScratchArena *".to_string()
+    } else {
+        c_type_of(param_tr, module)
+    }
+}
+
+fn collect_fn_types_from_ty(ty: &TypeRef, out: &mut BTreeMap<(usize, String), TypeRef>) {
+    if ty.name == "fn" {
+        if let Some((params, ret)) = ty.split_fn_sig() {
+            for p in &params {
+                let p_tr = parse_c23_type_ref(p);
+                collect_fn_types_from_ty(&p_tr, out);
+            }
+            let r_tr = parse_c23_type_ref(&ret);
+            collect_fn_types_from_ty(&r_tr, out);
+            let name = fn_struct_name(ty);
+            out.entry((name.len(), name)).or_insert_with(|| ty.clone());
+        }
+    }
+}
+
+fn emit_fn_typedefs(module: &Module, dir: &DirModule, out: &mut String) {
+    let mut fn_types: BTreeMap<(usize, String), TypeRef> = BTreeMap::new();
+    for ty in dir.expr_types.values() {
+        collect_fn_types_from_ty(ty, &mut fn_types);
+    }
+    for f in &module.functions {
+        collect_fn_types_from_ty(&f.ret_ty, &mut fn_types);
+        for p in &f.params {
+            collect_fn_types_from_ty(&p.ty, &mut fn_types);
+        }
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            collect_fn_types_from_ty(&m.ret_ty, &mut fn_types);
+            for p in &m.params {
+                collect_fn_types_from_ty(&p.ty, &mut fn_types);
+            }
+        }
+    }
+    for p in &module.pipelines {
+        for param in &p.params {
+            collect_fn_types_from_ty(&param.ty, &mut fn_types);
+        }
+    }
+    for stmt in &module.arena.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+            collect_fn_types_from_ty(ty, &mut fn_types);
+        }
+    }
+    for expr in &module.arena.exprs {
+        if let Expr::Lambda { params, .. } = expr {
+            for p in params {
+                if let Some(ty) = &p.ty {
+                    collect_fn_types_from_ty(ty, &mut fn_types);
+                }
+            }
+        }
+    }
+
+    for ((_, struct_name), fn_ty) in fn_types {
+        let Some((params, ret)) = fn_ty.split_fn_sig() else {
+            continue;
+        };
+        let ret_tr = parse_c23_type_ref(&ret);
+        let ret_c = c_return_type(&ret_tr, module);
+        let mut param_list = vec!["void *".to_string()];
+        for p in &params {
+            let p_tr = parse_c23_type_ref(p);
+            param_list.push(fn_param_c_type(&p_tr, module, dir));
+        }
+        let _ = writeln!(out, "typedef struct {} {{", struct_name);
+        let _ = writeln!(out, "    {} (*fn)({});", ret_c, param_list.join(", "));
+        out.push_str("    void *env;\n");
+        let _ = writeln!(out, "}} {};\n", struct_name);
+    }
 }
 
 fn const_value_c(value: ConstValue, ty: Option<&TypeRef>, module: &Module) -> String {
@@ -1434,6 +1609,11 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
             }
         }
     }
+    for stmt in &module.arena.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+            consider_optional_ty(ty, &mut names);
+        }
+    }
     names
         .into_iter()
         .map(|name| if name == "byte" { "u8".into() } else { name })
@@ -1442,31 +1622,39 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
 
 fn collect_result_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, String)> {
     let mut result_types = BTreeSet::new();
-    let mut consider = |ty: &TypeRef| {
+    fn consider(ty: &TypeRef, result_types: &mut BTreeSet<(String, String)>) {
         if let Some(err_ty) = &ty.error_ty {
             result_types.insert((ty.name.clone(), err_ty.name.clone()));
         }
-    };
+        if ty.name == "fn" {
+            if let Some((params, ret)) = ty.split_fn_sig() {
+                for p in &params {
+                    consider(&parse_c23_type_ref(p), result_types);
+                }
+                consider(&parse_c23_type_ref(&ret), result_types);
+            }
+        }
+    }
     for ty in dir.expr_types.values() {
-        consider(ty);
+        consider(ty, &mut result_types);
     }
     for f in &module.functions {
-        consider(&f.ret_ty);
+        consider(&f.ret_ty, &mut result_types);
         for p in &f.params {
-            consider(&p.ty);
+            consider(&p.ty, &mut result_types);
         }
     }
     for imp in &module.implements {
         for m in &imp.methods {
-            consider(&m.ret_ty);
+            consider(&m.ret_ty, &mut result_types);
             for p in &m.params {
-                consider(&p.ty);
+                consider(&p.ty, &mut result_types);
             }
         }
     }
     for stmt in &module.arena.stmts {
         if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
-            consider(ty);
+            consider(ty, &mut result_types);
         }
     }
     result_types
@@ -1479,6 +1667,14 @@ fn consider_optional_ty(ty: &TypeRef, names: &mut BTreeSet<String>) {
     if let Some(err) = &ty.error_ty {
         if err.optional && !is_id_optional(err) {
             names.insert(err.name.clone());
+        }
+    }
+    if ty.name == "fn" {
+        if let Some((params, ret)) = ty.split_fn_sig() {
+            for p in &params {
+                consider_optional_ty(&parse_c23_type_ref(p), names);
+            }
+            consider_optional_ty(&parse_c23_type_ref(&ret), names);
         }
     }
 }
@@ -2105,7 +2301,7 @@ enum ScopeCleanup {
 struct FnGenCtx<'a> {
     module: &'a Module,
     dir: &'a DirModule,
-    ret_ty: &'a TypeRef,
+    ret_ty: TypeRef,
     fn_ret_types: &'a BTreeMap<String, &'a TypeRef>,
     /// Variable name -> (DirRegion, is_pointer)
     region_vars: BTreeMap<String, (&'a DirRegion, bool)>,
@@ -2123,6 +2319,10 @@ struct FnGenCtx<'a> {
     const_regions: BTreeSet<String>,
     /// Scalar local/parameter C types used for overflow, wrap, and sat lowering
     var_c_types: BTreeMap<String, String>,
+    /// Non-escaping closure locals/parameters (`fn(...) -> R`)
+    fn_vars: BTreeMap<String, TypeRef>,
+    /// Outer locals captured by stack pointer inside an outlined closure (dereferenced as `(*name)`)
+    ref_vars: BTreeSet<String>,
     /// Lexically visible compile-time constants (module constants plus local const declarations).
     const_env: BTreeMap<String, ConstValue>,
     /// Declared C type for each compile-time constant currently in lexical scope.
@@ -2263,6 +2463,73 @@ fn normalize_line_path(path: &str) -> String {
     json_escape(&path.replace('\\', "/"))
 }
 
+fn collect_reassigned_vars_expr(
+    expr_id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    out: &mut BTreeSet<String>,
+) {
+    match arena.expr(expr_id) {
+        Expr::Field { base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        }
+        | Expr::NumericConversion { receiver: base, .. } => {
+            collect_reassigned_vars_expr(*base, arena, dir, out);
+        }
+        Expr::BitIndex { base, bit } => {
+            collect_reassigned_vars_expr(*base, arena, dir, out);
+            collect_reassigned_vars_expr(*bit, arena, dir, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_reassigned_vars_expr(*base, arena, dir, out);
+            collect_reassigned_vars_expr(*hi, arena, dir, out);
+            collect_reassigned_vars_expr(*lo, arena, dir, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_reassigned_vars_expr(*lhs, arena, dir, out);
+            collect_reassigned_vars_expr(*rhs, arena, dir, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_reassigned_vars_expr(*callee, arena, dir, out);
+            for &a in args {
+                collect_reassigned_vars_expr(a, arena, dir, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, v) in fields {
+                collect_reassigned_vars_expr(v, arena, dir, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_reassigned_vars_expr(*scrutinee, arena, dir, out);
+            for arm in arms {
+                if let SwitchPattern::Expr(p) = arm.pattern {
+                    collect_reassigned_vars_expr(p, arena, dir, out);
+                }
+                collect_reassigned_vars_expr(arm.value, arena, dir, out);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    collect_reassigned_vars_expr(*e, arena, dir, out);
+                }
+            }
+        }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => collect_reassigned_vars_expr(*e, arena, dir, out),
+            LambdaBody::Block(stmts) => collect_reassigned_vars(stmts, arena, dir, out),
+        },
+        _ => {}
+    }
+}
+
 fn collect_reassigned_vars(
     stmts: &[StmtId],
     arena: &AstArena,
@@ -2271,16 +2538,24 @@ fn collect_reassigned_vars(
 ) {
     for &sid in stmts {
         match arena.stmt(sid) {
-            Stmt::Assign { target, .. } => {
+            Stmt::VarDecl { init, .. } => {
+                collect_reassigned_vars_expr(*init, arena, dir, out);
+            }
+            Stmt::Assign { target, value, .. } => {
                 if let Expr::Ident(sym) = arena.expr(*target) {
                     out.insert(arena.text.resolve(*sym).to_string());
                 }
+                collect_reassigned_vars_expr(*value, arena, dir, out);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                collect_reassigned_vars_expr(*e, arena, dir, out);
             }
             Stmt::If {
+                cond,
                 then_body,
                 else_body,
-                ..
             } => {
+                collect_reassigned_vars_expr(*cond, arena, dir, out);
                 if arena.comptime_if_stmts.contains(&sid) {
                     if dir.comptime_branches.get(&sid).copied().unwrap_or(false) {
                         collect_reassigned_vars(then_body, arena, dir, out);
@@ -2292,17 +2567,41 @@ fn collect_reassigned_vars(
                     collect_reassigned_vars(else_body, arena, dir, out);
                 }
             }
-            Stmt::Switch { arms, .. } => {
+            Stmt::Switch { scrutinee, arms } => {
+                collect_reassigned_vars_expr(*scrutinee, arena, dir, out);
                 for arm in arms {
                     collect_reassigned_vars(&arm.body, arena, dir, out);
                 }
             }
-            Stmt::While { body, .. }
-            | Stmt::For { body, .. }
-            | Stmt::ForRange { body, .. }
-            | Stmt::Defer { body }
-            | Stmt::Parallel(body)
-            | Stmt::Foreach { body, .. } => {
+            Stmt::While { cond, body } => {
+                collect_reassigned_vars_expr(*cond, arena, dir, out);
+                collect_reassigned_vars(body, arena, dir, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i_stmt) = init {
+                    collect_reassigned_vars(&[*i_stmt], arena, dir, out);
+                }
+                if let Some(c) = cond {
+                    collect_reassigned_vars_expr(*c, arena, dir, out);
+                }
+                if let Some(st_stmt) = step {
+                    collect_reassigned_vars(&[*st_stmt], arena, dir, out);
+                }
+                collect_reassigned_vars(body, arena, dir, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_reassigned_vars_expr(*start, arena, dir, out);
+                collect_reassigned_vars_expr(*end, arena, dir, out);
+                collect_reassigned_vars(body, arena, dir, out);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
                 collect_reassigned_vars(body, arena, dir, out);
             }
             _ => {}
@@ -2353,6 +2652,8 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     let const_mark = ctx.const_env.clone();
     let const_type_mark = ctx.const_types.clone();
     let var_types_mark = ctx.var_c_types.clone();
+    let fn_vars_mark = ctx.fn_vars.clone();
+    let ref_vars_mark = ctx.ref_vars.clone();
     let opt_vars_mark = ctx.optional_vars.clone();
     let cursors_mark = ctx.cursors.clone();
     let verified_mark = ctx.verified_handles.clone();
@@ -2367,6 +2668,8 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     ctx.const_env = const_mark;
     ctx.const_types = const_type_mark;
     ctx.var_c_types = var_types_mark;
+    ctx.fn_vars = fn_vars_mark;
+    ctx.ref_vars = ref_vars_mark;
     ctx.optional_vars = opt_vars_mark;
     ctx.cursors = cursors_mark;
     ctx.verified_handles = verified_mark;
@@ -2442,6 +2745,7 @@ fn emit_implement_method(
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut fn_vars: BTreeMap<String, TypeRef> = BTreeMap::new();
     let mut has_self = false;
     if let Some(&p_idx) = dir.region_index.get(target_ty) {
         let plane = &dir.regions[p_idx];
@@ -2483,6 +2787,9 @@ fn emit_implement_method(
         } else {
             let cty = c_type_of(&param.ty, module);
             var_c_types.insert(param.name.clone(), cty.clone());
+            if param.ty.name == "fn" {
+                fn_vars.insert(param.name.clone(), param.ty.clone());
+            }
             let _ = write!(out, "{} {}", cty, param.name);
         }
     }
@@ -2499,7 +2806,7 @@ fn emit_implement_method(
     let mut ctx = FnGenCtx {
         module,
         dir,
-        ret_ty: &method.ret_ty,
+        ret_ty: method.ret_ty.clone(),
         fn_ret_types,
         region_vars,
         text_vars,
@@ -2509,6 +2816,8 @@ fn emit_implement_method(
         cursors: BTreeMap::new(),
         const_regions,
         var_c_types,
+        fn_vars,
+        ref_vars: BTreeSet::new(),
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
@@ -2576,6 +2885,7 @@ fn emit_pipeline_fn(
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut fn_vars: BTreeMap<String, TypeRef> = BTreeMap::new();
     for (i, param) in p_ast.params.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
@@ -2609,6 +2919,9 @@ fn emit_pipeline_fn(
         } else {
             let cty = c_type_of(&param.ty, module);
             var_c_types.insert(param.name.clone(), cty.clone());
+            if param.ty.name == "fn" {
+                fn_vars.insert(param.name.clone(), param.ty.clone());
+            }
             let _ = write!(out, "{} {}", cty, param.name);
         }
     }
@@ -2628,7 +2941,7 @@ fn emit_pipeline_fn(
     let mut ctx = FnGenCtx {
         module,
         dir,
-        ret_ty: &void_ty,
+        ret_ty: void_ty,
         fn_ret_types,
         region_vars,
         text_vars,
@@ -2638,6 +2951,8 @@ fn emit_pipeline_fn(
         cursors: BTreeMap::new(),
         const_regions,
         var_c_types,
+        fn_vars,
+        ref_vars: BTreeSet::new(),
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
@@ -2714,6 +3029,7 @@ fn emit_concrete_fn(
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut fn_vars: BTreeMap<String, TypeRef> = BTreeMap::new();
     for (i, param) in f.params.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
@@ -2750,6 +3066,9 @@ fn emit_concrete_fn(
         } else {
             let cty = c_type_of(&param.ty, module);
             var_c_types.insert(param.name.clone(), cty.clone());
+            if param.ty.name == "fn" {
+                fn_vars.insert(param.name.clone(), param.ty.clone());
+            }
             let _ = write!(out, "{} {}", cty, param.name);
         }
     }
@@ -2766,7 +3085,7 @@ fn emit_concrete_fn(
     let mut ctx = FnGenCtx {
         module,
         dir,
-        ret_ty: &f.ret_ty,
+        ret_ty: f.ret_ty.clone(),
         fn_ret_types,
         region_vars,
         text_vars,
@@ -2776,6 +3095,8 @@ fn emit_concrete_fn(
         cursors: BTreeMap::new(),
         const_regions,
         var_c_types,
+        fn_vars,
+        ref_vars: BTreeSet::new(),
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
@@ -2915,6 +3236,18 @@ fn collect_free_vars_expr(
             for part in parts {
                 if let InterpPart::Expr(e) = part {
                     collect_free_vars_expr(*e, arena, bound, free);
+                }
+            }
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner_bound = bound.clone();
+            for p in params {
+                inner_bound.insert(arena.text.resolve(p.name).to_string());
+            }
+            match body {
+                LambdaBody::Expr(e) => collect_free_vars_expr(*e, arena, &inner_bound, free),
+                LambdaBody::Block(stmts) => {
+                    collect_free_vars_stmts(stmts, arena, &inner_bound, free)
                 }
             }
         }
@@ -3149,10 +3482,15 @@ fn collect_par_captures(
         if !needed.contains(name) || !seen.insert(name.clone()) {
             continue;
         }
+        let fill = if ctx.ref_vars.contains(name) {
+            format!("(*{})", name)
+        } else {
+            name.clone()
+        };
         fields.push(ParCapField {
             name: name.clone(),
             decl: format!("{} {}", cty, name),
-            fill: name.clone(),
+            fill,
             unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", cty, name, name),
         });
     }
@@ -3280,7 +3618,7 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
     FnGenCtx {
         module: ctx.module,
         dir: ctx.dir,
-        ret_ty: ctx.ret_ty,
+        ret_ty: ctx.ret_ty.clone(),
         fn_ret_types: ctx.fn_ret_types,
         region_vars,
         text_vars,
@@ -3290,6 +3628,8 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         cursors,
         const_regions: ctx.const_regions.clone(),
         var_c_types: ctx.var_c_types.clone(),
+        fn_vars: ctx.fn_vars.clone(),
+        ref_vars: BTreeSet::new(),
         const_env: ctx.const_env.clone(),
         const_types: ctx.const_types.clone(),
         optional_vars: ctx.optional_vars.clone(),
@@ -3438,6 +3778,7 @@ fn expr_parallel_foreach_safe(expr_id: ExprId, arena: &AstArena) -> bool {
         | Expr::Query { .. }
         | Expr::Switch { .. }
         | Expr::InterpStr(_)
+        | Expr::Lambda { .. }
         | Expr::Try(_)
         | Expr::OkVal(_)
         | Expr::ErrVal(_) => false,
@@ -3866,6 +4207,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
 
             // Case 2: Error propagation `var r = Call(...)?;`
             if let &Expr::Try(inner) = arena.expr(init) {
+                hoist_switch_exprs(inner, None, ctx, indent, out);
                 let tmp = ctx.next_tmp("try");
                 let res_c_ty = infer_expr_c_type(inner, ctx);
                 let inner_c = emit_expr(inner, ctx);
@@ -3877,6 +4219,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     .unwrap_or_else(|| infer_try_ok_c_type(inner, ctx));
                 if ok_ty != "void" {
                     ctx.var_c_types.insert(vname.clone(), ok_ty.clone());
+                    ctx.ref_vars.remove(&vname);
                     let _ = writeln!(
                         out,
                         "{}DK_MAYBE_UNUSED {} {} = {}.ok;",
@@ -3886,22 +4229,38 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
-            let expected_ty = ty.as_ref().or_else(|| ctx.dir.expr_types.get(&init));
-            hoist_switch_exprs(init, expected_ty, ctx, indent, out);
+            let expected_ty = ty
+                .as_ref()
+                .or_else(|| ctx.dir.expr_types.get(&init))
+                .cloned();
+            hoist_switch_exprs(init, expected_ty.as_ref(), ctx, indent, out);
             let cty = expected_ty
+                .as_ref()
                 .map(|t| c_type_of(t, ctx.module))
                 .unwrap_or_else(|| infer_expr_c_type(init, ctx));
-            let init_c = if let Some(t) = expected_ty {
+            let init_c = if let Some(ref t) = expected_ty {
                 emit_expr_as(init, t, ctx)
             } else {
                 emit_expr(init, ctx)
             };
-            if expected_ty.is_some_and(|t| t.optional && t.error_ty.is_none())
+            if expected_ty
+                .as_ref()
+                .is_some_and(|t| t.optional && t.error_ty.is_none())
                 || expr_is_optional(init, ctx)
             {
                 ctx.optional_vars.insert(vname.clone());
             }
             ctx.var_c_types.insert(vname.clone(), cty.clone());
+            ctx.ref_vars.remove(&vname);
+            if let Some(ref ety) = expected_ty {
+                if ety.name == "fn" {
+                    ctx.fn_vars.insert(vname.clone(), ety.clone());
+                } else {
+                    ctx.fn_vars.remove(&vname);
+                }
+            } else {
+                ctx.fn_vars.remove(&vname);
+            }
             let _ = writeln!(
                 out,
                 "{}DK_MAYBE_UNUSED {} {} = {};",
@@ -4023,6 +4382,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
         Stmt::ExprStmt(e) => {
             // Handle statement-level postfix `?`: `RunSettlement(...)?;`
             if let &Expr::Try(inner) = arena.expr(e) {
+                hoist_switch_exprs(inner, None, ctx, indent, out);
                 let tmp = ctx.next_tmp("try");
                 let res_c_ty = infer_expr_c_type(inner, ctx);
                 let inner_c = emit_expr(inner, ctx);
@@ -4214,6 +4574,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 binding,
             } = arena.expr(unwrap_grouped_expr_arena(cond, arena)).clone()
             {
+                hoist_switch_exprs(scrutinee, None, ctx, indent, out);
                 let tmp = ctx.next_tmp("pat");
                 let res_ty = infer_expr_c_type(scrutinee, ctx);
                 let scr_c = emit_expr(scrutinee, ctx);
@@ -4260,9 +4621,23 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             emit_switch_stmt(scrutinee, &arms, ctx, indent, out);
         }
         Stmt::While { cond, body } => {
-            let cond_c = emit_expr(cond, ctx);
-            let _ = writeln!(out, "{}while ({}) {{", indent, strip_outer_parens(&cond_c));
             let inner = format!("{}    ", indent);
+            if expr_needs_hoisting(cond, arena) {
+                let _ = writeln!(out, "{}while (true) {{", indent);
+                let saved_hoisted = ctx.hoisted_exprs.clone();
+                hoist_switch_exprs(cond, None, ctx, &inner, out);
+                let cond_c = emit_expr(cond, ctx);
+                ctx.hoisted_exprs = saved_hoisted;
+                let _ = writeln!(
+                    out,
+                    "{}if (!({})) {{ break; }}",
+                    inner,
+                    strip_outer_parens(&cond_c)
+                );
+            } else {
+                let cond_c = emit_expr(cond, ctx);
+                let _ = writeln!(out, "{}while ({}) {{", indent, strip_outer_parens(&cond_c));
+            }
             let loop_mark = ctx.scope_mark();
             ctx.loop_marks.push(loop_mark);
             emit_scoped_stmts(&body, ctx, &inner, out);
@@ -4279,17 +4654,33 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             let inner = format!("{}    ", indent);
             let outer_mark = ctx.scope_mark();
             let var_types_mark = ctx.var_c_types.clone();
+            let fn_vars_mark = ctx.fn_vars.clone();
+            let ref_vars_mark = ctx.ref_vars.clone();
             let opt_vars_mark = ctx.optional_vars.clone();
             let const_mark = ctx.const_env.clone();
             let const_type_mark = ctx.const_types.clone();
             if let Some(i_stmt) = init {
                 emit_stmt(i_stmt, ctx, &inner, out);
             }
-            let cond_c = cond
-                .map(|c| emit_expr(c, ctx))
-                .unwrap_or_else(|| "true".to_string());
-            let _ = writeln!(out, "{}while ({}) {{", inner, strip_outer_parens(&cond_c));
             let body_pad = format!("{}    ", inner);
+            if let Some(c) = cond.filter(|&c| expr_needs_hoisting(c, arena)) {
+                let _ = writeln!(out, "{}while (true) {{", inner);
+                let saved_hoisted = ctx.hoisted_exprs.clone();
+                hoist_switch_exprs(c, None, ctx, &body_pad, out);
+                let cond_c = emit_expr(c, ctx);
+                ctx.hoisted_exprs = saved_hoisted;
+                let _ = writeln!(
+                    out,
+                    "{}if (!({})) {{ break; }}",
+                    body_pad,
+                    strip_outer_parens(&cond_c)
+                );
+            } else {
+                let cond_c = cond
+                    .map(|c| emit_expr(c, ctx))
+                    .unwrap_or_else(|| "true".to_string());
+                let _ = writeln!(out, "{}while ({}) {{", inner, strip_outer_parens(&cond_c));
+            }
             let loop_mark = ctx.scope_mark();
             ctx.loop_marks.push(loop_mark);
             emit_scoped_stmts(&body, ctx, &body_pad, out);
@@ -4300,6 +4691,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             let _ = writeln!(out, "{}}}", inner);
             ctx.pop_scope(outer_mark, true, &inner, out);
             ctx.var_c_types = var_types_mark;
+            ctx.fn_vars = fn_vars_mark;
+            ctx.ref_vars = ref_vars_mark;
             ctx.optional_vars = opt_vars_mark;
             ctx.const_env = const_mark;
             ctx.const_types = const_type_mark;
@@ -4372,15 +4765,21 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 body_pad, elem_c_ty, var_name, rcur
             );
             let var_types_mark = ctx.var_c_types.clone();
+            let fn_vars_mark = ctx.fn_vars.clone();
+            let ref_vars_mark = ctx.ref_vars.clone();
             let opt_vars_mark = ctx.optional_vars.clone();
             let const_mark = ctx.const_env.clone();
             let const_type_mark = ctx.const_types.clone();
+            ctx.ref_vars.remove(&var_name);
+            ctx.fn_vars.remove(&var_name);
             ctx.var_c_types.insert(var_name, elem_c_ty);
             let loop_mark = ctx.scope_mark();
             ctx.loop_marks.push(loop_mark);
             emit_scoped_stmts(&body, ctx, &body_pad, out);
             ctx.loop_marks.pop();
             ctx.var_c_types = var_types_mark;
+            ctx.fn_vars = fn_vars_mark;
+            ctx.ref_vars = ref_vars_mark;
             ctx.optional_vars = opt_vars_mark;
             ctx.const_env = const_mark;
             ctx.const_types = const_type_mark;
@@ -4577,11 +4976,11 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
 
             // Result return wrapping (`T ! E`)
-            hoist_switch_exprs(expr_id, Some(ctx.ret_ty), ctx, indent, out);
-            let ret_ty = ctx.ret_ty;
+            let ret_ty = ctx.ret_ty.clone();
+            hoist_switch_exprs(expr_id, Some(&ret_ty), ctx, indent, out);
             if let Some(err_ty) = &ret_ty.error_ty {
                 let res_name = result_struct_name(&ret_ty.name, &err_ty.name);
-                let ret_val = emit_expr_as(expr_id, ret_ty, ctx);
+                let ret_val = emit_expr_as(expr_id, &ret_ty, ctx);
                 if !ctx.has_owned_resources() {
                     let _ = writeln!(out, "{}return {};", indent, ret_val);
                 } else {
@@ -4593,12 +4992,12 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
-            let val_c = emit_expr_as(expr_id, ctx.ret_ty, ctx);
+            let val_c = emit_expr_as(expr_id, &ret_ty, ctx);
             if !ctx.has_owned_resources() {
                 let _ = writeln!(out, "{}return {};", indent, val_c);
             } else {
                 let tmp = ctx.next_tmp("ret");
-                let rty = c_return_type(ctx.ret_ty, ctx.module);
+                let rty = c_return_type(&ret_ty, ctx.module);
                 let _ = writeln!(out, "{}{} {} = {};", indent, rty, tmp, val_c);
                 ctx.emit_cleanup(indent, out);
                 let _ = writeln!(out, "{}return {};", indent, tmp);
@@ -4940,6 +5339,609 @@ fn emit_switch_expr(
     dest_tmp
 }
 
+fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
+    match arena.expr(expr_id) {
+        Expr::Switch { .. } | Expr::Lambda { .. } => true,
+        Expr::Field { base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        }
+        | Expr::NumericConversion { receiver: base, .. } => expr_needs_hoisting(*base, arena),
+        Expr::BitIndex { base, bit } => {
+            expr_needs_hoisting(*base, arena) || expr_needs_hoisting(*bit, arena)
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            expr_needs_hoisting(*base, arena)
+                || expr_needs_hoisting(*hi, arena)
+                || expr_needs_hoisting(*lo, arena)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_needs_hoisting(*lhs, arena) || expr_needs_hoisting(*rhs, arena)
+        }
+        Expr::Call { callee, args } => {
+            if let Expr::Field { field, .. } = arena.expr(*callee) {
+                if arena.text.resolve(*field) == "Format" {
+                    return true;
+                }
+            }
+            expr_needs_hoisting(*callee, arena)
+                || args.iter().any(|&a| expr_needs_hoisting(a, arena))
+        }
+        Expr::StructLit { fields, .. } => {
+            fields.iter().any(|&(_, v)| expr_needs_hoisting(v, arena))
+        }
+        Expr::InterpStr(parts) => parts.iter().any(|p| match p {
+            InterpPart::Expr(e) => expr_needs_hoisting(*e, arena),
+            InterpPart::Literal(_) => false,
+        }),
+        Expr::Query { source, .. } => expr_needs_hoisting(*source, arena),
+        _ => false,
+    }
+}
+
+fn root_assign_ident(expr_id: ExprId, arena: &AstArena) -> Option<String> {
+    match arena.expr(expr_id) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        Expr::Field { base, .. }
+        | Expr::BitIndex { base, .. }
+        | Expr::BitSlice { base, .. }
+        | Expr::Grouped(base) => root_assign_ident(*base, arena),
+        _ => None,
+    }
+}
+
+fn collect_mutated_root_vars_expr(
+    expr_id: ExprId,
+    arena: &AstArena,
+    bound: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    match arena.expr(expr_id) {
+        Expr::Field { base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        }
+        | Expr::NumericConversion { receiver: base, .. } => {
+            collect_mutated_root_vars_expr(*base, arena, bound, out);
+        }
+        Expr::BitIndex { base, bit } => {
+            collect_mutated_root_vars_expr(*base, arena, bound, out);
+            collect_mutated_root_vars_expr(*bit, arena, bound, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_mutated_root_vars_expr(*base, arena, bound, out);
+            collect_mutated_root_vars_expr(*hi, arena, bound, out);
+            collect_mutated_root_vars_expr(*lo, arena, bound, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_mutated_root_vars_expr(*lhs, arena, bound, out);
+            collect_mutated_root_vars_expr(*rhs, arena, bound, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_mutated_root_vars_expr(*callee, arena, bound, out);
+            for &a in args {
+                collect_mutated_root_vars_expr(a, arena, bound, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, v) in fields {
+                collect_mutated_root_vars_expr(v, arena, bound, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_mutated_root_vars_expr(*scrutinee, arena, bound, out);
+            for arm in arms {
+                let mut arm_bound = bound.clone();
+                if let SwitchPattern::Expr(p) = arm.pattern {
+                    collect_mutated_root_vars_expr(p, arena, bound, out);
+                } else if let Some(sym) = arm.pattern.binding() {
+                    arm_bound.insert(arena.text.resolve(sym).to_string());
+                }
+                collect_mutated_root_vars_expr(arm.value, arena, &arm_bound, out);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    collect_mutated_root_vars_expr(*e, arena, bound, out);
+                }
+            }
+        }
+        Expr::Lambda { params, body } => {
+            let mut inner_bound = bound.clone();
+            for p in params {
+                inner_bound.insert(arena.text.resolve(p.name).to_string());
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    collect_mutated_root_vars_expr(*e, arena, &inner_bound, out);
+                }
+                LambdaBody::Block(stmts) => {
+                    collect_mutated_root_vars(stmts, arena, &inner_bound, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_mutated_root_vars(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    bound: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    let mut local_bound = bound.clone();
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { name, init, .. } => {
+                collect_mutated_root_vars_expr(*init, arena, &local_bound, out);
+                local_bound.insert(arena.text.resolve(*name).to_string());
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_mutated_root_vars_expr(*value, arena, &local_bound, out);
+                if let Some(root) = root_assign_ident(*target, arena) {
+                    if !local_bound.contains(&root) {
+                        out.insert(root);
+                    }
+                }
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                collect_mutated_root_vars_expr(*e, arena, &local_bound, out);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_mutated_root_vars_expr(*cond, arena, &local_bound, out);
+                collect_mutated_root_vars(then_body, arena, &local_bound, out);
+                collect_mutated_root_vars(else_body, arena, &local_bound, out);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_mutated_root_vars_expr(*scrutinee, arena, &local_bound, out);
+                for arm in arms {
+                    let mut arm_bound = local_bound.clone();
+                    if let Some(sym) = arm.pattern.binding() {
+                        arm_bound.insert(arena.text.resolve(sym).to_string());
+                    }
+                    collect_mutated_root_vars(&arm.body, arena, &arm_bound, out);
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_mutated_root_vars_expr(*cond, arena, &local_bound, out);
+                collect_mutated_root_vars(body, arena, &local_bound, out);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                collect_mutated_root_vars(body, arena, &local_bound, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let mut loop_bound = local_bound.clone();
+                if let Some(i_stmt) = init {
+                    collect_mutated_root_vars(&[*i_stmt], arena, &loop_bound, out);
+                    if let Stmt::VarDecl { name, .. } = arena.stmt(*i_stmt) {
+                        loop_bound.insert(arena.text.resolve(*name).to_string());
+                    }
+                }
+                if let Some(c) = cond {
+                    collect_mutated_root_vars_expr(*c, arena, &loop_bound, out);
+                }
+                collect_mutated_root_vars(body, arena, &loop_bound, out);
+                if let Some(st_stmt) = step {
+                    collect_mutated_root_vars(&[*st_stmt], arena, &loop_bound, out);
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                collect_mutated_root_vars_expr(*start, arena, &local_bound, out);
+                collect_mutated_root_vars_expr(*end, arena, &local_bound, out);
+                let mut loop_bound = local_bound.clone();
+                loop_bound.insert(arena.text.resolve(*var).to_string());
+                collect_mutated_root_vars(body, arena, &loop_bound, out);
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                collect_mutated_root_vars_expr(*region_expr, arena, &local_bound, out);
+                let mut loop_bound = local_bound.clone();
+                loop_bound.insert(arena.text.resolve(*var).to_string());
+                collect_mutated_root_vars(body, arena, &loop_bound, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_closure_captures(
+    ctx: &FnGenCtx<'_>,
+    needed_vars: &BTreeSet<String>,
+    mutated_vars: &BTreeSet<String>,
+) -> (Vec<ParCapField>, BTreeSet<String>) {
+    let mut fields = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut child_ref_vars = BTreeSet::new();
+    let mut needed = needed_vars.clone();
+    for (cursor_name, binding) in &ctx.cursors {
+        if needed_vars.contains(cursor_name) {
+            needed.insert(
+                binding
+                    .region_ptr_expr
+                    .strip_prefix('&')
+                    .unwrap_or(&binding.region_ptr_expr)
+                    .to_string(),
+            );
+        }
+    }
+    for (name, &(_, is_ptr)) in &ctx.region_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let is_const = ctx.const_regions.contains(name);
+        let ty = if is_const {
+            "const DkRegion * restrict"
+        } else {
+            "DkRegion * restrict"
+        };
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
+    for (name, &is_ptr) in &ctx.text_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let ty = "DkTextPool * restrict";
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
+    for (name, &is_ptr) in &ctx.arena_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let ty = "DkScratchArena * restrict";
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
+    for (name, cty) in &ctx.var_c_types {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        if mutated_vars.contains(name) {
+            let fill = if ctx.ref_vars.contains(name) {
+                name.clone()
+            } else {
+                format!("&{}", name)
+            };
+            child_ref_vars.insert(name.clone());
+            fields.push(ParCapField {
+                name: name.clone(),
+                decl: format!("{} *{}", cty, name),
+                fill,
+                unpack: format!("DK_MAYBE_UNUSED {} *{} = dk_cap->{};", cty, name, name),
+            });
+        } else {
+            let fill = if ctx.ref_vars.contains(name) {
+                format!("(*{})", name)
+            } else {
+                name.clone()
+            };
+            fields.push(ParCapField {
+                name: name.clone(),
+                decl: format!("{} {}", cty, name),
+                fill,
+                unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", cty, name, name),
+            });
+        }
+    }
+    for (cursor_name, binding) in &ctx.cursors {
+        if !needed_vars.contains(cursor_name) {
+            continue;
+        }
+        if seen.insert(binding.slot_var.clone()) {
+            fields.push(ParCapField {
+                name: binding.slot_var.clone(),
+                decl: format!("uint32_t {}", binding.slot_var),
+                fill: binding.slot_var.clone(),
+                unpack: format!(
+                    "DK_MAYBE_UNUSED uint32_t {} = dk_cap->{};",
+                    binding.slot_var, binding.slot_var
+                ),
+            });
+        }
+        if binding.hoisted_foreach {
+            for col in &binding.plane.columns {
+                if !binding.hoisted_cols.contains(&col.name) {
+                    continue;
+                }
+                if col.is_tmr {
+                    let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
+                        "uint64_t"
+                    } else {
+                        "uint32_t"
+                    };
+                    for suffix in ["a", "b", "c"] {
+                        let cname = format!("col_{}_{}", col.name, suffix);
+                        if !seen.insert(cname.clone()) {
+                            continue;
+                        }
+                        let ty = format!("{} * restrict", bank_ty);
+                        fields.push(ParCapField {
+                            name: cname.clone(),
+                            decl: format!("{} {}", ty, cname),
+                            fill: cname.clone(),
+                            unpack: format!(
+                                "DK_MAYBE_UNUSED {} {} = dk_cap->{};",
+                                ty, cname, cname
+                            ),
+                        });
+                    }
+                } else {
+                    let cname = format!("col_{}", col.name);
+                    if !seen.insert(cname.clone()) {
+                        continue;
+                    }
+                    let cty = c_scalar_type(&col.ty.name, Some(ctx.module));
+                    let ty = format!("{} * restrict", cty);
+                    fields.push(ParCapField {
+                        name: cname.clone(),
+                        decl: format!("{} {}", ty, cname),
+                        fill: cname.clone(),
+                        unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, cname, cname),
+                    });
+                }
+            }
+        }
+    }
+    if fields.is_empty() {
+        fields.push(ParCapField {
+            name: "dk_unused".to_string(),
+            decl: "int dk_unused".to_string(),
+            fill: "0".to_string(),
+            unpack: "DK_MAYBE_UNUSED int dk_unused = dk_cap->dk_unused;".to_string(),
+        });
+    }
+    (fields, child_ref_vars)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_lambda_expr(
+    expr_id: ExprId,
+    params: &[LambdaParam],
+    body: &LambdaBody,
+    expected_ty: Option<&TypeRef>,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) -> String {
+    let fn_ty = ctx
+        .dir
+        .expr_types
+        .get(&expr_id)
+        .cloned()
+        .or_else(|| expected_ty.cloned())
+        .unwrap_or_else(|| TypeRef {
+            name: "fn".to_string(),
+            unit: Some("() -> void".to_string()),
+            optional: false,
+            error_ty: None,
+            span: Default::default(),
+        });
+    let (sig_params, sig_ret) = fn_ty
+        .split_fn_sig()
+        .unwrap_or_else(|| (Vec::new(), "void".to_string()));
+    let ret_tr = parse_c23_type_ref(&sig_ret);
+    let ret_c = c_return_type(&ret_tr, ctx.module);
+    let fn_struct = fn_struct_name(&fn_ty);
+
+    let site = ctx.par_next_id;
+    ctx.par_next_id += 1;
+    let cap_struct = format!("dk_clo_{}_cap", site);
+    let helper_name = format!("dk_clo_{}_fn", site);
+    let cap_var = format!("dk_clo_{}_capv", site);
+    let clo_var = format!("dk_clo_{}", site);
+
+    let mut bound = BTreeSet::new();
+    for p in params {
+        bound.insert(ctx.module.arena.text.resolve(p.name).to_string());
+    }
+    let mut needed_vars = BTreeSet::new();
+    let mut mutated_vars = BTreeSet::new();
+    match body {
+        LambdaBody::Expr(e) => {
+            collect_free_vars_expr(*e, &ctx.module.arena, &bound, &mut needed_vars);
+            collect_mutated_root_vars_expr(*e, &ctx.module.arena, &bound, &mut mutated_vars);
+        }
+        LambdaBody::Block(stmts) => {
+            collect_free_vars_stmts(stmts, &ctx.module.arena, &bound, &mut needed_vars);
+            collect_mutated_root_vars(stmts, &ctx.module.arena, &bound, &mut mutated_vars);
+        }
+    }
+
+    let (fields, child_ref_vars) = collect_closure_captures(ctx, &needed_vars, &mutated_vars);
+    emit_par_cap_typedef(&cap_struct, &fields, &mut ctx.par_types);
+
+    let mut helper_ctx = fork_for_parallel_helper(ctx);
+    helper_ctx.ret_ty = ret_tr.clone();
+    helper_ctx.ref_vars = child_ref_vars;
+
+    let mut sig_c_params = vec!["void *dk_arg".to_string()];
+    let mut param_names = Vec::new();
+    for (i, p) in params.iter().enumerate() {
+        let pname = ctx.module.arena.text.resolve(p.name).to_string();
+        let c_pname = if pname == "_" {
+            format!("dk_wild_{}", i)
+        } else {
+            pname.clone()
+        };
+        let p_tr = p.ty.clone().unwrap_or_else(|| {
+            sig_params
+                .get(i)
+                .map(|s| parse_c23_type_ref(s))
+                .unwrap_or_else(|| TypeRef {
+                    name: "u64".to_string(),
+                    unit: None,
+                    optional: false,
+                    error_ty: None,
+                    span: p.span,
+                })
+        });
+        let p_cty = fn_param_c_type(&p_tr, ctx.module, ctx.dir);
+        sig_c_params.push(format!("{} {}", p_cty, c_pname));
+        if pname != "_" {
+            helper_ctx.const_env.remove(&pname);
+            helper_ctx.const_types.remove(&pname);
+            helper_ctx.ref_vars.remove(&pname);
+            helper_ctx.optional_vars.remove(&pname);
+            helper_ctx.fn_vars.remove(&pname);
+            helper_ctx.region_vars.remove(&pname);
+            helper_ctx.text_vars.remove(&pname);
+            helper_ctx.arena_vars.remove(&pname);
+            helper_ctx.cursors.remove(&pname);
+            helper_ctx.const_regions.remove(&pname);
+            helper_ctx.var_c_types.remove(&pname);
+            if let Some(&p_idx) = ctx.dir.region_index.get(&p_tr.name) {
+                helper_ctx
+                    .region_vars
+                    .insert(pname.clone(), (&ctx.dir.regions[p_idx], true));
+            } else if p_tr.name == "Text" {
+                helper_ctx.text_vars.insert(pname.clone(), true);
+            } else if p_tr.name == "Arena" {
+                helper_ctx.arena_vars.insert(pname.clone(), true);
+            } else {
+                helper_ctx.var_c_types.insert(pname.clone(), p_cty);
+                if p_tr.optional && p_tr.error_ty.is_none() {
+                    helper_ctx.optional_vars.insert(pname.clone());
+                }
+                if p_tr.name == "fn" {
+                    helper_ctx.fn_vars.insert(pname.clone(), p_tr);
+                }
+            }
+        }
+        param_names.push(c_pname);
+    }
+
+    let _ = writeln!(
+        ctx.par_protos,
+        "static {} {}({});",
+        ret_c,
+        helper_name,
+        sig_c_params.join(", ")
+    );
+
+    let mut helper_body = String::new();
+    let _ = writeln!(
+        helper_body,
+        "static {} {}({}) {{",
+        ret_c,
+        helper_name,
+        sig_c_params.join(", ")
+    );
+    let locals_pos = helper_body.len();
+    let _ = writeln!(
+        helper_body,
+        "    DK_MAYBE_UNUSED {} *dk_cap = ({} *)dk_arg;",
+        cap_struct, cap_struct
+    );
+    for pname in &param_names {
+        let _ = writeln!(helper_body, "    (void){};", pname);
+    }
+    for f in &fields {
+        let _ = writeln!(helper_body, "    {}", f.unpack);
+    }
+
+    match body {
+        LambdaBody::Expr(body_expr) => {
+            if ret_c == "void" {
+                if !try_emit_interp_stmt(*body_expr, &mut helper_ctx, "    ", &mut helper_body) {
+                    hoist_switch_exprs(*body_expr, None, &mut helper_ctx, "    ", &mut helper_body);
+                    let expr_c = emit_expr(*body_expr, &helper_ctx);
+                    let _ = writeln!(helper_body, "    {};", expr_c);
+                }
+            } else {
+                hoist_switch_exprs(
+                    *body_expr,
+                    Some(&ret_tr),
+                    &mut helper_ctx,
+                    "    ",
+                    &mut helper_body,
+                );
+                let val_c = emit_expr_as(*body_expr, &ret_tr, &helper_ctx);
+                let _ = writeln!(helper_body, "    return {};", val_c);
+            }
+        }
+        LambdaBody::Block(stmts) => {
+            for &s in stmts {
+                emit_stmt(s, &mut helper_ctx, "    ", &mut helper_body);
+            }
+            if ret_c == "void" && helper_ctx.has_owned_resources() {
+                helper_ctx.emit_cleanup("    ", &mut helper_body);
+            }
+        }
+    }
+
+    insert_coalesce_temps(&mut helper_body, locals_pos, &helper_ctx);
+    helper_body.push_str("}\n\n");
+    merge_helper_ctx(ctx, &helper_ctx);
+    ctx.par_helpers.push_str(&helper_body);
+
+    let _ = writeln!(out, "{}{} {};", indent, cap_struct, cap_var);
+    emit_par_cap_fill(&cap_var, &fields, indent, out);
+    let _ = writeln!(
+        out,
+        "{}{} {} = {{ .fn = {}, .env = &{} }};",
+        indent, fn_struct, clo_var, helper_name, cap_var
+    );
+    clo_var
+}
+
 fn hoist_switch_exprs(
     expr_id: ExprId,
     expected_ty: Option<&TypeRef>,
@@ -4953,6 +5955,10 @@ fn hoist_switch_exprs(
     match ctx.module.arena.expr(expr_id).clone() {
         Expr::Switch { scrutinee, arms } => {
             let tmp = emit_switch_expr(expr_id, scrutinee, &arms, expected_ty, ctx, indent, out);
+            ctx.hoisted_exprs.insert(expr_id, tmp);
+        }
+        Expr::Lambda { params, body } => {
+            let tmp = emit_lambda_expr(expr_id, &params, &body, expected_ty, ctx, indent, out);
             ctx.hoisted_exprs.insert(expr_id, tmp);
         }
         Expr::Grouped(inner) => hoist_switch_exprs(inner, expected_ty, ctx, indent, out),
@@ -5368,6 +6374,7 @@ fn try_emit_assert_is_pattern(
         return false;
     };
 
+    hoist_switch_exprs(scrutinee, None, ctx, indent, out);
     let tmp = ctx.next_tmp("pat");
     let res_ty = infer_expr_c_type(scrutinee, ctx);
     let scr_c = emit_expr(scrutinee, ctx);
@@ -5411,8 +6418,8 @@ fn emit_fused_query_return<'a>(
     };
     let Some((plane, region_ptr_expr)) = ctx.region_ptr_expr(&region_param_name) else {
         let fb = match fallback {
-            Some(rhs) => emit_expr_as(rhs, ctx.ret_ty, ctx),
-            None if ctx.ret_ty.optional => emit_none_c(ctx.ret_ty),
+            Some(rhs) => emit_expr_as(rhs, &ctx.ret_ty, ctx),
+            None if ctx.ret_ty.optional => emit_none_c(&ctx.ret_ty),
             None => "0.0f".to_string(),
         };
         let _ = writeln!(out, "{}return {};", indent, fb);
@@ -5605,10 +6612,10 @@ fn emit_fused_query_return<'a>(
     let _ = writeln!(out, "{}}});", indent);
     ctx.emit_cleanup(indent, out);
     let ret_expr = if ctx.ret_ty.optional {
-        let some_expr = emit_some_c(ctx.ret_ty, "dk_acc");
+        let some_expr = emit_some_c(&ctx.ret_ty, "dk_acc");
         let none_expr = match fallback {
-            Some(rhs) => emit_expr_as(rhs, ctx.ret_ty, ctx),
-            None => emit_none_c(ctx.ret_ty),
+            Some(rhs) => emit_expr_as(rhs, &ctx.ret_ty, ctx),
+            None => emit_none_c(&ctx.ret_ty),
         };
         format!("dk_found ? {} : {}", some_expr, none_expr)
     } else {
@@ -5860,6 +6867,22 @@ fn collect_referenced_cols_expr(
                 }
             }
         }
+        Expr::Lambda { params, body } => {
+            if params
+                .iter()
+                .any(|p| arena.text.resolve(p.name) == cursor_var)
+            {
+                return;
+            }
+            match body {
+                LambdaBody::Expr(e) => {
+                    collect_referenced_cols_expr(*e, arena, cursor_var, out_cols)
+                }
+                LambdaBody::Block(stmts) => {
+                    collect_referenced_cols_stmts(stmts, arena, cursor_var, out_cols)
+                }
+            }
+        }
         Expr::OkVal(Some(e)) | Expr::ErrVal(e) => {
             collect_referenced_cols_expr(*e, arena, cursor_var, out_cols);
         }
@@ -5969,6 +6992,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         Expr::NoneLit => "DK_ID_NONE".to_string(),
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
+            if ctx.ref_vars.contains(name) {
+                return format!("(*{})", name);
+            }
             match ctx.const_env.get(name) {
                 Some(value) => const_value_c(*value, ctx.const_types.get(name), ctx.module),
                 None => name.to_string(),
@@ -6390,6 +7416,38 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     _ => {}
                 }
 
+                // Direct non-escaping closure call: `cb(a, b)` -> `cb.fn(cb.env, a, b)`
+                if let Some(fn_ty) = ctx.fn_vars.get(fn_name) {
+                    let param_trs: Vec<TypeRef> = fn_ty
+                        .split_fn_sig()
+                        .map(|(ps, _)| ps.iter().map(|p| parse_c23_type_ref(p)).collect())
+                        .unwrap_or_default();
+                    let mut rendered = vec![format!("{}.env", fn_name)];
+                    for (i, &a) in args.iter().enumerate() {
+                        if let Expr::Ident(arg_sym) = arena.expr(a) {
+                            let arg_name = arena.text.resolve(*arg_sym);
+                            if let Some((_, ptr_expr)) = ctx.region_ptr_expr(arg_name) {
+                                rendered.push(ptr_expr);
+                                continue;
+                            }
+                            if let Some(ptr_expr) = ctx.text_ptr_expr(arg_name) {
+                                rendered.push(ptr_expr);
+                                continue;
+                            }
+                            if let Some(ptr_expr) = ctx.arena_ptr_expr(arg_name) {
+                                rendered.push(ptr_expr);
+                                continue;
+                            }
+                        }
+                        if let Some(p_tr) = param_trs.get(i) {
+                            rendered.push(emit_expr_as(a, p_tr, ctx));
+                        } else {
+                            rendered.push(emit_expr(a, ctx));
+                        }
+                    }
+                    return format!("{}.fn({})", fn_name, rendered.join(", "));
+                }
+
                 // Direct Dekker function call: automatically pass `&local_plane` for owned planes
                 // and monomorphize `where P : has Schema` generic calls to `dk_<Fn>_<RegionName>`.
                 if ctx.dir.fn_index.contains_key(fn_name)
@@ -6458,7 +7516,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 .collect();
             format!("({}){{ {} }}", tname, rendered.join(", "))
         }
-        Expr::Switch { .. } => ctx
+        Expr::Switch { .. } | Expr::Lambda { .. } => ctx
             .hoisted_exprs
             .get(&expr_id)
             .cloned()
@@ -6883,7 +7941,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             .map(|s| arena.text.resolve(s).to_string())
             .or_else(|| ctx.dir.resolved_struct_lits.get(&expr_id).cloned())
             .unwrap_or_else(|| "uint64_t".to_string()),
-        Expr::Switch { .. } => ctx
+        Expr::Switch { .. } | Expr::Lambda { .. } => ctx
             .dir
             .expr_types
             .get(&expr_id)
@@ -6969,6 +8027,12 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     }
                     "CliArgAt" => return "const char *".to_string(),
                     _ => {}
+                }
+                if let Some(fn_ty) = ctx.fn_vars.get(fname) {
+                    if let Some((_, ret_s)) = fn_ty.split_fn_sig() {
+                        let ret_tr = parse_c23_type_ref(&ret_s);
+                        return c_return_type(&ret_tr, ctx.module);
+                    }
                 }
                 if let Some(rty) = ctx.fn_ret_types.get(fname) {
                     return c_return_type(rty, ctx.module);
@@ -8529,6 +9593,69 @@ void Main() {
         assert!(c23.contains("dk_init_Ring__u32__16"));
         assert!(c23.contains("dk_Swap__u32__i32"));
         assert!(c23.contains("dk_PushCount__u32__16"));
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn nonescaping_closures_compile_as_zero_heap_strict_c11() {
+        let c23 = emit_src(
+            r#"region Scores[16] {
+    u32 Value;
+}
+
+u32 Apply(u32 x, fn(u32) -> u32 f) {
+    return f(x);
+}
+
+T Fold<T>(T seed, u32 count, fn(T, u32) -> T combine) {
+    var acc = seed;
+    for (var i in 0..count) {
+        acc = combine(acc, i);
+    }
+    return acc;
+}
+
+void Repeat(u32 count, fn(u32) -> void body) {
+    for (var i in 0..count) {
+        body(i);
+    }
+}
+
+void Main() {
+    using var scores = Scores.Init();
+    u32 factor = 3;
+    fn(u32, u32) -> u32 add = (a, b) => a + b;
+    var scaled = Apply(5, x => x * factor);
+    var sum = Fold<u32>(0, 5, (acc, i) => acc + i);
+    u32 total = 0;
+    Repeat(4, i => {
+        u32? localOpt = i;
+        Repeat(2, j => {
+            total += (localOpt ?? 0) + j;
+        });
+        var id = scores.Spawn();
+        if (scores.TryGet(id, out var row)) {
+            row.Value = i * factor;
+        }
+    });
+    u32 loopCounter = 0;
+    while (Apply(loopCounter, y => y + 1) < 4) {
+        loopCounter += 1;
+    }
+    u32 shadowed = Apply(5, (u32 scores) => scores + 1);
+    fn(u32, u32) -> u32 ignoreBoth = (_, _) => 7;
+    Print(add(scaled, sum) + total + ignoreBoth(1, 2) + shadowed + loopCounter + scores.LiveCount);
+}
+"#,
+            "p15c.dk",
+        );
+        assert!(c23.contains("typedef struct DkFn_u32__u32"));
+        assert!(c23.contains("typedef struct DkFn_u32_u32__u32"));
+        assert!(c23.contains("typedef struct DkFn_u32__void"));
+        assert!(
+            !c23.contains("malloc("),
+            "non-escaping closures must not allocate on the heap"
+        );
         assert_compiles_strict_c11(&c23);
     }
 }
