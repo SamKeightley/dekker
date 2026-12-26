@@ -246,7 +246,15 @@ impl Walker<'_> {
                 }
                 self.stmts(body);
             }
-            Stmt::Parallel(body) => self.stmts(body),
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                self.local_bytes = self.local_bytes.saturating_add(24);
+                self.expr(*start);
+                self.expr(*end);
+                self.stmts(body);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => self.stmts(body),
             Stmt::Foreach {
                 region_expr, body, ..
             } => {

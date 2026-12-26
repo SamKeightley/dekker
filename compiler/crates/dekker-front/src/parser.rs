@@ -1259,6 +1259,11 @@ impl<'a> Parser<'a> {
                 TokenKind::KwComptime => this.parse_comptime_if(span),
                 TokenKind::KwSwitch => this.parse_switch(span),
                 TokenKind::KwWhile => this.parse_while(span),
+                TokenKind::KwDefer => {
+                    this.advance();
+                    let body = this.parse_control_body("defer");
+                    Some(this.module.arena.alloc_stmt(Stmt::Defer { body }, span))
+                }
                 TokenKind::KwFor => this.parse_for(span),
                 TokenKind::KwBreak => {
                     this.advance();
@@ -1473,6 +1478,29 @@ impl<'a> Parser<'a> {
     fn parse_for(&mut self, span: Span) -> Option<StmtId> {
         self.advance(); // `for`
         self.expect(&TokenKind::LParen, "`(` after for");
+        if matches!(self.peek(), TokenKind::KwVar)
+            && matches!(self.peek_at(1), TokenKind::Ident(_))
+            && matches!(self.peek_at(2), TokenKind::KwIn)
+        {
+            self.advance(); // `var`
+            let (var_name, _) = self.expect_ident("range-for loop variable")?;
+            let var = self.module.arena.text.intern(&var_name);
+            self.advance(); // `in`
+            let start = self.parse_expr(0)?;
+            self.expect(&TokenKind::DotDot, "`..` in range-for header");
+            let end = self.parse_expr(0)?;
+            self.expect(&TokenKind::RParen, "`)` closing range-for header");
+            let body = self.parse_control_body("for");
+            return Some(self.module.arena.alloc_stmt(
+                Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                },
+                span,
+            ));
+        }
         let init = if matches!(self.peek(), TokenKind::Semi) {
             None
         } else {
@@ -1849,15 +1877,21 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(name) => {
                 self.advance();
                 let sym = self.module.arena.text.intern(&name);
-                // LL(3) check for struct literal: `TypeName { Field = expr, ... }`
+                // LL(3) check for struct literal: `TypeName { Field = expr, ... }` or `TypeName { .. }`
                 if matches!(self.peek(), TokenKind::LBrace)
-                    && (matches!(self.peek_at(1), TokenKind::RBrace)
+                    && (matches!(self.peek_at(1), TokenKind::RBrace | TokenKind::DotDot)
                         || (matches!(self.peek_at(1), TokenKind::Ident(_))
                             && matches!(self.peek_at(2), TokenKind::Eq)))
                 {
                     self.advance(); // `{`
                     let mut fields = Vec::new();
+                    let mut has_default_rest = false;
                     while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+                        if self.eat(&TokenKind::DotDot) {
+                            has_default_rest = true;
+                            self.eat(&TokenKind::Comma);
+                            break;
+                        }
                         let (fname, _) = self.expect_ident("struct field")?;
                         let fsym = self.module.arena.text.intern(&fname);
                         self.expect(&TokenKind::Eq, "`=` in struct literal");
@@ -1872,6 +1906,7 @@ impl<'a> Parser<'a> {
                         Expr::StructLit {
                             ty_name: sym,
                             fields,
+                            has_default_rest,
                         },
                         span,
                     ));
@@ -2130,6 +2165,7 @@ fn token_to_source(kind: &TokenKind) -> String {
         TokenKind::KwSwitch => "switch".to_string(),
         TokenKind::KwDefault => "default".to_string(),
         TokenKind::KwWhile => "while".to_string(),
+        TokenKind::KwDefer => "defer".to_string(),
         TokenKind::KwBreak => "break".to_string(),
         TokenKind::KwContinue => "continue".to_string(),
         TokenKind::KwIs => "is".to_string(),

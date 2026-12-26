@@ -38,9 +38,9 @@ namespace using as unit space lattice environment enum struct wire
 mmio at columns interface implement for region variant case include
 where has reads writes mutates_layout requires ensures invariant pipeline schedule
 slot protocol state on parallel foreach in ref out move
-var if else switch default while break continue is some
-return ok err todo query claim verify true false none
-const ghost comptime async extern
+var if else switch default while defer break continue is
+some return ok err todo query claim verify true false
+none const ghost comptime async extern
 ```
 
 ## Builtin function signatures

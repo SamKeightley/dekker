@@ -1212,7 +1212,11 @@ fn check_parallel_blocks(
                     );
                 }
             }
-            Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Foreach { body, .. } => {
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Foreach { body, .. } => {
                 check_parallel_blocks(
                     body,
                     module,
@@ -1528,7 +1532,21 @@ fn check_stmts_camel_case(
                 }
                 check_stmts_camel_case(body, arena, comptime_branches, diags);
             }
-            Stmt::Parallel(body) => {
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let vname = arena.text.resolve(*var);
+                if !is_canonical_camel_case(vname) {
+                    emit_camel_case_diag(diags, "loop variable", vname, span);
+                }
+                check_expr_bindings_camel_case(*start, arena, diags);
+                check_expr_bindings_camel_case(*end, arena, diags);
+                check_stmts_camel_case(body, arena, comptime_branches, diags);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
                 check_stmts_camel_case(body, arena, comptime_branches, diags);
             }
             Stmt::Foreach {
@@ -1747,7 +1765,21 @@ fn check_builtin_capabilities(
                     diags,
                 );
             }
-            Stmt::Parallel(body) => {
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                check_expr_builtin_caps(*start, arena, fn_name, declared_caps, diags);
+                check_expr_builtin_caps(*end, arena, fn_name, declared_caps, diags);
+                check_builtin_capabilities(
+                    body,
+                    arena,
+                    comptime_branches,
+                    fn_name,
+                    declared_caps,
+                    diags,
+                );
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
                 check_builtin_capabilities(
                     body,
                     arena,
@@ -1893,7 +1925,14 @@ pub(crate) fn collect_stmt_builtin_capabilities(
                 }
                 collect_stmt_builtin_capabilities(body, arena, caps);
             }
-            Stmt::Parallel(body) => {
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_expr_builtin_capabilities(*start, arena, caps);
+                collect_expr_builtin_capabilities(*end, arena, caps);
+                collect_stmt_builtin_capabilities(body, arena, caps);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
                 collect_stmt_builtin_capabilities(body, arena, caps);
             }
             Stmt::Foreach {
@@ -2143,6 +2182,8 @@ fn check_switch_exhaustiveness(
             }
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
             | Stmt::Parallel(body)
             | Stmt::Foreach { body, .. } => {
                 check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
@@ -2589,6 +2630,38 @@ fn collect_stmt_effects(
                 );
             }
         }
+        Stmt::ForRange {
+            start, end, body, ..
+        } => {
+            collect_expr_reads(*start, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*end, module, param_region, cursor_region, effects, calls);
+            for &s in body {
+                collect_stmt_effects(
+                    s,
+                    module,
+                    comptime_branches,
+                    regions,
+                    param_region,
+                    cursor_region,
+                    effects,
+                    calls,
+                );
+            }
+        }
+        Stmt::Defer { body } => {
+            for &s in body {
+                collect_stmt_effects(
+                    s,
+                    module,
+                    comptime_branches,
+                    regions,
+                    param_region,
+                    cursor_region,
+                    effects,
+                    calls,
+                );
+            }
+        }
     }
 }
 
@@ -2645,7 +2718,7 @@ fn collect_expr_reads(
         Expr::Call { callee, args } => {
             if let Expr::Field { base, field } = arena.expr(*callee) {
                 let method = arena.text.resolve(*field);
-                if matches!(method, "Spawn" | "Destroy") {
+                if matches!(method, "Spawn" | "SpawnDefault" | "Destroy") {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
                         region: pl,
@@ -2935,8 +3008,17 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
             }
             out.push(')');
         }
-        Expr::StructLit { ty_name, fields } => {
-            let _ = write!(out, "slit[{}](", fields.len());
+        Expr::StructLit {
+            ty_name,
+            fields,
+            has_default_rest,
+        } => {
+            let _ = write!(
+                out,
+                "slit[{}:d={}](",
+                fields.len(),
+                u8::from(*has_default_rest)
+            );
             push_len_str(out, arena.text.resolve(*ty_name));
             for &(fname, val) in fields {
                 push_len_str(out, arena.text.resolve(fname));
@@ -3096,6 +3178,24 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
                 }
                 None => out.push_str("0;"),
             }
+            push_stmts(out, arena, body);
+            out.push(')');
+        }
+        Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => {
+            out.push_str("forr(");
+            push_len_str(out, arena.text.resolve(*var));
+            push_expr(out, arena, *start);
+            push_expr(out, arena, *end);
+            push_stmts(out, arena, body);
+            out.push(')');
+        }
+        Stmt::Defer { body } => {
+            out.push_str("def(");
             push_stmts(out, arena, body);
             out.push(')');
         }

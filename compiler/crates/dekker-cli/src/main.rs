@@ -1193,7 +1193,11 @@ fn collect_local_declarations(
                     collect_local_declarations(&arm.body, module, source, tokens, out);
                 }
             }
-            Stmt::While { body, .. } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. } => {
                 collect_local_declarations(body, module, source, tokens, out);
             }
             Stmt::For {
@@ -1298,7 +1302,20 @@ fn collect_function_names_and_refs(
                 }
                 collect_function_names_and_refs(body, module, bindings, refs);
             }
-            Stmt::Parallel(body) => collect_function_names_and_refs(body, module, bindings, refs),
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                bindings.push(module.arena.text.resolve(*var).to_string());
+                collect_expr_names_and_refs(*start, module, bindings, refs);
+                collect_expr_names_and_refs(*end, module, bindings, refs);
+                collect_function_names_and_refs(body, module, bindings, refs);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                collect_function_names_and_refs(body, module, bindings, refs);
+            }
             Stmt::Foreach {
                 var,
                 region_expr,

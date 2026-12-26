@@ -494,6 +494,7 @@ pub enum Expr {
     StructLit {
         ty_name: SymId,
         fields: Vec<(SymId, ExprId)>,
+        has_default_rest: bool,
     },
     Try(ExprId),
     OutVar(SymId),
@@ -541,6 +542,15 @@ pub enum Stmt {
         init: Option<StmtId>,
         cond: Option<ExprId>,
         step: Option<StmtId>,
+        body: Vec<StmtId>,
+    },
+    ForRange {
+        var: SymId,
+        start: ExprId,
+        end: ExprId,
+        body: Vec<StmtId>,
+    },
+    Defer {
         body: Vec<StmtId>,
     },
     Break,
