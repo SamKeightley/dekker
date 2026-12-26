@@ -264,7 +264,7 @@ def import_header(text, namespace):
             except ValueError:
                 remaining.append((kind, name, tag, alias, dk_name, body))
                 continue
-            rendered_structs.append("wire struct " + dk_name + " {\n" +
+            rendered_structs.append("[Endian(Little), Packed]\nwire struct " + dk_name + " {\n" +
                                     "".join(f"    {t} {n};\n" for t, n in fields) + "}")
             if tag:
                 types["struct " + tag] = dk_name

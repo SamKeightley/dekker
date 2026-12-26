@@ -209,6 +209,7 @@ def render_template_files(name: str, template: str) -> dict:
                 f"    MaxStackBytes = 2048,\n"
                 f")]\n"
                 f"namespace {ns}.Api;\n\n"
+                f"[Endian(Big)]\n"
                 f"wire struct PacketHeader {{\n"
                 f"    u32 Sequence;\n"
                 f"    u32 PayloadBytes;\n"
