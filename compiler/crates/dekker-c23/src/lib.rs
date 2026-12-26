@@ -14,8 +14,9 @@ use std::fmt::Write;
 use dekker_dir::comptime::{evaluate_expr, ConstValue};
 use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion};
 use dekker_front::ast::{
-    AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, Module, ParamMode,
-    PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm, SwitchPattern, TypeRef, UnaryOp,
+    AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, Module,
+    ParamMode, PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm, SwitchPattern, TypeRef,
+    UnaryOp,
 };
 use dekker_front::diag::json_escape;
 
@@ -1225,6 +1226,34 @@ DK_MAYBE_UNUSED static inline void dk_arena_append_u64(DkScratchArena *a, uint64
     if (n > 0) {
         dk_arena_append_str(a, buf);
     }
+}
+
+DK_MAYBE_UNUSED static inline void dk_arena_append_i64(DkScratchArena *a, int64_t val) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%" PRId64, val);
+    if (n > 0) {
+        dk_arena_append_str(a, buf);
+    }
+}
+
+DK_MAYBE_UNUSED static inline void dk_arena_append_f64(DkScratchArena *a, double val) {
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%.6g", val);
+    if (n > 0) {
+        dk_arena_append_str(a, buf);
+    }
+}
+
+DK_MAYBE_UNUSED static inline void dk_arena_append_bool(DkScratchArena *a, bool val) {
+    dk_arena_append_str(a, val ? "true" : "false");
+}
+
+DK_MAYBE_UNUSED static inline const char *dk_arena_finish_str(DkScratchArena *a, uint32_t mark) {
+    dk_assert(a != NULL && a->data != NULL && mark <= a->used && a->used < a->capacity, "Arena.Format capacity exceeded");
+    a->data[a->used] = '\0';
+    a->used += 1u;
+    a->data[a->used] = '\0';
+    return (const char *)(a->data + mark);
 }
 
 DK_MAYBE_UNUSED static inline const char *dk_arena_as_str(DkScratchArena *a) {
@@ -2880,6 +2909,13 @@ fn collect_free_vars_expr(
                 collect_free_vars_expr(st.lambda_body, arena, &stage_bound, free);
             }
         }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    collect_free_vars_expr(*e, arena, bound, free);
+                }
+            }
+        }
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -3398,6 +3434,7 @@ fn expr_parallel_foreach_safe(expr_id: ExprId, arena: &AstArena) -> bool {
         Expr::Call { .. }
         | Expr::Query { .. }
         | Expr::Switch { .. }
+        | Expr::InterpStr(_)
         | Expr::Try(_)
         | Expr::OkVal(_)
         | Expr::ErrVal(_) => false,
@@ -3990,6 +4027,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
             if try_emit_assert_is_pattern(e, ctx, indent, out) {
+                return;
+            }
+            if try_emit_interp_stmt(e, ctx, indent, out) {
                 return;
             }
             hoist_switch_exprs(e, None, ctx, indent, out);
@@ -4935,9 +4975,20 @@ fn hoist_switch_exprs(
             hoist_switch_exprs(rhs, None, ctx, indent, out);
         }
         Expr::Call { callee, args } => {
+            if let Some(tmp) = try_hoist_arena_format(expr_id, callee, &args, ctx, indent, out) {
+                ctx.hoisted_exprs.insert(expr_id, tmp);
+                return;
+            }
             hoist_switch_exprs(callee, None, ctx, indent, out);
             for a in args {
                 hoist_switch_exprs(a, None, ctx, indent, out);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    hoist_switch_exprs(e, None, ctx, indent, out);
+                }
             }
         }
         Expr::StructLit { fields, .. } => {
@@ -4956,6 +5007,218 @@ fn hoist_switch_exprs(
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
+}
+
+fn emit_arena_append_interp_parts(
+    ptr_expr: &str,
+    parts: &[InterpPart],
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) {
+    for part in parts {
+        match part {
+            InterpPart::Literal(s) if !s.is_empty() => {
+                let _ = writeln!(
+                    out,
+                    "{}dk_arena_append_str({}, \"{}\");",
+                    indent,
+                    ptr_expr,
+                    json_escape(s)
+                );
+            }
+            InterpPart::Literal(_) => {}
+            InterpPart::Expr(e) => {
+                let arg_c = emit_expr(*e, ctx);
+                let cty = infer_expr_c_type(*e, ctx);
+                match cty.as_str() {
+                    "const char *" => {
+                        let _ = writeln!(
+                            out,
+                            "{}dk_arena_append_str({}, ({}));",
+                            indent, ptr_expr, arg_c
+                        );
+                    }
+                    "bool" => {
+                        let _ = writeln!(
+                            out,
+                            "{}dk_arena_append_bool({}, ({}));",
+                            indent, ptr_expr, arg_c
+                        );
+                    }
+                    "int8_t" | "int16_t" | "int32_t" | "int64_t" => {
+                        let _ = writeln!(
+                            out,
+                            "{}dk_arena_append_i64({}, (int64_t)({}));",
+                            indent, ptr_expr, arg_c
+                        );
+                    }
+                    "float" | "double" => {
+                        let _ = writeln!(
+                            out,
+                            "{}dk_arena_append_f64({}, (double)({}));",
+                            indent, ptr_expr, arg_c
+                        );
+                    }
+                    _ => {
+                        let _ = writeln!(
+                            out,
+                            "{}dk_arena_append_u64({}, (uint64_t)({}));",
+                            indent, ptr_expr, arg_c
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn try_hoist_arena_format(
+    _call_id: ExprId,
+    callee: ExprId,
+    args: &[ExprId],
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) -> Option<String> {
+    if args.len() != 1 {
+        return None;
+    }
+    let Expr::Field { base, field } = ctx.module.arena.expr(callee).clone() else {
+        return None;
+    };
+    if ctx.module.arena.text.resolve(field) != "Format" {
+        return None;
+    }
+    let Expr::Ident(base_sym) = ctx.module.arena.expr(base) else {
+        return None;
+    };
+    let ptr_expr = ctx.arena_ptr_expr(ctx.module.arena.text.resolve(*base_sym))?;
+    let arg = args[0];
+    // Hoist any nested format/switch expressions BEFORE taking the arena watermark.
+    hoist_switch_exprs(arg, None, ctx, indent, out);
+    let mark_tmp = ctx.next_tmp("fmark");
+    let res_tmp = ctx.next_tmp("fmt");
+    let _ = writeln!(
+        out,
+        "{}uint32_t {} = dk_arena_mark({});",
+        indent, mark_tmp, ptr_expr
+    );
+    match ctx.module.arena.expr(arg).clone() {
+        Expr::InterpStr(parts) => {
+            emit_arena_append_interp_parts(&ptr_expr, &parts, ctx, indent, out);
+        }
+        _ => {
+            let arg_c = emit_expr(arg, ctx);
+            let _ = writeln!(
+                out,
+                "{}dk_arena_append_str({}, ({}));",
+                indent, ptr_expr, arg_c
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{}const char *{} = dk_arena_finish_str({}, {});",
+        indent, res_tmp, ptr_expr, mark_tmp
+    );
+    Some(res_tmp)
+}
+
+fn try_emit_interp_stmt(
+    expr_id: ExprId,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) -> bool {
+    let Expr::Call { callee, args } = ctx.module.arena.expr(expr_id).clone() else {
+        return false;
+    };
+    if args.len() != 1 {
+        return false;
+    }
+    let arg = args[0];
+    let Expr::InterpStr(parts) = ctx.module.arena.expr(arg).clone() else {
+        return false;
+    };
+
+    // Print($"...") -> zero-allocation direct stdout output
+    if let Expr::Ident(fn_sym) = ctx.module.arena.expr(callee) {
+        if ctx.module.arena.text.resolve(*fn_sym) == "Print" {
+            for part in &parts {
+                if let InterpPart::Expr(e) = part {
+                    hoist_switch_exprs(*e, None, ctx, indent, out);
+                }
+            }
+            for part in &parts {
+                match part {
+                    InterpPart::Literal(s) if !s.is_empty() => {
+                        let _ = writeln!(out, "{}fputs(\"{}\", stdout);", indent, json_escape(s));
+                    }
+                    InterpPart::Literal(_) => {}
+                    InterpPart::Expr(e) => {
+                        let arg_c = emit_expr(*e, ctx);
+                        let cty = infer_expr_c_type(*e, ctx);
+                        match cty.as_str() {
+                            "const char *" => {
+                                let _ = writeln!(out, "{}printf(\"%s\", ({}));", indent, arg_c);
+                            }
+                            "bool" => {
+                                let _ = writeln!(
+                                    out,
+                                    "{}printf(\"%s\", ({}) ? \"true\" : \"false\");",
+                                    indent, arg_c
+                                );
+                            }
+                            "int8_t" | "int16_t" | "int32_t" | "int64_t" => {
+                                let _ = writeln!(
+                                    out,
+                                    "{}printf(\"%\" PRId64, (int64_t)({}));",
+                                    indent, arg_c
+                                );
+                            }
+                            "float" | "double" => {
+                                let _ = writeln!(
+                                    out,
+                                    "{}printf(\"%.6g\", (double)({}));",
+                                    indent, arg_c
+                                );
+                            }
+                            _ => {
+                                let _ = writeln!(
+                                    out,
+                                    "{}printf(\"%\" PRIu64, (uint64_t)({}));",
+                                    indent, arg_c
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = writeln!(out, "{}putchar('\\n');", indent);
+            return true;
+        }
+    }
+
+    // arena.Append($"...") / arena.AppendStr($"...") -> direct zero-allocation Arena byte appends
+    if let Expr::Field { base, field } = ctx.module.arena.expr(callee).clone() {
+        let method = ctx.module.arena.text.resolve(field);
+        if matches!(method, "Append" | "AppendStr") {
+            if let Expr::Ident(base_sym) = ctx.module.arena.expr(base) {
+                if let Some(ptr_expr) = ctx.arena_ptr_expr(ctx.module.arena.text.resolve(*base_sym))
+                {
+                    for part in &parts {
+                        if let InterpPart::Expr(e) = part {
+                            hoist_switch_exprs(*e, None, ctx, indent, out);
+                        }
+                    }
+                    emit_arena_append_interp_parts(&ptr_expr, &parts, ctx, indent, out);
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn emit_try_early_return(tmp_var: &str, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut String) {
@@ -5585,6 +5848,13 @@ fn collect_referenced_cols_expr(
                 collect_referenced_cols_expr(st.lambda_body, arena, stage_var, out_cols);
             }
         }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    collect_referenced_cols_expr(*e, arena, cursor_var, out_cols);
+                }
+            }
+        }
         Expr::OkVal(Some(e)) | Expr::ErrVal(e) => {
             collect_referenced_cols_expr(*e, arena, cursor_var, out_cols);
         }
@@ -5680,6 +5950,15 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         Expr::CharLit(value, _) => format!("((uint8_t)0x{:02X}u)", value),
         Expr::FloatLit(raw) => raw.split('<').next().unwrap_or(raw).replace('_', ""),
         Expr::StrLit(s) => format!("\"{}\"", json_escape(s)),
+        Expr::InterpStr(parts) => {
+            let mut literal = String::new();
+            for part in parts {
+                if let InterpPart::Literal(s) = part {
+                    literal.push_str(s);
+                }
+            }
+            format!("\"{}\"", json_escape(&literal))
+        }
         Expr::BoolLit(b) => if *b { "true" } else { "false" }.to_string(),
         Expr::NoneLit => "DK_ID_NONE".to_string(),
         Expr::Ident(sym) => {
@@ -5925,7 +6204,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                     emit_expr(args[1], ctx)
                                 );
                             }
-                            "AppendStr" if args.len() == 1 => {
+                            "Append" | "AppendStr" if args.len() == 1 => {
                                 return format!(
                                     "dk_arena_append_str({}, {})",
                                     ptr_expr,
@@ -6576,7 +6855,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         Expr::CharLit(_, _) => "uint8_t".to_string(),
         Expr::NoneLit => "DkId".to_string(),
         Expr::IntLit(_) => "uint64_t".to_string(),
-        Expr::StrLit(_) => "const char *".to_string(),
+        Expr::StrLit(_) | Expr::InterpStr(_) => "const char *".to_string(),
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
             if let Some(value) = ctx.const_env.get(name) {
@@ -6656,7 +6935,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             "AllocBytes" | "PushU64" | "Mark" => return "uint32_t".to_string(),
                             "GetU64" => return "uint64_t".to_string(),
                             "ByteAt" => return "uint8_t".to_string(),
-                            "AsStr" => return "const char *".to_string(),
+                            "AsStr" | "Format" => return "const char *".to_string(),
                             _ => {}
                         }
                     }
@@ -8162,6 +8441,40 @@ void Main() {
         );
         assert!(c23.contains("typedef struct DkOpt_Point"));
         assert!(c23.contains("typedef struct DkRes_u32_MathErr"));
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn interpolated_strings_lower_to_arena_appends_and_strict_c11() {
+        let c23 = emit_src(
+            r#"struct Point {
+    u32 X;
+    u32 Y;
+}
+
+void Main() {
+    using var scratch = Arena.Scratch(16.KB);
+    u32 id = 7;
+    i32 bal = -12;
+    f64 rate = 1.5;
+    bool okFlag = true;
+    str plain = $"{{escaped}}";
+    Print($"User {id}: {bal} {rate} {okFlag}");
+    scratch.Append($"buf={id}:");
+    scratch.Append($"{bal}");
+    Print(scratch.AsStr());
+    var a = scratch.Format($"p={Point { X = 4, .. }.X}");
+    var b = scratch.Format($"nested={scratch.Format($"k={id + 1}")}");
+    Print(plain);
+    Print(a);
+    Print(b);
+}
+"#,
+            "p15a.dk",
+        );
+        assert!(c23.contains("dk_arena_append_u64(&scratch"));
+        assert!(c23.contains("dk_arena_append_i64(&scratch"));
+        assert!(c23.contains("dk_arena_finish_str(&scratch"));
         assert_compiles_strict_c11(&c23);
     }
 }

@@ -190,6 +190,13 @@ impl Walker<'_> {
                     self.expr(stage.lambda_body);
                 }
             }
+            Expr::InterpStr(parts) => {
+                for part in parts {
+                    if let dekker_front::ast::InterpPart::Expr(e) = part {
+                        self.expr(*e);
+                    }
+                }
+            }
             Expr::OkVal(Some(inner)) => self.expr(*inner),
             _ => {}
         }

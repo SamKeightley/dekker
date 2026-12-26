@@ -1,0 +1,29 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: User 7: -12 1.5 true\nbuf=7:-12\n{escaped}\np=4\nnested=k=8\n
+
+struct Point {
+    u32 X;
+    u32 Y;
+}
+
+void Main() {
+    using var scratch = Arena.Scratch(16.KB);
+    u32 id = 7;
+    i32 bal = -12;
+    f64 rate = 1.5;
+    bool okFlag = true;
+    str plain = $"{{escaped}}";
+    Print($"User {id}: {bal} {rate} {okFlag}");
+
+    scratch.Append($"buf={id}:");
+    scratch.Append($"{bal}");
+    Print(scratch.AsStr());
+
+    var mark = scratch.Mark();
+    var a = scratch.Format($"p={Point { X = 4, .. }.X}");
+    var b = scratch.Format($"nested={scratch.Format($"k={id + 1}")}");
+    Print(plain);
+    Print(a);
+    Print(b);
+    scratch.Restore(mark);
+}

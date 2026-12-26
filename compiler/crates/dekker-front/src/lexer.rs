@@ -8,6 +8,11 @@ pub enum TokenKind {
     IntLit(String),
     FloatLit(String),
     StrLit(String),
+    InterpStart,
+    InterpText(String),
+    InterpExprStart,
+    InterpExprEnd,
+    InterpEnd,
     CharLit(u8, String),
 
     // Keywords
@@ -215,6 +220,7 @@ pub fn lex(source: &str, diags: &mut DiagnosticBag) -> Vec<Token> {
     let mut line: u32 = 1;
     let mut col: u32 = 1;
     let mut tokens = Vec::new();
+    let mut interp_brace_stack: Vec<u32> = Vec::new();
 
     while pos < len {
         let b = bytes[pos];
@@ -310,6 +316,27 @@ pub fn lex(source: &str, diags: &mut DiagnosticBag) -> Vec<Token> {
                 pos += 1;
                 col += 1;
             }
+            continue;
+        }
+
+        // Interpolated string literal: $"User {id}: {balance}"
+        if b == b'$' && pos + 1 < len && bytes[pos + 1] == b'"' {
+            pos += 2;
+            col += 2;
+            tokens.push(Token {
+                kind: TokenKind::InterpStart,
+                span: Span::new(start, pos as u32, start_line, start_col),
+            });
+            scan_interp_chunk(
+                source,
+                bytes,
+                &mut pos,
+                &mut line,
+                &mut col,
+                &mut tokens,
+                &mut interp_brace_stack,
+                diags,
+            );
             continue;
         }
 
@@ -577,6 +604,47 @@ pub fn lex(source: &str, diags: &mut DiagnosticBag) -> Vec<Token> {
         }
 
         // Two-character and single-character operators/delimiters
+        if !interp_brace_stack.is_empty() {
+            if b == b'{' {
+                *interp_brace_stack.last_mut().unwrap() += 1;
+                pos += 1;
+                col += 1;
+                tokens.push(Token {
+                    kind: TokenKind::LBrace,
+                    span: Span::new(start, pos as u32, start_line, start_col),
+                });
+                continue;
+            }
+            if b == b'}' {
+                pos += 1;
+                col += 1;
+                if *interp_brace_stack.last().unwrap() == 0 {
+                    interp_brace_stack.pop();
+                    tokens.push(Token {
+                        kind: TokenKind::InterpExprEnd,
+                        span: Span::new(start, pos as u32, start_line, start_col),
+                    });
+                    scan_interp_chunk(
+                        source,
+                        bytes,
+                        &mut pos,
+                        &mut line,
+                        &mut col,
+                        &mut tokens,
+                        &mut interp_brace_stack,
+                        diags,
+                    );
+                } else {
+                    *interp_brace_stack.last_mut().unwrap() -= 1;
+                    tokens.push(Token {
+                        kind: TokenKind::RBrace,
+                        span: Span::new(start, pos as u32, start_line, start_col),
+                    });
+                }
+                continue;
+            }
+        }
+
         let next = if pos + 1 < len { bytes[pos + 1] } else { 0 };
         let (kind, width): (Option<TokenKind>, usize) = match (b, next) {
             (b'|', b'>') => (Some(TokenKind::PipeGt), 2),
@@ -648,11 +716,140 @@ pub fn lex(source: &str, diags: &mut DiagnosticBag) -> Vec<Token> {
         }
     }
 
+    if !interp_brace_stack.is_empty() {
+        diags.error(
+            "DK-E002",
+            "lex",
+            "unterminated interpolation `{ ... }` in string literal",
+            Span::new(pos as u32, pos as u32, line, col),
+        );
+    }
+
     tokens.push(Token {
         kind: TokenKind::Eof,
         span: Span::new(pos as u32, pos as u32, line, col),
     });
     tokens
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_interp_chunk(
+    source: &str,
+    bytes: &[u8],
+    pos: &mut usize,
+    line: &mut u32,
+    col: &mut u32,
+    tokens: &mut Vec<Token>,
+    interp_brace_stack: &mut Vec<u32>,
+    diags: &mut DiagnosticBag,
+) {
+    let len = bytes.len();
+    let chunk_start = *pos as u32;
+    let chunk_line = *line;
+    let chunk_col = *col;
+    let mut val = String::new();
+    while *pos < len {
+        let c = bytes[*pos];
+        if c == b'"' {
+            if !val.is_empty() {
+                tokens.push(Token {
+                    kind: TokenKind::InterpText(val),
+                    span: Span::new(chunk_start, *pos as u32, chunk_line, chunk_col),
+                });
+            }
+            let end_start = *pos as u32;
+            let end_col = *col;
+            *pos += 1;
+            *col += 1;
+            tokens.push(Token {
+                kind: TokenKind::InterpEnd,
+                span: Span::new(end_start, *pos as u32, *line, end_col),
+            });
+            return;
+        }
+        if c == b'{' {
+            if *pos + 1 < len && bytes[*pos + 1] == b'{' {
+                val.push('{');
+                *pos += 2;
+                *col += 2;
+                continue;
+            }
+            if !val.is_empty() {
+                tokens.push(Token {
+                    kind: TokenKind::InterpText(val),
+                    span: Span::new(chunk_start, *pos as u32, chunk_line, chunk_col),
+                });
+            }
+            let expr_start = *pos as u32;
+            let expr_col = *col;
+            *pos += 1;
+            *col += 1;
+            interp_brace_stack.push(0);
+            tokens.push(Token {
+                kind: TokenKind::InterpExprStart,
+                span: Span::new(expr_start, *pos as u32, *line, expr_col),
+            });
+            return;
+        }
+        if c == b'}' {
+            if *pos + 1 < len && bytes[*pos + 1] == b'}' {
+                val.push('}');
+                *pos += 2;
+                *col += 2;
+                continue;
+            }
+            let bad_start = *pos as u32;
+            let bad_col = *col;
+            *pos += 1;
+            *col += 1;
+            diags.error(
+                "DK-E002",
+                "lex",
+                "unescaped `}` in interpolated string literal; use `}}` for a literal brace",
+                Span::new(bad_start, *pos as u32, *line, bad_col),
+            );
+            continue;
+        }
+        if c == b'\\' && *pos + 1 < len {
+            *pos += 1;
+            *col += 1;
+            let esc = source[*pos..].chars().next().unwrap_or('\0');
+            match esc {
+                'n' => val.push('\n'),
+                'r' => val.push('\r'),
+                't' => val.push('\t'),
+                '"' => val.push('"'),
+                '\\' => val.push('\\'),
+                other => val.push(other),
+            }
+            *pos += esc.len_utf8();
+            *col += 1;
+            continue;
+        }
+        if c == b'\n' {
+            break;
+        }
+        let ch = source[*pos..].chars().next().unwrap_or('\0');
+        val.push(ch);
+        *pos += ch.len_utf8();
+        *col += 1;
+    }
+    if !val.is_empty() {
+        tokens.push(Token {
+            kind: TokenKind::InterpText(val),
+            span: Span::new(chunk_start, *pos as u32, chunk_line, chunk_col),
+        });
+    }
+    diags.error(
+        "DK-E002",
+        "lex",
+        "unterminated interpolated string literal",
+        Span::new(chunk_start, *pos as u32, chunk_line, chunk_col),
+    );
+    tokens.push(Token {
+        kind: TokenKind::InterpEnd,
+        span: Span::new(*pos as u32, *pos as u32, *line, *col),
+    });
 }
 
 fn intercept_foreign_idiom(ident: &str, span: Span, diags: &mut DiagnosticBag) -> bool {

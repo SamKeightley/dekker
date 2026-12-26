@@ -10,8 +10,8 @@ use crate::comptime::{
     evaluate_expr_scoped_typed, evaluate_module_constants, value_fits_type, ConstValue,
 };
 use dekker_front::ast::{
-    AssignOp, BinaryOp, Expr, ExprId, FnBody, FnDecl, Module, ParamMode, PatternKind, Stmt, StmtId,
-    SwitchPattern, TypeRef, UnaryOp,
+    AssignOp, BinaryOp, Expr, ExprId, FnBody, FnDecl, InterpPart, Module, ParamMode, PatternKind,
+    Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
 
@@ -136,6 +136,7 @@ struct FnCtx<'a> {
     scopes: Vec<BTreeMap<String, Local>>,
     loop_depth: u32,
     defer_base_loop_depth: Option<u32>,
+    allow_interp_expr: Option<ExprId>,
     schema_bounds: BTreeMap<String, String>,
     _marker: std::marker::PhantomData<&'a ()>,
 }
@@ -214,6 +215,7 @@ impl<'a> Checker<'a> {
             scopes: vec![BTreeMap::new()],
             loop_depth: 0,
             defer_base_loop_depth: None,
+            allow_interp_expr: None,
             schema_bounds: BTreeMap::new(),
             _marker: std::marker::PhantomData,
         };
@@ -656,6 +658,7 @@ impl<'a> Checker<'a> {
                 scopes: vec![BTreeMap::new()],
                 loop_depth: 0,
                 defer_base_loop_depth: None,
+                allow_interp_expr: None,
                 schema_bounds: BTreeMap::new(),
                 _marker: std::marker::PhantomData,
             };
@@ -672,6 +675,7 @@ impl<'a> Checker<'a> {
             scopes: vec![BTreeMap::new()],
             loop_depth: 0,
             defer_base_loop_depth: None,
+            allow_interp_expr: None,
             schema_bounds: func
                 .where_preds
                 .iter()
@@ -1320,6 +1324,38 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::StrLit(_) => Ty::Str,
+            Expr::InterpStr(parts) => {
+                let allowed = ctx.allow_interp_expr == Some(eid);
+                let prev = ctx.allow_interp_expr.take();
+                let mut has_runtime_expr = false;
+                for part in parts {
+                    if let InterpPart::Expr(expr_id) = part {
+                        has_runtime_expr = true;
+                        let ety = self.check_expr(ctx, expr_id);
+                        if !is_printable_ty(&ety) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "interpolated expression expects `str`, `bool`, integer, or float, found `{}`",
+                                    ety.display()
+                                ),
+                                self.module.arena.expr_span(expr_id),
+                            );
+                        }
+                    }
+                }
+                ctx.allow_interp_expr = prev;
+                if has_runtime_expr && !allowed {
+                    self.err_fix(
+                        "DK-E303",
+                        "interpolated string `$\"...\"` with runtime values requires `Print($\"...\")`, `arena.Append($\"...\")`, or `arena.Format($\"...\")` (zero hidden heap allocation)".into(),
+                        span,
+                        "pass `$\"...\"` to `Print(...)` or format it into a lexical `Arena.Scratch`",
+                        "scratch.Format($\"...\")",
+                    );
+                }
+                Ty::Str
+            }
             Expr::CharLit(_, _) => Ty::Int {
                 signed: false,
                 bits: 8,
@@ -2398,12 +2434,22 @@ impl<'a> Checker<'a> {
                 }
             }
             let bty = self.check_expr(ctx, base);
+            let allow_interp_arg0 = matches!(bty, Ty::Arena)
+                && matches!(method.as_str(), "Append" | "AppendStr" | "Format")
+                && args.len() == 1;
             let checked_args: Vec<(ExprId, Ty)> = args
                 .iter()
-                .map(|&a| {
+                .enumerate()
+                .map(|(idx, &a)| {
                     // out var is not a value
                     let ty = if !matches!(self.module.arena.expr(a), Expr::OutVar(_)) {
-                        self.check_expr(ctx, a)
+                        let prev = ctx.allow_interp_expr;
+                        if allow_interp_arg0 && idx == 0 {
+                            ctx.allow_interp_expr = Some(a);
+                        }
+                        let t = self.check_expr(ctx, a);
+                        ctx.allow_interp_expr = prev;
+                        t
                     } else {
                         Ty::Unknown
                     };
@@ -2487,7 +2533,19 @@ impl<'a> Checker<'a> {
                 }
                 return sig.ret;
             }
-            let arg_tys: Vec<Ty> = args.iter().map(|&a| self.check_expr(ctx, a)).collect();
+            let arg_tys: Vec<Ty> = args
+                .iter()
+                .enumerate()
+                .map(|(idx, &a)| {
+                    let prev = ctx.allow_interp_expr;
+                    if name == "Print" && args.len() == 1 && idx == 0 {
+                        ctx.allow_interp_expr = Some(a);
+                    }
+                    let t = self.check_expr(ctx, a);
+                    ctx.allow_interp_expr = prev;
+                    t
+                })
+                .collect();
             if name == "Print" {
                 if args.len() != 1 {
                     self.err_fix(
@@ -2500,17 +2558,7 @@ impl<'a> Checker<'a> {
                     return Ty::Void;
                 }
                 let at = &arg_tys[0];
-                let printable = matches!(
-                    at,
-                    Ty::Str
-                        | Ty::Bool
-                        | Ty::Int { .. }
-                        | Ty::Float { .. }
-                        | Ty::IntLit
-                        | Ty::FloatLit
-                        | Ty::Unknown
-                );
-                if !printable {
+                if !is_printable_ty(at) {
                     self.err(
                         "DK-E303",
                         format!(
@@ -2763,6 +2811,44 @@ impl<'a> Checker<'a> {
                     bits: 8,
                 },
                 "AsStr" => Ty::Str,
+                "Append" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!("`Arena.Append` expects 1 argument, found {}", args.len()),
+                            span,
+                        );
+                    } else if !self.compatible_expr(&Ty::Str, &args[0].1, args[0].0) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "argument 1 of `Arena.Append` expects `str`, found `{}`",
+                                args[0].1.display()
+                            ),
+                            self.module.arena.expr_span(args[0].0),
+                        );
+                    }
+                    Ty::Void
+                }
+                "Format" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!("`Arena.Format` expects 1 argument, found {}", args.len()),
+                            span,
+                        );
+                    } else if !self.compatible_expr(&Ty::Str, &args[0].1, args[0].0) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "argument 1 of `Arena.Format` expects `str`, found `{}`",
+                                args[0].1.display()
+                            ),
+                            self.module.arena.expr_span(args[0].0),
+                        );
+                    }
+                    Ty::Str
+                }
                 "AppendByte" | "SetByte" | "AppendStr" | "AppendU64" | "Reset" => Ty::Void,
                 other => {
                     self.err("DK-E308", format!("Arena has no method `{other}`"), span);
@@ -3217,6 +3303,19 @@ fn conversion_guidance(target: &Ty) -> String {
         ),
         _ => "change the value to match the expected type".into(),
     }
+}
+
+fn is_printable_ty(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Str
+            | Ty::Bool
+            | Ty::Int { .. }
+            | Ty::Float { .. }
+            | Ty::IntLit
+            | Ty::FloatLit
+            | Ty::Unknown
+    )
 }
 
 fn is_integer_operand(ty: &Ty) -> bool {
@@ -3790,5 +3889,62 @@ void Main() {
             .count();
         assert_eq!(e320, 4, "{}", bad_diags.to_human("bad_p14c.dk"));
         assert!(e303 >= 4, "{}", bad_diags.to_human("bad_p14c.dk"));
+    }
+
+    #[test]
+    fn interpolated_strings_typecheck_format_and_reject_hidden_alloc() {
+        let ok_src = r#"namespace Ok.P15A;
+
+struct Pair {
+    u32 A;
+    u32 B;
+}
+
+void Main() {
+    using var scratch = Arena.Scratch(16.KB);
+    u32 id = 7;
+    i32 delta = -5;
+    f64 ratio = 2.5;
+    bool active = true;
+    str staticMsg = $"literal {{braces}}";
+    Print($"User {id}: {delta} ({ratio}, {active})");
+    scratch.Append($"User {id}: ");
+    scratch.Append($"{delta}");
+    var formatted = scratch.Format($"tag={id + 1}, nested={scratch.Format($"v={Pair { A = 3, .. }.A}")}");
+    Print(staticMsg);
+    Print(formatted);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        crate::lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ok_p15a.dk"));
+        let formatted = crate::fmt::format_source(ok_src).expect("format ok_p15a");
+        assert!(formatted.contains("$\"literal {{braces}}\""));
+        assert!(formatted.contains("Print($\"User {id}: {delta} ({ratio}, {active})\");"));
+        assert_eq!(
+            crate::fmt::format_source(&formatted).expect("reformat ok_p15a"),
+            formatted
+        );
+
+        let bad_src = r#"namespace Bad.P15A;
+struct Pair { u32 A; }
+void Main() {
+    u32 id = 1;
+    Pair p = { A = 1 };
+    str leaked = $"User {id}";
+    Print($"bad={p}");
+    Print(leaked);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        crate::lower_to_dir(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        assert_eq!(e303, 2, "{}", bad_diags.to_human("bad_p15a.dk"));
     }
 }

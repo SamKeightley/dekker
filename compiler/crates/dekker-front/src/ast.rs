@@ -482,10 +482,17 @@ pub struct SwitchExprArm {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterpPart {
+    Literal(String),
+    Expr(ExprId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     IntLit(String),
     FloatLit(String),
     StrLit(String),
+    InterpStr(Vec<InterpPart>),
     CharLit(u8, String),
     BoolLit(bool),
     NoneLit,
