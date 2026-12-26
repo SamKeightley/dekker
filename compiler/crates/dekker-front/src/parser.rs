@@ -182,6 +182,7 @@ impl<'a> Parser<'a> {
 
     fn parse_file(&mut self) {
         // 1. Optional leading [ModulePolicy(...)]
+        let mut missing_ns_span: Option<Span> = None;
         if matches!(self.peek(), TokenKind::LBracket) {
             let attrs = self.parse_attr_lists();
             let mut leftover = Vec::new();
@@ -194,6 +195,7 @@ impl<'a> Parser<'a> {
                 }
             }
             if !leftover.is_empty() && !matches!(self.peek(), TokenKind::KwNamespace) {
+                missing_ns_span = Some(leftover[0].span);
                 self.parse_top_decl_with_attrs(leftover);
             } else if !leftover.is_empty() {
                 self.diags.error(
@@ -205,7 +207,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        // 2. Mandatory `namespace Qual.Ident;`
+        // 2. `namespace Qual.Ident;` (optional for script/app entry files defining `Main`)
         if matches!(self.peek(), TokenKind::KwNamespace) {
             let ns_span = self.advance().span;
             self.module.namespace_span = Some(ns_span);
@@ -213,14 +215,8 @@ impl<'a> Parser<'a> {
                 self.module.namespace = ns;
             }
             self.expect(&TokenKind::Semi, "`;` after namespace");
-        } else if !self.is_eof() {
-            let span = self.peek_span();
-            self.diags.error(
-                "DK-E103",
-                "anatomy",
-                "Dekker modules must declare `namespace Qual.Name;` before top-level items",
-                span,
-            );
+        } else if missing_ns_span.is_none() && !self.is_eof() {
+            missing_ns_span = Some(self.peek_span());
         }
 
         // 3. Top-level declarations
@@ -234,6 +230,19 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.parse_top_decl_with_attrs(attrs);
+        }
+
+        if self.module.namespace_span.is_none() {
+            if self.module.functions.iter().any(|f| f.name == "Main") {
+                self.module.namespace = "App".to_string();
+            } else if let Some(span) = missing_ns_span {
+                self.diags.error(
+                    "DK-E103",
+                    "anatomy",
+                    "Dekker modules must declare `namespace Qual.Name;` before top-level items",
+                    span,
+                );
+            }
         }
     }
 
@@ -2843,6 +2852,27 @@ u32 Nested(Outer<Inner<u32>> item) { return 1 << 2; }
             ),
             "expected DK-E140 depth error for nested else-if chain, got:\n{}",
             elif_diags.to_human("nested_elif.dk")
+        );
+    }
+
+    #[test]
+    fn script_entry_allows_optional_namespace_while_library_requires_it() {
+        let mut script_diags = DiagnosticBag::new();
+        let script = parse_module("void Main() { Print(\"hi\"); }\n", &mut script_diags);
+        assert!(
+            !script_diags.has_errors(),
+            "script with Main should not require namespace:\n{}",
+            script_diags.to_human("script.dk")
+        );
+        assert_eq!(script.namespace, "App");
+        assert!(script.namespace_span.is_none());
+
+        let mut lib_diags = DiagnosticBag::new();
+        let _ = parse_module("void Helper() { return; }\n", &mut lib_diags);
+        assert!(
+            lib_diags.items().iter().any(|d| d.code == "DK-E103"),
+            "library without Main must still require namespace:\n{}",
+            lib_diags.to_human("lib.dk")
         );
     }
 }

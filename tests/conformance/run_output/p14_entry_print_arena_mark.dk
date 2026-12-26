@@ -1,0 +1,17 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: head-tail\nhead\ntrue\nfalse\n42\n-42\n3.5\n
+void Main() {
+    using var scratch = Arena.Scratch(16.KB);
+    scratch.AppendStr("head");
+    var mark = scratch.Mark();
+    scratch.AppendStr("-tail");
+    Print(scratch.AsStr());
+    scratch.Restore(mark);
+    Print(scratch.AsStr());
+    Print(true);
+    Print(false);
+    Print(42);
+    Print(-42);
+    f64 ratio = 3.5;
+    Print(ratio);
+}

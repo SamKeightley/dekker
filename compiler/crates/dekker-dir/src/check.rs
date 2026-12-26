@@ -16,6 +16,7 @@ use dekker_front::ast::{
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
 
 pub const AGENT_BUILTINS: &[(&str, usize, &str)] = &[
+    ("Print", 1, "void"),
     ("PrintStr", 1, "void"),
     ("PrintU64", 2, "void"),
     ("PrintI64", 2, "void"),
@@ -1219,7 +1220,8 @@ impl<'a> Checker<'a> {
                 }
                 if matches!(
                     name.as_str(),
-                    "PrintStr"
+                    "Print"
+                        | "PrintStr"
                         | "PrintU64"
                         | "PrintI64"
                         | "PrintF32"
@@ -1771,20 +1773,24 @@ impl<'a> Checker<'a> {
                 }
             }
             let bty = self.check_expr(ctx, base);
-            for &a in args {
-                // out var is not a value
-                if !matches!(self.module.arena.expr(a), Expr::OutVar(_)) {
-                    self.check_expr(ctx, a);
-                }
-            }
-            return self.method_return(ctx, &bty, &method, args, span, base);
+            let checked_args: Vec<(ExprId, Ty)> = args
+                .iter()
+                .map(|&a| {
+                    // out var is not a value
+                    let ty = if !matches!(self.module.arena.expr(a), Expr::OutVar(_)) {
+                        self.check_expr(ctx, a)
+                    } else {
+                        Ty::Unknown
+                    };
+                    (a, ty)
+                })
+                .collect();
+            return self.method_return(ctx, &bty, &method, &checked_args, span, base);
         }
 
         if let Expr::Ident(sym) = self.module.arena.expr(callee) {
             let name = self.module.arena.text.resolve(*sym).to_string();
-            for &a in args {
-                self.check_expr(ctx, a);
-            }
+            let arg_tys: Vec<Ty> = args.iter().map(|&a| self.check_expr(ctx, a)).collect();
             if let Some(sig) = self
                 .functions
                 .get(&name)
@@ -1817,11 +1823,11 @@ impl<'a> Checker<'a> {
                     );
                 } else if sig.type_params.is_empty() {
                     for (i, &a) in args.iter().enumerate() {
-                        let at = self.check_expr(ctx, a);
+                        let at = &arg_tys[i];
                         if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
                             self.check_writable(ctx, a, self.module.arena.expr_span(a));
                         }
-                        if !self.compatible_expr(&sig.params[i].1, &at, a) {
+                        if !self.compatible_expr(&sig.params[i].1, at, a) {
                             self.err_fix(
                                 "DK-E303",
                                 format!(
@@ -1844,6 +1850,40 @@ impl<'a> Checker<'a> {
                     }
                 }
                 return sig.ret;
+            }
+            if name == "Print" {
+                if args.len() != 1 {
+                    self.err_fix(
+                        "DK-E304",
+                        format!("builtin `Print` expects 1 argument, found {}", args.len()),
+                        span,
+                        "`Print(value)` accepts a single `str`, `bool`, integer, or float value",
+                        "Print(value)",
+                    );
+                    return Ty::Void;
+                }
+                let at = &arg_tys[0];
+                let printable = matches!(
+                    at,
+                    Ty::Str
+                        | Ty::Bool
+                        | Ty::Int { .. }
+                        | Ty::Float { .. }
+                        | Ty::IntLit
+                        | Ty::FloatLit
+                        | Ty::Unknown
+                );
+                if !printable {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "argument 1 of `Print` expects `str`, `bool`, integer, or float, found `{}`",
+                            at.display()
+                        ),
+                        self.module.arena.expr_span(args[0]),
+                    );
+                }
+                return Ty::Void;
             }
             if let Some(ret) = builtin_return(&name, args.len()) {
                 return ret;
@@ -1880,7 +1920,7 @@ impl<'a> Checker<'a> {
         ctx: &mut FnCtx<'_>,
         recv: &Ty,
         method: &str,
-        args: &[ExprId],
+        args: &[(ExprId, Ty)],
         span: Span,
         base: ExprId,
     ) -> Ty {
@@ -1925,6 +1965,45 @@ impl<'a> Checker<'a> {
                     signed: false,
                     bits: 32,
                 },
+                "Mark" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!("`Arena.Mark` expects 0 arguments, found {}", args.len()),
+                            span,
+                        );
+                    }
+                    Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    }
+                }
+                "Restore" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!("`Arena.Restore` expects 1 argument, found {}", args.len()),
+                            span,
+                        );
+                    } else {
+                        let expected = Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        };
+                        let (arg_expr, arg_ty) = &args[0];
+                        if !self.compatible_expr(&expected, arg_ty, *arg_expr) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `Arena.Restore` expects `u32`, found `{}`",
+                                    arg_ty.display()
+                                ),
+                                self.module.arena.expr_span(*arg_expr),
+                            );
+                        }
+                    }
+                    Ty::Void
+                }
                 "GetU64" => Ty::Int {
                     signed: false,
                     bits: 64,
@@ -2605,5 +2684,63 @@ mod tests {
         let module = parse_module(src, &mut diags);
         typecheck_module(&module, &mut diags);
         assert!(!diags.has_errors(), "{}", diags.to_human("float-width.dk"));
+    }
+
+    #[test]
+    fn print_builtin_and_arena_mark_restore_typecheck_strictly() {
+        let ok_src = r#"//! Zero-boilerplate script entry
+void Main() {
+    using var scratch = Arena.Scratch(16.KB);
+    var mark = scratch.Mark();
+    scratch.AppendStr("hello");
+    scratch.Restore(mark);
+    Print("ok");
+    Print(true);
+    Print(42);
+    Print(-7);
+    Print(3.5);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ok_p14a.dk"));
+        let formatted = crate::fmt::format_source(ok_src).expect("format ok_p14a");
+        assert!(
+            !formatted.contains("namespace App;"),
+            "fmt must not inject namespace on script entry:\n{formatted}"
+        );
+        assert_eq!(
+            crate::fmt::format_source(&formatted).expect("reformat"),
+            formatted
+        );
+
+        let bad_src = r#"namespace Bad.P14A;
+struct Pair { u32 A; }
+void Main() {
+    using var scratch = Arena.Scratch(16.KB);
+    Pair p = Pair { A = 1 };
+    Print(p);
+    Print();
+    var m = scratch.Mark(1);
+    scratch.Restore("nope");
+    scratch.Restore();
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e304 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E304")
+            .count();
+        assert_eq!(e303, 2, "{}", bad_diags.to_human("bad_p14a.dk"));
+        assert_eq!(e304, 3, "{}", bad_diags.to_human("bad_p14a.dk"));
     }
 }

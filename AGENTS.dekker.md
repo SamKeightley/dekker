@@ -49,6 +49,7 @@ These names, arities, and return types are the type-checker's current builtin ta
 
 | Builtin | Arity | Returns |
 |---|---:|---|
+| `Print` | 1 | `void` |
 | `PrintStr` | 1 | `void` |
 | `PrintU64` | 2 | `void` |
 | `PrintI64` | 2 | `void` |

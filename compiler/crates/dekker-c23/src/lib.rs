@@ -1101,6 +1101,17 @@ DK_MAYBE_UNUSED static inline uint64_t dk_arena_get_u64(const DkScratchArena *a,
     return val;
 }
 
+DK_MAYBE_UNUSED static inline uint32_t dk_arena_mark(const DkScratchArena *a) {
+    dk_assert(a != NULL && a->data != NULL, "Arena.Mark null arena");
+    return a->used;
+}
+
+DK_MAYBE_UNUSED static inline void dk_arena_restore(DkScratchArena *a, uint32_t mark) {
+    dk_assert(a != NULL && a->data != NULL, "Arena.Restore null arena");
+    dk_assert(mark <= a->used, "Arena.Restore mark exceeds current arena offset");
+    a->used = mark;
+}
+
 DK_MAYBE_UNUSED static inline void dk_arena_reset(DkScratchArena *a) {
     if (a) { a->used = 0u; }
 }
@@ -5332,6 +5343,16 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             "AsStr" if args.is_empty() => {
                                 return format!("dk_arena_as_str({})", ptr_expr);
                             }
+                            "Mark" if args.is_empty() => {
+                                return format!("dk_arena_mark({})", ptr_expr);
+                            }
+                            "Restore" if args.len() == 1 => {
+                                return format!(
+                                    "dk_arena_restore({}, (uint32_t)({}))",
+                                    ptr_expr,
+                                    emit_expr(args[0], ctx)
+                                );
+                            }
                             "Reset" if args.is_empty() => {
                                 return format!("dk_arena_reset({})", ptr_expr);
                             }
@@ -5381,6 +5402,23 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             if let Expr::Ident(fn_sym) = arena.expr(*callee) {
                 let fn_name = arena.text.resolve(*fn_sym);
                 match fn_name {
+                    "Print" if args.len() == 1 => {
+                        let arg_c = emit_expr(args[0], ctx);
+                        let cty = infer_expr_c_type(args[0], ctx);
+                        return match cty.as_str() {
+                            "const char *" => format!("printf(\"%s\\n\", ({}))", arg_c),
+                            "bool" => {
+                                format!("printf(\"%s\\n\", ({}) ? \"true\" : \"false\")", arg_c)
+                            }
+                            "int8_t" | "int16_t" | "int32_t" | "int64_t" => {
+                                format!("printf(\"%\" PRId64 \"\\n\", (int64_t)({}))", arg_c)
+                            }
+                            "float" | "double" => {
+                                format!("printf(\"%.6g\\n\", (double)({}))", arg_c)
+                            }
+                            _ => format!("printf(\"%\" PRIu64 \"\\n\", (uint64_t)({}))", arg_c),
+                        };
+                    }
                     "PrintStr" if args.len() == 1 => {
                         return format!("printf(\"%s\\n\", ({}))", emit_expr(args[0], ctx));
                     }
@@ -5986,7 +6024,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     }
                     if ctx.arena_vars.contains_key(bname) {
                         match method {
-                            "AllocBytes" | "PushU64" => return "uint32_t".to_string(),
+                            "AllocBytes" | "PushU64" | "Mark" => return "uint32_t".to_string(),
                             "GetU64" => return "uint64_t".to_string(),
                             "ByteAt" => return "uint8_t".to_string(),
                             "AsStr" => return "const char *".to_string(),
@@ -6036,7 +6074,16 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             }
         }
         Expr::Try(inner) => infer_try_ok_c_type(*inner, ctx),
-        Expr::Unary { rhs, .. } => infer_expr_c_type(*rhs, ctx),
+        Expr::Unary { op, rhs } => match op {
+            UnaryOp::Not => "bool".to_string(),
+            UnaryOp::Neg => {
+                if matches!(arena.expr(*rhs), Expr::IntLit(_)) {
+                    "int64_t".to_string()
+                } else {
+                    infer_expr_c_type(*rhs, ctx)
+                }
+            }
+        },
         Expr::Binary { op, lhs, rhs } => match op {
             BinaryOp::Eq
             | BinaryOp::Ne
@@ -7302,6 +7349,35 @@ i32 Main() {
         assert!(c23.contains("DK_MAYBE_UNUSED uint32_t count = "));
         assert!(c23.contains("DK_MAYBE_UNUSED uint32_t pkgSlot = "));
         assert!(c23.contains("DK_MAYBE_UNUSED ParseErr errCode = "));
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn zero_namespace_void_main_print_and_arena_mark_restore_compile_strict_c11() {
+        let c23 = emit_src(
+            r#"void Main() {
+    using var scratch = Arena.Scratch(16.KB);
+    scratch.AppendStr("head");
+    var mark = scratch.Mark();
+    scratch.AppendStr("-tail");
+    Print(scratch.AsStr());
+    scratch.Restore(mark);
+    Print(scratch.AsStr());
+    Print(true);
+    Print(false);
+    Print(42);
+    Print(-42);
+    f64 ratio = 3.5;
+    Print(ratio);
+}
+"#,
+            "p14a.dk",
+        );
+        assert!(c23.contains("dk_Main();\n    return 0;"));
+        assert!(c23.contains("dk_arena_mark(&scratch)"));
+        assert!(c23.contains("dk_arena_restore(&scratch, (uint32_t)(mark))"));
+        assert!(c23.contains("printf(\"%\" PRId64 \"\\n\""));
+        assert!(c23.contains("printf(\"%.6g\\n\""));
         assert_compiles_strict_c11(&c23);
     }
 }
