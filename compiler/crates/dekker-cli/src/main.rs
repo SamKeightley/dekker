@@ -232,6 +232,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E314" => ("A `wire struct` layout, attribute, or codec call is invalid.", "`wire struct` requires `[Endian(Big | Little)]`, zero implicit padding (or `[Packed]`), and strictly pointer-free fixed-width fields.", "wire struct Bad {\n    u8 Tag;\n    u32 Len;\n}", "[Endian(Big), Packed]\nwire struct Good {\n    u8 Tag;\n    u32 Len;\n}"),
         "DK-E317" => ("A protocol declaration, state transition, or affine handle lifecycle is invalid.", "Affine typestate protocols statically guarantee every `OwnedId<Region, Proto.State>` follows legal state transitions and is consumed exactly once without leaks.", "protocol Door { [Initial] state Open { on Close -> Closed; } [Terminal] state Closed; }\nregion Doors[4] { u32 Id; }\n[Transition(Door.Close)]\nvoid Shut(Doors d, move OwnedId<Doors, Door.Open> h) { d.Destroy(h); }\nvoid Bad(Doors d) { OwnedId<Doors, Door.Open> h = d.Spawn(); }", "protocol Door { [Initial] state Open { on Close -> Closed; } [Terminal] state Closed; }\nregion Doors[4] { u32 Id; }\n[Transition(Door.Close)]\nvoid Shut(Doors d, move OwnedId<Doors, Door.Open> h) { d.Destroy(h); }\nvoid Good(Doors d) { OwnedId<Doors, Door.Open> h = d.Spawn(); Shut(d, h); }"),
         "DK-E318" => ("A handle is not statically proven live for direct region indexing.", "Direct indexing `r[id].Col` elides runtime epoch checks, so `id` must be a `ProvenId<R>` or validated in a destroy-free (`S-`-free) scope (or on a `[Monotonic]` region).", "region Items[8] { u64 Value; }\nu64 Read(in Items items, Id<Items> id) { return items[id].Value; }", "region Items[8] { u64 Value; }\nu64 Read(in Items items, Id<Items> id) { with (var e = items.Get(id)) { return e.Value; } return 0; }"),
+        "DK-E319" => ("A `[Frame]` handle escapes its frame lifetime or `[Frame]` is misused.", "`[Frame]` slabs reset all slots in one instruction on `FlipFrame()`, so handles cannot outlive `FlipFrame()`, be stored in structs or non-frame columns, or combine with `Destroy`/`[Monotonic]`.", "[Frame]\nregion Scratch[64] { u64 Value; }\nu64 Bad(Scratch s) { var h = s.Spawn(); s.FlipFrame(); return s.Get(h)?.Value ?? 0; }", "[Frame]\nregion Scratch[64] { u64 Value; }\nu64 Compute(Scratch s) { var h = s.Spawn(); with (var e = s.Get(h)) { e.Value = 7; } u64 v = s.Get(h)?.Value ?? 0; s.FlipFrame(); return v; }"),
         "DK-E320" => ("A switch is not exhaustive.", "Every possible tag needs a branch so no case is silently missed.", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } } }", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } default: { return; } } }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
         "DK-E701" => ("A function requests a forbidden capability.", "Module policy bounds the authority that code can exercise.", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\n[Capability(Fs)]\nvoid F() { }", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\nvoid F() { }"),
@@ -240,6 +241,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E704" => ("A dependency does not satisfy a required policy.", "Dependency guarantees must meet the root package's declared requirements.", "# dependency module.dk, root requires Deterministic\n[ModulePolicy(Deterministic = false)]\nnamespace Lib;", "# dependency module.dk\n[ModulePolicy(Deterministic = true)]\nnamespace Lib;"),
         "DK-E705" => ("A dependency's pinned digest does not match.", "The pin identifies the expected dependency contents.", "# dekker.toml\n[dependencies]\nlib = { path = \"../lib\", sha256 = \"00000000\" }", "# dekker.toml: restore the expected dependency, or replace the pin\n# with its independently verified digest prefix\n[dependencies]\nlib = { path = \"../lib\", sha256 = \"<verified digest prefix>\" }"),
         "DK-E706" => ("A filesystem operation lacks the Fs capability.", "Filesystem access must be explicit and permitted by module policy.", "namespace Demo;\nbool Load(str path, Arena buf) { return FsReadFile(path, buf); }", "namespace Demo;\n[Capability(Fs)]\nbool Load(str path, Arena buf) { return FsReadFile(path, buf); }"),
+        "DK-E707" => ("A `[Resizable]` region violates `NoDynamicGrowth` or `[Static]` policy.", "Dynamic VA-backed growth is forbidden when `NoDynamicGrowth = true` is active or when combined with `[Static]`.", "[ModulePolicy(NoDynamicGrowth = true)]\nnamespace Demo;\n[Resizable]\nregion Items[64] { u64 Value; }", "[ModulePolicy(NoDynamicGrowth = true)]\nnamespace Demo;\nregion Items[64] { u64 Value; }"),
         "DK-E709" => ("A manifest, dependency, or module file cannot be read.", "Package inputs must exist and be readable before compilation.", "# dekker.toml: path does not exist\n[dependencies]\nlib = { path = \"../missing\" }", "# dekker.toml: path contains a readable dekker.toml\n[dependencies]\nlib = { path = \"../lib\" }"),
         "DK-E710" => ("The package name is missing.", "A package needs an explicit identity.", "# dekker.toml\n[package]\nversion = \"0.1.0\"", "# dekker.toml\n[package]\nname = \"demo\"\nversion = \"0.1.0\""),
         "DK-E711" => ("A manifest section or entry is malformed.", "The package configuration must use recognized sections and key-value entries.", "# dekker.toml\n[package]\nname \"demo\"", "# dekker.toml\n[package]\nname = \"demo\""),
@@ -3156,11 +3158,11 @@ pipeline Tick(Items items) {
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E230", "DK-E231", "DK-E301", "DK-E302",
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
-                "DK-E312", "DK-E313", "DK-E314", "DK-E317", "DK-E318", "DK-E320", "DK-E501",
-                "DK-E701", "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E709",
-                "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911",
-                "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006",
-                "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E312", "DK-E313", "DK-E314", "DK-E317", "DK-E318", "DK-E319", "DK-E320",
+                "DK-E501", "DK-E701", "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706",
+                "DK-E707", "DK-E709", "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714",
+                "DK-E910", "DK-E911", "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004",
+                "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3184,9 +3186,9 @@ pipeline Tick(Items items) {
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
                 "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E312", "DK-E317",
-                "DK-E318", "DK-E320", "DK-E501", "DK-E701", "DK-E706", "DK-E910", "DK-E911",
-                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
-                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E318", "DK-E319", "DK-E320", "DK-E501", "DK-E701", "DK-E706", "DK-E707",
+                "DK-E910", "DK-E911", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005",
+                "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {

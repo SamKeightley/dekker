@@ -1,0 +1,133 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 10\n30\n100\n350\n7\n20\n11\n33\n0\n99\n150\n777\n151\n0\n555\n
+namespace Test.P22MonotonicStackFrameResizable;
+
+region Log[128] {
+    u64 Value;
+}
+
+[Monotonic]
+region StaticLog[128] {
+    u64 Value;
+}
+
+region Tiny[16] {
+    u64 X;
+}
+
+[Frame]
+region Scratch[64] {
+    u64 Temp;
+}
+
+[Resizable]
+region Growing[64] {
+    u64 Val;
+}
+
+[Resizable]
+region DynGrowing[64] {
+    u64 Val;
+}
+
+u64 ReadStaticLog(in StaticLog r, Id<StaticLog> id) {
+    return r[id].Value;
+}
+
+void Main() {
+    // a. Auto-inferred [Monotonic] region (zero Destroy calls)
+    using var log = Log.Init();
+    var a = log.Spawn();
+    log[a].Value = 10;
+    var b = log.Spawn();
+    log[b].Value = 20;
+    Print(log[a].Value);
+    u64 logSum = 0;
+    foreach (var e in log) {
+        logSum += e.Value;
+    }
+    Print(logSum);
+
+    // Explicit [Monotonic] region
+    using var staticLog = StaticLog.Init();
+    var sa = staticLog.Spawn();
+    staticLog[sa].Value = 100;
+    var sb = staticLog.Spawn();
+    staticLog[sb].Value = 250;
+    Print(ReadStaticLog(staticLog, sa));
+    u64 staticSum = 0;
+    foreach (var e in staticLog) {
+        staticSum += e.Value;
+    }
+    Print(staticSum);
+
+    // b. M13 stack-promoted local micro-region (<= 64 slots, non-escaping)
+    using var tiny = Tiny.Init();
+    var t0 = tiny.Spawn();
+    tiny[t0].X = 7;
+    var t1 = tiny.Spawn();
+    tiny[t1].X = 13;
+    Print(tiny[t0].X);
+    u64 tinySum = 0;
+    foreach (var e in tiny) {
+        tinySum += e.X;
+    }
+    Print(tinySum);
+
+    // c. M19 [Frame] transient slab with FlipFrame()
+    using var scratch = Scratch.Init();
+    var f0 = scratch.Spawn();
+    scratch[f0].Temp = 11;
+    var f1 = scratch.Spawn();
+    scratch[f1].Temp = 22;
+    Print(scratch[f0].Temp);
+    u64 frame1Sum = 0;
+    foreach (var e in scratch) {
+        frame1Sum += e.Temp;
+    }
+    Print(frame1Sum);
+
+    scratch.FlipFrame();
+    Assert(scratch.LiveCount == 0);
+    Print(scratch.LiveCount);
+
+    var f2 = scratch.Spawn();
+    scratch[f2].Temp = 99;
+    Print(scratch[f2].Temp);
+
+    // d. [Resizable] VA-bounded region growing past initial 64 capacity
+    using var growing = Growing.Init();
+    var firstId = growing.Spawn();
+    growing[firstId].Val = 777;
+    for (var i in 1..150) {
+        var gid = growing.Spawn();
+        growing[gid].Val = i;
+    }
+    Assert(growing.LiveCount == 150);
+    Print(growing.LiveCount);
+    Print(growing[firstId].Val);
+
+    // e. Epoch-tracked [Resizable] region (with Destroy) growing past 64 and 128
+    using var dynGrowing = DynGrowing.Init();
+    var firstDyn = dynGrowing.Spawn();
+    dynGrowing[firstDyn].Val = 555;
+    var victim = dynGrowing.Spawn();
+    dynGrowing[victim].Val = 999;
+    dynGrowing.Destroy(victim);
+    for (var i in 0..150) {
+        var did = dynGrowing.Spawn();
+        dynGrowing[did].Val = i;
+    }
+    Assert(dynGrowing.LiveCount == 151);
+    Print(dynGrowing.LiveCount);
+    if (dynGrowing.TryGet(victim, out var dead)) {
+        Print(1);
+    } else {
+        Print(0);
+    }
+    if (dynGrowing.TryGet(firstDyn, out var kept)) {
+        Print(kept.Val);
+    } else {
+        Assert(false);
+    }
+}

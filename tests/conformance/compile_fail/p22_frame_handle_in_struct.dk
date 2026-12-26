@@ -1,0 +1,15 @@
+// EXPECT_ERROR: DK-E319
+namespace Test.P22FrameHandleInStruct;
+
+[Frame]
+region Scratch[64] {
+    u64 Temp;
+}
+
+struct LeakedHolder {
+    Id<Scratch> Handle;
+}
+
+void Main() {
+    return;
+}

@@ -33,7 +33,7 @@ use std::fmt::Write;
 
 use dekker_front::ast::{
     AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, Module,
-    PipelineDecl, RegionMember, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
+    ParamMode, PipelineDecl, RegionMember, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -69,6 +69,16 @@ pub struct DirColumn {
     pub from_schema: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StackPromotionKind {
+    /// Non-escaping local monotonic/frame micro-region (<= 64 slots) never passed to callees:
+    /// lowered to a plain C stack struct with direct column arrays (register/scalar-replaceable).
+    StackArrays,
+    /// Non-escaping local micro-region (<= 64 slots) with `Destroy` or passed to non-escaping
+    /// callees: lowered to `DkRegion` backed by a 64-byte aligned stack buffer (zero `mmap`/`VirtualAlloc`).
+    StackDkRegion,
+}
+
 #[derive(Debug, Clone)]
 pub struct DirRegion {
     pub name: String,
@@ -77,6 +87,11 @@ pub struct DirRegion {
     pub capacity: u32,
     pub is_static: bool,
     pub is_monotonic: bool,
+    pub is_explicit_monotonic: bool,
+    pub is_inferred_monotonic: bool,
+    pub is_frame: bool,
+    pub is_resizable: bool,
+    pub resizable_max_capacity: Option<u32>,
     pub is_tmr: bool,
     pub is_gpu: bool,
     pub is_scrambled: bool,
@@ -196,6 +211,7 @@ pub struct DirModule {
     pub region_index: BTreeMap<String, usize>,
     pub functions: Vec<DirFn>,
     pub fn_index: BTreeMap<String, usize>,
+    pub impl_method_effects: BTreeMap<String, BTreeSet<ColumnEffect>>,
     pub pipelines: Vec<DirPipeline>,
     pub pipeline_index: BTreeMap<String, usize>,
     pub const_values: BTreeMap<String, comptime::ConstValue>,
@@ -203,6 +219,7 @@ pub struct DirModule {
     pub local_const_values: BTreeMap<StmtId, (comptime::ConstValue, TypeRef)>,
     pub expr_types: BTreeMap<ExprId, TypeRef>,
     pub resolved_struct_lits: BTreeMap<ExprId, String>,
+    pub stack_promoted_locals: BTreeMap<StmtId, StackPromotionKind>,
     pub mono_module: Option<Module>,
     pub ast_sha256: String,
 }
@@ -290,7 +307,12 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
 
     for p in &module.regions {
         let is_static = has_attr(&p.attrs, "Static");
-        let is_monotonic = has_attr(&p.attrs, "Monotonic");
+        let is_explicit_monotonic = has_attr(&p.attrs, "Monotonic");
+        let is_frame = has_attr(&p.attrs, "Frame");
+        let has_resizable_attr = has_attr(&p.attrs, "Resizable");
+        let resizable_max_capacity = parse_resizable_max_capacity(&p.attrs, &comptime.const_values);
+        let is_resizable = has_resizable_attr
+            || (policy.environment == "Std.Env.App" && !policy.no_dynamic_growth && !is_static);
         let is_tmr = has_attr(&p.attrs, "Tmr");
         let is_gpu = has_attr(&p.attrs, "Gpu");
         let is_scrambled = has_attr(&p.attrs, "Scrambled");
@@ -533,7 +555,12 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 p.capacity
             },
             is_static,
-            is_monotonic,
+            is_monotonic: is_explicit_monotonic,
+            is_explicit_monotonic,
+            is_inferred_monotonic: false,
+            is_frame,
+            is_resizable,
+            resizable_max_capacity,
             is_tmr,
             is_gpu,
             is_scrambled,
@@ -656,6 +683,8 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         fn_param_regions.push(param_map);
     }
 
+    let mut impl_method_effects: BTreeMap<String, BTreeSet<ColumnEffect>> = BTreeMap::new();
+    let mut impl_method_calls: BTreeMap<String, Vec<CallEdge>> = BTreeMap::new();
     for imp in &module.implements {
         let imp_caps = extract_capabilities(&imp.attrs);
         check_callable_policy_and_seal(
@@ -667,6 +696,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             imp.span,
             diags,
         );
+        let target_ty = resolve_region_alias_name(&imp.target_ty, module);
         for method in &imp.methods {
             let capabilities = extract_capabilities(&method.attrs);
             check_callable_policy_and_seal(
@@ -678,6 +708,24 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 method.span,
                 diags,
             );
+            let mut local_regions = BTreeMap::new();
+            if region_index.contains_key(&target_ty) {
+                local_regions.insert("self".to_string(), target_ty.clone());
+            }
+            for p in &method.params {
+                let pname = refinement::unwrap_alias_type_ref(&p.ty, &type_aliases).name;
+                if region_index.contains_key(&pname) {
+                    local_regions.insert(p.name.clone(), pname);
+                } else if let Some(wp) = method
+                    .where_preds
+                    .iter()
+                    .find(|w| w.param == p.ty.name && w.is_has)
+                {
+                    local_regions.insert(p.name.clone(), wp.target.clone());
+                }
+            }
+            let mut direct_effects = BTreeSet::new();
+            let mut call_edges = Vec::new();
             if let FnBody::Block(stmts) = &method.body {
                 check_builtin_capabilities(
                     stmts,
@@ -687,18 +735,53 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                     &capabilities,
                     diags,
                 );
+                let mut cursor_region = BTreeMap::new();
+                for &stmt_id in stmts {
+                    collect_stmt_effects(
+                        stmt_id,
+                        module,
+                        comptime_branches,
+                        &regions,
+                        &mut local_regions,
+                        &mut cursor_region,
+                        &mut direct_effects,
+                        &mut call_edges,
+                    );
+                }
             }
+            let key = format!("{}.{}", target_ty, method.name);
+            impl_method_effects
+                .entry(key.clone())
+                .or_default()
+                .extend(direct_effects);
+            impl_method_calls.entry(key).or_default().extend(call_edges);
         }
     }
 
-    // Pass 2: Fixed-point interprocedural column-effect propagation across the call graph
+    // Pass 2: Fixed-point interprocedural column-effect propagation across functions & implement methods
+    let mut resolved_fn_effects: BTreeMap<String, BTreeSet<ColumnEffect>> = BTreeMap::new();
+    for f in &functions {
+        resolved_fn_effects.insert(f.name.clone(), f.inferred_effects.clone());
+    }
+    for (k, effs) in &impl_method_effects {
+        resolved_fn_effects.insert(k.clone(), effs.clone());
+    }
+    let mut all_call_edges: Vec<(String, Vec<CallEdge>)> = functions
+        .iter()
+        .enumerate()
+        .map(|(idx, f)| (f.name.clone(), fn_call_edges[idx].clone()))
+        .collect();
+    for (k, edges) in impl_method_calls {
+        all_call_edges.push((k, edges));
+    }
     loop {
         let mut changed = false;
-        for f_idx in 0..functions.len() {
+        for (caller_key, edges) in &all_call_edges {
             let mut additions = Vec::new();
-            for edge in &fn_call_edges[f_idx] {
-                if let Some(&callee_idx) = fn_index.get(&edge.callee) {
-                    for eff in &functions[callee_idx].inferred_effects {
+            for edge in edges {
+                if let Some(callee_effs) = resolved_fn_effects.get(&edge.callee) {
+                    let caller_effs = resolved_fn_effects.get(caller_key);
+                    for eff in callee_effs {
                         let mapped_region = edge
                             .region_remap
                             .get(&eff.region)
@@ -709,7 +792,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                             column: eff.column.clone(),
                             access: eff.access,
                         };
-                        if !functions[f_idx].inferred_effects.contains(&propagated) {
+                        if caller_effs.is_none_or(|cur| !cur.contains(&propagated)) {
                             additions.push(propagated);
                         }
                     }
@@ -717,8 +800,9 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             }
             if !additions.is_empty() {
                 changed = true;
+                let entry = resolved_fn_effects.entry(caller_key.clone()).or_default();
                 for eff in additions {
-                    functions[f_idx].inferred_effects.insert(eff);
+                    entry.insert(eff);
                 }
             }
         }
@@ -726,11 +810,15 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             break;
         }
     }
-
-    // Build lookup map of resolved interprocedural effects per function
-    let mut resolved_fn_effects: BTreeMap<String, BTreeSet<ColumnEffect>> = BTreeMap::new();
-    for f in &functions {
-        resolved_fn_effects.insert(f.name.clone(), f.inferred_effects.clone());
+    for f in &mut functions {
+        if let Some(effs) = resolved_fn_effects.get(&f.name) {
+            f.inferred_effects = effs.clone();
+        }
+    }
+    for (k, effs) in &mut impl_method_effects {
+        if let Some(resolved) = resolved_fn_effects.get(k) {
+            *effs = resolved.clone();
+        }
     }
 
     // Pass 3: Verify every `parallel { S1; S2; ... }` block is column-disjoint (DK-E501)
@@ -847,6 +935,54 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         pipelines.push(dir_pipe);
     }
 
+    // Pass 5: Automatic `[Monotonic]` inference for destroy-free non-`[Frame]` regions
+    let mut destroyed_regions: BTreeSet<String> = BTreeSet::new();
+    for effs in resolved_fn_effects.values() {
+        for eff in effs {
+            if eff.access == ColumnAccess::Destroy {
+                destroyed_regions.insert(eff.region.clone());
+            }
+        }
+    }
+    for pipe in &pipelines {
+        for step_effs in &pipe.step_effects {
+            for eff in step_effs {
+                if eff.access == ColumnAccess::Destroy {
+                    destroyed_regions.insert(eff.region.clone());
+                }
+            }
+        }
+    }
+    let has_unknown_destroy = destroyed_regions.contains("<unknown>");
+    for r in &mut regions {
+        if !r.is_frame && !r.is_explicit_monotonic {
+            let is_destroyed = has_unknown_destroy
+                || destroyed_regions.contains(&r.name)
+                || r.included_schemas
+                    .iter()
+                    .any(|s| destroyed_regions.contains(s));
+            if !is_destroyed {
+                r.is_inferred_monotonic = true;
+                r.is_monotonic = true;
+            }
+        }
+    }
+
+    // Pass 6: Static Escape-to-Stack Analysis (M13)
+    let stack_promo_ctx = StackPromoCtx {
+        module,
+        policy: &policy,
+        regions: &regions,
+        region_index: &region_index,
+        struct_index: &struct_index,
+        enum_index: &enum_index,
+        type_aliases: &type_aliases,
+        functions: &functions,
+        fn_index: &fn_index,
+        comptime_branches,
+    };
+    let stack_promoted_locals = analyze_stack_promoted_locals(&stack_promo_ctx);
+
     let ast_sha256 =
         compute_canonical_ast_sha256(module, &policy, &regions, &functions, &pipelines);
 
@@ -864,6 +1000,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         region_index,
         functions,
         fn_index,
+        impl_method_effects,
         pipelines,
         pipeline_index,
         const_values: comptime.const_values,
@@ -871,6 +1008,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         local_const_values: comptime.local_const_values,
         expr_types: comptime.expr_types,
         resolved_struct_lits: comptime.resolved_struct_lits,
+        stack_promoted_locals,
         mono_module,
         ast_sha256,
     }
@@ -982,8 +1120,18 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         if p.is_static {
             tags.push("Static".to_string());
         }
-        if p.is_monotonic {
+        if p.is_explicit_monotonic {
             tags.push("Monotonic".to_string());
+        }
+        if p.is_frame {
+            tags.push("Frame".to_string());
+        }
+        if p.is_resizable {
+            if let Some(max_cap) = p.resizable_max_capacity {
+                tags.push(format!("Resizable({})", max_cap));
+            } else {
+                tags.push("Resizable".to_string());
+            }
         }
         if p.is_tmr {
             tags.push("Tmr".to_string());
@@ -999,6 +1147,9 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         }
         if !tags.is_empty() {
             let _ = writeln!(out, "[{}]", tags.join(", "));
+        }
+        if p.is_inferred_monotonic {
+            let _ = writeln!(out, "// inferred [Monotonic] (zero S- in module)");
         }
         let r_kw = if p.is_variant {
             "variant region"
@@ -2702,6 +2853,48 @@ fn parse_align_attr(attrs: &[Attr]) -> Option<u32> {
     attr_first_value(attrs, "Align").and_then(|v| v.replace('_', "").parse::<u32>().ok())
 }
 
+fn parse_u32_attr_value(
+    raw: &str,
+    const_values: &BTreeMap<String, comptime::ConstValue>,
+) -> Option<u32> {
+    let trimmed = raw.trim();
+    if let Some(comptime::ConstValue::Int(val)) = const_values.get(trimmed) {
+        return u32::try_from(*val).ok().filter(|&v| v > 0);
+    }
+    let clean = trimmed.replace('_', "");
+    let parsed = if let Some(hex) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = clean
+        .strip_prefix("0b")
+        .or_else(|| clean.strip_prefix("0B"))
+    {
+        u32::from_str_radix(bin, 2).ok()
+    } else {
+        clean.parse::<u32>().ok()
+    };
+    parsed.filter(|&v| v > 0)
+}
+
+fn parse_resizable_max_capacity(
+    attrs: &[Attr],
+    const_values: &BTreeMap<String, comptime::ConstValue>,
+) -> Option<u32> {
+    let attr = attrs.iter().find(|a| a.name == "Resizable")?;
+    if attr.args.len() != 1 {
+        return None;
+    }
+    let arg = &attr.args[0];
+    if let Some(key) = &arg.key {
+        if key != "Max" {
+            return None;
+        }
+    }
+    parse_u32_attr_value(&arg.value, const_values)
+}
+
 fn extract_capabilities(attrs: &[Attr]) -> BTreeSet<String> {
     let mut caps = BTreeSet::new();
     for attr in attrs {
@@ -2789,6 +2982,13 @@ fn extract_try_get_cursor(
     None
 }
 
+#[derive(Clone, Copy)]
+struct EffectCtx<'a> {
+    module: &'a Module,
+    comptime_branches: &'a BTreeMap<StmtId, bool>,
+    regions: &'a [DirRegion],
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_stmt_effects(
     stmt_id: StmtId,
@@ -2801,6 +3001,11 @@ fn collect_stmt_effects(
     calls: &mut Vec<CallEdge>,
 ) {
     let arena = &module.arena;
+    let ctx = EffectCtx {
+        module,
+        comptime_branches,
+        regions,
+    };
     match arena.stmt(stmt_id) {
         Stmt::Parallel(branches) => {
             for &s in branches {
@@ -2872,33 +3077,24 @@ fn collect_stmt_effects(
                     column: col,
                     access: ColumnAccess::Write,
                 });
-                collect_expr_reads(id_expr, module, param_region, cursor_region, effects, calls);
+                collect_expr_reads(id_expr, ctx, param_region, cursor_region, effects, calls);
             }
-            collect_expr_reads(*value, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*value, ctx, param_region, cursor_region, effects, calls);
         }
         Stmt::VarDecl { name, init, .. } => {
-            if let Expr::Call { callee, .. } = arena.expr(*init) {
-                if let Expr::Field { base, field } = arena.expr(*callee) {
-                    if arena.text.resolve(*field) == "Init" {
-                        if let Expr::Ident(pl_sym) = arena.expr(*base) {
-                            let pl_name = arena.text.resolve(*pl_sym);
-                            if regions.iter().any(|pl| pl.name == pl_name) {
-                                param_region.insert(
-                                    arena.text.resolve(*name).to_string(),
-                                    pl_name.to_string(),
-                                );
-                            }
-                        }
-                    }
+            if let Some(pl_name) = extract_region_init_name(*init, arena) {
+                let resolved = resolve_region_alias_name(pl_name, module);
+                if regions.iter().any(|pl| pl.name == resolved) {
+                    param_region.insert(arena.text.resolve(*name).to_string(), resolved);
                 }
             }
-            collect_expr_reads(*init, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*init, ctx, param_region, cursor_region, effects, calls);
         }
         Stmt::ExprStmt(e) => {
-            collect_expr_reads(*e, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*e, ctx, param_region, cursor_region, effects, calls);
         }
         Stmt::Return(Some(e)) => {
-            collect_expr_reads(*e, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*e, ctx, param_region, cursor_region, effects, calls);
         }
         Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         Stmt::If {
@@ -2922,7 +3118,7 @@ fn collect_stmt_effects(
                 }
                 return;
             }
-            collect_expr_reads(*cond, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*cond, ctx, param_region, cursor_region, effects, calls);
             if let Some((cursor_var, pl_name, negated)) =
                 extract_try_get_cursor(*cond, arena, param_region)
             {
@@ -3017,7 +3213,7 @@ fn collect_stmt_effects(
             body,
             else_body,
         } => {
-            collect_expr_reads(*init, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*init, ctx, param_region, cursor_region, effects, calls);
             let var_name = arena.text.resolve(*var).to_string();
             let prev = if let Some(pl) = extract_region_get_call(*init, arena, param_region) {
                 Some(cursor_region.insert(var_name.clone(), pl))
@@ -3059,17 +3255,10 @@ fn collect_stmt_effects(
             }
         }
         Stmt::Switch { scrutinee, arms } => {
-            collect_expr_reads(
-                *scrutinee,
-                module,
-                param_region,
-                cursor_region,
-                effects,
-                calls,
-            );
+            collect_expr_reads(*scrutinee, ctx, param_region, cursor_region, effects, calls);
             for arm in arms {
                 if let SwitchPattern::Expr(pat) = arm.pattern {
-                    collect_expr_reads(pat, module, param_region, cursor_region, effects, calls);
+                    collect_expr_reads(pat, ctx, param_region, cursor_region, effects, calls);
                 }
                 for &s in &arm.body {
                     collect_stmt_effects(
@@ -3086,7 +3275,7 @@ fn collect_stmt_effects(
             }
         }
         Stmt::While { cond, body } => {
-            collect_expr_reads(*cond, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*cond, ctx, param_region, cursor_region, effects, calls);
             for &s in body {
                 collect_stmt_effects(
                     s,
@@ -3119,7 +3308,7 @@ fn collect_stmt_effects(
                 );
             }
             if let Some(c) = cond {
-                collect_expr_reads(*c, module, param_region, cursor_region, effects, calls);
+                collect_expr_reads(*c, ctx, param_region, cursor_region, effects, calls);
             }
             if let Some(st) = step {
                 collect_stmt_effects(
@@ -3149,8 +3338,8 @@ fn collect_stmt_effects(
         Stmt::ForRange {
             start, end, body, ..
         } => {
-            collect_expr_reads(*start, module, param_region, cursor_region, effects, calls);
-            collect_expr_reads(*end, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*start, ctx, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*end, ctx, param_region, cursor_region, effects, calls);
             for &s in body {
                 collect_stmt_effects(
                     s,
@@ -3183,12 +3372,13 @@ fn collect_stmt_effects(
 
 fn collect_expr_reads(
     expr_id: ExprId,
-    module: &Module,
+    ctx: EffectCtx<'_>,
     param_region: &BTreeMap<String, String>,
     cursor_region: &mut BTreeMap<String, String>,
     effects: &mut BTreeSet<ColumnEffect>,
     calls: &mut Vec<CallEdge>,
 ) {
+    let module = ctx.module;
     let arena = &module.arena;
     match arena.expr(expr_id) {
         Expr::Field { base, field } => {
@@ -3217,18 +3407,11 @@ fn collect_expr_reads(
                         column: arena.text.resolve(*field).to_string(),
                         access: ColumnAccess::Read,
                     });
-                    collect_expr_reads(
-                        *id_expr,
-                        module,
-                        param_region,
-                        cursor_region,
-                        effects,
-                        calls,
-                    );
+                    collect_expr_reads(*id_expr, ctx, param_region, cursor_region, effects, calls);
                     return;
                 }
             }
-            collect_expr_reads(*base, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*base, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::OptionalField { base, field } => {
             if let Some(pl) = extract_region_get_call(*base, arena, param_region) {
@@ -3238,33 +3421,26 @@ fn collect_expr_reads(
                     access: ColumnAccess::Read,
                 });
             }
-            collect_expr_reads(*base, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*base, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::NumericConversion { receiver, .. } => {
-            collect_expr_reads(
-                *receiver,
-                module,
-                param_region,
-                cursor_region,
-                effects,
-                calls,
-            );
+            collect_expr_reads(*receiver, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::BitIndex { base, bit } => {
-            collect_expr_reads(*base, module, param_region, cursor_region, effects, calls);
-            collect_expr_reads(*bit, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*base, ctx, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*bit, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::BitSlice { base, hi, lo } => {
-            collect_expr_reads(*base, module, param_region, cursor_region, effects, calls);
-            collect_expr_reads(*hi, module, param_region, cursor_region, effects, calls);
-            collect_expr_reads(*lo, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*base, ctx, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*hi, ctx, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*lo, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::Grouped(rhs) | Expr::Unary { rhs, .. } | Expr::Try(rhs) => {
-            collect_expr_reads(*rhs, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*rhs, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::Binary { lhs, rhs, .. } => {
-            collect_expr_reads(*lhs, module, param_region, cursor_region, effects, calls);
-            collect_expr_reads(*rhs, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*lhs, ctx, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*rhs, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::Call { callee, args } => {
             let mut cu = *callee;
@@ -3280,13 +3456,71 @@ fn collect_expr_reads(
                         column: "*".to_string(),
                         access: ColumnAccess::Spawn,
                     });
-                } else if method == "Destroy" {
+                } else if matches!(method, "Destroy" | "FlipFrame") {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
                         region: pl,
                         column: "*".to_string(),
                         access: ColumnAccess::Destroy,
                     });
+                } else if !matches!(
+                    method,
+                    "Init" | "Get" | "TryGet" | "TryGetAt" | "Reserve" | "Sum"
+                ) {
+                    let mut b = *base;
+                    while let Expr::Grouped(inner) = arena.expr(b) {
+                        b = *inner;
+                    }
+                    let recv_ty = match arena.expr(b) {
+                        Expr::Ident(sym) => {
+                            let bname = arena.text.resolve(*sym);
+                            if let Some(pl) = param_region.get(bname) {
+                                Some(pl.clone())
+                            } else {
+                                let resolved = resolve_region_alias_name(bname, module);
+                                if module.implements.iter().any(|imp| {
+                                    resolve_region_alias_name(&imp.target_ty, module) == resolved
+                                }) {
+                                    Some(resolved)
+                                } else {
+                                    None
+                                }
+                            }
+                        }
+                        _ => None,
+                    };
+                    for imp in &module.implements {
+                        let imp_ty = resolve_region_alias_name(&imp.target_ty, module);
+                        if let Some(ref rt) = recv_ty {
+                            if &imp_ty != rt {
+                                continue;
+                            }
+                        }
+                        if let Some(callee_meth) = imp.methods.iter().find(|m| m.name == method) {
+                            let mut region_remap = BTreeMap::new();
+                            for (idx, param) in callee_meth.params.iter().enumerate() {
+                                if let Some(&arg_id) = args.get(idx) {
+                                    if let Expr::Ident(arg_sym) = arena.expr(arg_id) {
+                                        let arg_name = arena.text.resolve(*arg_sym);
+                                        if let Some(caller_pl) = param_region.get(arg_name) {
+                                            if let Some(wp) = callee_meth
+                                                .where_preds
+                                                .iter()
+                                                .find(|w| w.param == param.ty.name && w.is_has)
+                                            {
+                                                region_remap
+                                                    .insert(wp.target.clone(), caller_pl.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            calls.push(CallEdge {
+                                callee: format!("{}.{}", imp_ty, method),
+                                region_remap,
+                            });
+                        }
+                    }
                 }
             } else if let Expr::Ident(fn_sym) = arena.expr(cu) {
                 let callee_name = arena.text.resolve(*fn_sym);
@@ -3333,48 +3567,27 @@ fn collect_expr_reads(
                     }
                 }
             }
-            collect_expr_reads(*callee, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*callee, ctx, param_region, cursor_region, effects, calls);
             for &arg in args {
-                collect_expr_reads(arg, module, param_region, cursor_region, effects, calls);
+                collect_expr_reads(arg, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Expr::StructLit { fields, .. } => {
             for &(_, val) in fields {
-                collect_expr_reads(val, module, param_region, cursor_region, effects, calls);
+                collect_expr_reads(val, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Expr::Switch { scrutinee, arms } => {
-            collect_expr_reads(
-                *scrutinee,
-                module,
-                param_region,
-                cursor_region,
-                effects,
-                calls,
-            );
+            collect_expr_reads(*scrutinee, ctx, param_region, cursor_region, effects, calls);
             for arm in arms {
                 if let SwitchPattern::Expr(pat) = arm.pattern {
-                    collect_expr_reads(pat, module, param_region, cursor_region, effects, calls);
+                    collect_expr_reads(pat, ctx, param_region, cursor_region, effects, calls);
                 }
-                collect_expr_reads(
-                    arm.value,
-                    module,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_expr_reads(arm.value, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Expr::IsPattern { scrutinee, .. } => {
-            collect_expr_reads(
-                *scrutinee,
-                module,
-                param_region,
-                cursor_region,
-                effects,
-                calls,
-            );
+            collect_expr_reads(*scrutinee, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::Query { source, stages } => {
             let target_region = resolve_region_name(*source, arena, param_region);
@@ -3383,7 +3596,7 @@ fn collect_expr_reads(
                 let prev = cursor_region.insert(var_name.clone(), target_region.clone());
                 collect_expr_reads(
                     stage.lambda_body,
-                    module,
+                    ctx,
                     param_region,
                     cursor_region,
                     effects,
@@ -3397,36 +3610,59 @@ fn collect_expr_reads(
             }
         }
         Expr::OkVal(Some(e)) | Expr::ErrVal(e) => {
-            collect_expr_reads(*e, module, param_region, cursor_region, effects, calls);
+            collect_expr_reads(*e, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::InterpStr(parts) => {
             for part in parts {
                 if let InterpPart::Expr(e) = part {
-                    collect_expr_reads(*e, module, param_region, cursor_region, effects, calls);
+                    collect_expr_reads(*e, ctx, param_region, cursor_region, effects, calls);
                 }
             }
         }
-        Expr::Lambda { body, .. } => match body {
-            LambdaBody::Expr(e) => {
-                collect_expr_reads(*e, module, param_region, cursor_region, effects, calls);
+        Expr::Lambda { params, body } => {
+            let mut inner_param_region = param_region.clone();
+            let mut inner_cursor_region = cursor_region.clone();
+            for p in params {
+                let pname = arena.text.resolve(p.name).to_string();
+                inner_cursor_region.remove(&pname);
+                if let Some(ty) = &p.ty {
+                    let resolved = resolve_region_alias_name(&ty.name, module);
+                    if ctx.regions.iter().any(|pl| pl.name == resolved) {
+                        inner_param_region.insert(pname, resolved);
+                    } else {
+                        inner_param_region.remove(&pname);
+                    }
+                } else {
+                    inner_param_region.remove(&pname);
+                }
             }
-            LambdaBody::Block(stmts) => {
-                let mut inner_param_region = param_region.clone();
-                let mut inner_cursor_region = cursor_region.clone();
-                for &s in stmts {
-                    collect_stmt_effects(
-                        s,
-                        module,
-                        &BTreeMap::new(),
-                        &[],
-                        &mut inner_param_region,
+            match body {
+                LambdaBody::Expr(e) => {
+                    collect_expr_reads(
+                        *e,
+                        ctx,
+                        &inner_param_region,
                         &mut inner_cursor_region,
                         effects,
                         calls,
                     );
                 }
+                LambdaBody::Block(stmts) => {
+                    for &s in stmts {
+                        collect_stmt_effects(
+                            s,
+                            module,
+                            ctx.comptime_branches,
+                            ctx.regions,
+                            &mut inner_param_region,
+                            &mut inner_cursor_region,
+                            effects,
+                            calls,
+                        );
+                    }
+                }
             }
-        },
+        }
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -3577,6 +3813,950 @@ fn resolve_region_alias_name(name: &str, module: &Module) -> String {
         }
     }
     cur.to_string()
+}
+
+/// If `expr_id` is `<Reg>.Init()` (ignoring grouping parentheses), returns `Reg`.
+pub fn extract_region_init_name(mut expr_id: ExprId, arena: &AstArena) -> Option<&str> {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    let Expr::Call { callee, args } = arena.expr(expr_id) else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    let mut cu = *callee;
+    while let Expr::Grouped(inner) = arena.expr(cu) {
+        cu = *inner;
+    }
+    let Expr::Field { base, field } = arena.expr(cu) else {
+        return None;
+    };
+    if arena.text.resolve(*field) != "Init" {
+        return None;
+    }
+    let mut bu = *base;
+    while let Expr::Grouped(inner) = arena.expr(bu) {
+        bu = *inner;
+    }
+    if let Expr::Ident(sym) = arena.expr(bu) {
+        Some(arena.text.resolve(*sym))
+    } else {
+        None
+    }
+}
+
+struct TypeSizeCtx<'a> {
+    module: &'a Module,
+    region_index: &'a BTreeMap<String, usize>,
+    struct_index: &'a BTreeMap<String, usize>,
+    enum_index: &'a BTreeMap<String, usize>,
+    type_aliases: &'a BTreeMap<String, refinement::ResolvedTypeAlias>,
+}
+
+fn align_up_u64(value: u64, alignment: u64) -> u64 {
+    if alignment <= 1 {
+        return value;
+    }
+    value.div_ceil(alignment).saturating_mul(alignment)
+}
+
+fn estimate_type_size_bytes(
+    ty: &TypeRef,
+    ctx: &TypeSizeCtx<'_>,
+    visiting: &mut BTreeSet<String>,
+) -> u64 {
+    let ty = refinement::unwrap_alias_type_ref(ty, ctx.type_aliases);
+    let base = match ty.name.as_str() {
+        "void" => 0,
+        "bool" | "i8" | "u8" | "byte" => 1,
+        "i16" | "u16" => 2,
+        "i32" | "u32" | "f32" | "Id" | "ProvenId" | "OwnedId" | "TextId" => 4,
+        "i64" | "u64" | "f64" | "SliceRange" => 8,
+        "str" => 16,
+        "Region" | "Arena" | "Text" => 32,
+        name if ctx.region_index.contains_key(name) => 32,
+        name if ctx.struct_index.contains_key(name) && visiting.insert(name.to_string()) => {
+            let size = ctx.module.structs[ctx.struct_index[name]]
+                .fields
+                .iter()
+                .fold(0u64, |sum, field| {
+                    sum.saturating_add(estimate_type_size_bytes(&field.ty, ctx, visiting))
+                });
+            visiting.remove(name);
+            align_up_u64(size, 8)
+        }
+        name if ctx.enum_index.contains_key(name) => {
+            match ctx.module.enums[ctx.enum_index[name]].backing_ty.as_deref() {
+                Some("i8" | "u8") => 1,
+                Some("i16" | "u16") => 2,
+                Some("i64" | "u64") => 8,
+                _ => 4,
+            }
+        }
+        _ => 32,
+    };
+    let optional = if ty.optional { 8 } else { 0 };
+    let error = ty.error_ty.as_ref().map_or(0, |err| {
+        estimate_type_size_bytes(err, ctx, visiting).saturating_add(8)
+    });
+    base.saturating_add(optional).saturating_add(error)
+}
+
+/// Conservative 64-bit size of `DkRegion` (`256` B aligned header + `64 * 56` B `cols[64]`).
+pub const DK_REGION_STRUCT_BYTES: u64 = 3840;
+
+fn estimate_stack_promoted_region_bytes(
+    ctx: &TypeSizeCtx<'_>,
+    reg: &DirRegion,
+    kind: StackPromotionKind,
+) -> u64 {
+    let cap = u64::from(reg.capacity);
+    match kind {
+        StackPromotionKind::StackArrays => {
+            let cols_bytes = reg.columns.iter().fold(0u64, |sum, col| {
+                let sz = estimate_type_size_bytes(&col.ty, ctx, &mut BTreeSet::new());
+                sum.saturating_add(align_up_u64(cap.saturating_mul(sz), 8))
+            });
+            align_up_u64(8u64.saturating_add(cols_bytes), 64)
+        }
+        StackPromotionKind::StackDkRegion => {
+            let linear = reg.is_monotonic || reg.is_frame;
+            let slots = if linear { cap } else { 64 };
+            let meta_bytes = if linear { 0u64 } else { 384 };
+            let cols_bytes = reg.columns.iter().fold(0u64, |sum, col| {
+                let sz = estimate_type_size_bytes(&col.ty, ctx, &mut BTreeSet::new());
+                let banks = if col.is_tmr { 3u64 } else { 1u64 };
+                sum.saturating_add(align_up_u64(slots.saturating_mul(sz), 64).saturating_mul(banks))
+            });
+            let buf_bytes = if linear && reg.columns.is_empty() {
+                64
+            } else {
+                meta_bytes.saturating_add(cols_bytes)
+            };
+            DK_REGION_STRUCT_BYTES.saturating_add(buf_bytes)
+        }
+    }
+}
+
+/// Computes the deterministic stack byte footprint for an M13 stack-promoted local region.
+pub fn stack_promoted_region_bytes(
+    module: &Module,
+    dir: &DirModule,
+    reg: &DirRegion,
+    kind: StackPromotionKind,
+) -> u64 {
+    let ctx = TypeSizeCtx {
+        module,
+        region_index: &dir.region_index,
+        struct_index: &dir.struct_index,
+        enum_index: &dir.enum_index,
+        type_aliases: &dir.type_aliases,
+    };
+    estimate_stack_promoted_region_bytes(&ctx, reg, kind)
+}
+
+struct StackPromoCtx<'a> {
+    module: &'a Module,
+    policy: &'a DirPolicy,
+    regions: &'a [DirRegion],
+    region_index: &'a BTreeMap<String, usize>,
+    struct_index: &'a BTreeMap<String, usize>,
+    enum_index: &'a BTreeMap<String, usize>,
+    type_aliases: &'a BTreeMap<String, refinement::ResolvedTypeAlias>,
+    functions: &'a [DirFn],
+    fn_index: &'a BTreeMap<String, usize>,
+    comptime_branches: &'a BTreeMap<StmtId, bool>,
+}
+
+#[derive(Debug, Default)]
+struct LocalUseSummary {
+    escaped: bool,
+    passed_to_declared_callee: bool,
+    used_non_array_op: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LocalInspectEnv<'a> {
+    var_name: &'a str,
+    reg_name: &'a str,
+    in_parallel: bool,
+    in_lambda: bool,
+    ctx: &'a StackPromoCtx<'a>,
+}
+
+fn analyze_stack_promoted_locals(ctx: &StackPromoCtx<'_>) -> BTreeMap<StmtId, StackPromotionKind> {
+    let mut promoted = BTreeMap::new();
+    for func in &ctx.module.functions {
+        if let FnBody::Block(stmts) = &func.body {
+            let mut fn_promoted_bytes = 0u64;
+            scan_block_for_stack_promotions(
+                stmts,
+                false,
+                ctx,
+                &mut fn_promoted_bytes,
+                &mut promoted,
+            );
+        }
+    }
+    for imp in &ctx.module.implements {
+        for method in &imp.methods {
+            if let FnBody::Block(stmts) = &method.body {
+                let mut fn_promoted_bytes = 0u64;
+                scan_block_for_stack_promotions(
+                    stmts,
+                    false,
+                    ctx,
+                    &mut fn_promoted_bytes,
+                    &mut promoted,
+                );
+            }
+        }
+    }
+    promoted
+}
+
+fn scan_block_for_stack_promotions(
+    stmts: &[StmtId],
+    in_parallel: bool,
+    ctx: &StackPromoCtx<'_>,
+    fn_promoted_bytes: &mut u64,
+    promoted: &mut BTreeMap<StmtId, StackPromotionKind>,
+) {
+    let arena = &ctx.module.arena;
+    let size_ctx = TypeSizeCtx {
+        module: ctx.module,
+        region_index: ctx.region_index,
+        struct_index: ctx.struct_index,
+        enum_index: ctx.enum_index,
+        type_aliases: ctx.type_aliases,
+    };
+    for (idx, &sid) in stmts.iter().enumerate() {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { name, init, .. } => {
+                if !in_parallel {
+                    if let Some(reg_name) = extract_region_init_name(*init, arena) {
+                        if let Some(&r_idx) = ctx.region_index.get(reg_name) {
+                            let reg = &ctx.regions[r_idx];
+                            if reg.capacity > 0
+                                && reg.capacity <= 64
+                                && !reg.is_resizable
+                                && !reg.is_gpu
+                                && !reg.is_scrambled
+                                && !reg.is_tmr
+                                && !reg.is_static
+                            {
+                                let var_name = arena.text.resolve(*name);
+                                let env = LocalInspectEnv {
+                                    var_name,
+                                    reg_name: &reg.name,
+                                    in_parallel: false,
+                                    in_lambda: false,
+                                    ctx,
+                                };
+                                let mut summary = LocalUseSummary::default();
+                                inspect_stmts_for_local_region(
+                                    &stmts[idx + 1..],
+                                    env,
+                                    &mut summary,
+                                );
+                                if !summary.escaped {
+                                    let wants_stack_arrays = !summary.passed_to_declared_callee
+                                        && !summary.used_non_array_op
+                                        && (reg.is_monotonic || reg.is_frame)
+                                        && !reg.is_variant;
+                                    let kind = if wants_stack_arrays {
+                                        StackPromotionKind::StackArrays
+                                    } else {
+                                        StackPromotionKind::StackDkRegion
+                                    };
+                                    let footprint =
+                                        estimate_stack_promoted_region_bytes(&size_ctx, reg, kind);
+                                    let hard_cap = match kind {
+                                        StackPromotionKind::StackArrays => 4096,
+                                        StackPromotionKind::StackDkRegion => 8192,
+                                    };
+                                    let within_hard_cap = footprint <= hard_cap;
+                                    let within_policy_cap = match ctx.policy.max_stack_bytes {
+                                        Some(max_bytes) if max_bytes > 0 => {
+                                            fn_promoted_bytes.saturating_add(footprint)
+                                                <= u64::from(max_bytes) / 2
+                                        }
+                                        _ => true,
+                                    };
+                                    if within_hard_cap && within_policy_cap {
+                                        *fn_promoted_bytes =
+                                            fn_promoted_bytes.saturating_add(footprint);
+                                        promoted.insert(sid, kind);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if arena.comptime_if_stmts.contains(&sid) {
+                    let selected = ctx.comptime_branches.get(&sid).copied().unwrap_or(false);
+                    scan_block_for_stack_promotions(
+                        if selected { then_body } else { else_body },
+                        in_parallel,
+                        ctx,
+                        fn_promoted_bytes,
+                        promoted,
+                    );
+                } else {
+                    scan_block_for_stack_promotions(
+                        then_body,
+                        in_parallel,
+                        ctx,
+                        fn_promoted_bytes,
+                        promoted,
+                    );
+                    scan_block_for_stack_promotions(
+                        else_body,
+                        in_parallel,
+                        ctx,
+                        fn_promoted_bytes,
+                        promoted,
+                    );
+                }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                scan_block_for_stack_promotions(
+                    body,
+                    in_parallel,
+                    ctx,
+                    fn_promoted_bytes,
+                    promoted,
+                );
+                scan_block_for_stack_promotions(
+                    else_body,
+                    in_parallel,
+                    ctx,
+                    fn_promoted_bytes,
+                    promoted,
+                );
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    scan_block_for_stack_promotions(
+                        &arm.body,
+                        in_parallel,
+                        ctx,
+                        fn_promoted_bytes,
+                        promoted,
+                    );
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body } => {
+                scan_block_for_stack_promotions(
+                    body,
+                    in_parallel,
+                    ctx,
+                    fn_promoted_bytes,
+                    promoted,
+                );
+            }
+            Stmt::Foreach { parallel, body, .. } => {
+                scan_block_for_stack_promotions(
+                    body,
+                    in_parallel || *parallel,
+                    ctx,
+                    fn_promoted_bytes,
+                    promoted,
+                );
+            }
+            Stmt::Parallel(body) => {
+                scan_block_for_stack_promotions(body, true, ctx, fn_promoted_bytes, promoted);
+            }
+            Stmt::Assign { .. }
+            | Stmt::ExprStmt(_)
+            | Stmt::Return(_)
+            | Stmt::Break
+            | Stmt::Continue => {}
+        }
+    }
+}
+
+fn expr_is_ident(mut expr_id: ExprId, var_name: &str, arena: &AstArena) -> bool {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    matches!(arena.expr(expr_id), Expr::Ident(sym) if arena.text.resolve(*sym) == var_name)
+}
+
+fn match_local_indexed_column_access(
+    mut expr_id: ExprId,
+    var_name: &str,
+    arena: &AstArena,
+) -> Option<ExprId> {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    if let Expr::Field { base, .. } = arena.expr(expr_id) {
+        let mut b = *base;
+        while let Expr::Grouped(inner) = arena.expr(b) {
+            b = *inner;
+        }
+        if let Expr::BitIndex {
+            base: reg_e,
+            bit: id_e,
+        } = arena.expr(b)
+        {
+            if expr_is_ident(*reg_e, var_name, arena) {
+                return Some(*id_e);
+            }
+        }
+    }
+    None
+}
+
+fn match_direct_try_get_call<'a>(
+    mut expr_id: ExprId,
+    var_name: &str,
+    arena: &'a AstArena,
+) -> Option<&'a [ExprId]> {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    if let Expr::Unary {
+        op: UnaryOp::Not,
+        rhs,
+    } = arena.expr(expr_id)
+    {
+        expr_id = *rhs;
+        while let Expr::Grouped(inner) = arena.expr(expr_id) {
+            expr_id = *inner;
+        }
+    }
+    let Expr::Call { callee, args } = arena.expr(expr_id) else {
+        return None;
+    };
+    let mut cu = *callee;
+    while let Expr::Grouped(inner) = arena.expr(cu) {
+        cu = *inner;
+    }
+    if let Expr::Field { base, field } = arena.expr(cu) {
+        if expr_is_ident(*base, var_name, arena) && arena.text.resolve(*field) == "TryGet" {
+            return Some(args.as_slice());
+        }
+    }
+    None
+}
+
+fn match_direct_get_call<'a>(
+    mut expr_id: ExprId,
+    var_name: &str,
+    arena: &'a AstArena,
+) -> Option<&'a [ExprId]> {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    let Expr::Call { callee, args } = arena.expr(expr_id) else {
+        return None;
+    };
+    let mut cu = *callee;
+    while let Expr::Grouped(inner) = arena.expr(cu) {
+        cu = *inner;
+    }
+    if let Expr::Field { base, field } = arena.expr(cu) {
+        if expr_is_ident(*base, var_name, arena) && arena.text.resolve(*field) == "Get" {
+            return Some(args.as_slice());
+        }
+    }
+    None
+}
+
+fn callee_may_escape_region_arg(
+    callee_fn: &FnDecl,
+    parent_attrs: Option<&[Attr]>,
+    arg_idx: Option<usize>,
+    ctx: &StackPromoCtx<'_>,
+) -> bool {
+    if matches!(callee_fn.body, FnBody::Todo) {
+        return true;
+    }
+    if has_attr(&callee_fn.attrs, "Extern")
+        || parent_attrs.is_some_and(|attrs| has_attr(attrs, "Extern"))
+        || extract_capabilities(&callee_fn.attrs).contains("Ffi")
+        || parent_attrs.is_some_and(|attrs| extract_capabilities(attrs).contains("Ffi"))
+    {
+        return true;
+    }
+    let ret_name = refinement::unwrap_alias_type_ref(&callee_fn.ret_ty, ctx.type_aliases).name;
+    if ctx.region_index.contains_key(&ret_name) {
+        return true;
+    }
+    if let Some(idx) = arg_idx {
+        if callee_fn
+            .params
+            .get(idx)
+            .is_some_and(|p| matches!(p.mode, ParamMode::Out | ParamMode::Ref))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn inspect_stmts_for_local_region(
+    stmts: &[StmtId],
+    env: LocalInspectEnv<'_>,
+    summary: &mut LocalUseSummary,
+) {
+    let arena = &env.ctx.module.arena;
+    for &sid in stmts {
+        if summary.escaped {
+            return;
+        }
+        match arena.stmt(sid) {
+            Stmt::VarDecl { name, init, .. } => {
+                inspect_expr_for_local_region(*init, env, summary);
+                if arena.text.resolve(*name) == env.var_name {
+                    return;
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                inspect_expr_for_local_region(*value, env, summary);
+                if expr_is_ident(*target, env.var_name, arena) {
+                    summary.escaped = true;
+                } else {
+                    inspect_expr_for_local_region(*target, env, summary);
+                }
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                inspect_expr_for_local_region(*e, env, summary);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if arena.comptime_if_stmts.contains(&sid) {
+                    let selected = env
+                        .ctx
+                        .comptime_branches
+                        .get(&sid)
+                        .copied()
+                        .unwrap_or(false);
+                    inspect_stmts_for_local_region(
+                        if selected { then_body } else { else_body },
+                        env,
+                        summary,
+                    );
+                } else {
+                    if let Some(args) = match_direct_try_get_call(*cond, env.var_name, arena) {
+                        if env.in_parallel || env.in_lambda {
+                            summary.escaped = true;
+                        } else {
+                            for &arg in args {
+                                inspect_expr_for_local_region(arg, env, summary);
+                            }
+                        }
+                    } else {
+                        inspect_expr_for_local_region(*cond, env, summary);
+                    }
+                    inspect_stmts_for_local_region(then_body, env, summary);
+                    inspect_stmts_for_local_region(else_body, env, summary);
+                }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                if let Some(args) = match_direct_get_call(*init, env.var_name, arena) {
+                    if env.in_parallel || env.in_lambda {
+                        summary.escaped = true;
+                    } else {
+                        for &arg in args {
+                            inspect_expr_for_local_region(arg, env, summary);
+                        }
+                    }
+                } else {
+                    inspect_expr_for_local_region(*init, env, summary);
+                }
+                if arena.text.resolve(*var) != env.var_name {
+                    inspect_stmts_for_local_region(body, env, summary);
+                }
+                inspect_stmts_for_local_region(else_body, env, summary);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                inspect_expr_for_local_region(*scrutinee, env, summary);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pat) = arm.pattern {
+                        inspect_expr_for_local_region(pat, env, summary);
+                    }
+                    if arm
+                        .pattern
+                        .binding()
+                        .is_none_or(|b| arena.text.resolve(b) != env.var_name)
+                    {
+                        inspect_stmts_for_local_region(&arm.body, env, summary);
+                    }
+                }
+            }
+            Stmt::While { cond, body } => {
+                inspect_expr_for_local_region(*cond, env, summary);
+                inspect_stmts_for_local_region(body, env, summary);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let mut shadowed = false;
+                if let Some(i) = init {
+                    inspect_stmts_for_local_region(&[*i], env, summary);
+                    if let Stmt::VarDecl { name, .. } = arena.stmt(*i) {
+                        if arena.text.resolve(*name) == env.var_name {
+                            shadowed = true;
+                        }
+                    }
+                }
+                if !shadowed {
+                    if let Some(c) = cond {
+                        inspect_expr_for_local_region(*c, env, summary);
+                    }
+                    if let Some(s) = step {
+                        inspect_stmts_for_local_region(&[*s], env, summary);
+                    }
+                    inspect_stmts_for_local_region(body, env, summary);
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                inspect_expr_for_local_region(*start, env, summary);
+                inspect_expr_for_local_region(*end, env, summary);
+                if arena.text.resolve(*var) != env.var_name {
+                    inspect_stmts_for_local_region(body, env, summary);
+                }
+            }
+            Stmt::Defer { body } => {
+                inspect_stmts_for_local_region(body, env, summary);
+            }
+            Stmt::Parallel(body) => {
+                let par_env = LocalInspectEnv {
+                    in_parallel: true,
+                    ..env
+                };
+                inspect_stmts_for_local_region(body, par_env, summary);
+            }
+            Stmt::Foreach {
+                parallel,
+                var,
+                region_expr,
+                body,
+            } => {
+                let loop_env = LocalInspectEnv {
+                    in_parallel: env.in_parallel || *parallel,
+                    ..env
+                };
+                if expr_is_ident(*region_expr, env.var_name, arena) {
+                    if loop_env.in_parallel || loop_env.in_lambda {
+                        summary.escaped = true;
+                    }
+                } else {
+                    inspect_expr_for_local_region(*region_expr, loop_env, summary);
+                }
+                if arena.text.resolve(*var) != env.var_name {
+                    inspect_stmts_for_local_region(body, loop_env, summary);
+                }
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn inspect_expr_for_local_region(
+    expr_id: ExprId,
+    env: LocalInspectEnv<'_>,
+    summary: &mut LocalUseSummary,
+) {
+    if summary.escaped {
+        return;
+    }
+    let arena = &env.ctx.module.arena;
+    match arena.expr(expr_id) {
+        Expr::Grouped(inner) => inspect_expr_for_local_region(*inner, env, summary),
+        Expr::Ident(sym) | Expr::OutVar(sym) => {
+            if arena.text.resolve(*sym) == env.var_name {
+                summary.escaped = true;
+            }
+        }
+        Expr::Field { base, field } => {
+            if let Some(id_expr) = match_local_indexed_column_access(expr_id, env.var_name, arena) {
+                if env.in_parallel || env.in_lambda {
+                    summary.escaped = true;
+                } else {
+                    inspect_expr_for_local_region(id_expr, env, summary);
+                }
+                return;
+            }
+            if expr_is_ident(*base, env.var_name, arena) {
+                if env.in_parallel || env.in_lambda {
+                    summary.escaped = true;
+                    return;
+                }
+                match arena.text.resolve(*field) {
+                    "LiveCount" => {}
+                    "Capacity" => summary.used_non_array_op = true,
+                    _ => summary.escaped = true,
+                }
+                return;
+            }
+            inspect_expr_for_local_region(*base, env, summary);
+        }
+        Expr::Call { callee, args } => {
+            let mut cu = *callee;
+            while let Expr::Grouped(inner) = arena.expr(cu) {
+                cu = *inner;
+            }
+            match arena.expr(cu) {
+                Expr::Field { base, field } if expr_is_ident(*base, env.var_name, arena) => {
+                    if env.in_parallel || env.in_lambda {
+                        summary.escaped = true;
+                        return;
+                    }
+                    for &arg in args {
+                        inspect_expr_for_local_region(arg, env, summary);
+                    }
+                    let method = arena.text.resolve(*field);
+                    match method {
+                        "Spawn" | "SpawnDefault" | "FlipFrame" => {}
+                        "Get" | "TryGet" | "Destroy" | "TryGetAt" | "Sum" => {
+                            summary.used_non_array_op = true;
+                        }
+                        mname => {
+                            let matching: Vec<(&[Attr], &FnDecl)> = env
+                                .ctx
+                                .module
+                                .implements
+                                .iter()
+                                .filter(|imp| {
+                                    resolve_region_alias_name(&imp.target_ty, env.ctx.module)
+                                        == env.reg_name
+                                })
+                                .flat_map(|imp| {
+                                    imp.methods
+                                        .iter()
+                                        .filter(|m| m.name == mname)
+                                        .map(move |m| (imp.attrs.as_slice(), m))
+                                })
+                                .collect();
+                            if matching.is_empty()
+                                || matching.iter().any(|(imp_attrs, m)| {
+                                    callee_may_escape_region_arg(m, Some(imp_attrs), None, env.ctx)
+                                })
+                            {
+                                summary.escaped = true;
+                            } else {
+                                summary.passed_to_declared_callee = true;
+                            }
+                        }
+                    }
+                    return;
+                }
+                Expr::Ident(fn_sym) => {
+                    let cname = arena.text.resolve(*fn_sym);
+                    if let Some(&f_idx) = env.ctx.fn_index.get(cname) {
+                        let callee_fn =
+                            &env.ctx.module.functions[env.ctx.functions[f_idx].ast_index];
+                        for (arg_idx, &arg_id) in args.iter().enumerate() {
+                            if expr_is_ident(arg_id, env.var_name, arena) {
+                                if env.in_parallel
+                                    || env.in_lambda
+                                    || callee_may_escape_region_arg(
+                                        callee_fn,
+                                        None,
+                                        Some(arg_idx),
+                                        env.ctx,
+                                    )
+                                {
+                                    summary.escaped = true;
+                                } else {
+                                    summary.passed_to_declared_callee = true;
+                                }
+                            } else {
+                                inspect_expr_for_local_region(arg_id, env, summary);
+                            }
+                        }
+                        return;
+                    }
+                }
+                Expr::Field { base, field } => {
+                    inspect_expr_for_local_region(*base, env, summary);
+                    let mname = arena.text.resolve(*field);
+                    let matching: Vec<(&[Attr], &FnDecl)> = env
+                        .ctx
+                        .module
+                        .implements
+                        .iter()
+                        .flat_map(|imp| {
+                            imp.methods
+                                .iter()
+                                .filter(|m| m.name == mname && m.params.len() == args.len())
+                                .map(move |m| (imp.attrs.as_slice(), m))
+                        })
+                        .collect();
+                    if !matching.is_empty() {
+                        for (arg_idx, &arg_id) in args.iter().enumerate() {
+                            if expr_is_ident(arg_id, env.var_name, arena) {
+                                if env.in_parallel
+                                    || env.in_lambda
+                                    || matching.iter().any(|(imp_attrs, m)| {
+                                        callee_may_escape_region_arg(
+                                            m,
+                                            Some(imp_attrs),
+                                            Some(arg_idx),
+                                            env.ctx,
+                                        )
+                                    })
+                                {
+                                    summary.escaped = true;
+                                } else {
+                                    summary.passed_to_declared_callee = true;
+                                }
+                            } else {
+                                inspect_expr_for_local_region(arg_id, env, summary);
+                            }
+                        }
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            inspect_expr_for_local_region(*callee, env, summary);
+            for &arg in args {
+                inspect_expr_for_local_region(arg, env, summary);
+            }
+        }
+        Expr::OptionalField { base, .. } => {
+            if let Some(args) = match_direct_get_call(*base, env.var_name, arena) {
+                if env.in_parallel || env.in_lambda {
+                    summary.escaped = true;
+                } else {
+                    for &arg in args {
+                        inspect_expr_for_local_region(arg, env, summary);
+                    }
+                }
+            } else {
+                inspect_expr_for_local_region(*base, env, summary);
+            }
+        }
+        Expr::NumericConversion { receiver: base, .. }
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => {
+            inspect_expr_for_local_region(*base, env, summary);
+        }
+        Expr::BitIndex { base, bit } => {
+            inspect_expr_for_local_region(*base, env, summary);
+            inspect_expr_for_local_region(*bit, env, summary);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            inspect_expr_for_local_region(*base, env, summary);
+            inspect_expr_for_local_region(*hi, env, summary);
+            inspect_expr_for_local_region(*lo, env, summary);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            inspect_expr_for_local_region(*lhs, env, summary);
+            inspect_expr_for_local_region(*rhs, env, summary);
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, v) in fields {
+                inspect_expr_for_local_region(v, env, summary);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            inspect_expr_for_local_region(*scrutinee, env, summary);
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    inspect_expr_for_local_region(pat, env, summary);
+                }
+                if arm
+                    .pattern
+                    .binding()
+                    .is_none_or(|b| arena.text.resolve(b) != env.var_name)
+                {
+                    inspect_expr_for_local_region(arm.value, env, summary);
+                }
+            }
+        }
+        Expr::Query { source, stages } => {
+            if expr_is_ident(*source, env.var_name, arena) {
+                if env.in_parallel || env.in_lambda {
+                    summary.escaped = true;
+                } else {
+                    summary.used_non_array_op = true;
+                }
+            } else {
+                inspect_expr_for_local_region(*source, env, summary);
+            }
+            let lam_env = LocalInspectEnv {
+                in_lambda: true,
+                ..env
+            };
+            for st in stages {
+                if arena.text.resolve(st.lambda_param) != env.var_name {
+                    inspect_expr_for_local_region(st.lambda_body, lam_env, summary);
+                }
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    inspect_expr_for_local_region(*e, env, summary);
+                }
+            }
+        }
+        Expr::Lambda { params, body } => {
+            if !params
+                .iter()
+                .any(|p| arena.text.resolve(p.name) == env.var_name)
+            {
+                let lam_env = LocalInspectEnv {
+                    in_lambda: true,
+                    ..env
+                };
+                match body {
+                    LambdaBody::Expr(e) => inspect_expr_for_local_region(*e, lam_env, summary),
+                    LambdaBody::Block(stmts) => {
+                        inspect_stmts_for_local_region(stmts, lam_env, summary);
+                    }
+                }
+            }
+        }
+        Expr::IntLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::GenericInst { .. }
+        | Expr::OkVal(None) => {}
+    }
 }
 
 fn push_type_ref(out: &mut String, ty: &TypeRef) {
@@ -4253,15 +5433,25 @@ fn compute_canonical_ast_sha256(
     for p in regions {
         let _ = write!(
             canonical,
-            "region_dir:var={}:cap={}:st={}:mono={}:tmr={}:gpu={}:scr={}:",
+            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:res={}:tmr={}:gpu={}:scr={}:",
             u8::from(p.is_variant),
             p.capacity,
             u8::from(p.is_static),
             u8::from(p.is_monotonic),
+            u8::from(p.is_explicit_monotonic),
+            u8::from(p.is_inferred_monotonic),
+            u8::from(p.is_frame),
+            u8::from(p.is_resizable),
             u8::from(p.is_tmr),
             u8::from(p.is_gpu),
             u8::from(p.is_scrambled),
         );
+        match p.resizable_max_capacity {
+            Some(max_cap) => {
+                let _ = write!(canonical, "rmax=1:{};", max_cap);
+            }
+            None => canonical.push_str("rmax=0;"),
+        }
         push_len_str(&mut canonical, &p.name);
         push_opt_str(&mut canonical, p.scrub_period.as_deref());
         let _ = write!(canonical, "cols[{}](", p.columns.len());
@@ -5360,5 +6550,487 @@ void RunBuiltinOnly(in Nodes nodes) {
             builtin_fn.is_destroy_free("Nodes"),
             "known builtin `Print` must not taint `is_destroy_free`"
         );
+    }
+
+    #[test]
+    fn infers_monotonic_automatically_when_destroy_free_and_respects_impl_destroy() {
+        let src = r#"
+namespace Effects.AutoMonotonic;
+
+interface Killer {
+    void Kill(Id<ImplDestroyed> id);
+}
+
+region PureAppend[64] {
+    u32 Val;
+}
+
+region FnDestroyed[64] {
+    u32 Val;
+}
+
+region ImplDestroyed[64] {
+    u32 Val;
+}
+
+[Frame]
+region FrameScratch[64] {
+    u32 Val;
+}
+
+[Monotonic]
+region ExplicitMono[64] {
+    u32 Val;
+}
+
+implement Killer for ImplDestroyed {
+    void Kill(Id<ImplDestroyed> id) {
+        self.Destroy(id);
+    }
+}
+
+void UseAll(PureAppend pa, FnDestroyed fd, FrameScratch fs, ExplicitMono em) {
+    var p = pa.SpawnDefault();
+    pa[p].Val = 1;
+    var f = fd.SpawnDefault();
+    fd.Destroy(f);
+    fs.FlipFrame();
+    var e = em.SpawnDefault();
+    em[e].Val = 2;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("auto_mono.dk"));
+
+        let pa = &dir.regions[dir.region_index["PureAppend"]];
+        assert!(pa.is_monotonic);
+        assert!(pa.is_inferred_monotonic);
+        assert!(!pa.is_explicit_monotonic);
+
+        let fd = &dir.regions[dir.region_index["FnDestroyed"]];
+        assert!(!fd.is_monotonic);
+        assert!(!fd.is_inferred_monotonic);
+
+        let imp_d = &dir.regions[dir.region_index["ImplDestroyed"]];
+        assert!(!imp_d.is_monotonic);
+        assert!(!imp_d.is_inferred_monotonic);
+
+        let fs = &dir.regions[dir.region_index["FrameScratch"]];
+        assert!(fs.is_frame);
+        assert!(!fs.is_monotonic);
+        assert!(!fs.is_inferred_monotonic);
+
+        let em = &dir.regions[dir.region_index["ExplicitMono"]];
+        assert!(em.is_monotonic);
+        assert!(em.is_explicit_monotonic);
+        assert!(!em.is_inferred_monotonic);
+
+        let skel = emit_context_skeleton(&module, &dir);
+        assert!(skel.contains("// inferred [Monotonic]"));
+        assert!(skel.contains("[Frame]\nregion FrameScratch[64]"));
+        assert!(skel.contains("[Monotonic]\nregion ExplicitMono[64]"));
+    }
+
+    #[test]
+    fn records_flip_frame_as_destroy_effect_and_rejects_parallel_conflict_dk_e501() {
+        let src = r#"
+namespace Effects.FrameRace;
+
+[Frame]
+region Scratch[64] {
+    u32 Val;
+}
+
+void Flip(Scratch s) {
+    s.FlipFrame();
+}
+
+u32 Read(in Scratch s) {
+    u32 acc = 0;
+    foreach (var e in s) {
+        acc += e.Val;
+    }
+    return acc;
+}
+
+void BadParallel(Scratch s) {
+    parallel {
+        Flip(s);
+        Read(s);
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            diags.items().iter().any(|d| d.code == "DK-E501"),
+            "expected DK-E501 conflict between FlipFrame() and Read(), got:\n{}",
+            diags.to_human("frame_race.dk")
+        );
+        let flip_fn = &dir.functions[dir.fn_index["Flip"]];
+        assert!(!flip_fn.is_destroy_free("Scratch"));
+        assert!(flip_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Scratch".to_string(),
+            column: "*".to_string(),
+            access: ColumnAccess::Destroy,
+        }));
+    }
+
+    #[test]
+    fn parses_resizable_bounds_and_app_env_defaults() {
+        let src = r#"
+[ModulePolicy(Environment = Std.Env.App)]
+namespace Policy.AppResizable;
+
+region ImplicitGrow[32] {
+    u32 Val;
+}
+
+[Static]
+region FixedStatic[32] {
+    u32 Val;
+}
+
+[Resizable(4096)]
+region ExplicitPos[32] {
+    u32 Val;
+}
+
+[Resizable(Max = 8192)]
+region ExplicitNamed[32] {
+    u32 Val;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("app_res.dk"));
+
+        let imp_grow = &dir.regions[dir.region_index["ImplicitGrow"]];
+        assert!(imp_grow.is_resizable);
+        assert_eq!(imp_grow.resizable_max_capacity, None);
+
+        let fixed = &dir.regions[dir.region_index["FixedStatic"]];
+        assert!(fixed.is_static);
+        assert!(!fixed.is_resizable);
+
+        let exp_pos = &dir.regions[dir.region_index["ExplicitPos"]];
+        assert!(exp_pos.is_resizable);
+        assert_eq!(exp_pos.resizable_max_capacity, Some(4096));
+
+        let exp_named = &dir.regions[dir.region_index["ExplicitNamed"]];
+        assert!(exp_named.is_resizable);
+        assert_eq!(exp_named.resizable_max_capacity, Some(8192));
+    }
+
+    #[test]
+    fn classifies_m13_stack_promotions_and_excludes_large_or_resizable_or_escaping() {
+        let src = r#"
+namespace Opt.M13StackPromo;
+
+region SmallMono[16] {
+    u32 Val;
+}
+
+region SmallDestroy[16] {
+    u32 Val;
+}
+
+region TooBig[128] {
+    u32 Val;
+}
+
+[Resizable(256)]
+region Growable[16] {
+    u32 Val;
+}
+
+void TouchRegion(in SmallMono r) {
+    Print(r.LiveCount);
+}
+
+u32 Run() {
+    using var arr = SmallMono.Init();
+    var id = arr.SpawnDefault();
+    arr[id].Val = 7;
+
+    using var passed = SmallMono.Init();
+    TouchRegion(passed);
+
+    using var withDestroy = SmallDestroy.Init();
+    var d = withDestroy.SpawnDefault();
+    withDestroy.Destroy(d);
+
+    using var big = TooBig.Init();
+    using var dynReg = Growable.Init();
+    return arr[id].Val + big.LiveCount + dynReg.LiveCount;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("m13.dk"));
+
+        let run_fn = &module.functions[dir.fn_index["Run"]];
+        let FnBody::Block(stmts) = &run_fn.body else {
+            panic!("expected block body");
+        };
+        let find_decl = |var_name: &str| -> StmtId {
+            stmts
+                .iter()
+                .copied()
+                .find(|&sid| {
+                    matches!(
+                        module.arena.stmt(sid),
+                        Stmt::VarDecl { name, .. } if module.arena.text.resolve(*name) == var_name
+                    )
+                })
+                .unwrap_or_else(|| panic!("missing decl `{var_name}`"))
+        };
+
+        assert_eq!(
+            dir.stack_promoted_locals.get(&find_decl("arr")),
+            Some(&StackPromotionKind::StackArrays)
+        );
+        assert_eq!(
+            dir.stack_promoted_locals.get(&find_decl("passed")),
+            Some(&StackPromotionKind::StackDkRegion)
+        );
+        assert_eq!(
+            dir.stack_promoted_locals.get(&find_decl("withDestroy")),
+            Some(&StackPromotionKind::StackDkRegion)
+        );
+        assert_eq!(dir.stack_promoted_locals.get(&find_decl("big")), None);
+        assert_eq!(dir.stack_promoted_locals.get(&find_decl("dynReg")), None);
+    }
+
+    #[test]
+    fn m13_enforces_realistic_caps_escape_rules_and_strict_try_get_get() {
+        // 1. MaxStackBytes = 2048 must prevent promoting a 4,736 B StackDkRegion,
+        //    while still promoting a 192 B StackArrays region.
+        let cap_src = r#"
+[ModulePolicy(MaxStackBytes = 2048)]
+namespace Opt.M13PolicyCap;
+
+region SmallMono[16] { u64 Val; }
+region SmallDyn[16] { u64 Val; }
+
+void Run() {
+    using var arr = SmallMono.Init();
+    var a = arr.SpawnDefault();
+    arr[a].Val = 1;
+
+    using var dynReg = SmallDyn.Init();
+    var d = dynReg.SpawnDefault();
+    dynReg.Destroy(d);
+}
+"#;
+        let mut d1 = DiagnosticBag::new();
+        let m1 = parse_module(cap_src, &mut d1);
+        let dir1 = lower_to_dir(&m1, &mut d1);
+        assert!(!d1.has_errors(), "{}", d1.to_human("m13_cap.dk"));
+        let FnBody::Block(stmts1) = &m1.functions[dir1.fn_index["Run"]].body else {
+            panic!("expected block body");
+        };
+        let decl1 = |n: &str| {
+            stmts1
+                .iter()
+                .copied()
+                .find(|&sid| {
+                    matches!(
+                        m1.arena.stmt(sid),
+                        Stmt::VarDecl { name, .. } if m1.arena.text.resolve(*name) == n
+                    )
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            dir1.stack_promoted_locals.get(&decl1("arr")),
+            Some(&StackPromotionKind::StackArrays)
+        );
+        assert_eq!(dir1.stack_promoted_locals.get(&decl1("dynReg")), None);
+        assert_eq!(
+            stack_promoted_region_bytes(
+                &m1,
+                &dir1,
+                &dir1.regions[dir1.region_index["SmallMono"]],
+                StackPromotionKind::StackArrays,
+            ),
+            192
+        );
+        assert_eq!(
+            stack_promoted_region_bytes(
+                &m1,
+                &dir1,
+                &dir1.regions[dir1.region_index["SmallDyn"]],
+                StackPromotionKind::StackDkRegion,
+            ),
+            4736
+        );
+
+        // 2. Escape rules (todo/ffi/ref) and strict TryGet/Get demotion from StackArrays -> StackDkRegion.
+        let rules_src = r#"
+namespace Opt.M13Rules;
+
+region Small[16] { u32 Val; }
+
+void RefTake(ref Small r) { Print(r.LiveCount); }
+[Capability(Ffi)]
+void FfiTake(Small r) { Print(r.LiveCount); }
+void TodoTake(Small r) todo;
+
+u32 Check(bool flag) {
+    using var okArr = Small.Init();
+    var id1 = okArr.SpawnDefault();
+    if (okArr.TryGet(id1, out var c1)) {
+        c1.Val = 5;
+    }
+    u32 optRead = okArr.Get(id1)?.Val ?? 0;
+    with (var w1 = okArr.Get(id1)) {
+        w1.Val = optRead + 1;
+    }
+
+    using var compoundTry = Small.Init();
+    var id2 = compoundTry.SpawnDefault();
+    if (flag && compoundTry.TryGet(id2, out var c2)) {
+        Print(compoundTry.LiveCount);
+    }
+
+    using var rawGet = Small.Init();
+    var id3 = rawGet.SpawnDefault();
+    var maybeCursor = rawGet.Get(id3);
+    if (maybeCursor is some var cur) {
+        cur.Val = 3;
+    }
+
+    using var refEsc = Small.Init();
+    RefTake(refEsc);
+
+    using var ffiEsc = Small.Init();
+    FfiTake(ffiEsc);
+
+    using var todoEsc = Small.Init();
+    TodoTake(todoEsc);
+
+    return optRead;
+}
+"#;
+        let mut d2 = DiagnosticBag::new();
+        let m2 = parse_module(rules_src, &mut d2);
+        let dir2 = lower_to_dir(&m2, &mut d2);
+        assert!(!d2.has_errors(), "{}", d2.to_human("m13_rules.dk"));
+        let FnBody::Block(stmts2) = &m2.functions[dir2.fn_index["Check"]].body else {
+            panic!("expected block body");
+        };
+        let decl2 = |n: &str| {
+            stmts2
+                .iter()
+                .copied()
+                .find(|&sid| {
+                    matches!(
+                        m2.arena.stmt(sid),
+                        Stmt::VarDecl { name, .. } if m2.arena.text.resolve(*name) == n
+                    )
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            dir2.stack_promoted_locals.get(&decl2("okArr")),
+            Some(&StackPromotionKind::StackArrays)
+        );
+        assert_eq!(
+            dir2.stack_promoted_locals.get(&decl2("compoundTry")),
+            Some(&StackPromotionKind::StackDkRegion)
+        );
+        assert_eq!(
+            dir2.stack_promoted_locals.get(&decl2("rawGet")),
+            Some(&StackPromotionKind::StackDkRegion)
+        );
+        assert_eq!(dir2.stack_promoted_locals.get(&decl2("refEsc")), None);
+        assert_eq!(dir2.stack_promoted_locals.get(&decl2("ffiEsc")), None);
+        assert_eq!(dir2.stack_promoted_locals.get(&decl2("todoEsc")), None);
+    }
+
+    #[test]
+    fn lambda_destroy_prevents_auto_monotonic_and_impl_method_propagates_destroy() {
+        let src = r#"
+namespace Effects.LambdaAndImplProp;
+
+region LamLocal[32] { u32 Val; }
+[Frame]
+region Scratch[32] { u32 Val; }
+
+interface Resettable {
+    void Reset();
+}
+
+implement Resettable for Scratch {
+    void Reset() {
+        self.FlipFrame();
+    }
+}
+
+void RunCb(fn() -> void cb) {
+    cb();
+}
+
+void DestroyInLambda() {
+    RunCb(() => {
+        using var r = (LamLocal.Init());
+        var id = r.SpawnDefault();
+        r.Destroy(id);
+    });
+}
+
+void CallReset(Scratch s) {
+    s.Reset();
+}
+
+u32 ReadScratch(in Scratch s) {
+    u32 acc = 0;
+    foreach (var e in s) {
+        acc += e.Val;
+    }
+    return acc;
+}
+
+void ParallelRaceViaImpl(Scratch s) {
+    parallel {
+        CallReset(s);
+        ReadScratch(s);
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            diags.items().iter().any(|d| d.code == "DK-E501"),
+            "expected DK-E501 data race via implement method calling FlipFrame(), got:\n{}",
+            diags.to_human("lam_impl.dk")
+        );
+
+        let lam_reg = &dir.regions[dir.region_index["LamLocal"]];
+        assert!(
+            !lam_reg.is_monotonic && !lam_reg.is_inferred_monotonic,
+            "Destroy on grouped local Init() inside lambda block must prevent auto-[Monotonic]"
+        );
+
+        let call_reset = &dir.functions[dir.fn_index["CallReset"]];
+        assert!(
+            !call_reset.is_destroy_free("Scratch"),
+            "CallReset must inherit Destroy effect from Scratch.Reset()"
+        );
+        assert!(dir
+            .impl_method_effects
+            .get("Scratch.Reset")
+            .is_some_and(|effs| effs.contains(&ColumnEffect {
+                region: "Scratch".to_string(),
+                column: "*".to_string(),
+                access: ColumnAccess::Destroy,
+            })));
     }
 }

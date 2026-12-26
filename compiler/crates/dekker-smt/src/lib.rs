@@ -954,6 +954,13 @@ fn walk_expr(
                                 }
                             }
                         }
+                        for eff in &dir.functions[fn_idx].inferred_effects {
+                            if eff.access == dekker_dir::ColumnAccess::Destroy {
+                                if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                    invalidate_region_facts(walk, dir, r_idx, None);
+                                }
+                            }
+                        }
                     } else if let Some(fn_ty) = walk.ref_env.var_fn_types.get(cname).cloned() {
                         refinement::check_indirect_fn_call_refinements(
                             &walk.subject,
@@ -967,11 +974,27 @@ fn walk_expr(
                             walk.mode,
                             obligations,
                         );
+                        invalidate_non_monotonic_regions(walk, dir);
+                    } else if !is_known_smt_builtin(cname)
+                        && !dir.pipeline_index.contains_key(cname)
+                    {
+                        invalidate_non_monotonic_regions(walk, dir);
                     }
                 }
                 Expr::Field { base, field } => {
                     let mname = arena.text.resolve(*field);
-                    if let Some(recv_ty) = infer_expr_type_name(*base, arena, dir, walk) {
+                    if matches!(mname, "FlipFrame" | "Destroy") {
+                        matched_known_fn = true;
+                        let base_root = smt_assign_root(*base, arena);
+                        if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                            invalidate_region_facts(walk, dir, r_idx, base_root.as_deref());
+                        } else if let Some(root) = base_root {
+                            invalidate_location(walk, &root);
+                            walk.guards.clear();
+                        } else {
+                            walk.guards.clear();
+                        }
+                    } else if let Some(recv_ty) = infer_expr_type_name(*base, arena, dir, walk) {
                         if let Some(method) = walk
                             .module
                             .implements
@@ -1003,10 +1026,33 @@ fn walk_expr(
                                     }
                                 }
                             }
+                            if let Some(effs) = dir.impl_method_effects.get(&label) {
+                                for eff in effs {
+                                    if eff.access == dekker_dir::ColumnAccess::Destroy {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            invalidate_region_facts(walk, dir, r_idx, None);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for (key, effs) in &dir.impl_method_effects {
+                            if key.rsplit_once('.').is_some_and(|(_, m)| m == mname) {
+                                for eff in effs {
+                                    if eff.access == dekker_dir::ColumnAccess::Destroy {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            invalidate_region_facts(walk, dir, r_idx, None);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    invalidate_non_monotonic_regions(walk, dir);
+                }
             }
             if !matched_known_fn {
                 for &arg_id in args {
@@ -2293,7 +2339,14 @@ fn walk_if(
             walk.ref_env.assume_cond_expr(cond, true, arena, dir);
         }
         walk_stmts(then_body, arena, dir, walk, obligations);
+        let mut then_taint = walk.conservation_tainted.clone();
+        for col in walk.col_deltas.keys() {
+            if walk.col_deltas.get(col) != snap.col_deltas.get(col) {
+                then_taint.insert(col.clone());
+            }
+        }
         walk.restore(snap);
+        walk.conservation_tainted.extend(then_taint);
         // Cursors bound by TryGet must survive the restore of the then-path.
         if let Some((reg_var, out_var, negated)) = extract_try_get(cond, arena) {
             if negated {
@@ -2318,13 +2371,26 @@ fn walk_if(
             walk.ref_env.assume_cond_expr(cond, true, arena, dir);
         }
         walk_stmts(then_body, arena, dir, walk, obligations);
+        let mut taint = walk.conservation_tainted.clone();
+        for col in walk.col_deltas.keys() {
+            if walk.col_deltas.get(col) != snap.col_deltas.get(col) {
+                taint.insert(col.clone());
+            }
+        }
         walk.restore(snap.clone_snapshot());
         refine_conversion_bounds(cond, false, arena, walk);
         if walk.parallel_depth == 0 {
             walk.ref_env.assume_cond_expr(cond, false, arena, dir);
         }
         walk_stmts(else_body, arena, dir, walk, obligations);
+        taint.extend(walk.conservation_tainted.iter().cloned());
+        for col in walk.col_deltas.keys() {
+            if walk.col_deltas.get(col) != snap.col_deltas.get(col) {
+                taint.insert(col.clone());
+            }
+        }
         walk.restore(snap);
+        walk.conservation_tainted.extend(taint);
         walk.conversion_bounds.clear();
         return;
     }
@@ -2340,13 +2406,26 @@ fn walk_if(
         walk_stmts(then_body, arena, dir, walk, obligations);
         let mut written = BTreeSet::new();
         collect_written_locations(then_body, arena, dir, walk, &mut written);
+        let mut taint = walk.conservation_tainted.clone();
+        for col in walk.col_deltas.keys() {
+            if walk.col_deltas.get(col) != snap.col_deltas.get(col) {
+                taint.insert(col.clone());
+            }
+        }
         walk.restore(snap.clone_snapshot());
         refine_conversion_bounds(cond, false, arena, walk);
         if walk.parallel_depth == 0 {
             walk.ref_env.assume_cond_expr(cond, false, arena, dir);
         }
         walk_stmts(else_body, arena, dir, walk, obligations);
+        taint.extend(walk.conservation_tainted.iter().cloned());
+        for col in walk.col_deltas.keys() {
+            if walk.col_deltas.get(col) != snap.col_deltas.get(col) {
+                taint.insert(col.clone());
+            }
+        }
         walk.restore(snap);
+        walk.conservation_tainted.extend(taint);
         invalidate_locations(walk, &written);
         walk.conversion_bounds.clear();
         return;
@@ -2886,6 +2965,86 @@ fn invalidate_locations(walk: &mut FnWalk<'_>, keys: &BTreeSet<String>) {
     }
 }
 
+fn collect_region_aliases(walk: &FnWalk<'_>, r_idx: usize, out: &mut BTreeSet<String>) {
+    for (name, &idx) in &walk.param_regions {
+        if idx == r_idx {
+            out.insert(name.clone());
+        }
+    }
+    for (name, &idx) in &walk.cursors {
+        if idx == r_idx {
+            out.insert(name.clone());
+        }
+    }
+}
+
+fn is_known_smt_builtin(name: &str) -> bool {
+    name == "PrintLn"
+        || dekker_dir::check::AGENT_BUILTINS
+            .iter()
+            .any(|(b, _, _)| *b == name)
+}
+
+fn collect_non_monotonic_region_aliases(
+    walk: &FnWalk<'_>,
+    dir: &DirModule,
+    out: &mut BTreeSet<String>,
+) {
+    let mut affected = BTreeSet::new();
+    for &r_idx in walk.param_regions.values().chain(walk.cursors.values()) {
+        if dir
+            .regions
+            .get(r_idx)
+            .is_some_and(|r| !r.is_explicit_monotonic)
+        {
+            affected.insert(r_idx);
+        }
+    }
+    for r_idx in affected {
+        collect_region_aliases(walk, r_idx, out);
+    }
+}
+
+fn invalidate_non_monotonic_regions(walk: &mut FnWalk<'_>, dir: &DirModule) {
+    let mut affected = BTreeSet::new();
+    for &r_idx in walk.param_regions.values().chain(walk.cursors.values()) {
+        if dir
+            .regions
+            .get(r_idx)
+            .is_some_and(|r| !r.is_explicit_monotonic)
+        {
+            affected.insert(r_idx);
+        }
+    }
+    for r_idx in affected {
+        invalidate_region_facts(walk, dir, r_idx, None);
+    }
+}
+
+fn invalidate_region_facts(
+    walk: &mut FnWalk<'_>,
+    dir: &DirModule,
+    r_idx: usize,
+    base_root: Option<&str>,
+) {
+    let mut keys = BTreeSet::new();
+    if let Some(root) = base_root {
+        keys.insert(root.to_string());
+    }
+    collect_region_aliases(walk, r_idx, &mut keys);
+    invalidate_locations(walk, &keys);
+    walk.ref_env.premises.retain(|p| {
+        !p.vars
+            .iter()
+            .any(|v| keys.iter().any(|k| key_mentions_var(v, k)))
+    });
+    if let Some(reg) = dir.regions.get(r_idx) {
+        for col in &reg.columns {
+            walk.conservation_tainted.insert(col.name.clone());
+        }
+    }
+}
+
 fn collect_written_expr_locations(
     expr_id: ExprId,
     arena: &AstArena,
@@ -2904,20 +3063,72 @@ fn collect_written_expr_locations(
             }
             let callee_u = refinement::unwrap_grouped(*callee, arena);
             let mut matched = false;
-            if let Expr::Ident(sym) = arena.expr(callee_u) {
-                let cname = arena.text.resolve(*sym);
-                if let Some(&fn_idx) = dir.fn_index.get(cname) {
-                    matched = true;
-                    let f = &walk.module.functions[dir.functions[fn_idx].ast_index];
-                    for (idx, p) in f.params.iter().enumerate() {
-                        if matches!(p.mode, ParamMode::Ref | ParamMode::Out) {
-                            if let Some(&arg_id) = args.get(idx) {
-                                if let Some(root) = smt_assign_root(arg_id, arena) {
-                                    out.insert(root);
+            match arena.expr(callee_u) {
+                Expr::Ident(sym) => {
+                    let cname = arena.text.resolve(*sym);
+                    if let Some(&fn_idx) = dir.fn_index.get(cname) {
+                        matched = true;
+                        let f = &walk.module.functions[dir.functions[fn_idx].ast_index];
+                        for (idx, p) in f.params.iter().enumerate() {
+                            if matches!(p.mode, ParamMode::Ref | ParamMode::Out) {
+                                if let Some(&arg_id) = args.get(idx) {
+                                    if let Some(root) = smt_assign_root(arg_id, arena) {
+                                        out.insert(root);
+                                    }
+                                }
+                            }
+                        }
+                        for eff in &dir.functions[fn_idx].inferred_effects {
+                            if eff.access == dekker_dir::ColumnAccess::Destroy {
+                                if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                    collect_region_aliases(walk, r_idx, out);
+                                }
+                            }
+                        }
+                    } else if !is_known_smt_builtin(cname)
+                        && !dir.pipeline_index.contains_key(cname)
+                    {
+                        collect_non_monotonic_region_aliases(walk, dir, out);
+                    }
+                }
+                Expr::Field { base, field } => {
+                    let mname = arena.text.resolve(*field);
+                    if matches!(mname, "FlipFrame" | "Destroy") {
+                        matched = true;
+                        if let Some(root) = smt_assign_root(*base, arena) {
+                            out.insert(root);
+                        }
+                        if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                            collect_region_aliases(walk, r_idx, out);
+                        }
+                    } else if let Some(recv_ty) = infer_expr_type_name(*base, arena, dir, walk) {
+                        let label = format!("{recv_ty}.{mname}");
+                        if let Some(effs) = dir.impl_method_effects.get(&label) {
+                            matched = true;
+                            for eff in effs {
+                                if eff.access == dekker_dir::ColumnAccess::Destroy {
+                                    if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                        collect_region_aliases(walk, r_idx, out);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for (key, effs) in &dir.impl_method_effects {
+                            if key.rsplit_once('.').is_some_and(|(_, m)| m == mname) {
+                                for eff in effs {
+                                    if eff.access == dekker_dir::ColumnAccess::Destroy {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            collect_region_aliases(walk, r_idx, out);
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                }
+                _ => {
+                    collect_non_monotonic_region_aliases(walk, dir, out);
                 }
             }
             if !matched {
@@ -5610,5 +5821,275 @@ void GuardedAdd(Accounts a, ProvenId<Accounts> p, u64 amt) {
             "guarded a[p].Balance += amt must prove: {:?}",
             add_ok[0].counterexample
         );
+    }
+
+    #[test]
+    fn flip_frame_invalidates_column_facts_and_taints_conservation() {
+        let (cons_mod, cons_dir) = parse_ok(
+            r#"namespace Test.FrameConservation;
+
+[Frame]
+region Scratch[64] {
+    u64 Balance;
+}
+
+void FlipBreaksConservation(Scratch s)
+    ensures(s.Sum(Balance) == old(s.Sum(Balance)))
+{
+    s.FlipFrame();
+}
+
+void ConditionalFlipBreaksConservation(Scratch s, bool flip)
+    ensures(s.Sum(Balance) == old(s.Sum(Balance)))
+{
+    if (flip) {
+        s.FlipFrame();
+    }
+}
+"#,
+        );
+        let cons_report = verify_module_with_mode(
+            &cons_mod,
+            &cons_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        for subject in [
+            "FlipBreaksConservation",
+            "ConditionalFlipBreaksConservation",
+        ] {
+            let obs: Vec<_> = cons_report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == subject && o.kind == "ensures_conservation")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected conservation VC for {subject}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Failed,
+                "FlipFrame() in {subject} must taint Sum(Balance) conservation"
+            );
+        }
+
+        // Defense-in-depth guard invalidation across direct, conditional, and helper FlipFrame():
+        // even if the frontend also flags frame-handle lifetime (DK-E319), SMT must independently
+        // invalidate tracked column guards across FlipFrame().
+        let guard_src = r#"namespace Test.FrameGuardInvalidation;
+
+[Frame]
+region Scratch[64] {
+    u64 Balance;
+}
+
+void ResetFrame(Scratch s) {
+    s.FlipFrame();
+}
+
+void DirectFlipInvalidatesGuard(Scratch s, ProvenId<Scratch> p, u64 amt) {
+    if (s[p].Balance < amt) {
+        return;
+    }
+    s.FlipFrame();
+    s[p].Balance -= amt;
+}
+
+void ConditionalFlipInvalidatesGuard(Scratch s, ProvenId<Scratch> p, u64 amt, bool flip) {
+    if (s[p].Balance < amt) {
+        return;
+    }
+    if (flip) {
+        s.FlipFrame();
+    }
+    s[p].Balance -= amt;
+}
+
+void HelperFlipInvalidatesGuard(Scratch s, ProvenId<Scratch> p, u64 amt, bool flip) {
+    if (s[p].Balance < amt) {
+        return;
+    }
+    if (flip) {
+        ResetFrame(s);
+    }
+    s[p].Balance -= amt;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let guard_mod = parse_module(guard_src, &mut diags);
+        let guard_dir = lower_to_dir(&guard_mod, &mut diags);
+        assert!(
+            diags
+                .items()
+                .iter()
+                .all(|d| matches!(d.code.as_str(), "DK-E318" | "DK-E319")),
+            "unexpected non-DK-E318/DK-E319 diagnostics:\n{}",
+            diags.to_human("frame_guard.dk")
+        );
+        let guard_report = verify_module_with_mode(
+            &guard_mod,
+            &guard_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        for subject in [
+            "DirectFlipInvalidatesGuard",
+            "ConditionalFlipInvalidatesGuard",
+            "HelperFlipInvalidatesGuard",
+        ] {
+            let obs: Vec<_> = guard_report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == subject && o.kind == "underflow_guard")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected 1 underflow VC for {subject}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Failed,
+                "stale guard before FlipFrame() in {subject} must be invalidated"
+            );
+        }
+
+        // Regression tests for early-return conservation taint, implement method FlipFrame,
+        // and opaque closure fail-closed invalidation.
+        let extra_src = r#"namespace Test.FrameExtraSmt;
+
+[Frame]
+region Scratch[64] {
+    u64 Balance;
+}
+
+interface Resettable {
+    void Reset();
+}
+
+implement Resettable for Scratch {
+    void Reset() {
+        self.FlipFrame();
+    }
+}
+
+void EarlyReturnFlipBreaksConservation(Scratch s, bool flip)
+    ensures(s.Sum(Balance) == old(s.Sum(Balance)))
+{
+    if (flip) {
+        s.FlipFrame();
+        return;
+    }
+}
+
+void BothExitFlipBreaksConservation(Scratch s, bool flip)
+    ensures(s.Sum(Balance) == old(s.Sum(Balance)))
+{
+    if (flip) {
+        s.FlipFrame();
+        return;
+    } else {
+        return;
+    }
+}
+
+void ImplMethodBreaksConservation(Scratch s)
+    ensures(s.Sum(Balance) == old(s.Sum(Balance)))
+{
+    s.Reset();
+}
+
+void ClosureBreaksConservation(Scratch s, fn() -> void cb)
+    ensures(s.Sum(Balance) == old(s.Sum(Balance)))
+{
+    cb();
+}
+"#;
+        let (extra_mod, extra_dir) = parse_ok(extra_src);
+        let extra_report = verify_module_with_mode(
+            &extra_mod,
+            &extra_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        for subject in [
+            "EarlyReturnFlipBreaksConservation",
+            "BothExitFlipBreaksConservation",
+            "ImplMethodBreaksConservation",
+            "ClosureBreaksConservation",
+        ] {
+            let obs: Vec<_> = extra_report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == subject && o.kind == "ensures_conservation")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected conservation VC for {subject}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Failed,
+                "{subject} must fail conservation closed"
+            );
+        }
+
+        let extra_guard_src = r#"namespace Test.FrameExtraGuards;
+
+[Frame]
+region Scratch[64] {
+    u64 Balance;
+}
+
+interface Resettable {
+    void Reset();
+}
+
+implement Resettable for Scratch {
+    void Reset() {
+        self.FlipFrame();
+    }
+}
+
+void ConditionalImplResetInvalidatesGuard(Scratch s, ProvenId<Scratch> p, u64 amt, bool flip) {
+    if (s[p].Balance < amt) {
+        return;
+    }
+    if (flip) {
+        s.Reset();
+    }
+    s[p].Balance -= amt;
+}
+
+void ConditionalClosureInvalidatesGuard(Scratch s, ProvenId<Scratch> p, u64 amt, bool flip, fn() -> void cb) {
+    if (s[p].Balance < amt) {
+        return;
+    }
+    if (flip) {
+        cb();
+    }
+    s[p].Balance -= amt;
+}
+"#;
+        let mut gdiags = DiagnosticBag::new();
+        let gmod = parse_module(extra_guard_src, &mut gdiags);
+        let gdir = lower_to_dir(&gmod, &mut gdiags);
+        assert!(
+            gdiags
+                .items()
+                .iter()
+                .all(|d| matches!(d.code.as_str(), "DK-E318" | "DK-E319")),
+            "unexpected non-DK-E318/DK-E319 diagnostics:\n{}",
+            gdiags.to_human("extra_guards.dk")
+        );
+        let greport =
+            verify_module_with_mode(&gmod, &gdir, SolverBackend::Builtin, VerifyMode::Release);
+        for subject in [
+            "ConditionalImplResetInvalidatesGuard",
+            "ConditionalClosureInvalidatesGuard",
+        ] {
+            let obs: Vec<_> = greport
+                .obligations
+                .iter()
+                .filter(|o| o.subject == subject && o.kind == "underflow_guard")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected 1 underflow VC for {subject}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Failed,
+                "stale guard in {subject} must be invalidated"
+            );
+        }
     }
 }

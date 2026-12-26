@@ -721,10 +721,12 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E314", "annotate `wire struct` with `[Endian(Big|Little)]`, eliminate implicit padding (or add `[Packed]`), and use only pointer-free fixed-width fields"),
     ("DK-E317", "follow the declared `protocol` state transitions, avoid using moved `OwnedId` handles, and transition every handle to a terminal state before scope exit"),
     ("DK-E318", "validate the handle with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`, before indexing `r[id].Col`"),
+    ("DK-E319", "do not let `[Frame]` handles escape across `FlipFrame()`, store them in structs or non-frame columns, or combine `[Frame]` with `Destroy`/`[Monotonic]`"),
     ("DK-E320", "add the missing `case` arms or an explicit `default`"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E701", "remove the forbidden capability, or relax `[ModulePolicy]`"),
     ("DK-E706", "add `[Capability(Fs)]` to the function, and allow `Fs` in `[ModulePolicy]`"),
+    ("DK-E707", "remove `[Resizable]` or set `NoDynamicGrowth = false` in `[ModulePolicy]` / `dekker.toml` (and do not combine `[Resizable]` with `[Static]`)"),
     ("DK-E711", "use a known `dekker.toml` section and `key = value` entries"),
     ("DK-E712", "remove `[build-dependencies]` and any build script from `dekker.toml`"),
     ("DK-T001", "allocate in a typed `region` or `Arena.Scratch`, never on a global heap"),
@@ -862,6 +864,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         "DK-E318" => {
             out.push("validate with `with (var e = r.Get(id)) { ... }` or `r.Get(id)?.Col ?? fallback`, or remove `Destroy` from this scope".to_string());
         }
+        "DK-E319" => {
+            out.push("consume `[Frame]` handles before calling `FlipFrame()`, and do not store them in structs, non-frame columns, or return values".to_string());
+        }
         "DK-E320" => {
             if let Some(repair) = repair_for_exhaustiveness(&d.message) {
                 out.push(repair);
@@ -878,6 +883,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
             } else {
                 out.push("[Capability(Fs)]".to_string());
             }
+        }
+        "DK-E707" => {
+            out.push("remove `[Resizable]` for fixed-capacity regions, or allow dynamic growth (`NoDynamicGrowth = false`)".to_string());
         }
         "DK-T001" => out.push(
             "Declare a typed `region` slab or lexical `using var scratch = Arena.Scratch(bytes);`."
