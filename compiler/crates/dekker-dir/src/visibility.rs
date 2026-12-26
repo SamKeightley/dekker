@@ -8,11 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dekker_front::ast::{
-    format_expr_canonical, AstArena, ColumnDecl, ContractClause, EffectClause, Expr, ExprId,
-    FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl, InterfaceMethodSig,
-    InterpPart, LambdaBody, LambdaParam, Module, ParamDecl, PipelineDecl, QueryStage, RegionDecl,
-    RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
-    TypeAliasDecl, TypeRef, UnitDecl, VariantCaseDecl, WherePred,
+    format_expr_canonical, AstArena, Attr, AttrArg, ColumnDecl, ContractClause, EffectClause, Expr,
+    ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl,
+    InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, Module, ParamDecl, PipelineDecl,
+    ProtocolDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm,
+    SwitchExprArm, SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnitDecl, VariantCaseDecl,
+    WherePred,
 };
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
 use dekker_front::parser::{parse_standalone_expr, parse_standalone_type};
@@ -26,6 +27,7 @@ enum ItemKind {
     Struct,
     Columns,
     Interface,
+    Protocol,
     Region,
     Fn,
     Pipeline,
@@ -57,6 +59,7 @@ impl LookupContext {
                     | ItemKind::Struct
                     | ItemKind::Region
                     | ItemKind::Interface
+                    | ItemKind::Protocol
                     | ItemKind::Columns
                     | ItemKind::VariantTag
             ),
@@ -285,6 +288,9 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
         for i in &m.interfaces {
             record_decl(&i.name);
         }
+        for p in &m.protocols {
+            record_decl(&p.name);
+        }
         for r in &m.regions {
             record_decl(&r.name);
             if r.is_variant {
@@ -409,6 +415,16 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
                 &i.name,
                 i.is_pub,
                 ItemKind::Interface,
+                BTreeSet::new(),
+                merged,
+            );
+        }
+        for p in &m.protocols {
+            let merged = pick_decl_name(&p.name, p.is_pub, ItemKind::Protocol, false);
+            insert_decl(
+                &p.name,
+                p.is_pub,
+                ItemKind::Protocol,
                 BTreeSet::new(),
                 merged,
             );
@@ -736,7 +752,7 @@ impl<'a> ModuleRewriter<'a> {
                         .collect();
                     let contracts = self.rewrite_contracts(&m.contracts, &locals);
                     InterfaceMethodSig {
-                        attrs: m.attrs.clone(),
+                        attrs: self.rewrite_transition_attrs(&m.attrs),
                         ret_ty: self.rewrite_type_ref_with_locals(
                             &m.ret_ty,
                             &empty_tparams,
@@ -755,6 +771,20 @@ impl<'a> ModuleRewriter<'a> {
                 name,
                 methods,
                 span: iface.span,
+            });
+        }
+
+        for proto in &self.src.protocols {
+            let name = self.own_merged_decl_name(&proto.name);
+            if name != proto.name {
+                self.changed = true;
+            }
+            out.protocols.push(ProtocolDecl {
+                attrs: proto.attrs.clone(),
+                is_pub: proto.is_pub,
+                name,
+                states: proto.states.clone(),
+                span: proto.span,
             });
         }
 
@@ -1021,7 +1051,7 @@ impl<'a> ModuleRewriter<'a> {
         };
 
         FnDecl {
-            attrs: f.attrs.clone(),
+            attrs: self.rewrite_transition_attrs(&f.attrs),
             is_pub: f.is_pub,
             ret_ty,
             name,
@@ -1034,6 +1064,46 @@ impl<'a> ModuleRewriter<'a> {
             body,
             span: f.span,
         }
+    }
+
+    fn rewrite_transition_attrs(&mut self, attrs: &[Attr]) -> Vec<Attr> {
+        attrs
+            .iter()
+            .map(|a| {
+                if a.name != "Transition" {
+                    return a.clone();
+                }
+                let args = a
+                    .args
+                    .iter()
+                    .map(|arg| {
+                        let raw = arg.value.trim();
+                        if let Some((proto_part, ev)) = raw.rsplit_once('.') {
+                            let resolved = self.resolve_dotted_or_simple(
+                                proto_part.trim(),
+                                LookupContext::Type,
+                                a.span,
+                            );
+                            let rebuilt = format!("{resolved}.{}", ev.trim());
+                            if rebuilt != arg.value {
+                                self.changed = true;
+                            }
+                            AttrArg {
+                                key: arg.key.clone(),
+                                value: rebuilt,
+                            }
+                        } else {
+                            arg.clone()
+                        }
+                    })
+                    .collect();
+                Attr {
+                    name: a.name.clone(),
+                    args,
+                    span: a.span,
+                }
+            })
+            .collect()
     }
 
     fn rewrite_effects(
@@ -1410,6 +1480,15 @@ impl<'a> ModuleRewriter<'a> {
                 }
                 out.unit = Some(rewritten);
             }
+        } else if let Some((region_raw, proto_raw, state)) = ty.split_owned_protocol() {
+            let rewritten_region = self.rewrite_type_str(region_raw, tparams, ty.span);
+            let rewritten_proto =
+                self.resolve_dotted_or_simple(proto_raw, LookupContext::Type, ty.span);
+            let joined = format!("{rewritten_region}, {rewritten_proto}.{state}");
+            if out.unit.as_deref() != Some(joined.as_str()) {
+                self.changed = true;
+            }
+            out.unit = Some(joined);
         } else {
             if !tparams.contains(&ty.name) && !is_builtin_type_or_container(&ty.name) {
                 let resolved =

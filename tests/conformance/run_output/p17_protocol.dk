@@ -1,0 +1,98 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 443\n3\n1\n
+namespace Test.P17Protocol;
+
+pub protocol SocketProto {
+    [Initial]
+    state Unbound {
+        on Bind -> Bound;
+        on Close -> Closed;
+    }
+    state Bound {
+        on Connect -> Connected;
+        on Close -> Closed;
+    }
+    state Connected {
+        on Send -> Connected;
+        on Close -> Closed;
+    }
+    [Terminal]
+    state Closed;
+}
+
+region Sockets[8] {
+    u32 Port;
+    u32 SentCount;
+}
+
+OwnedId<Sockets, SocketProto.Unbound> OpenSocket(Sockets s) {
+    return s.SpawnDefault();
+}
+
+[Transition(SocketProto.Bind)]
+OwnedId<Sockets, SocketProto.Bound> BindSocket(
+    Sockets s,
+    move OwnedId<Sockets, SocketProto.Unbound> h,
+    u32 port,
+) {
+    if (s.TryGet(h, out var cur)) {
+        cur.Port = port;
+        cur.SentCount = 0;
+    }
+    return h;
+}
+
+[Transition(SocketProto.Connect)]
+OwnedId<Sockets, SocketProto.Connected> ConnectSocket(
+    move OwnedId<Sockets, SocketProto.Bound> h,
+) {
+    return h;
+}
+
+[Transition(SocketProto.Send)]
+OwnedId<Sockets, SocketProto.Connected> SendPacket(
+    Sockets s,
+    move OwnedId<Sockets, SocketProto.Connected> h,
+) {
+    if (s.TryGet(h, out var cur)) {
+        cur.SentCount += 1;
+    }
+    return h;
+}
+
+[Transition(SocketProto.Close)]
+void CloseConnected(Sockets s, move OwnedId<Sockets, SocketProto.Connected> h) {
+    s.Destroy(h);
+}
+
+[Transition(SocketProto.Close)]
+void CloseUnbound(Sockets s, move OwnedId<Sockets, SocketProto.Unbound> h) {
+    s.Destroy(h);
+}
+
+void Main() {
+    using var s = Sockets.Init();
+    var h0 = OpenSocket(s);
+    var h1 = BindSocket(s, h0, 443);
+    var h2 = ConnectSocket(h1);
+    for (var i in 0..3) {
+        h2 = SendPacket(s, h2);
+    }
+    if (s.TryGet(h2, out var cur)) {
+        Print(cur.Port);
+        Print(cur.SentCount);
+    }
+    CloseConnected(s, h2);
+
+    // Branch-consistent early close
+    var spare = OpenSocket(s);
+    bool cancel = true;
+    if (cancel) {
+        CloseUnbound(s, spare);
+    } else {
+        var b = BindSocket(s, spare, 80);
+        var c = ConnectSocket(b);
+        CloseConnected(s, c);
+    }
+    Print(1);
+}

@@ -21,8 +21,8 @@ use std::fmt::Write;
 use dekker_front::ast::{
     AssignOp, AstArena, Attr, BinaryOp, ClaimDecl, ColumnDecl, ColumnsDecl, ContractClause,
     EffectClause, EffectKind, EnumDecl, Expr, ExprId, FnBody, FnDecl, ImplementDecl, InterfaceDecl,
-    InterpPart, LambdaBody, Module, ParamDecl, PatternKind, PipelineDecl, RegionDecl, RegionMember,
-    Stmt, StmtId, StructDecl, SwitchPattern, TypeAliasDecl, UnaryOp, UnitDecl,
+    InterpPart, LambdaBody, Module, ParamDecl, PatternKind, PipelineDecl, ProtocolDecl, RegionDecl,
+    RegionMember, Stmt, StmtId, StructDecl, SwitchPattern, TypeAliasDecl, UnaryOp, UnitDecl,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_module;
@@ -192,6 +192,7 @@ enum TopItem {
     Struct(usize),
     Columns(usize),
     Interface(usize),
+    Protocol(usize),
     Region(usize),
     Implement(usize),
     Fn(usize),
@@ -295,6 +296,12 @@ impl<'a> Formatter<'a> {
             )
             .chain(
                 self.module
+                    .protocols
+                    .iter()
+                    .map(|p| decl_start(&p.attrs, p.span.start)),
+            )
+            .chain(
+                self.module
                     .regions
                     .iter()
                     .map(|r| decl_start(&r.attrs, r.span.start)),
@@ -383,6 +390,12 @@ impl<'a> Formatter<'a> {
                 TopItem::Interface(i),
             ));
         }
+        for (i, proto) in self.module.protocols.iter().enumerate() {
+            items.push((
+                decl_start(&proto.attrs, proto.span.start),
+                TopItem::Protocol(i),
+            ));
+        }
         for (i, r) in self.module.regions.iter().enumerate() {
             items.push((decl_start(&r.attrs, r.span.start), TopItem::Region(i)));
         }
@@ -421,6 +434,7 @@ impl<'a> Formatter<'a> {
                 TopItem::Struct(i) => self.format_struct(&self.module.structs[i]),
                 TopItem::Columns(i) => self.format_columns(&self.module.columns[i]),
                 TopItem::Interface(i) => self.format_interface(&self.module.interfaces[i]),
+                TopItem::Protocol(i) => self.format_protocol(&self.module.protocols[i]),
                 TopItem::Region(i) => self.format_region(&self.module.regions[i]),
                 TopItem::Implement(i) => self.format_implement(&self.module.implements[i]),
                 TopItem::Fn(i) => self.format_fn(&self.module.functions[i], ""),
@@ -604,6 +618,25 @@ impl<'a> Formatter<'a> {
                 f.ty.format_dekker(),
                 f.name
             );
+        }
+        self.out.push_str("}\n");
+    }
+
+    fn format_protocol(&mut self, proto: &ProtocolDecl) {
+        self.format_attrs_line(&proto.attrs, "");
+        let vis = if proto.is_pub { "pub " } else { "" };
+        let _ = writeln!(self.out, "{}protocol {} {{", vis, proto.name);
+        for st in &proto.states {
+            self.format_attrs_line(&st.attrs, "    ");
+            if st.transitions.is_empty() {
+                let _ = writeln!(self.out, "    state {};", st.name);
+            } else {
+                let _ = writeln!(self.out, "    state {} {{", st.name);
+                for tr in &st.transitions {
+                    let _ = writeln!(self.out, "        on {} -> {};", tr.event, tr.target);
+                }
+                self.out.push_str("    }\n");
+            }
         }
         self.out.push_str("}\n");
     }

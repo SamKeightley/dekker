@@ -1,0 +1,23 @@
+// EXPECT_ERROR: DK-E317
+namespace Test.P17ProtocolLeak;
+
+protocol DoorProto {
+    [Initial]
+    state Open {
+        on Close -> Closed;
+    }
+    [Terminal]
+    state Closed;
+}
+
+region Doors[4] {
+    u32 Id;
+}
+
+void Main() {
+    using var d = Doors.Init();
+    OwnedId<Doors, DoorProto.Open> h = d.SpawnDefault();
+    if (d.TryGet(h, out var cur)) {
+        cur.Id = 1;
+    }
+}

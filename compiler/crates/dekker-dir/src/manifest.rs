@@ -1023,6 +1023,7 @@ fn merge_modules(
         merged.structs.extend(m.structs.iter().cloned());
         merged.columns.extend(m.columns.iter().cloned());
         merged.interfaces.extend(m.interfaces.iter().cloned());
+        merged.protocols.extend(m.protocols.iter().cloned());
         merged.regions.extend(m.regions.iter().cloned());
 
         for imp in &m.implements {

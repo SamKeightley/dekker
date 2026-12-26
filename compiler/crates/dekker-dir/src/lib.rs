@@ -12,6 +12,7 @@ pub mod doc;
 pub mod fmt;
 pub mod manifest;
 pub mod mono;
+pub mod protocol;
 pub mod refinement;
 pub(crate) mod scan;
 pub mod sha256;
@@ -172,6 +173,7 @@ pub struct DirModule {
     pub enum_index: BTreeMap<String, usize>,
     pub variant_tag_enums: BTreeMap<String, Vec<String>>,
     pub type_aliases: BTreeMap<String, refinement::ResolvedTypeAlias>,
+    pub protocols: BTreeMap<String, protocol::ProtocolInfo>,
     pub struct_index: BTreeMap<String, usize>,
     pub wire_layouts: BTreeMap<String, wire::WireLayout>,
     pub interface_index: BTreeMap<String, usize>,
@@ -200,7 +202,16 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     let module = mono_module.as_ref().unwrap_or(module);
     let mut alias_diags = DiagnosticBag::new();
     let type_aliases = refinement::resolve_type_aliases(module, &mut alias_diags);
+    let protocols = protocol::validate_protocols(module, diags);
     let comptime = check::typecheck_module(module, diags);
+    protocol::verify_protocol_usage(
+        module,
+        &protocols,
+        &type_aliases,
+        &comptime.branches,
+        &comptime.expr_types,
+        diags,
+    );
     let comptime_branches = &comptime.branches;
     let policy = parse_policy(module);
 
@@ -828,6 +839,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         enum_index,
         variant_tag_enums,
         type_aliases,
+        protocols,
         struct_index,
         wire_layouts,
         interface_index,
@@ -919,6 +931,23 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
             }
             line.push(';');
             let _ = writeln!(out, "{}", line);
+        }
+        out.push_str("}\n");
+    }
+
+    for proto in &module.protocols {
+        let _ = writeln!(out, "protocol {} {{", proto.name);
+        for st in &proto.states {
+            if st.transitions.is_empty() {
+                let _ = writeln!(out, "    state {};", st.name);
+            } else {
+                let edges: Vec<String> = st
+                    .transitions
+                    .iter()
+                    .map(|t| format!("on {} -> {};", t.event, t.target))
+                    .collect();
+                let _ = writeln!(out, "    state {} {{ {} }}", st.name, edges.join(" "));
+            }
         }
         out.push_str("}\n");
     }
@@ -3827,6 +3856,24 @@ fn compute_canonical_ast_sha256(
             push_len_str(&mut canonical, &m.name);
             push_params(&mut canonical, &m.params);
             push_contracts(&mut canonical, &m.contracts);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for proto in &module.protocols {
+        let _ = write!(canonical, "protocol:pub={}:", u8::from(proto.is_pub));
+        push_attrs(&mut canonical, &proto.attrs);
+        push_len_str(&mut canonical, &proto.name);
+        let _ = write!(canonical, "states[{}](", proto.states.len());
+        for st in &proto.states {
+            push_attrs(&mut canonical, &st.attrs);
+            push_len_str(&mut canonical, &st.name);
+            let _ = write!(canonical, "tr[{}](", st.transitions.len());
+            for tr in &st.transitions {
+                push_len_str(&mut canonical, &tr.event);
+                push_len_str(&mut canonical, &tr.target);
+            }
+            canonical.push(')');
         }
         canonical.push_str(")\n");
     }

@@ -247,6 +247,37 @@ impl TypeRef {
         let _ = depth_angle;
         Some((params, ret_raw.to_string()))
     }
+
+    /// If this `TypeRef` is a protocol-tagged affine handle `OwnedId<Region, Proto.State>`,
+    /// returns `(region, proto, state)`. Handles qualified protocol names (`Mod.Proto.State`)
+    /// and generic regions (`Ring<u32, 16>`).
+    pub fn split_owned_protocol(&self) -> Option<(&str, &str, &str)> {
+        if self.name != "OwnedId" {
+            return None;
+        }
+        let inner = self.unit.as_deref()?;
+        let mut depth = 0u32;
+        let mut comma_idx = None;
+        for (i, ch) in inner.char_indices() {
+            match ch {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    comma_idx = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let idx = comma_idx?;
+        let region = inner[..idx].trim();
+        let ps = inner[idx + 1..].trim();
+        let (proto, state) = ps.rsplit_once('.')?;
+        if region.is_empty() || proto.is_empty() || state.is_empty() {
+            return None;
+        }
+        Some((region, proto.trim(), state.trim()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,6 +433,30 @@ pub struct InterfaceDecl {
     pub is_pub: bool,
     pub name: String,
     pub methods: Vec<InterfaceMethodSig>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolTransition {
+    pub event: String,
+    pub target: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolStateDecl {
+    pub attrs: Vec<Attr>,
+    pub name: String,
+    pub transitions: Vec<ProtocolTransition>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolDecl {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub name: String,
+    pub states: Vec<ProtocolStateDecl>,
     pub span: Span,
 }
 
@@ -798,6 +853,7 @@ pub struct Module {
     pub structs: Vec<StructDecl>,
     pub columns: Vec<ColumnsDecl>,
     pub interfaces: Vec<InterfaceDecl>,
+    pub protocols: Vec<ProtocolDecl>,
     pub regions: Vec<RegionDecl>,
     pub implements: Vec<ImplementDecl>,
     pub functions: Vec<FnDecl>,

@@ -256,6 +256,9 @@ fn bind_item_docs(module: &Module, blocks: &[DocBlock]) -> BTreeMap<u32, String>
     for iface in &module.interfaces {
         item_starts.push(decl_start_offset(&iface.attrs, iface.span.start));
     }
+    for proto in &module.protocols {
+        item_starts.push(decl_start_offset(&proto.attrs, proto.span.start));
+    }
     for r in &module.regions {
         item_starts.push(decl_start_offset(&r.attrs, r.span.start));
     }
@@ -525,7 +528,8 @@ fn render_module_docs(
         || !module.enums.is_empty()
         || !module.structs.is_empty()
         || !module.columns.is_empty()
-        || !module.interfaces.is_empty();
+        || !module.interfaces.is_empty()
+        || !module.protocols.is_empty();
     if has_types {
         md.push_str("### Types & Schemas\n\n");
         html.push_str("  <h3>Types &amp; Schemas</h3>\n");
@@ -786,6 +790,76 @@ fn render_module_docs(
                 let _ = write!(html, "<li><code>{}</code>;</li>", html_escape(&sig));
             }
             md.push('\n');
+            html.push_str("</ul></article>\n");
+        }
+
+        for proto in &module.protocols {
+            let start = decl_start_offset(&proto.attrs, proto.span.start);
+            let doc = item_docs.get(&start).map(String::as_str).unwrap_or("");
+            let anchor = format!("{}-protocol-{}", ns_slug, slugify(&proto.name));
+            let _ = write!(
+                sidebar,
+                "<li><a href=\"#{}\">{}</a></li>",
+                anchor,
+                html_escape(&proto.name)
+            );
+            search.push(SearchEntry {
+                name: proto.name.clone(),
+                kind: "protocol",
+                namespace: ns.clone(),
+                anchor: anchor.clone(),
+                summary: search_blurb(doc),
+            });
+            let _ = writeln!(md, "#### `protocol {}`\n", proto.name);
+            if !doc.is_empty() {
+                let _ = writeln!(md, "{}\n", doc);
+            }
+            md.push_str("| State | Transitions |\n|---|---|\n");
+            for st in &proto.states {
+                let trans = if st.transitions.is_empty() {
+                    "(terminal)".to_string()
+                } else {
+                    st.transitions
+                        .iter()
+                        .map(|t| format!("`on {} -> {}`", t.event, t.target))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let _ = writeln!(md, "| `{}` | {} |", st.name, trans);
+            }
+            md.push('\n');
+
+            let _ = writeln!(
+                html,
+                "  <article class=\"card\" id=\"{}\"><div class=\"card-head\"><span class=\"kw\">protocol</span> <code class=\"sym\">{}</code></div>",
+                anchor,
+                html_escape(&proto.name)
+            );
+            if !doc.is_empty() {
+                let _ = writeln!(
+                    html,
+                    "    <div class=\"doc-prose\">{}</div>",
+                    render_doc_html(doc, &anchor, &links)
+                );
+            }
+            html.push_str("    <ul class=\"field-list\">");
+            for st in &proto.states {
+                let trans = if st.transitions.is_empty() {
+                    "(terminal)".to_string()
+                } else {
+                    st.transitions
+                        .iter()
+                        .map(|t| format!("on {} -> {}", t.event, t.target))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                };
+                let _ = write!(
+                    html,
+                    "<li><code>state {}</code> &mdash; <code>{}</code></li>",
+                    html_escape(&st.name),
+                    html_escape(&trans)
+                );
+            }
             html.push_str("</ul></article>\n");
         }
         sidebar.push_str("</ul>");
@@ -1152,6 +1226,12 @@ fn build_link_index(ns_slug: &str, module: &Module, dir: &DirModule) -> LinkInde
         links.insert(
             &iface.name,
             format!("{}-interface-{}", ns_slug, slugify(&iface.name)),
+        );
+    }
+    for proto in &module.protocols {
+        links.insert(
+            &proto.name,
+            format!("{}-protocol-{}", ns_slug, slugify(&proto.name)),
         );
     }
     for f in &module.functions {

@@ -50,6 +50,9 @@ pub fn resolve_type_aliases(
     for i in &module.interfaces {
         existing_types.insert(i.name.clone());
     }
+    for p in &module.protocols {
+        existing_types.insert(p.name.clone());
+    }
 
     let mut raw: BTreeMap<String, &TypeAliasDecl> = BTreeMap::new();
     for decl in &module.type_aliases {

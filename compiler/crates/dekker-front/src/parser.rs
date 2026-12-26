@@ -5,9 +5,9 @@ use crate::ast::{
     ColumnDecl, ColumnsDecl, ConstDecl, ContractClause, ContractKind, EffectClause, EffectKind,
     EnumDecl, EnumVariant, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl,
     InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, Module, ParamDecl,
-    ParamMode, PatternKind, PipelineDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
-    StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnaryOp,
-    UnitDecl, VariantCaseDecl, WherePred,
+    ParamMode, PatternKind, PipelineDecl, ProtocolDecl, ProtocolStateDecl, ProtocolTransition,
+    QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm,
+    SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnaryOp, UnitDecl, VariantCaseDecl, WherePred,
 };
 use crate::diag::{DiagnosticBag, Span};
 use crate::lexer::{lex, Token, TokenKind};
@@ -359,6 +359,10 @@ impl<'a> Parser<'a> {
             TokenKind::KwInterface => {
                 self.check_section(FileSection::Domain, "`interface` declaration", span);
                 self.parse_interface(attrs, is_pub);
+            }
+            TokenKind::KwProtocol => {
+                self.check_section(FileSection::Domain, "`protocol` declaration", span);
+                self.parse_protocol(attrs, is_pub);
             }
             TokenKind::KwVariant => {
                 self.check_section(FileSection::Domain, "`variant region` declaration", span);
@@ -1045,6 +1049,78 @@ impl<'a> Parser<'a> {
             is_pub,
             name,
             methods,
+            span,
+        });
+    }
+
+    fn parse_protocol(&mut self, attrs: Vec<Attr>, is_pub: bool) {
+        let span = self.advance().span; // `protocol`
+        let Some((name, _)) = self.expect_ident("protocol") else {
+            return;
+        };
+        if !self.expect(&TokenKind::LBrace, "`{` opening protocol body") {
+            return;
+        }
+        let mut states = Vec::new();
+        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+            let s_attrs = if matches!(self.peek(), TokenKind::LBracket) {
+                self.parse_attr_lists()
+            } else {
+                Vec::new()
+            };
+            let s_span = self.peek_span();
+            if !self.expect(&TokenKind::KwState, "`state` inside protocol") {
+                self.sync_to_semi_or_brace();
+                continue;
+            }
+            let Some((state_name, _)) = self.expect_ident("protocol state") else {
+                self.sync_to_semi_or_brace();
+                continue;
+            };
+            let mut transitions = Vec::new();
+            if self.eat(&TokenKind::Semi) {
+                // Shorthand terminal/empty state: `state Closed;`
+            } else if self.expect(&TokenKind::LBrace, "`{` or `;` after protocol state name") {
+                while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+                    let t_span = self.peek_span();
+                    if !self.expect(&TokenKind::KwOn, "`on` transition inside protocol state") {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    }
+                    let Some((event, _)) = self.expect_ident("transition event") else {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    };
+                    if !self.expect(&TokenKind::ThinArrow, "`->` in protocol transition") {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    }
+                    let Some((target, _)) = self.expect_ident("target state") else {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    };
+                    self.expect(&TokenKind::Semi, "`;` after protocol transition");
+                    transitions.push(ProtocolTransition {
+                        event,
+                        target,
+                        span: t_span,
+                    });
+                }
+                self.expect(&TokenKind::RBrace, "`}` closing protocol state");
+            }
+            states.push(ProtocolStateDecl {
+                attrs: s_attrs,
+                name: state_name,
+                transitions,
+                span: s_span,
+            });
+        }
+        self.expect(&TokenKind::RBrace, "`}` closing protocol body");
+        self.module.protocols.push(ProtocolDecl {
+            attrs,
+            is_pub,
+            name,
+            states,
             span,
         });
     }
@@ -3719,5 +3795,66 @@ u32 where self < cap BoundedAdd(u32 cap, u32 where self < cap idx) {
         };
         assert_eq!(lty.name, "u32");
         assert_eq!(lty.refinement.as_deref(), Some("self > 0"));
+    }
+
+    #[test]
+    fn parses_protocol_declarations_and_owned_protocol_handles() {
+        let src = r#"
+namespace Net.Proto;
+
+pub protocol SocketProto {
+    [Initial]
+    state Unbound {
+        on Bind -> Bound;
+        on Close -> Closed;
+    }
+    state Bound {
+        on Connect -> Connected;
+        on Close -> Closed;
+    }
+    state Connected {
+        on Send -> Connected;
+        on Close -> Closed;
+    }
+    [Terminal]
+    state Closed;
+}
+
+region Sockets[64] {
+    u16 Port;
+}
+
+[Transition(SocketProto.Bind)]
+OwnedId<Sockets, SocketProto.Bound> Bind(
+    Sockets s,
+    move OwnedId<Sockets, SocketProto.Unbound> h,
+    u16 port
+) {
+    return h;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "unexpected diagnostics:\n{}",
+            diags.to_human("proto.dk")
+        );
+        assert_eq!(module.protocols.len(), 1);
+        let proto = &module.protocols[0];
+        assert!(proto.is_pub);
+        assert_eq!(proto.name, "SocketProto");
+        assert_eq!(proto.states.len(), 4);
+        assert_eq!(proto.states[0].transitions.len(), 2);
+        assert_eq!(proto.states[3].name, "Closed");
+        assert!(proto.states[3].transitions.is_empty());
+        assert_eq!(
+            module.functions[0].ret_ty.split_owned_protocol(),
+            Some(("Sockets", "SocketProto", "Bound"))
+        );
+        assert_eq!(
+            module.functions[0].params[1].ty.split_owned_protocol(),
+            Some(("Sockets", "SocketProto", "Unbound"))
+        );
     }
 }
