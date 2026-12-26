@@ -1,0 +1,12 @@
+// EXPECT_ERROR: DK-E312
+namespace Test.P16UnitMismatch;
+
+unit m;
+unit s;
+
+void Main() {
+    f32<m> dist = 10.0f<m>;
+    f32<s> elapsed = 2.0f<s>;
+    f32<m> bad = dist + elapsed;
+    Print(bad);
+}

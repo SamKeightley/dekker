@@ -58,7 +58,7 @@ void CoolThermals(Drones d) {
 // Reads PosX and TempC, writes StatusWord — depends on BOTH Wave 0 systems, so scheduled in Wave 1!
 void EvaluateAlerts(Drones d) {
     foreach (var e in d) {
-        if (e.PosX > 50.0f && e.TempC < 40.0f) {
+        if (e.PosX > 50.0f<m> && e.TempC < 40.0f) {
             e.StatusWord = 1;
         }
     }
@@ -98,15 +98,15 @@ i32 Main() {
     var d0 = drones.Spawn();
     var d1 = drones.Spawn();
     if (drones.TryGet(d0, out var a)) {
-        a.PosX = 40.0f;
-        a.VelX = 15.0f;
+        a.PosX = 40.0f<m>;
+        a.VelX = 15.0f<mps>;
         a.TempC = 60.0f;
         a.StatusWord = 0;
     }
 
     if (drones.TryGet(d1, out var b)) {
-        b.PosX = 10.0f;
-        b.VelX = 5.0f;
+        b.PosX = 10.0f<m>;
+        b.VelX = 5.0f<mps>;
         b.TempC = 100.0f;
         b.StatusWord = 0;
     }
@@ -114,7 +114,7 @@ i32 Main() {
     // Run 1 frame via Kahn-scheduled pipeline:
     // d0: PosX = 40 + 15*1 = 55 (>50), TempC = 30 (<40) -> StatusWord = 1
     // d1: PosX = 10 + 5*1 = 15 (<=50), TempC = 50 (>=40) -> StatusWord = 0
-    TickFrame(drones, 1.0f);
+    TickFrame(drones, 1.0f<s>);
     var alerts = CountAlerts(drones);
     PrintU64("Alerts after Wave 0+1 pipeline tick", alerts);
     Assert(alerts == 1);
@@ -122,11 +122,11 @@ i32 Main() {
     // Run verified disjoint parallel block:
     // d0: PosX = 70, TempC = 15
     // d1: PosX = 20, TempC = 25
-    ParallelPrep(drones, 1.0f);
+    ParallelPrep(drones, 1.0f<s>);
     if (drones.TryGet(d0, out var a2)) {
         PrintF32("Drone 0 PosX ", a2.PosX);
         PrintF32("Drone 0 TempC", a2.TempC);
-        Assert(a2.PosX > 69.9f && a2.PosX < 70.1f);
+        Assert(a2.PosX > 69.9f<m> && a2.PosX < 70.1f<m>);
         Assert(a2.TempC > 14.9f && a2.TempC < 15.1f);
     }
 

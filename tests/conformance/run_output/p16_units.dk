@@ -1,0 +1,34 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 25\n100\n2\n40\n
+namespace Test.P16Units;
+
+unit m;
+unit s;
+unit kg;
+unit mps = m / s;
+unit mps2 = m / s^2;
+unit Newton = kg * m / (s * s);
+unit Joule = Newton * m;
+
+f32<mps> Velocity(f32<m> dist, f32<s> dt) {
+    return dist / dt;
+}
+
+f32<Joule> KineticWork(f32<kg> mass, f32<mps2> accel, f32<m> dist) {
+    f32<Newton> force = mass * accel;
+    return force * dist;
+}
+
+void Main() {
+    f32<m> d = 50.0f<m>;
+    f32<s> t = 2.0f<s>;
+    f32<mps> v = Velocity(d, t);
+    f32<m> scaled = v * t;
+    scaled *= 2.0f;
+    f32 ratio = scaled / d;
+    f32<Joule> work = KineticWork(2.0f<kg>, 4.0f<m/s^2>, 5.0f<m>);
+    Print(v);
+    Print(scaled);
+    Print(ratio);
+    Print(work);
+}

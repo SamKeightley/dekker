@@ -716,6 +716,7 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E307", "implement every interface method with the declared signature"),
     ("DK-E308", "use a field, column, or method that exists on the receiver"),
     ("DK-E309", "move `break` or `continue` inside a loop"),
+    ("DK-E312", "match physical unit dimensions or declare the unit"),
     ("DK-E320", "add the missing `case` arms or an explicit `default`"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E701", "remove the forbidden capability, or relax `[ModulePolicy]`"),
@@ -844,6 +845,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         }
         "DK-E309" => {
             out.push("move `break;` or `continue;` inside `while` / `for` / `foreach`".to_string());
+        }
+        "DK-E312" => {
+            out.push("declare the physical unit (`unit m;`) or combine compatible unit dimensions".to_string());
         }
         "DK-E320" => {
             if let Some(repair) = repair_for_exhaustiveness(&d.message) {
