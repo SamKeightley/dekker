@@ -226,7 +226,7 @@ Phase 1 (Core Types, G4/G5 Generics+Closures+Interpolation, E1–E5 Ergonomics, 
   - `E4`: Unified compile-time-dispatched `Print(...)` replacing `PrintStr`/`PrintU64`/`PrintI64`/`PrintF32`.
   - `E5`: Bi-directional `var` type inference (including `none`, `ok`, `err`, struct literals, lambdas).
   - Range-for (`for (var i in 0..count)`), struct default/shorthand init (`{ X = 1, .. }`, `SpawnDefault()`), `switch` expressions with `T?`/`T ! E` pattern arms, `defer { ... }`, and `Arena.Mark()` / `Arena.Restore(mark)`.
-- [ ] **P1.5 (`G4`, `G5`) — Full Generics, `const` Generics, Non-Escaping Closures & `$"..."` Interpolation:** Support `struct Pair<T, U>`, `region Ring<T, const N>`, inline/arena-scoped closures (zero hidden heap captures), and compile-time-checked `$"User {id}: {bal}"` interpolation lowering directly to zero-allocation `Arena` writes.
+- [x] **P1.5 (`G4`, `G5`) — Full Generics, `const` Generics, Non-Escaping Closures & `$"..."` Interpolation:** Support `struct Pair<T, U>`, `region Ring<T, const N>`, inline/arena-scoped closures (zero hidden heap captures), and compile-time-checked `$"User {id}: {bal}"` interpolation lowering directly to zero-allocation `Arena` writes.
 - [ ] **P1.6 (`R018`, `R022`, `R023`) — Units, Module Visibility & `wire struct`:** Verify dimensional `unit` exponent algebra (`DK-E312`); enforce `pub` vs module-private visibility + qualified `Mod.Fn` resolution; emit full `wire struct` `[Endian]`/`[Packed]` `TryDecode` & `Encode`.
 - [ ] **P1.7 (`F5`, `F6`) — Typestate `protocol` & Refinement Type Foundations:** Specify and parse `type Alias = T where <pred>;` refinement types and affine `protocol` state-transition machines over `OwnedId<R>` (`DK-E317`).
 
