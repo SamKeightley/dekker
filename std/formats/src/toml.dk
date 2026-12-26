@@ -11,7 +11,7 @@ namespace Std.Formats.Toml;
 
 /// Flat SoA table of parsed TOML `(Section, Key, Value)` byte slices into `src`.
 [Static]
-region TomlEntries[256] {
+pub region TomlEntries[256] {
     u32 SecStart;
     u32 SecLen;
     u32 KeyStart;
@@ -20,11 +20,11 @@ region TomlEntries[256] {
     u32 ValLen;
 }
 
-bool TomlIsHorizSpace(u8 ch) {
+pub bool TomlIsHorizSpace(u8 ch) {
     return ch == ' ' || ch == '\t' || ch == '\r';
 }
 
-bool TomlSliceEq(str src, u32 start, u32 len, str expected) {
+pub bool TomlSliceEq(str src, u32 start, u32 len, str expected) {
     if (len != StrLen(expected)) {
         return false;
     }
@@ -41,7 +41,7 @@ bool TomlSliceEq(str src, u32 start, u32 len, str expected) {
 }
 
 /// Parses line-oriented TOML `[section]` and `key = value` entries into `outEntries`.
-u32 TomlParse(str src, TomlEntries outEntries) {
+pub u32 TomlParse(str src, TomlEntries outEntries) {
     u32 n = StrLen(src);
     u32 pos = 0;
     u32 curSecStart = 0;
@@ -140,7 +140,7 @@ u32 TomlParse(str src, TomlEntries outEntries) {
 }
 
 /// Returns `true` if `(section, key)` exists in `entries` with value equal to `expectedVal`.
-bool TomlMatchesValue(str src, in TomlEntries entries, str section, str key, str expectedVal) {
+pub bool TomlMatchesValue(str src, in TomlEntries entries, str section, str key, str expectedVal) {
     foreach (var e in entries) {
         if (
             TomlSliceEq(src, e.SecStart, e.SecLen, section)

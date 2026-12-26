@@ -1653,6 +1653,7 @@ void ParseTopDecl(
         }
         return;
     }
+    EatWord(ps, tokens, text, "pub");
     if (EatWord(ps, tokens, text, "unit")) {
         var uName = PeekLexeme(ps, tokens);
         if (!IsAtEof(ps, tokens)) {
@@ -1983,7 +1984,7 @@ void ParseTopDecl(
     ParseFnDecl(ps, tokens, text, params, args, arms, decls, stmts, exprs, attrCount, hasCapFs, 0);
 }
 
-ParseSummary ParseTokens(
+pub ParseSummary ParseTokens(
     in Tokens tokens,
     u32 tokenCount,
     Text text,

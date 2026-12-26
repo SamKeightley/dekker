@@ -17,7 +17,7 @@ enum Side : u8 {
 }
 
 /// Explicit domain errors returned via `T ! MatchErr` (zero exceptions).
-enum MatchErr : u8 {
+pub enum MatchErr : u8 {
     InvalidTrader = 1,
     InvalidOrder = 2,
     InsufficientCash = 3,
@@ -36,7 +36,7 @@ struct MatchReceipt {
 
 /// Radiation/fault-tolerant `[Tmr]` trader settlement accounts.
 [Static, Tmr]
-region TraderAccounts[256] {
+pub region TraderAccounts[256] {
     u64 CashAvailable;
     u64 CashReserved;
     u64 SharesAvailable;
@@ -47,7 +47,7 @@ region TraderAccounts[256] {
 
 /// Price-time priority resting limit orders stored in contiguous SoA columns.
 [Static]
-region RestingOrders[1_024] {
+pub region RestingOrders[1_024] {
     Id<TraderAccounts> Owner;
     Side OrderSide;
     u64 PriceTicks;
@@ -58,7 +58,7 @@ region RestingOrders[1_024] {
 
 /// Immutable executed trade tape for post-trade audit.
 [Static]
-region TradeTape[1_024] {
+pub region TradeTape[1_024] {
     Id<TraderAccounts> Buyer;
     Id<TraderAccounts> Seller;
     u64 PriceTicks;
@@ -66,7 +66,7 @@ region TradeTape[1_024] {
 }
 
 /// Registers a new trader with initial `cash` and `shares`.
-Id<TraderAccounts> ! MatchErr RegisterTrader(TraderAccounts accounts, u64 cash, u64 shares) {
+pub Id<TraderAccounts> ! MatchErr RegisterTrader(TraderAccounts accounts, u64 cash, u64 shares) {
     var id = accounts.Spawn();
     if (!accounts.TryGet(id, out var acct)) {
         return err MatchErr.BookFull;
@@ -82,7 +82,7 @@ Id<TraderAccounts> ! MatchErr RegisterTrader(TraderAccounts accounts, u64 cash, 
 }
 
 /// Returns total system cash across all live accounts (available + reserved).
-u64 TotalCash(in TraderAccounts accounts) {
+pub u64 TotalCash(in TraderAccounts accounts) {
     u64 total = 0;
     foreach (var acct in accounts) {
         total = total +% acct.CashAvailable +% acct.CashReserved;
@@ -92,7 +92,7 @@ u64 TotalCash(in TraderAccounts accounts) {
 }
 
 /// Returns total system shares across all live accounts (available + reserved).
-u64 TotalShares(in TraderAccounts accounts) {
+pub u64 TotalShares(in TraderAccounts accounts) {
     u64 total = 0;
     foreach (var acct in accounts) {
         total = total +% acct.SharesAvailable +% acct.SharesReserved;
@@ -102,14 +102,14 @@ u64 TotalShares(in TraderAccounts accounts) {
 }
 
 /// Fused SoA query returning the highest active bid price in the book, if any.
-u64? BestBidPrice(in RestingOrders orders) {
+pub u64? BestBidPrice(in RestingOrders orders) {
     return query(orders)
         |> where(o => o.Active == 1 && o.OrderSide == Side.Bid)
         |> max(o => o.PriceTicks);
 }
 
 /// Fused SoA query returning the lowest active ask price in the book, if any.
-u64? BestAskPrice(in RestingOrders orders) {
+pub u64? BestAskPrice(in RestingOrders orders) {
     return query(orders)
         |> where(o => o.Active == 1 && o.OrderSide == Side.Ask)
         |> min(o => o.PriceTicks);
@@ -213,7 +213,7 @@ void RefundAskEscrow(TraderAccounts accounts, Id<TraderAccounts> sellerId, u64 r
 
 /// Submits a limit BID order: matches against resting ASKs in price-time priority,
 /// settles cash & shares atomically, and rests any unfilled remainder in escrow.
-MatchReceipt ! MatchErr SubmitBid(
+pub MatchReceipt ! MatchErr SubmitBid(
     TraderAccounts accounts,
     RestingOrders orders,
     TradeTape tape,
@@ -380,7 +380,7 @@ MatchReceipt ! MatchErr SubmitBid(
 
 /// Submits a limit ASK order: matches against resting BIDs in price-time priority,
 /// settles cash & shares atomically, and rests any unfilled remainder in escrow.
-MatchReceipt ! MatchErr SubmitAsk(
+pub MatchReceipt ! MatchErr SubmitAsk(
     TraderAccounts accounts,
     RestingOrders orders,
     TradeTape tape,
@@ -522,7 +522,7 @@ MatchReceipt ! MatchErr SubmitAsk(
 }
 
 /// Cancels an active resting order and releases its reserved escrow back to its owner.
-void ! MatchErr CancelOrder(
+pub void ! MatchErr CancelOrder(
     TraderAccounts accounts,
     RestingOrders orders,
     Id<RestingOrders> orderId,
@@ -591,7 +591,7 @@ void UpdateRiskTelemetry(TraderAccounts accounts) {
 }
 
 /// Kahn-verified lock-free pipeline executing volume and risk sweeps in parallel Wave 0.
-pipeline EpochTelemetry(TraderAccounts accounts, in TradeTape tape) {
+pub pipeline EpochTelemetry(TraderAccounts accounts, in TradeTape tape) {
     UpdateVolumeTelemetry(accounts, tape);
     UpdateRiskTelemetry(accounts);
 }

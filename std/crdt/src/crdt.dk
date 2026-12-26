@@ -18,20 +18,20 @@ namespace Std.Crdt;
 
 /// Grow-Only Counter state across up to 64 replicas.
 [Static]
-region GCounterSlots[64] {
+pub region GCounterSlots[64] {
     u64 Count;
 }
 
 /// Positive-Negative Counter state across up to 64 replicas.
 [Static]
-region PNCounterSlots[64] {
+pub region PNCounterSlots[64] {
     u64 Pos;
     u64 Neg;
 }
 
 /// Last-Writer-Wins Register array (64 independent registers).
 [Static]
-region LWWRegisters[64] {
+pub region LWWRegisters[64] {
     u64 Value;
     u64 Timestamp;
     u32 ReplicaId;
@@ -39,13 +39,13 @@ region LWWRegisters[64] {
 
 /// Observed-Remove Set (add-wins) over 64 bounded element slots (`0..63`).
 [Static]
-region ORSetSlots[64] {
+pub region ORSetSlots[64] {
     u64 AddEpoch;
     u64 RemoveEpoch;
 }
 
 /// Initializes `replicaCount` (`<= 64`) zeroed slots in a `GCounterSlots` region.
-void GCounterInit(GCounterSlots c, u32 replicaCount) {
+pub void GCounterInit(GCounterSlots c, u32 replicaCount) {
     u32 i = 0;
     while (i < replicaCount && i < 64) {
         var id = c.Spawn();
@@ -57,14 +57,14 @@ void GCounterInit(GCounterSlots c, u32 replicaCount) {
 }
 
 /// Increments replica `replicaIdx` by `delta`.
-void GCounterInc(GCounterSlots c, u32 replicaIdx, u64 delta) {
+pub void GCounterInc(GCounterSlots c, u32 replicaIdx, u64 delta) {
     if (c.TryGetAt(replicaIdx, out var row)) {
         row.Count = row.Count +% delta;
     }
 }
 
 /// Returns the global value of `c` (sum of all replica slots).
-u64 GCounterValue(in GCounterSlots c) {
+pub u64 GCounterValue(in GCounterSlots c) {
     u64 total = 0;
     foreach (var row in c) {
         total = total +% row.Count;
@@ -74,7 +74,7 @@ u64 GCounterValue(in GCounterSlots c) {
 }
 
 /// Lattice join: `dst[i] = max(dst[i], src[i])` — commutative, associative, idempotent.
-void GCounterMerge(GCounterSlots dst, in GCounterSlots src) {
+pub void GCounterMerge(GCounterSlots dst, in GCounterSlots src) {
     u32 i = 0;
     while (i < dst.LiveCount && i < src.LiveCount) {
         u64 srcVal = 0;
@@ -92,7 +92,7 @@ void GCounterMerge(GCounterSlots dst, in GCounterSlots src) {
 }
 
 /// Initializes `replicaCount` (`<= 64`) zeroed slots in a `PNCounterSlots` region.
-void PNCounterInit(PNCounterSlots c, u32 replicaCount) {
+pub void PNCounterInit(PNCounterSlots c, u32 replicaCount) {
     u32 i = 0;
     while (i < replicaCount && i < 64) {
         var id = c.Spawn();
@@ -105,21 +105,21 @@ void PNCounterInit(PNCounterSlots c, u32 replicaCount) {
 }
 
 /// Increments replica `replicaIdx` by `delta`.
-void PNCounterInc(PNCounterSlots c, u32 replicaIdx, u64 delta) {
+pub void PNCounterInc(PNCounterSlots c, u32 replicaIdx, u64 delta) {
     if (c.TryGetAt(replicaIdx, out var row)) {
         row.Pos = row.Pos +% delta;
     }
 }
 
 /// Decrements replica `replicaIdx` by `delta`.
-void PNCounterDec(PNCounterSlots c, u32 replicaIdx, u64 delta) {
+pub void PNCounterDec(PNCounterSlots c, u32 replicaIdx, u64 delta) {
     if (c.TryGetAt(replicaIdx, out var row)) {
         row.Neg = row.Neg +% delta;
     }
 }
 
 /// Returns net signed value `sum(Pos) - sum(Neg)`.
-i64 PNCounterValue(in PNCounterSlots c) {
+pub i64 PNCounterValue(in PNCounterSlots c) {
     u64 pos = 0;
     u64 neg = 0;
     foreach (var row in c) {
@@ -136,7 +136,7 @@ i64 PNCounterValue(in PNCounterSlots c) {
 }
 
 /// Lattice join on both `Pos` and `Neg` columns independently.
-void PNCounterMerge(PNCounterSlots dst, in PNCounterSlots src) {
+pub void PNCounterMerge(PNCounterSlots dst, in PNCounterSlots src) {
     u32 i = 0;
     while (i < dst.LiveCount && i < src.LiveCount) {
         u64 sPos = 0;
@@ -159,7 +159,7 @@ void PNCounterMerge(PNCounterSlots dst, in PNCounterSlots src) {
 }
 
 /// Initializes `regCount` (`<= 64`) LWW registers.
-void LWWInit(LWWRegisters regs, u32 regCount) {
+pub void LWWInit(LWWRegisters regs, u32 regCount) {
     u32 i = 0;
     while (i < regCount && i < 64) {
         var id = regs.Spawn();
@@ -173,7 +173,7 @@ void LWWInit(LWWRegisters regs, u32 regCount) {
 }
 
 /// Applies a timestamped write to register `slotIdx` if `(ts, replicaId)` dominates current state.
-void LWWWrite(LWWRegisters regs, u32 slotIdx, u64 val, u64 ts, u32 replicaId) {
+pub void LWWWrite(LWWRegisters regs, u32 slotIdx, u64 val, u64 ts, u32 replicaId) {
     if (regs.TryGetAt(slotIdx, out var r)) {
         bool wins = false;
         if (ts > r.Timestamp) {
@@ -190,7 +190,7 @@ void LWWWrite(LWWRegisters regs, u32 slotIdx, u64 val, u64 ts, u32 replicaId) {
 }
 
 /// Lattice join of two LWW register banks using deterministic `(Timestamp, ReplicaId)` ordering.
-void LWWMerge(LWWRegisters dst, in LWWRegisters src) {
+pub void LWWMerge(LWWRegisters dst, in LWWRegisters src) {
     u32 i = 0;
     while (i < dst.LiveCount && i < src.LiveCount) {
         u64 sVal = 0;
@@ -208,7 +208,7 @@ void LWWMerge(LWWRegisters dst, in LWWRegisters src) {
 }
 
 /// Initializes `slotCount` (`<= 64`) OR-Set element slots.
-void ORSetInit(ORSetSlots set, u32 slotCount) {
+pub void ORSetInit(ORSetSlots set, u32 slotCount) {
     u32 i = 0;
     while (i < slotCount && i < 64) {
         var id = set.Spawn();
@@ -221,7 +221,7 @@ void ORSetInit(ORSetSlots set, u32 slotCount) {
 }
 
 /// Adds `elem` with logical timestamp `epoch` (add-wins on equal epoch).
-void ORSetAdd(ORSetSlots set, u32 elem, u64 epoch) {
+pub void ORSetAdd(ORSetSlots set, u32 elem, u64 epoch) {
     if (set.TryGetAt(elem, out var row)) {
         if (epoch > row.AddEpoch) {
             row.AddEpoch = epoch;
@@ -230,7 +230,7 @@ void ORSetAdd(ORSetSlots set, u32 elem, u64 epoch) {
 }
 
 /// Removes `elem` at logical timestamp `epoch`.
-void ORSetRemove(ORSetSlots set, u32 elem, u64 epoch) {
+pub void ORSetRemove(ORSetSlots set, u32 elem, u64 epoch) {
     if (set.TryGetAt(elem, out var row)) {
         if (epoch > row.RemoveEpoch) {
             row.RemoveEpoch = epoch;
@@ -239,7 +239,7 @@ void ORSetRemove(ORSetSlots set, u32 elem, u64 epoch) {
 }
 
 /// Returns `true` if `elem` is currently observed in the set (`AddEpoch > 0 && AddEpoch >= RemoveEpoch`).
-bool ORSetContains(in ORSetSlots set, u32 elem) {
+pub bool ORSetContains(in ORSetSlots set, u32 elem) {
     if (set.TryGetAt(elem, out var row)) {
         return row.AddEpoch > 0 && row.AddEpoch >= row.RemoveEpoch;
     }
@@ -248,7 +248,7 @@ bool ORSetContains(in ORSetSlots set, u32 elem) {
 }
 
 /// Lattice join: elementwise `max` on both `AddEpoch` and `RemoveEpoch`.
-void ORSetMerge(ORSetSlots dst, in ORSetSlots src) {
+pub void ORSetMerge(ORSetSlots dst, in ORSetSlots src) {
     u32 i = 0;
     while (i < dst.LiveCount && i < src.LiveCount) {
         u64 sAdd = 0;

@@ -717,6 +717,7 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E308", "use a field, column, or method that exists on the receiver"),
     ("DK-E309", "move `break` or `continue` inside a loop"),
     ("DK-E312", "match physical unit dimensions or declare the unit"),
+    ("DK-E313", "mark the declaration `pub` to access it across modules, or qualify ambiguous imports as `Mod.Symbol`"),
     ("DK-E320", "add the missing `case` arms or an explicit `default`"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E701", "remove the forbidden capability, or relax `[ModulePolicy]`"),
@@ -848,6 +849,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         }
         "DK-E312" => {
             out.push("declare the physical unit (`unit m;`) or combine compatible unit dimensions".to_string());
+        }
+        "DK-E313" => {
+            out.push("add `pub` to the declaration in its defining module, or qualify ambiguous symbols as `Mod.Symbol`".to_string());
         }
         "DK-E320" => {
             if let Some(repair) = repair_for_exhaustiveness(&d.message) {

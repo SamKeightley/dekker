@@ -409,7 +409,10 @@ pub fn load_package_with_loader<L: PackageSourceLoader + ?Sized>(
         })
         .unwrap_or_else(|| manifest.package.name.clone());
 
-    let merged_module = merge_modules(&ordered_mods, &entry_ns, &manifest);
+    let merged_module = merge_modules(&ordered_mods, &entry_ns, &manifest, diags);
+    if diags.has_errors() {
+        return None;
+    }
 
     Some(LoadedPackage {
         manifest,
@@ -909,9 +912,16 @@ fn merge_modules(
     ordered: &[(&Module, bool)],
     entry_namespace: &str,
     manifest: &DekkerManifest,
+    diags: &mut DiagnosticBag,
 ) -> Module {
+    let resolved_modules = crate::visibility::resolve_package_visibility(ordered, diags);
+    let ordered_resolved: Vec<(&Module, bool)> = resolved_modules
+        .iter()
+        .zip(ordered.iter().map(|&(_, is_dep)| is_dep))
+        .collect();
     let mut merged = Module {
         namespace: entry_namespace.to_string(),
+        visibility_resolved: true,
         ..Module::default()
     };
 
@@ -923,7 +933,7 @@ fn merge_modules(
     let mut forbid = manifest.policy.forbid_capabilities.clone();
     let mut env_name = manifest.package.environment.clone();
 
-    for &(m, is_dep) in ordered {
+    for &(m, is_dep) in &ordered_resolved {
         if is_dep {
             continue;
         }
@@ -997,7 +1007,7 @@ fn merge_modules(
 
     // Merge all declarations in topological order, remapping AST arena IDs cleanly
     let mut seen_units: BTreeSet<String> = BTreeSet::new();
-    for &(m, is_dep) in ordered {
+    for &(m, is_dep) in &ordered_resolved {
         for u in &m.units {
             if seen_units.insert(u.name.clone()) {
                 merged.units.push(u.clone());
@@ -1521,10 +1531,10 @@ forbid_capabilities = ["Net", "Fs"]
     fn resolves_cross_module_usings_and_merges_arenas_cleanly() {
         let m1_src = r#"
 namespace Demo.Model;
-region Counters[64] {
+pub region Counters[64] {
     u64 Value;
 }
-u64 AddTwo(u64 x) {
+pub u64 AddTwo(u64 x) {
     return x + 2;
 }
 "#;
@@ -1557,7 +1567,7 @@ i32 Main() {
         let manifest = DekkerManifest::default();
         let ordered_refs: Vec<(&Module, bool)> =
             order.iter().map(|&i| (&mods[i].1, mods[i].2)).collect();
-        let merged = merge_modules(&ordered_refs, "Demo.App", &manifest);
+        let merged = merge_modules(&ordered_refs, "Demo.App", &manifest, &mut diags);
         let dir = lower_to_dir(&merged, &mut diags);
         assert!(!diags.has_errors(), "{}", diags.to_human("merged"));
         assert_eq!(dir.regions.len(), 1);
@@ -1592,6 +1602,7 @@ u16 Narrow(u64 value) { return value.ClampTo<u16>(); }
             &[(&module, false)],
             "Demo.Conversion",
             &DekkerManifest::default(),
+            &mut diags,
         );
         let FnBody::Block(stmts) = &merged.functions[0].body else {
             panic!("expected merged function body");
@@ -1624,6 +1635,7 @@ void Run() {
             &[(&module, false)],
             "Demo.Constants",
             &DekkerManifest::default(),
+            &mut diags,
         );
         assert_eq!(merged.consts.len(), 1);
         assert!(matches!(
@@ -2164,7 +2176,7 @@ deterministic = true
                 r#"
 [ModulePolicy(Deterministic = true)]
 namespace Mem.Math;
-u64 DoubleValue(u64 x) {
+pub u64 DoubleValue(u64 x) {
     return x + x;
 }
 "#,
@@ -2240,6 +2252,456 @@ u64 DoubleValue(u64 x) {
             pol_diags.items().iter().any(|d| d.code == "DK-E703"),
             "expected DK-E703 from in-memory loader, got:\n{}",
             pol_diags.to_human("mem")
+        );
+    }
+
+    #[test]
+    fn enforces_pub_visibility_and_rejects_private_cross_module_access() {
+        let mut loader = InMemoryPackageLoader::from_entries([
+            (
+                "vis/dekker.toml",
+                "[package]\nname = \"vis.demo\"\nversion = \"0.1.0\"\nmodules = [\"src/lib.dk\", \"src/main.dk\"]\nentry = \"src/main.dk\"\n",
+            ),
+            (
+                "vis/src/lib.dk",
+                r#"
+namespace Vis.Lib;
+const u64 SecretConst = 99;
+struct SecretBox { u64 Value; }
+region SecretNodes[8] { u64 Value; }
+u64 SecretFn(u64 x) { return x + 1; }
+pub u64 PublicFn(u64 x) { return SecretFn(x) + SecretConst; }
+"#,
+            ),
+            (
+                "vis/src/main.dk",
+                r#"
+namespace Vis.App;
+using Vis.Lib;
+i32 Main() {
+    var a = SecretFn(1);
+    var b = Lib.SecretFn(2);
+    var c = Lib.SecretConst;
+    using var r = Lib.SecretNodes.Init();
+    var s = Lib.SecretBox { Value = 1 };
+    return 0;
+}
+"#,
+            ),
+        ]);
+        let mut diags = DiagnosticBag::new();
+        assert!(
+            load_package_with_loader(Path::new("vis/dekker.toml"), &mut loader, &mut diags,)
+                .is_none()
+        );
+        let vis_errs: Vec<_> = diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E313")
+            .collect();
+        assert!(
+            vis_errs.len() >= 5,
+            "expected >=5 DK-E313 private access errors, got:\n{}",
+            diags.to_human("vis")
+        );
+
+        // Accessing only `PublicFn` (both qualified and unqualified) succeeds cleanly.
+        loader.files.insert(
+            InMemoryPackageLoader::normalize(Path::new("vis/src/main.dk")),
+            r#"
+namespace Vis.App;
+using Vis.Lib;
+i32 Main() {
+    var a = PublicFn(1);
+    var b = Lib.PublicFn(2);
+    var c = Vis.Lib.PublicFn(3);
+    Assert(a == 101);
+    Assert(b == 102);
+    Assert(c == 103);
+    return 0;
+}
+"#
+            .to_string(),
+        );
+        let mut ok_diags = DiagnosticBag::new();
+        let pkg =
+            load_package_with_loader(Path::new("vis/dekker.toml"), &mut loader, &mut ok_diags)
+                .unwrap_or_else(|| panic!("{}", ok_diags.to_human("vis")));
+        let _ = lower_to_dir(&pkg.merged_module, &mut ok_diags);
+        assert!(!ok_diags.has_errors(), "{}", ok_diags.to_human("vis"));
+    }
+
+    #[test]
+    fn isolates_private_items_and_resolves_qualified_cross_module_symbols() {
+        let mut loader = InMemoryPackageLoader::from_entries([
+            (
+                "qual/dekker.toml",
+                "[package]\nname = \"qual.demo\"\nversion = \"0.1.0\"\nmodules = [\"src/alpha.dk\", \"src/beta.dk\", \"src/main.dk\"]\nentry = \"src/main.dk\"\n",
+            ),
+            (
+                "qual/src/alpha.dk",
+                r#"
+namespace Qual.Alpha;
+const u64 LocalOffset = 10;
+pub columns PosCols { u64 X; }
+pub struct Pair { u64 First; u64 Second; }
+pub enum Mode : u8 { Fast = 1, Safe = 2 }
+pub interface Scorer { u64 Score(); }
+pub region Items[16] {
+    include PosCols;
+    u64 Bonus;
+}
+u64 Helper(u64 x) { return x + LocalOffset; }
+pub u64 Compute(u64 x) { return Helper(x); }
+"#,
+            ),
+            (
+                "qual/src/beta.dk",
+                r#"
+namespace Qual.Beta;
+const u64 LocalOffset = 100;
+pub region Items[16] { u64 Val; }
+u64 Helper(u64 x) { return x + LocalOffset; }
+pub u64 Compute(u64 x) { return Helper(x); }
+"#,
+            ),
+            (
+                "qual/src/main.dk",
+                r#"
+namespace Qual.App;
+using Qual.Alpha;
+using Qual.Beta as B;
+
+region LocalItems[8] {
+    include Alpha.PosCols;
+}
+
+implement Alpha.Scorer for Alpha.Pair {
+    u64 Score() {
+        return self.First + self.Second;
+    }
+}
+
+u64 Helper(u64 x) { return x + 1; }
+
+i32 Main() {
+    using var aItems = Alpha.Items.Init();
+    using var bItems = B.Items.Init();
+    var p = Alpha.Pair { First = Alpha.Compute(5), Second = B.Compute(5) };
+    var mode = Alpha.Mode.Fast;
+    var local = Helper(1);
+    Assert(p.First == 15);
+    Assert(p.Second == 105);
+    Assert(local == 2);
+    return 0;
+}
+"#,
+            ),
+        ]);
+        let mut diags = DiagnosticBag::new();
+        let pkg = load_package_with_loader(Path::new("qual/dekker.toml"), &mut loader, &mut diags)
+            .unwrap_or_else(|| panic!("{}", diags.to_human("qual")));
+        let dir = lower_to_dir(&pkg.merged_module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("qual"));
+        // All three private `Helper`s and both `Compute`s / `Items` coexist without collision.
+        assert_eq!(dir.regions.len(), 3);
+
+        // Unqualified ambiguous `Compute` must fail closed with DK-E313.
+        loader.files.insert(
+            InMemoryPackageLoader::normalize(Path::new("qual/src/main.dk")),
+            r#"
+namespace Qual.App;
+using Qual.Alpha;
+using Qual.Beta;
+i32 Main() {
+    var x = Compute(5);
+    return 0;
+}
+"#
+            .to_string(),
+        );
+        let mut amb_diags = DiagnosticBag::new();
+        assert!(load_package_with_loader(
+            Path::new("qual/dekker.toml"),
+            &mut loader,
+            &mut amb_diags,
+        )
+        .is_none());
+        assert!(
+            amb_diags.items().iter().any(|d| d.code == "DK-E313"),
+            "expected DK-E313 for ambiguous Compute, got:\n{}",
+            amb_diags.to_human("qual")
+        );
+    }
+
+    #[test]
+    fn rejects_unimported_module_pub_symbols_and_ambiguous_short_qualifiers() {
+        let mut loader = InMemoryPackageLoader::from_entries([
+            (
+                "unimp/dekker.toml",
+                "[package]\nname = \"unimp.demo\"\nversion = \"0.1.0\"\nmodules = [\"src/a_utils.dk\", \"src/b_utils.dk\", \"src/main.dk\"]\nentry = \"src/main.dk\"\n",
+            ),
+            (
+                "unimp/src/a_utils.dk",
+                "namespace Left.Utils;\npub u64 OnlyInA() { return 1; }\n",
+            ),
+            (
+                "unimp/src/b_utils.dk",
+                "namespace Right.Utils;\npub u64 OnlyInB() { return 2; }\n",
+            ),
+            (
+                "unimp/src/main.dk",
+                r#"
+namespace Unimp.App;
+using Left.Utils;
+i32 Main() {
+    var x = OnlyInB();
+    return 0;
+}
+"#,
+            ),
+        ]);
+        let mut d1 = DiagnosticBag::new();
+        assert!(
+            load_package_with_loader(Path::new("unimp/dekker.toml"), &mut loader, &mut d1,)
+                .is_none()
+        );
+        assert!(
+            d1.items().iter().any(|d| d.code == "DK-E301"),
+            "expected DK-E301 for un-imported pub symbol OnlyInB, got:\n{}",
+            d1.to_human("unimp")
+        );
+
+        // Importing both `Left.Utils` and `Right.Utils` makes short qualifier `Utils` ambiguous (DK-E313),
+        // while full namespace `Left.Utils.OnlyInA()` / `Right.Utils.OnlyInB()` resolves cleanly.
+        loader.files.insert(
+            InMemoryPackageLoader::normalize(Path::new("unimp/src/main.dk")),
+            r#"
+namespace Unimp.App;
+using Left.Utils;
+using Right.Utils;
+i32 Main() {
+    var x = Utils.OnlyInA();
+    return 0;
+}
+"#
+            .to_string(),
+        );
+        let mut d2 = DiagnosticBag::new();
+        assert!(
+            load_package_with_loader(Path::new("unimp/dekker.toml"), &mut loader, &mut d2,)
+                .is_none()
+        );
+        assert!(
+            d2.items().iter().any(|d| d.code == "DK-E313"),
+            "expected DK-E313 for ambiguous short qualifier `Utils`, got:\n{}",
+            d2.to_human("unimp")
+        );
+
+        loader.files.insert(
+            InMemoryPackageLoader::normalize(Path::new("unimp/src/main.dk")),
+            r#"
+namespace Unimp.App;
+using Left.Utils;
+using Right.Utils;
+i32 Main() {
+    var x = Left.Utils.OnlyInA() + Right.Utils.OnlyInB();
+    Assert(x == 3);
+    return 0;
+}
+"#
+            .to_string(),
+        );
+        let mut d3 = DiagnosticBag::new();
+        let pkg = load_package_with_loader(Path::new("unimp/dekker.toml"), &mut loader, &mut d3)
+            .unwrap_or_else(|| panic!("{}", d3.to_human("unimp")));
+        let _ = lower_to_dir(&pkg.merged_module, &mut d3);
+        assert!(!d3.has_errors(), "{}", d3.to_human("unimp"));
+    }
+
+    #[test]
+    fn resolves_qualified_generics_and_units_across_modules() {
+        let mut loader = InMemoryPackageLoader::from_entries([
+            (
+                "genq/dekker.toml",
+                "[package]\nname = \"genq.demo\"\nversion = \"0.1.0\"\nmodules = [\"src/phys.dk\", \"src/main.dk\"]\nentry = \"src/main.dk\"\n",
+            ),
+            (
+                "genq/src/phys.dk",
+                r#"
+namespace Demo.Phys;
+pub unit m;
+pub unit s;
+pub unit mps = m / s;
+pub struct Box<T> {
+    T Val;
+}
+pub T Identity<T>(T x) {
+    return x;
+}
+"#,
+            ),
+            (
+                "genq/src/main.dk",
+                r#"
+namespace Demo.App;
+using Demo.Phys;
+i32 Main() {
+    f32<Phys.m> dist = 10.0f<Phys.m>;
+    f32<Phys.s> dt = 2.0f<Phys.s>;
+    f32<Phys.mps> vel = dist / dt;
+    var b = Phys.Box<u32> { Val = Phys.Identity<u32>(42) };
+    Assert(b.Val == 42);
+    return 0;
+}
+"#,
+            ),
+        ]);
+        let mut diags = DiagnosticBag::new();
+        let pkg = load_package_with_loader(Path::new("genq/dekker.toml"), &mut loader, &mut diags)
+            .unwrap_or_else(|| panic!("{}", diags.to_human("genq")));
+        let _ = lower_to_dir(&pkg.merged_module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("genq"));
+    }
+
+    #[test]
+    fn regression_tests_for_visibility_soundness_and_edge_cases() {
+        // 1. `pub unit S;` and private `struct S` live in disjoint namespaces (no visibility bypass).
+        let mut loader = InMemoryPackageLoader::from_entries([
+            (
+                "ucol/dekker.toml",
+                "[package]\nname = \"ucol.demo\"\nversion = \"0.1.0\"\nmodules = [\"src/a.dk\", \"src/b.dk\"]\nentry = \"src/b.dk\"\n",
+            ),
+            (
+                "ucol/src/a.dk",
+                "namespace Demo.A;\npub unit S;\nstruct S { u32 X; }\n",
+            ),
+            (
+                "ucol/src/b.dk",
+                "namespace Demo.B;\ni32 Main() { S s = S { X = 1 }; return 0; }\n",
+            ),
+        ]);
+        let mut d1 = DiagnosticBag::new();
+        assert!(
+            load_package_with_loader(Path::new("ucol/dekker.toml"), &mut loader, &mut d1,)
+                .is_none()
+        );
+        assert!(
+            d1.items().iter().any(|d| d.code == "DK-E313"),
+            "expected DK-E313 when unit S shares name with private struct S:\n{}",
+            d1.to_human("ucol")
+        );
+
+        // 2. Merged package must NOT re-run single-module qualifier resolution on `entry_ns`.
+        let mut l2 = InMemoryPackageLoader::from_entries([
+            (
+                "reentry/dekker.toml",
+                "[package]\nname = \"reentry.demo\"\nversion = \"0.1.0\"\nmodules = [\"src/secret.dk\", \"src/lib.dk\", \"src/main.dk\"]\nentry = \"src/main.dk\"\n",
+            ),
+            (
+                "reentry/src/secret.dk",
+                "namespace Demo.Secret;\npub u32 Leaked() { return 77; }\n",
+            ),
+            (
+                "reentry/src/lib.dk",
+                "namespace Demo.Lib;\npub enum App : u8 { Ready = 1 }\npub u32 Steal() { return App.Leaked(); }\n",
+            ),
+            (
+                "reentry/src/main.dk",
+                "namespace Demo.App;\nusing Demo.Lib;\ni32 Main() { return 0; }\n",
+            ),
+        ]);
+        let mut d2 = DiagnosticBag::new();
+        if let Some(pkg) =
+            load_package_with_loader(Path::new("reentry/dekker.toml"), &mut l2, &mut d2)
+        {
+            let _ = lower_to_dir(&pkg.merged_module, &mut d2);
+        }
+        assert!(
+            d2.has_errors(),
+            "App.Leaked() in Demo.Lib must fail closed, not steal Demo.Secret.Leaked"
+        );
+
+        // 3-7. Effect target guard, contract literals/units/Sum(Col), qualified capacity_const,
+        //      lowercase alias generic/struct lit, SliceRange builtin, and DkMod0__ collision safety.
+        let mut l3 = InMemoryPackageLoader::from_entries([
+            (
+                "edge/dekker.toml",
+                "[package]\nname = \"edge.demo\"\nversion = \"0.1.0\"\nmodules = [\"src/limits.dk\", \"src/slice_range.dk\", \"src/main.dk\"]\nentry = \"src/main.dk\"\n",
+            ),
+            (
+                "edge/src/limits.dk",
+                r#"
+namespace Demo.Limits;
+pub unit m;
+pub const u32 MaxNodes = 16;
+pub struct Box<T> { T Val; }
+struct Balance { u32 Unused; }
+u32 Helper() { return 1; }
+pub T Identity<T>(T x) { return x; }
+"#,
+            ),
+            (
+                "edge/src/slice_range.dk",
+                r#"
+namespace Demo.SliceRange;
+pub u32 DkMod0__Helper() { return 2; }
+"#,
+            ),
+            (
+                "edge/src/main.dk",
+                r#"
+namespace Demo.Items;
+using Demo.Limits as lim;
+using Demo.SliceRange;
+
+region Items[lim.MaxNodes] {
+    u64 Balance;
+}
+
+void Tick(Items r, f32<lim.m> d)
+    reads(Items.Balance)
+    requires(d < 10.0f<lim.m> && r.LiveCount <= 0x10)
+    ensures(r.Sum(Balance) == old(r.Sum(Balance)))
+{
+    return;
+}
+
+i32 Main() {
+    var b = lim.Box<u32> { Val = lim.Identity<u32>(42) };
+    var sr = SliceRange.New(0, 4);
+    var colliding = DkMod0__Helper();
+    Assert(b.Val == 42);
+    Assert(sr.Len == 4);
+    Assert(colliding == 2);
+    return 0;
+}
+"#,
+            ),
+        ]);
+        let mut d3 = DiagnosticBag::new();
+        let pkg3 = load_package_with_loader(Path::new("edge/dekker.toml"), &mut l3, &mut d3)
+            .unwrap_or_else(|| panic!("{}", d3.to_human("edge")));
+        let _ = lower_to_dir(&pkg3.merged_module, &mut d3);
+        assert!(!d3.has_errors(), "{}", d3.to_human("edge"));
+
+        // 7b. User-written `const u32 DkMod0__Bad = 1;` must still fail DK-E012.
+        let mut l4 = InMemoryPackageLoader::from_entries([
+            (
+                "badc/dekker.toml",
+                "[package]\nname = \"badc.demo\"\nversion = \"0.1.0\"\nmodules = [\"src/a.dk\", \"src/b.dk\"]\nentry = \"src/b.dk\"\n",
+            ),
+            ("badc/src/a.dk", "namespace BadC.A;\nconst u32 DkMod0__Bad = 1;\n"),
+            ("badc/src/b.dk", "namespace BadC.B;\ni32 Main() { return 0; }\n"),
+        ]);
+        let mut d4 = DiagnosticBag::new();
+        assert!(
+            load_package_with_loader(Path::new("badc/dekker.toml"), &mut l4, &mut d4,).is_none()
+        );
+        assert!(
+            d4.items().iter().any(|d| d.code == "DK-E012"),
+            "expected DK-E012 on user-written DkMod0__Bad const:\n{}",
+            d4.to_human("badc")
         );
     }
 }

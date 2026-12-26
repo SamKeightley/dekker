@@ -16,30 +16,30 @@ namespace Std.Math.Dekker;
 
 /// Double-double number representing the exact unevaluated sum `Hi + Lo`
 /// with `|Lo| <= 0.5 * ulp(Hi)` (~106 bits of significand precision).
-struct F64x2 {
+pub struct F64x2 {
     f64 Hi;
     f64 Lo;
 }
 
 /// Veltkamp-Dekker 27-bit high/low mantissa split of a single IEEE-754 `f64`.
-struct SplitF64 {
+pub struct SplitF64 {
     f64 Hi;
     f64 Lo;
 }
 
 /// Fixed-capacity SoA region holding `f64` samples for compensated summation.
 [Static]
-region DoubleDoubleSamples[256] {
+pub region DoubleDoubleSamples[256] {
     f64 Value;
 }
 
 /// Promotes a single `f64` to an exact double-double `F64x2`.
-F64x2 F64x2From(f64 x) {
+pub F64x2 F64x2From(f64 x) {
     return F64x2 { Hi = x, Lo = 0.0 };
 }
 
 /// Returns the absolute value of `x`.
-f64 AbsF64(f64 x) {
+pub f64 AbsF64(f64 x) {
     if (x < 0.0) {
         return -x;
     }
@@ -48,7 +48,7 @@ f64 AbsF64(f64 x) {
 }
 
 /// Negates a double-double value exactly.
-F64x2 F64x2Neg(F64x2 a) {
+pub F64x2 F64x2Neg(F64x2 a) {
     return F64x2 { Hi = -a.Hi, Lo = -a.Lo };
 }
 
@@ -56,7 +56,7 @@ F64x2 F64x2Neg(F64x2 a) {
 ///
 /// # Returns
 /// Exact pair `(s, err)` satisfying `s + err == a + b`.
-F64x2 QuickTwoSum(f64 a, f64 b) {
+pub F64x2 QuickTwoSum(f64 a, f64 b) {
     f64 s = a + b;
     f64 errTerm = b - (s - a);
     return F64x2 { Hi = s, Lo = errTerm };
@@ -66,7 +66,7 @@ F64x2 QuickTwoSum(f64 a, f64 b) {
 ///
 /// # Returns
 /// Exact pair `(s, err)` satisfying `s + err == a + b`.
-F64x2 TwoSum(f64 a, f64 b) {
+pub F64x2 TwoSum(f64 a, f64 b) {
     f64 s = a + b;
     f64 bb = s - a;
     f64 errTerm = (a - (s - bb)) + (b - bb);
@@ -74,7 +74,7 @@ F64x2 TwoSum(f64 a, f64 b) {
 }
 
 /// Veltkamp-Dekker 27-bit mantissa splitter (`2^27 + 1 = 134217729.0`).
-SplitF64 VeltkampSplit(f64 a) {
+pub SplitF64 VeltkampSplit(f64 a) {
     f64 c = 134217729.0 * a;
     f64 hi = c - (c - a);
     f64 lo = a - hi;
@@ -82,7 +82,7 @@ SplitF64 VeltkampSplit(f64 a) {
 }
 
 /// Dekker's (1971) exact error-free product `a * b == Hi + Lo` without FMA.
-F64x2 TwoProd(f64 a, f64 b) {
+pub F64x2 TwoProd(f64 a, f64 b) {
     f64 p = a * b;
     SplitF64 sa = VeltkampSplit(a);
     SplitF64 sb = VeltkampSplit(b);
@@ -95,7 +95,7 @@ F64x2 TwoProd(f64 a, f64 b) {
 }
 
 /// Accurate double-double addition (`a + b`) preserving ~106-bit significand precision.
-F64x2 F64x2Add(F64x2 a, F64x2 b) {
+pub F64x2 F64x2Add(F64x2 a, F64x2 b) {
     F64x2 s = TwoSum(a.Hi, b.Hi);
     F64x2 t = TwoSum(a.Lo, b.Lo);
     f64 sHi = s.Hi;
@@ -110,12 +110,12 @@ F64x2 F64x2Add(F64x2 a, F64x2 b) {
 }
 
 /// Accurate double-double subtraction (`a - b`).
-F64x2 F64x2Sub(F64x2 a, F64x2 b) {
+pub F64x2 F64x2Sub(F64x2 a, F64x2 b) {
     return F64x2Add(a, F64x2Neg(b));
 }
 
 /// Accurate double-double multiplication (`a * b`).
-F64x2 F64x2Mul(F64x2 a, F64x2 b) {
+pub F64x2 F64x2Mul(F64x2 a, F64x2 b) {
     f64 aHi = a.Hi;
     f64 aLo = a.Lo;
     f64 bHi = b.Hi;
@@ -127,7 +127,7 @@ F64x2 F64x2Mul(F64x2 a, F64x2 b) {
 }
 
 /// Accurate double-double division (`a / b`, requires `b.Hi != 0.0`).
-F64x2 F64x2Div(F64x2 a, F64x2 b) {
+pub F64x2 F64x2Div(F64x2 a, F64x2 b) {
     f64 aHi = a.Hi;
     f64 bHi = b.Hi;
     f64 q1 = aHi / bHi;
@@ -142,7 +142,7 @@ F64x2 F64x2Div(F64x2 a, F64x2 b) {
 }
 
 /// Dekker-compensated summation over all live rows in a `DoubleDoubleSamples` SoA region.
-F64x2 ExactRegionSum(in DoubleDoubleSamples samples) {
+pub F64x2 ExactRegionSum(in DoubleDoubleSamples samples) {
     F64x2 acc = F64x2From(0.0);
     foreach (var row in samples) {
         acc = F64x2Add(acc, F64x2From(row.Value));

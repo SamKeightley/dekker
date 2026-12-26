@@ -184,6 +184,7 @@ impl<'a> Monomorphizer<'a> {
             pipelines: Vec::new(),
             claims: src.claims.clone(),
             arena: AstArena::new(),
+            visibility_resolved: src.visibility_resolved,
         };
 
         Self {
@@ -243,6 +244,7 @@ impl<'a> Monomorphizer<'a> {
             );
             self.out.structs.push(StructDecl {
                 attrs: st.attrs.clone(),
+                is_pub: st.is_pub,
                 is_wire: st.is_wire,
                 name: st.name.clone(),
                 generic_params: Vec::new(),
@@ -388,6 +390,7 @@ impl<'a> Monomorphizer<'a> {
         );
         self.emitted_structs.push(StructDecl {
             attrs: template.attrs,
+            is_pub: template.is_pub,
             is_wire: template.is_wire,
             name: mangled,
             generic_params: Vec::new(),
@@ -481,6 +484,7 @@ impl<'a> Monomorphizer<'a> {
             .collect();
         RegionDecl {
             attrs: reg.attrs.clone(),
+            is_pub: reg.is_pub,
             is_variant: reg.is_variant,
             name,
             generic_params: Vec::new(),
@@ -535,6 +539,7 @@ impl<'a> Monomorphizer<'a> {
         let keep_has = is_has_schema_fn(f);
         FnDecl {
             attrs: f.attrs.clone(),
+            is_pub: f.is_pub,
             ret_ty,
             name,
             type_params: if keep_has {

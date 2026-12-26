@@ -1,0 +1,2365 @@
+#![forbid(unsafe_code)]
+
+//! Module visibility enforcement (`pub` vs module-private, `DK-E313`) and
+//! qualified cross-module symbol resolution (`Mod.Fn`, `Mod.Region`,
+//! `Mod.Struct`, `Mod.Enum`, `Mod.Const`, `Mod.Pipeline`, `Mod.Columns`,
+//! `Mod.Interface`, `Mod.unit`) for Dekker packages and single-file modules.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use dekker_front::ast::{
+    AstArena, ColumnDecl, ContractClause, EffectClause, Expr, ExprId, FieldDecl, FnBody, FnDecl,
+    GenericParam, ImplementDecl, InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody,
+    LambdaParam, Module, ParamDecl, PipelineDecl, QueryStage, RegionDecl, RegionMember, Stmt,
+    StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnitDecl,
+    VariantCaseDecl, WherePred,
+};
+use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemKind {
+    Unit,
+    Const,
+    Enum,
+    Struct,
+    Columns,
+    Interface,
+    Region,
+    Fn,
+    Pipeline,
+    VariantTag,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LookupContext {
+    Value,
+    Type,
+    TypeOrConst,
+    Unit,
+    Schema,
+    Interface,
+    FnOnly,
+}
+
+impl LookupContext {
+    fn matches_kind(self, kind: ItemKind) -> bool {
+        match self {
+            Self::Unit => kind == ItemKind::Unit,
+            Self::Schema => kind == ItemKind::Columns,
+            Self::Interface => kind == ItemKind::Interface,
+            Self::FnOnly => kind == ItemKind::Fn,
+            Self::Type => matches!(
+                kind,
+                ItemKind::Enum
+                    | ItemKind::Struct
+                    | ItemKind::Region
+                    | ItemKind::Interface
+                    | ItemKind::Columns
+                    | ItemKind::VariantTag
+            ),
+            Self::TypeOrConst => kind != ItemKind::Unit,
+            Self::Value => kind != ItemKind::Unit,
+        }
+    }
+
+    fn missing_code(self) -> &'static str {
+        match self {
+            Self::Unit => "DK-E312",
+            Self::Type | Self::TypeOrConst | Self::Schema | Self::Interface => "DK-E302",
+            Self::Value | Self::FnOnly => "DK-E301",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DeclEntry {
+    mod_idx: usize,
+    merged_name: String,
+    is_pub: bool,
+    kind: ItemKind,
+    enum_variants: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone)]
+enum QualifierTarget {
+    Unique(usize),
+    Ambiguous(Vec<usize>),
+}
+
+struct PackageIndex {
+    namespaces: Vec<String>,
+    ns_to_idx: BTreeMap<String, usize>,
+    short_to_mods: BTreeMap<String, Vec<usize>>,
+    /// Non-unit top-level declarations per module (types, consts, fns, regions, schemas, etc.).
+    module_decls: Vec<BTreeMap<String, DeclEntry>>,
+    all_by_name: BTreeMap<String, Vec<usize>>,
+    /// Separate namespace for physical `unit` declarations per module.
+    module_units: Vec<BTreeMap<String, DeclEntry>>,
+    all_units_by_name: BTreeMap<String, Vec<usize>>,
+    multi_module: bool,
+}
+
+impl PackageIndex {
+    fn decls_for(&self, mod_idx: usize, ctx: LookupContext) -> &BTreeMap<String, DeclEntry> {
+        if ctx == LookupContext::Unit {
+            &self.module_units[mod_idx]
+        } else {
+            &self.module_decls[mod_idx]
+        }
+    }
+
+    fn all_for(&self, ctx: LookupContext) -> &BTreeMap<String, Vec<usize>> {
+        if ctx == LookupContext::Unit {
+            &self.all_units_by_name
+        } else {
+            &self.all_by_name
+        }
+    }
+}
+
+struct ModuleScope {
+    mod_idx: usize,
+    imported_mods: Vec<usize>,
+    qualifiers: BTreeMap<String, QualifierTarget>,
+}
+
+/// Enforces `pub` vs module-private visibility and resolves all qualified and
+/// unqualified cross-module symbol references across an ordered slice of
+/// package modules before merging them into a single `Module`.
+pub fn resolve_package_visibility(
+    ordered: &[(&Module, bool)],
+    diags: &mut DiagnosticBag,
+) -> Vec<Module> {
+    if ordered.is_empty() {
+        return Vec::new();
+    }
+    // Validate unmangled module-constant canonical `PascalCase` before mangling so
+    // synthetic `DkMod<n>__` prefixes cannot mask or falsely trigger `DK-E012`.
+    for &(module, _) in ordered {
+        for decl in &module.consts {
+            if !crate::is_canonical_pascal_case(&decl.name) {
+                diags.error(
+                    "DK-E012",
+                    "naming",
+                    format!(
+                        "module constant `{}` must use canonical `PascalCase`",
+                        decl.name
+                    ),
+                    decl.span,
+                );
+            }
+        }
+    }
+    let index = build_package_index(ordered);
+    let mut out = Vec::with_capacity(ordered.len());
+    for (mod_idx, &(module, _)) in ordered.iter().enumerate() {
+        let scope = build_module_scope(mod_idx, module, &index);
+        let mut rewriter = ModuleRewriter {
+            index: &index,
+            scope,
+            diags,
+            src: module,
+            dst_arena: AstArena::new(),
+            changed: false,
+        };
+        let rewritten = rewriter.rewrite_module();
+        out.push(rewritten);
+    }
+    out
+}
+
+/// Resolves self-qualified references (e.g. `Math.Add(1, 2)` or `Demo.Math.Add(1, 2)`)
+/// in a single standalone module. Returns `None` when already resolved (merged package)
+/// or when no rewrites were required.
+pub fn resolve_single_module_qualifiers(
+    module: &Module,
+    diags: &mut DiagnosticBag,
+) -> Option<Module> {
+    if module.visibility_resolved || module.namespace.is_empty() {
+        return None;
+    }
+    let ordered = [(module, false)];
+    let index = build_package_index(&ordered);
+    let scope = build_module_scope(0, module, &index);
+    let mut rewriter = ModuleRewriter {
+        index: &index,
+        scope,
+        diags,
+        src: module,
+        dst_arena: AstArena::new(),
+        changed: false,
+    };
+    let rewritten = rewriter.rewrite_module();
+    if rewriter.changed {
+        Some(rewritten)
+    } else {
+        None
+    }
+}
+
+fn short_namespace_name(ns: &str) -> Option<&str> {
+    let s = ns.rsplit('.').next()?;
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn allocate_unique_mangled(
+    base_mod_idx: usize,
+    orig_name: &str,
+    reserved: &mut BTreeSet<String>,
+    also_reserve_tag: bool,
+) -> String {
+    let mut candidate = format!("DkMod{base_mod_idx}__{orig_name}");
+    let mut suffix = 1u32;
+    while reserved.contains(&candidate)
+        || (also_reserve_tag && reserved.contains(&format!("{candidate}Tag")))
+    {
+        candidate = format!("DkMod{base_mod_idx}_{suffix}__{orig_name}");
+        suffix += 1;
+    }
+    reserved.insert(candidate.clone());
+    if also_reserve_tag {
+        reserved.insert(format!("{candidate}Tag"));
+    }
+    candidate
+}
+
+fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
+    let multi_module = ordered.len() > 1;
+    let mut namespaces = Vec::with_capacity(ordered.len());
+    let mut ns_to_idx = BTreeMap::new();
+    let mut short_to_mods: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+
+    // Separate module-declaration counts and reserved-name sets for units vs non-units.
+    let mut decl_module_counts: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut unit_module_counts: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut reserved_decl_names: BTreeSet<String> = BTreeSet::new();
+    let mut reserved_unit_names: BTreeSet<String> = BTreeSet::new();
+
+    for (mod_idx, &(m, _)) in ordered.iter().enumerate() {
+        namespaces.push(m.namespace.clone());
+        if !m.namespace.is_empty() {
+            ns_to_idx.insert(m.namespace.clone(), mod_idx);
+            if let Some(short) = short_namespace_name(&m.namespace) {
+                short_to_mods
+                    .entry(short.to_string())
+                    .or_default()
+                    .push(mod_idx);
+            }
+        }
+        for u in &m.units {
+            unit_module_counts
+                .entry(u.name.clone())
+                .or_default()
+                .insert(mod_idx);
+            reserved_unit_names.insert(u.name.clone());
+        }
+        let mut record_decl = |name: &str| {
+            decl_module_counts
+                .entry(name.to_string())
+                .or_default()
+                .insert(mod_idx);
+            reserved_decl_names.insert(name.to_string());
+        };
+        for c in &m.consts {
+            record_decl(&c.name);
+        }
+        for e in &m.enums {
+            record_decl(&e.name);
+        }
+        for s in &m.structs {
+            record_decl(&s.name);
+        }
+        for c in &m.columns {
+            record_decl(&c.name);
+        }
+        for i in &m.interfaces {
+            record_decl(&i.name);
+        }
+        for r in &m.regions {
+            record_decl(&r.name);
+            if r.is_variant {
+                record_decl(&format!("{}Tag", r.name));
+            }
+        }
+        for f in &m.functions {
+            record_decl(&f.name);
+        }
+        for p in &m.pipelines {
+            record_decl(&p.name);
+        }
+    }
+
+    let mut module_decls = Vec::with_capacity(ordered.len());
+    let mut all_by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut module_units = Vec::with_capacity(ordered.len());
+    let mut all_units_by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+
+    for (mod_idx, &(m, _)) in ordered.iter().enumerate() {
+        let mut units: BTreeMap<String, DeclEntry> = BTreeMap::new();
+        for u in &m.units {
+            let merged_name = if !multi_module {
+                u.name.clone()
+            } else {
+                let count = unit_module_counts.get(&u.name).map_or(0, |mods| mods.len());
+                if u.is_pub && count <= 1 {
+                    u.name.clone()
+                } else {
+                    allocate_unique_mangled(mod_idx, &u.name, &mut reserved_unit_names, false)
+                }
+            };
+            units.entry(u.name.clone()).or_insert(DeclEntry {
+                mod_idx,
+                merged_name,
+                is_pub: u.is_pub,
+                kind: ItemKind::Unit,
+                enum_variants: BTreeSet::new(),
+            });
+            let list = all_units_by_name.entry(u.name.clone()).or_default();
+            if !list.contains(&mod_idx) {
+                list.push(mod_idx);
+            }
+        }
+        module_units.push(units);
+
+        let mut decls: BTreeMap<String, DeclEntry> = BTreeMap::new();
+        let mut pick_decl_name =
+            |name: &str, is_pub: bool, kind: ItemKind, also_tag: bool| -> String {
+                if !multi_module {
+                    return name.to_string();
+                }
+                if name == "Main" && kind == ItemKind::Fn {
+                    return "Main".to_string();
+                }
+                let count = decl_module_counts.get(name).map_or(0, |mods| mods.len());
+                let tag_collision = also_tag
+                    && decl_module_counts
+                        .get(&format!("{name}Tag"))
+                        .is_some_and(|mods| mods.len() > 1);
+                if is_pub && count <= 1 && !tag_collision {
+                    name.to_string()
+                } else {
+                    allocate_unique_mangled(mod_idx, name, &mut reserved_decl_names, also_tag)
+                }
+            };
+
+        let mut insert_decl = |name: &str,
+                               is_pub: bool,
+                               kind: ItemKind,
+                               variants: BTreeSet<String>,
+                               merged_name: String| {
+            decls.entry(name.to_string()).or_insert(DeclEntry {
+                mod_idx,
+                merged_name,
+                is_pub,
+                kind,
+                enum_variants: variants,
+            });
+            let list = all_by_name.entry(name.to_string()).or_default();
+            if !list.contains(&mod_idx) {
+                list.push(mod_idx);
+            }
+        };
+
+        for c in &m.consts {
+            let merged = pick_decl_name(&c.name, c.is_pub, ItemKind::Const, false);
+            insert_decl(&c.name, c.is_pub, ItemKind::Const, BTreeSet::new(), merged);
+        }
+        for e in &m.enums {
+            let vars = e.variants.iter().map(|v| v.name.clone()).collect();
+            let merged = pick_decl_name(&e.name, e.is_pub, ItemKind::Enum, false);
+            insert_decl(&e.name, e.is_pub, ItemKind::Enum, vars, merged);
+        }
+        for s in &m.structs {
+            let merged = pick_decl_name(&s.name, s.is_pub, ItemKind::Struct, false);
+            insert_decl(&s.name, s.is_pub, ItemKind::Struct, BTreeSet::new(), merged);
+        }
+        for c in &m.columns {
+            let merged = pick_decl_name(&c.name, c.is_pub, ItemKind::Columns, false);
+            insert_decl(
+                &c.name,
+                c.is_pub,
+                ItemKind::Columns,
+                BTreeSet::new(),
+                merged,
+            );
+        }
+        for i in &m.interfaces {
+            let merged = pick_decl_name(&i.name, i.is_pub, ItemKind::Interface, false);
+            insert_decl(
+                &i.name,
+                i.is_pub,
+                ItemKind::Interface,
+                BTreeSet::new(),
+                merged,
+            );
+        }
+        for r in &m.regions {
+            let r_merged = pick_decl_name(&r.name, r.is_pub, ItemKind::Region, r.is_variant);
+            insert_decl(
+                &r.name,
+                r.is_pub,
+                ItemKind::Region,
+                BTreeSet::new(),
+                r_merged.clone(),
+            );
+            if r.is_variant {
+                let tag_name = format!("{}Tag", r.name);
+                let tag_merged = format!("{r_merged}Tag");
+                let vars = r.cases.iter().map(|c| c.name.clone()).collect();
+                insert_decl(&tag_name, r.is_pub, ItemKind::VariantTag, vars, tag_merged);
+            }
+        }
+        for f in &m.functions {
+            let merged = pick_decl_name(&f.name, f.is_pub, ItemKind::Fn, false);
+            insert_decl(&f.name, f.is_pub, ItemKind::Fn, BTreeSet::new(), merged);
+        }
+        for p in &m.pipelines {
+            let merged = pick_decl_name(&p.name, p.is_pub, ItemKind::Pipeline, false);
+            insert_decl(
+                &p.name,
+                p.is_pub,
+                ItemKind::Pipeline,
+                BTreeSet::new(),
+                merged,
+            );
+        }
+        module_decls.push(decls);
+    }
+
+    PackageIndex {
+        namespaces,
+        ns_to_idx,
+        short_to_mods,
+        module_decls,
+        all_by_name,
+        module_units,
+        all_units_by_name,
+        multi_module,
+    }
+}
+
+fn add_qualifier(map: &mut BTreeMap<String, QualifierTarget>, key: String, target: usize) {
+    match map.get_mut(&key) {
+        None => {
+            map.insert(key, QualifierTarget::Unique(target));
+        }
+        Some(QualifierTarget::Unique(prev)) => {
+            if *prev != target {
+                let first = *prev;
+                map.insert(key, QualifierTarget::Ambiguous(vec![first, target]));
+            }
+        }
+        Some(QualifierTarget::Ambiguous(list)) => {
+            if !list.contains(&target) {
+                list.push(target);
+            }
+        }
+    }
+}
+
+fn build_module_scope(mod_idx: usize, module: &Module, index: &PackageIndex) -> ModuleScope {
+    let mut imported_mods = Vec::new();
+    let mut qualifiers = BTreeMap::new();
+
+    if !module.namespace.is_empty() {
+        add_qualifier(&mut qualifiers, module.namespace.clone(), mod_idx);
+        if let Some(short) = short_namespace_name(&module.namespace) {
+            add_qualifier(&mut qualifiers, short.to_string(), mod_idx);
+        }
+    }
+
+    for (path, alias, _) in &module.usings {
+        if let Some(&target_idx) = index.ns_to_idx.get(path) {
+            if target_idx != mod_idx && !imported_mods.contains(&target_idx) {
+                imported_mods.push(target_idx);
+            }
+            add_qualifier(&mut qualifiers, path.clone(), target_idx);
+            if let Some(alias_name) = alias {
+                add_qualifier(&mut qualifiers, alias_name.clone(), target_idx);
+            } else if let Some(short) = short_namespace_name(path) {
+                add_qualifier(&mut qualifiers, short.to_string(), target_idx);
+            }
+        }
+    }
+
+    ModuleScope {
+        mod_idx,
+        imported_mods,
+        qualifiers,
+    }
+}
+
+fn is_builtin_value_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Print"
+            | "PrintLn"
+            | "PrintStr"
+            | "PrintU64"
+            | "PrintI64"
+            | "PrintF32"
+            | "Assert"
+            | "StrLen"
+            | "CliArgCount"
+            | "StrByteAt"
+            | "StrEq"
+            | "FsReadFile"
+            | "FsWriteFile"
+            | "FsWriteArena"
+            | "CliArgAt"
+            | "Text"
+            | "Arena"
+            | "SliceRange"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "f32"
+            | "f64"
+            | "bool"
+            | "str"
+            | "true"
+            | "false"
+            | "none"
+            | "ok"
+            | "err"
+            | "result"
+            | "old"
+    )
+}
+
+fn is_builtin_type_or_container(name: &str) -> bool {
+    is_builtin_type_name(name) || matches!(name, "fn" | "Span" | "FixedArray")
+}
+
+struct ModuleRewriter<'a> {
+    index: &'a PackageIndex,
+    scope: ModuleScope,
+    diags: &'a mut DiagnosticBag,
+    src: &'a Module,
+    dst_arena: AstArena,
+    changed: bool,
+}
+
+impl<'a> ModuleRewriter<'a> {
+    fn cur_ns(&self) -> &str {
+        &self.index.namespaces[self.scope.mod_idx]
+    }
+
+    fn own_merged_unit_name(&self, orig: &str) -> String {
+        self.index.module_units[self.scope.mod_idx]
+            .get(orig)
+            .map_or_else(|| orig.to_string(), |e| e.merged_name.clone())
+    }
+
+    fn own_merged_decl_name(&self, orig: &str) -> String {
+        self.index.module_decls[self.scope.mod_idx]
+            .get(orig)
+            .map_or_else(|| orig.to_string(), |e| e.merged_name.clone())
+    }
+
+    fn rewrite_module(&mut self) -> Module {
+        let mut out = Module {
+            policy: self.src.policy.clone(),
+            policy_span: self.src.policy_span,
+            namespace: self.src.namespace.clone(),
+            namespace_span: self.src.namespace_span,
+            usings: self.src.usings.clone(),
+            ..Module::default()
+        };
+
+        let empty_tparams = BTreeSet::new();
+        let empty_locals = BTreeSet::new();
+
+        for u in &self.src.units {
+            let name = self.own_merged_unit_name(&u.name);
+            let expr = u.expr.as_deref().map(|e| self.rewrite_unit_expr(e, u.span));
+            if name != u.name || expr != u.expr {
+                self.changed = true;
+            }
+            out.units.push(UnitDecl {
+                is_pub: u.is_pub,
+                name,
+                expr,
+                span: u.span,
+            });
+        }
+
+        for c in &self.src.consts {
+            let name = self.own_merged_decl_name(&c.name);
+            if name != c.name {
+                self.changed = true;
+            }
+            let ty = self.rewrite_type_ref(&c.ty, &empty_tparams);
+            let mut locals = empty_locals.clone();
+            let init = self.rewrite_expr(c.init, &mut locals, &empty_tparams);
+            out.consts.push(dekker_front::ast::ConstDecl {
+                is_pub: c.is_pub,
+                ty,
+                name,
+                init,
+                span: c.span,
+            });
+        }
+
+        for e in &self.src.enums {
+            let mut cloned = e.clone();
+            let merged = self.own_merged_decl_name(&e.name);
+            if merged != e.name {
+                self.changed = true;
+            }
+            cloned.name = merged;
+            out.enums.push(cloned);
+        }
+
+        for s in &self.src.structs {
+            let tparams = collect_generic_param_names(&s.generic_params);
+            let name = self.own_merged_decl_name(&s.name);
+            if name != s.name {
+                self.changed = true;
+            }
+            let generic_params = self.rewrite_generic_params(&s.generic_params, &tparams);
+            let fields = s
+                .fields
+                .iter()
+                .map(|f| FieldDecl {
+                    attrs: f.attrs.clone(),
+                    ty: self.rewrite_type_ref(&f.ty, &tparams),
+                    name: f.name.clone(),
+                    span: f.span,
+                })
+                .collect();
+            out.structs.push(StructDecl {
+                attrs: s.attrs.clone(),
+                is_pub: s.is_pub,
+                is_wire: s.is_wire,
+                name,
+                generic_params,
+                fields,
+                span: s.span,
+            });
+        }
+
+        for schema in &self.src.columns {
+            let name = self.own_merged_decl_name(&schema.name);
+            if name != schema.name {
+                self.changed = true;
+            }
+            let columns = schema
+                .columns
+                .iter()
+                .map(|c| ColumnDecl {
+                    attrs: c.attrs.clone(),
+                    ty: self.rewrite_type_ref(&c.ty, &empty_tparams),
+                    name: c.name.clone(),
+                    span: c.span,
+                })
+                .collect();
+            out.columns.push(dekker_front::ast::ColumnsDecl {
+                attrs: schema.attrs.clone(),
+                is_pub: schema.is_pub,
+                name,
+                columns,
+                span: schema.span,
+            });
+        }
+
+        for iface in &self.src.interfaces {
+            let name = self.own_merged_decl_name(&iface.name);
+            if name != iface.name {
+                self.changed = true;
+            }
+            let methods = iface
+                .methods
+                .iter()
+                .map(|m| {
+                    let params: Vec<ParamDecl> = m
+                        .params
+                        .iter()
+                        .map(|p| ParamDecl {
+                            mode: p.mode,
+                            ty: self.rewrite_type_ref(&p.ty, &empty_tparams),
+                            name: p.name.clone(),
+                            span: p.span,
+                        })
+                        .collect();
+                    let mut locals: BTreeSet<String> =
+                        params.iter().map(|p| p.name.clone()).collect();
+                    locals.insert("self".to_string());
+                    let contracts = self.rewrite_contracts(&m.contracts, &locals);
+                    InterfaceMethodSig {
+                        attrs: m.attrs.clone(),
+                        ret_ty: self.rewrite_type_ref(&m.ret_ty, &empty_tparams),
+                        name: m.name.clone(),
+                        params,
+                        contracts,
+                        span: m.span,
+                    }
+                })
+                .collect();
+            out.interfaces.push(InterfaceDecl {
+                attrs: iface.attrs.clone(),
+                is_pub: iface.is_pub,
+                name,
+                methods,
+                span: iface.span,
+            });
+        }
+
+        for r in &self.src.regions {
+            let tparams = collect_generic_param_names(&r.generic_params);
+            let name = self.own_merged_decl_name(&r.name);
+            if name != r.name {
+                self.changed = true;
+            }
+            let generic_params = self.rewrite_generic_params(&r.generic_params, &tparams);
+            let capacity_const = r.capacity_const.as_ref().map(|cc| {
+                if tparams.contains(cc) {
+                    cc.clone()
+                } else {
+                    self.resolve_dotted_or_simple(cc, LookupContext::Value, r.span)
+                }
+            });
+            let members = self.rewrite_region_members(&r.members, &tparams);
+            let cases = r
+                .cases
+                .iter()
+                .map(|c| VariantCaseDecl {
+                    name: c.name.clone(),
+                    members: self.rewrite_region_members(&c.members, &tparams),
+                    span: c.span,
+                })
+                .collect();
+            out.regions.push(RegionDecl {
+                attrs: r.attrs.clone(),
+                is_pub: r.is_pub,
+                is_variant: r.is_variant,
+                name,
+                generic_params,
+                capacity: r.capacity,
+                capacity_const,
+                members,
+                cases,
+                span: r.span,
+            });
+        }
+
+        for imp in &self.src.implements {
+            let interface_name = self.resolve_dotted_or_simple(
+                &imp.interface_name,
+                LookupContext::Interface,
+                imp.span,
+            );
+            let target_ty = if is_builtin_type_or_container(&imp.target_ty) {
+                imp.target_ty.clone()
+            } else {
+                self.resolve_dotted_or_simple(&imp.target_ty, LookupContext::Type, imp.span)
+            };
+            let methods = imp
+                .methods
+                .iter()
+                .map(|m| self.rewrite_fn(m, true))
+                .collect();
+            out.implements.push(ImplementDecl {
+                attrs: imp.attrs.clone(),
+                interface_name,
+                target_ty,
+                methods,
+                span: imp.span,
+            });
+        }
+
+        for f in &self.src.functions {
+            let rewritten = self.rewrite_fn(f, false);
+            out.functions.push(rewritten);
+        }
+
+        for p in &self.src.pipelines {
+            let name = self.own_merged_decl_name(&p.name);
+            if name != p.name {
+                self.changed = true;
+            }
+            let params: Vec<ParamDecl> = p
+                .params
+                .iter()
+                .map(|param| ParamDecl {
+                    mode: param.mode,
+                    ty: self.rewrite_type_ref(&param.ty, &empty_tparams),
+                    name: param.name.clone(),
+                    span: param.span,
+                })
+                .collect();
+            let mut locals: BTreeSet<String> = params.iter().map(|pa| pa.name.clone()).collect();
+            let steps = self.rewrite_stmt_block(&p.steps, &mut locals, &empty_tparams);
+            out.pipelines.push(PipelineDecl {
+                attrs: p.attrs.clone(),
+                is_pub: p.is_pub,
+                name,
+                params,
+                steps,
+                span: p.span,
+            });
+        }
+
+        for cl in &self.src.claims {
+            let mut cloned = cl.clone();
+            for v in &mut cloned.verifies {
+                if v.kind == "static_proof" {
+                    let trimmed = v.args.trim();
+                    if !trimmed.is_empty()
+                        && trimmed
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                    {
+                        let resolved =
+                            self.resolve_dotted_or_simple(trimmed, LookupContext::FnOnly, v.span);
+                        if resolved != trimmed {
+                            self.changed = true;
+                            v.args = resolved;
+                        }
+                    }
+                }
+            }
+            out.claims.push(cloned);
+        }
+
+        out.arena = std::mem::take(&mut self.dst_arena);
+        out
+    }
+
+    fn rewrite_generic_params(
+        &mut self,
+        params: &[GenericParam],
+        tparams: &BTreeSet<String>,
+    ) -> Vec<GenericParam> {
+        params
+            .iter()
+            .map(|gp| match gp {
+                GenericParam::Type { name, span } => GenericParam::Type {
+                    name: name.clone(),
+                    span: *span,
+                },
+                GenericParam::Const { name, ty, span } => GenericParam::Const {
+                    name: name.clone(),
+                    ty: ty.as_ref().map(|t| self.rewrite_type_ref(t, tparams)),
+                    span: *span,
+                },
+            })
+            .collect()
+    }
+
+    fn rewrite_region_members(
+        &mut self,
+        members: &[RegionMember],
+        tparams: &BTreeSet<String>,
+    ) -> Vec<RegionMember> {
+        members
+            .iter()
+            .map(|m| match m {
+                RegionMember::Include { schema, span } => {
+                    let resolved =
+                        self.resolve_dotted_or_simple(schema, LookupContext::Schema, *span);
+                    if resolved != *schema {
+                        self.changed = true;
+                    }
+                    RegionMember::Include {
+                        schema: resolved,
+                        span: *span,
+                    }
+                }
+                RegionMember::Column(c) => RegionMember::Column(ColumnDecl {
+                    attrs: c.attrs.clone(),
+                    ty: self.rewrite_type_ref(&c.ty, tparams),
+                    name: c.name.clone(),
+                    span: c.span,
+                }),
+            })
+            .collect()
+    }
+
+    fn rewrite_fn(&mut self, f: &FnDecl, is_impl_method: bool) -> FnDecl {
+        let mut tparams = collect_generic_param_names(&f.generic_params);
+        for tp in &f.type_params {
+            tparams.insert(tp.clone());
+        }
+        let name = if is_impl_method {
+            f.name.clone()
+        } else {
+            let m = self.own_merged_decl_name(&f.name);
+            if m != f.name {
+                self.changed = true;
+            }
+            m
+        };
+        let generic_params = self.rewrite_generic_params(&f.generic_params, &tparams);
+        let ret_ty = self.rewrite_type_ref(&f.ret_ty, &tparams);
+        let params: Vec<ParamDecl> = f
+            .params
+            .iter()
+            .map(|p| ParamDecl {
+                mode: p.mode,
+                ty: self.rewrite_type_ref(&p.ty, &tparams),
+                name: p.name.clone(),
+                span: p.span,
+            })
+            .collect();
+        let where_preds: Vec<WherePred> = f
+            .where_preds
+            .iter()
+            .map(|w| {
+                let ctx = if w.is_has {
+                    LookupContext::Schema
+                } else {
+                    LookupContext::Interface
+                };
+                let target = self.resolve_dotted_or_simple(&w.target, ctx, w.span);
+                if target != w.target {
+                    self.changed = true;
+                }
+                WherePred {
+                    param: w.param.clone(),
+                    is_has: w.is_has,
+                    target,
+                    span: w.span,
+                }
+            })
+            .collect();
+
+        let mut locals: BTreeSet<String> = params.iter().map(|p| p.name.clone()).collect();
+        if is_impl_method {
+            locals.insert("self".to_string());
+        }
+        let effects = self.rewrite_effects(&f.effects, &locals);
+        let contracts = self.rewrite_contracts(&f.contracts, &locals);
+
+        let body = match &f.body {
+            FnBody::Todo => FnBody::Todo,
+            FnBody::Block(stmts) => {
+                FnBody::Block(self.rewrite_stmt_block(stmts, &mut locals, &tparams))
+            }
+        };
+
+        FnDecl {
+            attrs: f.attrs.clone(),
+            is_pub: f.is_pub,
+            ret_ty,
+            name,
+            type_params: f.type_params.clone(),
+            generic_params,
+            params,
+            where_preds,
+            effects,
+            contracts,
+            body,
+            span: f.span,
+        }
+    }
+
+    fn rewrite_effects(
+        &mut self,
+        effects: &[EffectClause],
+        param_names: &BTreeSet<String>,
+    ) -> Vec<EffectClause> {
+        effects
+            .iter()
+            .map(|eff| {
+                let targets = eff
+                    .targets
+                    .iter()
+                    .map(|t| self.rewrite_effect_target(t, param_names, eff.span))
+                    .collect();
+                EffectClause {
+                    kind: eff.kind,
+                    targets,
+                    span: eff.span,
+                }
+            })
+            .collect()
+    }
+
+    fn rewrite_effect_target(
+        &mut self,
+        raw: &str,
+        param_names: &BTreeSet<String>,
+        span: Span,
+    ) -> String {
+        let segs: Vec<&str> = raw.split('.').collect();
+        if segs.is_empty() || param_names.contains(segs[0]) {
+            return raw.to_string();
+        }
+        for k in (1..segs.len()).rev() {
+            let prefix = segs[..k].join(".");
+            if self.is_qualifier_prefix(&prefix, segs[k], k) {
+                if let Some(resolved) =
+                    self.resolve_qualified(&prefix, segs[k], LookupContext::Value, span)
+                {
+                    self.changed = true;
+                    if k + 1 < segs.len() {
+                        return format!("{resolved}.{}", segs[k + 1..].join("."));
+                    }
+                    return resolved;
+                }
+            }
+        }
+        let first_resolved = self.resolve_unqualified(segs[0], LookupContext::Value, span);
+        if first_resolved != segs[0] {
+            self.changed = true;
+            if segs.len() > 1 {
+                format!("{first_resolved}.{}", segs[1..].join("."))
+            } else {
+                first_resolved
+            }
+        } else {
+            raw.to_string()
+        }
+    }
+
+    fn rewrite_contracts(
+        &mut self,
+        contracts: &[ContractClause],
+        locals: &BTreeSet<String>,
+    ) -> Vec<ContractClause> {
+        contracts
+            .iter()
+            .map(|c| {
+                let expr_text = self.rewrite_contract_text(&c.expr_text, locals, c.span);
+                if expr_text != c.expr_text {
+                    self.changed = true;
+                }
+                ContractClause {
+                    kind: c.kind,
+                    expr_text,
+                    span: c.span,
+                }
+            })
+            .collect()
+    }
+
+    fn rewrite_contract_text(
+        &mut self,
+        raw: &str,
+        locals: &BTreeSet<String>,
+        span: Span,
+    ) -> String {
+        let bytes = raw.as_bytes();
+        let mut out = String::with_capacity(raw.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            // String or char literal: copy verbatim
+            if b == b'"' || b == b'\'' {
+                let quote = b;
+                out.push(b as char);
+                i += 1;
+                while i < bytes.len() {
+                    let ch = bytes[i];
+                    out.push(ch as char);
+                    i += 1;
+                    if ch == b'\\' && i < bytes.len() {
+                        out.push(bytes[i] as char);
+                        i += 1;
+                    } else if ch == quote {
+                        break;
+                    }
+                }
+                continue;
+            }
+            // Numeric literal (hex, binary, decimal, float, exponent, optional `<unit>` suffix)
+            if b.is_ascii_digit() {
+                let start = i;
+                if b == b'0'
+                    && i + 1 < bytes.len()
+                    && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B')
+                {
+                    i += 2;
+                    while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                } else {
+                    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                    if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                        i += 1;
+                        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                            i += 1;
+                        }
+                    }
+                    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+                        let exp_start = i;
+                        i += 1;
+                        if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+                            i += 1;
+                        }
+                        if i < bytes.len() && bytes[i].is_ascii_digit() {
+                            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_')
+                            {
+                                i += 1;
+                            }
+                        } else {
+                            i = exp_start;
+                        }
+                    }
+                    if i < bytes.len() && matches!(bytes[i], b'f' | b'F' | b'm') {
+                        i += 1;
+                    }
+                }
+                out.push_str(&raw[start..i]);
+                // Optional dimensional unit suffix `<Phys.m/s^2>` directly (or after space
+                // inserted by `join_token_fragments`) after a float literal.
+                let mut angle_pos = i;
+                while angle_pos < bytes.len() && bytes[angle_pos].is_ascii_whitespace() {
+                    angle_pos += 1;
+                }
+                if angle_pos < bytes.len() && bytes[angle_pos] == b'<' {
+                    let mut j = angle_pos + 1;
+                    let mut pdepth = 0u32;
+                    let mut saw_atom = false;
+                    let mut valid = false;
+                    while j < bytes.len() {
+                        match bytes[j] {
+                            b'>' if pdepth == 0 && saw_atom => {
+                                valid = true;
+                                break;
+                            }
+                            b'(' => {
+                                pdepth += 1;
+                                j += 1;
+                            }
+                            b')' if pdepth > 0 => {
+                                pdepth -= 1;
+                                j += 1;
+                            }
+                            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                                saw_atom = true;
+                                j += 1;
+                            }
+                            b'*' | b'/' | b'^' | b'-' | b'.' | b' ' | b'\t' => {
+                                j += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if valid {
+                        let unit_raw = &raw[angle_pos + 1..j];
+                        let rewritten = self.rewrite_unit_expr(unit_raw, span);
+                        out.push_str(&raw[i..angle_pos]);
+                        out.push('<');
+                        out.push_str(&rewritten);
+                        out.push('>');
+                        i = j + 1;
+                    }
+                }
+                continue;
+            }
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                let token = &raw[start..i];
+                let segs: Vec<&str> = token.split('.').collect();
+                let is_region_agg_call = segs.len() >= 2
+                    && matches!(
+                        segs[segs.len() - 1],
+                        "Sum" | "Min" | "Max" | "Avg" | "Count"
+                    );
+                if segs.is_empty()
+                    || locals.contains(segs[0])
+                    || is_builtin_value_name(segs[0])
+                    || matches!(segs[0], "self" | "result" | "old")
+                {
+                    out.push_str(token);
+                } else {
+                    let mut replaced = None;
+                    if segs.len() >= 2 {
+                        for k in (1..segs.len()).rev() {
+                            let prefix = segs[..k].join(".");
+                            if self.is_qualifier_prefix(&prefix, segs[k], k) {
+                                if let Some(res) = self.resolve_qualified(
+                                    &prefix,
+                                    segs[k],
+                                    LookupContext::Value,
+                                    span,
+                                ) {
+                                    let rebuilt = if k + 1 < segs.len() {
+                                        format!("{res}.{}", segs[k + 1..].join("."))
+                                    } else {
+                                        res
+                                    };
+                                    replaced = Some(rebuilt);
+                                    break;
+                                }
+                            }
+                        }
+                        if replaced.is_none() && self.index.multi_module {
+                            self.report_unimported_field_prefix(&segs, span);
+                        }
+                    }
+                    if let Some(rep) = replaced {
+                        out.push_str(&rep);
+                    } else {
+                        let head = self.resolve_unqualified(segs[0], LookupContext::Value, span);
+                        if segs.len() > 1 {
+                            out.push_str(&head);
+                            out.push('.');
+                            out.push_str(&segs[1..].join("."));
+                        } else {
+                            out.push_str(&head);
+                        }
+                    }
+                }
+                // Preserve column name arguments inside `r.Sum(ColumnName)` verbatim so
+                // column names are never mistaken for top-level module symbols.
+                if is_region_agg_call {
+                    let ws_start = i;
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == b'(' {
+                        let mut j = i + 1;
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        let col_start = j;
+                        while j < bytes.len()
+                            && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')
+                        {
+                            j += 1;
+                        }
+                        let col_end = j;
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if col_end > col_start && j < bytes.len() && bytes[j] == b')' {
+                            out.push_str(&raw[ws_start..=j]);
+                            i = j + 1;
+                        } else {
+                            i = ws_start;
+                        }
+                    } else {
+                        i = ws_start;
+                    }
+                }
+                continue;
+            }
+            let ch = raw[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    fn report_unimported_field_prefix(&mut self, segs: &[&str], span: Span) {
+        for k in (1..segs.len()).rev() {
+            let prefix = segs[..k].join(".");
+            if let Some(&other_idx) = self.index.ns_to_idx.get(&prefix) {
+                if other_idx != self.scope.mod_idx && !self.scope.imported_mods.contains(&other_idx)
+                {
+                    let other_ns = &self.index.namespaces[other_idx];
+                    self.diags.error(
+                        "DK-E301",
+                        "import",
+                        format!(
+                            "module `{other_ns}` is not imported in `{}`; add `using {other_ns};`",
+                            self.cur_ns()
+                        ),
+                        span,
+                    );
+                    return;
+                }
+            }
+        }
+        if segs.len() >= 2
+            && self.lookup_accessible_non_unit_sym(segs[0]).is_none()
+            && !self.index.all_by_name.contains_key(segs[0])
+        {
+            if let Some(mods) = self.index.short_to_mods.get(segs[0]) {
+                if let Some(&other_idx) = mods.iter().find(|&&idx| {
+                    idx != self.scope.mod_idx
+                        && !self.scope.imported_mods.contains(&idx)
+                        && self.index.module_decls[idx].contains_key(segs[1])
+                }) {
+                    let other_ns = &self.index.namespaces[other_idx];
+                    self.diags.error(
+                        "DK-E301",
+                        "import",
+                        format!(
+                            "module `{other_ns}` is not imported in `{}`; add `using {other_ns};`",
+                            self.cur_ns()
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
+    }
+
+    fn rewrite_type_ref(&mut self, ty: &TypeRef, tparams: &BTreeSet<String>) -> TypeRef {
+        let mut out = ty.clone();
+        if ty.name == "fn" {
+            if let Some((params, ret)) = ty.split_fn_sig() {
+                let new_params: Vec<String> = params
+                    .iter()
+                    .map(|p| self.rewrite_type_str(p, tparams, ty.span))
+                    .collect();
+                let new_ret = self.rewrite_type_str(&ret, tparams, ty.span);
+                let new_sig = format!("({}) -> {new_ret}", new_params.join(", "));
+                if out.unit.as_deref() != Some(new_sig.as_str()) {
+                    self.changed = true;
+                }
+                out.unit = Some(new_sig);
+            }
+        } else if ty.name == "f32" || ty.name == "f64" {
+            if let Some(u) = &ty.unit {
+                let rewritten = self.rewrite_unit_expr(u, ty.span);
+                if rewritten != *u {
+                    self.changed = true;
+                }
+                out.unit = Some(rewritten);
+            }
+        } else {
+            if !tparams.contains(&ty.name) && !is_builtin_type_or_container(&ty.name) {
+                let resolved =
+                    self.resolve_dotted_or_simple(&ty.name, LookupContext::Type, ty.span);
+                if resolved != ty.name {
+                    self.changed = true;
+                    out.name = resolved;
+                }
+            }
+            if let Some(args_raw) = &ty.unit {
+                let parts = split_top_level_args(args_raw);
+                let rewritten_parts: Vec<String> = parts
+                    .iter()
+                    .map(|arg| self.rewrite_type_str(arg, tparams, ty.span))
+                    .collect();
+                let joined = rewritten_parts.join(", ");
+                if joined != *args_raw {
+                    self.changed = true;
+                }
+                out.unit = Some(joined);
+            }
+        }
+        if let Some(err) = &ty.error_ty {
+            out.error_ty = Some(Box::new(self.rewrite_type_ref(err, tparams)));
+        }
+        out
+    }
+
+    fn rewrite_type_str(&mut self, raw: &str, tparams: &BTreeSet<String>, span: Span) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if trimmed.starts_with('-') || trimmed.as_bytes()[0].is_ascii_digit() {
+            return trimmed.to_string();
+        }
+        if let Some((ok_part, err_part)) = split_top_level_bang(trimmed) {
+            let ok_r = self.rewrite_type_str(ok_part, tparams, span);
+            let err_r = self.rewrite_type_str(err_part, tparams, span);
+            return format!("{ok_r} ! {err_r}");
+        }
+        let (core, is_opt) = match trimmed.strip_suffix('?') {
+            Some(inner) => (inner.trim(), true),
+            None => (trimmed, false),
+        };
+        if let Some(rest) = core.strip_prefix("fn") {
+            let rest = rest.trim();
+            if rest.starts_with('(') {
+                let dummy = TypeRef {
+                    name: "fn".to_string(),
+                    unit: Some(rest.to_string()),
+                    optional: is_opt,
+                    error_ty: None,
+                    span,
+                };
+                return self.rewrite_type_ref(&dummy, tparams).format_dekker();
+            }
+        }
+        if let Some(lt_idx) = core.find('<') {
+            if core.ends_with('>') {
+                let base = core[..lt_idx].trim();
+                let inner = &core[lt_idx + 1..core.len() - 1];
+                let mut rebuilt = if base == "f32" || base == "f64" {
+                    let u = self.rewrite_unit_expr(inner, span);
+                    format!("{base}<{u}>")
+                } else {
+                    let base_resolved =
+                        if tparams.contains(base) || is_builtin_type_or_container(base) {
+                            base.to_string()
+                        } else {
+                            self.resolve_dotted_or_simple(base, LookupContext::Type, span)
+                        };
+                    let args: Vec<String> = split_top_level_args(inner)
+                        .iter()
+                        .map(|a| self.rewrite_type_str(a, tparams, span))
+                        .collect();
+                    format!("{base_resolved}<{}>", args.join(", "))
+                };
+                if is_opt {
+                    rebuilt.push('?');
+                }
+                if rebuilt != trimmed {
+                    self.changed = true;
+                }
+                return rebuilt;
+            }
+        }
+        if tparams.contains(core) || is_builtin_type_or_container(core) {
+            return trimmed.to_string();
+        }
+        let resolved = self.resolve_dotted_or_simple(core, LookupContext::TypeOrConst, span);
+        let mut rebuilt = resolved;
+        if is_opt {
+            rebuilt.push('?');
+        }
+        if rebuilt != trimmed {
+            self.changed = true;
+        }
+        rebuilt
+    }
+
+    fn rewrite_unit_expr(&mut self, raw: &str, span: Span) -> String {
+        let bytes = raw.as_bytes();
+        let mut out = String::with_capacity(raw.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                let tok = &raw[start..i];
+                let resolved = self.resolve_dotted_or_simple(tok, LookupContext::Unit, span);
+                if resolved != tok {
+                    self.changed = true;
+                }
+                out.push_str(&resolved);
+            } else {
+                let ch = raw[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out
+    }
+
+    fn resolve_dotted_or_simple(&mut self, name: &str, ctx: LookupContext, span: Span) -> String {
+        if let Some(dot_idx) = name.rfind('.') {
+            let qual = &name[..dot_idx];
+            let sym = &name[dot_idx + 1..];
+            if let Some(res) = self.resolve_qualified(qual, sym, ctx, span) {
+                if res != name {
+                    self.changed = true;
+                }
+                return res;
+            }
+            if self.index.multi_module {
+                self.diags.error(
+                    ctx.missing_code(),
+                    "import",
+                    format!(
+                        "unknown module qualifier `{qual}` in `{name}` inside module `{}`",
+                        self.cur_ns()
+                    ),
+                    span,
+                );
+            }
+            return name.to_string();
+        }
+        self.resolve_unqualified(name, ctx, span)
+    }
+
+    fn resolve_qualified(
+        &mut self,
+        qual: &str,
+        sym: &str,
+        ctx: LookupContext,
+        span: Span,
+    ) -> Option<String> {
+        let target = self.scope.qualifiers.get(qual).cloned();
+        match target {
+            Some(QualifierTarget::Unique(target_idx)) => {
+                let target_ns = self.index.namespaces[target_idx].clone();
+                let entry = self
+                    .index
+                    .decls_for(target_idx, ctx)
+                    .get(sym)
+                    .filter(|e| ctx.matches_kind(e.kind))
+                    .cloned();
+                match entry {
+                    Some(e) => {
+                        if target_idx != self.scope.mod_idx && !e.is_pub {
+                            self.diags.error(
+                                "DK-E313",
+                                "visibility",
+                                format!(
+                                    "`{sym}` in module `{target_ns}` is private; mark it `pub` to access it from `{}`",
+                                    self.cur_ns()
+                                ),
+                                span,
+                            );
+                        }
+                        Some(e.merged_name)
+                    }
+                    None => {
+                        self.diags.error(
+                            ctx.missing_code(),
+                            "visibility",
+                            format!("no item `{sym}` found in module `{target_ns}`"),
+                            span,
+                        );
+                        Some(sym.to_string())
+                    }
+                }
+            }
+            Some(QualifierTarget::Ambiguous(mods)) => {
+                let names: Vec<&str> = mods
+                    .iter()
+                    .map(|&idx| self.index.namespaces[idx].as_str())
+                    .collect();
+                self.diags.error(
+                    "DK-E313",
+                    "visibility",
+                    format!(
+                        "ambiguous module qualifier `{qual}` matches multiple imported modules ({}); use a full namespace path or `using ... as Alias;`",
+                        names.join(", ")
+                    ),
+                    span,
+                );
+                Some(sym.to_string())
+            }
+            None => {
+                if self.index.multi_module {
+                    if let Some(&other_idx) = self.index.ns_to_idx.get(qual) {
+                        let other_ns = &self.index.namespaces[other_idx];
+                        self.diags.error(
+                            ctx.missing_code(),
+                            "import",
+                            format!(
+                                "module `{other_ns}` is not imported in `{}`; add `using {other_ns};`",
+                                self.cur_ns()
+                            ),
+                            span,
+                        );
+                        return Some(sym.to_string());
+                    }
+                    if let Some(mods) = self.index.short_to_mods.get(qual) {
+                        if let Some(&other_idx) = mods.iter().find(|&&i| {
+                            i != self.scope.mod_idx
+                                && !self.scope.imported_mods.contains(&i)
+                                && self.index.decls_for(i, ctx).contains_key(sym)
+                        }) {
+                            let other_ns = &self.index.namespaces[other_idx];
+                            self.diags.error(
+                                ctx.missing_code(),
+                                "import",
+                                format!(
+                                    "module `{other_ns}` is not imported in `{}`; add `using {other_ns};`",
+                                    self.cur_ns()
+                                ),
+                                span,
+                            );
+                            return Some(sym.to_string());
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn resolve_unqualified(&mut self, sym: &str, ctx: LookupContext, span: Span) -> String {
+        if let Some(entry) = self
+            .index
+            .decls_for(self.scope.mod_idx, ctx)
+            .get(sym)
+            .filter(|e| ctx.matches_kind(e.kind))
+        {
+            return entry.merged_name.clone();
+        }
+        match ctx {
+            LookupContext::Type if is_builtin_type_or_container(sym) => return sym.to_string(),
+            LookupContext::TypeOrConst
+                if is_builtin_type_or_container(sym) || is_builtin_value_name(sym) =>
+            {
+                return sym.to_string();
+            }
+            LookupContext::Value if is_builtin_value_name(sym) => return sym.to_string(),
+            _ => {}
+        }
+        if !self.index.multi_module {
+            return sym.to_string();
+        }
+        let mut pub_hits: Vec<DeclEntry> = Vec::new();
+        let mut priv_hits: Vec<DeclEntry> = Vec::new();
+        for &imp_idx in &self.scope.imported_mods {
+            if let Some(entry) = self
+                .index
+                .decls_for(imp_idx, ctx)
+                .get(sym)
+                .filter(|e| ctx.matches_kind(e.kind))
+            {
+                if entry.is_pub {
+                    pub_hits.push(entry.clone());
+                } else {
+                    priv_hits.push(entry.clone());
+                }
+            }
+        }
+        if pub_hits.len() == 1 {
+            return pub_hits[0].merged_name.clone();
+        }
+        if pub_hits.len() > 1 {
+            let mods: Vec<String> = pub_hits
+                .iter()
+                .map(|e| {
+                    let ns = &self.index.namespaces[e.mod_idx];
+                    format!("`{ns}`")
+                })
+                .collect();
+            self.diags.error(
+                "DK-E313",
+                "visibility",
+                format!(
+                    "ambiguous unqualified reference `{sym}` matches `pub` declarations in multiple imported modules ({}); qualify as `Mod.{sym}`",
+                    mods.join(", ")
+                ),
+                span,
+            );
+            return sym.to_string();
+        }
+        if !priv_hits.is_empty() {
+            let target_ns = &self.index.namespaces[priv_hits[0].mod_idx];
+            self.diags.error(
+                "DK-E313",
+                "visibility",
+                format!(
+                    "`{sym}` in module `{target_ns}` is private; mark it `pub` to access it from `{}`",
+                    self.cur_ns()
+                ),
+                span,
+            );
+            return sym.to_string();
+        }
+        if let Some(mods) = self.index.all_for(ctx).get(sym) {
+            let unimported: Vec<&DeclEntry> = mods
+                .iter()
+                .filter(|&&i| i != self.scope.mod_idx && !self.scope.imported_mods.contains(&i))
+                .filter_map(|&i| {
+                    self.index
+                        .decls_for(i, ctx)
+                        .get(sym)
+                        .filter(|e| ctx.matches_kind(e.kind))
+                })
+                .collect();
+            if let Some(first) = unimported.first() {
+                let other_ns = &self.index.namespaces[first.mod_idx];
+                if first.is_pub {
+                    self.diags.error(
+                        ctx.missing_code(),
+                        "import",
+                        format!(
+                            "`{sym}` is declared in module `{other_ns}`, which is not imported in `{}`; add `using {other_ns};`",
+                            self.cur_ns()
+                        ),
+                        span,
+                    );
+                } else {
+                    self.diags.error(
+                        "DK-E313",
+                        "visibility",
+                        format!(
+                            "`{sym}` is private in un-imported module `{other_ns}`; mark it `pub` and add `using {other_ns};`"
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
+        sym.to_string()
+    }
+
+    fn is_qualifier_prefix(&self, prefix: &str, next_seg: &str, prefix_len: usize) -> bool {
+        let Some(target) = self.scope.qualifiers.get(prefix) else {
+            return false;
+        };
+        if prefix_len >= 2 {
+            return true;
+        }
+        let accessible_sym = self.lookup_accessible_non_unit_sym(prefix);
+        if let Some(sym_entry) = accessible_sym {
+            match sym_entry.kind {
+                ItemKind::Region if next_seg == "Init" => return false,
+                ItemKind::Enum | ItemKind::VariantTag
+                    if sym_entry.enum_variants.contains(next_seg) =>
+                {
+                    return false;
+                }
+                ItemKind::Struct if matches!(next_seg, "TryDecode" | "Encode") => return false,
+                _ => {}
+            }
+            if let QualifierTarget::Unique(target_idx) = target {
+                if !self.index.module_decls[*target_idx].contains_key(next_seg) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn lookup_accessible_non_unit_sym(&self, name: &str) -> Option<&DeclEntry> {
+        if let Some(e) = self.index.module_decls[self.scope.mod_idx].get(name) {
+            return Some(e);
+        }
+        let mut found = None;
+        for &imp_idx in &self.scope.imported_mods {
+            if let Some(e) = self.index.module_decls[imp_idx]
+                .get(name)
+                .filter(|e| e.is_pub)
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(e);
+            }
+        }
+        found
+    }
+
+    fn intern(&mut self, s: &str) -> SymId {
+        self.dst_arena.text.intern(s)
+    }
+
+    fn copy_sym(&mut self, sym: SymId) -> SymId {
+        let s = self.src.arena.text.resolve(sym);
+        self.dst_arena.text.intern(s)
+    }
+
+    fn rewrite_stmt_block(
+        &mut self,
+        stmts: &[StmtId],
+        locals: &mut BTreeSet<String>,
+        tparams: &BTreeSet<String>,
+    ) -> Vec<StmtId> {
+        let mut out = Vec::with_capacity(stmts.len());
+        for &sid in stmts {
+            out.push(self.rewrite_stmt(sid, locals, tparams));
+        }
+        out
+    }
+
+    fn rewrite_stmt(
+        &mut self,
+        stmt_id: StmtId,
+        locals: &mut BTreeSet<String>,
+        tparams: &BTreeSet<String>,
+    ) -> StmtId {
+        let span = self.src.arena.stmt_span(stmt_id);
+        let is_const = self.src.arena.const_stmts.contains(&stmt_id);
+        let is_comptime_if = self.src.arena.comptime_if_stmts.contains(&stmt_id);
+        let mapped = match self.src.arena.stmt(stmt_id) {
+            Stmt::VarDecl {
+                is_using,
+                ty,
+                name,
+                init,
+            } => {
+                let new_ty = ty.as_ref().map(|t| self.rewrite_type_ref(t, tparams));
+                let new_init = self.rewrite_expr(*init, locals, tparams);
+                let var_name = self.src.arena.text.resolve(*name).to_string();
+                let new_name = self.intern(&var_name);
+                locals.insert(var_name);
+                Stmt::VarDecl {
+                    is_using: *is_using,
+                    ty: new_ty,
+                    name: new_name,
+                    init: new_init,
+                }
+            }
+            Stmt::Assign { target, op, value } => {
+                let new_target = self.rewrite_expr(*target, locals, tparams);
+                let new_value = self.rewrite_expr(*value, locals, tparams);
+                Stmt::Assign {
+                    target: new_target,
+                    op: *op,
+                    value: new_value,
+                }
+            }
+            Stmt::ExprStmt(e) => Stmt::ExprStmt(self.rewrite_expr(*e, locals, tparams)),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let mut cond_locals = locals.clone();
+                let mut out_vars = Vec::new();
+                collect_out_vars(*cond, &self.src.arena, &mut out_vars);
+                let new_cond = self.rewrite_expr(*cond, &mut cond_locals, tparams);
+                for ov in &out_vars {
+                    locals.insert(ov.clone());
+                }
+                let mut then_locals = cond_locals;
+                let new_then = self.rewrite_stmt_block(then_body, &mut then_locals, tparams);
+                let mut else_locals = locals.clone();
+                let new_else = self.rewrite_stmt_block(else_body, &mut else_locals, tparams);
+                Stmt::If {
+                    cond: new_cond,
+                    then_body: new_then,
+                    else_body: new_else,
+                }
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                let new_scrut = self.rewrite_expr(*scrutinee, locals, tparams);
+                let new_arms = arms
+                    .iter()
+                    .map(|a| {
+                        let mut arm_locals = locals.clone();
+                        let pattern =
+                            self.rewrite_switch_pattern(&a.pattern, &mut arm_locals, tparams);
+                        let body = self.rewrite_stmt_block(&a.body, &mut arm_locals, tparams);
+                        SwitchArm {
+                            pattern,
+                            body,
+                            span: a.span,
+                        }
+                    })
+                    .collect();
+                Stmt::Switch {
+                    scrutinee: new_scrut,
+                    arms: new_arms,
+                }
+            }
+            Stmt::While { cond, body } => {
+                let mut loop_locals = locals.clone();
+                let new_cond = self.rewrite_expr(*cond, &mut loop_locals, tparams);
+                let new_body = self.rewrite_stmt_block(body, &mut loop_locals, tparams);
+                Stmt::While {
+                    cond: new_cond,
+                    body: new_body,
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let mut loop_locals = locals.clone();
+                let new_init = init.map(|s| self.rewrite_stmt(s, &mut loop_locals, tparams));
+                let new_cond = cond.map(|e| self.rewrite_expr(e, &mut loop_locals, tparams));
+                let new_step = step.map(|s| self.rewrite_stmt(s, &mut loop_locals, tparams));
+                let new_body = self.rewrite_stmt_block(body, &mut loop_locals, tparams);
+                Stmt::For {
+                    init: new_init,
+                    cond: new_cond,
+                    step: new_step,
+                    body: new_body,
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let new_start = self.rewrite_expr(*start, locals, tparams);
+                let new_end = self.rewrite_expr(*end, locals, tparams);
+                let var_name = self.src.arena.text.resolve(*var).to_string();
+                let new_var = self.intern(&var_name);
+                let mut loop_locals = locals.clone();
+                loop_locals.insert(var_name);
+                let new_body = self.rewrite_stmt_block(body, &mut loop_locals, tparams);
+                Stmt::ForRange {
+                    var: new_var,
+                    start: new_start,
+                    end: new_end,
+                    body: new_body,
+                }
+            }
+            Stmt::Defer { body } => {
+                let mut defer_locals = locals.clone();
+                Stmt::Defer {
+                    body: self.rewrite_stmt_block(body, &mut defer_locals, tparams),
+                }
+            }
+            Stmt::Break => Stmt::Break,
+            Stmt::Continue => Stmt::Continue,
+            Stmt::Parallel(body) => {
+                let mut par_locals = locals.clone();
+                Stmt::Parallel(self.rewrite_stmt_block(body, &mut par_locals, tparams))
+            }
+            Stmt::Foreach {
+                parallel,
+                var,
+                region_expr,
+                body,
+            } => {
+                let new_reg = self.rewrite_expr(*region_expr, locals, tparams);
+                let var_name = self.src.arena.text.resolve(*var).to_string();
+                let new_var = self.intern(&var_name);
+                let mut loop_locals = locals.clone();
+                loop_locals.insert(var_name);
+                let new_body = self.rewrite_stmt_block(body, &mut loop_locals, tparams);
+                Stmt::Foreach {
+                    parallel: *parallel,
+                    var: new_var,
+                    region_expr: new_reg,
+                    body: new_body,
+                }
+            }
+            Stmt::Return(opt) => Stmt::Return(opt.map(|e| self.rewrite_expr(e, locals, tparams))),
+        };
+        let new_id = self.dst_arena.alloc_stmt(mapped, span);
+        if is_const {
+            self.dst_arena.const_stmts.insert(new_id);
+        }
+        if is_comptime_if {
+            self.dst_arena.comptime_if_stmts.insert(new_id);
+        }
+        new_id
+    }
+
+    fn rewrite_switch_pattern(
+        &mut self,
+        pat: &SwitchPattern,
+        arm_locals: &mut BTreeSet<String>,
+        tparams: &BTreeSet<String>,
+    ) -> SwitchPattern {
+        match pat {
+            SwitchPattern::Expr(e) => {
+                SwitchPattern::Expr(self.rewrite_expr(*e, arm_locals, tparams))
+            }
+            SwitchPattern::Ok(b) => SwitchPattern::Ok(b.map(|s| {
+                let name = self.src.arena.text.resolve(s).to_string();
+                arm_locals.insert(name.clone());
+                self.intern(&name)
+            })),
+            SwitchPattern::Err(b) => SwitchPattern::Err(b.map(|s| {
+                let name = self.src.arena.text.resolve(s).to_string();
+                arm_locals.insert(name.clone());
+                self.intern(&name)
+            })),
+            SwitchPattern::Some(b) => SwitchPattern::Some(b.map(|s| {
+                let name = self.src.arena.text.resolve(s).to_string();
+                arm_locals.insert(name.clone());
+                self.intern(&name)
+            })),
+            SwitchPattern::None => SwitchPattern::None,
+            SwitchPattern::Default => SwitchPattern::Default,
+        }
+    }
+
+    fn rewrite_expr(
+        &mut self,
+        expr_id: ExprId,
+        locals: &mut BTreeSet<String>,
+        tparams: &BTreeSet<String>,
+    ) -> ExprId {
+        let span = self.src.arena.expr_span(expr_id);
+        let mapped = match self.src.arena.expr(expr_id) {
+            Expr::IntLit(s) => Expr::IntLit(s.clone()),
+            Expr::FloatLit(s) => {
+                if let Some(lt) = s.find('<') {
+                    if s.ends_with('>') {
+                        let unit_raw = &s[lt + 1..s.len() - 1];
+                        let rewritten = self.rewrite_unit_expr(unit_raw, span);
+                        if rewritten != unit_raw {
+                            self.changed = true;
+                        }
+                        Expr::FloatLit(format!("{}<{rewritten}>", &s[..lt]))
+                    } else {
+                        Expr::FloatLit(s.clone())
+                    }
+                } else {
+                    Expr::FloatLit(s.clone())
+                }
+            }
+            Expr::StrLit(s) => Expr::StrLit(s.clone()),
+            Expr::InterpStr(parts) => Expr::InterpStr(
+                parts
+                    .iter()
+                    .map(|p| match p {
+                        InterpPart::Literal(s) => InterpPart::Literal(s.clone()),
+                        InterpPart::Expr(e) => {
+                            InterpPart::Expr(self.rewrite_expr(*e, locals, tparams))
+                        }
+                    })
+                    .collect(),
+            ),
+            Expr::CharLit(v, raw) => Expr::CharLit(*v, raw.clone()),
+            Expr::BoolLit(b) => Expr::BoolLit(*b),
+            Expr::NoneLit => Expr::NoneLit,
+            Expr::Ident(sym) => {
+                let name = self.src.arena.text.resolve(*sym);
+                if locals.contains(name) || tparams.contains(name) {
+                    Expr::Ident(self.intern(name))
+                } else {
+                    let resolved = self.resolve_unqualified(name, LookupContext::Value, span);
+                    if resolved != name {
+                        self.changed = true;
+                    }
+                    Expr::Ident(self.intern(&resolved))
+                }
+            }
+            Expr::GenericInst { name, type_args } => {
+                let raw_name = self.src.arena.text.resolve(*name);
+                let resolved_name =
+                    self.resolve_dotted_or_simple(raw_name, LookupContext::Value, span);
+                if resolved_name != raw_name {
+                    self.changed = true;
+                }
+                let new_args = type_args
+                    .iter()
+                    .map(|a| self.rewrite_type_str(a, tparams, span))
+                    .collect();
+                Expr::GenericInst {
+                    name: self.intern(&resolved_name),
+                    type_args: new_args,
+                }
+            }
+            Expr::Field { base, field } => {
+                if let Some((segs, spans)) = flatten_field_chain(&self.src.arena, expr_id) {
+                    if !locals.contains(&segs[0])
+                        && !tparams.contains(&segs[0])
+                        && !is_builtin_value_name(&segs[0])
+                    {
+                        for k in (1..segs.len()).rev() {
+                            let prefix = segs[..k].join(".");
+                            if self.is_qualifier_prefix(&prefix, &segs[k], k) {
+                                if let Some(resolved) = self.resolve_qualified(
+                                    &prefix,
+                                    &segs[k],
+                                    LookupContext::Value,
+                                    spans[k],
+                                ) {
+                                    self.changed = true;
+                                    let resolved_sym = self.intern(&resolved);
+                                    let mut cur = self
+                                        .dst_arena
+                                        .alloc_expr(Expr::Ident(resolved_sym), spans[k]);
+                                    for idx in (k + 1)..segs.len() {
+                                        let fsym = self.intern(&segs[idx]);
+                                        cur = self.dst_arena.alloc_expr(
+                                            Expr::Field {
+                                                base: cur,
+                                                field: fsym,
+                                            },
+                                            spans[idx],
+                                        );
+                                    }
+                                    return cur;
+                                }
+                            }
+                        }
+                        if self.index.multi_module {
+                            let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+                            self.report_unimported_field_prefix(&seg_refs, spans[1]);
+                        }
+                    }
+                }
+                let new_base = self.rewrite_expr(*base, locals, tparams);
+                let new_field = self.copy_sym(*field);
+                Expr::Field {
+                    base: new_base,
+                    field: new_field,
+                }
+            }
+            Expr::NumericConversion {
+                receiver,
+                method,
+                target,
+            } => Expr::NumericConversion {
+                receiver: self.rewrite_expr(*receiver, locals, tparams),
+                method: self.copy_sym(*method),
+                target: self.copy_sym(*target),
+            },
+            Expr::BitIndex { base, bit } => Expr::BitIndex {
+                base: self.rewrite_expr(*base, locals, tparams),
+                bit: self.rewrite_expr(*bit, locals, tparams),
+            },
+            Expr::BitSlice { base, hi, lo } => Expr::BitSlice {
+                base: self.rewrite_expr(*base, locals, tparams),
+                hi: self.rewrite_expr(*hi, locals, tparams),
+                lo: self.rewrite_expr(*lo, locals, tparams),
+            },
+            Expr::Grouped(inner) => Expr::Grouped(self.rewrite_expr(*inner, locals, tparams)),
+            Expr::Unary { op, rhs } => Expr::Unary {
+                op: *op,
+                rhs: self.rewrite_expr(*rhs, locals, tparams),
+            },
+            Expr::Binary { op, lhs, rhs } => {
+                let new_lhs = self.rewrite_expr(*lhs, locals, tparams);
+                let new_rhs = self.rewrite_expr(*rhs, locals, tparams);
+                Expr::Binary {
+                    op: *op,
+                    lhs: new_lhs,
+                    rhs: new_rhs,
+                }
+            }
+            Expr::Call { callee, args } => {
+                let new_callee = self.rewrite_expr(*callee, locals, tparams);
+                let new_args = args
+                    .iter()
+                    .map(|&a| self.rewrite_expr(a, locals, tparams))
+                    .collect();
+                Expr::Call {
+                    callee: new_callee,
+                    args: new_args,
+                }
+            }
+            Expr::StructLit {
+                ty_name,
+                type_args,
+                fields,
+                has_default_rest,
+            } => {
+                let new_ty = ty_name.map(|s| {
+                    let raw = self.src.arena.text.resolve(s);
+                    let resolved = if tparams.contains(raw) {
+                        raw.to_string()
+                    } else {
+                        self.resolve_dotted_or_simple(raw, LookupContext::Type, span)
+                    };
+                    if resolved != raw {
+                        self.changed = true;
+                    }
+                    self.intern(&resolved)
+                });
+                let new_args = type_args
+                    .iter()
+                    .map(|a| self.rewrite_type_str(a, tparams, span))
+                    .collect();
+                let new_fields = fields
+                    .iter()
+                    .map(|&(f, v)| (self.copy_sym(f), self.rewrite_expr(v, locals, tparams)))
+                    .collect();
+                Expr::StructLit {
+                    ty_name: new_ty,
+                    type_args: new_args,
+                    fields: new_fields,
+                    has_default_rest: *has_default_rest,
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                let new_scrut = self.rewrite_expr(*scrutinee, locals, tparams);
+                let new_arms = arms
+                    .iter()
+                    .map(|a| {
+                        let mut arm_locals = locals.clone();
+                        let pattern =
+                            self.rewrite_switch_pattern(&a.pattern, &mut arm_locals, tparams);
+                        let value = self.rewrite_expr(a.value, &mut arm_locals, tparams);
+                        SwitchExprArm {
+                            pattern,
+                            value,
+                            span: a.span,
+                        }
+                    })
+                    .collect();
+                Expr::Switch {
+                    scrutinee: new_scrut,
+                    arms: new_arms,
+                }
+            }
+            Expr::Try(inner) => Expr::Try(self.rewrite_expr(*inner, locals, tparams)),
+            Expr::OutVar(sym) => {
+                let name = self.src.arena.text.resolve(*sym).to_string();
+                locals.insert(name.clone());
+                Expr::OutVar(self.intern(&name))
+            }
+            Expr::IsPattern {
+                scrutinee,
+                kind,
+                binding,
+            } => {
+                let new_scrut = self.rewrite_expr(*scrutinee, locals, tparams);
+                let new_bind = binding.map(|b| {
+                    let name = self.src.arena.text.resolve(b).to_string();
+                    locals.insert(name.clone());
+                    self.intern(&name)
+                });
+                Expr::IsPattern {
+                    scrutinee: new_scrut,
+                    kind: *kind,
+                    binding: new_bind,
+                }
+            }
+            Expr::Query { source, stages } => {
+                let new_src = self.rewrite_expr(*source, locals, tparams);
+                let new_stages = stages
+                    .iter()
+                    .map(|st| {
+                        let p_name = self.src.arena.text.resolve(st.lambda_param).to_string();
+                        let new_param = self.intern(&p_name);
+                        let mut stage_locals = locals.clone();
+                        stage_locals.insert(p_name);
+                        let new_body =
+                            self.rewrite_expr(st.lambda_body, &mut stage_locals, tparams);
+                        QueryStage {
+                            op: st.op.clone(),
+                            lambda_param: new_param,
+                            lambda_body: new_body,
+                            span: st.span,
+                        }
+                    })
+                    .collect();
+                Expr::Query {
+                    source: new_src,
+                    stages: new_stages,
+                }
+            }
+            Expr::Lambda { params, body } => {
+                let mut lam_locals = locals.clone();
+                let new_params = params
+                    .iter()
+                    .map(|lp| {
+                        let new_ty = lp.ty.as_ref().map(|t| self.rewrite_type_ref(t, tparams));
+                        let pname = self.src.arena.text.resolve(lp.name).to_string();
+                        lam_locals.insert(pname.clone());
+                        LambdaParam {
+                            ty: new_ty,
+                            name: self.intern(&pname),
+                            span: lp.span,
+                        }
+                    })
+                    .collect();
+                let new_body = match body {
+                    LambdaBody::Expr(e) => {
+                        LambdaBody::Expr(self.rewrite_expr(*e, &mut lam_locals, tparams))
+                    }
+                    LambdaBody::Block(stmts) => {
+                        LambdaBody::Block(self.rewrite_stmt_block(stmts, &mut lam_locals, tparams))
+                    }
+                };
+                Expr::Lambda {
+                    params: new_params,
+                    body: new_body,
+                }
+            }
+            Expr::OkVal(opt) => Expr::OkVal(opt.map(|e| self.rewrite_expr(e, locals, tparams))),
+            Expr::ErrVal(e) => Expr::ErrVal(self.rewrite_expr(*e, locals, tparams)),
+        };
+        self.dst_arena.alloc_expr(mapped, span)
+    }
+}
+
+fn collect_generic_param_names(params: &[GenericParam]) -> BTreeSet<String> {
+    params.iter().map(|p| p.name().to_string()).collect()
+}
+
+fn flatten_field_chain(arena: &AstArena, expr_id: ExprId) -> Option<(Vec<String>, Vec<Span>)> {
+    match arena.expr(expr_id) {
+        Expr::Field { base, field } => {
+            let (mut segs, mut spans) = flatten_field_chain(arena, *base)?;
+            segs.push(arena.text.resolve(*field).to_string());
+            spans.push(arena.expr_span(expr_id));
+            Some((segs, spans))
+        }
+        Expr::Ident(sym) => Some((
+            vec![arena.text.resolve(*sym).to_string()],
+            vec![arena.expr_span(expr_id)],
+        )),
+        _ => None,
+    }
+}
+
+fn collect_out_vars(expr_id: ExprId, arena: &AstArena, out: &mut Vec<String>) {
+    match arena.expr(expr_id) {
+        Expr::OutVar(sym) => out.push(arena.text.resolve(*sym).to_string()),
+        Expr::Grouped(inner)
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::Try(inner)
+        | Expr::OkVal(Some(inner))
+        | Expr::ErrVal(inner)
+        | Expr::IsPattern {
+            scrutinee: inner, ..
+        }
+        | Expr::Field { base: inner, .. }
+        | Expr::NumericConversion {
+            receiver: inner, ..
+        } => collect_out_vars(*inner, arena, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_out_vars(*lhs, arena, out);
+            collect_out_vars(*rhs, arena, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_out_vars(*callee, arena, out);
+            for &a in args {
+                collect_out_vars(a, arena, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn split_top_level_args(raw: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut angle: u32 = 0;
+    let mut paren: u32 = 0;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                angle += 1;
+                cur.push(ch);
+            }
+            '>' => {
+                angle = angle.saturating_sub(1);
+                cur.push(ch);
+            }
+            '(' => {
+                paren += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                paren = paren.saturating_sub(1);
+                cur.push(ch);
+            }
+            ',' if angle == 0 && paren == 0 => {
+                let t = cur.trim();
+                if !t.is_empty() {
+                    parts.push(t.to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let tail = cur.trim();
+    if !tail.is_empty() {
+        parts.push(tail.to_string());
+    }
+    parts
+}
+
+fn split_top_level_bang(raw: &str) -> Option<(&str, &str)> {
+    let mut angle: u32 = 0;
+    let mut paren: u32 = 0;
+    for (i, ch) in raw.char_indices() {
+        match ch {
+            '<' => angle += 1,
+            '>' => angle = angle.saturating_sub(1),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '!' if angle == 0 && paren == 0 => {
+                return Some((raw[..i].trim(), raw[i + 1..].trim()));
+            }
+            _ => {}
+        }
+    }
+    None
+}

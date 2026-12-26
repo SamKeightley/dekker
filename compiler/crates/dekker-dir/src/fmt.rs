@@ -516,23 +516,27 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_unit(&mut self, u: &UnitDecl) {
+        let vis = if u.is_pub { "pub " } else { "" };
         if let Some(expr) = &u.expr {
             let _ = writeln!(
                 self.out,
-                "unit {} = {};",
+                "{}unit {} = {};",
+                vis,
                 u.name,
                 canonicalize_fragment(expr)
             );
         } else {
-            let _ = writeln!(self.out, "unit {};", u.name);
+            let _ = writeln!(self.out, "{}unit {};", vis, u.name);
         }
     }
 
     fn format_const(&mut self, c: &dekker_front::ast::ConstDecl) {
+        let vis = if c.is_pub { "pub " } else { "" };
         let init = format_expr(c.init, &self.module.arena);
         let _ = writeln!(
             self.out,
-            "const {} {} = {};",
+            "{}const {} {} = {};",
+            vis,
             c.ty.format_dekker(),
             c.name,
             init
@@ -541,12 +545,13 @@ impl<'a> Formatter<'a> {
 
     fn format_enum(&mut self, en: &EnumDecl) {
         self.format_attrs_line(&en.attrs, "");
+        let vis = if en.is_pub { "pub " } else { "" };
         let backing = en
             .backing_ty
             .as_ref()
             .map(|b| format!(" : {}", b))
             .unwrap_or_default();
-        let _ = writeln!(self.out, "enum {}{} {{", en.name, backing);
+        let _ = writeln!(self.out, "{}enum {}{} {{", vis, en.name, backing);
         for v in &en.variants {
             if let Some(val) = v.value {
                 let _ = writeln!(self.out, "    {} = {},", v.name, val);
@@ -559,9 +564,10 @@ impl<'a> Formatter<'a> {
 
     fn format_struct(&mut self, st: &StructDecl) {
         self.format_attrs_line(&st.attrs, "");
+        let vis = if st.is_pub { "pub " } else { "" };
         let wire = if st.is_wire { "wire " } else { "" };
         let gp = format_generic_params(&st.generic_params);
-        let _ = writeln!(self.out, "{}struct {}{} {{", wire, st.name, gp);
+        let _ = writeln!(self.out, "{}{}struct {}{} {{", vis, wire, st.name, gp);
         for f in &st.fields {
             let prefix = if f.attrs.is_empty() {
                 String::new()
@@ -581,7 +587,8 @@ impl<'a> Formatter<'a> {
 
     fn format_columns(&mut self, cols: &ColumnsDecl) {
         self.format_attrs_line(&cols.attrs, "");
-        let _ = writeln!(self.out, "columns {} {{", cols.name);
+        let vis = if cols.is_pub { "pub " } else { "" };
+        let _ = writeln!(self.out, "{}columns {} {{", vis, cols.name);
         for c in &cols.columns {
             self.format_column_decl(c, "    ");
         }
@@ -606,7 +613,8 @@ impl<'a> Formatter<'a> {
 
     fn format_interface(&mut self, iface: &InterfaceDecl) {
         self.format_attrs_line(&iface.attrs, "");
-        let _ = writeln!(self.out, "interface {} {{", iface.name);
+        let vis = if iface.is_pub { "pub " } else { "" };
+        let _ = writeln!(self.out, "{}interface {} {{", vis, iface.name);
         for m in &iface.methods {
             let prefix = if m.attrs.is_empty() {
                 String::new()
@@ -676,11 +684,13 @@ impl<'a> Formatter<'a> {
 
     fn format_region(&mut self, r: &RegionDecl) {
         self.format_attrs_line(&r.attrs, "");
+        let vis = if r.is_pub { "pub " } else { "" };
         let prefix = if r.is_variant { "variant " } else { "" };
         let gp = format_generic_params(&r.generic_params);
         let _ = writeln!(
             self.out,
-            "{}region {}{}[{}] {{",
+            "{}{}region {}{}[{}] {{",
+            vis,
             prefix,
             r.name,
             gp,
@@ -721,7 +731,8 @@ impl<'a> Formatter<'a> {
 
     fn format_fn(&mut self, f: &FnDecl, indent: &str) {
         self.format_attrs_line(&f.attrs, indent);
-        let mut head = format!("{}{} {}", indent, f.ret_ty.format_dekker(), f.name);
+        let vis = if f.is_pub { "pub " } else { "" };
+        let mut head = format!("{}{}{} {}", indent, vis, f.ret_ty.format_dekker(), f.name);
         if !f.generic_params.is_empty() {
             head.push_str(&format_generic_params(&f.generic_params));
         } else if !f.type_params.is_empty() {
@@ -813,11 +824,17 @@ impl<'a> Formatter<'a> {
 
     fn format_pipeline(&mut self, pipe: &PipelineDecl) {
         self.format_attrs_line(&pipe.attrs, "");
-        let single = format!("pipeline {}({}) {{", pipe.name, render_params(&pipe.params));
+        let vis = if pipe.is_pub { "pub " } else { "" };
+        let single = format!(
+            "{}pipeline {}({}) {{",
+            vis,
+            pipe.name,
+            render_params(&pipe.params)
+        );
         if single.len() <= MAX_WIDTH || pipe.params.is_empty() {
             let _ = writeln!(self.out, "{}", single);
         } else {
-            let _ = writeln!(self.out, "pipeline {}(", pipe.name);
+            let _ = writeln!(self.out, "{}pipeline {}(", vis, pipe.name);
             for p in &pipe.params {
                 let _ = writeln!(
                     self.out,

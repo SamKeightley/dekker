@@ -14,6 +14,7 @@ pub mod manifest;
 pub mod mono;
 pub(crate) mod scan;
 pub mod sha256;
+pub mod visibility;
 
 pub const AGENT_POLICY_KEYS: &[(&str, &str)] = &[
     ("Environment", "selects the execution environment"),
@@ -189,7 +190,9 @@ pub struct DirModule {
 /// flattening, policy/capability verification, anti-abuse checks, interprocedural
 /// column-effect propagation, `parallel` race verification, and `pipeline` wave scheduling.
 pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
-    let mono_module = mono::monomorphize_module(module, diags);
+    let resolved_single = visibility::resolve_single_module_qualifiers(module, diags);
+    let pre_mono = resolved_single.as_ref().unwrap_or(module);
+    let mono_module = mono::monomorphize_module(pre_mono, diags).or(resolved_single);
     let module = mono_module.as_ref().unwrap_or(module);
     let comptime = check::typecheck_module(module, diags);
     let comptime_branches = &comptime.branches;
@@ -539,17 +542,19 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             check_stmts_camel_case(stmts, &module.arena, comptime_branches, diags);
         }
     }
-    for decl in &module.consts {
-        if !is_canonical_pascal_case(&decl.name) {
-            diags.error(
-                "DK-E012",
-                "naming",
-                format!(
-                    "module constant `{}` must use canonical `PascalCase`",
-                    decl.name
-                ),
-                decl.span,
-            );
+    if !module.visibility_resolved {
+        for decl in &module.consts {
+            if !is_canonical_pascal_case(&decl.name) {
+                diags.error(
+                    "DK-E012",
+                    "naming",
+                    format!(
+                        "module constant `{}` must use canonical `PascalCase`",
+                        decl.name
+                    ),
+                    decl.span,
+                );
+            }
         }
     }
     for pipe in &module.pipelines {
@@ -1397,7 +1402,7 @@ fn is_canonical_camel_case(name: &str) -> bool {
     !name.contains('_')
 }
 
-fn is_canonical_pascal_case(name: &str) -> bool {
+pub(crate) fn is_canonical_pascal_case(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -3637,7 +3642,7 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
 }
 
 fn push_fn_decl(out: &mut String, arena: &AstArena, f: &FnDecl) {
-    out.push_str("fndecl(");
+    let _ = write!(out, "fndecl(pub={}:", u8::from(f.is_pub));
     push_attrs(out, &f.attrs);
     push_type_ref(out, &f.ret_ty);
     push_len_str(out, &f.name);
@@ -3717,14 +3722,14 @@ fn compute_canonical_ast_sha256(
     }
 
     for unit in &module.units {
-        canonical.push_str("unit:");
+        let _ = write!(canonical, "unit:pub={}:", u8::from(unit.is_pub));
         push_len_str(&mut canonical, &unit.name);
         push_opt_str(&mut canonical, unit.expr.as_deref());
         canonical.push('\n');
     }
 
     for c in &module.consts {
-        canonical.push_str("const:");
+        let _ = write!(canonical, "const:pub={}:", u8::from(c.is_pub));
         push_len_str(&mut canonical, &c.name);
         push_type_ref(&mut canonical, &c.ty);
         push_expr(&mut canonical, &module.arena, c.init);
@@ -3732,7 +3737,7 @@ fn compute_canonical_ast_sha256(
     }
 
     for en in &module.enums {
-        canonical.push_str("enum:");
+        let _ = write!(canonical, "enum:pub={}:", u8::from(en.is_pub));
         push_attrs(&mut canonical, &en.attrs);
         push_len_str(&mut canonical, &en.name);
         push_opt_str(&mut canonical, en.backing_ty.as_deref());
@@ -3750,7 +3755,7 @@ fn compute_canonical_ast_sha256(
     }
 
     for st in &module.structs {
-        canonical.push_str("struct:");
+        let _ = write!(canonical, "struct:pub={}:", u8::from(st.is_pub));
         push_attrs(&mut canonical, &st.attrs);
         let _ = write!(canonical, "wire={}:", u8::from(st.is_wire));
         push_len_str(&mut canonical, &st.name);
@@ -3764,7 +3769,7 @@ fn compute_canonical_ast_sha256(
     }
 
     for schema in &module.columns {
-        canonical.push_str("columns:");
+        let _ = write!(canonical, "columns:pub={}:", u8::from(schema.is_pub));
         push_attrs(&mut canonical, &schema.attrs);
         push_len_str(&mut canonical, &schema.name);
         let _ = write!(canonical, "cols[{}](", schema.columns.len());
@@ -3777,7 +3782,7 @@ fn compute_canonical_ast_sha256(
     }
 
     for iface in &module.interfaces {
-        canonical.push_str("interface:");
+        let _ = write!(canonical, "interface:pub={}:", u8::from(iface.is_pub));
         push_attrs(&mut canonical, &iface.attrs);
         push_len_str(&mut canonical, &iface.name);
         let _ = write!(canonical, "methods[{}](", iface.methods.len());
@@ -3792,7 +3797,7 @@ fn compute_canonical_ast_sha256(
     }
 
     for reg in &module.regions {
-        canonical.push_str("region_ast:");
+        let _ = write!(canonical, "region_ast:pub={}:", u8::from(reg.is_pub));
         push_attrs(&mut canonical, &reg.attrs);
         let _ = write!(
             canonical,
@@ -3880,6 +3885,7 @@ fn compute_canonical_ast_sha256(
         push_len_str(&mut canonical, &pipe.name);
         let _ = write!(canonical, "waves={:?}:", pipe.waves);
         if let Some(decl) = module.pipelines.get(pipe.ast_index) {
+            let _ = write!(canonical, "pub={}:", u8::from(decl.is_pub));
             push_attrs(&mut canonical, &decl.attrs);
             push_params(&mut canonical, &decl.params);
             push_stmts(&mut canonical, &module.arena, &decl.steps);

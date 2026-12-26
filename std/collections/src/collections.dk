@@ -19,7 +19,7 @@ namespace Std.Collections;
 
 /// Metadata state for a single `RingU64` queue instance.
 [Static]
-region RingMeta[16] {
+pub region RingMeta[16] {
     u32 Head;
     u32 Tail;
     u32 Count;
@@ -28,14 +28,14 @@ region RingMeta[16] {
 
 /// Contiguous circular buffer storage for `RingU64` (256-slot power-of-two ring).
 [Static]
-region RingSlots[256] {
+pub region RingSlots[256] {
     u64 Value;
 }
 
 /// Open-addressed 256-bucket linear-probing hash table (`u64 -> u64`).
 /// State: `0 = empty`, `1 = occupied`, `2 = tombstone`.
 [Static]
-region HashMapBuckets[256] {
+pub region HashMapBuckets[256] {
     u64 Key;
     u64 Value;
     u8 State;
@@ -43,34 +43,34 @@ region HashMapBuckets[256] {
 
 /// Binary min-heap element slab (256 entries, 0-indexed binary tree).
 [Static]
-region MinHeapItems[256] {
+pub region MinHeapItems[256] {
     u64 Priority;
     u64 Payload;
 }
 
 /// Single-slot size header for `MinHeapItems`.
 [Static]
-region MinHeapMeta[16] {
+pub region MinHeapMeta[16] {
     u32 Len;
 }
 
 /// Flat relational graph vertex slab.
 [Static]
-region GraphNodes[256] {
+pub region GraphNodes[256] {
     u64 Label;
     u8 Visited;
 }
 
 /// Flat relational directed edge slab referencing `GraphNodes` by epoch handle.
 [Static]
-region GraphEdges[1_024] {
+pub region GraphEdges[1_024] {
     Id<GraphNodes> FromNode;
     Id<GraphNodes> ToNode;
     u64 Weight;
 }
 
 /// Initializes a 256-slot `RingU64` circular buffer.
-void RingInit(RingMeta meta, RingSlots slots) {
+pub void RingInit(RingMeta meta, RingSlots slots) {
     var mId = meta.Spawn();
     if (meta.TryGet(mId, out var m)) {
         m.Head = 0;
@@ -90,7 +90,7 @@ void RingInit(RingMeta meta, RingSlots slots) {
 }
 
 /// Enqueues `value` into the bounded circular queue; returns `false` when full.
-bool RingPush(RingMeta meta, RingSlots slots, u64 value) {
+pub bool RingPush(RingMeta meta, RingSlots slots, u64 value) {
     if (!meta.TryGetAt(0, out var m)) {
         return false;
     }
@@ -108,7 +108,7 @@ bool RingPush(RingMeta meta, RingSlots slots, u64 value) {
 }
 
 /// Dequeues the oldest element from the circular queue, or `none` if empty.
-u64? RingPop(RingMeta meta, in RingSlots slots) {
+pub u64? RingPop(RingMeta meta, in RingSlots slots) {
     if (!meta.TryGetAt(0, out var m)) {
         return none;
     }
@@ -126,7 +126,7 @@ u64? RingPop(RingMeta meta, in RingSlots slots) {
 }
 
 /// Pre-allocates all 256 buckets of a `HashMapBuckets` table to the empty state.
-void HashMapInit(HashMapBuckets table) {
+pub void HashMapInit(HashMapBuckets table) {
     u32 i = 0;
     while (i < 256) {
         var id = table.Spawn();
@@ -140,13 +140,13 @@ void HashMapInit(HashMapBuckets table) {
 }
 
 /// SplitMix64-inspired deterministic hash returning a bucket index in `[0, 256)`.
-u32 HashBucketIndex(u64 key) {
+pub u32 HashBucketIndex(u64 key) {
     u64 mixed = (key ^ (key / 65536)) *% 2654435761;
     return (mixed & 255).ClampTo<u32>();
 }
 
 /// Inserts or updates `(key, value)` in `HashMapBuckets`; returns `false` if full.
-bool HashMapPut(HashMapBuckets table, u64 key, u64 value) {
+pub bool HashMapPut(HashMapBuckets table, u64 key, u64 value) {
     u32 start = HashBucketIndex(key);
     u32 firstTomb = 256;
     u32 step = 0;
@@ -190,7 +190,7 @@ bool HashMapPut(HashMapBuckets table, u64 key, u64 value) {
 }
 
 /// Looks up `key` in `HashMapBuckets`, returning `none` if absent.
-u64? HashMapGet(in HashMapBuckets table, u64 key) {
+pub u64? HashMapGet(in HashMapBuckets table, u64 key) {
     u32 start = HashBucketIndex(key);
     u32 step = 0;
     while (step < 256) {
@@ -211,7 +211,7 @@ u64? HashMapGet(in HashMapBuckets table, u64 key) {
 }
 
 /// Removes `key` from `HashMapBuckets` using a tombstone; returns `true` if removed.
-bool HashMapRemove(HashMapBuckets table, u64 key) {
+pub bool HashMapRemove(HashMapBuckets table, u64 key) {
     u32 start = HashBucketIndex(key);
     u32 step = 0;
     while (step < 256) {
@@ -232,7 +232,7 @@ bool HashMapRemove(HashMapBuckets table, u64 key) {
 }
 
 /// Initializes a 256-entry binary min-heap.
-void MinHeapInit(MinHeapMeta meta, MinHeapItems items) {
+pub void MinHeapInit(MinHeapMeta meta, MinHeapItems items) {
     var mId = meta.Spawn();
     if (meta.TryGet(mId, out var m)) {
         m.Len = 0;
@@ -250,7 +250,7 @@ void MinHeapInit(MinHeapMeta meta, MinHeapItems items) {
 }
 
 /// Pushes `(priority, payload)` into `MinHeapItems`; returns `false` when full.
-bool MinHeapPush(MinHeapMeta meta, MinHeapItems items, u64 priority, u64 payload) {
+pub bool MinHeapPush(MinHeapMeta meta, MinHeapItems items, u64 priority, u64 payload) {
     if (!meta.TryGetAt(0, out var m)) {
         return false;
     }
@@ -299,7 +299,7 @@ bool MinHeapPush(MinHeapMeta meta, MinHeapItems items, u64 priority, u64 payload
 }
 
 /// Pops the payload with minimum `Priority` from `MinHeapItems`, or `none` if empty.
-u64? MinHeapPop(MinHeapMeta meta, MinHeapItems items) {
+pub u64? MinHeapPop(MinHeapMeta meta, MinHeapItems items) {
     if (!meta.TryGetAt(0, out var m)) {
         return none;
     }
@@ -392,7 +392,7 @@ u64? MinHeapPop(MinHeapMeta meta, MinHeapItems items) {
 
 /// Computes directed reachability from `start` to `goal` over `(GraphNodes, GraphEdges)`
 /// using fixed-iteration relaxation with zero dynamic allocation.
-bool GraphIsReachable(
+pub bool GraphIsReachable(
     GraphNodes nodes,
     in GraphEdges edges,
     Id<GraphNodes> start,

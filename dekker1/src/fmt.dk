@@ -738,7 +738,7 @@ bool FmtSourcesEqual(str a, str b) {
     return true;
 }
 
-bool FormatSource(str src, in Tokens tokens, u32 tokenCount, in Text text, Arena outBuf) {
+pub bool FormatSource(str src, in Tokens tokens, u32 tokenCount, in Text text, Arena outBuf) {
     using var comments = FmtComments.Init();
     using var st = FmtState.Init();
     using var rawBuf = Arena.Scratch(512.KB);
@@ -1075,7 +1075,7 @@ bool FormatSource(str src, in Tokens tokens, u32 tokenCount, in Text text, Arena
     return true;
 }
 
-bool FormattedEquals(str src, str formatted) {
+pub bool FormattedEquals(str src, str formatted) {
     return FmtSourcesEqual(src, formatted);
 }
 

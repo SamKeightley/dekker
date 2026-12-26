@@ -10,7 +10,7 @@
 namespace Std.Core.Bytes;
 
 /// Appends a little-endian `u32` to `buf`.
-void PutLeU32(Arena buf, u32 val) {
+pub void PutLeU32(Arena buf, u32 val) {
     buf.AppendByte((val & 255).ClampTo<u8>());
     buf.AppendByte(((val >> 8) & 255).ClampTo<u8>());
     buf.AppendByte(((val >> 16) & 255).ClampTo<u8>());
@@ -18,7 +18,7 @@ void PutLeU32(Arena buf, u32 val) {
 }
 
 /// Appends a big-endian `u32` to `buf`.
-void PutBeU32(Arena buf, u32 val) {
+pub void PutBeU32(Arena buf, u32 val) {
     buf.AppendByte(((val >> 24) & 255).ClampTo<u8>());
     buf.AppendByte(((val >> 16) & 255).ClampTo<u8>());
     buf.AppendByte(((val >> 8) & 255).ClampTo<u8>());
@@ -26,7 +26,7 @@ void PutBeU32(Arena buf, u32 val) {
 }
 
 /// Bounds-checked little-endian `u32` read from `buf` at `off`, or `none` if out of range.
-u32? GetLeU32(in Arena buf, u32 off) {
+pub u32? GetLeU32(in Arena buf, u32 off) {
     if (off > buf.UsedBytes || buf.UsedBytes -% off < 4) {
         return none;
     }
@@ -43,7 +43,7 @@ u32? GetLeU32(in Arena buf, u32 off) {
 }
 
 /// Bounds-checked big-endian `u32` read from `buf` at `off`, or `none` if out of range.
-u32? GetBeU32(in Arena buf, u32 off) {
+pub u32? GetBeU32(in Arena buf, u32 off) {
     if (off > buf.UsedBytes || buf.UsedBytes -% off < 4) {
         return none;
     }
@@ -60,7 +60,7 @@ u32? GetBeU32(in Arena buf, u32 off) {
 }
 
 /// Constant-time byte-range equality over two arenas (`len` bytes starting at `offA`/`offB`).
-bool CtBytesEq(in Arena a, u32 offA, in Arena b, u32 offB, u32 len) {
+pub bool CtBytesEq(in Arena a, u32 offA, in Arena b, u32 offB, u32 len) {
     if (offA > a.UsedBytes || a.UsedBytes -% offA < len) {
         return false;
     }
@@ -79,7 +79,7 @@ bool CtBytesEq(in Arena a, u32 offA, in Arena b, u32 offB, u32 len) {
 }
 
 /// Deterministic 64-bit FNV-1a digest over `[start, start + len)` of `buf`.
-u64 Fnv1a64(in Arena buf, u32 start, u32 len) {
+pub u64 Fnv1a64(in Arena buf, u32 start, u32 len) {
     u64 hash = 14_695_981_039_346_656_037;
     u32 i = 0;
     while (i < len) {

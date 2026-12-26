@@ -11,7 +11,7 @@ namespace Std.Formats.Cli;
 
 /// Flat SoA table of parsed `--flag` / `--key=value` / positional CLI arguments.
 [Static]
-region CliFlags[64] {
+pub region CliFlags[64] {
     u32 KeyStart;
     u32 KeyLen;
     u32 ValStart;
@@ -19,7 +19,7 @@ region CliFlags[64] {
     u8 HasVal;
 }
 
-bool CliSliceEq(str src, u32 start, u32 len, str expected) {
+pub bool CliSliceEq(str src, u32 start, u32 len, str expected) {
     if (len != StrLen(expected)) {
         return false;
     }
@@ -37,7 +37,7 @@ bool CliSliceEq(str src, u32 start, u32 len, str expected) {
 
 /// Splits a whitespace-separated command line string into `CliFlags`.
 /// Recognizes `--flag`, `--key=value`, and positional arguments.
-u32 CliParseLine(str cmdLine, CliFlags outFlags) {
+pub u32 CliParseLine(str cmdLine, CliFlags outFlags) {
     u32 n = StrLen(cmdLine);
     u32 pos = 0;
     u32 count = 0;
@@ -97,7 +97,7 @@ u32 CliParseLine(str cmdLine, CliFlags outFlags) {
 }
 
 /// Returns `true` if flag `name` was present in `flags`.
-bool CliHasFlag(str cmdLine, in CliFlags flags, str name) {
+pub bool CliHasFlag(str cmdLine, in CliFlags flags, str name) {
     foreach (var f in flags) {
         if (CliSliceEq(cmdLine, f.KeyStart, f.KeyLen, name)) {
             return true;
@@ -108,7 +108,7 @@ bool CliHasFlag(str cmdLine, in CliFlags flags, str name) {
 }
 
 /// Returns `true` if `--name=expectedVal` was present in `flags`.
-bool CliFlagEquals(str cmdLine, in CliFlags flags, str name, str expectedVal) {
+pub bool CliFlagEquals(str cmdLine, in CliFlags flags, str name, str expectedVal) {
     foreach (var f in flags) {
         if (
             f.HasVal == 1

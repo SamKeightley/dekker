@@ -653,6 +653,7 @@ mod tests {
                 module.arena.alloc_expr(Expr::Ident(prev), span)
             };
             module.consts.push(dekker_front::ast::ConstDecl {
+                is_pub: false,
                 ty: dekker_front::ast::TypeRef {
                     name: "i32".into(),
                     unit: None,

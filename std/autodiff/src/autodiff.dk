@@ -13,30 +13,30 @@
 namespace Std.AutoDiff;
 
 /// Forward-mode dual number `Val + Deriv * eps` (`eps^2 == 0`).
-struct DualF64 {
+pub struct DualF64 {
     f64 Val;
     f64 Deriv;
 }
 
 /// Columnar SoA `[Diff]` slab holding parallel primal and tangent values.
 [Static]
-region DualColumns[256] {
+pub region DualColumns[256] {
     f64 Primal;
     f64 Tangent;
 }
 
 /// Lifts a constant `c` into a dual number with zero derivative.
-DualF64 DualConst(f64 c) {
+pub DualF64 DualConst(f64 c) {
     return DualF64 { Val = c, Deriv = 0.0 };
 }
 
 /// Creates an independent variable `x` with unit tangent `dx/dx = 1.0`.
-DualF64 DualVar(f64 x) {
+pub DualF64 DualVar(f64 x) {
     return DualF64 { Val = x, Deriv = 1.0 };
 }
 
 /// Absolute value helper for `f64`.
-f64 DualAbs(f64 x) {
+pub f64 DualAbs(f64 x) {
     if (x < 0.0) {
         return -x;
     }
@@ -45,7 +45,7 @@ f64 DualAbs(f64 x) {
 }
 
 /// Exact dual addition: `(a + b)' = a' + b'`.
-DualF64 DualAdd(DualF64 a, DualF64 b) {
+pub DualF64 DualAdd(DualF64 a, DualF64 b) {
     f64 aVal = a.Val;
     f64 aDeriv = a.Deriv;
     f64 bVal = b.Val;
@@ -54,7 +54,7 @@ DualF64 DualAdd(DualF64 a, DualF64 b) {
 }
 
 /// Exact dual subtraction: `(a - b)' = a' - b'`.
-DualF64 DualSub(DualF64 a, DualF64 b) {
+pub DualF64 DualSub(DualF64 a, DualF64 b) {
     f64 aVal = a.Val;
     f64 aDeriv = a.Deriv;
     f64 bVal = b.Val;
@@ -63,7 +63,7 @@ DualF64 DualSub(DualF64 a, DualF64 b) {
 }
 
 /// Exact dual multiplication (product rule): `(a * b)' = a' * b + a * b'`.
-DualF64 DualMul(DualF64 a, DualF64 b) {
+pub DualF64 DualMul(DualF64 a, DualF64 b) {
     f64 aVal = a.Val;
     f64 aDeriv = a.Deriv;
     f64 bVal = b.Val;
@@ -72,7 +72,7 @@ DualF64 DualMul(DualF64 a, DualF64 b) {
 }
 
 /// Exact dual division (quotient rule): `(a / b)' = (a' * b - a * b') / b^2`.
-DualF64 DualDiv(DualF64 a, DualF64 b) {
+pub DualF64 DualDiv(DualF64 a, DualF64 b) {
     f64 aVal = a.Val;
     f64 aDeriv = a.Deriv;
     f64 bVal = b.Val;
@@ -85,7 +85,7 @@ DualF64 DualDiv(DualF64 a, DualF64 b) {
 
 /// Applies `f(x) = a * x^2 + b * x + c` across all live rows of `DualColumns`,
 /// updating both `Primal` and `Tangent` via the chain rule in one SoA sweep.
-void DiffSweepQuadratic(DualColumns cols, f64 a, f64 b, f64 c) {
+pub void DiffSweepQuadratic(DualColumns cols, f64 a, f64 b, f64 c) {
     foreach (var row in cols) {
         f64 x = row.Primal;
         f64 dx = row.Tangent;
@@ -96,7 +96,7 @@ void DiffSweepQuadratic(DualColumns cols, f64 a, f64 b, f64 c) {
 
 /// Performs `steps` Newton-Raphson iterations solving `x^2 - target = 0`
 /// using exact forward-mode dual derivatives.
-f64 NewtonSqrtF64(f64 target, f64 guess, u32 steps) {
+pub f64 NewtonSqrtF64(f64 target, f64 guess, u32 steps) {
     f64 x = guess;
     u32 i = 0;
     while (i < steps) {
