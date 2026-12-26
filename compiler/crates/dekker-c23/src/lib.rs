@@ -89,6 +89,22 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("    return true;\n");
     out.push_str("}\n\n");
 
+    out.push_str("DK_MAYBE_UNUSED static inline DkId dk_region_spawn_default(DkRegion *p) {\n");
+    out.push_str("    DkId id = dk_region_spawn(p);\n");
+    out.push_str("    if (id == DK_ID_NONE) { return DK_ID_NONE; }\n");
+    out.push_str("    uint32_t slot = dk_id_slot(id);\n");
+    out.push_str("    for (uint32_t c = 0u; c < p->col_count; c++) {\n");
+    out.push_str("        DkColMapping *col = &p->cols[c];\n");
+    out.push_str("        uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;\n");
+    out.push_str("        for (uint32_t b = 0u; b < n_banks; b++) {\n");
+    out.push_str(
+        "            memset(col->banks[b] + (size_t)slot * col->elem_size, 0, col->elem_size);\n",
+    );
+    out.push_str("        }\n");
+    out.push_str("    }\n");
+    out.push_str("    return id;\n");
+    out.push_str("}\n\n");
+
     emit_text_and_arena_helpers(&mut out);
 
     // 1. Emit Enums & synthesized `variant region` Tag enums
@@ -1427,9 +1443,11 @@ fn collect_optional_names_stmts(stmts: &[StmtId], module: &Module, names: &mut B
                 collect_optional_names_stmts(then_body, module, names);
                 collect_optional_names_stmts(else_body, module, names);
             }
-            Stmt::While { body, .. } | Stmt::Foreach { body, .. } | Stmt::Parallel(body) => {
-                collect_optional_names_stmts(body, module, names)
-            }
+            Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Parallel(body) => collect_optional_names_stmts(body, module, names),
             Stmt::For {
                 init, step, body, ..
             } => {
@@ -1968,6 +1986,14 @@ struct CursorBinding<'a> {
     hoisted_cols: BTreeSet<String>,
 }
 
+#[derive(Clone)]
+enum ScopeCleanup {
+    FreeRegion(String),
+    FreeText(String),
+    FreeArena(String),
+    Defer(Vec<StmtId>),
+}
+
 struct FnGenCtx<'a> {
     module: &'a Module,
     dir: &'a DirModule,
@@ -1975,18 +2001,14 @@ struct FnGenCtx<'a> {
     fn_ret_types: &'a BTreeMap<String, &'a TypeRef>,
     /// Variable name -> (DirRegion, is_pointer)
     region_vars: BTreeMap<String, (&'a DirRegion, bool)>,
-    /// Local `using var` regions requiring `dk_region_free(&name)` on every return/exit
-    owned_regions: Vec<String>,
     /// `Text` pool variable name -> is_pointer
     text_vars: BTreeMap<String, bool>,
-    /// Local `using var` `Text` pools requiring `dk_text_free(&name)` on exit
-    owned_texts: Vec<String>,
     /// `Arena` scratch variable name -> is_pointer
     arena_vars: BTreeMap<String, bool>,
-    /// Local `using var` `Arena` buffers requiring `dk_arena_free(&name)` on exit
-    owned_arenas: Vec<String>,
-    /// Stack of `(regions, texts, arenas)` marks for enclosing loops (`break`/`continue` cleanup)
-    loop_marks: Vec<(usize, usize, usize)>,
+    /// Unified LIFO lexical cleanup stack (`using var` frees + `defer { ... }` blocks)
+    scope_cleanups: Vec<ScopeCleanup>,
+    /// Stack of cleanup marks for enclosing loops (`break`/`continue` cleanup)
+    loop_marks: Vec<usize>,
     /// Bound slot cursors (from `foreach`, `TryGet`, or `TryGetAt`)
     cursors: BTreeMap<String, CursorBinding<'a>>,
     /// Region names bound as `in` parameters (`const DkRegion *`)
@@ -2061,54 +2083,59 @@ impl<'a> FnGenCtx<'a> {
     }
 
     fn has_owned_resources(&self) -> bool {
-        !self.owned_regions.is_empty()
-            || !self.owned_texts.is_empty()
-            || !self.owned_arenas.is_empty()
+        !self.scope_cleanups.is_empty()
     }
 
-    fn scope_mark(&self) -> (usize, usize, usize) {
-        (
-            self.owned_regions.len(),
-            self.owned_texts.len(),
-            self.owned_arenas.len(),
-        )
+    fn scope_mark(&self) -> usize {
+        self.scope_cleanups.len()
     }
 
-    fn emit_cleanup_since(&self, mark: (usize, usize, usize), indent: &str, out: &mut String) {
-        for name in self.owned_arenas[mark.2..].iter().rev() {
-            let _ = writeln!(out, "{}dk_arena_free(&{});", indent, name);
-        }
-        for name in self.owned_texts[mark.1..].iter().rev() {
-            let _ = writeln!(out, "{}dk_text_free(&{});", indent, name);
-        }
-        for name in self.owned_regions[mark.0..].iter().rev() {
-            let _ = writeln!(out, "{}dk_region_free(&{});", indent, name);
+    fn emit_cleanup_since(&mut self, mark: usize, indent: &str, out: &mut String) {
+        let items: Vec<ScopeCleanup> = self.scope_cleanups[mark..].iter().rev().cloned().collect();
+        for item in items {
+            match item {
+                ScopeCleanup::FreeArena(name) => {
+                    let _ = writeln!(out, "{}dk_arena_free(&{});", indent, name);
+                }
+                ScopeCleanup::FreeText(name) => {
+                    let _ = writeln!(out, "{}dk_text_free(&{});", indent, name);
+                }
+                ScopeCleanup::FreeRegion(name) => {
+                    let _ = writeln!(out, "{}dk_region_free(&{});", indent, name);
+                }
+                ScopeCleanup::Defer(stmts) => {
+                    let _ = writeln!(out, "{}{{", indent);
+                    let inner = format!("{}    ", indent);
+                    emit_scoped_stmts(&stmts, self, &inner, out);
+                    let _ = writeln!(out, "{}}}", indent);
+                }
+            }
         }
     }
 
-    fn pop_scope(
-        &mut self,
-        mark: (usize, usize, usize),
-        emit_frees: bool,
-        indent: &str,
-        out: &mut String,
-    ) {
+    fn pop_scope(&mut self, mark: usize, emit_frees: bool, indent: &str, out: &mut String) {
         if emit_frees {
             self.emit_cleanup_since(mark, indent, out);
         }
-        for name in self.owned_arenas.drain(mark.2..) {
-            self.arena_vars.remove(&name);
-        }
-        for name in self.owned_texts.drain(mark.1..) {
-            self.text_vars.remove(&name);
-        }
-        for name in self.owned_regions.drain(mark.0..) {
-            self.region_vars.remove(&name);
+        let popped: Vec<ScopeCleanup> = self.scope_cleanups.drain(mark..).collect();
+        for item in popped {
+            match item {
+                ScopeCleanup::FreeArena(name) => {
+                    self.arena_vars.remove(&name);
+                }
+                ScopeCleanup::FreeText(name) => {
+                    self.text_vars.remove(&name);
+                }
+                ScopeCleanup::FreeRegion(name) => {
+                    self.region_vars.remove(&name);
+                }
+                ScopeCleanup::Defer(_) => {}
+            }
         }
     }
 
-    fn emit_cleanup(&self, indent: &str, out: &mut String) {
-        self.emit_cleanup_since((0, 0, 0), indent, out);
+    fn emit_cleanup(&mut self, indent: &str, out: &mut String) {
+        self.emit_cleanup_since(0, indent, out);
     }
 
     fn maybe_emit_line_directive(&mut self, line: u32, out: &mut String) {
@@ -2162,6 +2189,8 @@ fn collect_reassigned_vars(
             }
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
             | Stmt::Parallel(body)
             | Stmt::Foreach { body, .. } => {
                 collect_reassigned_vars(body, arena, dir, out);
@@ -2363,11 +2392,9 @@ fn emit_implement_method(
         ret_ty: &method.ret_ty,
         fn_ret_types,
         region_vars,
-        owned_regions: Vec::new(),
         text_vars,
-        owned_texts: Vec::new(),
         arena_vars,
-        owned_arenas: Vec::new(),
+        scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
         const_regions,
@@ -2493,11 +2520,9 @@ fn emit_pipeline_fn(
         ret_ty: &void_ty,
         fn_ret_types,
         region_vars,
-        owned_regions: Vec::new(),
         text_vars,
-        owned_texts: Vec::new(),
         arena_vars,
-        owned_arenas: Vec::new(),
+        scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
         const_regions,
@@ -2632,11 +2657,9 @@ fn emit_concrete_fn(
         ret_ty: &f.ret_ty,
         fn_ret_types,
         region_vars,
-        owned_regions: Vec::new(),
         text_vars,
-        owned_texts: Vec::new(),
         arena_vars,
-        owned_arenas: Vec::new(),
+        scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
         const_regions,
@@ -2874,6 +2897,21 @@ fn collect_free_vars_stmts(
                     collect_free_vars_stmts(&[*st_stmt], arena, &loop_bound, free);
                 }
             }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                collect_free_vars_expr(*start, arena, &bound, free);
+                collect_free_vars_expr(*end, arena, &bound, free);
+                let mut inner_bound = bound.clone();
+                inner_bound.insert(arena.text.resolve(*var).to_string());
+                collect_free_vars_stmts(body, arena, &inner_bound, free);
+            }
+            Stmt::Defer { body } => {
+                collect_free_vars_stmts(body, arena, &bound, free);
+            }
             Stmt::Parallel(branches) => {
                 for &b in branches {
                     collect_free_vars_stmts(&[b], arena, &bound, free);
@@ -3109,11 +3147,9 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         ret_ty: ctx.ret_ty,
         fn_ret_types: ctx.fn_ret_types,
         region_vars,
-        owned_regions: Vec::new(),
         text_vars,
-        owned_texts: Vec::new(),
         arena_vars,
-        owned_arenas: Vec::new(),
+        scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors,
         const_regions: ctx.const_regions.clone(),
@@ -3336,6 +3372,8 @@ fn stmt_parallel_foreach_safe(stmt_id: StmtId, arena: &AstArena, cursor_var: &st
         Stmt::VarDecl { is_using: true, .. }
         | Stmt::While { .. }
         | Stmt::For { .. }
+        | Stmt::ForRange { .. }
+        | Stmt::Defer { .. }
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Parallel(_)
@@ -3644,7 +3682,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 );
                 ctx.region_vars.insert(vname.clone(), (plane, false));
                 if is_using {
-                    ctx.owned_regions.push(vname);
+                    ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
                 }
                 return;
             }
@@ -3662,7 +3700,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 );
                 ctx.text_vars.insert(vname.clone(), false);
                 if is_using {
-                    ctx.owned_texts.push(vname);
+                    ctx.scope_cleanups.push(ScopeCleanup::FreeText(vname));
                 }
                 return;
             }
@@ -3678,7 +3716,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 );
                 ctx.arena_vars.insert(vname.clone(), false);
                 if is_using {
-                    ctx.owned_arenas.push(vname);
+                    ctx.scope_cleanups.push(ScopeCleanup::FreeArena(vname));
                 }
                 return;
             }
@@ -4144,6 +4182,89 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             ctx.const_types = const_type_mark;
             let _ = writeln!(out, "{}}}", indent);
         }
+        Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => {
+            let is_plain_int_lit = |e: ExprId| {
+                matches!(arena.expr(e), Expr::IntLit(_))
+                    || matches!(
+                        arena.expr(e),
+                        Expr::Unary {
+                            op: UnaryOp::Neg,
+                            rhs
+                        } if matches!(arena.expr(*rhs), Expr::IntLit(_))
+                    )
+            };
+            let is_neg_lit = |e: ExprId| {
+                matches!(
+                    arena.expr(e),
+                    Expr::Unary {
+                        op: UnaryOp::Neg,
+                        ..
+                    }
+                )
+            };
+            let elem_c_ty = if !is_plain_int_lit(start) {
+                infer_expr_c_type(start, ctx)
+            } else if !is_plain_int_lit(end) {
+                infer_expr_c_type(end, ctx)
+            } else if is_neg_lit(start) || is_neg_lit(end) {
+                "int64_t".to_string()
+            } else {
+                "uint64_t".to_string()
+            };
+            let var_name = arena.text.resolve(var).to_string();
+            let rstart = ctx.next_tmp("rstart");
+            let rend = ctx.next_tmp("rend");
+            let rcur = ctx.next_tmp("rcur");
+            let start_c = emit_expr(start, ctx);
+            let end_c = emit_expr(end, ctx);
+
+            let _ = writeln!(out, "{}{{", indent);
+            let inner = format!("{}    ", indent);
+            let _ = writeln!(
+                out,
+                "{}{} {} = ({})({});",
+                inner, elem_c_ty, rstart, elem_c_ty, start_c
+            );
+            let _ = writeln!(
+                out,
+                "{}{} {} = ({})({});",
+                inner, elem_c_ty, rend, elem_c_ty, end_c
+            );
+            let _ = writeln!(
+                out,
+                "{}for ({} {} = {}; {} < {}; {}++) {{",
+                inner, elem_c_ty, rcur, rstart, rcur, rend, rcur
+            );
+            let body_pad = format!("{}    ", inner);
+            let _ = writeln!(
+                out,
+                "{}DK_MAYBE_UNUSED {} {} = {};",
+                body_pad, elem_c_ty, var_name, rcur
+            );
+            let var_types_mark = ctx.var_c_types.clone();
+            let opt_vars_mark = ctx.optional_vars.clone();
+            let const_mark = ctx.const_env.clone();
+            let const_type_mark = ctx.const_types.clone();
+            ctx.var_c_types.insert(var_name, elem_c_ty);
+            let loop_mark = ctx.scope_mark();
+            ctx.loop_marks.push(loop_mark);
+            emit_scoped_stmts(&body, ctx, &body_pad, out);
+            ctx.loop_marks.pop();
+            ctx.var_c_types = var_types_mark;
+            ctx.optional_vars = opt_vars_mark;
+            ctx.const_env = const_mark;
+            ctx.const_types = const_type_mark;
+            let _ = writeln!(out, "{}}}", inner);
+            let _ = writeln!(out, "{}}}", indent);
+        }
+        Stmt::Defer { body } => {
+            ctx.scope_cleanups.push(ScopeCleanup::Defer(body));
+        }
         Stmt::Break => {
             if let Some(&lmark) = ctx.loop_marks.last() {
                 ctx.emit_cleanup_since(lmark, indent, out);
@@ -4378,7 +4499,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
     }
 }
 
-fn emit_try_early_return(tmp_var: &str, ctx: &FnGenCtx<'_>, indent: &str, out: &mut String) {
+fn emit_try_early_return(tmp_var: &str, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut String) {
     if let Some(err_ty) = &ctx.ret_ty.error_ty {
         let res_name = result_struct_name(&ctx.ret_ty.name, &err_ty.name);
         let _ = writeln!(out, "{}if (!{}.is_ok) {{", indent, tmp_var);
@@ -4922,7 +5043,14 @@ fn collect_referenced_cols_stmts(
                 }
                 collect_referenced_cols_stmts(body, arena, cursor_var, out_cols);
             }
-            Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_referenced_cols_expr(*start, arena, cursor_var, out_cols);
+                collect_referenced_cols_expr(*end, arena, cursor_var, out_cols);
+                collect_referenced_cols_stmts(body, arena, cursor_var, out_cols);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
                 collect_referenced_cols_stmts(body, arena, cursor_var, out_cols);
             }
             Stmt::Return(Some(e)) => {
@@ -5363,6 +5491,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         if method == "Spawn" && args.is_empty() {
                             return format!("dk_region_spawn({})", ptr_expr);
                         }
+                        if method == "SpawnDefault" && args.is_empty() {
+                            return format!("dk_region_spawn_default({})", ptr_expr);
+                        }
                         if method == "Spawn" && args.len() == 1 && plane.is_variant {
                             return format!(
                                 "dk_{}_spawn_case({}, {})",
@@ -5541,8 +5672,13 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             let rendered: Vec<String> = args.iter().map(|&a| emit_expr(a, ctx)).collect();
             format!("{}({})", c, rendered.join(", "))
         }
-        Expr::StructLit { ty_name, fields } => {
+        Expr::StructLit {
+            ty_name, fields, ..
+        } => {
             let tname = arena.text.resolve(*ty_name);
+            if fields.is_empty() {
+                return format!("({}){{ 0 }}", tname);
+            }
             let st_decl = ctx.module.structs.iter().find(|s| s.name == tname);
             let rendered: Vec<String> = fields
                 .iter()
@@ -6037,7 +6173,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         }
                     }
                 }
-                if method == "Spawn" {
+                if method == "Spawn" || method == "SpawnDefault" {
                     return "DkId".to_string();
                 }
                 if method == "Destroy" {
@@ -7378,6 +7514,60 @@ i32 Main() {
         assert!(c23.contains("dk_arena_restore(&scratch, (uint32_t)(mark))"));
         assert!(c23.contains("printf(\"%\" PRId64 \"\\n\""));
         assert!(c23.contains("printf(\"%.6g\\n\""));
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn range_for_lifo_defer_struct_defaults_and_spawn_default_compile_strict_c11() {
+        let c23 = emit_src(
+            r#"namespace Test.P14B;
+
+struct Point {
+    u32 X;
+    u32 Y;
+}
+
+region Items[16] {
+    u64 Score;
+}
+
+u32 EarlyReturn(bool flag) {
+    defer {
+        Print("outer");
+    }
+    if (flag) {
+        defer {
+            Print("inner");
+        }
+        return 9;
+    }
+    return 1;
+}
+
+void Main() {
+    using var items = Items.Init();
+    var a = items.SpawnDefault();
+    var p = Point { X = 7, .. };
+    var z = Point { .. };
+    u8 maxByte = 255;
+    u64 sum = 0;
+    for (var i in 0..maxByte) {
+        if (i == 3) {
+            continue;
+        }
+        sum = sum + i.ProvenTo<u64>();
+    }
+    Print(EarlyReturn(true));
+    Print(p.X + p.Y + z.X + z.Y);
+    Print(sum);
+    items.Destroy(a);
+}
+"#,
+            "p14b.dk",
+        );
+        assert!(c23.contains("dk_region_spawn_default(&items)"));
+        assert!(c23.contains("(Point){ 0 }"));
+        assert!(c23.contains("uint8_t dk_rcur_"));
         assert_compiles_strict_c11(&c23);
     }
 }

@@ -117,6 +117,7 @@ struct Checker<'a> {
 
 struct RegionInfo {
     columns: BTreeMap<String, Ty>,
+    is_variant: bool,
 }
 
 #[derive(Clone)]
@@ -132,6 +133,7 @@ struct FnCtx<'a> {
     ret: Ty,
     scopes: Vec<BTreeMap<String, Local>>,
     loop_depth: u32,
+    defer_base_loop_depth: Option<u32>,
     schema_bounds: BTreeMap<String, String>,
     _marker: std::marker::PhantomData<&'a ()>,
 }
@@ -203,6 +205,7 @@ impl<'a> Checker<'a> {
             ret: Ty::Void,
             scopes: vec![BTreeMap::new()],
             loop_depth: 0,
+            defer_base_loop_depth: None,
             schema_bounds: BTreeMap::new(),
             _marker: std::marker::PhantomData,
         };
@@ -309,8 +312,13 @@ impl<'a> Checker<'a> {
                     self.collect_region_member(member, &mut columns, case.span);
                 }
             }
-            self.regions
-                .insert(region.name.clone(), RegionInfo { columns });
+            self.regions.insert(
+                region.name.clone(),
+                RegionInfo {
+                    columns,
+                    is_variant: region.is_variant,
+                },
+            );
         }
 
         for iface in &self.module.interfaces {
@@ -639,6 +647,7 @@ impl<'a> Checker<'a> {
                 ret: Ty::Void,
                 scopes: vec![BTreeMap::new()],
                 loop_depth: 0,
+                defer_base_loop_depth: None,
                 schema_bounds: BTreeMap::new(),
                 _marker: std::marker::PhantomData,
             };
@@ -654,6 +663,7 @@ impl<'a> Checker<'a> {
             ret: self.resolve_type(&func.ret_ty),
             scopes: vec![BTreeMap::new()],
             loop_depth: 0,
+            defer_base_loop_depth: None,
             schema_bounds: func
                 .where_preds
                 .iter()
@@ -978,6 +988,40 @@ impl<'a> Checker<'a> {
                 ctx.scopes.pop();
                 ctx.loop_depth -= 1;
             }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let sty = self.check_expr(ctx, start);
+                let ety = self.check_expr(ctx, end);
+                let elem_ty = self.resolve_range_for_type(&sty, start, &ety, end, span);
+                ctx.loop_depth += 1;
+                ctx.scopes.push(BTreeMap::new());
+                let vname = self.module.arena.text.resolve(var).to_string();
+                ctx.scopes.last_mut().unwrap().insert(
+                    vname,
+                    Local {
+                        ty: elem_ty,
+                        mode: ParamMode::Default,
+                        mutable_region: false,
+                        is_constant: false,
+                        const_value: None,
+                    },
+                );
+                self.check_stmts(ctx, &body);
+                ctx.scopes.pop();
+                ctx.loop_depth -= 1;
+            }
+            Stmt::Defer { body } => {
+                let prev_defer = ctx.defer_base_loop_depth;
+                ctx.defer_base_loop_depth = Some(ctx.loop_depth);
+                ctx.scopes.push(BTreeMap::new());
+                self.check_stmts(ctx, &body);
+                ctx.scopes.pop();
+                ctx.defer_base_loop_depth = prev_defer;
+            }
             Stmt::Break | Stmt::Continue => {
                 if ctx.loop_depth == 0 {
                     self.err_fix(
@@ -986,6 +1030,15 @@ impl<'a> Checker<'a> {
                         span,
                         "move `break` or `continue` inside a loop",
                         "while (cond) { break; }",
+                    );
+                } else if ctx
+                    .defer_base_loop_depth
+                    .is_some_and(|base| ctx.loop_depth <= base)
+                {
+                    self.err(
+                        "DK-E309",
+                        "`break`/`continue` cannot escape a `defer` block".into(),
+                        span,
                     );
                 }
             }
@@ -1033,6 +1086,14 @@ impl<'a> Checker<'a> {
                 ctx.loop_depth -= 1;
             }
             Stmt::Return(None) => {
+                if ctx.defer_base_loop_depth.is_some() {
+                    self.err(
+                        "DK-E309",
+                        "`return` cannot escape a `defer` block".into(),
+                        span,
+                    );
+                    return;
+                }
                 if !matches!(ctx.ret, Ty::Void | Ty::Result { .. }) {
                     self.err_fix(
                         "DK-E303",
@@ -1048,6 +1109,14 @@ impl<'a> Checker<'a> {
             }
             Stmt::Return(Some(e)) => {
                 let ety = self.check_expr(ctx, e);
+                if ctx.defer_base_loop_depth.is_some() {
+                    self.err(
+                        "DK-E309",
+                        "`return` cannot escape a `defer` block".into(),
+                        span,
+                    );
+                    return;
+                }
                 if !self.compatible_expr(&ctx.ret, &ety, e) && !self.return_ok_err_ok(ctx, e, &ety)
                 {
                     self.err_fix(
@@ -1564,7 +1633,9 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Call { callee, args } => self.check_call(ctx, callee, &args, span),
-            Expr::StructLit { ty_name, fields } => {
+            Expr::StructLit {
+                ty_name, fields, ..
+            } => {
                 let name = self.module.arena.text.resolve(ty_name).to_string();
                 if let Some(decl) = self.structs.get(&name).cloned() {
                     for (fsym, val) in fields {
@@ -1603,6 +1674,13 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Try(inner) => {
+                if ctx.defer_base_loop_depth.is_some() {
+                    self.err(
+                        "DK-E309",
+                        "`?` error propagation cannot escape a `defer` block".into(),
+                        span,
+                    );
+                }
                 let t = self.check_expr(ctx, inner);
                 match t {
                     Ty::Result { ok, .. } => *ok,
@@ -1915,6 +1993,94 @@ impl<'a> Checker<'a> {
         Ty::Unknown
     }
 
+    fn resolve_range_for_type(
+        &mut self,
+        sty: &Ty,
+        start: ExprId,
+        ety: &Ty,
+        end: ExprId,
+        span: Span,
+    ) -> Ty {
+        let is_neg_lit = |expr_id: ExprId| {
+            matches!(
+                self.module.arena.expr(expr_id),
+                Expr::Unary {
+                    op: UnaryOp::Neg,
+                    ..
+                }
+            )
+        };
+        match (sty, ety) {
+            (Ty::Unknown, Ty::Int { .. }) => ety.clone(),
+            (Ty::Int { .. }, Ty::Unknown) => sty.clone(),
+            (Ty::Unknown, _) | (_, Ty::Unknown) => Ty::Unknown,
+            (Ty::IntLit, Ty::IntLit) => {
+                let target = if is_neg_lit(start) || is_neg_lit(end) {
+                    Ty::Int {
+                        signed: true,
+                        bits: 64,
+                    }
+                } else {
+                    Ty::Int {
+                        signed: false,
+                        bits: 64,
+                    }
+                };
+                if !self.compatible_expr(&target, sty, start) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "range-for start literal does not fit `{}`",
+                            target.display()
+                        ),
+                        self.module.arena.expr_span(start),
+                    );
+                }
+                if !self.compatible_expr(&target, ety, end) {
+                    self.err(
+                        "DK-E303",
+                        format!("range-for end literal does not fit `{}`", target.display()),
+                        self.module.arena.expr_span(end),
+                    );
+                }
+                target
+            }
+            (Ty::Int { .. }, Ty::IntLit) => {
+                if !self.compatible_expr(sty, ety, end) {
+                    self.err(
+                        "DK-E303",
+                        format!("range-for end literal does not fit `{}`", sty.display()),
+                        self.module.arena.expr_span(end),
+                    );
+                }
+                sty.clone()
+            }
+            (Ty::IntLit, Ty::Int { .. }) => {
+                if !self.compatible_expr(ety, sty, start) {
+                    self.err(
+                        "DK-E303",
+                        format!("range-for start literal does not fit `{}`", ety.display()),
+                        self.module.arena.expr_span(start),
+                    );
+                }
+                ety.clone()
+            }
+            (Ty::Int { .. }, Ty::Int { .. }) if sty == ety => sty.clone(),
+            _ => {
+                self.err(
+                    "DK-E303",
+                    format!(
+                        "range-for bounds must share the same integer type, found `{}` and `{}`",
+                        sty.display(),
+                        ety.display()
+                    ),
+                    span,
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
     fn method_return(
         &mut self,
         ctx: &mut FnCtx<'_>,
@@ -1930,6 +2096,31 @@ impl<'a> Checker<'a> {
                 "Spawn" => Ty::Id {
                     region: region.clone(),
                 },
+                "SpawnDefault" => {
+                    self.require_mutable_region(ctx, base, span);
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.SpawnDefault` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    if self.regions.get(region).is_some_and(|info| info.is_variant) {
+                        self.err(
+                            "DK-E308",
+                            format!(
+                                "variant region `{region}` does not support `SpawnDefault()`; use `Spawn(Case)`"
+                            ),
+                            span,
+                        );
+                    }
+                    Ty::Id {
+                        region: region.clone(),
+                    }
+                }
                 "Destroy" => {
                     self.require_mutable_region(ctx, base, span);
                     Ty::Void
@@ -2742,5 +2933,101 @@ void Main() {
             .count();
         assert_eq!(e303, 2, "{}", bad_diags.to_human("bad_p14a.dk"));
         assert_eq!(e304, 3, "{}", bad_diags.to_human("bad_p14a.dk"));
+    }
+
+    #[test]
+    fn range_for_defer_struct_defaults_and_spawn_default_typecheck_and_format() {
+        let ok_src = r#"namespace Ok.P14B;
+
+struct Point {
+    u32 X;
+    u32 Y;
+}
+
+region Nodes[16] {
+    u32 Value;
+}
+
+void Main() {
+    using var nodes = Nodes.Init();
+    var id = nodes.SpawnDefault();
+    var p = Point { X = 7, .. };
+    var zero = Point { .. };
+    u8 limit = 255;
+    for (var i in 0..limit) {
+        defer {
+            Print(i);
+        }
+        if (i == 2) {
+            break;
+        }
+    }
+    defer {
+        for (var j in 0..3) {
+            if (j == 1) {
+                break;
+            }
+        }
+    }
+    Print(p.X);
+    Print(zero.Y);
+    nodes.Destroy(id);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ok_p14b.dk"));
+        let formatted = crate::fmt::format_source(ok_src).expect("format ok_p14b");
+        assert!(formatted.contains("for (var i in 0..limit) {"));
+        assert!(formatted.contains("defer {"));
+        assert!(formatted.contains("Point { X = 7, .. }"));
+        assert!(formatted.contains("Point { .. }"));
+        assert_eq!(
+            crate::fmt::format_source(&formatted).expect("reformat ok_p14b"),
+            formatted
+        );
+
+        let bad_src = r#"namespace Bad.P14B;
+enum E : u8 { Fail = 1 }
+variant region Kind[8] { case A { u32 X; } }
+u32 ! E Fallible() { return err E.Fail; }
+u32 ! E Main() {
+    using var k = Kind.Init();
+    var kid = k.SpawnDefault();
+    u32 lo = 0;
+    u64 hi = 4;
+    for (var i in lo..hi) {
+        defer {
+            break;
+        }
+    }
+    defer {
+        var v = Fallible()?;
+        return ok v;
+    }
+    k.Destroy(kid);
+    return ok 0;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        assert!(
+            bad_diags.items().iter().any(|d| d.code == "DK-E308"),
+            "expected DK-E308 for variant SpawnDefault:\n{}",
+            bad_diags.to_human("bad_p14b.dk")
+        );
+        assert!(
+            bad_diags.items().iter().any(|d| d.code == "DK-E303"),
+            "expected DK-E303 for mismatched range bounds:\n{}",
+            bad_diags.to_human("bad_p14b.dk")
+        );
+        let e309 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E309")
+            .count();
+        assert_eq!(e309, 3, "{}", bad_diags.to_human("bad_p14b.dk"));
     }
 }

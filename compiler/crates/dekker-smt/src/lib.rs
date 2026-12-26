@@ -1397,6 +1397,59 @@ fn walk_stmt(
             }
             walk_loop(None, *step, body, arena, dir, walk, obligations);
         }
+        Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => {
+            walk_expr(*start, arena, dir, walk, obligations);
+            walk_expr(*end, arena, dir, walk, obligations);
+            let var_name = arena.text.resolve(*var).to_string();
+            let elem_ty = infer_expr_type_name(*start, arena, dir, walk)
+                .or_else(|| infer_expr_type_name(*end, arena, dir, walk))
+                .unwrap_or_else(|| "u64".to_string());
+            let start_range = conversion_source_range(*start, arena, dir, walk);
+            let end_range = conversion_source_range(*end, arena, dir, walk);
+            let end_key = expr_key(*end, arena);
+
+            let snap = walk.snapshot();
+            let mut written = BTreeSet::new();
+            collect_written_locations(body, arena, dir, walk, &mut written);
+
+            walk.nest_depth = snap.nest_depth + 1;
+            walk.guards.clear();
+            walk.conversion_bounds.clear();
+            walk.var_types.insert(var_name.clone(), elem_ty);
+            if !written.contains(&end_key) {
+                walk.guards
+                    .insert(GuardFact::Ge(end_key.clone(), var_name.clone()));
+            }
+            if let (Some((s_lo, _)), Some((_, e_hi))) = (start_range, end_range) {
+                if !written.contains(&var_name) && !written.contains(&end_key) && s_lo < e_hi {
+                    walk.conversion_bounds
+                        .insert(var_name.clone(), (s_lo, e_hi - 1));
+                }
+            }
+            walk_stmts(body, arena, dir, walk, obligations);
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            invalidate_locations(walk, &written);
+            walk.conversion_bounds.clear();
+        }
+        Stmt::Defer { body } => {
+            let snap = walk.snapshot();
+            walk.nest_depth = snap.nest_depth + 1;
+            walk_stmts(body, arena, dir, walk, obligations);
+            let mut written = BTreeSet::new();
+            collect_written_locations(body, arena, dir, walk, &mut written);
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            invalidate_locations(walk, &written);
+            walk.conversion_bounds.clear();
+        }
         Stmt::Foreach {
             parallel,
             var,
@@ -1873,7 +1926,11 @@ fn collect_written_locations(
                     collect_written_locations(&arm.body, arena, _dir, _walk, out);
                 }
             }
-            Stmt::While { body, .. } | Stmt::Foreach { body, .. } | Stmt::Parallel(body) => {
+            Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Parallel(body) => {
                 collect_written_locations(body, arena, _dir, _walk, out);
             }
             Stmt::For {
@@ -2250,6 +2307,21 @@ fn calls_pass_positive(
                         return false;
                     }
                 }
+                if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
+                    return false;
+                }
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                if !expr_calls_ok(*start, module, callee, param_idx, saw_call)
+                    || !expr_calls_ok(*end, module, callee, param_idx, saw_call)
+                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
+                {
+                    return false;
+                }
+            }
+            Stmt::Defer { body } => {
                 if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
                     return false;
                 }

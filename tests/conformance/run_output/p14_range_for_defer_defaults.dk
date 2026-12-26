@@ -1,0 +1,80 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 32385\niter-0\niter-1-cont\niter-2-break\nerr-inner\nerr-outer\n7\n0\n0\n0\n
+enum FlowErr : u8 { Boom = 1 }
+
+struct Point {
+    u32 X;
+    u32 Y;
+}
+
+region Nodes[8] {
+    u64 Val;
+}
+
+u32 ! FlowErr FailNow() {
+    return err FlowErr.Boom;
+}
+
+u32 ! FlowErr DeferOnTry() {
+    defer {
+        Print("err-outer");
+    }
+    defer {
+        Print("err-inner");
+    }
+    var v = FailNow()?;
+    return ok v;
+}
+
+void Main() {
+    // 1. Overflow-free u8 range-for up to u8::MAX (255): sum(0..255) = 254 * 255 / 2 = 32385
+    u8 limit = 255;
+    u64 total = 0;
+    for (var b in 0..limit) {
+        total = total + b.ProvenTo<u64>();
+    }
+    Print(total);
+
+    // 2. LIFO defer inside range-for with continue & break
+    for (var i in 0..5) {
+        if (i == 0) {
+            defer {
+                Print("iter-0");
+            }
+        }
+        if (i == 1) {
+            defer {
+                Print("iter-1-cont");
+            }
+            continue;
+        }
+        if (i == 2) {
+            defer {
+                Print("iter-2-break");
+            }
+            break;
+        }
+    }
+
+    // 3. LIFO defer on `?` error propagation
+    var r = DeferOnTry();
+    Assert(r is err);
+
+    // 4. Struct default rest & SpawnDefault zeroing a recycled slot
+    var p = Point { X = 7, .. };
+    var z = Point { .. };
+    Print(p.X);
+    Print(p.Y);
+    Print(z.X);
+
+    using var nodes = Nodes.Init();
+    var first = nodes.Spawn();
+    if (nodes.TryGet(first, out var n1)) {
+        n1.Val = 999;
+    }
+    nodes.Destroy(first);
+    var reused = nodes.SpawnDefault();
+    if (nodes.TryGet(reused, out var n2)) {
+        Print(n2.Val);
+    }
+}

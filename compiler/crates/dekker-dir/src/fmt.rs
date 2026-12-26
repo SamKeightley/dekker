@@ -972,6 +972,30 @@ impl<'a> Formatter<'a> {
                 self.format_stmt_list(body, &inner);
                 let _ = writeln!(self.out, "{}}}", indent);
             }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let var_name = arena.text.resolve(*var);
+                let start_s = format_expr(*start, arena);
+                let end_s = format_expr(*end, arena);
+                let _ = writeln!(
+                    self.out,
+                    "{}for (var {} in {}..{}) {{",
+                    indent, var_name, start_s, end_s
+                );
+                let inner = format!("{}    ", indent);
+                self.format_stmt_list(body, &inner);
+                let _ = writeln!(self.out, "{}}}", indent);
+            }
+            Stmt::Defer { body } => {
+                let _ = writeln!(self.out, "{}defer {{", indent);
+                let inner = format!("{}    ", indent);
+                self.format_stmt_list(body, &inner);
+                let _ = writeln!(self.out, "{}}}", indent);
+            }
             Stmt::Parallel(branches) => {
                 let _ = writeln!(self.out, "{}parallel {{", indent);
                 let inner = format!("{}    ", indent);
@@ -1144,7 +1168,17 @@ fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
             }
             best = consume_closing_brace(source, best);
         }
-        Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+        Stmt::ForRange {
+            start, end, body, ..
+        } => {
+            best = best.max(expr_end_offset(*start, arena));
+            best = best.max(expr_end_offset(*end, arena));
+            for &s in body {
+                best = best.max(stmt_end_offset(s, arena, source));
+            }
+            best = consume_closing_brace(source, best);
+        }
+        Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
             for &s in body {
                 best = best.max(stmt_end_offset(s, arena, source));
             }
@@ -1468,7 +1502,11 @@ fn format_expr_wrapped(
             let _ = write!(out, "{})", indent);
             out
         }
-        Expr::StructLit { ty_name, fields } if !fields.is_empty() => {
+        Expr::StructLit {
+            ty_name,
+            fields,
+            has_default_rest,
+        } if !fields.is_empty() => {
             let name = arena.text.resolve(*ty_name);
             let child_indent = format!("{}    ", indent);
             let mut out = format!("{} {{\n", name);
@@ -1477,6 +1515,9 @@ fn format_expr_wrapped(
                 let prefix = format!("{}{} = ", child_indent, fname);
                 let v_s = format_expr_wrapped(val, arena, &child_indent, prefix.len(), 1);
                 let _ = writeln!(out, "{}{},", prefix, v_s);
+            }
+            if *has_default_rest {
+                let _ = writeln!(out, "{}..", child_indent);
             }
             let _ = write!(out, "{}}}", indent);
             out
@@ -1611,17 +1652,28 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
             let rendered: Vec<String> = args.iter().map(|&a| format_expr(a, arena)).collect();
             format!("{}({})", format_expr(*callee, arena), rendered.join(", "))
         }
-        Expr::StructLit { ty_name, fields } => {
+        Expr::StructLit {
+            ty_name,
+            fields,
+            has_default_rest,
+        } => {
             let name = arena.text.resolve(*ty_name);
             if fields.is_empty() {
-                format!("{} {{}}", name)
+                if *has_default_rest {
+                    format!("{} {{ .. }}", name)
+                } else {
+                    format!("{} {{}}", name)
+                }
             } else {
-                let rendered: Vec<String> = fields
+                let mut rendered: Vec<String> = fields
                     .iter()
                     .map(|&(fsym, val)| {
                         format!("{} = {}", arena.text.resolve(fsym), format_expr(val, arena))
                     })
                     .collect();
+                if *has_default_rest {
+                    rendered.push("..".to_string());
+                }
                 format!("{} {{ {} }}", name, rendered.join(", "))
             }
         }

@@ -1118,6 +1118,20 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             step: step.map(|s| remap_stmt(s, src, dst)),
             body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
         },
+        Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => Stmt::ForRange {
+            var: remap_sym(*var, src, dst),
+            start: remap_expr(*start, src, dst),
+            end: remap_expr(*end, src, dst),
+            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+        },
+        Stmt::Defer { body } => Stmt::Defer {
+            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+        },
         Stmt::Break => Stmt::Break,
         Stmt::Continue => Stmt::Continue,
         Stmt::Parallel(body) => {
@@ -1192,12 +1206,17 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
             callee: remap_expr(*callee, src, dst),
             args: args.iter().map(|&a| remap_expr(a, src, dst)).collect(),
         },
-        Expr::StructLit { ty_name, fields } => Expr::StructLit {
+        Expr::StructLit {
+            ty_name,
+            fields,
+            has_default_rest,
+        } => Expr::StructLit {
             ty_name: remap_sym(*ty_name, src, dst),
             fields: fields
                 .iter()
                 .map(|&(f, v)| (remap_sym(f, src, dst), remap_expr(v, src, dst)))
                 .collect(),
+            has_default_rest: *has_default_rest,
         },
         Expr::Try(inner) => Expr::Try(remap_expr(*inner, src, dst)),
         Expr::OutVar(sym) => Expr::OutVar(remap_sym(*sym, src, dst)),
