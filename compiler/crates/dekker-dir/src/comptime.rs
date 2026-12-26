@@ -93,16 +93,31 @@ pub fn evaluate_expr_scoped_typed(
     shadowed: &BTreeSet<String>,
     ty: Option<&TypeRef>,
 ) -> Result<ConstValue, EvalError> {
-    let mut evaluator = Evaluator::new(module, env, env_types, shadowed, None);
-    evaluator.eval_at(expr, 0, ty.and_then(domain_from_type))
+    let mut alias_diags = dekker_front::diag::DiagnosticBag::new();
+    let aliases = crate::refinement::resolve_type_aliases(module, &mut alias_diags);
+    let unwrapped_ty = ty.map(|t| crate::refinement::unwrap_alias_type_ref(t, &aliases));
+    let unwrapped_env: BTreeMap<String, TypeRef> = env_types
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                crate::refinement::unwrap_alias_type_ref(v, &aliases),
+            )
+        })
+        .collect();
+    let mut evaluator = Evaluator::new(module, env, &unwrapped_env, shadowed, None);
+    evaluator.eval_at(expr, 0, unwrapped_ty.as_ref().and_then(domain_from_type))
 }
 
 /// Evaluate all module constants, resolving forward references and rejecting cycles.
 pub fn evaluate_module_constants(module: &Module) -> ConstEvaluation {
+    let mut alias_diags = dekker_front::diag::DiagnosticBag::new();
+    let aliases = crate::refinement::resolve_type_aliases(module, &mut alias_diags);
     let mut defs = BTreeMap::new();
     for decl in &module.consts {
+        let unwrapped = crate::refinement::unwrap_alias_type_ref(&decl.ty, &aliases);
         defs.entry(decl.name.clone())
-            .or_insert_with(|| typed_def(decl.init, &decl.ty));
+            .or_insert_with(|| typed_def(decl.init, &unwrapped));
     }
     let empty_env = BTreeMap::new();
     let shadowed = BTreeSet::new();
@@ -575,6 +590,7 @@ mod tests {
                 name: "u8".into(),
                 unit: None,
                 optional: false,
+                refinement: None,
                 error_ty: None,
                 span,
             },
@@ -658,6 +674,7 @@ mod tests {
                     name: "i32".into(),
                     unit: None,
                     optional: false,
+                    refinement: None,
                     error_ty: None,
                     span,
                 },

@@ -126,6 +126,7 @@ pub struct TypeRef {
     pub name: String,
     pub unit: Option<String>,
     pub optional: bool,
+    pub refinement: Option<String>,
     pub error_ty: Option<Box<TypeRef>>,
     pub span: Span,
 }
@@ -149,6 +150,10 @@ impl TypeRef {
         };
         if self.optional {
             s.push('?');
+        }
+        if let Some(pred) = &self.refinement {
+            s.push_str(" where ");
+            s.push_str(pred);
         }
         if let Some(err) = &self.error_ty {
             s.push_str(" ! ");
@@ -191,7 +196,21 @@ impl TypeRef {
         let mut cur = String::new();
         let mut p_depth: u32 = 0;
         let mut a_depth: u32 = 0;
-        for ch in params_raw.chars() {
+        let mut in_where = false;
+        let bytes = params_raw.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let ch = params_raw[i..].chars().next().unwrap();
+            if p_depth == 0
+                && a_depth == 0
+                && params_raw[i..].starts_with("where")
+                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_')
+                && bytes
+                    .get(i + 5)
+                    .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+            {
+                in_where = true;
+            }
             match ch {
                 '(' => {
                     p_depth += 1;
@@ -201,11 +220,11 @@ impl TypeRef {
                     p_depth = p_depth.saturating_sub(1);
                     cur.push(ch);
                 }
-                '<' => {
+                '<' if !in_where => {
                     a_depth += 1;
                     cur.push(ch);
                 }
-                '>' => {
+                '>' if !in_where => {
                     a_depth = a_depth.saturating_sub(1);
                     cur.push(ch);
                 }
@@ -215,9 +234,11 @@ impl TypeRef {
                         params.push(t.to_string());
                     }
                     cur.clear();
+                    in_where = false;
                 }
                 _ => cur.push(ch),
             }
+            i += ch.len_utf8();
         }
         let t = cur.trim();
         if !t.is_empty() {
@@ -233,6 +254,15 @@ pub struct UnitDecl {
     pub is_pub: bool,
     pub name: String,
     pub expr: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeAliasDecl {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub name: String,
+    pub base_ty: TypeRef,
     pub span: Span,
 }
 
@@ -762,6 +792,7 @@ pub struct Module {
     pub namespace_span: Option<Span>,
     pub usings: Vec<(String, Option<String>, Span)>,
     pub units: Vec<UnitDecl>,
+    pub type_aliases: Vec<TypeAliasDecl>,
     pub consts: Vec<ConstDecl>,
     pub enums: Vec<EnumDecl>,
     pub structs: Vec<StructDecl>,
@@ -774,4 +805,122 @@ pub struct Module {
     pub claims: Vec<ClaimDecl>,
     pub arena: AstArena,
     pub visibility_resolved: bool,
+}
+
+/// Formats an AST expression into deterministic canonical Dekker source text.
+/// Used to canonicalize refinement predicates stored on `TypeRef`.
+pub fn format_expr_canonical(arena: &AstArena, id: ExprId) -> String {
+    match arena.expr(id) {
+        Expr::IntLit(s) | Expr::FloatLit(s) => s.clone(),
+        Expr::StrLit(s) => {
+            let mut esc = String::with_capacity(s.len() + 2);
+            esc.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '\\' => esc.push_str("\\\\"),
+                    '"' => esc.push_str("\\\""),
+                    '\n' => esc.push_str("\\n"),
+                    '\r' => esc.push_str("\\r"),
+                    '\t' => esc.push_str("\\t"),
+                    other => esc.push(other),
+                }
+            }
+            esc.push('"');
+            esc
+        }
+        Expr::CharLit(_, raw) => raw.clone(),
+        Expr::BoolLit(b) => if *b { "true" } else { "false" }.to_string(),
+        Expr::NoneLit => "none".to_string(),
+        Expr::Ident(sym) => arena.text.resolve(*sym).to_string(),
+        Expr::GenericInst { name, type_args } => {
+            format!("{}<{}>", arena.text.resolve(*name), type_args.join(", "))
+        }
+        Expr::Field { base, field } => {
+            format!(
+                "{}.{}",
+                format_expr_canonical(arena, *base),
+                arena.text.resolve(*field)
+            )
+        }
+        Expr::NumericConversion {
+            receiver,
+            method,
+            target,
+        } => format!(
+            "{}.{}<{}>()",
+            format_expr_canonical(arena, *receiver),
+            arena.text.resolve(*method),
+            arena.text.resolve(*target)
+        ),
+        Expr::BitIndex { base, bit } => format!(
+            "{}[{}]",
+            format_expr_canonical(arena, *base),
+            format_expr_canonical(arena, *bit)
+        ),
+        Expr::BitSlice { base, hi, lo } => format!(
+            "{}[{}..{}]",
+            format_expr_canonical(arena, *base),
+            format_expr_canonical(arena, *hi),
+            format_expr_canonical(arena, *lo)
+        ),
+        Expr::Grouped(inner) => format!("({})", format_expr_canonical(arena, *inner)),
+        Expr::Unary { op, rhs } => {
+            let sym = match op {
+                UnaryOp::Neg => "-",
+                UnaryOp::Not => "!",
+            };
+            format!("{sym}{}", format_expr_canonical(arena, *rhs))
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let sym = match op {
+                BinaryOp::Add => "+",
+                BinaryOp::Sub => "-",
+                BinaryOp::Mul => "*",
+                BinaryOp::Div => "/",
+                BinaryOp::Rem => "%",
+                BinaryOp::AddWrap => "+%",
+                BinaryOp::SubWrap => "-%",
+                BinaryOp::MulWrap => "*%",
+                BinaryOp::AddSat => "+|",
+                BinaryOp::SubSat => "-|",
+                BinaryOp::MulSat => "*|",
+                BinaryOp::Eq => "==",
+                BinaryOp::Ne => "!=",
+                BinaryOp::Lt => "<",
+                BinaryOp::Le => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::Ge => ">=",
+                BinaryOp::And => "&&",
+                BinaryOp::Or => "||",
+                BinaryOp::BitAnd => "&",
+                BinaryOp::BitOr => "|",
+                BinaryOp::BitXor => "^",
+                BinaryOp::Shl => "<<",
+                BinaryOp::Shr => ">>",
+                BinaryOp::Coalesce => "??",
+            };
+            format!(
+                "{} {sym} {}",
+                format_expr_canonical(arena, *lhs),
+                format_expr_canonical(arena, *rhs)
+            )
+        }
+        Expr::Call { callee, args } => {
+            let arg_s: Vec<String> = args
+                .iter()
+                .map(|&a| format_expr_canonical(arena, a))
+                .collect();
+            format!(
+                "{}({})",
+                format_expr_canonical(arena, *callee),
+                arg_s.join(", ")
+            )
+        }
+        Expr::Try(inner) => format!("{}?", format_expr_canonical(arena, *inner)),
+        Expr::OutVar(sym) => format!("out var {}", arena.text.resolve(*sym)),
+        Expr::OkVal(Some(e)) => format!("ok {}", format_expr_canonical(arena, *e)),
+        Expr::OkVal(None) => "ok".to_string(),
+        Expr::ErrVal(e) => format!("err {}", format_expr_canonical(arena, *e)),
+        _ => "<expr>".to_string(),
+    }
 }

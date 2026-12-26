@@ -14,6 +14,7 @@ use std::fmt::Write;
 mod wire_emit;
 
 use dekker_dir::comptime::{evaluate_expr, ConstValue};
+use dekker_dir::refinement::unwrap_alias_type_ref;
 use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion};
 use dekker_front::ast::{
     AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
@@ -39,7 +40,12 @@ pub fn emit_c23(module: &Module, dir: &DirModule) -> String {
 
 /// Emits standalone or library-mode C23 with optional `#line` source-debugging directives.
 pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23EmitOptions) -> String {
-    let module = dir.mono_module.as_ref().unwrap_or(module);
+    let base_module = dir.mono_module.as_ref().unwrap_or(module);
+    let erased = erase_type_aliases_for_c23(base_module, dir);
+    let (module, dir) = match &erased {
+        Some((m, d)) => (m, d),
+        None => (base_module, dir),
+    };
     let mut out = String::new();
     let _ = writeln!(out, "/*");
     let _ = writeln!(
@@ -421,7 +427,12 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
     emit_runtime_typedefs(&mut out);
-    let module = dir.mono_module.as_ref().unwrap_or(module);
+    let base_module = dir.mono_module.as_ref().unwrap_or(module);
+    let erased = erase_type_aliases_for_c23(base_module, dir);
+    let (module, dir) = match &erased {
+        Some((m, d)) => (m, d),
+        None => (base_module, dir),
+    };
 
     for en in &module.enums {
         emit_enum_def(en, &mut out);
@@ -1374,59 +1385,255 @@ fn module_const_types(module: &Module) -> BTreeMap<String, TypeRef> {
         .collect()
 }
 
+fn erase_type_ref_for_c23(
+    ty: &TypeRef,
+    module: &Module,
+    keep_top_refinement: bool,
+    depth: u32,
+) -> TypeRef {
+    if depth >= 32 {
+        let mut fallback = ty.clone();
+        if !keep_top_refinement {
+            fallback.refinement = None;
+        }
+        fallback.error_ty = None;
+        return fallback;
+    }
+    let orig_ref = ty.refinement.clone();
+    let mut cur = ty.clone();
+    cur.refinement = None;
+    for _ in 0..32 {
+        let Some(decl) = module.type_aliases.iter().find(|ta| ta.name == cur.name) else {
+            break;
+        };
+        let outer_opt = cur.optional;
+        let outer_err = cur.error_ty;
+        cur = decl.base_ty.clone();
+        cur.refinement = None;
+        if outer_opt {
+            cur.optional = true;
+        }
+        if outer_err.is_some() {
+            cur.error_ty = outer_err;
+        }
+    }
+    if cur.name == "fn" {
+        if let Some((params, ret)) = cur.split_fn_sig() {
+            let new_params: Vec<String> = params
+                .iter()
+                .map(|p| {
+                    let parsed = parse_c23_type_ref(p);
+                    erase_type_ref_for_c23(&parsed, module, false, depth + 1).format_dekker()
+                })
+                .collect();
+            let new_ret =
+                erase_type_ref_for_c23(&parse_c23_type_ref(&ret), module, false, depth + 1)
+                    .format_dekker();
+            cur.unit = Some(format!("({}) -> {}", new_params.join(", "), new_ret));
+        }
+    } else if matches!(cur.name.as_str(), "Id" | "OwnedId" | "SliceRange") {
+        if let Some(ref inner) = cur.unit {
+            let resolved = resolve_c23_alias_name(inner.trim(), module);
+            cur.unit = Some(resolved);
+        }
+    }
+    if let Some(err) = cur.error_ty.take() {
+        cur.error_ty = Some(Box::new(erase_type_ref_for_c23(
+            &err,
+            module,
+            false,
+            depth + 1,
+        )));
+    }
+    if keep_top_refinement {
+        cur.refinement = orig_ref;
+    }
+    cur
+}
+
+fn resolve_c23_alias_name(name: &str, module: &Module) -> String {
+    let mut cur = name;
+    for _ in 0..32 {
+        if let Some(decl) = module.type_aliases.iter().find(|ta| ta.name == cur) {
+            cur = decl.base_ty.name.as_str();
+        } else {
+            break;
+        }
+    }
+    cur.to_string()
+}
+
+fn module_has_fn_refinements(module: &Module) -> bool {
+    let check =
+        |ty: &TypeRef| ty.name == "fn" && ty.unit.as_deref().is_some_and(|u| u.contains(" where "));
+    module
+        .functions
+        .iter()
+        .any(|f| check(&f.ret_ty) || f.params.iter().any(|p| check(&p.ty)))
+        || module.implements.iter().any(|imp| {
+            imp.methods
+                .iter()
+                .any(|m| check(&m.ret_ty) || m.params.iter().any(|p| check(&p.ty)))
+        })
+        || module
+            .arena
+            .stmts
+            .iter()
+            .any(|s| matches!(s, Stmt::VarDecl { ty: Some(t), .. } if check(t)))
+}
+
+/// Upfront zero-overhead erasure of all `type` aliases and `fn(...)` inline
+/// refinements across `Module` and `DirModule` before C23 emission so no alias
+/// name or unexpanded optional/fn/region/struct alias can ever leak into C.
+fn erase_type_aliases_for_c23(module: &Module, dir: &DirModule) -> Option<(Module, DirModule)> {
+    if module.type_aliases.is_empty()
+        && dir.type_aliases.is_empty()
+        && !module_has_fn_refinements(module)
+    {
+        return None;
+    }
+    let mut m = module.clone();
+    let mut d = dir.clone();
+
+    for c in &mut m.consts {
+        c.ty = erase_type_ref_for_c23(&c.ty, module, false, 0);
+    }
+    for st in &mut m.structs {
+        for f in &mut st.fields {
+            f.ty = erase_type_ref_for_c23(&f.ty, module, false, 0);
+        }
+    }
+    for cols in &mut m.columns {
+        for c in &mut cols.columns {
+            c.ty = erase_type_ref_for_c23(&c.ty, module, false, 0);
+        }
+    }
+    for reg in &mut m.regions {
+        for mem in &mut reg.members {
+            if let dekker_front::ast::RegionMember::Column(col) = mem {
+                col.ty = erase_type_ref_for_c23(&col.ty, module, false, 0);
+            }
+        }
+        for case in &mut reg.cases {
+            for mem in &mut case.members {
+                if let dekker_front::ast::RegionMember::Column(col) = mem {
+                    col.ty = erase_type_ref_for_c23(&col.ty, module, false, 0);
+                }
+            }
+        }
+    }
+    for iface in &mut m.interfaces {
+        for meth in &mut iface.methods {
+            meth.ret_ty = erase_type_ref_for_c23(&meth.ret_ty, module, false, 0);
+            for p in &mut meth.params {
+                p.ty = erase_type_ref_for_c23(&p.ty, module, false, 0);
+            }
+        }
+    }
+    for imp in &mut m.implements {
+        imp.target_ty = resolve_c23_alias_name(&imp.target_ty, module);
+        for meth in &mut imp.methods {
+            meth.ret_ty = erase_type_ref_for_c23(&meth.ret_ty, module, true, 0);
+            for p in &mut meth.params {
+                p.ty = erase_type_ref_for_c23(&p.ty, module, true, 0);
+            }
+        }
+    }
+    for f in &mut m.functions {
+        f.ret_ty = erase_type_ref_for_c23(&f.ret_ty, module, true, 0);
+        for p in &mut f.params {
+            p.ty = erase_type_ref_for_c23(&p.ty, module, true, 0);
+        }
+    }
+    for pipe in &mut m.pipelines {
+        for p in &mut pipe.params {
+            p.ty = erase_type_ref_for_c23(&p.ty, module, false, 0);
+        }
+    }
+    for stmt in &mut m.arena.stmts {
+        if let Stmt::VarDecl { ty: Some(t), .. } = stmt {
+            *t = erase_type_ref_for_c23(t, module, false, 0);
+        }
+    }
+    let expr_len = m.arena.exprs.len();
+    for idx in 0..expr_len {
+        match &m.arena.exprs[idx] {
+            Expr::Lambda { params, .. } => {
+                let mut new_params = params.clone();
+                let mut changed = false;
+                for p in &mut new_params {
+                    if let Some(t) = &mut p.ty {
+                        *t = erase_type_ref_for_c23(t, module, false, 0);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    if let Expr::Lambda { params, .. } = &mut m.arena.exprs[idx] {
+                        *params = new_params;
+                    }
+                }
+            }
+            Expr::StructLit {
+                ty_name: Some(sym), ..
+            } => {
+                let orig = m.arena.text.resolve(*sym).to_string();
+                let resolved = resolve_c23_alias_name(&orig, module);
+                if resolved != orig {
+                    let new_sym = m.arena.text.intern(&resolved);
+                    if let Expr::StructLit { ty_name, .. } = &mut m.arena.exprs[idx] {
+                        *ty_name = Some(new_sym);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for reg in &mut d.regions {
+        for col in &mut reg.columns {
+            col.ty = erase_type_ref_for_c23(&col.ty, module, false, 0);
+        }
+    }
+    for ty in d.expr_types.values_mut() {
+        *ty = erase_type_ref_for_c23(ty, module, false, 0);
+    }
+    for (_, ty) in d.local_const_values.values_mut() {
+        *ty = erase_type_ref_for_c23(ty, module, false, 0);
+    }
+    for sname in d.resolved_struct_lits.values_mut() {
+        *sname = resolve_c23_alias_name(sname, module);
+    }
+
+    Some((m, d))
+}
+
+fn resolve_c23_alias_type_ref(ty: &TypeRef, module: &Module) -> TypeRef {
+    erase_type_ref_for_c23(ty, module, false, 0)
+}
+
 fn c_type_of(ty: &TypeRef, module: &Module) -> String {
+    let ty = resolve_c23_alias_type_ref(ty, module);
     if ty.name == "fn" {
-        return fn_struct_name(ty);
+        return fn_struct_name(&ty);
     }
     if ty.error_ty.is_some() {
-        return c_return_type(ty, module);
+        return c_return_type(&ty, module);
     }
-    if ty.optional && !is_id_optional(ty) {
+    if ty.optional && !is_id_optional(&ty) {
         return opt_struct_name(&ty.name);
     }
     c_scalar_type(&ty.name, Some(module))
 }
 
 fn parse_c23_type_ref(raw: &str) -> TypeRef {
-    let s = raw.trim();
-    if let Some(sig) = s.strip_prefix("fn") {
-        if sig.trim_start().starts_with('(') {
-            return TypeRef {
-                name: "fn".to_string(),
-                unit: Some(sig.trim().to_string()),
-                optional: false,
-                error_ty: None,
-                span: Default::default(),
-            };
-        }
-    }
-    if let Some(idx) = s.find('!') {
-        let ok_raw = s[..idx].trim();
-        let err_raw = s[idx + 1..].trim();
-        let mut ok_tr = parse_c23_type_ref(ok_raw);
-        ok_tr.error_ty = Some(Box::new(parse_c23_type_ref(err_raw)));
-        return ok_tr;
-    }
-    let (base_raw, optional) = if let Some(stripped) = s.strip_suffix('?') {
-        (stripped.trim(), true)
-    } else {
-        (s, false)
-    };
-    if let Some(lt) = base_raw.find('<') {
-        if base_raw.ends_with('>') {
-            return TypeRef {
-                name: base_raw[..lt].trim().to_string(),
-                unit: Some(base_raw[lt + 1..base_raw.len() - 1].trim().to_string()),
-                optional,
-                error_ty: None,
-                span: Default::default(),
-            };
-        }
+    if let Some(parsed) = dekker_front::parser::parse_standalone_type(raw, Default::default()) {
+        return parsed;
     }
     TypeRef {
-        name: base_raw.to_string(),
+        name: raw.trim().to_string(),
         unit: None,
-        optional,
+        optional: false,
+        refinement: None,
         error_ty: None,
         span: Default::default(),
     }
@@ -1586,17 +1793,33 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
         }
     }
     for ty in dir.expr_types.values() {
-        consider_optional_ty(ty, &mut names);
+        consider_optional_ty(
+            &unwrap_alias_type_ref(ty, &dir.type_aliases),
+            module,
+            &mut names,
+        );
     }
     for st in &module.structs {
         for f in &st.fields {
-            consider_optional_ty(&f.ty, &mut names);
+            consider_optional_ty(
+                &unwrap_alias_type_ref(&f.ty, &dir.type_aliases),
+                module,
+                &mut names,
+            );
         }
     }
     for f in &module.functions {
-        consider_optional_ty(&f.ret_ty, &mut names);
+        consider_optional_ty(
+            &unwrap_alias_type_ref(&f.ret_ty, &dir.type_aliases),
+            module,
+            &mut names,
+        );
         for p in &f.params {
-            consider_optional_ty(&p.ty, &mut names);
+            consider_optional_ty(
+                &unwrap_alias_type_ref(&p.ty, &dir.type_aliases),
+                module,
+                &mut names,
+            );
         }
         if let FnBody::Block(stmts) = &f.body {
             collect_optional_names_stmts(stmts, module, &mut names);
@@ -1604,9 +1827,17 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
     }
     for imp in &module.implements {
         for m in &imp.methods {
-            consider_optional_ty(&m.ret_ty, &mut names);
+            consider_optional_ty(
+                &unwrap_alias_type_ref(&m.ret_ty, &dir.type_aliases),
+                module,
+                &mut names,
+            );
             for p in &m.params {
-                consider_optional_ty(&p.ty, &mut names);
+                consider_optional_ty(
+                    &unwrap_alias_type_ref(&p.ty, &dir.type_aliases),
+                    module,
+                    &mut names,
+                );
             }
             if let FnBody::Block(stmts) = &m.body {
                 collect_optional_names_stmts(stmts, module, &mut names);
@@ -1615,7 +1846,11 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
     }
     for stmt in &module.arena.stmts {
         if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
-            consider_optional_ty(ty, &mut names);
+            consider_optional_ty(
+                &unwrap_alias_type_ref(ty, &dir.type_aliases),
+                module,
+                &mut names,
+            );
         }
     }
     names
@@ -1626,59 +1861,62 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
 
 fn collect_result_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, String)> {
     let mut result_types = BTreeSet::new();
-    fn consider(ty: &TypeRef, result_types: &mut BTreeSet<(String, String)>) {
+    fn consider(ty: &TypeRef, module: &Module, result_types: &mut BTreeSet<(String, String)>) {
+        let ty = resolve_c23_alias_type_ref(ty, module);
         if let Some(err_ty) = &ty.error_ty {
             result_types.insert((ty.name.clone(), err_ty.name.clone()));
         }
         if ty.name == "fn" {
             if let Some((params, ret)) = ty.split_fn_sig() {
                 for p in &params {
-                    consider(&parse_c23_type_ref(p), result_types);
+                    consider(&parse_c23_type_ref(p), module, result_types);
                 }
-                consider(&parse_c23_type_ref(&ret), result_types);
+                consider(&parse_c23_type_ref(&ret), module, result_types);
             }
         }
     }
     for ty in dir.expr_types.values() {
-        consider(ty, &mut result_types);
+        consider(ty, module, &mut result_types);
     }
     for f in &module.functions {
-        consider(&f.ret_ty, &mut result_types);
+        consider(&f.ret_ty, module, &mut result_types);
         for p in &f.params {
-            consider(&p.ty, &mut result_types);
+            consider(&p.ty, module, &mut result_types);
         }
     }
     for imp in &module.implements {
         for m in &imp.methods {
-            consider(&m.ret_ty, &mut result_types);
+            consider(&m.ret_ty, module, &mut result_types);
             for p in &m.params {
-                consider(&p.ty, &mut result_types);
+                consider(&p.ty, module, &mut result_types);
             }
         }
     }
     for stmt in &module.arena.stmts {
         if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
-            consider(ty, &mut result_types);
+            consider(ty, module, &mut result_types);
         }
     }
     result_types
 }
 
-fn consider_optional_ty(ty: &TypeRef, names: &mut BTreeSet<String>) {
-    if ty.optional && !is_id_optional(ty) {
+fn consider_optional_ty(ty: &TypeRef, module: &Module, names: &mut BTreeSet<String>) {
+    let ty = resolve_c23_alias_type_ref(ty, module);
+    if ty.optional && !is_id_optional(&ty) {
         names.insert(ty.name.clone());
     }
     if let Some(err) = &ty.error_ty {
-        if err.optional && !is_id_optional(err) {
+        let err = resolve_c23_alias_type_ref(err, module);
+        if err.optional && !is_id_optional(&err) {
             names.insert(err.name.clone());
         }
     }
     if ty.name == "fn" {
         if let Some((params, ret)) = ty.split_fn_sig() {
             for p in &params {
-                consider_optional_ty(&parse_c23_type_ref(p), names);
+                consider_optional_ty(&parse_c23_type_ref(p), module, names);
             }
-            consider_optional_ty(&parse_c23_type_ref(&ret), names);
+            consider_optional_ty(&parse_c23_type_ref(&ret), module, names);
         }
     }
 }
@@ -1687,7 +1925,8 @@ fn collect_optional_names_stmts(stmts: &[StmtId], module: &Module, names: &mut B
     for &sid in stmts {
         match module.arena.stmt(sid) {
             Stmt::VarDecl { ty: Some(ty), .. } => {
-                if ty.optional && !is_id_optional(ty) {
+                let ty = resolve_c23_alias_type_ref(ty, module);
+                if ty.optional && !is_id_optional(&ty) {
                     names.insert(ty.name.clone());
                 }
             }
@@ -2026,6 +2265,8 @@ fn emit_expr_as(expr_id: ExprId, expected: &TypeRef, ctx: &FnGenCtx<'_>) -> Stri
         }
         return hoisted.clone();
     }
+    let expected_resolved = resolve_c23_alias_type_ref(expected, ctx.module);
+    let expected = &expected_resolved;
     let unwrapped = unwrap_grouped_expr(expr_id, ctx);
     if let Some(err_ty) = &expected.error_ty {
         let res_name = result_struct_name(&expected.name, &err_ty.name);
@@ -2810,6 +3051,7 @@ fn emit_implement_method(
     }
     out.push_str(") {\n");
     let locals_pos = out.len();
+    emit_refinement_param_uses(method, out);
 
     let mut reassigned_vars = BTreeSet::new();
     if let FnBody::Block(stmts) = &method.body {
@@ -2951,6 +3193,7 @@ fn emit_pipeline_fn(
         name: "void".to_string(),
         unit: None,
         optional: false,
+        refinement: None,
         error_ty: None,
         span: p_ast.span,
     };
@@ -3097,6 +3340,7 @@ fn emit_concrete_fn(
     }
     out.push_str(") {\n");
     let locals_pos = out.len();
+    emit_refinement_param_uses(f, out);
 
     let mut reassigned_vars = BTreeSet::new();
     if let FnBody::Block(stmts) = &f.body {
@@ -3139,7 +3383,7 @@ fn emit_concrete_fn(
     for param in &f.params {
         ctx.const_env.remove(&param.name);
         ctx.const_types.remove(&param.name);
-        if param.ty.optional {
+        if resolve_c23_alias_type_ref(&param.ty, module).optional {
             ctx.optional_vars.insert(param.name.clone());
         }
     }
@@ -4183,6 +4427,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     name: "uint64_t".to_string(),
                     unit: None,
                     optional: false,
+                    refinement: None,
                     error_ty: None,
                     span: module.arena.stmt_span(stmt_id),
                 });
@@ -5076,7 +5321,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
 
             // Result return wrapping (`T ! E`)
-            let ret_ty = ctx.ret_ty.clone();
+            let ret_ty = resolve_c23_alias_type_ref(&ctx.ret_ty, ctx.module);
             hoist_switch_exprs(expr_id, Some(&ret_ty), ctx, indent, out);
             if let Some(err_ty) = &ret_ty.error_ty {
                 let res_name = result_struct_name(&ret_ty.name, &err_ty.name);
@@ -5970,6 +6215,7 @@ fn emit_lambda_expr(
             name: "fn".to_string(),
             unit: Some("() -> void".to_string()),
             optional: false,
+            refinement: None,
             error_ty: None,
             span: Default::default(),
         });
@@ -6028,6 +6274,7 @@ fn emit_lambda_expr(
                     name: "u64".to_string(),
                     unit: None,
                     optional: false,
+                    refinement: None,
                     error_ty: None,
                     span: p.span,
                 })
@@ -6462,8 +6709,9 @@ fn try_emit_interp_stmt(
 }
 
 fn emit_try_early_return(tmp_var: &str, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut String) {
-    if let Some(err_ty) = &ctx.ret_ty.error_ty {
-        let res_name = result_struct_name(&ctx.ret_ty.name, &err_ty.name);
+    let resolved_ret = resolve_c23_alias_type_ref(&ctx.ret_ty, ctx.module);
+    if let Some(err_ty) = &resolved_ret.error_ty {
+        let res_name = result_struct_name(&resolved_ret.name, &err_ty.name);
         let _ = writeln!(out, "{}if (!{}.is_ok) {{", indent, tmp_var);
         let inner = format!("{}    ", indent);
         ctx.emit_cleanup(&inner, out);
@@ -8366,6 +8614,7 @@ fn lookup_result_c_types_by_name(
     dir: &DirModule,
 ) -> Option<(String, String)> {
     let check_ty = |ty: &TypeRef| -> Option<(String, String)> {
+        let ty = resolve_c23_alias_type_ref(ty, module);
         let err_ty = ty.error_ty.as_ref()?;
         if result_struct_name(&ty.name, &err_ty.name) == res_c_ty {
             Some((
@@ -8457,18 +8706,43 @@ fn apply_assign_op(op: AssignOp, lhs: &str, rhs: &str, dest_ty: &str) -> String 
     emit_int_arith(bin, lhs, rhs, kind)
 }
 
+fn emit_refinement_param_uses(f: &FnDecl, out: &mut String) {
+    let has_refinement =
+        f.ret_ty.refinement.is_some() || f.params.iter().any(|p| p.ty.refinement.is_some());
+    if !has_refinement {
+        return;
+    }
+    for param in &f.params {
+        let _ = writeln!(out, "    (void){};", param.name);
+    }
+}
+
 fn c_return_type(ty: &TypeRef, module: &Module) -> String {
+    let ty = resolve_c23_alias_type_ref(ty, module);
     if let Some(err_ty) = &ty.error_ty {
         return result_struct_name(&ty.name, &err_ty.name);
     }
-    if ty.optional && !is_id_optional(ty) {
+    if ty.optional && !is_id_optional(&ty) {
         return opt_struct_name(&ty.name);
     }
     c_scalar_type(&ty.name, Some(module))
 }
 
 fn c_scalar_type(name: &str, module: Option<&Module>) -> String {
-    match name {
+    let resolved_name = if let Some(m) = module {
+        let mut cur = name;
+        for _ in 0..32 {
+            if let Some(decl) = m.type_aliases.iter().find(|ta| ta.name == cur) {
+                cur = decl.base_ty.name.as_str();
+            } else {
+                break;
+            }
+        }
+        cur
+    } else {
+        name
+    };
+    match resolved_name {
         "void" => "void".to_string(),
         "bool" => "bool".to_string(),
         "byte" | "u8" => "uint8_t".to_string(),
@@ -10080,5 +10354,153 @@ void Main() {
         assert!(!hdr.contains("DK_MAYBE_UNUSED"));
         let probe = format!("{hdr}\nint main(void) {{ return (int)(DK_WIRE_SIZE_A - 4u); }}\n");
         assert_compiles_strict_c11(&probe);
+    }
+
+    #[test]
+    fn refinement_types_erase_to_scalars_and_compile_strict_c11() {
+        let src = r#"
+namespace Refined.C23;
+
+pub type NonZeroU64 = u64 where self != 0;
+type Percent = u32 where self <= 100;
+type PositivePercent = NonZeroU64 where self <= 100;
+
+enum MathErr : u8 {
+    ZeroDiv = 1,
+}
+
+NonZeroU64 ! MathErr TryNonZero(u64 x) {
+    if (x == 0) {
+        return err MathErr.ZeroDiv;
+    }
+    return ok x;
+}
+
+NonZeroU64? MaybeNonZero(u64 x) {
+    if (x == 0) {
+        return none;
+    }
+    return x;
+}
+
+u64 SafeDiv(u64 a, NonZeroU64 b) {
+    return a / b;
+}
+
+u32 BoundedAdd(u32 cap, u32 where self < cap idx) {
+    u32 where self > 0 step = 1;
+    return idx + step;
+}
+
+void Main() {
+    PositivePercent pp = 50;
+    Percent pct = 25;
+    Assert(SafeDiv(100, pp) == 2);
+    Assert(BoundedAdd(10, 4) == 5);
+    var res = TryNonZero(5);
+    if (res is ok var nz) {
+        Assert(SafeDiv(25, nz) == 5);
+    } else {
+        Assert(false);
+    }
+    var opt = MaybeNonZero(0);
+    Assert((opt ?? 1) == 1);
+    Print(pct);
+}
+"#;
+        let c23 = emit_src(src, "p17_refined.dk");
+        assert!(
+            c23.contains("uint64_t dk_SafeDiv(uint64_t a, uint64_t b)"),
+            "NonZeroU64 must erase to uint64_t with zero overhead:\n{c23}"
+        );
+        assert!(
+            c23.contains("uint32_t dk_BoundedAdd(uint32_t cap, uint32_t idx)"),
+            "inline refinement must erase to uint32_t:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("p17_refined.dk"));
+        let hdr = emit_c_header(&module, &dir, "P17_REFINED_H");
+        assert!(hdr.contains("uint64_t dk_SafeDiv(uint64_t a, uint64_t b);"));
+        let probe = format!("{hdr}\nint main(void) {{ return 0; }}\n");
+        assert_compiles_strict_c11(&probe);
+    }
+
+    #[test]
+    fn aliased_fn_region_tmr_optional_and_struct_literals_compile_strict_c11() {
+        let src = r#"
+namespace Refined.C23Edges;
+
+type NonZeroU64 = u64 where self != 0;
+type OptU64 = u64?;
+type Cb = fn(NonZeroU64) -> u64;
+
+struct Point {
+    u64 X;
+    u64 Y;
+}
+type MyPt = Point;
+
+[Tmr]
+region Counters[8] {
+    NonZeroU64 Total;
+}
+type CounterReg = Counters;
+
+u64 ApplyCb(Cb f, NonZeroU64 v) {
+    return f(v);
+}
+
+u32 ApplyInline(fn(u32 where self < 10, u32) -> u32 f, u32 a, u32 b) {
+    return f(a, b);
+}
+
+void BumpCounter(CounterReg r, Id<CounterReg> id) {
+    if (r.TryGet(id, out var c)) {
+        c.Total = 0x1_0000_0001;
+    }
+}
+
+OptU64 PickOpt(bool flag) {
+    OptU64 res = switch (flag) {
+        case true: 42;
+        default: none;
+    };
+    return res;
+}
+
+void Main() {
+    using var r = Counters.Init();
+    var id = r.SpawnDefault();
+    BumpCounter(r, id);
+    var pt = MyPt { X = 3, Y = 4 };
+    Cb doubleIt = (NonZeroU64 n) => n * 2;
+    Assert(ApplyCb(doubleIt, 5) == 10);
+    fn(u32 where self < 10, u32) -> u32 addIt = (u32 a, u32 b) => a + b;
+    Assert(ApplyInline(addIt, 3, 4) == 7);
+    OptU64 v = PickOpt(true);
+    Assert((v ?? 0) == 42);
+    v = none;
+    Assert((v ?? 9) == 9);
+    const NonZeroU64 localC = 7;
+    Print(pt.X + localC);
+}
+"#;
+        let c23 = emit_src(src, "p17_c23_edges.dk");
+        assert!(
+            !c23.contains("NonZeroU64")
+                && !c23.contains("OptU64")
+                && !c23.contains("MyPt")
+                && !c23.contains("CounterReg"),
+            "no type alias name may leak into generated C:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_tmr_vote_u64"),
+            "TMR column of NonZeroU64 must use 64-bit TMR voting:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
     }
 }

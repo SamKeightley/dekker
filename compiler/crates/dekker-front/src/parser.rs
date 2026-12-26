@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 
 use crate::ast::{
-    AssignOp, Attr, AttrArg, BinaryOp, ClaimDecl, ClaimVerify, ColumnDecl, ColumnsDecl, ConstDecl,
-    ContractClause, ContractKind, EffectClause, EffectKind, EnumDecl, EnumVariant, Expr, ExprId,
-    FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl, InterfaceMethodSig,
-    InterpPart, LambdaBody, LambdaParam, Module, ParamDecl, ParamMode, PatternKind, PipelineDecl,
-    QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm,
-    SwitchPattern, SymId, TypeRef, UnaryOp, UnitDecl, VariantCaseDecl, WherePred,
+    format_expr_canonical, AssignOp, AstArena, Attr, AttrArg, BinaryOp, ClaimDecl, ClaimVerify,
+    ColumnDecl, ColumnsDecl, ConstDecl, ContractClause, ContractKind, EffectClause, EffectKind,
+    EnumDecl, EnumVariant, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl,
+    InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, Module, ParamDecl,
+    ParamMode, PatternKind, PipelineDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
+    StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnaryOp,
+    UnitDecl, VariantCaseDecl, WherePred,
 };
 use crate::diag::{DiagnosticBag, Span};
 use crate::lexer::{lex, Token, TokenKind};
@@ -34,6 +35,68 @@ pub fn parse_module(source: &str, diags: &mut DiagnosticBag) -> Module {
     };
     parser.parse_file();
     parser.module
+}
+
+/// Parses a standalone Dekker expression (such as a refinement predicate string)
+/// into a fresh `AstArena` and root `ExprId`.
+pub fn parse_standalone_expr(
+    source: &str,
+    diags: &mut DiagnosticBag,
+) -> Option<(AstArena, ExprId)> {
+    let tokens = lex(source, diags);
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        diags,
+        module: Module::default(),
+        section: FileSection::Exec,
+        depth: 0,
+    };
+    let expr = parser.parse_expr(0)?;
+    if !parser.is_eof() {
+        let span = parser.peek_span();
+        parser.diags.error(
+            "DK-E100",
+            "parse",
+            format!(
+                "unexpected trailing token {:?} in expression",
+                parser.peek()
+            ),
+            span,
+        );
+        return None;
+    }
+    Some((parser.module.arena, expr))
+}
+
+/// Parses a standalone Dekker type reference string (including `where <pred>`,
+/// `fn(...) -> R`, `?`, and `! E`) using the real lexer and type parser.
+pub fn parse_standalone_type(source: &str, span: Span) -> Option<TypeRef> {
+    let mut diags = DiagnosticBag::new();
+    let tokens = lex(source, &mut diags);
+    if diags.has_errors() {
+        return None;
+    }
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        diags: &mut diags,
+        module: Module::default(),
+        section: FileSection::Domain,
+        depth: 0,
+    };
+    let mut ty = parser.parse_type()?;
+    if !parser.is_eof() || parser.diags.has_errors() {
+        return None;
+    }
+    fn set_span(t: &mut TypeRef, span: Span) {
+        t.span = span;
+        if let Some(err) = t.error_ty.as_deref_mut() {
+            set_span(err, span);
+        }
+    }
+    set_span(&mut ty, span);
+    Some(ty)
 }
 
 struct Parser<'a> {
@@ -268,6 +331,10 @@ impl<'a> Parser<'a> {
                 self.check_section(FileSection::Domain, "`unit` declaration", span);
                 self.parse_unit(is_pub);
             }
+            TokenKind::KwType => {
+                self.check_section(FileSection::Domain, "`type` declaration", span);
+                self.parse_type_alias(attrs, is_pub);
+            }
             TokenKind::KwConst => {
                 self.check_section(FileSection::Domain, "`const` declaration", span);
                 self.parse_module_const(is_pub);
@@ -412,6 +479,30 @@ impl<'a> Parser<'a> {
             is_pub,
             name,
             expr,
+            span,
+        });
+    }
+
+    fn parse_type_alias(&mut self, attrs: Vec<Attr>, is_pub: bool) {
+        let span = self.advance().span; // `type`
+        let Some((name, _)) = self.expect_ident("type alias") else {
+            self.sync_to_semi_or_brace();
+            return;
+        };
+        if !self.expect(&TokenKind::Eq, "`=` in type declaration") {
+            self.sync_to_semi_or_brace();
+            return;
+        }
+        let Some(base_ty) = self.parse_type() else {
+            self.sync_to_semi_or_brace();
+            return;
+        };
+        self.expect(&TokenKind::Semi, "`;` after type declaration");
+        self.module.type_aliases.push(TypeAliasDecl {
+            attrs,
+            is_pub,
+            name,
+            base_ty,
             span,
         });
     }
@@ -681,6 +772,7 @@ impl<'a> Parser<'a> {
                     name,
                     unit: Some(sig),
                     optional: false,
+                    refinement: None,
                     error_ty: None,
                     span,
                 });
@@ -715,6 +807,12 @@ impl<'a> Parser<'a> {
                 None
             };
             let optional = this.eat(&TokenKind::Question);
+            let refinement = if this.eat(&TokenKind::KwWhere) {
+                this.parse_expr(0)
+                    .map(|expr_id| format_expr_canonical(&this.module.arena, expr_id))
+            } else {
+                None
+            };
             let error_ty = if this.eat(&TokenKind::Bang) {
                 this.parse_type().map(Box::new)
             } else {
@@ -724,6 +822,7 @@ impl<'a> Parser<'a> {
                 name,
                 unit,
                 optional,
+                refinement,
                 error_ty,
                 span,
             })
@@ -789,6 +888,64 @@ impl<'a> Parser<'a> {
         }
         if matches!(self.peek_at(off), TokenKind::Question) {
             off += 1;
+        }
+        if matches!(self.peek_at(off), TokenKind::KwWhere) {
+            off += 1;
+            let mut paren_depth: u32 = 0;
+            let mut bracket_depth: u32 = 0;
+            let mut prev_ended_expr = false;
+            let limit = off.saturating_add(128);
+            while off < limit {
+                let tok = self.peek_at(off);
+                if paren_depth == 0 && bracket_depth == 0 {
+                    match tok {
+                        TokenKind::Eof
+                        | TokenKind::Semi
+                        | TokenKind::Comma
+                        | TokenKind::RParen
+                        | TokenKind::RBrace
+                        | TokenKind::LBrace => break,
+                        TokenKind::Bang if prev_ended_expr => break,
+                        TokenKind::Ident(_) if prev_ended_expr => break,
+                        _ => {}
+                    }
+                }
+                match tok {
+                    TokenKind::LParen => {
+                        paren_depth += 1;
+                        prev_ended_expr = false;
+                    }
+                    TokenKind::RParen => {
+                        paren_depth = paren_depth.saturating_sub(1);
+                        prev_ended_expr = true;
+                    }
+                    TokenKind::LBracket => {
+                        bracket_depth += 1;
+                        prev_ended_expr = false;
+                    }
+                    TokenKind::RBracket => {
+                        bracket_depth = bracket_depth.saturating_sub(1);
+                        prev_ended_expr = true;
+                    }
+                    TokenKind::Ident(_)
+                    | TokenKind::IntLit(_)
+                    | TokenKind::FloatLit(_)
+                    | TokenKind::StrLit(_)
+                    | TokenKind::CharLit(_, _)
+                    | TokenKind::KwTrue
+                    | TokenKind::KwFalse
+                    | TokenKind::KwNone => {
+                        prev_ended_expr = true;
+                    }
+                    _ => {
+                        prev_ended_expr = false;
+                    }
+                }
+                off += 1;
+            }
+            if !prev_ended_expr {
+                return None;
+            }
         }
         if matches!(self.peek_at(off), TokenKind::Bang) {
             off += 1;
@@ -2722,6 +2879,7 @@ fn token_to_source(kind: &TokenKind) -> String {
         TokenKind::KwUsing => "using".to_string(),
         TokenKind::KwAs => "as".to_string(),
         TokenKind::KwPub => "pub".to_string(),
+        TokenKind::KwType => "type".to_string(),
         TokenKind::KwUnit => "unit".to_string(),
         TokenKind::KwSpace => "space".to_string(),
         TokenKind::KwLattice => "lattice".to_string(),
@@ -3510,5 +3668,56 @@ u32 Nested(Outer<Inner<u32>> item) { return 1 << 2; }
             "library without Main must still require namespace:\n{}",
             lib_diags.to_human("lib.dk")
         );
+    }
+
+    #[test]
+    fn parses_refinement_type_aliases_and_inline_refinements() {
+        let src = r#"
+namespace Math.Refined;
+
+pub type NonZeroU64 = u64 where self != 0;
+type Percent = u32 where self <= 100;
+
+u32 where self < cap BoundedAdd(u32 cap, u32 where self < cap idx) {
+    u32 where self > 0 step = 1;
+    return idx;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "unexpected diagnostics:\n{}",
+            diags.to_human("refined.dk")
+        );
+        assert_eq!(module.type_aliases.len(), 2);
+        assert!(module.type_aliases[0].is_pub);
+        assert_eq!(module.type_aliases[0].name, "NonZeroU64");
+        assert_eq!(module.type_aliases[0].base_ty.name, "u64");
+        assert_eq!(
+            module.type_aliases[0].base_ty.refinement.as_deref(),
+            Some("self != 0")
+        );
+        assert_eq!(module.type_aliases[1].name, "Percent");
+        assert_eq!(
+            module.type_aliases[1].base_ty.refinement.as_deref(),
+            Some("self <= 100")
+        );
+
+        assert_eq!(module.functions.len(), 1);
+        let f = &module.functions[0];
+        assert_eq!(f.ret_ty.name, "u32");
+        assert_eq!(f.ret_ty.refinement.as_deref(), Some("self < cap"));
+        assert_eq!(f.params.len(), 2);
+        assert_eq!(f.params[1].name, "idx");
+        assert_eq!(f.params[1].ty.refinement.as_deref(), Some("self < cap"));
+        let FnBody::Block(stmts) = &f.body else {
+            panic!("expected block body");
+        };
+        let Stmt::VarDecl { ty: Some(lty), .. } = module.arena.stmt(stmts[0]) else {
+            panic!("expected typed local");
+        };
+        assert_eq!(lty.name, "u32");
+        assert_eq!(lty.refinement.as_deref(), Some("self > 0"));
     }
 }

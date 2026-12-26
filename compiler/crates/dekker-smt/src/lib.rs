@@ -32,16 +32,20 @@ use std::fmt::Write;
 use std::io::Write as IoWrite;
 use std::process::{Command, Stdio};
 
+use dekker_dir::refinement::{
+    effective_payload_refinement_predicates, effective_refinement_predicates, unwrap_alias_type_ref,
+};
 use dekker_dir::sha256::sha256_hex;
 use dekker_dir::DirModule;
 use dekker_front::ast::{
-    AssignOp, AstArena, BinaryOp, ContractKind, Expr, ExprId, FnBody, FnDecl, Module, Stmt, StmtId,
-    UnaryOp,
+    AssignOp, AstArena, BinaryOp, ContractKind, Expr, ExprId, FnBody, FnDecl, Module, ParamMode,
+    Stmt, StmtId, TypeRef, UnaryOp,
 };
 use dekker_front::diag::json_escape;
 
 pub mod budget;
 mod proofs;
+mod refinement;
 pub mod solver;
 
 pub use proofs::{emit_verified_proofs_json, emit_verified_proofs_json_with_deps};
@@ -419,6 +423,24 @@ pub fn verify_module_with_external_solver(
         );
     }
 
+    // 0. Verify module constants with refinement types (`const NonZeroU64 X = ...;`)
+    let empty_ref_env = refinement::RefinementEnv::default();
+    for c in &module.consts {
+        refinement::check_typed_value_refinements(
+            &c.name,
+            "refinement_const",
+            &format!("constant `{}`", c.name),
+            &c.ty,
+            c.init,
+            &module.arena,
+            &empty_ref_env,
+            dir,
+            solver,
+            mode,
+            &mut obligations,
+        );
+    }
+
     // 1. Verify every function's arithmetic guards & contracts
     for func in &module.functions {
         let start_len = obligations.len();
@@ -669,28 +691,53 @@ fn verify_function(
     // Map region parameter names -> region index, scalar parameter names -> type name
     let mut param_regions: BTreeMap<String, usize> = BTreeMap::new();
     let mut var_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut conversion_bounds: BTreeMap<String, (i128, i128)> = BTreeMap::new();
+    let mut ref_env = refinement::RefinementEnv::default();
     if let Some(region_name) = implement_self_region {
         if let Some(&r_idx) = dir.region_index.get(region_name) {
             param_regions.insert("self".to_string(), r_idx);
         }
     }
+    // Pass 1: register all parameter types so forward-dependent parameter refinements
+    // see every parameter's exact scalar/bool sort.
     for p in &func.params {
-        if !p.ty.optional && p.ty.error_ty.is_none() {
-            if let Some(&r_idx) = dir.region_index.get(&p.ty.name) {
+        let base_ty = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+        if !base_ty.optional && base_ty.error_ty.is_none() {
+            if let Some(&r_idx) = dir.region_index.get(&base_ty.name) {
                 param_regions.insert(p.name.clone(), r_idx);
             } else {
-                var_types.insert(p.name.clone(), p.ty.name.clone());
+                var_types.insert(p.name.clone(), base_ty.name.clone());
+            }
+        }
+        ref_env.record_var_type(&p.name, &p.ty, dir);
+    }
+    // Pass 2: assume direct (non-optional, non-result) parameter refinement predicates.
+    for p in &func.params {
+        let base_ty = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+        let preds = effective_refinement_predicates(&p.ty, &dir.type_aliases);
+        for pred in &preds {
+            ref_env.assume_predicate_for_var(&p.name, pred, dir);
+            if let Some((lo, hi)) = refinement::extract_refinement_bounds(pred, &base_ty.name, dir)
+            {
+                let entry = conversion_bounds
+                    .entry(p.name.clone())
+                    .or_insert((i128::MIN, i128::MAX));
+                entry.0 = entry.0.max(lo);
+                entry.1 = entry.1.min(hi);
             }
         }
     }
 
     let mut walk = FnWalk {
         subject: subject.to_string(),
+        module,
+        ret_ty: &func.ret_ty,
         param_regions,
         var_types,
         cursors: BTreeMap::new(),
         guards: BTreeSet::new(),
-        conversion_bounds: BTreeMap::new(),
+        conversion_bounds,
+        ref_env,
         col_deltas: BTreeMap::new(),
         conservation_tainted: BTreeSet::new(),
         nest_depth: 0,
@@ -752,11 +799,14 @@ fn verify_function(
 
 struct FnWalk<'a> {
     subject: String,
+    module: &'a Module,
+    ret_ty: &'a TypeRef,
     param_regions: BTreeMap<String, usize>,
     var_types: BTreeMap<String, String>,
     cursors: BTreeMap<String, usize>,
     guards: BTreeSet<GuardFact>,
     conversion_bounds: BTreeMap<String, (i128, i128)>,
+    ref_env: refinement::RefinementEnv,
     /// Symbolic column deltas along the happy path: col_name -> Vec<(sign, expr_key)>
     col_deltas: BTreeMap<String, Vec<(i8, String)>>,
     /// Conserved columns written by plain `=` or under conditional/loop control.
@@ -775,6 +825,7 @@ impl FnWalk<'_> {
             cursors: self.cursors.clone(),
             guards: self.guards.clone(),
             conversion_bounds: self.conversion_bounds.clone(),
+            ref_env: self.ref_env.clone(),
             col_deltas: self.col_deltas.clone(),
             conservation_tainted: self.conservation_tainted.clone(),
             nest_depth: self.nest_depth,
@@ -788,6 +839,7 @@ impl FnWalk<'_> {
         self.cursors = snap.cursors;
         self.guards = snap.guards;
         self.conversion_bounds = snap.conversion_bounds;
+        self.ref_env = snap.ref_env;
         self.col_deltas = snap.col_deltas;
         self.conservation_tainted = snap.conservation_tainted;
         self.nest_depth = snap.nest_depth;
@@ -801,6 +853,7 @@ struct WalkSnapshot {
     cursors: BTreeMap<String, usize>,
     guards: BTreeSet<GuardFact>,
     conversion_bounds: BTreeMap<String, (i128, i128)>,
+    ref_env: refinement::RefinementEnv,
     col_deltas: BTreeMap<String, Vec<(i8, String)>>,
     conservation_tainted: BTreeSet<String>,
     nest_depth: u32,
@@ -871,11 +924,215 @@ fn walk_expr(
             for arg in args {
                 walk_expr(*arg, arena, dir, walk, obligations);
             }
+            let callee_unwrapped = refinement::unwrap_grouped(*callee, arena);
+            let mut matched_known_fn = false;
+            match arena.expr(callee_unwrapped) {
+                Expr::Ident(sym) => {
+                    let cname = arena.text.resolve(*sym);
+                    if let Some(&fn_idx) = dir.fn_index.get(cname) {
+                        matched_known_fn = true;
+                        let callee_fn = &walk.module.functions[dir.functions[fn_idx].ast_index];
+                        refinement::check_call_arg_refinements(
+                            &walk.subject,
+                            cname,
+                            callee_fn,
+                            args,
+                            arena,
+                            &walk.ref_env,
+                            dir,
+                            walk.solver,
+                            walk.mode,
+                            obligations,
+                        );
+                        for (idx, p) in callee_fn.params.iter().enumerate() {
+                            if matches!(p.mode, ParamMode::Ref | ParamMode::Out) {
+                                if let Some(&arg_id) = args.get(idx) {
+                                    if let Some(root) = smt_assign_root(arg_id, arena) {
+                                        invalidate_location(walk, &root);
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(fn_ty) = walk.ref_env.var_fn_types.get(cname).cloned() {
+                        refinement::check_indirect_fn_call_refinements(
+                            &walk.subject,
+                            cname,
+                            &fn_ty,
+                            args,
+                            arena,
+                            &walk.ref_env,
+                            dir,
+                            walk.solver,
+                            walk.mode,
+                            obligations,
+                        );
+                    }
+                }
+                Expr::Field { base, field } => {
+                    let mname = arena.text.resolve(*field);
+                    if let Some(recv_ty) = infer_expr_type_name(*base, arena, dir, walk) {
+                        if let Some(method) = walk
+                            .module
+                            .implements
+                            .iter()
+                            .filter(|imp| imp.target_ty == recv_ty)
+                            .flat_map(|imp| imp.methods.iter())
+                            .find(|m| m.name == mname)
+                        {
+                            matched_known_fn = true;
+                            let label = format!("{recv_ty}.{mname}");
+                            refinement::check_call_arg_refinements(
+                                &walk.subject,
+                                &label,
+                                method,
+                                args,
+                                arena,
+                                &walk.ref_env,
+                                dir,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                            for (idx, p) in method.params.iter().enumerate() {
+                                if matches!(p.mode, ParamMode::Ref | ParamMode::Out) {
+                                    if let Some(&arg_id) = args.get(idx) {
+                                        if let Some(root) = smt_assign_root(arg_id, arena) {
+                                            invalidate_location(walk, &root);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if !matched_known_fn {
+                for &arg_id in args {
+                    if let Some(root) = smt_assign_root(arg_id, arena) {
+                        invalidate_location(walk, &root);
+                    }
+                }
+            }
             walk.conversion_bounds.clear();
         }
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit {
+            ty_name,
+            fields,
+            has_default_rest,
+            ..
+        } => {
             for (_, expr) in fields {
                 walk_expr(*expr, arena, dir, walk, obligations);
+            }
+            let struct_name = dir
+                .resolved_struct_lits
+                .get(&id)
+                .cloned()
+                .or_else(|| ty_name.map(|s| arena.text.resolve(s).to_string()));
+            if let Some(sname) = struct_name {
+                if let Some(&s_idx) = dir.struct_index.get(&sname) {
+                    let st = &walk.module.structs[s_idx];
+                    let mut field_smts: BTreeMap<String, (String, BTreeSet<String>)> =
+                        BTreeMap::new();
+                    let empty = BTreeMap::new();
+                    for (fsym, fexpr) in fields {
+                        let fname = arena.text.resolve(*fsym).to_string();
+                        let mut vars = BTreeSet::new();
+                        let is_bool = st
+                            .fields
+                            .iter()
+                            .find(|f| f.name == fname)
+                            .map(|f| unwrap_alias_type_ref(&f.ty, &dir.type_aliases).name == "bool")
+                            .unwrap_or(false);
+                        let lowered = if is_bool {
+                            refinement::lower_bool_expr(
+                                *fexpr,
+                                arena,
+                                dir,
+                                &empty,
+                                &walk.ref_env.var_scalar_types,
+                                &walk.ref_env.var_is_bool,
+                                &mut vars,
+                            )
+                        } else {
+                            refinement::lower_int_expr(
+                                *fexpr,
+                                arena,
+                                dir,
+                                &empty,
+                                &walk.ref_env.var_scalar_types,
+                                &mut vars,
+                            )
+                        };
+                        if let Some(s) = lowered {
+                            field_smts.insert(fname, (s, vars));
+                        }
+                    }
+                    for f in &st.fields {
+                        let preds = effective_refinement_predicates(&f.ty, &dir.type_aliases);
+                        if preds.is_empty() {
+                            continue;
+                        }
+                        let mut subst = BTreeMap::new();
+                        let mut subst_vars = BTreeSet::new();
+                        let self_entry = field_smts.get(&f.name).cloned().or_else(|| {
+                            if *has_default_rest {
+                                let base = unwrap_alias_type_ref(&f.ty, &dir.type_aliases);
+                                let zero = if base.name == "bool" { "false" } else { "0" };
+                                Some((zero.to_string(), BTreeSet::new()))
+                            } else {
+                                None
+                            }
+                        });
+                        let label = format!("struct literal `{sname}.{}`", f.name);
+                        if let Some((s, vs)) = self_entry {
+                            subst.insert("self".to_string(), s);
+                            subst_vars.extend(vs);
+                            for other_f in &st.fields {
+                                if let Some((os, ovs)) = field_smts.get(&other_f.name) {
+                                    subst.insert(other_f.name.clone(), os.clone());
+                                    subst_vars.extend(ovs.iter().cloned());
+                                } else if *has_default_rest {
+                                    let base =
+                                        unwrap_alias_type_ref(&other_f.ty, &dir.type_aliases);
+                                    let zero = if base.name == "bool" { "false" } else { "0" };
+                                    subst.insert(other_f.name.clone(), zero.to_string());
+                                } else {
+                                    let fresh = format!("__dk_unlowered_field_{}", other_f.name);
+                                    subst.insert(
+                                        other_f.name.clone(),
+                                        refinement::smt_var_name(&fresh),
+                                    );
+                                    subst_vars.insert(fresh);
+                                }
+                            }
+                            refinement::verify_refinement_predicates(
+                                &walk.subject,
+                                "refinement_field",
+                                &label,
+                                &preds,
+                                &subst,
+                                &subst_vars,
+                                &walk.ref_env,
+                                dir,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        } else {
+                            refinement::emit_unlowerable_refinement(
+                                &walk.subject,
+                                "refinement_field",
+                                &label,
+                                &preds,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        }
+                    }
+                }
             }
         }
         Expr::Switch { scrutinee, arms } => {
@@ -932,6 +1189,7 @@ fn walk_expr(
             // Lambda bodies may execute after outer mutations and across multiple invocations.
             walk.conversion_bounds.clear();
             walk.guards.clear();
+            walk.ref_env.clear_premises();
             let mut bound = BTreeSet::new();
             for p in params {
                 bound.insert(arena.text.resolve(p.name).to_string());
@@ -954,6 +1212,7 @@ fn walk_expr(
             if !mutated_outer.is_empty() {
                 for v in &mutated_outer {
                     walk.conversion_bounds.remove(v);
+                    walk.ref_env.invalidate_var(v);
                 }
                 walk.guards.clear();
             }
@@ -966,6 +1225,7 @@ fn forget_binding(binding: dekker_front::ast::SymId, arena: &AstArena, walk: &mu
     let name = arena.text.resolve(binding);
     walk.var_types.remove(name);
     walk.conversion_bounds.remove(name);
+    walk.ref_env.forget_var(name);
 }
 
 fn smt_assign_root(expr_id: ExprId, arena: &AstArena) -> Option<String> {
@@ -1583,19 +1843,84 @@ fn walk_stmt(
             walk.var_types.remove(&vname);
             walk.param_regions.remove(&vname);
             walk.cursors.remove(&vname);
+            walk.ref_env.forget_var(&vname);
             if let Some(ty) = ty {
-                if !ty.optional && ty.error_ty.is_none() {
-                    if let Some(&r_idx) = dir.region_index.get(&ty.name) {
-                        walk.param_regions.insert(vname, r_idx);
+                let preds = effective_refinement_predicates(ty, &dir.type_aliases);
+                let base_ty = unwrap_alias_type_ref(ty, &dir.type_aliases);
+                refinement::check_typed_value_refinements(
+                    &walk.subject,
+                    "refinement_init",
+                    &format!("local `{vname}`"),
+                    ty,
+                    *init,
+                    arena,
+                    &walk.ref_env,
+                    dir,
+                    walk.solver,
+                    walk.mode,
+                    obligations,
+                );
+                walk.ref_env.record_var_type(&vname, ty, dir);
+                if !base_ty.optional && base_ty.error_ty.is_none() {
+                    if let Some(&r_idx) = dir.region_index.get(&base_ty.name) {
+                        walk.param_regions.insert(vname.clone(), r_idx);
                     } else {
-                        walk.var_types.insert(vname, ty.name.clone());
+                        walk.var_types.insert(vname.clone(), base_ty.name.clone());
                     }
                 }
-            } else if let Some(inferred_ty) = infer_expr_type_name(*init, arena, dir, walk) {
-                if let Some(&r_idx) = dir.region_index.get(&inferred_ty) {
-                    walk.param_regions.insert(vname, r_idx);
-                } else {
-                    walk.var_types.insert(vname, inferred_ty);
+                if walk.parallel_depth == 0 {
+                    walk.ref_env.assume_var_eq_expr(&vname, *init, arena, dir);
+                    for pred in &preds {
+                        walk.ref_env.assume_predicate_for_var(&vname, pred, dir);
+                        if let Some((lo, hi)) =
+                            refinement::extract_refinement_bounds(pred, &base_ty.name, dir)
+                        {
+                            let entry = walk
+                                .conversion_bounds
+                                .entry(vname.clone())
+                                .or_insert((i128::MIN, i128::MAX));
+                            entry.0 = entry.0.max(lo);
+                            entry.1 = entry.1.min(hi);
+                        }
+                    }
+                }
+            } else {
+                if let Expr::Call { callee, args } =
+                    arena.expr(refinement::unwrap_grouped(*init, arena))
+                {
+                    if let Expr::Ident(sym) = arena.expr(refinement::unwrap_grouped(*callee, arena))
+                    {
+                        let cname = arena.text.resolve(*sym);
+                        if let Some(&fn_idx) = dir.fn_index.get(cname) {
+                            let callee_fn = &walk.module.functions[dir.functions[fn_idx].ast_index];
+                            let callee_ret = &callee_fn.ret_ty;
+                            let base_ret = unwrap_alias_type_ref(callee_ret, &dir.type_aliases);
+                            if !base_ret.optional && base_ret.error_ty.is_none() {
+                                walk.ref_env.record_inferred_type(&vname, &base_ret.name);
+                                walk.var_types.insert(vname.clone(), base_ret.name.clone());
+                                if walk.parallel_depth == 0 {
+                                    walk.ref_env.assume_callee_return_refinements(
+                                        &vname, callee_fn, args, arena, dir,
+                                    );
+                                }
+                            } else {
+                                walk.ref_env.record_var_type(&vname, callee_ret, dir);
+                            }
+                        }
+                    }
+                }
+                if !walk.var_types.contains_key(&vname) {
+                    if let Some(inferred_ty) = infer_expr_type_name(*init, arena, dir, walk) {
+                        if let Some(&r_idx) = dir.region_index.get(&inferred_ty) {
+                            walk.param_regions.insert(vname.clone(), r_idx);
+                        } else {
+                            walk.var_types.insert(vname.clone(), inferred_ty.clone());
+                            walk.ref_env.record_inferred_type(&vname, &inferred_ty);
+                        }
+                    }
+                }
+                if walk.parallel_depth == 0 {
+                    walk.ref_env.assume_var_eq_expr(&vname, *init, arena, dir);
                 }
             }
         }
@@ -1604,9 +1929,26 @@ fn walk_stmt(
             walk_expr(*value, arena, dir, walk, obligations);
             handle_assign(*target, *op, *value, arena, dir, walk, obligations);
         }
-        Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
+        Stmt::ExprStmt(expr) => {
             walk_expr(*expr, arena, dir, walk, obligations);
             // Calls may mutate tracked locations; drop guards fail-closed.
+            walk.guards.clear();
+        }
+        Stmt::Return(Some(expr)) => {
+            walk_expr(*expr, arena, dir, walk, obligations);
+            refinement::check_typed_value_refinements(
+                &walk.subject,
+                "refinement_return",
+                &format!("return value of `{}`", walk.subject),
+                walk.ret_ty,
+                *expr,
+                arena,
+                &walk.ref_env,
+                dir,
+                walk.solver,
+                walk.mode,
+                obligations,
+            );
             walk.guards.clear();
         }
         Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
@@ -1652,6 +1994,7 @@ fn walk_stmt(
         Stmt::While { cond, body } => {
             // The condition is evaluated repeatedly, including after body writes.
             walk.conversion_bounds.clear();
+            walk.ref_env.clear_premises();
             walk_expr(*cond, arena, dir, walk, obligations);
             walk_loop(None, None, body, arena, dir, walk, obligations);
         }
@@ -1661,14 +2004,29 @@ fn walk_stmt(
             step,
             body,
         } => {
+            let pre_for = walk.snapshot();
             if let Some(init) = init {
                 walk_stmt(*init, arena, dir, walk, obligations);
             }
             walk.conversion_bounds.clear();
+            walk.ref_env.clear_premises();
             if let Some(cond) = cond {
                 walk_expr(*cond, arena, dir, walk, obligations);
             }
             walk_loop(None, *step, body, arena, dir, walk, obligations);
+            let mut written = BTreeSet::new();
+            if let Some(i) = init {
+                collect_written_locations(&[*i], arena, dir, walk, &mut written);
+            }
+            collect_written_locations(body, arena, dir, walk, &mut written);
+            if let Some(s) = step {
+                collect_written_locations(&[*s], arena, dir, walk, &mut written);
+            }
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(pre_for);
+            walk.conservation_tainted.extend(tainted);
+            invalidate_locations(walk, &written);
+            walk.conversion_bounds.clear();
         }
         Stmt::ForRange {
             var,
@@ -1693,7 +2051,48 @@ fn walk_stmt(
             walk.nest_depth = snap.nest_depth + 1;
             walk.guards.clear();
             walk.conversion_bounds.clear();
-            walk.var_types.insert(var_name.clone(), elem_ty);
+            walk.ref_env.invalidate_vars(&written);
+            walk.var_types.insert(var_name.clone(), elem_ty.clone());
+            walk.ref_env.record_inferred_type(&var_name, &elem_ty);
+            if !written.contains(&var_name) {
+                let empty = BTreeMap::new();
+                let mut vs = BTreeSet::new();
+                if let Some(s_smt) = refinement::lower_int_expr(
+                    *start,
+                    arena,
+                    dir,
+                    &empty,
+                    &walk.ref_env.var_scalar_types,
+                    &mut vs,
+                ) {
+                    if vs.iter().all(|v| !written.contains(v)) {
+                        let mut pvars = vs;
+                        pvars.insert(var_name.clone());
+                        walk.ref_env.premises.push(refinement::RefinementPremise {
+                            smt: format!("(>= {} {})", refinement::smt_var_name(&var_name), s_smt),
+                            vars: pvars,
+                        });
+                    }
+                }
+                let mut ve = BTreeSet::new();
+                if let Some(e_smt) = refinement::lower_int_expr(
+                    *end,
+                    arena,
+                    dir,
+                    &empty,
+                    &walk.ref_env.var_scalar_types,
+                    &mut ve,
+                ) {
+                    if !written.contains(&end_key) && ve.iter().all(|v| !written.contains(v)) {
+                        let mut pvars = ve;
+                        pvars.insert(var_name.clone());
+                        walk.ref_env.premises.push(refinement::RefinementPremise {
+                            smt: format!("(< {} {})", refinement::smt_var_name(&var_name), e_smt),
+                            vars: pvars,
+                        });
+                    }
+                }
+            }
             if !written.contains(&end_key) {
                 walk.guards
                     .insert(GuardFact::Ge(end_key.clone(), var_name.clone()));
@@ -1712,8 +2111,12 @@ fn walk_stmt(
             walk.conversion_bounds.clear();
         }
         Stmt::Defer { body } => {
+            // `defer` executes at scope exit after arbitrary subsequent mutations.
             let snap = walk.snapshot();
             walk.nest_depth = snap.nest_depth + 1;
+            walk.guards.clear();
+            walk.conversion_bounds.clear();
+            walk.ref_env.clear_premises();
             walk_stmts(body, arena, dir, walk, obligations);
             let mut written = BTreeSet::new();
             collect_written_locations(body, arena, dir, walk, &mut written);
@@ -1742,6 +2145,7 @@ fn walk_stmt(
             // Pre-loop guards do not dominate later iterations.
             walk.guards.clear();
             walk.conversion_bounds.clear();
+            walk.ref_env.clear_premises();
             walk_stmts(body, arena, dir, walk, obligations);
             let mut written = BTreeSet::new();
             collect_written_locations(body, arena, dir, walk, &mut written);
@@ -1757,6 +2161,7 @@ fn walk_stmt(
             walk.parallel_depth += 1;
             walk.guards.clear();
             walk.conversion_bounds.clear();
+            walk.ref_env.clear_premises();
             walk_stmts(body, arena, dir, walk, obligations);
             let mut written = BTreeSet::new();
             collect_written_locations(body, arena, dir, walk, &mut written);
@@ -1778,6 +2183,7 @@ impl WalkSnapshot {
             cursors: self.cursors.clone(),
             guards: self.guards.clone(),
             conversion_bounds: self.conversion_bounds.clone(),
+            ref_env: self.ref_env.clone(),
             col_deltas: self.col_deltas.clone(),
             conservation_tainted: self.conservation_tainted.clone(),
             nest_depth: self.nest_depth,
@@ -1812,6 +2218,9 @@ fn walk_if(
         refine_dominating_guard(cond, arena, walk);
         let snap = walk.snapshot();
         refine_conversion_bounds(cond, true, arena, walk);
+        if walk.parallel_depth == 0 {
+            walk.ref_env.assume_cond_expr(cond, true, arena, dir);
+        }
         walk_stmts(then_body, arena, dir, walk, obligations);
         walk.restore(snap);
         // Cursors bound by TryGet must survive the restore of the then-path.
@@ -1824,6 +2233,9 @@ fn walk_if(
         }
         refine_dominating_guard(cond, arena, walk);
         refine_conversion_bounds(cond, false, arena, walk);
+        if walk.parallel_depth == 0 {
+            walk.ref_env.assume_cond_expr(cond, false, arena, dir);
+        }
         return;
     }
 
@@ -1831,9 +2243,15 @@ fn walk_if(
     if then_exits && else_exits {
         let snap = walk.snapshot();
         refine_conversion_bounds(cond, true, arena, walk);
+        if walk.parallel_depth == 0 {
+            walk.ref_env.assume_cond_expr(cond, true, arena, dir);
+        }
         walk_stmts(then_body, arena, dir, walk, obligations);
         walk.restore(snap.clone_snapshot());
         refine_conversion_bounds(cond, false, arena, walk);
+        if walk.parallel_depth == 0 {
+            walk.ref_env.assume_cond_expr(cond, false, arena, dir);
+        }
         walk_stmts(else_body, arena, dir, walk, obligations);
         walk.restore(snap);
         walk.conversion_bounds.clear();
@@ -1844,12 +2262,18 @@ fn walk_if(
         let snap = walk.snapshot();
         refine_dominating_guard(cond, arena, walk);
         refine_conversion_bounds(cond, true, arena, walk);
+        if walk.parallel_depth == 0 {
+            walk.ref_env.assume_cond_expr(cond, true, arena, dir);
+        }
         walk.nest_depth = snap.nest_depth;
         walk_stmts(then_body, arena, dir, walk, obligations);
         let mut written = BTreeSet::new();
         collect_written_locations(then_body, arena, dir, walk, &mut written);
         walk.restore(snap.clone_snapshot());
         refine_conversion_bounds(cond, false, arena, walk);
+        if walk.parallel_depth == 0 {
+            walk.ref_env.assume_cond_expr(cond, false, arena, dir);
+        }
         walk_stmts(else_body, arena, dir, walk, obligations);
         walk.restore(snap);
         invalidate_locations(walk, &written);
@@ -1861,6 +2285,9 @@ fn walk_if(
     let snap = walk.snapshot();
     walk.nest_depth = snap.nest_depth + 1;
     refine_conversion_bounds(cond, true, arena, walk);
+    if walk.parallel_depth == 0 {
+        walk.ref_env.assume_cond_expr(cond, true, arena, dir);
+    }
     walk_stmts(then_body, arena, dir, walk, obligations);
     let mut written = BTreeSet::new();
     collect_written_locations(then_body, arena, dir, walk, &mut written);
@@ -1869,6 +2296,9 @@ fn walk_if(
     walk.restore(snap.clone_snapshot());
     walk.nest_depth = snap.nest_depth + 1;
     refine_conversion_bounds(cond, false, arena, walk);
+    if walk.parallel_depth == 0 {
+        walk.ref_env.assume_cond_expr(cond, false, arena, dir);
+    }
     walk_stmts(else_body, arena, dir, walk, obligations);
     collect_written_locations(else_body, arena, dir, walk, &mut written);
     // Conditional updates do not preserve a unique happy-path delta.
@@ -1886,6 +2316,7 @@ fn walk_if(
         cursors: snap.cursors,
         guards: snap.guards,
         conversion_bounds: snap.conversion_bounds,
+        ref_env: snap.ref_env,
         col_deltas: snap.col_deltas,
         conservation_tainted: walk.conservation_tainted.clone(),
         nest_depth: snap.nest_depth,
@@ -1912,6 +2343,7 @@ fn walk_loop(
     // A guard before the loop does not dominate later iterations after a write.
     walk.guards.clear();
     walk.conversion_bounds.clear();
+    walk.ref_env.clear_premises();
     walk_stmts(body, arena, dir, walk, obligations);
     if let Some(step_id) = step {
         walk_stmt(step_id, arena, dir, walk, obligations);
@@ -1967,7 +2399,163 @@ fn handle_assign(
     walk: &mut FnWalk<'_>,
     obligations: &mut Vec<ProofObligation>,
 ) {
-    let resolved = resolve_walk_unsigned_target(target, arena, dir, walk);
+    // Verify refinement obligations if assigning to a refined local/param, struct field, or region column.
+    let unwrapped_target = refinement::unwrap_grouped(target, arena);
+    let assign_ident = match arena.expr(unwrapped_target) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        _ => None,
+    };
+    if let Some(ref vname) = assign_ident {
+        if let Some(decl_ty) = walk.ref_env.var_declared_tys.get(vname).cloned() {
+            let direct_preds = effective_refinement_predicates(&decl_ty, &dir.type_aliases);
+            let payload_preds =
+                effective_payload_refinement_predicates(&decl_ty, &dir.type_aliases);
+            if !payload_preds.is_empty() {
+                match op {
+                    AssignOp::Assign => {
+                        refinement::check_typed_value_refinements(
+                            &walk.subject,
+                            "refinement_assign",
+                            &format!("assignment to `{vname}`"),
+                            &decl_ty,
+                            value,
+                            arena,
+                            &walk.ref_env,
+                            dir,
+                            walk.solver,
+                            walk.mode,
+                            obligations,
+                        );
+                    }
+                    AssignOp::AddAssign => {
+                        refinement::check_compound_assign_refinements(
+                            &walk.subject,
+                            vname,
+                            Some("+"),
+                            value,
+                            &direct_preds,
+                            arena,
+                            &walk.ref_env,
+                            dir,
+                            walk.solver,
+                            walk.mode,
+                            obligations,
+                        );
+                    }
+                    AssignOp::SubAssign => {
+                        refinement::check_compound_assign_refinements(
+                            &walk.subject,
+                            vname,
+                            Some("-"),
+                            value,
+                            &direct_preds,
+                            arena,
+                            &walk.ref_env,
+                            dir,
+                            walk.solver,
+                            walk.mode,
+                            obligations,
+                        );
+                    }
+                    AssignOp::MulAssign | AssignOp::DivAssign => {
+                        refinement::check_compound_assign_refinements(
+                            &walk.subject,
+                            vname,
+                            None,
+                            value,
+                            &direct_preds,
+                            arena,
+                            &walk.ref_env,
+                            dir,
+                            walk.solver,
+                            walk.mode,
+                            obligations,
+                        );
+                    }
+                }
+            }
+        }
+    } else if let Expr::Field { base, field } = arena.expr(unwrapped_target) {
+        let fname = arena.text.resolve(*field);
+        if let Some((reg_name, col_name, _)) =
+            resolve_column_target(unwrapped_target, arena, dir, &walk.cursors)
+        {
+            if let Some(col) = dir
+                .regions
+                .iter()
+                .find(|r| r.name == reg_name)
+                .and_then(|r| r.columns.iter().find(|c| c.name == col_name))
+            {
+                let preds = effective_payload_refinement_predicates(&col.ty, &dir.type_aliases);
+                if !preds.is_empty() {
+                    if matches!(op, AssignOp::Assign) {
+                        refinement::check_typed_value_refinements(
+                            &walk.subject,
+                            "refinement_assign",
+                            &format!("column `{reg_name}.{col_name}`"),
+                            &col.ty,
+                            value,
+                            arena,
+                            &walk.ref_env,
+                            dir,
+                            walk.solver,
+                            walk.mode,
+                            obligations,
+                        );
+                    } else {
+                        refinement::emit_unlowerable_refinement(
+                            &walk.subject,
+                            "refinement_assign",
+                            &format!("column `{reg_name}.{col_name}`"),
+                            &preds,
+                            walk.solver,
+                            walk.mode,
+                            obligations,
+                        );
+                    }
+                }
+            }
+        } else if let Some(bty) = infer_expr_type_name(*base, arena, dir, walk) {
+            if let Some(&s_idx) = dir.struct_index.get(&bty) {
+                if let Some(fld) = walk.module.structs[s_idx]
+                    .fields
+                    .iter()
+                    .find(|f| f.name == fname)
+                {
+                    let preds = effective_payload_refinement_predicates(&fld.ty, &dir.type_aliases);
+                    if !preds.is_empty() {
+                        if matches!(op, AssignOp::Assign) {
+                            refinement::check_typed_value_refinements(
+                                &walk.subject,
+                                "refinement_assign",
+                                &format!("field `{bty}.{fname}`"),
+                                &fld.ty,
+                                value,
+                                arena,
+                                &walk.ref_env,
+                                dir,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        } else {
+                            refinement::emit_unlowerable_refinement(
+                                &walk.subject,
+                                "refinement_assign",
+                                &format!("field `{bty}.{fname}`"),
+                                &preds,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let resolved = resolve_walk_unsigned_target(unwrapped_target, arena, dir, walk);
     if let Some((col_ty, col_name, target_key)) = resolved {
         let val_key = expr_key(value, arena);
         match op {
@@ -2070,6 +2658,18 @@ fn handle_assign(
             }
         }
     }
+    if let Some(ref vname) = assign_ident {
+        if walk.parallel_depth == 0 {
+            if matches!(op, AssignOp::Assign) {
+                walk.ref_env.assume_var_eq_expr(vname, value, arena, dir);
+            }
+            if let Some(decl_ty) = walk.ref_env.var_declared_tys.get(vname).cloned() {
+                for pred in effective_refinement_predicates(&decl_ty, &dir.type_aliases) {
+                    walk.ref_env.assume_predicate_for_var(vname, &pred, dir);
+                }
+            }
+        }
+    }
 }
 
 fn emit_underflow_obligation(
@@ -2163,58 +2763,174 @@ fn emit_overflow_obligation(
 
 fn invalidate_location(walk: &mut FnWalk<'_>, key: &str) {
     walk.conversion_bounds.remove(key);
+    walk.ref_env.invalidate_var(key);
     walk.guards.retain(|g| match g {
         GuardFact::Ge(lhs, rhs) | GuardFact::AddSafe(lhs, rhs) => lhs != key && rhs != key,
     });
 }
 
 fn invalidate_locations(walk: &mut FnWalk<'_>, keys: &BTreeSet<String>) {
+    walk.ref_env.invalidate_vars(keys);
     for key in keys {
         invalidate_location(walk, key);
+    }
+}
+
+fn collect_written_expr_locations(
+    expr_id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+    out: &mut BTreeSet<String>,
+) {
+    match arena.expr(expr_id) {
+        Expr::OutVar(sym) => {
+            out.insert(arena.text.resolve(*sym).to_string());
+        }
+        Expr::Call { callee, args } => {
+            collect_written_expr_locations(*callee, arena, dir, walk, out);
+            for &a in args {
+                collect_written_expr_locations(a, arena, dir, walk, out);
+            }
+            let callee_u = refinement::unwrap_grouped(*callee, arena);
+            let mut matched = false;
+            if let Expr::Ident(sym) = arena.expr(callee_u) {
+                let cname = arena.text.resolve(*sym);
+                if let Some(&fn_idx) = dir.fn_index.get(cname) {
+                    matched = true;
+                    let f = &walk.module.functions[dir.functions[fn_idx].ast_index];
+                    for (idx, p) in f.params.iter().enumerate() {
+                        if matches!(p.mode, ParamMode::Ref | ParamMode::Out) {
+                            if let Some(&arg_id) = args.get(idx) {
+                                if let Some(root) = smt_assign_root(arg_id, arena) {
+                                    out.insert(root);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !matched {
+                for &arg_id in args {
+                    if let Some(root) = smt_assign_root(arg_id, arena) {
+                        out.insert(root);
+                    }
+                }
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        }
+        | Expr::NumericConversion { receiver: base, .. } => {
+            collect_written_expr_locations(*base, arena, dir, walk, out);
+        }
+        Expr::BitIndex { base, bit } => {
+            collect_written_expr_locations(*base, arena, dir, walk, out);
+            collect_written_expr_locations(*bit, arena, dir, walk, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_written_expr_locations(*base, arena, dir, walk, out);
+            collect_written_expr_locations(*hi, arena, dir, walk, out);
+            collect_written_expr_locations(*lo, arena, dir, walk, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_written_expr_locations(*lhs, arena, dir, walk, out);
+            collect_written_expr_locations(*rhs, arena, dir, walk, out);
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, e) in fields {
+                collect_written_expr_locations(e, arena, dir, walk, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_written_expr_locations(*scrutinee, arena, dir, walk, out);
+            for arm in arms {
+                collect_written_expr_locations(arm.value, arena, dir, walk, out);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(e) = part {
+                    collect_written_expr_locations(*e, arena, dir, walk, out);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
 fn collect_written_locations(
     stmts: &[StmtId],
     arena: &AstArena,
-    _dir: &DirModule,
-    _walk: &FnWalk<'_>,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
     out: &mut BTreeSet<String>,
 ) {
     for &stmt_id in stmts {
         match arena.stmt(stmt_id) {
-            Stmt::Assign { target, .. } => {
+            Stmt::VarDecl { init, .. } => {
+                collect_written_expr_locations(*init, arena, dir, walk, out);
+            }
+            Stmt::Assign { target, value, .. } => {
                 out.insert(expr_key(*target, arena));
+                if let Some(root) = smt_assign_root(*target, arena) {
+                    out.insert(root);
+                }
+                collect_written_expr_locations(*value, arena, dir, walk, out);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                collect_written_expr_locations(*e, arena, dir, walk, out);
             }
             Stmt::If {
+                cond,
                 then_body,
                 else_body,
-                ..
             } => {
-                collect_written_locations(then_body, arena, _dir, _walk, out);
-                collect_written_locations(else_body, arena, _dir, _walk, out);
+                collect_written_expr_locations(*cond, arena, dir, walk, out);
+                collect_written_locations(then_body, arena, dir, walk, out);
+                collect_written_locations(else_body, arena, dir, walk, out);
             }
-            Stmt::Switch { arms, .. } => {
+            Stmt::Switch { scrutinee, arms } => {
+                collect_written_expr_locations(*scrutinee, arena, dir, walk, out);
                 for arm in arms {
-                    collect_written_locations(&arm.body, arena, _dir, _walk, out);
+                    collect_written_locations(&arm.body, arena, dir, walk, out);
                 }
             }
-            Stmt::While { body, .. }
-            | Stmt::ForRange { body, .. }
-            | Stmt::Defer { body }
-            | Stmt::Foreach { body, .. }
-            | Stmt::Parallel(body) => {
-                collect_written_locations(body, arena, _dir, _walk, out);
+            Stmt::While { cond, body } => {
+                collect_written_expr_locations(*cond, arena, dir, walk, out);
+                collect_written_locations(body, arena, dir, walk, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_written_expr_locations(*start, arena, dir, walk, out);
+                collect_written_expr_locations(*end, arena, dir, walk, out);
+                collect_written_locations(body, arena, dir, walk, out);
+            }
+            Stmt::Defer { body } | Stmt::Foreach { body, .. } | Stmt::Parallel(body) => {
+                collect_written_locations(body, arena, dir, walk, out);
             }
             Stmt::For {
-                init, step, body, ..
+                init,
+                cond,
+                step,
+                body,
             } => {
                 if let Some(i) = init {
-                    collect_written_locations(&[*i], arena, _dir, _walk, out);
+                    collect_written_locations(&[*i], arena, dir, walk, out);
                 }
-                collect_written_locations(body, arena, _dir, _walk, out);
+                if let Some(c) = cond {
+                    collect_written_expr_locations(*c, arena, dir, walk, out);
+                }
+                collect_written_locations(body, arena, dir, walk, out);
                 if let Some(s) = step {
-                    collect_written_locations(&[*s], arena, _dir, _walk, out);
+                    collect_written_locations(&[*s], arena, dir, walk, out);
                 }
             }
             _ => {}
@@ -3919,13 +4635,25 @@ u32 Nested(u8 x) {
             span,
         );
         let out = arena.alloc_expr(Expr::OutVar(x), span);
+        let dummy_module = Module::default();
+        let dummy_ret = TypeRef {
+            name: "void".into(),
+            unit: None,
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span,
+        };
         let mut walk = FnWalk {
             subject: "Scopes".into(),
+            module: &dummy_module,
+            ret_ty: &dummy_ret,
             param_regions: BTreeMap::new(),
             var_types: BTreeMap::from([("x".into(), "u32".into())]),
             cursors: BTreeMap::new(),
             guards: BTreeSet::new(),
             conversion_bounds: BTreeMap::from([("x".into(), (0, 255))]),
+            ref_env: refinement::RefinementEnv::default(),
             col_deltas: BTreeMap::new(),
             conservation_tainted: BTreeSet::new(),
             nest_depth: 0,

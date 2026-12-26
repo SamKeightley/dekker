@@ -1,0 +1,50 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 2\n5\n5\n1\n25\n
+namespace Test.P17RefinementTypes;
+
+pub type NonZeroU64 = u64 where self != 0;
+type Percent = u32 where self <= 100;
+type PositivePercent = NonZeroU64 where self <= 100;
+
+enum MathErr : u8 {
+    ZeroDiv = 1,
+}
+
+NonZeroU64 ! MathErr TryNonZero(u64 x) {
+    if (x == 0) {
+        return err MathErr.ZeroDiv;
+    }
+    return ok x;
+}
+
+NonZeroU64? MaybeNonZero(u64 x) {
+    if (x == 0) {
+        return none;
+    }
+    return x;
+}
+
+u64 SafeDiv(u64 a, NonZeroU64 b) {
+    return a / b;
+}
+
+u32 BoundedAdd(u32 cap, u32 where self < cap idx) {
+    u32 where self > 0 step = 1;
+    return idx + step;
+}
+
+void Main() {
+    PositivePercent pp = 50;
+    Percent pct = 25;
+    Print(SafeDiv(100, pp));
+    Print(BoundedAdd(10, 4));
+    var res = TryNonZero(5);
+    if (res is ok var nz) {
+        Print(SafeDiv(25, nz));
+    } else {
+        Assert(false);
+    }
+    var opt = MaybeNonZero(0);
+    Print(opt ?? 1);
+    Print(pct);
+}
