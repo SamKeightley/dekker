@@ -1,0 +1,15 @@
+// EXPECT_ERROR: DK-E318
+namespace Test.P21DestroyedInvalidatesProven;
+
+region Nodes[8] {
+    u64 Score;
+}
+
+void Main() {
+    using var n = Nodes.Init();
+    var a = n.SpawnDefault();
+    var b = n.SpawnDefault();
+    n[a].Score = 10;
+    n.Destroy(b);
+    Print(n[a].Score);
+}

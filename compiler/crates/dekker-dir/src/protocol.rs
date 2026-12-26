@@ -1344,6 +1344,79 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                     }
                 }
             }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let init_handle = self.eval_expr_for_handle(init, None);
+                let vname = self.env.module.arena.text.resolve(var).to_string();
+
+                let before_scopes = self.scopes.clone();
+                let before_regions = self.region_scopes.clone();
+                let before_defers = self.defer_scopes.clone();
+
+                // With body (when optional init is present)
+                self.push_scope();
+                if let Some((bty, bwrap)) = init_handle {
+                    let bound_wrap = if bwrap == WrapKind::Optional {
+                        WrapKind::Direct
+                    } else {
+                        bwrap
+                    };
+                    self.bind_handle(
+                        vname,
+                        SlotState::Live {
+                            ty: bty,
+                            wrap: bound_wrap,
+                            borrowed: false,
+                            span,
+                        },
+                        span,
+                    );
+                } else {
+                    self.bind_non_handle(vname);
+                }
+                let body_exits = self.check_stmts(&body);
+                self.pop_scope(!body_exits, span);
+                let after_body = self.scopes.clone();
+
+                // Else branch (when optional init is none)
+                self.scopes = before_scopes.clone();
+                self.region_scopes = before_regions.clone();
+                self.defer_scopes = before_defers.clone();
+                self.push_scope();
+                let else_exits = self.check_stmts(&else_body);
+                self.pop_scope(!else_exits, span);
+                let after_else = self.scopes.clone();
+
+                self.region_scopes = before_regions;
+                self.defer_scopes = before_defers;
+
+                match (body_exits, else_exits) {
+                    (true, true) => {
+                        self.scopes = before_scopes;
+                        true
+                    }
+                    (true, false) => {
+                        self.scopes = after_else;
+                        false
+                    }
+                    (false, true) => {
+                        self.scopes = after_body;
+                        false
+                    }
+                    (false, false) => {
+                        self.scopes = self.join_branch_states(
+                            &before_scopes,
+                            &[after_body, after_else],
+                            span,
+                        );
+                        false
+                    }
+                }
+            }
             Stmt::Switch { scrutinee, arms } => {
                 let scrut_wrapped = self.consume_wrapped_scrutinee(scrutinee);
                 let is_exhaustive = self.switch_is_exhaustive(
@@ -1997,7 +2070,7 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                 return None;
             }
 
-            if matches!(method.as_str(), "TryGet" | "TryGetAt") {
+            if matches!(method.as_str(), "TryGet" | "TryGetAt" | "Get") {
                 self.walk_expr(base);
                 if let Some(&first_arg) = args.first() {
                     let au = unwrap_grouped_expr(first_arg, &self.env.module.arena);
@@ -2237,7 +2310,9 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                     }
                 }
             }
-            Expr::Field { base, .. } | Expr::NumericConversion { receiver: base, .. } => {
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::NumericConversion { receiver: base, .. } => {
                 self.walk_expr(base);
             }
             Expr::Grouped(inner)
@@ -2712,7 +2787,9 @@ fn collect_ident_refs_expr(
                 out.push(name.to_string());
             }
         }
-        Expr::Field { base, .. } | Expr::NumericConversion { receiver: base, .. } => {
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::NumericConversion { receiver: base, .. } => {
             collect_ident_refs_expr(*base, arena, bound, targets, out);
         }
         Expr::Grouped(e)
@@ -2826,6 +2903,19 @@ fn collect_ident_refs_stmts(
                 collect_ident_refs_expr(*cond, arena, bound, targets, out);
                 let mut b1 = bound.clone();
                 collect_ident_refs_stmts(then_body, arena, &mut b1, targets, out);
+                let mut b2 = bound.clone();
+                collect_ident_refs_stmts(else_body, arena, &mut b2, targets, out);
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                collect_ident_refs_expr(*init, arena, bound, targets, out);
+                let mut b1 = bound.clone();
+                b1.insert(arena.text.resolve(*var).to_string());
+                collect_ident_refs_stmts(body, arena, &mut b1, targets, out);
                 let mut b2 = bound.clone();
                 collect_ident_refs_stmts(else_body, arena, &mut b2, targets, out);
             }

@@ -1,0 +1,53 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 100\n100\n15\n22\n22\n999\n42\n
+namespace Test.P21ProvenIdAndSugar;
+
+[Monotonic]
+region Log[8] {
+    u64 Value;
+}
+
+region Nodes[8] {
+    u64 Score;
+}
+
+u64 ReadLog(in Log log, Id<Log> id) {
+    return log[id].Value;
+}
+
+u64 ReadProven(in Nodes n, ProvenId<Nodes> id) {
+    return n[id].Score;
+}
+
+void Main() {
+    using var log = Log.Init();
+    var entry = log.SpawnDefault();
+    log[entry].Value = 40;
+    log[entry].Value += 60;
+    Print(log[entry].Value);
+    Print(ReadLog(log, entry));
+
+    using var nodes = Nodes.Init();
+    var a = nodes.SpawnDefault();
+    nodes[a].Score = 10;
+    nodes[a].Score += 5;
+    Print(ReadProven(nodes, a));
+
+    with (var e = nodes.Get(a)) {
+        e.Score += 7;
+        Print(e.Score);
+    } else {
+        Assert(false);
+    }
+
+    Print(nodes.Get(a)?.Score ?? 999);
+
+    nodes.Destroy(a);
+    Print(nodes.Get(a)?.Score ?? 999);
+
+    with (var e = nodes.Get(a)) {
+        Assert(false);
+    } else {
+        Print(42);
+    }
+}

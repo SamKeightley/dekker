@@ -720,6 +720,7 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E313", "mark the declaration `pub` to access it across modules, or qualify ambiguous imports as `Mod.Symbol`"),
     ("DK-E314", "annotate `wire struct` with `[Endian(Big|Little)]`, eliminate implicit padding (or add `[Packed]`), and use only pointer-free fixed-width fields"),
     ("DK-E317", "follow the declared `protocol` state transitions, avoid using moved `OwnedId` handles, and transition every handle to a terminal state before scope exit"),
+    ("DK-E318", "validate the handle with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`, before indexing `r[id].Col`"),
     ("DK-E320", "add the missing `case` arms or an explicit `default`"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E701", "remove the forbidden capability, or relax `[ModulePolicy]`"),
@@ -857,6 +858,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         }
         "DK-E314" => {
             out.push("add `[Endian(Big)]` or `[Endian(Little)]`, add `[Packed]` or align fields with zero padding, and use only fixed-width pointer-free fields".to_string());
+        }
+        "DK-E318" => {
+            out.push("validate with `with (var e = r.Get(id)) { ... }` or `r.Get(id)?.Col ?? fallback`, or remove `Destroy` from this scope".to_string());
         }
         "DK-E320" => {
             if let Some(repair) = repair_for_exhaustiveness(&d.message) {
@@ -1010,6 +1014,7 @@ pub const BUILTIN_TYPE_NAMES: &[&str] = &[
     "TextId",
     "Id",
     "OwnedId",
+    "ProvenId",
     "SliceRange",
 ];
 

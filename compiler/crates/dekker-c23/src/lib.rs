@@ -268,7 +268,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
         let frozen_regions: BTreeSet<String> = dir
             .regions
             .iter()
-            .filter(|r| dfn.is_structurally_frozen(&r.name))
+            .filter(|r| r.is_monotonic || dfn.is_destroy_free(&r.name))
             .map(|r| r.name.clone())
             .collect();
 
@@ -349,7 +349,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             let frozen_regions: BTreeSet<String> = dir
                 .regions
                 .iter()
-                .filter(|r| dir.functions[main_idx].is_structurally_frozen(&r.name))
+                .filter(|r| r.is_monotonic || dir.functions[main_idx].is_destroy_free(&r.name))
                 .map(|r| r.name.clone())
                 .collect();
             emit_concrete_fn(
@@ -1369,7 +1369,7 @@ fn emit_struct_def(st: &StructDecl, module: &Module, out: &mut String) {
 }
 
 fn is_id_optional(ty: &TypeRef) -> bool {
-    ty.optional && matches!(ty.name.as_str(), "Id" | "OwnedId")
+    ty.optional && matches!(ty.name.as_str(), "Id" | "OwnedId" | "ProvenId")
 }
 
 fn opt_struct_name(ty_name: &str) -> String {
@@ -1431,7 +1431,10 @@ fn erase_type_ref_for_c23(
                     .format_dekker();
             cur.unit = Some(format!("({}) -> {}", new_params.join(", "), new_ret));
         }
-    } else if matches!(cur.name.as_str(), "Id" | "OwnedId" | "SliceRange") {
+    } else if matches!(
+        cur.name.as_str(),
+        "Id" | "OwnedId" | "ProvenId" | "SliceRange"
+    ) {
         if let Some((region_raw, _, _)) = cur.split_owned_protocol() {
             cur.unit = Some(resolve_c23_alias_name(region_raw, module));
         } else if let Some(ref inner) = cur.unit {
@@ -1812,6 +1815,15 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
             );
         }
     }
+    for reg in &dir.regions {
+        for col in &reg.columns {
+            consider_optional_ty(
+                &unwrap_alias_type_ref(&col.ty, &dir.type_aliases),
+                module,
+                &mut names,
+            );
+        }
+    }
     for f in &module.functions {
         consider_optional_ty(
             &unwrap_alias_type_ref(&f.ret_ty, &dir.type_aliases),
@@ -1940,6 +1952,12 @@ fn collect_optional_names_stmts(stmts: &[StmtId], module: &Module, names: &mut B
                 ..
             } => {
                 collect_optional_names_stmts(then_body, module, names);
+                collect_optional_names_stmts(else_body, module, names);
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                collect_optional_names_stmts(body, module, names);
                 collect_optional_names_stmts(else_body, module, names);
             }
             Stmt::While { body, .. }
@@ -2225,7 +2243,7 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
         return true;
     }
     match ctx.module.arena.expr(expr_id) {
-        Expr::NoneLit | Expr::Query { .. } => true,
+        Expr::NoneLit | Expr::Query { .. } | Expr::OptionalField { .. } => true,
         Expr::NumericConversion { method, .. } => ctx.module.arena.text.resolve(*method) == "TryTo",
         Expr::Grouped(inner) => expr_is_optional(*inner, ctx),
         Expr::Ident(sym) => ctx
@@ -2234,6 +2252,11 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
         Expr::Field { base, field } => {
             if let Some((_, col)) = resolve_cursor_column(expr_id, ctx) {
                 return col.ty.optional;
+            }
+            if let Some((plane, _, _, col_name)) = resolve_region_direct_index(expr_id, ctx) {
+                if let Some(col) = plane.columns.iter().find(|c| c.name == col_name) {
+                    return col.ty.optional;
+                }
             }
             let field_name = ctx.module.arena.text.resolve(*field);
             lookup_struct_field_ty(*base, field_name, ctx).is_some_and(|ty| ty.optional)
@@ -2359,7 +2382,7 @@ fn emit_region_defs(plane: &DirRegion, module: &Module, library_mode: bool, out:
         let _ = writeln!(
             out,
             "        {{ sizeof({}), {} }}{}",
-            c_scalar_type(&col.ty.name, Some(module)),
+            c_type_of(&col.ty, module),
             flag,
             comma
         );
@@ -2375,7 +2398,7 @@ fn emit_region_defs(plane: &DirRegion, module: &Module, library_mode: bool, out:
     // Emit zero-overhead static inline per-column accessors for verified `TryGet` cursors
     for col in &plane.columns {
         let col_upper = col.name.to_ascii_uppercase();
-        let cty = c_scalar_type(&col.ty.name, Some(module));
+        let cty = c_type_of(&col.ty, module);
         if col.is_tmr {
             let _ = writeln!(
                 out,
@@ -2585,7 +2608,7 @@ struct FnGenCtx<'a> {
     /// `wire struct` `TryDecode(..., out var v)` declarations emitted in the current C block
     wire_out_vars: BTreeMap<String, String>,
     coalesce_temps: RefCell<BTreeMap<u32, String>>,
-    /// Regions with zero `ColumnAccess::Struct` effect in this function (eligible for epoch elision)
+    /// Regions with zero `ColumnAccess::Destroy` effect in this function or marked `[Monotonic]` (eligible for epoch elision)
     frozen_regions: BTreeSet<String>,
     /// Local/parameter variable names reassigned via `=` inside this function
     reassigned_vars: BTreeSet<String>,
@@ -2724,6 +2747,7 @@ fn collect_reassigned_vars_expr(
 ) {
     match arena.expr(expr_id) {
         Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
@@ -2820,6 +2844,16 @@ fn collect_reassigned_vars(
                     collect_reassigned_vars(else_body, arena, dir, out);
                 }
             }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_reassigned_vars_expr(*init, arena, dir, out);
+                collect_reassigned_vars(body, arena, dir, out);
+                collect_reassigned_vars(else_body, arena, dir, out);
+            }
             Stmt::Switch { scrutinee, arms } => {
                 collect_reassigned_vars_expr(*scrutinee, arena, dir, out);
                 for arm in arms {
@@ -2913,6 +2947,7 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     let region_vars_mark = ctx.region_vars.clone();
     let text_vars_mark = ctx.text_vars.clone();
     let arena_vars_mark = ctx.arena_vars.clone();
+    let hoisted_mark = ctx.hoisted_exprs.clone();
     let wire_out_mark = std::mem::take(&mut ctx.wire_out_vars);
     for &s in stmts {
         emit_stmt(s, ctx, indent, out);
@@ -2930,6 +2965,7 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     ctx.region_vars = region_vars_mark;
     ctx.text_vars = text_vars_mark;
     ctx.arena_vars = arena_vars_mark;
+    ctx.hoisted_exprs = hoisted_mark;
     ctx.wire_out_vars = wire_out_mark;
 }
 
@@ -3444,7 +3480,9 @@ fn collect_free_vars_expr(
                 free.insert(name.to_string());
             }
         }
-        Expr::Field { base, .. } => collect_free_vars_expr(*base, arena, bound, free),
+        Expr::Field { base, .. } | Expr::OptionalField { base, .. } => {
+            collect_free_vars_expr(*base, arena, bound, free)
+        }
         Expr::BitIndex { base, bit } => {
             collect_free_vars_expr(*base, arena, bound, free);
             collect_free_vars_expr(*bit, arena, bound, free);
@@ -3618,6 +3656,18 @@ fn collect_free_vars_stmts(
                         bound.extend(cond_out);
                     }
                 }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                collect_free_vars_expr(*init, arena, &bound, free);
+                let mut body_bound = bound.clone();
+                body_bound.insert(arena.text.resolve(*var).to_string());
+                collect_free_vars_stmts(body, arena, &body_bound, free);
+                collect_free_vars_stmts(else_body, arena, &bound, free);
             }
             Stmt::Switch { scrutinee, arms } => {
                 collect_free_vars_expr(*scrutinee, arena, &bound, free);
@@ -4075,6 +4125,7 @@ fn expr_parallel_foreach_safe(expr_id: ExprId, arena: &AstArena) -> bool {
         Expr::Call { .. }
         | Expr::Query { .. }
         | Expr::Switch { .. }
+        | Expr::OptionalField { .. }
         | Expr::InterpStr(_)
         | Expr::Lambda { .. }
         | Expr::Try(_)
@@ -4152,6 +4203,7 @@ fn stmt_parallel_foreach_safe(stmt_id: StmtId, arena: &AstArena, cursor_var: &st
                 })
         }
         Stmt::VarDecl { is_using: true, .. }
+        | Stmt::With { .. }
         | Stmt::While { .. }
         | Stmt::For { .. }
         | Stmt::ForRange { .. }
@@ -4621,6 +4673,42 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
+            if let Some((plane, region_ptr_expr, id_expr, col_name)) =
+                resolve_region_direct_index(target, ctx)
+            {
+                if let Some(col) = plane.columns.iter().find(|c| c.name == col_name) {
+                    hoist_switch_exprs(id_expr, None, ctx, indent, out);
+                    let id_c = emit_expr(id_expr, ctx);
+                    let rhs_c = emit_expr_as(value, &col.ty, ctx);
+                    let dest_ty = c_scalar_type(&col.ty.name, Some(ctx.module));
+                    if matches!(op, AssignOp::Assign) {
+                        let _ = writeln!(
+                            out,
+                            "{}dk_{}_set_{}({}, dk_id_slot({}), {});",
+                            indent, plane.name, col.name, region_ptr_expr, id_c, rhs_c
+                        );
+                    } else {
+                        let idx_tmp = ctx.next_tmp("idx");
+                        let _ = writeln!(
+                            out,
+                            "{}uint32_t {} = dk_id_slot({});",
+                            indent, idx_tmp, id_c
+                        );
+                        let cur_val = format!(
+                            "dk_{}_get_{}({}, {})",
+                            plane.name, col.name, region_ptr_expr, idx_tmp
+                        );
+                        let combined = apply_assign_op(op, &cur_val, &rhs_c, &dest_ty);
+                        let _ = writeln!(
+                            out,
+                            "{}dk_{}_set_{}({}, {}, {});",
+                            indent, plane.name, col.name, region_ptr_expr, idx_tmp, combined
+                        );
+                    }
+                    return;
+                }
+            }
+
             let lhs_c = emit_expr(target, ctx);
             let rhs_c = if matches!(op, AssignOp::Assign) {
                 if let Some(expected) = assign_expected {
@@ -4759,7 +4847,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                 );
                                 let _ = writeln!(
                                     out,
-                                    "{}uint32_t {} = {};",
+                                    "{}DK_MAYBE_UNUSED uint32_t {} = {};",
                                     indent, slot_var, existing_slot
                                 );
                                 ctx.cursors.insert(out_var, binding);
@@ -4780,7 +4868,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                 let inner = format!("{}    ", indent);
                                 let _ = writeln!(
                                     out,
-                                    "{}uint32_t {} = {};",
+                                    "{}DK_MAYBE_UNUSED uint32_t {} = {};",
                                     inner, slot_var, existing_slot
                                 );
                                 let prev = ctx.cursors.insert(out_var.clone(), binding);
@@ -4796,6 +4884,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         }
                     }
 
+                    hoist_switch_exprs(id_expr, None, ctx, indent, out);
                     let id_c = emit_expr(id_expr, ctx);
                     let _ = writeln!(out, "{}uint32_t {} = 0u;", indent, slot_var);
                     let bang = if negated { "!" } else { "" };
@@ -4938,6 +5027,159 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 }
                 let _ = writeln!(out, "{}}}", indent);
             }
+        }
+        Stmt::With {
+            var,
+            init,
+            body,
+            else_body,
+        } => {
+            let vname = arena.text.resolve(var).to_string();
+            // Case 1: `with (var e = r.Get(id))` where `r` is a region variable
+            if let Some((r_var, id_expr)) = match_region_get(init, arena) {
+                if let Some((plane, region_ptr_expr)) = ctx.region_ptr_expr(&r_var) {
+                    hoist_switch_exprs(id_expr, None, ctx, indent, out);
+                    let handle_key = if ctx.frozen_regions.contains(&plane.name) {
+                        if let Expr::Ident(id_sym) =
+                            arena.expr(unwrap_grouped_expr_arena(id_expr, arena))
+                        {
+                            let id_name = arena.text.resolve(*id_sym).to_string();
+                            if !ctx.reassigned_vars.contains(&id_name) {
+                                Some((r_var.clone(), id_name))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some(ref key) = handle_key {
+                        if let Some(existing_slot) = ctx.verified_handles.get(key).cloned() {
+                            if else_body.is_empty() {
+                                let slot_var = ctx.next_tmp(&format!("slot_{}", vname));
+                                let binding = CursorBinding {
+                                    plane,
+                                    region_ptr_expr,
+                                    slot_var: slot_var.clone(),
+                                    hoisted_foreach: false,
+                                    hoisted_cols: BTreeSet::new(),
+                                };
+                                let _ = writeln!(
+                                    out,
+                                    "{}{{ /* [dekker-dir] static epoch check elided: zero S({}) effect */",
+                                    indent, plane.name
+                                );
+                                let inner = format!("{}    ", indent);
+                                let _ = writeln!(
+                                    out,
+                                    "{}DK_MAYBE_UNUSED uint32_t {} = {};",
+                                    inner, slot_var, existing_slot
+                                );
+                                let prev = ctx.cursors.insert(vname.clone(), binding);
+                                emit_scoped_stmts(&body, ctx, &inner, out);
+                                if let Some(old) = prev {
+                                    ctx.cursors.insert(vname, old);
+                                } else {
+                                    ctx.cursors.remove(&vname);
+                                }
+                                let _ = writeln!(out, "{}}}", indent);
+                                return;
+                            }
+                        }
+                    }
+
+                    let slot_var = ctx.next_tmp(&format!("slot_{}", vname));
+                    let id_c = emit_expr(id_expr, ctx);
+                    let _ = writeln!(out, "{}{{", indent);
+                    let blk = format!("{}    ", indent);
+                    let inner = format!("{}    ", blk);
+                    let _ = writeln!(out, "{}uint32_t {} = 0u;", blk, slot_var);
+                    let _ = writeln!(
+                        out,
+                        "{}if (dk_region_try_get({}, {}, &{})) {{",
+                        blk, region_ptr_expr, id_c, slot_var
+                    );
+                    let binding = CursorBinding {
+                        plane,
+                        region_ptr_expr,
+                        slot_var: slot_var.clone(),
+                        hoisted_foreach: false,
+                        hoisted_cols: BTreeSet::new(),
+                    };
+                    let prev_vh = handle_key
+                        .as_ref()
+                        .and_then(|k| ctx.verified_handles.insert(k.clone(), slot_var.clone()));
+                    let prev = ctx.cursors.insert(vname.clone(), binding);
+                    emit_scoped_stmts(&body, ctx, &inner, out);
+                    if let Some(old) = prev {
+                        ctx.cursors.insert(vname, old);
+                    } else {
+                        ctx.cursors.remove(&vname);
+                    }
+                    if let Some(key) = handle_key {
+                        if let Some(old_slot) = prev_vh {
+                            ctx.verified_handles.insert(key, old_slot);
+                        } else {
+                            ctx.verified_handles.remove(&key);
+                        }
+                    }
+                    if !else_body.is_empty() {
+                        let _ = writeln!(out, "{}}} else {{", blk);
+                        emit_scoped_stmts(&else_body, ctx, &inner, out);
+                    }
+                    let _ = writeln!(out, "{}}}", blk);
+                    let _ = writeln!(out, "{}}}", indent);
+                    return;
+                }
+            }
+
+            // Case 2: Generic `T?` optional unwrap `with (var v = optExpr)`
+            hoist_switch_exprs(init, None, ctx, indent, out);
+            let tmp = ctx.next_tmp("with");
+            let init_ty = ctx
+                .dir
+                .expr_types
+                .get(&init)
+                .map(|t| c_type_of(t, ctx.module))
+                .unwrap_or_else(|| infer_expr_c_type(init, ctx));
+            let init_c = emit_expr(init, ctx);
+            let _ = writeln!(out, "{}{{", indent);
+            let blk = format!("{}    ", indent);
+            let inner = format!("{}    ", blk);
+            let _ = writeln!(out, "{}{} {} = {};", blk, init_ty, tmp, init_c);
+            let check = is_pattern_check_expr(&tmp, &init_ty, PatternKind::Some);
+            let _ = writeln!(out, "{}if ({}) {{", blk, check);
+            let saved_vars = ctx.var_c_types.clone();
+            let saved_opts = ctx.optional_vars.clone();
+            let saved_consts = ctx.const_env.clone();
+            let saved_const_types = ctx.const_types.clone();
+            let saved_refs = ctx.ref_vars.clone();
+            ctx.ref_vars.remove(&vname);
+            emit_is_pattern_binding(
+                init,
+                &init_ty,
+                PatternKind::Some,
+                &tmp,
+                &vname,
+                ctx,
+                &inner,
+                out,
+            );
+            emit_scoped_stmts(&body, ctx, &inner, out);
+            ctx.var_c_types = saved_vars;
+            ctx.optional_vars = saved_opts;
+            ctx.const_env = saved_consts;
+            ctx.const_types = saved_const_types;
+            ctx.ref_vars = saved_refs;
+            if !else_body.is_empty() {
+                let _ = writeln!(out, "{}}} else {{", blk);
+                emit_scoped_stmts(&else_body, ctx, &inner, out);
+            }
+            let _ = writeln!(out, "{}}}", blk);
+            let _ = writeln!(out, "{}}}", indent);
         }
         Stmt::Switch { scrutinee, arms } => {
             hoist_switch_exprs(scrutinee, None, ctx, indent, out);
@@ -5210,7 +5452,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         }
                     }
                 } else {
-                    let cty = c_scalar_type(&col.ty.name, Some(ctx.module));
+                    let cty = c_type_of(&col.ty, ctx.module);
                     if region_is_const {
                         let _ = writeln!(
                             out,
@@ -5697,6 +5939,7 @@ fn collect_out_vars_expr(expr_id: ExprId, arena: &AstArena, out: &mut BTreeSet<S
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
+        | Expr::OptionalField { base: e, .. }
         | Expr::OkVal(Some(e))
         | Expr::ErrVal(e)
         | Expr::IsPattern { scrutinee: e, .. }
@@ -5737,6 +5980,7 @@ fn expr_has_wire_try_decode(expr_id: ExprId, arena: &AstArena, dir: &DirModule) 
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
+        | Expr::OptionalField { base: e, .. }
         | Expr::OkVal(Some(e))
         | Expr::ErrVal(e)
         | Expr::IsPattern { scrutinee: e, .. }
@@ -5770,7 +6014,7 @@ fn is_negated_wire_try_decode(expr_id: ExprId, arena: &AstArena, dir: &DirModule
 
 fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
     match arena.expr(expr_id) {
-        Expr::Switch { .. } | Expr::Lambda { .. } => true,
+        Expr::Switch { .. } | Expr::Lambda { .. } | Expr::OptionalField { .. } => true,
         Expr::Field { base, .. }
         | Expr::Grouped(base)
         | Expr::Unary { rhs: base, .. }
@@ -5832,6 +6076,7 @@ fn collect_mutated_root_vars_expr(
 ) {
     match arena.expr(expr_id) {
         Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
@@ -5949,6 +6194,18 @@ fn collect_mutated_root_vars(
                 ) {
                     local_bound.extend(cond_out);
                 }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                collect_mutated_root_vars_expr(*init, arena, &local_bound, out);
+                let mut body_bound = local_bound.clone();
+                body_bound.insert(arena.text.resolve(*var).to_string());
+                collect_mutated_root_vars(body, arena, &body_bound, out);
+                collect_mutated_root_vars(else_body, arena, &local_bound, out);
             }
             Stmt::Switch { scrutinee, arms } => {
                 collect_mutated_root_vars_expr(*scrutinee, arena, &local_bound, out);
@@ -6412,6 +6669,10 @@ fn hoist_switch_exprs(
             let tmp = emit_lambda_expr(expr_id, &params, &body, expected_ty, ctx, indent, out);
             ctx.hoisted_exprs.insert(expr_id, tmp);
         }
+        Expr::OptionalField { base, field } => {
+            let tmp = emit_optional_field_hoist(expr_id, base, field, ctx, indent, out);
+            ctx.hoisted_exprs.insert(expr_id, tmp);
+        }
         Expr::Grouped(inner) => hoist_switch_exprs(inner, expected_ty, ctx, indent, out),
         Expr::Field { base, .. }
         | Expr::NumericConversion { receiver: base, .. }
@@ -6431,9 +6692,17 @@ fn hoist_switch_exprs(
             hoist_switch_exprs(hi, None, ctx, indent, out);
             hoist_switch_exprs(lo, None, ctx, indent, out);
         }
-        Expr::Binary { lhs, rhs, .. } => {
-            hoist_switch_exprs(lhs, None, ctx, indent, out);
-            hoist_switch_exprs(rhs, None, ctx, indent, out);
+        Expr::Binary { op, lhs, rhs } => {
+            if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce)
+                && expr_needs_hoisting(rhs, &ctx.module.arena)
+            {
+                let tmp =
+                    emit_short_circuit_hoist(expr_id, op, lhs, rhs, expected_ty, ctx, indent, out);
+                ctx.hoisted_exprs.insert(expr_id, tmp);
+            } else {
+                hoist_switch_exprs(lhs, None, ctx, indent, out);
+                hoist_switch_exprs(rhs, None, ctx, indent, out);
+            }
         }
         Expr::Call { callee, args } => {
             if let Some(tmp) = try_hoist_arena_format(expr_id, callee, &args, ctx, indent, out) {
@@ -6498,6 +6767,100 @@ fn hoist_switch_exprs(
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_short_circuit_hoist(
+    expr_id: ExprId,
+    op: BinaryOp,
+    lhs: ExprId,
+    rhs: ExprId,
+    expected_ty: Option<&TypeRef>,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) -> String {
+    hoist_switch_exprs(lhs, None, ctx, indent, out);
+    let lhs_c = emit_expr(lhs, ctx);
+    let sc_tmp = ctx.next_tmp("sc");
+    let saved_hoisted = ctx.hoisted_exprs.clone();
+
+    match op {
+        BinaryOp::And | BinaryOp::Or => {
+            let _ = writeln!(out, "{}bool {} = ({});", indent, sc_tmp, lhs_c);
+            let cond = if matches!(op, BinaryOp::And) {
+                sc_tmp.clone()
+            } else {
+                format!("!{}", sc_tmp)
+            };
+            let _ = writeln!(out, "{}if ({}) {{", indent, cond);
+            let inner = format!("{}    ", indent);
+            hoist_switch_exprs(rhs, None, ctx, &inner, out);
+            let rhs_c = emit_expr(rhs, ctx);
+            let _ = writeln!(out, "{}{} = ({});", inner, sc_tmp, rhs_c);
+            let _ = writeln!(out, "{}}}", indent);
+        }
+        BinaryOp::Coalesce => {
+            let lhs_ty = infer_expr_c_type(lhs, ctx);
+            let mut res_ty = ctx.dir.expr_types.get(&expr_id).or(expected_ty).cloned();
+            let res_is_opt = ctx
+                .dir
+                .expr_types
+                .get(&expr_id)
+                .map(|t| resolve_c23_alias_type_ref(t, ctx.module).optional)
+                .unwrap_or_else(|| expr_is_optional(rhs, ctx));
+            if let Some(ref mut rty) = res_ty {
+                rty.optional = res_is_opt;
+            }
+            if lhs_ty == "DkId" && expr_is_optional(lhs, ctx) {
+                let _ = writeln!(out, "{}DkId {} = ({});", indent, sc_tmp, lhs_c);
+                let _ = writeln!(out, "{}if ({} == DK_ID_NONE) {{", indent, sc_tmp);
+                let inner = format!("{}    ", indent);
+                hoist_switch_exprs(rhs, res_ty.as_ref(), ctx, &inner, out);
+                let rhs_c = if let Some(ref rty) = res_ty {
+                    emit_expr_as(rhs, rty, ctx)
+                } else {
+                    emit_expr(rhs, ctx)
+                };
+                let _ = writeln!(out, "{}{} = ({});", inner, sc_tmp, rhs_c);
+                let _ = writeln!(out, "{}}}", indent);
+            } else if let Some(inner_name) = lhs_ty.strip_prefix("DkOpt_") {
+                let res_c_ty = if res_is_opt {
+                    lhs_ty.clone()
+                } else {
+                    c_scalar_type(inner_name, Some(ctx.module))
+                };
+                let lhs_tmp = ctx.next_tmp("lhs");
+                let _ = writeln!(out, "{}{} {};", indent, res_c_ty, sc_tmp);
+                let _ = writeln!(out, "{}{{", indent);
+                let blk = format!("{}    ", indent);
+                let inner = format!("{}    ", blk);
+                let _ = writeln!(out, "{}{} {} = ({});", blk, lhs_ty, lhs_tmp, lhs_c);
+                let _ = writeln!(out, "{}if ({}.is_some) {{", blk, lhs_tmp);
+                if res_is_opt {
+                    let _ = writeln!(out, "{}{} = {};", inner, sc_tmp, lhs_tmp);
+                } else {
+                    let _ = writeln!(out, "{}{} = {}.val;", inner, sc_tmp, lhs_tmp);
+                }
+                let _ = writeln!(out, "{}}} else {{", blk);
+                hoist_switch_exprs(rhs, res_ty.as_ref(), ctx, &inner, out);
+                let rhs_c = if let Some(ref rty) = res_ty {
+                    emit_expr_as(rhs, rty, ctx)
+                } else {
+                    emit_expr(rhs, ctx)
+                };
+                let _ = writeln!(out, "{}{} = ({});", inner, sc_tmp, rhs_c);
+                let _ = writeln!(out, "{}}}", blk);
+                let _ = writeln!(out, "{}}}", indent);
+            } else {
+                let _ = writeln!(out, "{}{} {} = ({});", indent, lhs_ty, sc_tmp, lhs_c);
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    ctx.hoisted_exprs = saved_hoisted;
+    sc_tmp
 }
 
 fn emit_arena_append_interp_parts(
@@ -7169,6 +7532,251 @@ fn match_arena_scratch(expr_id: ExprId, arena: &AstArena) -> Option<ExprId> {
     None
 }
 
+fn match_region_get(expr_id: ExprId, arena: &AstArena) -> Option<(String, ExprId)> {
+    let inner = unwrap_grouped_expr_arena(expr_id, arena);
+    let Expr::Call { callee, args } = arena.expr(inner) else {
+        return None;
+    };
+    if args.len() != 1 {
+        return None;
+    }
+    let Expr::Field { base, field } = arena.expr(*callee) else {
+        return None;
+    };
+    if arena.text.resolve(*field) != "Get" {
+        return None;
+    }
+    let reg_inner = unwrap_grouped_expr_arena(*base, arena);
+    let Expr::Ident(r_sym) = arena.expr(reg_inner) else {
+        return None;
+    };
+    Some((arena.text.resolve(*r_sym).to_string(), args[0]))
+}
+
+fn resolve_region_direct_index<'a>(
+    expr_id: ExprId,
+    ctx: &FnGenCtx<'a>,
+) -> Option<(&'a DirRegion, String, ExprId, String)> {
+    let arena = &ctx.module.arena;
+    let Expr::Field { base, field } = arena.expr(expr_id) else {
+        return None;
+    };
+    let inner_base = unwrap_grouped_expr_arena(*base, arena);
+    let Expr::BitIndex {
+        base: reg_expr,
+        bit: id_expr,
+    } = arena.expr(inner_base)
+    else {
+        return None;
+    };
+    let inner_reg = unwrap_grouped_expr_arena(*reg_expr, arena);
+    let Expr::Ident(r_sym) = arena.expr(inner_reg) else {
+        return None;
+    };
+    let r_name = arena.text.resolve(*r_sym);
+    let (plane, region_ptr_expr) = ctx.region_ptr_expr(r_name)?;
+    let col_name = arena.text.resolve(*field).to_string();
+    Some((plane, region_ptr_expr, *id_expr, col_name))
+}
+
+fn emit_optional_field_hoist(
+    expr_id: ExprId,
+    base: ExprId,
+    field: dekker_front::ast::SymId,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) -> String {
+    let module = ctx.module;
+    let arena = &module.arena;
+    let field_name = arena.text.resolve(field).to_string();
+    let res_tmp = ctx.next_tmp("optf");
+
+    // Case 1: `r.Get(id)?.Col` where `r` is a region variable
+    if let Some((r_var, id_expr)) = match_region_get(base, arena) {
+        if let Some((plane, region_ptr_expr)) = ctx.region_ptr_expr(&r_var) {
+            hoist_switch_exprs(id_expr, None, ctx, indent, out);
+            let id_c = emit_expr(id_expr, ctx);
+            let col_opt = plane
+                .columns
+                .iter()
+                .find(|c| c.name == field_name)
+                .map(|c| resolve_c23_alias_type_ref(&c.ty, module));
+            let col_already_optional = col_opt.as_ref().is_some_and(|t| t.optional);
+            let mut res_ty = ctx
+                .dir
+                .expr_types
+                .get(&expr_id)
+                .map(|t| resolve_c23_alias_type_ref(t, module))
+                .or_else(|| {
+                    if field_name == "Slot" {
+                        Some(TypeRef {
+                            name: "u32".to_string(),
+                            unit: None,
+                            optional: true,
+                            refinement: None,
+                            error_ty: None,
+                            span: Default::default(),
+                        })
+                    } else {
+                        col_opt
+                    }
+                })
+                .unwrap_or_else(|| TypeRef {
+                    name: "u64".to_string(),
+                    unit: None,
+                    optional: true,
+                    refinement: None,
+                    error_ty: None,
+                    span: Default::default(),
+                });
+            res_ty.optional = true;
+
+            let slot_tmp = ctx.next_tmp("slot");
+            let read_expr = if field_name == "Slot" {
+                slot_tmp.clone()
+            } else {
+                format!(
+                    "dk_{}_get_{}({}, {})",
+                    plane.name, field_name, region_ptr_expr, slot_tmp
+                )
+            };
+
+            if is_id_optional(&res_ty) {
+                let _ = writeln!(out, "{}DkId {} = DK_ID_NONE;", indent, res_tmp);
+                let _ = writeln!(out, "{}{{", indent);
+                let inner = format!("{}    ", indent);
+                let _ = writeln!(out, "{}uint32_t {} = 0u;", inner, slot_tmp);
+                let _ = writeln!(
+                    out,
+                    "{}if (dk_region_try_get({}, {}, &{})) {{",
+                    inner, region_ptr_expr, id_c, slot_tmp
+                );
+                let _ = writeln!(out, "{}    {} = {};", inner, res_tmp, read_expr);
+                let _ = writeln!(out, "{}}}", inner);
+                let _ = writeln!(out, "{}}}", indent);
+            } else {
+                let opt_c_ty = c_type_of(&res_ty, ctx.module);
+                let _ = writeln!(
+                    out,
+                    "{}{} {} = {{ .is_some = false }};",
+                    indent, opt_c_ty, res_tmp
+                );
+                let _ = writeln!(out, "{}{{", indent);
+                let inner = format!("{}    ", indent);
+                let _ = writeln!(out, "{}uint32_t {} = 0u;", inner, slot_tmp);
+                let _ = writeln!(
+                    out,
+                    "{}if (dk_region_try_get({}, {}, &{})) {{",
+                    inner, region_ptr_expr, id_c, slot_tmp
+                );
+                if col_already_optional {
+                    let _ = writeln!(out, "{}    {} = {};", inner, res_tmp, read_expr);
+                } else {
+                    let _ = writeln!(out, "{}    {}.is_some = true;", inner, res_tmp);
+                    let _ = writeln!(out, "{}    {}.val = {};", inner, res_tmp, read_expr);
+                }
+                let _ = writeln!(out, "{}}}", inner);
+                let _ = writeln!(out, "{}}}", indent);
+            }
+            return res_tmp;
+        }
+    }
+
+    // Case 2: Optional struct `optStruct?.Field` (or optional handle `optId?.Slot`)
+    hoist_switch_exprs(base, None, ctx, indent, out);
+    let base_c = emit_expr(base, ctx);
+    let base_c_ty = infer_expr_c_type(base, ctx);
+    let base_tmp = ctx.next_tmp("base");
+
+    if base_c_ty == "DkId" && field_name == "Slot" {
+        let opt_c_ty = opt_struct_name("u32");
+        let _ = writeln!(
+            out,
+            "{}{} {} = {{ .is_some = false }};",
+            indent, opt_c_ty, res_tmp
+        );
+        let _ = writeln!(out, "{}{{", indent);
+        let inner = format!("{}    ", indent);
+        let _ = writeln!(out, "{}DkId {} = {};", inner, base_tmp, base_c);
+        let _ = writeln!(out, "{}if ({} != DK_ID_NONE) {{", inner, base_tmp);
+        let _ = writeln!(out, "{}    {}.is_some = true;", inner, res_tmp);
+        let _ = writeln!(
+            out,
+            "{}    {}.val = dk_id_slot({});",
+            inner, res_tmp, base_tmp
+        );
+        let _ = writeln!(out, "{}}}", inner);
+        let _ = writeln!(out, "{}}}", indent);
+        return res_tmp;
+    }
+
+    let struct_field_ty = base_c_ty
+        .strip_prefix("DkOpt_")
+        .and_then(|sname| ctx.module.structs.iter().find(|s| s.name == sname))
+        .and_then(|st| st.fields.iter().find(|f| f.name == field_name))
+        .map(|f| resolve_c23_alias_type_ref(&f.ty, ctx.module));
+    let field_already_optional = struct_field_ty.as_ref().is_some_and(|t| t.optional);
+    let mut res_ty = ctx
+        .dir
+        .expr_types
+        .get(&expr_id)
+        .map(|t| resolve_c23_alias_type_ref(t, ctx.module))
+        .or(struct_field_ty)
+        .unwrap_or_else(|| TypeRef {
+            name: "u64".to_string(),
+            unit: None,
+            optional: true,
+            refinement: None,
+            error_ty: None,
+            span: Default::default(),
+        });
+    res_ty.optional = true;
+
+    if is_id_optional(&res_ty) {
+        let _ = writeln!(out, "{}DkId {} = DK_ID_NONE;", indent, res_tmp);
+        let _ = writeln!(out, "{}{{", indent);
+        let inner = format!("{}    ", indent);
+        let _ = writeln!(out, "{}{} {} = {};", inner, base_c_ty, base_tmp, base_c);
+        let _ = writeln!(out, "{}if ({}.is_some) {{", inner, base_tmp);
+        let _ = writeln!(
+            out,
+            "{}    {} = {}.val.{};",
+            inner, res_tmp, base_tmp, field_name
+        );
+        let _ = writeln!(out, "{}}}", inner);
+        let _ = writeln!(out, "{}}}", indent);
+    } else {
+        let opt_c_ty = c_type_of(&res_ty, ctx.module);
+        let _ = writeln!(
+            out,
+            "{}{} {} = {{ .is_some = false }};",
+            indent, opt_c_ty, res_tmp
+        );
+        let _ = writeln!(out, "{}{{", indent);
+        let inner = format!("{}    ", indent);
+        let _ = writeln!(out, "{}{} {} = {};", inner, base_c_ty, base_tmp, base_c);
+        let _ = writeln!(out, "{}if ({}.is_some) {{", inner, base_tmp);
+        if field_already_optional {
+            let _ = writeln!(
+                out,
+                "{}    {} = {}.val.{};",
+                inner, res_tmp, base_tmp, field_name
+            );
+        } else {
+            let _ = writeln!(out, "{}    {}.is_some = true;", inner, res_tmp);
+            let _ = writeln!(
+                out,
+                "{}    {}.val = {}.val.{};",
+                inner, res_tmp, base_tmp, field_name
+            );
+        }
+        let _ = writeln!(out, "{}}}", inner);
+        let _ = writeln!(out, "{}}}", indent);
+    }
+    res_tmp
+}
+
 fn match_try_get(
     expr_id: ExprId,
     arena: &AstArena,
@@ -7226,6 +7834,18 @@ fn collect_referenced_cols_stmts(
             } => {
                 collect_referenced_cols_expr(*cond, arena, cursor_var, out_cols);
                 collect_referenced_cols_stmts(then_body, arena, cursor_var, out_cols);
+                collect_referenced_cols_stmts(else_body, arena, cursor_var, out_cols);
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                collect_referenced_cols_expr(*init, arena, cursor_var, out_cols);
+                if arena.text.resolve(*var) != cursor_var {
+                    collect_referenced_cols_stmts(body, arena, cursor_var, out_cols);
+                }
                 collect_referenced_cols_stmts(else_body, arena, cursor_var, out_cols);
             }
             Stmt::Switch { scrutinee, arms } => {
@@ -7290,6 +7910,9 @@ fn collect_referenced_cols_expr(
                     return;
                 }
             }
+            collect_referenced_cols_expr(*base, arena, cursor_var, out_cols);
+        }
+        Expr::OptionalField { base, .. } => {
             collect_referenced_cols_expr(*base, arena, cursor_var, out_cols);
         }
         Expr::BitIndex { base, bit } => {
@@ -7494,6 +8117,22 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     "dk_{}_get_{}({}, {})",
                     cursor.plane.name, col.name, cursor.region_ptr_expr, cursor.slot_var
                 );
+            }
+
+            // 1b. Direct 1-instruction region indexing `r[id].Col`
+            if let Some((plane, region_ptr_expr, id_expr, col_name)) =
+                resolve_region_direct_index(expr_id, ctx)
+            {
+                let id_c = emit_expr(id_expr, ctx);
+                if col_name == "Slot" {
+                    return format!("dk_id_slot({})", id_c);
+                }
+                if col_name == "Tag" || plane.columns.iter().any(|c| c.name == col_name) {
+                    return format!(
+                        "dk_{}_get_{}({}, dk_id_slot({}))",
+                        plane.name, col_name, region_ptr_expr, id_c
+                    );
+                }
             }
 
             if let Expr::Ident(base_sym) = arena.expr(*base) {
@@ -8034,7 +8673,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 .collect();
             format!("({}){{ {} }}", tname, rendered.join(", "))
         }
-        Expr::Switch { .. } | Expr::Lambda { .. } => ctx
+        Expr::Switch { .. } | Expr::Lambda { .. } | Expr::OptionalField { .. } => ctx
             .hoisted_exprs
             .get(&expr_id)
             .cloned()
@@ -8465,9 +9104,51 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             .get(&expr_id)
             .map(|ty| c_type_of(ty, ctx.module))
             .unwrap_or_else(|| "uint64_t".to_string()),
+        Expr::OptionalField { base, field } => {
+            if let Some(ty) = ctx.dir.expr_types.get(&expr_id) {
+                let mut opt_ty = ty.clone();
+                opt_ty.optional = true;
+                return c_type_of(&opt_ty, ctx.module);
+            }
+            let field_name = arena.text.resolve(*field);
+            if let Some((r_var, _)) = match_region_get(*base, arena) {
+                if let Some((plane, _)) = ctx.region_ptr_expr(&r_var) {
+                    if field_name == "Slot" {
+                        return opt_struct_name("u32");
+                    }
+                    if let Some(col) = plane.columns.iter().find(|c| c.name == field_name) {
+                        let mut opt_ty = col.ty.clone();
+                        opt_ty.optional = true;
+                        return c_type_of(&opt_ty, ctx.module);
+                    }
+                }
+            }
+            let base_ty = infer_expr_c_type(*base, ctx);
+            if base_ty == "DkId" && field_name == "Slot" {
+                return opt_struct_name("u32");
+            }
+            if let Some(struct_name) = base_ty.strip_prefix("DkOpt_") {
+                if let Some(st) = ctx.module.structs.iter().find(|s| s.name == struct_name) {
+                    if let Some(f) = st.fields.iter().find(|f| f.name == field_name) {
+                        let mut opt_ty = f.ty.clone();
+                        opt_ty.optional = true;
+                        return c_type_of(&opt_ty, ctx.module);
+                    }
+                }
+            }
+            opt_struct_name("u64")
+        }
         Expr::Field { base, field } => {
             if let Some((_, col)) = resolve_cursor_column(expr_id, ctx) {
                 return c_type_of(&col.ty, ctx.module);
+            }
+            if let Some((plane, _, _, col_name)) = resolve_region_direct_index(expr_id, ctx) {
+                if col_name == "Slot" {
+                    return "uint32_t".to_string();
+                }
+                if let Some(col) = plane.columns.iter().find(|c| c.name == col_name) {
+                    return c_type_of(&col.ty, ctx.module);
+                }
             }
             let field_name = arena.text.resolve(*field);
             if let Expr::Ident(base_sym) = arena.expr(*base) {
@@ -8759,7 +9440,7 @@ fn c_scalar_type(name: &str, module: Option<&Module>) -> String {
         "i64" => "int64_t".to_string(),
         "f32" => "float".to_string(),
         "f64" => "double".to_string(),
-        "Id" | "OwnedId" => "DkId".to_string(),
+        "Id" | "OwnedId" | "ProvenId" => "DkId".to_string(),
         "SliceRange" => "DkSliceRange".to_string(),
         "TextId" => "DkTextId".to_string(),
         "str" => "const char *".to_string(),
@@ -10628,6 +11309,309 @@ void Main() {
                 && c23.contains("DK_ID_NONE"),
             "OwnedId<R, P.S> and OwnedId<R, P.S>? must erase to DkId with DK_ID_NONE niche:\n{c23}"
         );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn proven_id_direct_index_optional_field_and_with_compile_strict_c11() {
+        let src = r#"
+namespace ProvenId.C23;
+
+struct Boxed {
+    u64 Inner;
+}
+
+[Monotonic]
+region Nodes[32] {
+    u64 Value;
+}
+
+region Items[32] {
+    u64 Score;
+}
+
+u64 FastBump(Items items, ProvenId<Items> pid, u64 delta) {
+    u64 before = items[pid].Score;
+    items[pid].Score = before + 1;
+    items[pid].Score += delta;
+    return items[pid].Score;
+}
+
+ProvenId<Items>? OptProven(ProvenId<Items>? pid) {
+    return pid;
+}
+
+u64 SafeScore(in Items items, Id<Items> id) {
+    return items.Get(id)?.Score ?? 99;
+}
+
+u64 UpdateWith(Items items, Id<Items> id, u64 bonus) {
+    u64 result = 0;
+    with (var e = items.Get(id)) {
+        e.Score += bonus;
+        result = e.Score;
+    } else {
+        result = 42;
+    }
+    return result;
+}
+
+u64 UnwrapBox(Boxed? maybeBox) {
+    u64 direct = maybeBox?.Inner ?? 7;
+    u64? optVal = maybeBox?.Inner;
+    u64 outVal = direct;
+    with (var v = optVal) {
+        outVal = v + direct;
+    } else {
+        outVal = direct + 1;
+    }
+    return outVal;
+}
+
+u64 SpawnAndElide(Items items, Id<Items> id) {
+    items.Spawn();
+    if (!items.TryGet(id, out var first)) {
+        return 0;
+    }
+    u64 total = first.Score;
+    if (items.TryGet(id, out var second)) {
+        total += second.Score;
+    }
+    return total;
+}
+
+u64 MonotonicRead(in Nodes nodes, ProvenId<Nodes> nid) {
+    return nodes[nid].Value;
+}
+
+void Main() {
+    using var items = Items.Init();
+    var id = items.SpawnDefault();
+    Assert(SafeScore(items, id) == 0);
+    Assert(UpdateWith(items, id, 5) == 5);
+    Assert(SafeScore(items, id) == 5);
+    Boxed? boxed = Boxed { Inner = 10 };
+    Assert(UnwrapBox(boxed) == 20);
+    Assert(SpawnAndElide(items, id) == 10);
+    ProvenId<Items>? empty = OptProven(none);
+    Assert(!(empty is some));
+}
+"#;
+        let c23 = emit_src(src, "p2_1_proven_id.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("DkOpt_ProvenId"),
+            "ProvenId<R>? must use DK_ID_NONE niche:\n{c23}"
+        );
+        assert!(
+            c23.contains("DkId dk_OptProven(DkId pid)"),
+            "ProvenId<R>? must erase to DkId:\n{c23}"
+        );
+        let fn_body = |name: &str| -> &str {
+            let sig = format!("dk_{name}(");
+            let mut offset = 0usize;
+            while let Some(rel) = c23[offset..].find(&sig) {
+                let start = offset + rel;
+                let line_end = c23[start..].find('\n').map_or(c23.len(), |i| start + i);
+                if c23[start..line_end].trim_end().ends_with('{') {
+                    return c23[start..].split("\n}\n").next().unwrap();
+                }
+                offset = start + sig.len();
+            }
+            panic!("expected definition of {sig}");
+        };
+
+        let spawn_elide_fn = fn_body("SpawnAndElide");
+        assert!(
+            spawn_elide_fn.contains("static epoch check elided: zero S(Items) effect"),
+            "S+-only function must elide redundant epoch check:\n{spawn_elide_fn}"
+        );
+        let mono_fn = fn_body("MonotonicRead");
+        assert!(
+            mono_fn.contains("dk_Nodes_get_Value(nodes, dk_id_slot(nid))"),
+            "Monotonic ProvenId direct index must lower to unchecked load:\n{mono_fn}"
+        );
+        assert!(
+            !mono_fn.contains("dk_region_try_get"),
+            "MonotonicRead must emit ZERO dk_region_try_get calls:\n{mono_fn}"
+        );
+
+        let fast_fn = fn_body("FastBump");
+        assert!(
+            fast_fn.contains("dk_Items_get_Score(items, dk_id_slot(pid))"),
+            "direct read must lower to unchecked slot load:\n{fast_fn}"
+        );
+        assert!(
+            fast_fn.contains("dk_Items_set_Score(items, dk_id_slot(pid),"),
+            "direct write must lower to unchecked slot store:\n{fast_fn}"
+        );
+        assert!(
+            fast_fn.contains("dk_Items_set_Score(items, dk_idx_"),
+            "compound assign must evaluate slot once:\n{fast_fn}"
+        );
+        assert!(
+            !fast_fn.contains("dk_region_try_get"),
+            "FastBump must emit ZERO dk_region_try_get calls:\n{fast_fn}"
+        );
+
+        assert_compiles_strict_c11(&c23);
+
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p2_1_proven_id.dk")
+        );
+        let hdr = emit_c_header(&module, &dir, "P2_1_PROVEN_ID_H");
+        assert!(hdr.contains(
+            "uint64_t dk_FastBump(DkRegion * restrict items, DkId pid, uint64_t delta);"
+        ));
+        assert!(hdr.contains("DkId dk_OptProven(DkId pid);"));
+        let probe = format!("{hdr}\nint main(void) {{ return 0; }}\n");
+        assert_compiles_strict_c11(&probe);
+    }
+
+    #[test]
+    fn proven_id_foreach_optional_elided_with_and_short_circuit_compile_strict_c11() {
+        let src = r#"
+namespace ProvenId.Regressions;
+
+region Targets[16] {
+    u64 Val;
+}
+
+region Agents[16] {
+    Id<Targets> Target;
+    u64 Total;
+}
+
+void SumTargetsInForeach(Agents agents, in Targets targets) {
+    foreach (var a in agents) {
+        a.Total += targets.Get(a.Target)?.Val ?? 0;
+    }
+}
+
+u64 ElidedWithUnusedCursor(in Targets targets, Id<Targets> id) {
+    if (!targets.TryGet(id, out var first)) {
+        return 0;
+    }
+    u64 acc = first.Val;
+    with (var unusedCursor = targets.Get(id)) {
+        acc += targets[id].Val;
+    }
+    return acc;
+}
+
+bool ShortCircuitAnd(bool flag, in Targets targets, Id<Targets> id) {
+    return flag && ((targets.Get(id)?.Val ?? 0) > 0);
+}
+
+bool ShortCircuitOr(bool flag, in Targets targets, Id<Targets> id) {
+    return flag || ((targets.Get(id)?.Val ?? 0) > 0);
+}
+
+u64 ShortCircuitCoalesce(u64? primary, in Targets targets, Id<Targets> id) {
+    return primary ?? (targets.Get(id)?.Val ?? 7);
+}
+
+void Main() {
+    using var targets = Targets.Init();
+    using var agents = Agents.Init();
+    var t = targets.SpawnDefault();
+    targets[t].Val = 11;
+    var a = agents.SpawnDefault();
+    agents[a].Target = t;
+    SumTargetsInForeach(agents, targets);
+    Assert(agents[a].Total == 11);
+    Assert(ElidedWithUnusedCursor(targets, t) == 22);
+    Assert(!ShortCircuitAnd(false, targets, t));
+    Assert(ShortCircuitAnd(true, targets, t));
+    Assert(ShortCircuitOr(true, targets, t));
+    Assert(ShortCircuitCoalesce(5, targets, t) == 5);
+    Assert(ShortCircuitCoalesce(none, targets, t) == 11);
+}
+"#;
+        let c23 = emit_src(src, "p2_1_regressions.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+
+        let fn_body = |name: &str| -> &str {
+            let sig = format!("dk_{name}(");
+            let mut offset = 0usize;
+            while let Some(rel) = c23[offset..].find(&sig) {
+                let start = offset + rel;
+                let line_end = c23[start..].find('\n').map_or(c23.len(), |i| start + i);
+                if c23[start..line_end].trim_end().ends_with('{') {
+                    return c23[start..].split("\n}\n").next().unwrap();
+                }
+                offset = start + sig.len();
+            }
+            panic!("expected definition of {sig}");
+        };
+
+        // 1. Both dense and sparse branches of `foreach` hoist their own `dk_optf_` temp
+        let foreach_fn = fn_body("SumTargetsInForeach");
+        assert_eq!(
+            foreach_fn.matches("DkOpt_u64 dk_optf_").count(),
+            2,
+            "both dense and sparse foreach blocks must declare their own hoisted optional temp:\n{foreach_fn}"
+        );
+
+        // 2. Elided `with` marks the slot temp DK_MAYBE_UNUSED so unused cursor compiles under -Werror
+        let elided_fn = fn_body("ElidedWithUnusedCursor");
+        assert!(
+            elided_fn.contains("static epoch check elided: zero S(Targets) effect"),
+            "second lookup in destroy-free scope must elide epoch check:\n{elided_fn}"
+        );
+        assert!(
+            elided_fn.contains("DK_MAYBE_UNUSED uint32_t dk_slot_unusedCursor_"),
+            "elided with slot binding must carry DK_MAYBE_UNUSED:\n{elided_fn}"
+        );
+
+        // 3. Short-circuit `&&` / `||` / `??` hoist RHS inside the conditional branch, never eagerly
+        let and_fn = fn_body("ShortCircuitAnd");
+        let and_if_pos = and_fn
+            .find("if (dk_sc_")
+            .expect("expected short-circuit if guard in ShortCircuitAnd");
+        let and_try_pos = and_fn
+            .find("dk_region_try_get")
+            .expect("expected dk_region_try_get in ShortCircuitAnd");
+        assert!(
+            and_try_pos > and_if_pos,
+            "RHS OptionalField in `&&` must only execute inside short-circuit guard:\n{and_fn}"
+        );
+
+        let or_fn = fn_body("ShortCircuitOr");
+        let or_if_pos = or_fn
+            .find("if (!dk_sc_")
+            .expect("expected short-circuit if guard in ShortCircuitOr");
+        let or_try_pos = or_fn
+            .find("dk_region_try_get")
+            .expect("expected dk_region_try_get in ShortCircuitOr");
+        assert!(
+            or_try_pos > or_if_pos,
+            "RHS OptionalField in `||` must only execute inside short-circuit guard:\n{or_fn}"
+        );
+
+        let coal_fn = fn_body("ShortCircuitCoalesce");
+        let coal_else_pos = coal_fn
+            .find("} else {")
+            .expect("expected short-circuit else guard in ShortCircuitCoalesce");
+        let coal_try_pos = coal_fn
+            .find("dk_region_try_get")
+            .expect("expected dk_region_try_get in ShortCircuitCoalesce");
+        assert!(
+            coal_try_pos > coal_else_pos,
+            "RHS OptionalField in `??` must only execute when LHS is none:\n{coal_fn}"
+        );
+
         assert_compiles_strict_c11(&c23);
     }
 }

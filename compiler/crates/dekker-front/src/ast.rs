@@ -727,6 +727,10 @@ pub enum Expr {
         base: ExprId,
         field: SymId,
     },
+    OptionalField {
+        base: ExprId,
+        field: SymId,
+    },
     NumericConversion {
         receiver: ExprId,
         method: SymId,
@@ -801,6 +805,12 @@ pub enum Stmt {
     If {
         cond: ExprId,
         then_body: Vec<StmtId>,
+        else_body: Vec<StmtId>,
+    },
+    With {
+        var: SymId,
+        init: ExprId,
+        body: Vec<StmtId>,
         else_body: Vec<StmtId>,
     },
     Switch {
@@ -894,6 +904,13 @@ pub fn format_expr_canonical(arena: &AstArena, id: ExprId) -> String {
         Expr::Field { base, field } => {
             format!(
                 "{}.{}",
+                format_expr_canonical(arena, *base),
+                arena.text.resolve(*field)
+            )
+        }
+        Expr::OptionalField { base, field } => {
+            format!(
+                "{}?.{}",
                 format_expr_canonical(arena, *base),
                 arena.text.resolve(*field)
             )

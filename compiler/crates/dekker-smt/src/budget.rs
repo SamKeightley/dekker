@@ -42,7 +42,7 @@ fn type_size(
         "void" => 0,
         "bool" | "i8" | "u8" => 1,
         "i16" | "u16" => 2,
-        "i32" | "u32" | "f32" | "Id" | "TextId" => 4,
+        "i32" | "u32" | "f32" | "Id" | "ProvenId" | "TextId" => 4,
         "i64" | "u64" | "f64" | "SliceRange" => 8,
         "Region" | "Arena" => 32,
         name if dir.region_index.contains_key(name) => 32,
@@ -151,7 +151,7 @@ impl Walker<'_> {
                     self.expr(arg);
                 }
             }
-            Expr::Field { base, .. } => self.expr(*base),
+            Expr::Field { base, .. } | Expr::OptionalField { base, .. } => self.expr(*base),
             Expr::NumericConversion { receiver, .. } => self.expr(*receiver),
             Expr::BitIndex { base, bit } => {
                 self.expr(*base);
@@ -235,6 +235,18 @@ impl Walker<'_> {
             } => {
                 self.expr(*cond);
                 self.stmts(then_body);
+                self.stmts(else_body);
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                let size = self.inferred_size(*init);
+                self.local_bytes = self.local_bytes.saturating_add(size);
+                self.expr(*init);
+                self.stmts(body);
                 self.stmts(else_body);
             }
             Stmt::Switch { scrutinee, arms } => {

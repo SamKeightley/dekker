@@ -231,6 +231,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E313" => ("A cross-module symbol is private or ambiguous.", "Declarations are module-private by default; mark cross-module exports `pub` and qualify ambiguous imports as `Mod.Symbol`.", "// Demo.Lib\nnamespace Demo.Lib;\nu32 Secret() { return 1; }\n// Demo.App\nnamespace Demo.App;\nusing Demo.Lib;\nvoid Main() { Print(Lib.Secret()); }", "// Demo.Lib\nnamespace Demo.Lib;\npub u32 PublicVal() { return 1; }\n// Demo.App\nnamespace Demo.App;\nusing Demo.Lib;\nvoid Main() { Print(Lib.PublicVal()); }"),
         "DK-E314" => ("A `wire struct` layout, attribute, or codec call is invalid.", "`wire struct` requires `[Endian(Big | Little)]`, zero implicit padding (or `[Packed]`), and strictly pointer-free fixed-width fields.", "wire struct Bad {\n    u8 Tag;\n    u32 Len;\n}", "[Endian(Big), Packed]\nwire struct Good {\n    u8 Tag;\n    u32 Len;\n}"),
         "DK-E317" => ("A protocol declaration, state transition, or affine handle lifecycle is invalid.", "Affine typestate protocols statically guarantee every `OwnedId<Region, Proto.State>` follows legal state transitions and is consumed exactly once without leaks.", "protocol Door { [Initial] state Open { on Close -> Closed; } [Terminal] state Closed; }\nregion Doors[4] { u32 Id; }\n[Transition(Door.Close)]\nvoid Shut(Doors d, move OwnedId<Doors, Door.Open> h) { d.Destroy(h); }\nvoid Bad(Doors d) { OwnedId<Doors, Door.Open> h = d.Spawn(); }", "protocol Door { [Initial] state Open { on Close -> Closed; } [Terminal] state Closed; }\nregion Doors[4] { u32 Id; }\n[Transition(Door.Close)]\nvoid Shut(Doors d, move OwnedId<Doors, Door.Open> h) { d.Destroy(h); }\nvoid Good(Doors d) { OwnedId<Doors, Door.Open> h = d.Spawn(); Shut(d, h); }"),
+        "DK-E318" => ("A handle is not statically proven live for direct region indexing.", "Direct indexing `r[id].Col` elides runtime epoch checks, so `id` must be a `ProvenId<R>` or validated in a destroy-free (`S-`-free) scope (or on a `[Monotonic]` region).", "region Items[8] { u64 Value; }\nu64 Read(in Items items, Id<Items> id) { return items[id].Value; }", "region Items[8] { u64 Value; }\nu64 Read(in Items items, Id<Items> id) { with (var e = items.Get(id)) { return e.Value; } return 0; }"),
         "DK-E320" => ("A switch is not exhaustive.", "Every possible tag needs a branch so no case is silently missed.", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } } }", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } default: { return; } } }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
         "DK-E701" => ("A function requests a forbidden capability.", "Module policy bounds the authority that code can exercise.", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\n[Capability(Fs)]\nvoid F() { }", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\nvoid F() { }"),
@@ -616,11 +617,13 @@ fn render_inspection(
                 .filter(|e| e.access == ColumnAccess::Write)
                 .map(|e| format!("{}.{}", e.region, e.column))
                 .collect();
-            let layout: Vec<_> = function
+            let layout: Vec<String> = function
                 .inferred_effects
                 .iter()
-                .filter(|e| e.access == ColumnAccess::Struct)
+                .filter(|e| e.access.is_structural())
                 .map(|e| e.region.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect();
             let frozen: Vec<_> = module.functions[function.ast_index]
                 .params
@@ -760,7 +763,7 @@ fn inspect_json(
             let layout_regions: Vec<String> = function
                 .inferred_effects
                 .iter()
-                .filter(|effect| effect.access == ColumnAccess::Struct)
+                .filter(|effect| effect.access.is_structural())
                 .map(|effect| effect.region.clone())
                 .collect::<BTreeSet<_>>()
                 .into_iter()
@@ -1192,6 +1195,12 @@ fn collect_local_declarations(
                 collect_local_declarations(then_body, module, source, tokens, out);
                 collect_local_declarations(else_body, module, source, tokens, out);
             }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                collect_local_declarations(body, module, source, tokens, out);
+                collect_local_declarations(else_body, module, source, tokens, out);
+            }
             Stmt::Switch { arms, .. } => {
                 for arm in arms {
                     collect_local_declarations(&arm.body, module, source, tokens, out);
@@ -1274,6 +1283,17 @@ fn collect_function_names_and_refs(
             } => {
                 collect_expr_names_and_refs(*cond, module, bindings, refs);
                 collect_function_names_and_refs(then_body, module, bindings, refs);
+                collect_function_names_and_refs(else_body, module, bindings, refs);
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                bindings.push(module.arena.text.resolve(*var).to_string());
+                collect_expr_names_and_refs(*init, module, bindings, refs);
+                collect_function_names_and_refs(body, module, bindings, refs);
                 collect_function_names_and_refs(else_body, module, bindings, refs);
             }
             Stmt::Switch { scrutinee, arms } => {
@@ -1379,7 +1399,9 @@ fn collect_expr_names_and_refs(
                 collect_expr_names_and_refs(*arg, module, bindings, refs);
             }
         }
-        Expr::Field { base, .. } => collect_expr_names_and_refs(*base, module, bindings, refs),
+        Expr::Field { base, .. } | Expr::OptionalField { base, .. } => {
+            collect_expr_names_and_refs(*base, module, bindings, refs)
+        }
         Expr::NumericConversion { receiver, .. } => {
             collect_expr_names_and_refs(*receiver, module, bindings, refs)
         }
@@ -3134,11 +3156,11 @@ pipeline Tick(Items items) {
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E230", "DK-E231", "DK-E301", "DK-E302",
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
-                "DK-E312", "DK-E313", "DK-E314", "DK-E317", "DK-E320", "DK-E501", "DK-E701",
-                "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E709", "DK-E710",
-                "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911", "DK-P001",
-                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
-                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E312", "DK-E313", "DK-E314", "DK-E317", "DK-E318", "DK-E320", "DK-E501",
+                "DK-E701", "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E709",
+                "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911",
+                "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006",
+                "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3162,9 +3184,9 @@ pipeline Tick(Items items) {
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
                 "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E312", "DK-E317",
-                "DK-E320", "DK-E501", "DK-E701", "DK-E706", "DK-E910", "DK-E911", "DK-T001",
-                "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008",
-                "DK-T009", "DK-T010", "DK-T011",
+                "DK-E318", "DK-E320", "DK-E501", "DK-E701", "DK-E706", "DK-E910", "DK-E911",
+                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
+                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {

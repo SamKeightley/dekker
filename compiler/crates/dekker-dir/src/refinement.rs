@@ -614,6 +614,21 @@ impl<'a> RefinementValidator<'a> {
                     let mut else_env = env.clone();
                     self.validate_stmts(else_body, &mut else_env);
                 }
+                Stmt::With {
+                    var,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    let mut body_env = env.clone();
+                    body_env.insert(
+                        self.module.arena.text.resolve(*var).to_string(),
+                        PredTy::Unknown,
+                    );
+                    self.validate_stmts(body, &mut body_env);
+                    let mut else_env = env.clone();
+                    self.validate_stmts(else_body, &mut else_env);
+                }
                 Stmt::Switch { arms, .. } => {
                     for arm in arms {
                         let mut arm_env = env.clone();
