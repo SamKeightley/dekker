@@ -15,7 +15,7 @@ use dekker_dir::comptime::{evaluate_expr, ConstValue};
 use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion};
 use dekker_front::ast::{
     AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, Module, ParamMode,
-    PatternKind, Stmt, StmtId, StructDecl, TypeRef, UnaryOp,
+    PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::json_escape;
 
@@ -114,10 +114,10 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     for (tag_name, cases) in &dir.variant_tag_enums {
         emit_variant_tag_enum_def(tag_name, cases, &mut out);
     }
-    emit_optional_typedefs_filtered(module, false, &mut out);
+    emit_optional_typedefs_filtered(module, dir, false, &mut out);
 
     // 2. Emit Structs (emitting each struct's `DkOpt_<Struct>` immediately after so later structs can hold `Inner?`)
-    let opt_names = collect_optional_names(module);
+    let opt_names = collect_optional_names(module, dir);
     for st in &module.structs {
         emit_struct_def(st, module, &mut out);
         if opt_names.contains(&st.name) {
@@ -126,12 +126,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     }
 
     // 3. Emit distinct Result union structs (`T ! E`)
-    let mut result_types: BTreeSet<(String, String)> = BTreeSet::new();
-    for f in &module.functions {
-        if let Some(err_ty) = &f.ret_ty.error_ty {
-            result_types.insert((f.ret_ty.name.clone(), err_ty.name.clone()));
-        }
-    }
+    let result_types = collect_result_types(module, dir);
     for (ok_name, err_name) in &result_types {
         emit_result_def(ok_name, err_name, module, &mut out);
     }
@@ -427,20 +422,15 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     for (tag_name, cases) in &dir.variant_tag_enums {
         emit_variant_tag_enum_def(tag_name, cases, &mut out);
     }
-    emit_optional_typedefs_filtered(module, false, &mut out);
-    let opt_names = collect_optional_names(module);
+    emit_optional_typedefs_filtered(module, dir, false, &mut out);
+    let opt_names = collect_optional_names(module, dir);
     for st in &module.structs {
         emit_struct_def(st, module, &mut out);
         if opt_names.contains(&st.name) {
             emit_optional_typedef_for_name(&st.name, module, &mut out);
         }
     }
-    let mut result_types: BTreeSet<(String, String)> = BTreeSet::new();
-    for f in &module.functions {
-        if let Some(err_ty) = &f.ret_ty.error_ty {
-            result_types.insert((f.ret_ty.name.clone(), err_ty.name.clone()));
-        }
-    }
+    let result_types = collect_result_types(module, dir);
     for (ok_name, err_name) in &result_types {
         emit_result_def(ok_name, err_name, module, &mut out);
     }
@@ -1376,7 +1366,7 @@ fn const_value_c(value: ConstValue, ty: Option<&TypeRef>, module: &Module) -> St
     }
 }
 
-fn collect_optional_names(module: &Module) -> BTreeSet<String> {
+fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for expr in &module.arena.exprs {
         if let Expr::NumericConversion { method, target, .. } = expr {
@@ -1384,6 +1374,9 @@ fn collect_optional_names(module: &Module) -> BTreeSet<String> {
                 names.insert(module.arena.text.resolve(*target).to_string());
             }
         }
+    }
+    for ty in dir.expr_types.values() {
+        consider_optional_ty(ty, &mut names);
     }
     for st in &module.structs {
         for f in &st.fields {
@@ -1414,6 +1407,38 @@ fn collect_optional_names(module: &Module) -> BTreeSet<String> {
         .into_iter()
         .map(|name| if name == "byte" { "u8".into() } else { name })
         .collect()
+}
+
+fn collect_result_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, String)> {
+    let mut result_types = BTreeSet::new();
+    let mut consider = |ty: &TypeRef| {
+        if let Some(err_ty) = &ty.error_ty {
+            result_types.insert((ty.name.clone(), err_ty.name.clone()));
+        }
+    };
+    for ty in dir.expr_types.values() {
+        consider(ty);
+    }
+    for f in &module.functions {
+        consider(&f.ret_ty);
+        for p in &f.params {
+            consider(&p.ty);
+        }
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            consider(&m.ret_ty);
+            for p in &m.params {
+                consider(&p.ty);
+            }
+        }
+    }
+    for stmt in &module.arena.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+            consider(ty);
+        }
+    }
+    result_types
 }
 
 fn consider_optional_ty(ty: &TypeRef, names: &mut BTreeSet<String>) {
@@ -1471,8 +1496,10 @@ fn collect_optional_names_stmts(stmts: &[StmtId], module: &Module, names: &mut B
 
 #[cfg(test)]
 fn emit_optional_typedefs(module: &Module, out: &mut String) {
-    emit_optional_typedefs_filtered(module, false, out);
-    emit_optional_typedefs_filtered(module, true, out);
+    let mut diags = dekker_front::diag::DiagnosticBag::new();
+    let dir = dekker_dir::lower_to_dir(module, &mut diags);
+    emit_optional_typedefs_filtered(module, &dir, false, out);
+    emit_optional_typedefs_filtered(module, &dir, true, out);
 }
 
 fn emit_optional_typedef_for_name(name: &str, module: &Module, out: &mut String) {
@@ -1484,8 +1511,13 @@ fn emit_optional_typedef_for_name(name: &str, module: &Module, out: &mut String)
     let _ = writeln!(out, "}} {};\n", opt);
 }
 
-fn emit_optional_typedefs_filtered(module: &Module, structs_only: bool, out: &mut String) {
-    for name in collect_optional_names(module) {
+fn emit_optional_typedefs_filtered(
+    module: &Module,
+    dir: &DirModule,
+    structs_only: bool,
+    out: &mut String,
+) {
+    for name in collect_optional_names(module, dir) {
         let is_struct = module.structs.iter().any(|s| s.name == name);
         if is_struct != structs_only {
             continue;
@@ -1710,6 +1742,14 @@ fn emit_some_c(ty: &TypeRef, value_c: &str) -> String {
 }
 
 fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
+    if ctx
+        .dir
+        .expr_types
+        .get(&expr_id)
+        .is_some_and(|ty| ty.optional && ty.error_ty.is_none())
+    {
+        return true;
+    }
     match ctx.module.arena.expr(expr_id) {
         Expr::NoneLit | Expr::Query { .. } => true,
         Expr::NumericConversion { method, .. } => ctx.module.arena.text.resolve(*method) == "TryTo",
@@ -1749,11 +1789,48 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
 }
 
 fn emit_expr_as(expr_id: ExprId, expected: &TypeRef, ctx: &FnGenCtx<'_>) -> String {
-    if matches!(ctx.module.arena.expr(expr_id), Expr::NoneLit) {
+    if let Some(hoisted) = ctx.hoisted_exprs.get(&expr_id) {
+        if expected.optional && !expr_is_optional(expr_id, ctx) {
+            return emit_some_c(expected, hoisted);
+        }
+        return hoisted.clone();
+    }
+    let unwrapped = unwrap_grouped_expr(expr_id, ctx);
+    if let Some(err_ty) = &expected.error_ty {
+        let res_name = result_struct_name(&expected.name, &err_ty.name);
+        return match ctx.module.arena.expr(unwrapped) {
+            Expr::OkVal(None) => format!("({}){{ .is_ok = true }}", res_name),
+            Expr::OkVal(Some(inner)) => {
+                let ok_ty = TypeRef {
+                    error_ty: None,
+                    ..expected.clone()
+                };
+                let v = emit_expr_as(*inner, &ok_ty, ctx);
+                format!("({}){{ .is_ok = true, .ok = ({}) }}", res_name, v)
+            }
+            Expr::ErrVal(inner) => {
+                let e = emit_expr_as(*inner, err_ty, ctx);
+                format!("({}){{ .is_ok = false, .err = ({}) }}", res_name, e)
+            }
+            _ => {
+                let v = emit_expr(expr_id, ctx);
+                if expected.name == "void" || infer_expr_c_type(expr_id, ctx) == res_name {
+                    v
+                } else {
+                    format!("({}){{ .is_ok = true, .ok = ({}) }}", res_name, v)
+                }
+            }
+        };
+    }
+    if matches!(ctx.module.arena.expr(unwrapped), Expr::NoneLit) {
         return emit_none_c(expected);
     }
     if expected.optional && !expr_is_optional(expr_id, ctx) {
-        return emit_some_c(expected, &emit_expr(expr_id, ctx));
+        let inner_ty = TypeRef {
+            optional: false,
+            ..expected.clone()
+        };
+        return emit_some_c(expected, &emit_expr_as(expr_id, &inner_ty, ctx));
     }
     emit_expr(expr_id, ctx)
 }
@@ -2021,6 +2098,8 @@ struct FnGenCtx<'a> {
     const_types: BTreeMap<String, TypeRef>,
     /// Locals/parameters whose Dekker type is `T?`
     optional_vars: BTreeSet<String>,
+    /// Hoisted expression temps (used to lower `Expr::Switch` in strict ISO C11 without GNU `({ ... })`)
+    hoisted_exprs: BTreeMap<ExprId, String>,
     coalesce_temps: RefCell<BTreeMap<u32, String>>,
     /// Regions with zero `ColumnAccess::Struct` effect in this function (eligible for epoch elision)
     frozen_regions: BTreeSet<String>,
@@ -2402,6 +2481,7 @@ fn emit_implement_method(
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
+        hoisted_exprs: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: BTreeSet::new(),
         reassigned_vars,
@@ -2530,6 +2610,7 @@ fn emit_pipeline_fn(
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
+        hoisted_exprs: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: BTreeSet::new(),
         reassigned_vars: BTreeSet::new(),
@@ -2667,6 +2748,7 @@ fn emit_concrete_fn(
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
+        hoisted_exprs: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: frozen_regions.clone(),
         reassigned_vars,
@@ -2775,6 +2857,18 @@ fn collect_free_vars_expr(
                 collect_free_vars_expr(v, arena, bound, free);
             }
         }
+        Expr::Switch { scrutinee, arms } => {
+            collect_free_vars_expr(*scrutinee, arena, bound, free);
+            for arm in arms {
+                let mut arm_bound = bound.clone();
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    collect_free_vars_expr(pat, arena, bound, free);
+                } else if let Some(sym) = arm.pattern.binding() {
+                    arm_bound.insert(arena.text.resolve(sym).to_string());
+                }
+                collect_free_vars_expr(arm.value, arena, &arm_bound, free);
+            }
+        }
         Expr::IsPattern { scrutinee, .. } => {
             collect_free_vars_expr(*scrutinee, arena, bound, free);
         }
@@ -2866,10 +2960,13 @@ fn collect_free_vars_stmts(
             Stmt::Switch { scrutinee, arms } => {
                 collect_free_vars_expr(*scrutinee, arena, &bound, free);
                 for arm in arms {
-                    if let Some(pat) = arm.pattern {
+                    let mut arm_bound = bound.clone();
+                    if let SwitchPattern::Expr(pat) = arm.pattern {
                         collect_free_vars_expr(pat, arena, &bound, free);
+                    } else if let Some(sym) = arm.pattern.binding() {
+                        arm_bound.insert(arena.text.resolve(sym).to_string());
                     }
-                    collect_free_vars_stmts(&arm.body, arena, &bound, free);
+                    collect_free_vars_stmts(&arm.body, arena, &arm_bound, free);
                 }
             }
             Stmt::While { cond, body } => {
@@ -3157,6 +3254,7 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         const_env: ctx.const_env.clone(),
         const_types: ctx.const_types.clone(),
         optional_vars: ctx.optional_vars.clone(),
+        hoisted_exprs: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: ctx.frozen_regions.clone(),
         reassigned_vars: ctx.reassigned_vars.clone(),
@@ -3299,6 +3397,7 @@ fn expr_parallel_foreach_safe(expr_id: ExprId, arena: &AstArena) -> bool {
     match arena.expr(expr_id) {
         Expr::Call { .. }
         | Expr::Query { .. }
+        | Expr::Switch { .. }
         | Expr::Try(_)
         | Expr::OkVal(_)
         | Expr::ErrVal(_) => false,
@@ -3360,9 +3459,12 @@ fn stmt_parallel_foreach_safe(stmt_id: StmtId, arena: &AstArena, cursor_var: &st
         Stmt::Switch { scrutinee, arms } => {
             expr_parallel_foreach_safe(*scrutinee, arena)
                 && arms.iter().all(|arm| {
-                    arm.pattern
-                        .map(|p| expr_parallel_foreach_safe(p, arena))
-                        .unwrap_or(true)
+                    let pat_ok = match arm.pattern {
+                        SwitchPattern::Expr(p) => expr_parallel_foreach_safe(p, arena),
+                        SwitchPattern::Default => true,
+                        _ => false,
+                    };
+                    pat_ok
                         && arm
                             .body
                             .iter()
@@ -3743,16 +3845,19 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
-            let cty = ty
-                .as_ref()
+            let expected_ty = ty.as_ref().or_else(|| ctx.dir.expr_types.get(&init));
+            hoist_switch_exprs(init, expected_ty, ctx, indent, out);
+            let cty = expected_ty
                 .map(|t| c_type_of(t, ctx.module))
                 .unwrap_or_else(|| infer_expr_c_type(init, ctx));
-            let init_c = if let Some(t) = ty.as_ref() {
+            let init_c = if let Some(t) = expected_ty {
                 emit_expr_as(init, t, ctx)
             } else {
                 emit_expr(init, ctx)
             };
-            if ty.as_ref().is_some_and(|t| t.optional) || expr_is_optional(init, ctx) {
+            if expected_ty.is_some_and(|t| t.optional && t.error_ty.is_none())
+                || expr_is_optional(init, ctx)
+            {
                 ctx.optional_vars.insert(vname.clone());
             }
             ctx.var_c_types.insert(vname.clone(), cty.clone());
@@ -3768,8 +3873,10 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 ctx.const_env.remove(&name);
                 ctx.const_types.remove(&name);
             }
+            let assign_expected = ctx.dir.expr_types.get(&target);
+            hoist_switch_exprs(value, assign_expected, ctx, indent, out);
             if let Some((cursor, col)) = resolve_cursor_column(target, ctx) {
-                let rhs_c = emit_expr(value, ctx);
+                let rhs_c = emit_expr_as(value, &col.ty, ctx);
                 let dest_ty = c_scalar_type(&col.ty.name, Some(ctx.module));
                 if cursor.hoisted_foreach {
                     if col.is_tmr {
@@ -3817,7 +3924,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
 
             let lhs_c = emit_expr(target, ctx);
             let rhs_c = if matches!(op, AssignOp::Assign) {
-                if let Expr::Ident(sym) = arena.expr(target) {
+                if let Some(expected) = assign_expected {
+                    emit_expr_as(value, expected, ctx)
+                } else if let Expr::Ident(sym) = arena.expr(target) {
                     if ctx.optional_vars.contains(arena.text.resolve(*sym)) {
                         if matches!(arena.expr(value), Expr::NoneLit) {
                             if ctx
@@ -3883,6 +3992,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             if try_emit_assert_is_pattern(e, ctx, indent, out) {
                 return;
             }
+            hoist_switch_exprs(e, None, ctx, indent, out);
             let expr_c = emit_expr(e, ctx);
             let _ = writeln!(out, "{}{};", indent, expr_c);
         }
@@ -4090,6 +4200,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
+            hoist_switch_exprs(cond, None, ctx, indent, out);
             let cond_c = emit_expr(cond, ctx);
             let _ = writeln!(out, "{}if ({}) {{", indent, strip_outer_parens(&cond_c));
             let inner = format!("{}    ", indent);
@@ -4101,40 +4212,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             let _ = writeln!(out, "{}}}", indent);
         }
         Stmt::Switch { scrutinee, arms } => {
-            let scr_c = emit_expr(scrutinee, ctx);
-            let _ = writeln!(out, "{}switch ({}) {{", indent, strip_outer_parens(&scr_c));
-            let arm_indent = format!("{}    ", indent);
-            let body_indent = format!("{}        ", indent);
-            let mut has_default = false;
-            for arm in &arms {
-                match arm.pattern {
-                    Some(pat) => {
-                        let pat_c = emit_expr(pat, ctx);
-                        let _ = writeln!(out, "{}case {}: {{", arm_indent, pat_c);
-                    }
-                    None => {
-                        has_default = true;
-                        let _ = writeln!(out, "{}default: {{", arm_indent);
-                    }
-                }
-                emit_scoped_stmts(&arm.body, ctx, &body_indent, out);
-                let exits = stmt_body_terminates(&arm.body, arena, ctx.dir);
-                if !exits {
-                    let _ = writeln!(out, "{}break;", body_indent);
-                }
-                let _ = writeln!(out, "{}}}", arm_indent);
-            }
-            if !has_default {
-                let _ = writeln!(out, "{}default: {{", arm_indent);
-                let _ = writeln!(
-                    out,
-                    "{}fprintf(stderr, \"DEKKER UNREACHABLE SWITCH\\n\");",
-                    body_indent
-                );
-                let _ = writeln!(out, "{}exit(1);", body_indent);
-                let _ = writeln!(out, "{}}}", arm_indent);
-            }
-            let _ = writeln!(out, "{}}}", indent);
+            hoist_switch_exprs(scrutinee, None, ctx, indent, out);
+            emit_switch_stmt(scrutinee, &arms, ctx, indent, out);
         }
         Stmt::While { cond, body } => {
             let cond_c = emit_expr(cond, ctx);
@@ -4188,6 +4267,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             end,
             body,
         } => {
+            hoist_switch_exprs(start, None, ctx, indent, out);
+            hoist_switch_exprs(end, None, ctx, indent, out);
             let is_plain_int_lit = |e: ExprId| {
                 matches!(arena.expr(e), Expr::IntLit(_))
                     || matches!(
@@ -4452,28 +4533,11 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
 
             // Result return wrapping (`T ! E`)
+            hoist_switch_exprs(expr_id, Some(ctx.ret_ty), ctx, indent, out);
             let ret_ty = ctx.ret_ty;
             if let Some(err_ty) = &ret_ty.error_ty {
                 let res_name = result_struct_name(&ret_ty.name, &err_ty.name);
-                let ret_val = match arena.expr(expr_id) {
-                    Expr::OkVal(None) => format!("({}){{ .is_ok = true }}", res_name),
-                    Expr::OkVal(Some(inner)) => {
-                        let v = emit_expr(*inner, ctx);
-                        format!("({}){{ .is_ok = true, .ok = ({}) }}", res_name, v)
-                    }
-                    Expr::ErrVal(inner) => {
-                        let e = emit_expr(*inner, ctx);
-                        format!("({}){{ .is_ok = false, .err = ({}) }}", res_name, e)
-                    }
-                    _ => {
-                        let v = emit_expr(expr_id, ctx);
-                        if ctx.ret_ty.name == "void" {
-                            v
-                        } else {
-                            format!("({}){{ .is_ok = true, .ok = ({}) }}", res_name, v)
-                        }
-                    }
-                };
+                let ret_val = emit_expr_as(expr_id, ret_ty, ctx);
                 if !ctx.has_owned_resources() {
                     let _ = writeln!(out, "{}return {};", indent, ret_val);
                 } else {
@@ -4496,6 +4560,401 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 let _ = writeln!(out, "{}return {};", indent, tmp);
             }
         }
+    }
+}
+
+fn switch_uses_if_chain(
+    scrutinee: ExprId,
+    patterns: &[&SwitchPattern],
+    ctx: &FnGenCtx<'_>,
+) -> bool {
+    if patterns.iter().any(|p| {
+        matches!(
+            p,
+            SwitchPattern::Ok(_)
+                | SwitchPattern::Err(_)
+                | SwitchPattern::Some(_)
+                | SwitchPattern::None
+        )
+    }) {
+        return true;
+    }
+    let scr_ty = infer_expr_c_type(scrutinee, ctx);
+    scr_ty == "bool"
+        || scr_ty == "const char *"
+        || scr_ty.starts_with("DkOpt_")
+        || scr_ty.starts_with("DkRes_")
+}
+
+fn is_two_arm_complement(patterns: &[&SwitchPattern], arena: &AstArena) -> bool {
+    if patterns.len() != 2 {
+        return false;
+    }
+    match (patterns[0], patterns[1]) {
+        (SwitchPattern::Ok(_), SwitchPattern::Err(_))
+        | (SwitchPattern::Err(_), SwitchPattern::Ok(_))
+        | (SwitchPattern::Some(_), SwitchPattern::None)
+        | (SwitchPattern::None, SwitchPattern::Some(_)) => true,
+        (SwitchPattern::Expr(a), SwitchPattern::Expr(b)) => matches!(
+            (arena.expr(*a), arena.expr(*b)),
+            (Expr::BoolLit(true), Expr::BoolLit(false))
+                | (Expr::BoolLit(false), Expr::BoolLit(true))
+        ),
+        _ => false,
+    }
+}
+
+fn switch_pattern_if_cond(
+    pattern: &SwitchPattern,
+    scr_tmp: &str,
+    scr_ty: &str,
+    ctx: &FnGenCtx<'_>,
+) -> Option<String> {
+    match pattern {
+        SwitchPattern::Ok(_) => Some(is_pattern_check_expr(scr_tmp, scr_ty, PatternKind::Ok)),
+        SwitchPattern::Err(_) => Some(is_pattern_check_expr(scr_tmp, scr_ty, PatternKind::Err)),
+        SwitchPattern::Some(_) => Some(is_pattern_check_expr(scr_tmp, scr_ty, PatternKind::Some)),
+        SwitchPattern::None => {
+            if scr_ty == "DkId" {
+                Some(format!("{} == DK_ID_NONE", scr_tmp))
+            } else {
+                Some(format!("!{}.is_some", scr_tmp))
+            }
+        }
+        SwitchPattern::Expr(pat) => {
+            let pat_c = emit_expr(*pat, ctx);
+            if scr_ty == "const char *" {
+                Some(format!("dk_str_eq({}, {})", scr_tmp, pat_c))
+            } else {
+                Some(format!("({}) == ({})", scr_tmp, pat_c))
+            }
+        }
+        SwitchPattern::Default => None,
+    }
+}
+
+fn emit_switch_pattern_binding(
+    scrutinee: ExprId,
+    scr_ty: &str,
+    scr_tmp: &str,
+    pattern: &SwitchPattern,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) {
+    let (kind, bind) = match pattern {
+        SwitchPattern::Ok(Some(sym)) => (PatternKind::Ok, *sym),
+        SwitchPattern::Err(Some(sym)) => (PatternKind::Err, *sym),
+        SwitchPattern::Some(Some(sym)) => (PatternKind::Some, *sym),
+        _ => return,
+    };
+    let bname = ctx.module.arena.text.resolve(bind).to_string();
+    emit_is_pattern_binding(scrutinee, scr_ty, kind, scr_tmp, &bname, ctx, indent, out);
+}
+
+fn emit_switch_stmt(
+    scrutinee: ExprId,
+    arms: &[dekker_front::ast::SwitchArm],
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) {
+    let arena = &ctx.module.arena;
+    let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
+    if switch_uses_if_chain(scrutinee, &patterns, ctx) {
+        let scr_tmp = ctx.next_tmp("scr");
+        let scr_ty = infer_expr_c_type(scrutinee, ctx);
+        let scr_c = emit_expr(scrutinee, ctx);
+        let _ = writeln!(out, "{}{} {} = {};", indent, scr_ty, scr_tmp, scr_c);
+        let inner = format!("{}    ", indent);
+        let two_complement = is_two_arm_complement(&patterns, &ctx.module.arena);
+        let mut has_else = false;
+        for (idx, arm) in arms.iter().enumerate() {
+            let is_else =
+                matches!(arm.pattern, SwitchPattern::Default) || (two_complement && idx == 1);
+            if idx == 0 && !is_else {
+                let cond = switch_pattern_if_cond(&arm.pattern, &scr_tmp, &scr_ty, ctx)
+                    .unwrap_or_else(|| "true".to_string());
+                let _ = writeln!(out, "{}if ({}) {{", indent, cond);
+            } else if is_else {
+                has_else = true;
+                if idx == 0 {
+                    let _ = writeln!(out, "{}{{", indent);
+                } else {
+                    let _ = writeln!(out, "{}}} else {{", indent);
+                }
+            } else {
+                let cond = switch_pattern_if_cond(&arm.pattern, &scr_tmp, &scr_ty, ctx)
+                    .unwrap_or_else(|| "true".to_string());
+                let _ = writeln!(out, "{}}} else if ({}) {{", indent, cond);
+            }
+            let saved_vars = ctx.var_c_types.clone();
+            let saved_opts = ctx.optional_vars.clone();
+            let saved_consts = ctx.const_env.clone();
+            let saved_const_types = ctx.const_types.clone();
+            emit_switch_pattern_binding(
+                scrutinee,
+                &scr_ty,
+                &scr_tmp,
+                &arm.pattern,
+                ctx,
+                &inner,
+                out,
+            );
+            emit_scoped_stmts(&arm.body, ctx, &inner, out);
+            ctx.var_c_types = saved_vars;
+            ctx.optional_vars = saved_opts;
+            ctx.const_env = saved_consts;
+            ctx.const_types = saved_const_types;
+        }
+        if !arms.is_empty() {
+            if !has_else {
+                let _ = writeln!(out, "{}}} else {{", indent);
+                let _ = writeln!(
+                    out,
+                    "{}fprintf(stderr, \"DEKKER UNREACHABLE SWITCH\\n\");",
+                    inner
+                );
+                let _ = writeln!(out, "{}exit(1);", inner);
+            }
+            let _ = writeln!(out, "{}}}", indent);
+        }
+        return;
+    }
+
+    let scr_c = emit_expr(scrutinee, ctx);
+    let _ = writeln!(out, "{}switch ({}) {{", indent, strip_outer_parens(&scr_c));
+    let arm_indent = format!("{}    ", indent);
+    let body_indent = format!("{}        ", indent);
+    let mut has_default = false;
+    for arm in arms {
+        match arm.pattern {
+            SwitchPattern::Expr(pat) => {
+                let pat_c = emit_expr(pat, ctx);
+                let _ = writeln!(out, "{}case {}: {{", arm_indent, pat_c);
+            }
+            SwitchPattern::Default => {
+                has_default = true;
+                let _ = writeln!(out, "{}default: {{", arm_indent);
+            }
+            _ => continue,
+        }
+        emit_scoped_stmts(&arm.body, ctx, &body_indent, out);
+        let exits = stmt_body_terminates(&arm.body, arena, ctx.dir);
+        if !exits {
+            let _ = writeln!(out, "{}break;", body_indent);
+        }
+        let _ = writeln!(out, "{}}}", arm_indent);
+    }
+    if !has_default {
+        let _ = writeln!(out, "{}default: {{", arm_indent);
+        let _ = writeln!(
+            out,
+            "{}fprintf(stderr, \"DEKKER UNREACHABLE SWITCH\\n\");",
+            body_indent
+        );
+        let _ = writeln!(out, "{}exit(1);", body_indent);
+        let _ = writeln!(out, "{}}}", arm_indent);
+    }
+    let _ = writeln!(out, "{}}}", indent);
+}
+
+fn emit_switch_expr(
+    switch_id: ExprId,
+    scrutinee: ExprId,
+    arms: &[SwitchExprArm],
+    expected_ty: Option<&TypeRef>,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) -> String {
+    hoist_switch_exprs(scrutinee, None, ctx, indent, out);
+    let result_ty = ctx.dir.expr_types.get(&switch_id).or(expected_ty);
+    let dest_cty = result_ty
+        .map(|t| c_type_of(t, ctx.module))
+        .unwrap_or_else(|| infer_expr_c_type(switch_id, ctx));
+    let dest_tmp = ctx.next_tmp("sw");
+    let is_void = dest_cty == "void";
+    if !is_void {
+        let _ = writeln!(out, "{}{} {};", indent, dest_cty, dest_tmp);
+    }
+
+    let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
+    if switch_uses_if_chain(scrutinee, &patterns, ctx) {
+        let scr_tmp = ctx.next_tmp("scr");
+        let scr_ty = infer_expr_c_type(scrutinee, ctx);
+        let scr_c = emit_expr(scrutinee, ctx);
+        let _ = writeln!(out, "{}{} {} = {};", indent, scr_ty, scr_tmp, scr_c);
+        let inner = format!("{}    ", indent);
+        let two_complement = is_two_arm_complement(&patterns, &ctx.module.arena);
+        let mut has_else = false;
+        for (idx, arm) in arms.iter().enumerate() {
+            let is_else =
+                matches!(arm.pattern, SwitchPattern::Default) || (two_complement && idx == 1);
+            if idx == 0 && !is_else {
+                let cond = switch_pattern_if_cond(&arm.pattern, &scr_tmp, &scr_ty, ctx)
+                    .unwrap_or_else(|| "true".to_string());
+                let _ = writeln!(out, "{}if ({}) {{", indent, cond);
+            } else if is_else {
+                has_else = true;
+                if idx == 0 {
+                    let _ = writeln!(out, "{}{{", indent);
+                } else {
+                    let _ = writeln!(out, "{}}} else {{", indent);
+                }
+            } else {
+                let cond = switch_pattern_if_cond(&arm.pattern, &scr_tmp, &scr_ty, ctx)
+                    .unwrap_or_else(|| "true".to_string());
+                let _ = writeln!(out, "{}}} else if ({}) {{", indent, cond);
+            }
+            let saved_vars = ctx.var_c_types.clone();
+            let saved_opts = ctx.optional_vars.clone();
+            let saved_consts = ctx.const_env.clone();
+            let saved_const_types = ctx.const_types.clone();
+            emit_switch_pattern_binding(
+                scrutinee,
+                &scr_ty,
+                &scr_tmp,
+                &arm.pattern,
+                ctx,
+                &inner,
+                out,
+            );
+            hoist_switch_exprs(arm.value, result_ty, ctx, &inner, out);
+            let val_c = if let Some(rty) = result_ty {
+                emit_expr_as(arm.value, rty, ctx)
+            } else {
+                emit_expr(arm.value, ctx)
+            };
+            if is_void {
+                let _ = writeln!(out, "{}{};", inner, val_c);
+            } else {
+                let _ = writeln!(out, "{}{} = {};", inner, dest_tmp, val_c);
+            }
+            ctx.var_c_types = saved_vars;
+            ctx.optional_vars = saved_opts;
+            ctx.const_env = saved_consts;
+            ctx.const_types = saved_const_types;
+        }
+        if !arms.is_empty() {
+            if !has_else {
+                let _ = writeln!(out, "{}}} else {{", indent);
+                let _ = writeln!(
+                    out,
+                    "{}fprintf(stderr, \"DEKKER UNREACHABLE SWITCH\\n\");",
+                    inner
+                );
+                let _ = writeln!(out, "{}exit(1);", inner);
+            }
+            let _ = writeln!(out, "{}}}", indent);
+        }
+        return dest_tmp;
+    }
+
+    let scr_c = emit_expr(scrutinee, ctx);
+    let _ = writeln!(out, "{}switch ({}) {{", indent, strip_outer_parens(&scr_c));
+    let arm_indent = format!("{}    ", indent);
+    let body_indent = format!("{}        ", indent);
+    let mut has_default = false;
+    for arm in arms {
+        match arm.pattern {
+            SwitchPattern::Expr(pat) => {
+                let pat_c = emit_expr(pat, ctx);
+                let _ = writeln!(out, "{}case {}: {{", arm_indent, pat_c);
+            }
+            SwitchPattern::Default => {
+                has_default = true;
+                let _ = writeln!(out, "{}default: {{", arm_indent);
+            }
+            _ => continue,
+        }
+        hoist_switch_exprs(arm.value, result_ty, ctx, &body_indent, out);
+        let val_c = if let Some(rty) = result_ty {
+            emit_expr_as(arm.value, rty, ctx)
+        } else {
+            emit_expr(arm.value, ctx)
+        };
+        if is_void {
+            let _ = writeln!(out, "{}{};", body_indent, val_c);
+        } else {
+            let _ = writeln!(out, "{}{} = {};", body_indent, dest_tmp, val_c);
+        }
+        let _ = writeln!(out, "{}break;", body_indent);
+        let _ = writeln!(out, "{}}}", arm_indent);
+    }
+    if !has_default {
+        let _ = writeln!(out, "{}default: {{", arm_indent);
+        let _ = writeln!(
+            out,
+            "{}fprintf(stderr, \"DEKKER UNREACHABLE SWITCH\\n\");",
+            body_indent
+        );
+        let _ = writeln!(out, "{}exit(1);", body_indent);
+        let _ = writeln!(out, "{}}}", arm_indent);
+    }
+    let _ = writeln!(out, "{}}}", indent);
+    dest_tmp
+}
+
+fn hoist_switch_exprs(
+    expr_id: ExprId,
+    expected_ty: Option<&TypeRef>,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) {
+    if ctx.hoisted_exprs.contains_key(&expr_id) {
+        return;
+    }
+    match ctx.module.arena.expr(expr_id).clone() {
+        Expr::Switch { scrutinee, arms } => {
+            let tmp = emit_switch_expr(expr_id, scrutinee, &arms, expected_ty, ctx, indent, out);
+            ctx.hoisted_exprs.insert(expr_id, tmp);
+        }
+        Expr::Grouped(inner) => hoist_switch_exprs(inner, expected_ty, ctx, indent, out),
+        Expr::Field { base, .. }
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => hoist_switch_exprs(base, None, ctx, indent, out),
+        Expr::BitIndex { base, bit } => {
+            hoist_switch_exprs(base, None, ctx, indent, out);
+            hoist_switch_exprs(bit, None, ctx, indent, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            hoist_switch_exprs(base, None, ctx, indent, out);
+            hoist_switch_exprs(hi, None, ctx, indent, out);
+            hoist_switch_exprs(lo, None, ctx, indent, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            hoist_switch_exprs(lhs, None, ctx, indent, out);
+            hoist_switch_exprs(rhs, None, ctx, indent, out);
+        }
+        Expr::Call { callee, args } => {
+            hoist_switch_exprs(callee, None, ctx, indent, out);
+            for a in args {
+                hoist_switch_exprs(a, None, ctx, indent, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                hoist_switch_exprs(v, None, ctx, indent, out);
+            }
+        }
+        Expr::Query { source, .. } => hoist_switch_exprs(source, None, ctx, indent, out),
+        Expr::IntLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::Ident(_)
+        | Expr::OutVar(_)
+        | Expr::OkVal(None) => {}
     }
 }
 
@@ -5016,7 +5475,7 @@ fn collect_referenced_cols_stmts(
             Stmt::Switch { scrutinee, arms } => {
                 collect_referenced_cols_expr(*scrutinee, arena, cursor_var, out_cols);
                 for arm in arms {
-                    if let Some(pat) = arm.pattern {
+                    if let SwitchPattern::Expr(pat) = arm.pattern {
                         collect_referenced_cols_expr(pat, arena, cursor_var, out_cols);
                     }
                     collect_referenced_cols_stmts(&arm.body, arena, cursor_var, out_cols);
@@ -5105,6 +5564,15 @@ fn collect_referenced_cols_expr(
         Expr::StructLit { fields, .. } => {
             for &(_, v) in fields {
                 collect_referenced_cols_expr(v, arena, cursor_var, out_cols);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_referenced_cols_expr(*scrutinee, arena, cursor_var, out_cols);
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    collect_referenced_cols_expr(pat, arena, cursor_var, out_cols);
+                }
+                collect_referenced_cols_expr(arm.value, arena, cursor_var, out_cols);
             }
         }
         Expr::IsPattern { scrutinee, .. } => {
@@ -5203,6 +5671,9 @@ fn emit_hoisted_col_tmr_write(
 }
 
 fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
+    if let Some(hoisted) = ctx.hoisted_exprs.get(&expr_id) {
+        return hoisted.clone();
+    }
     let arena = &ctx.module.arena;
     match arena.expr(expr_id) {
         Expr::IntLit(raw) => raw.replace('_', ""),
@@ -5675,7 +6146,15 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         Expr::StructLit {
             ty_name, fields, ..
         } => {
-            let tname = arena.text.resolve(*ty_name);
+            let tname = ty_name
+                .map(|s| arena.text.resolve(s))
+                .or_else(|| {
+                    ctx.dir
+                        .resolved_struct_lits
+                        .get(&expr_id)
+                        .map(String::as_str)
+                })
+                .unwrap_or("int");
             if fields.is_empty() {
                 return format!("({}){{ 0 }}", tname);
             }
@@ -5693,6 +6172,11 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 .collect();
             format!("({}){{ {} }}", tname, rendered.join(", "))
         }
+        Expr::Switch { .. } => ctx
+            .hoisted_exprs
+            .get(&expr_id)
+            .cloned()
+            .unwrap_or_else(|| "0".to_string()),
         Expr::Try(inner) => emit_expr(*inner, ctx),
         Expr::OutVar(sym) => arena.text.resolve(*sym).to_string(),
         Expr::IsPattern {
@@ -6109,7 +6593,16 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 .cloned()
                 .unwrap_or_else(|| "uint64_t".to_string())
         }
-        Expr::StructLit { ty_name, .. } => arena.text.resolve(*ty_name).to_string(),
+        Expr::StructLit { ty_name, .. } => ty_name
+            .map(|s| arena.text.resolve(s).to_string())
+            .or_else(|| ctx.dir.resolved_struct_lits.get(&expr_id).cloned())
+            .unwrap_or_else(|| "uint64_t".to_string()),
+        Expr::Switch { .. } => ctx
+            .dir
+            .expr_types
+            .get(&expr_id)
+            .map(|ty| c_type_of(ty, ctx.module))
+            .unwrap_or_else(|| "uint64_t".to_string()),
         Expr::Field { base, field } => {
             if let Some((_, col)) = resolve_cursor_column(expr_id, ctx) {
                 return c_type_of(&col.ty, ctx.module);
@@ -6243,19 +6736,46 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
     }
 }
 
-fn lookup_result_c_types_by_name(res_c_ty: &str, module: &Module) -> Option<(String, String)> {
+fn lookup_result_c_types_by_name(
+    res_c_ty: &str,
+    module: &Module,
+    dir: &DirModule,
+) -> Option<(String, String)> {
+    let check_ty = |ty: &TypeRef| -> Option<(String, String)> {
+        let err_ty = ty.error_ty.as_ref()?;
+        if result_struct_name(&ty.name, &err_ty.name) == res_c_ty {
+            Some((
+                c_scalar_type(&ty.name, Some(module)),
+                c_scalar_type(&err_ty.name, Some(module)),
+            ))
+        } else {
+            None
+        }
+    };
     let all_fns = module
         .functions
         .iter()
         .chain(module.implements.iter().flat_map(|imp| imp.methods.iter()));
     for f in all_fns {
-        if let Some(err_ty) = &f.ret_ty.error_ty {
-            if result_struct_name(&f.ret_ty.name, &err_ty.name) == res_c_ty {
-                return Some((
-                    c_scalar_type(&f.ret_ty.name, Some(module)),
-                    c_scalar_type(&err_ty.name, Some(module)),
-                ));
+        if let Some(found) = check_ty(&f.ret_ty) {
+            return Some(found);
+        }
+        for p in &f.params {
+            if let Some(found) = check_ty(&p.ty) {
+                return Some(found);
             }
+        }
+    }
+    for stmt in &module.arena.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+            if let Some(found) = check_ty(ty) {
+                return Some(found);
+            }
+        }
+    }
+    for ty in dir.expr_types.values() {
+        if let Some(found) = check_ty(ty) {
+            return Some(found);
         }
     }
     None
@@ -6270,7 +6790,7 @@ fn infer_pattern_ok_c_type(expr_id: ExprId, res_c_ty: &str, ctx: &FnGenCtx<'_>) 
             }
         }
     }
-    if let Some((ok_ty, _)) = lookup_result_c_types_by_name(res_c_ty, ctx.module) {
+    if let Some((ok_ty, _)) = lookup_result_c_types_by_name(res_c_ty, ctx.module, ctx.dir) {
         return ok_ty;
     }
     "uint64_t".to_string()
@@ -6287,7 +6807,7 @@ fn infer_pattern_err_c_type(expr_id: ExprId, res_c_ty: &str, ctx: &FnGenCtx<'_>)
             }
         }
     }
-    if let Some((_, err_ty)) = lookup_result_c_types_by_name(res_c_ty, ctx.module) {
+    if let Some((_, err_ty)) = lookup_result_c_types_by_name(res_c_ty, ctx.module, ctx.dir) {
         return err_ty;
     }
     "uint32_t".to_string()
@@ -7568,6 +8088,80 @@ void Main() {
         assert!(c23.contains("dk_region_spawn_default(&items)"));
         assert!(c23.contains("(Point){ 0 }"));
         assert!(c23.contains("uint8_t dk_rcur_"));
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn switch_expr_and_bidirectional_inference_compile_strict_c11() {
+        let c23 = emit_src(
+            r#"enum MathErr : u8 {
+    DivZero = 1,
+}
+
+enum Mode : u8 {
+    Fast = 1,
+    Safe = 2,
+}
+
+struct Point {
+    u32 X;
+    u32 Y;
+}
+
+Point Make(u32 x) {
+    return { X = x, .. };
+}
+
+u32 ! MathErr SafeDiv(u32 a, u32 b) {
+    return switch (b == 0) {
+        case true: err MathErr.DivZero;
+        case false: ok a / b;
+    };
+}
+
+void Main() {
+    Point p = { X = 10, .. };
+    Point? maybePt = { X = 4, Y = 5 };
+    var fromOpt = switch (maybePt) {
+        case some var pt: pt.X + pt.Y;
+        case none: 0;
+    };
+    var fromRes = switch (SafeDiv(24, 6)) {
+        case ok var q: q + p.X;
+        case err var e: 99;
+    };
+    var inferredRes = switch (fromRes > 10) {
+        case true: ok fromRes;
+        case false: err MathErr.DivZero;
+    };
+    var inferredOpt = switch (fromOpt == 0) {
+        case true: none;
+        case false: fromOpt;
+    };
+    switch (inferredRes) {
+        case ok var val: {
+            Print(val);
+        }
+        case err var errVal: {
+            Print(errVal == MathErr.DivZero);
+        }
+    }
+    Mode m = Mode.Safe;
+    Print(switch (m) {
+        case Mode.Fast: "fast";
+        case Mode.Safe: "safe";
+    });
+    Print(Make(3).X + (inferredOpt ?? 0));
+}
+"#,
+            "p14c.dk",
+        );
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions"
+        );
+        assert!(c23.contains("typedef struct DkOpt_Point"));
+        assert!(c23.contains("typedef struct DkRes_u32_MathErr"));
         assert_compiles_strict_c11(&c23);
     }
 }

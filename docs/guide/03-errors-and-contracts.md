@@ -39,23 +39,24 @@ TxReceipt ! TxErr Transfer(Accounts a, Id<Accounts> from, Id<Accounts> to, u64 a
 }
 ```
 
-## Propagating Errors (`?`) & Pattern Matching (`is ok` / `is err`)
+## Propagating Errors (`?`) & Pattern Matching (`is ok` / `is err` / `switch`)
 
-Use postfix `?` to propagate errors up to any caller returning a compatible `! E` type, or inspect results directly with `is ok` / `is err`:
+Use postfix `?` to propagate errors up to any caller returning a compatible `! E` type, inspect results directly with `is ok` / `is err`, or exhaustively match `T ! E` and `T?` values with `switch` statements and `switch` expressions (`DK-E320`):
 
 ```dekker
 void ! TxErr RunSettlementBatch(Accounts a, Id<Accounts> alice, Id<Accounts> bob) {
-    for (u32 step = 0; step < 4; step += 1) {
+    for (var step in 0..4) {
         var receipt = Transfer(a, alice, bob, 100)?;
         Assert(receipt.Amount == 100);
     }
     return ok;
 }
 
-// Handling an error explicitly at the boundary:
-if (Transfer(accounts, alice, bob, 9_999) is err var overdraftErr) {
-    Assert(overdraftErr == TxErr.InsufficientFunds);
-}
+// Exhaustive switch expression with target-typed inference:
+u64 settled = switch (Transfer(accounts, alice, bob, 9_999)) {
+    case ok var receipt: receipt.Amount;
+    case err var overdraftErr: 0;
+};
 ```
 
 ## Contracts (`requires` & `ensures`)

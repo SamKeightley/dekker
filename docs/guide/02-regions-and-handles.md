@@ -21,7 +21,7 @@ region Accounts[4_096] {
 }
 ```
 
-Allocate a region with lexical RAII (`using var`), spawn handles with `Spawn()`, access slots safely through `TryGet`, and reclaim slots with `Destroy()`:
+Allocate a region with lexical RAII (`using var`), spawn handles with `Spawn()` (or zero-initialized `SpawnDefault()` on non-variant regions), access slots safely through `TryGet`, schedule LIFO scope cleanup with `defer { ... }`, and reclaim slots with `Destroy()`:
 
 ```dekker
 i32 Main() {
@@ -75,9 +75,12 @@ Assert(StrEq(text.Get(sym), "alpha"));
 
 using var buf = Arena.Scratch(64.KB);
 buf.AppendStr("hello");
+var mark = buf.Mark();
+buf.AppendStr(" temp");
+buf.Restore(mark); // O(1) rollback to saved watermark
 buf.AppendByte(10);
 ```
 
-Both `Text` and `Arena.Scratch` are guard-paged virtual allocations with deterministic scope-exit cleanup.
+Both `Text` and `Arena.Scratch` are guard-paged virtual allocations with deterministic LIFO scope-exit cleanup unified with `defer { ... }` blocks.
 
 Next: [03 — Error Handling & Design-by-Contract](03-errors-and-contracts.md).

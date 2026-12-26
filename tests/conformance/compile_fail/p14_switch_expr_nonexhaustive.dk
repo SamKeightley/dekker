@@ -1,0 +1,10 @@
+// EXPECT_ERROR: DK-E320
+namespace Test.P14SwitchNonExhaustive;
+
+void Main() {
+    u32? opt = 5;
+    var v = switch (opt) {
+        case some var x: x;
+    };
+    Print(v);
+}

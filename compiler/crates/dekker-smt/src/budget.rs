@@ -174,6 +174,15 @@ impl Walker<'_> {
                     self.expr(value);
                 }
             }
+            Expr::Switch { scrutinee, arms } => {
+                self.expr(*scrutinee);
+                for arm in arms {
+                    if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                        self.expr(pattern);
+                    }
+                    self.expr(arm.value);
+                }
+            }
             Expr::IsPattern { scrutinee, .. } => self.expr(*scrutinee),
             Expr::Query { source, stages } => {
                 self.expr(*source);
@@ -219,7 +228,7 @@ impl Walker<'_> {
             Stmt::Switch { scrutinee, arms } => {
                 self.expr(*scrutinee);
                 for arm in arms {
-                    if let Some(pattern) = arm.pattern {
+                    if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
                         self.expr(pattern);
                     }
                     self.stmts(&arm.body);
@@ -273,16 +282,24 @@ impl Walker<'_> {
             Expr::IntLit(_) | Expr::FloatLit(_) | Expr::CharLit(..) => 8,
             Expr::Grouped(inner) => self.inferred_size(*inner),
             Expr::StructLit { ty_name, .. } => {
-                let name = arena.text.resolve(*ty_name);
-                self.dir.struct_index.get(name).map_or(32, |&idx| {
-                    align(
-                        self.module.structs[idx].fields.iter().fold(0u64, |n, f| {
-                            n.saturating_add(size_of(&f.ty, self.module, self.dir))
-                        }),
-                        8,
-                    )
-                })
+                let name = ty_name
+                    .map(|s| arena.text.resolve(s))
+                    .or_else(|| self.dir.resolved_struct_lits.get(&id).map(String::as_str));
+                name.and_then(|n| self.dir.struct_index.get(n))
+                    .map_or(32, |&idx| {
+                        align(
+                            self.module.structs[idx].fields.iter().fold(0u64, |n, f| {
+                                n.saturating_add(size_of(&f.ty, self.module, self.dir))
+                            }),
+                            8,
+                        )
+                    })
             }
+            Expr::Switch { .. } => self
+                .dir
+                .expr_types
+                .get(&id)
+                .map_or(32, |ty| size_of(ty, self.module, self.dir)),
             Expr::Call { callee, .. } => {
                 if let Expr::Ident(name) = arena.expr(*callee) {
                     if let Some(f) = self

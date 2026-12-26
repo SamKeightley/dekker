@@ -54,7 +54,7 @@ Dekker enforces standard BODMAS arithmetic precedence while **requiring explicit
 
 ## 5. Core Grammar (EBNF)
 
-The complete Core grammar, including types, statements, and expressions, is normative in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. Control-flow bodies (`if`, `else`, `while`, `for`, `foreach`, `switch` arms) **always require `{ ... }`** (`DK-E131`). Optional trailing commas are accepted in `[ModulePolicy]`, `enum`, parameter lists, call argument lists, and struct literals.
+The complete Core grammar, including types, statements, and expressions, is normative in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. Control-flow bodies (`if`, `else`, `while`, `for`, `for (var i in start..end)`, `foreach`, `defer`, and statement `switch` arms) **always require `{ ... }`** (`DK-E131`). Expression `switch` arms use `case <pattern>: <expr>;` / `default: <expr>;` and enforce exhaustiveness (`DK-E320`) across `T?` (`case some var v:` / `case none:`), `T ! E` (`case ok var v:` / `case err var e:`), `bool`, `enum`, and `variant region` tags. Struct literals support zero-default rest (`Point { X = 1, .. }`, `Point { .. }`) and target-typed shorthand (`{ X = 1, .. }`) when an expected struct type is known. Optional trailing commas are accepted in `[ModulePolicy]`, `enum`, parameter lists, call argument lists, and struct literals.
 
 ## 6. Canonical Formatting Specification (`dekker fmt`)
 

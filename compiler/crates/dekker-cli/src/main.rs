@@ -1275,8 +1275,15 @@ fn collect_function_names_and_refs(
             Stmt::Switch { scrutinee, arms } => {
                 collect_expr_names_and_refs(*scrutinee, module, bindings, refs);
                 for arm in arms {
-                    if let Some(pattern) = arm.pattern {
-                        collect_expr_names_and_refs(pattern, module, bindings, refs);
+                    match arm.pattern {
+                        dekker_front::ast::SwitchPattern::Expr(pattern) => {
+                            collect_expr_names_and_refs(pattern, module, bindings, refs);
+                        }
+                        _ => {
+                            if let Some(sym) = arm.pattern.binding() {
+                                bindings.push(module.arena.text.resolve(sym).to_string());
+                            }
+                        }
                     }
                     collect_function_names_and_refs(&arm.body, module, bindings, refs);
                 }
@@ -1384,6 +1391,22 @@ fn collect_expr_names_and_refs(
         Expr::StructLit { fields, .. } => {
             for (_, value) in fields {
                 collect_expr_names_and_refs(*value, module, bindings, refs);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_expr_names_and_refs(*scrutinee, module, bindings, refs);
+            for arm in arms {
+                match arm.pattern {
+                    dekker_front::ast::SwitchPattern::Expr(pattern) => {
+                        collect_expr_names_and_refs(pattern, module, bindings, refs);
+                    }
+                    _ => {
+                        if let Some(sym) = arm.pattern.binding() {
+                            bindings.push(module.arena.text.resolve(sym).to_string());
+                        }
+                    }
+                }
+                collect_expr_names_and_refs(arm.value, module, bindings, refs);
             }
         }
         Expr::Query { source, stages } => {

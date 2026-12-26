@@ -221,7 +221,7 @@ Phase 1 (Core Types, G4/G5 Generics+Closures+Interpolation, E1–E5 Ergonomics, 
 - [ ] **P1.1 (`R013`, `P08`) — Strict integer width & signedness checking:** Remove `(Ty::Int { .. }, Ty::Int { .. }) => true` in `compiler/crates/dekker-dir/src/check.rs`; enforce exact width and signedness matching with range-checked context-polymorphic integer literals; update all examples and `dekker1`.
 - [ ] **P1.2 (`R014`) — Explicit conversions:** Implement `.ClampTo<T>()`, `.TryTo<T>()`, and `.ProvenTo<T>()` across lexer/parser, `check.rs`, `dekker-c23`, and `dekker-smt`.
 - [ ] **P1.3 (`R015`, `R016`, `F18`) — Character literals, `const` & Multi-Stage `comptime` Specialization:** Add byte/char literals (`'a'`, `'\n'`, `'\\'`), typed `const` declarations, and deterministic, pure, step-bounded `comptime` partial evaluation (`F18`).
-- [ ] **P1.4 (`R017`, `R019`, `R020`, `R021`, `R024`, `E1`, `E4`, `E5`) — Zero-Ceremony Minimum-Step Ergonomics:**
+- [x] **P1.4 (`R017`, `R019`, `R020`, `R021`, `R024`, `E1`, `E4`, `E5`) — Zero-Ceremony Minimum-Step Ergonomics:**
   - `E1`: Zero-boilerplate script/app entry (`void Main()` + optional `namespace` in `Std.Env.App`).
   - `E4`: Unified compile-time-dispatched `Print(...)` replacing `PrintStr`/`PrintU64`/`PrintI64`/`PrintF32`.
   - `E5`: Bi-directional `var` type inference (including `none`, `ok`, `err`, struct literals, lambdas).

@@ -1,0 +1,61 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 9\n14\n100\nsafe\n12\n
+
+enum MathErr : u8 {
+    DivZero = 1,
+}
+
+enum Mode : u8 {
+    Fast = 1,
+    Safe = 2,
+}
+
+struct Point {
+    u32 X;
+    u32 Y;
+}
+
+Point MakePoint(u32 x) {
+    return { X = x, .. };
+}
+
+u32 ! MathErr SafeDiv(u32 a, u32 b) {
+    return switch (b == 0) {
+        case true: err MathErr.DivZero;
+        case false: ok a / b;
+    };
+}
+
+void Main() {
+    Point p = { X = 10, .. };
+    Point? maybePt = { X = 4, Y = 5 };
+    var fromOpt = switch (maybePt) {
+        case some var pt: pt.X + pt.Y;
+        case none: 0;
+    };
+    Print(fromOpt);
+
+    var fromOk = switch (SafeDiv(24, 6)) {
+        case ok var q: q + p.X;
+        case err var e: 100;
+    };
+    Print(fromOk);
+
+    var fromErr = switch (SafeDiv(24, 0)) {
+        case ok var q: q;
+        case err var e: 100;
+    };
+    Print(fromErr);
+
+    Mode m = Mode.Safe;
+    Print(switch (m) {
+        case Mode.Fast: "fast";
+        case Mode.Safe: "safe";
+    });
+
+    var inferredOpt = switch (fromOpt == 0) {
+        case true: none;
+        case false: fromOpt;
+    };
+    Print(MakePoint(3).X + (inferredOpt ?? 0));
+}

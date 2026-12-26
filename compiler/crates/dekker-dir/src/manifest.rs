@@ -10,7 +10,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use dekker_front::ast::{
-    AstArena, Attr, AttrArg, Expr, ExprId, FnBody, FnDecl, Module, Stmt, StmtId, SwitchArm, SymId,
+    AstArena, Attr, AttrArg, Expr, ExprId, FnBody, FnDecl, Module, Stmt, StmtId, SwitchArm,
+    SwitchExprArm, SwitchPattern, SymId,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 use dekker_front::parser::parse_module;
@@ -1097,7 +1098,7 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             arms: arms
                 .iter()
                 .map(|a| SwitchArm {
-                    pattern: a.pattern.map(|p| remap_expr(p, src, dst)),
+                    pattern: remap_switch_pattern(&a.pattern, src, dst),
                     body: a.body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
                     span: a.span,
                 })
@@ -1160,6 +1161,17 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
     remapped_id
 }
 
+fn remap_switch_pattern(pat: &SwitchPattern, src: &AstArena, dst: &mut AstArena) -> SwitchPattern {
+    match pat {
+        SwitchPattern::Expr(e) => SwitchPattern::Expr(remap_expr(*e, src, dst)),
+        SwitchPattern::Ok(b) => SwitchPattern::Ok(b.map(|s| remap_sym(s, src, dst))),
+        SwitchPattern::Err(b) => SwitchPattern::Err(b.map(|s| remap_sym(s, src, dst))),
+        SwitchPattern::Some(b) => SwitchPattern::Some(b.map(|s| remap_sym(s, src, dst))),
+        SwitchPattern::None => SwitchPattern::None,
+        SwitchPattern::Default => SwitchPattern::Default,
+    }
+}
+
 fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
     let span = src.expr_span(expr_id);
     let mapped = match src.expr(expr_id) {
@@ -1211,12 +1223,23 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
             fields,
             has_default_rest,
         } => Expr::StructLit {
-            ty_name: remap_sym(*ty_name, src, dst),
+            ty_name: ty_name.map(|s| remap_sym(s, src, dst)),
             fields: fields
                 .iter()
                 .map(|&(f, v)| (remap_sym(f, src, dst), remap_expr(v, src, dst)))
                 .collect(),
             has_default_rest: *has_default_rest,
+        },
+        Expr::Switch { scrutinee, arms } => Expr::Switch {
+            scrutinee: remap_expr(*scrutinee, src, dst),
+            arms: arms
+                .iter()
+                .map(|a| SwitchExprArm {
+                    pattern: remap_switch_pattern(&a.pattern, src, dst),
+                    value: remap_expr(a.value, src, dst),
+                    span: a.span,
+                })
+                .collect(),
         },
         Expr::Try(inner) => Expr::Try(remap_expr(*inner, src, dst)),
         Expr::OutVar(sym) => Expr::OutVar(remap_sym(*sym, src, dst)),

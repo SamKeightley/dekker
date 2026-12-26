@@ -22,7 +22,7 @@ use dekker_front::ast::{
     AssignOp, AstArena, Attr, BinaryOp, ClaimDecl, ColumnDecl, ColumnsDecl, ContractClause,
     EffectClause, EffectKind, EnumDecl, Expr, ExprId, FnBody, FnDecl, ImplementDecl, InterfaceDecl,
     Module, ParamDecl, PatternKind, PipelineDecl, RegionDecl, RegionMember, Stmt, StmtId,
-    StructDecl, UnaryOp, UnitDecl,
+    StructDecl, SwitchPattern, UnaryOp, UnitDecl,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_module;
@@ -930,15 +930,8 @@ impl<'a> Formatter<'a> {
                 let body_indent = format!("{}        ", indent);
                 for arm in arms {
                     self.flush_comments_before(arm.span.start, &arm_indent, false);
-                    match arm.pattern {
-                        Some(pat) => {
-                            let pat_s = format_expr(pat, arena);
-                            let _ = writeln!(self.out, "{}case {}: {{", arm_indent, pat_s);
-                        }
-                        None => {
-                            let _ = writeln!(self.out, "{}default: {{", arm_indent);
-                        }
-                    }
+                    let pat_s = format_switch_pattern(&arm.pattern, arena);
+                    let _ = writeln!(self.out, "{}{}: {{", arm_indent, pat_s);
                     self.format_stmt_list(&arm.body, &body_indent);
                     let _ = writeln!(self.out, "{}}}", arm_indent);
                 }
@@ -1250,6 +1243,16 @@ fn expr_end_offset(expr_id: ExprId, arena: &AstArena) -> u32 {
                 best = best.max(expr_end_offset(v, arena));
             }
         }
+        Expr::Switch { scrutinee, arms } => {
+            best = best.max(expr_end_offset(*scrutinee, arena));
+            for arm in arms {
+                best = best.max(arm.span.end);
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    best = best.max(expr_end_offset(pat, arena));
+                }
+                best = best.max(expr_end_offset(arm.value, arena));
+            }
+        }
         Expr::Query { source, stages } => {
             best = best.max(expr_end_offset(*source, arena));
             for st in stages {
@@ -1413,8 +1416,14 @@ fn format_simple_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
 }
 
 fn format_simple_stmt_wrapped(stmt_id: StmtId, arena: &AstArena, indent: &str) -> String {
+    let force_multiline = match arena.stmt(stmt_id) {
+        Stmt::VarDecl { init, .. } => matches!(arena.expr(*init), Expr::Switch { .. }),
+        Stmt::Assign { value, .. } => matches!(arena.expr(*value), Expr::Switch { .. }),
+        Stmt::ExprStmt(e) => matches!(arena.expr(*e), Expr::Switch { .. }),
+        _ => false,
+    };
     let single = format_simple_stmt(stmt_id, arena);
-    if indent.len() + single.len() < MAX_WIDTH {
+    if !force_multiline && indent.len() + single.len() < MAX_WIDTH {
         return single;
     }
     match arena.stmt(stmt_id) {
@@ -1463,6 +1472,19 @@ fn format_expr_wrapped(
     col_offset: usize,
     trailing_len: usize,
 ) -> String {
+    if let Expr::Switch { scrutinee, arms } = arena.expr(expr_id) {
+        let scr_s = format_expr(*scrutinee, arena);
+        let arm_indent = format!("{}    ", indent);
+        let mut out = format!("switch ({}) {{\n", scr_s);
+        for arm in arms {
+            let pat_s = format_switch_pattern(&arm.pattern, arena);
+            let prefix = format!("{}{}: ", arm_indent, pat_s);
+            let val_s = format_expr_wrapped(arm.value, arena, &arm_indent, prefix.len(), 1);
+            let _ = writeln!(out, "{}{};", prefix, val_s);
+        }
+        let _ = write!(out, "{}}}", indent);
+        return out;
+    }
     let single = format_expr(expr_id, arena);
     if col_offset + single.len() + trailing_len <= MAX_WIDTH {
         return single;
@@ -1507,9 +1529,11 @@ fn format_expr_wrapped(
             fields,
             has_default_rest,
         } if !fields.is_empty() => {
-            let name = arena.text.resolve(*ty_name);
             let child_indent = format!("{}    ", indent);
-            let mut out = format!("{} {{\n", name);
+            let mut out = match ty_name {
+                Some(sym) => format!("{} {{\n", arena.text.resolve(*sym)),
+                None => "{\n".to_string(),
+            };
             for &(fsym, val) in fields {
                 let fname = arena.text.resolve(fsym);
                 let prefix = format!("{}{} = ", child_indent, fname);
@@ -1657,12 +1681,14 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
             fields,
             has_default_rest,
         } => {
-            let name = arena.text.resolve(*ty_name);
+            let prefix = ty_name
+                .map(|s| format!("{} ", arena.text.resolve(s)))
+                .unwrap_or_default();
             if fields.is_empty() {
                 if *has_default_rest {
-                    format!("{} {{ .. }}", name)
+                    format!("{prefix}{{ .. }}")
                 } else {
-                    format!("{} {{}}", name)
+                    format!("{prefix}{{}}")
                 }
             } else {
                 let mut rendered: Vec<String> = fields
@@ -1674,8 +1700,22 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
                 if *has_default_rest {
                     rendered.push("..".to_string());
                 }
-                format!("{} {{ {} }}", name, rendered.join(", "))
+                format!("{prefix}{{ {} }}", rendered.join(", "))
             }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            let scr_s = format_expr(*scrutinee, arena);
+            let rendered: Vec<String> = arms
+                .iter()
+                .map(|arm| {
+                    format!(
+                        "{}: {};",
+                        format_switch_pattern(&arm.pattern, arena),
+                        format_expr(arm.value, arena)
+                    )
+                })
+                .collect();
+            format!("switch ({}) {{ {} }}", scr_s, rendered.join(" "))
         }
         Expr::Try(inner) => format!("{}?", format_expr(*inner, arena)),
         Expr::OutVar(sym) => format!("out var {}", arena.text.resolve(*sym)),
@@ -1703,6 +1743,20 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
         Expr::OkVal(None) => "ok".to_string(),
         Expr::OkVal(Some(e)) => format!("ok {}", format_expr(*e, arena)),
         Expr::ErrVal(e) => format!("err {}", format_expr(*e, arena)),
+    }
+}
+
+fn format_switch_pattern(pattern: &SwitchPattern, arena: &AstArena) -> String {
+    match pattern {
+        SwitchPattern::Expr(pat) => format!("case {}", format_expr(*pat, arena)),
+        SwitchPattern::Ok(Some(sym)) => format!("case ok var {}", arena.text.resolve(*sym)),
+        SwitchPattern::Ok(None) => "case ok".to_string(),
+        SwitchPattern::Err(Some(sym)) => format!("case err var {}", arena.text.resolve(*sym)),
+        SwitchPattern::Err(None) => "case err".to_string(),
+        SwitchPattern::Some(Some(sym)) => format!("case some var {}", arena.text.resolve(*sym)),
+        SwitchPattern::Some(None) => "case some".to_string(),
+        SwitchPattern::None => "case none".to_string(),
+        SwitchPattern::Default => "default".to_string(),
     }
 }
 

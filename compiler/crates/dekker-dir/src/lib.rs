@@ -28,7 +28,7 @@ use std::fmt::Write;
 
 use dekker_front::ast::{
     AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, Module, PipelineDecl, RegionMember,
-    Stmt, StmtId, TypeRef, UnaryOp,
+    Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -178,6 +178,8 @@ pub struct DirModule {
     pub const_values: BTreeMap<String, comptime::ConstValue>,
     pub comptime_branches: BTreeMap<StmtId, bool>,
     pub local_const_values: BTreeMap<StmtId, (comptime::ConstValue, TypeRef)>,
+    pub expr_types: BTreeMap<ExprId, TypeRef>,
+    pub resolved_struct_lits: BTreeMap<ExprId, String>,
     pub ast_sha256: String,
 }
 
@@ -818,6 +820,8 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         const_values: comptime.const_values,
         comptime_branches: comptime.branches,
         local_const_values: comptime.local_const_values,
+        expr_types: comptime.expr_types,
+        resolved_struct_lits: comptime.resolved_struct_lits,
         ast_sha256,
     }
 }
@@ -1505,9 +1509,7 @@ fn check_stmts_camel_case(
             Stmt::Switch { scrutinee, arms } => {
                 check_expr_bindings_camel_case(*scrutinee, arena, diags);
                 for arm in arms {
-                    if let Some(pat) = arm.pattern {
-                        check_expr_bindings_camel_case(pat, arena, diags);
-                    }
+                    check_switch_pattern_camel_case(&arm.pattern, arm.span, arena, diags);
                     check_stmts_camel_case(&arm.body, arena, comptime_branches, diags);
                 }
             }
@@ -1624,6 +1626,13 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
                 check_expr_bindings_camel_case(v, arena, diags);
             }
         }
+        Expr::Switch { scrutinee, arms } => {
+            check_expr_bindings_camel_case(*scrutinee, arena, diags);
+            for arm in arms {
+                check_switch_pattern_camel_case(&arm.pattern, arm.span, arena, diags);
+                check_expr_bindings_camel_case(arm.value, arena, diags);
+            }
+        }
         Expr::Query { source, stages } => {
             check_expr_bindings_camel_case(*source, arena, diags);
             for st in stages {
@@ -1642,6 +1651,30 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
         | Expr::NoneLit
         | Expr::Ident(_)
         | Expr::OkVal(None) => {}
+    }
+}
+
+fn check_switch_pattern_camel_case(
+    pattern: &SwitchPattern,
+    span: Span,
+    arena: &AstArena,
+    diags: &mut DiagnosticBag,
+) {
+    match pattern {
+        SwitchPattern::Expr(pat) => check_expr_bindings_camel_case(*pat, arena, diags),
+        SwitchPattern::Ok(Some(sym))
+        | SwitchPattern::Err(Some(sym))
+        | SwitchPattern::Some(Some(sym)) => {
+            let vname = arena.text.resolve(*sym);
+            if !is_canonical_camel_case(vname) {
+                emit_camel_case_diag(diags, "pattern binding", vname, span);
+            }
+        }
+        SwitchPattern::Ok(None)
+        | SwitchPattern::Err(None)
+        | SwitchPattern::Some(None)
+        | SwitchPattern::None
+        | SwitchPattern::Default => {}
     }
 }
 
@@ -1703,7 +1736,7 @@ fn check_builtin_capabilities(
             Stmt::Switch { scrutinee, arms } => {
                 check_expr_builtin_caps(*scrutinee, arena, fn_name, declared_caps, diags);
                 for arm in arms {
-                    if let Some(pat) = arm.pattern {
+                    if let SwitchPattern::Expr(pat) = arm.pattern {
                         check_expr_builtin_caps(pat, arena, fn_name, declared_caps, diags);
                     }
                     check_builtin_capabilities(
@@ -1898,7 +1931,7 @@ pub(crate) fn collect_stmt_builtin_capabilities(
             Stmt::Switch { scrutinee, arms } => {
                 collect_expr_builtin_capabilities(*scrutinee, arena, caps);
                 for arm in arms {
-                    if let Some(pat) = arm.pattern {
+                    if let SwitchPattern::Expr(pat) = arm.pattern {
                         collect_expr_builtin_capabilities(pat, arena, caps);
                     }
                     collect_stmt_builtin_capabilities(&arm.body, arena, caps);
@@ -1998,6 +2031,15 @@ fn collect_expr_builtin_capabilities(
                 collect_expr_builtin_capabilities(v, arena, caps);
             }
         }
+        Expr::Switch { scrutinee, arms } => {
+            collect_expr_builtin_capabilities(*scrutinee, arena, caps);
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    collect_expr_builtin_capabilities(pat, arena, caps);
+                }
+                collect_expr_builtin_capabilities(arm.value, arena, caps);
+            }
+        }
         Expr::Query { source, stages } => {
             collect_expr_builtin_capabilities(*source, arena, caps);
             for st in stages {
@@ -2081,10 +2123,147 @@ fn check_expr_builtin_caps(
                 check_expr_builtin_caps(v, arena, fn_name, declared_caps, diags);
             }
         }
+        Expr::Switch { scrutinee, arms } => {
+            check_expr_builtin_caps(*scrutinee, arena, fn_name, declared_caps, diags);
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    check_expr_builtin_caps(pat, arena, fn_name, declared_caps, diags);
+                }
+                check_expr_builtin_caps(arm.value, arena, fn_name, declared_caps, diags);
+            }
+        }
         Expr::Query { source, stages } => {
             check_expr_builtin_caps(*source, arena, fn_name, declared_caps, diags);
             for st in stages {
                 check_expr_builtin_caps(st.lambda_body, arena, fn_name, declared_caps, diags);
+            }
+        }
+        Expr::IntLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::Ident(_)
+        | Expr::OutVar(_)
+        | Expr::OkVal(None) => {}
+    }
+}
+
+fn check_enum_patterns_exhaustive<'a>(
+    patterns: impl Iterator<Item = &'a SwitchPattern>,
+    span: Span,
+    arena: &AstArena,
+    enum_variants: &BTreeMap<String, Vec<String>>,
+    diags: &mut DiagnosticBag,
+) {
+    let mut has_default = false;
+    let mut target_enum: Option<String> = None;
+    let mut covered: BTreeSet<String> = BTreeSet::new();
+    for pat in patterns {
+        match pat {
+            SwitchPattern::Default => has_default = true,
+            SwitchPattern::Expr(pat_id) => {
+                if let Expr::Field { base, field } = arena.expr(*pat_id) {
+                    if let Expr::Ident(base_sym) = arena.expr(*base) {
+                        let ename = arena.text.resolve(*base_sym);
+                        if enum_variants.contains_key(ename) {
+                            target_enum = Some(ename.to_string());
+                            covered.insert(arena.text.resolve(*field).to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !has_default {
+        if let Some(ename) = target_enum {
+            if let Some(all_vars) = enum_variants.get(&ename) {
+                let missing: Vec<&str> = all_vars
+                    .iter()
+                    .filter(|v| !covered.contains(v.as_str()))
+                    .map(String::as_str)
+                    .collect();
+                if !missing.is_empty() {
+                    diags.error(
+                        "DK-E320",
+                        "exhaustiveness",
+                        format!(
+                            "non-exhaustive `switch` over `{}`: missing case(s): {}",
+                            ename,
+                            missing.join(", ")
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_expr_switch_exhaustiveness(
+    expr_id: ExprId,
+    arena: &AstArena,
+    enum_variants: &BTreeMap<String, Vec<String>>,
+    diags: &mut DiagnosticBag,
+) {
+    let span = arena.expr_span(expr_id);
+    match arena.expr(expr_id) {
+        Expr::Switch { scrutinee, arms } => {
+            check_expr_switch_exhaustiveness(*scrutinee, arena, enum_variants, diags);
+            check_enum_patterns_exhaustive(
+                arms.iter().map(|a| &a.pattern),
+                span,
+                arena,
+                enum_variants,
+                diags,
+            );
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    check_expr_switch_exhaustiveness(pat, arena, enum_variants, diags);
+                }
+                check_expr_switch_exhaustiveness(arm.value, arena, enum_variants, diags);
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => check_expr_switch_exhaustiveness(*base, arena, enum_variants, diags),
+        Expr::BitIndex { base, bit } => {
+            check_expr_switch_exhaustiveness(*base, arena, enum_variants, diags);
+            check_expr_switch_exhaustiveness(*bit, arena, enum_variants, diags);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            check_expr_switch_exhaustiveness(*base, arena, enum_variants, diags);
+            check_expr_switch_exhaustiveness(*hi, arena, enum_variants, diags);
+            check_expr_switch_exhaustiveness(*lo, arena, enum_variants, diags);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            check_expr_switch_exhaustiveness(*lhs, arena, enum_variants, diags);
+            check_expr_switch_exhaustiveness(*rhs, arena, enum_variants, diags);
+        }
+        Expr::Call { callee, args } => {
+            check_expr_switch_exhaustiveness(*callee, arena, enum_variants, diags);
+            for &a in args {
+                check_expr_switch_exhaustiveness(a, arena, enum_variants, diags);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, v) in fields {
+                check_expr_switch_exhaustiveness(v, arena, enum_variants, diags);
+            }
+        }
+        Expr::Query { source, stages } => {
+            check_expr_switch_exhaustiveness(*source, arena, enum_variants, diags);
+            for st in stages {
+                check_expr_switch_exhaustiveness(st.lambda_body, arena, enum_variants, diags);
             }
         }
         Expr::IntLit(_)
@@ -2109,47 +2288,29 @@ fn check_switch_exhaustiveness(
     for &sid in stmts {
         let span = arena.stmt_span(sid);
         match arena.stmt(sid) {
-            Stmt::Switch { arms, .. } => {
-                let has_default = arms.iter().any(|a| a.pattern.is_none());
-                if !has_default {
-                    let mut target_enum: Option<String> = None;
-                    let mut covered: BTreeSet<String> = BTreeSet::new();
-                    for arm in arms {
-                        if let Some(pat_id) = arm.pattern {
-                            if let Expr::Field { base, field } = arena.expr(pat_id) {
-                                if let Expr::Ident(base_sym) = arena.expr(*base) {
-                                    let ename = arena.text.resolve(*base_sym);
-                                    if enum_variants.contains_key(ename) {
-                                        target_enum = Some(ename.to_string());
-                                        covered.insert(arena.text.resolve(*field).to_string());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(ename) = target_enum {
-                        if let Some(all_vars) = enum_variants.get(&ename) {
-                            let missing: Vec<&str> = all_vars
-                                .iter()
-                                .filter(|v| !covered.contains(v.as_str()))
-                                .map(String::as_str)
-                                .collect();
-                            if !missing.is_empty() {
-                                diags.error(
-                                    "DK-E320",
-                                    "exhaustiveness",
-                                    format!(
-                                        "non-exhaustive `switch` over `{}`: missing case(s): {}",
-                                        ename,
-                                        missing.join(", ")
-                                    ),
-                                    span,
-                                );
-                            }
-                        }
-                    }
-                }
+            Stmt::VarDecl { init, .. } => {
+                check_expr_switch_exhaustiveness(*init, arena, enum_variants, diags);
+            }
+            Stmt::Assign { target, value, .. } => {
+                check_expr_switch_exhaustiveness(*target, arena, enum_variants, diags);
+                check_expr_switch_exhaustiveness(*value, arena, enum_variants, diags);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                check_expr_switch_exhaustiveness(*e, arena, enum_variants, diags);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                check_expr_switch_exhaustiveness(*scrutinee, arena, enum_variants, diags);
+                check_enum_patterns_exhaustive(
+                    arms.iter().map(|a| &a.pattern),
+                    span,
+                    arena,
+                    enum_variants,
+                    diags,
+                );
                 for arm in arms {
+                    if let SwitchPattern::Expr(pat) = arm.pattern {
+                        check_expr_switch_exhaustiveness(pat, arena, enum_variants, diags);
+                    }
                     check_switch_exhaustiveness(
                         &arm.body,
                         arena,
@@ -2160,10 +2321,11 @@ fn check_switch_exhaustiveness(
                 }
             }
             Stmt::If {
+                cond,
                 then_body,
                 else_body,
-                ..
             } => {
+                check_expr_switch_exhaustiveness(*cond, arena, enum_variants, diags);
                 let bodies = if arena.comptime_if_stmts.contains(&sid) {
                     let selected = comptime_branches.get(&sid).copied().unwrap_or(false);
                     vec![if selected { then_body } else { else_body }]
@@ -2180,12 +2342,47 @@ fn check_switch_exhaustiveness(
                     );
                 }
             }
-            Stmt::While { body, .. }
-            | Stmt::For { body, .. }
-            | Stmt::ForRange { body, .. }
-            | Stmt::Defer { body }
-            | Stmt::Parallel(body)
-            | Stmt::Foreach { body, .. } => {
+            Stmt::While { cond, body } => {
+                check_expr_switch_exhaustiveness(*cond, arena, enum_variants, diags);
+                check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    check_switch_exhaustiveness(
+                        &[*i],
+                        arena,
+                        comptime_branches,
+                        enum_variants,
+                        diags,
+                    );
+                }
+                if let Some(c) = cond {
+                    check_expr_switch_exhaustiveness(*c, arena, enum_variants, diags);
+                }
+                if let Some(s) = step {
+                    check_switch_exhaustiveness(
+                        &[*s],
+                        arena,
+                        comptime_branches,
+                        enum_variants,
+                        diags,
+                    );
+                }
+                check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                check_expr_switch_exhaustiveness(*start, arena, enum_variants, diags);
+                check_expr_switch_exhaustiveness(*end, arena, enum_variants, diags);
+                check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
                 check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
             }
             _ => {}
@@ -2552,7 +2749,7 @@ fn collect_stmt_effects(
                 calls,
             );
             for arm in arms {
-                if let Some(pat) = arm.pattern {
+                if let SwitchPattern::Expr(pat) = arm.pattern {
                     collect_expr_reads(pat, module, param_region, cursor_region, effects, calls);
                 }
                 for &s in &arm.body {
@@ -2760,6 +2957,29 @@ fn collect_expr_reads(
         Expr::StructLit { fields, .. } => {
             for &(_, val) in fields {
                 collect_expr_reads(val, module, param_region, cursor_region, effects, calls);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_expr_reads(
+                *scrutinee,
+                module,
+                param_region,
+                cursor_region,
+                effects,
+                calls,
+            );
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    collect_expr_reads(pat, module, param_region, cursor_region, effects, calls);
+                }
+                collect_expr_reads(
+                    arm.value,
+                    module,
+                    param_region,
+                    cursor_region,
+                    effects,
+                    calls,
+                );
             }
         }
         Expr::IsPattern { scrutinee, .. } => {
@@ -3019,10 +3239,20 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
                 fields.len(),
                 u8::from(*has_default_rest)
             );
-            push_len_str(out, arena.text.resolve(*ty_name));
+            push_opt_str(out, ty_name.map(|s| arena.text.resolve(s)));
             for &(fname, val) in fields {
                 push_len_str(out, arena.text.resolve(fname));
                 push_expr(out, arena, val);
+            }
+            out.push(')');
+        }
+        Expr::Switch { scrutinee, arms } => {
+            let _ = write!(out, "swe[{}](", arms.len());
+            push_expr(out, arena, *scrutinee);
+            for arm in arms {
+                push_switch_pattern(out, arena, &arm.pattern);
+                push_expr(out, arena, arm.value);
+                out.push(')');
             }
             out.push(')');
         }
@@ -3068,6 +3298,29 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
             push_expr(out, arena, *inner);
             out.push(')');
         }
+    }
+}
+
+fn push_switch_pattern(out: &mut String, arena: &AstArena, pattern: &SwitchPattern) {
+    match pattern {
+        SwitchPattern::Expr(pat) => {
+            out.push_str("case(");
+            push_expr(out, arena, *pat);
+        }
+        SwitchPattern::Ok(bind) => {
+            out.push_str("case_ok(");
+            push_opt_str(out, bind.map(|s| arena.text.resolve(s)));
+        }
+        SwitchPattern::Err(bind) => {
+            out.push_str("case_err(");
+            push_opt_str(out, bind.map(|s| arena.text.resolve(s)));
+        }
+        SwitchPattern::Some(bind) => {
+            out.push_str("case_some(");
+            push_opt_str(out, bind.map(|s| arena.text.resolve(s)));
+        }
+        SwitchPattern::None => out.push_str("case_none("),
+        SwitchPattern::Default => out.push_str("default("),
     }
 }
 
@@ -3132,13 +3385,7 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
             let _ = write!(out, "sw[{}](", arms.len());
             push_expr(out, arena, *scrutinee);
             for arm in arms {
-                match arm.pattern {
-                    Some(pat) => {
-                        out.push_str("case(");
-                        push_expr(out, arena, pat);
-                    }
-                    None => out.push_str("default("),
-                }
+                push_switch_pattern(out, arena, &arm.pattern);
                 push_stmts(out, arena, &arm.body);
                 out.push(')');
             }
