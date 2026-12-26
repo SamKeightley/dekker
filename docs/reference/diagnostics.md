@@ -114,6 +114,10 @@ if ((a && b) || c) {
 | `DK-E307` | `implement` does not match the `interface` | Implement every method with the declared signature |
 | `DK-E308` | Unknown field, column, or method | Use a member that exists on the receiver |
 | `DK-E309` | `break` / `continue` outside a loop | Move the jump inside `while` / `for` / `foreach` |
+| `DK-E312` | Physical unit mismatch, unknown unit, or cyclic unit definition | Match physical unit dimensions or declare the missing `unit` |
+| `DK-E313` | Private cross-module symbol access or ambiguous module qualifier | Mark cross-module exports `pub` or qualify with a full namespace / `using ... as Alias` |
+| `DK-E314` | Invalid `wire struct` layout, endian attribute, padding, or field type | Add `[Endian(Big \| Little)]`, eliminate padding (or add `[Packed]`), and use fixed-width pointer-free fields |
+| `DK-E317` | Invalid `protocol` FSM, illegal state transition, use-after-move, or non-terminal handle leak | Follow declared `[Transition(Proto.Event)]` edges and drive every `OwnedId<R, Proto.State>` to a terminal state |
 | `DK-E320` | Non-exhaustive `switch` over an `enum` or `variant region` tag | Add the missing `case` arm(s) or an explicit `default: { ... }` |
 
 ## Concurrency Errors (`DK-E501`)
