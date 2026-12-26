@@ -1,0 +1,11 @@
+// EXPECT_ERROR: DK-E303
+namespace Test.P15ConstZeroCap;
+
+region Ring<T, const N>[N] {
+    T Value;
+}
+
+void Main() {
+    using var r = Ring<u32, 0>.Init();
+    Print(r.LiveCount);
+}

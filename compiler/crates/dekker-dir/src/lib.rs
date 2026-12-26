@@ -11,6 +11,7 @@ pub mod comptime;
 pub mod doc;
 pub mod fmt;
 pub mod manifest;
+pub mod mono;
 pub(crate) mod scan;
 pub mod sha256;
 
@@ -180,6 +181,7 @@ pub struct DirModule {
     pub local_const_values: BTreeMap<StmtId, (comptime::ConstValue, TypeRef)>,
     pub expr_types: BTreeMap<ExprId, TypeRef>,
     pub resolved_struct_lits: BTreeMap<ExprId, String>,
+    pub mono_module: Option<Module>,
     pub ast_sha256: String,
 }
 
@@ -187,6 +189,8 @@ pub struct DirModule {
 /// flattening, policy/capability verification, anti-abuse checks, interprocedural
 /// column-effect propagation, `parallel` race verification, and `pipeline` wave scheduling.
 pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
+    let mono_module = mono::monomorphize_module(module, diags);
+    let module = mono_module.as_ref().unwrap_or(module);
     let comptime = check::typecheck_module(module, diags);
     let comptime_branches = &comptime.branches;
     let policy = parse_policy(module);
@@ -822,6 +826,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         local_const_values: comptime.local_const_values,
         expr_types: comptime.expr_types,
         resolved_struct_lits: comptime.resolved_struct_lits,
+        mono_module,
         ast_sha256,
     }
 }
@@ -1657,6 +1662,7 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OkVal(None) => {}
     }
 }
@@ -2067,6 +2073,7 @@ fn collect_expr_builtin_capabilities(
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
@@ -2166,6 +2173,7 @@ fn check_expr_builtin_caps(
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
@@ -2301,6 +2309,7 @@ fn check_expr_switch_exhaustiveness(
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
@@ -3057,6 +3066,7 @@ fn collect_expr_reads(
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
@@ -3225,6 +3235,14 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
             out.push_str("id:");
             push_len_str(out, arena.text.resolve(*sym));
         }
+        Expr::GenericInst { name, type_args } => {
+            let _ = write!(out, "ginst[{}](", type_args.len());
+            push_len_str(out, arena.text.resolve(*name));
+            for arg in type_args {
+                push_len_str(out, arg);
+            }
+            out.push(')');
+        }
         Expr::Field { base, field } => {
             out.push_str("fld(");
             push_expr(out, arena, *base);
@@ -3281,16 +3299,21 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
         }
         Expr::StructLit {
             ty_name,
+            type_args,
             fields,
             has_default_rest,
         } => {
             let _ = write!(
                 out,
-                "slit[{}:d={}](",
+                "slit[{}:ta={}:d={}](",
                 fields.len(),
+                type_args.len(),
                 u8::from(*has_default_rest)
             );
             push_opt_str(out, ty_name.map(|s| arena.text.resolve(s)));
+            for arg in type_args {
+                push_len_str(out, arg);
+            }
             for &(fname, val) in fields {
                 push_len_str(out, arena.text.resolve(fname));
                 push_expr(out, arena, val);

@@ -189,10 +189,42 @@ pub struct FieldDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenericParam {
+    Type {
+        name: String,
+        span: Span,
+    },
+    Const {
+        name: String,
+        ty: Option<TypeRef>,
+        span: Span,
+    },
+}
+
+impl GenericParam {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Type { name, .. } | Self::Const { name, .. } => name,
+        }
+    }
+
+    pub fn format_dekker(&self) -> String {
+        match self {
+            Self::Type { name, .. } => name.clone(),
+            Self::Const { name, ty: None, .. } => format!("const {name}"),
+            Self::Const {
+                name, ty: Some(ty), ..
+            } => format!("const {} {name}", ty.format_dekker()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDecl {
     pub attrs: Vec<Attr>,
     pub is_wire: bool,
     pub name: String,
+    pub generic_params: Vec<GenericParam>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
 }
@@ -231,6 +263,7 @@ pub struct RegionDecl {
     pub attrs: Vec<Attr>,
     pub is_variant: bool,
     pub name: String,
+    pub generic_params: Vec<GenericParam>,
     pub capacity: u32,
     pub capacity_const: Option<String>,
     pub members: Vec<RegionMember>,
@@ -361,6 +394,7 @@ pub struct FnDecl {
     pub ret_ty: TypeRef,
     pub name: String,
     pub type_params: Vec<String>,
+    pub generic_params: Vec<GenericParam>,
     pub params: Vec<ParamDecl>,
     pub where_preds: Vec<WherePred>,
     pub effects: Vec<EffectClause>,
@@ -497,6 +531,12 @@ pub enum Expr {
     BoolLit(bool),
     NoneLit,
     Ident(SymId),
+    /// Generic instantiation in expression position (`Swap<u32, i32>` in `Swap<u32, i32>(p)`
+    /// or `Ring<u32, 16>` in `Ring<u32, 16>.Init()`).
+    GenericInst {
+        name: SymId,
+        type_args: Vec<String>,
+    },
     Field {
         base: ExprId,
         field: SymId,
@@ -531,6 +571,7 @@ pub enum Expr {
     },
     StructLit {
         ty_name: Option<SymId>,
+        type_args: Vec<String>,
         fields: Vec<(SymId, ExprId)>,
         has_default_rest: bool,
     },

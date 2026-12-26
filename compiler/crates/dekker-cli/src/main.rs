@@ -1429,6 +1429,7 @@ fn collect_expr_names_and_refs(
         | Expr::CharLit(_, _)
         | Expr::BoolLit(_)
         | Expr::NoneLit
+        | Expr::GenericInst { .. }
         | Expr::OkVal(None) => {}
     }
 }

@@ -1368,6 +1368,15 @@ impl<'a> Checker<'a> {
                     Ty::Optional(Box::new(Ty::Unknown))
                 }
             }
+            Expr::GenericInst { name, .. } => {
+                let gname = self.module.arena.text.resolve(name).to_string();
+                self.err(
+                    "DK-E301",
+                    format!("unresolved generic instantiation `{gname}`"),
+                    span,
+                );
+                Ty::Unknown
+            }
             Expr::Ident(sym) => {
                 let name = self.module.arena.text.resolve(sym).to_string();
                 if let Some(local) = self.lookup(ctx, &name) {

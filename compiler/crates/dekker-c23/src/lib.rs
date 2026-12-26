@@ -37,6 +37,7 @@ pub fn emit_c23(module: &Module, dir: &DirModule) -> String {
 
 /// Emits standalone or library-mode C23 with optional `#line` source-debugging directives.
 pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23EmitOptions) -> String {
+    let module = dir.mono_module.as_ref().unwrap_or(module);
     let mut out = String::new();
     let _ = writeln!(out, "/*");
     let _ = writeln!(
@@ -416,6 +417,7 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
     emit_runtime_typedefs(&mut out);
+    let module = dir.mono_module.as_ref().unwrap_or(module);
 
     for en in &module.enums {
         emit_enum_def(en, &mut out);
@@ -2922,6 +2924,7 @@ fn collect_free_vars_expr(
         | Expr::StrLit(_)
         | Expr::BoolLit(_)
         | Expr::NoneLit
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
@@ -3463,6 +3466,7 @@ fn expr_parallel_foreach_safe(expr_id: ExprId, arena: &AstArena) -> bool {
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_) => true,
     }
 }
@@ -5004,6 +5008,7 @@ fn hoist_switch_exprs(
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
@@ -5865,6 +5870,7 @@ fn collect_referenced_cols_expr(
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
@@ -5968,6 +5974,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 None => name.to_string(),
             }
         }
+        Expr::GenericInst { name, .. } => arena.text.resolve(*name).to_string(),
         Expr::Field { base, field } => {
             let field_name = arena.text.resolve(*field);
 
@@ -8475,6 +8482,53 @@ void Main() {
         assert!(c23.contains("dk_arena_append_u64(&scratch"));
         assert!(c23.contains("dk_arena_append_i64(&scratch"));
         assert!(c23.contains("dk_arena_finish_str(&scratch"));
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn monomorphized_generics_and_const_generics_compile_strict_c11() {
+        let c23 = emit_src(
+            r#"struct Pair<T, U> {
+    T First;
+    U Second;
+}
+
+struct Outer {
+    Pair<u32, i32> Value;
+}
+
+region Ring<T, const N>[N] {
+    T Item;
+}
+
+Pair<U, T> Swap<T, U>(Pair<T, U> p) {
+    return Pair<U, T> { First = p.Second, Second = p.First };
+}
+
+u32 PushCount<T, const N>(Ring<T, N> r, T v) {
+    var id = r.Spawn();
+    if (r.TryGet(id, out var e)) {
+        e.Item = v;
+    }
+    u32 n = r.LiveCount + N;
+    r.Destroy(id);
+    return n;
+}
+
+void Main() {
+    Outer o = { Value = { First = 7, Second = -2 } };
+    var sw = Swap(o.Value);
+    using var ring = Ring<u32, 16>.Init();
+    Print(PushCount(ring, sw.Second));
+}
+"#,
+            "p15b.dk",
+        );
+        assert!(c23.contains("typedef struct Pair__u32__i32"));
+        assert!(c23.contains("typedef struct Pair__i32__u32"));
+        assert!(c23.contains("dk_init_Ring__u32__16"));
+        assert!(c23.contains("dk_Swap__u32__i32"));
+        assert!(c23.contains("dk_PushCount__u32__16"));
         assert_compiles_strict_c11(&c23);
     }
 }

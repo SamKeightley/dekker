@@ -773,7 +773,10 @@ fn render_module_docs(
             });
 
             let mut sig = format!("{} {}", f.ret_ty.format_dekker(), f.name);
-            if !f.type_params.is_empty() {
+            if !f.generic_params.is_empty() {
+                let gp: Vec<String> = f.generic_params.iter().map(|p| p.format_dekker()).collect();
+                let _ = write!(sig, "<{}>", gp.join(", "));
+            } else if !f.type_params.is_empty() {
                 let _ = write!(sig, "<{}>", f.type_params.join(", "));
             }
             let params_s = f
