@@ -119,6 +119,7 @@ if ((a && b) || c) {
 | `DK-E314` | Invalid `wire struct` layout, endian attribute, padding, or field type | Add `[Endian(Big \| Little)]`, eliminate padding (or add `[Packed]`), and use fixed-width pointer-free fields |
 | `DK-E317` | Invalid `protocol` FSM, illegal state transition, use-after-move, or non-terminal handle leak | Follow declared `[Transition(Proto.Event)]` edges and drive every `OwnedId<R, Proto.State>` to a terminal state |
 | `DK-E318` | Direct `r[id].Col` indexing on an unproven `Id<R>` handle or after an `S-(R)` (`Destroy`) invalidation | Validate with `with (var e = r.Get(id)) { ... }`, `r.Get(id)?.Col ?? fallback`, or `TryGet(id, out var e)` in an `S-`-free scope, accept `ProvenId<R>`, or mark the region `[Monotonic]` |
+| `DK-E319` | Cross-frame `[Frame]` handle leak (using a `[Frame]` handle after `FlipFrame()`, returning it, or storing it in a `struct` field or `region` column) | Consume `[Frame]` handles strictly before `FlipFrame()`, or copy scalar values out instead of persisting `Id<R>` |
 | `DK-E320` | Non-exhaustive `switch` over an `enum` or `variant region` tag | Add the missing `case` arm(s) or an explicit `default: { ... }` |
 
 ## Concurrency Errors (`DK-E501`)
@@ -136,6 +137,7 @@ Two branches of a `parallel { ... }` block have conflicting column effects (`W`/
 | `DK-E704` | Dependency weakens root `deterministic`, `no_dynamic_growth`, or `constant_time` policy |
 | `DK-E705` | Dependency exceeds root `max_stack_bytes` ceiling |
 | `DK-E706` | Ambient authority violation: calling `FsReadFile`/`FsWriteFile`/`FsWriteArena` without `[Capability(Fs)]` |
+| `DK-E707` | `[Resizable]` region declared in a module with `[ModulePolicy(NoDynamicGrowth = true)]` |
 | `DK-E711` | Malformed `dekker.toml` section or key/value entry |
 | `DK-E712` | Prohibited `[build-dependencies]` or `build` script in `dekker.toml` |
 
