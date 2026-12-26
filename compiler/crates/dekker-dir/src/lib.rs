@@ -76,6 +76,7 @@ pub struct DirRegion {
     pub variant_cases: Vec<String>,
     pub capacity: u32,
     pub is_static: bool,
+    pub is_monotonic: bool,
     pub is_tmr: bool,
     pub is_gpu: bool,
     pub is_scrambled: bool,
@@ -98,7 +99,14 @@ impl DirRegion {
 pub enum ColumnAccess {
     Read,
     Write,
-    Struct,
+    Spawn,
+    Destroy,
+}
+
+impl ColumnAccess {
+    pub fn is_structural(self) -> bool {
+        matches!(self, Self::Spawn | Self::Destroy)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,9 +122,7 @@ impl ColumnEffect {
         if self.region != other.region {
             return false;
         }
-        if matches!(self.access, ColumnAccess::Struct)
-            || matches!(other.access, ColumnAccess::Struct)
-        {
+        if self.access.is_structural() || other.access.is_structural() {
             return true;
         }
         if self.column != other.column {
@@ -152,7 +158,16 @@ impl DirFn {
         !self
             .inferred_effects
             .iter()
-            .any(|e| e.region == region_name && e.access == ColumnAccess::Struct)
+            .any(|e| e.region == region_name && e.access.is_structural())
+    }
+
+    /// Returns `true` if neither this function nor any transitive callee performs
+    /// `Destroy` (`S-(R)`) on `region_name`.
+    pub fn is_destroy_free(&self, region_name: &str) -> bool {
+        !self
+            .inferred_effects
+            .iter()
+            .any(|e| e.region == region_name && e.access == ColumnAccess::Destroy)
     }
 }
 
@@ -275,6 +290,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
 
     for p in &module.regions {
         let is_static = has_attr(&p.attrs, "Static");
+        let is_monotonic = has_attr(&p.attrs, "Monotonic");
         let is_tmr = has_attr(&p.attrs, "Tmr");
         let is_gpu = has_attr(&p.attrs, "Gpu");
         let is_scrambled = has_attr(&p.attrs, "Scrambled");
@@ -517,6 +533,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 p.capacity
             },
             is_static,
+            is_monotonic,
             is_tmr,
             is_gpu,
             is_scrambled,
@@ -965,6 +982,9 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         if p.is_static {
             tags.push("Static".to_string());
         }
+        if p.is_monotonic {
+            tags.push("Monotonic".to_string());
+        }
         if p.is_tmr {
             tags.push("Tmr".to_string());
         }
@@ -1061,12 +1081,13 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
             .filter(|e| e.access == ColumnAccess::Write)
             .map(|e| format!("{}.{}", e.region, e.column))
             .collect();
-        let layouts: Vec<String> = dfn
+        let mut layouts: Vec<String> = dfn
             .inferred_effects
             .iter()
-            .filter(|e| e.access == ColumnAccess::Struct)
+            .filter(|e| e.access.is_structural())
             .map(|e| e.region.clone())
             .collect();
+        layouts.dedup();
         if !reads.is_empty() {
             let _ = writeln!(out, "    reads({})", reads.join(", "));
         }
@@ -1228,8 +1249,52 @@ fn check_parallel_blocks(
                                 diags,
                             );
                         }
+                    } else if let Stmt::With {
+                        body, else_body, ..
+                    } = arena.stmt(b)
+                    {
+                        check_parallel_blocks(
+                            body,
+                            module,
+                            comptime_branches,
+                            regions,
+                            param_region,
+                            fn_effects,
+                            diags,
+                        );
+                        check_parallel_blocks(
+                            else_body,
+                            module,
+                            comptime_branches,
+                            regions,
+                            param_region,
+                            fn_effects,
+                            diags,
+                        );
                     }
                 }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                check_parallel_blocks(
+                    body,
+                    module,
+                    comptime_branches,
+                    regions,
+                    param_region,
+                    fn_effects,
+                    diags,
+                );
+                check_parallel_blocks(
+                    else_body,
+                    module,
+                    comptime_branches,
+                    regions,
+                    param_region,
+                    fn_effects,
+                    diags,
+                );
             }
             Stmt::If {
                 then_body,
@@ -1558,6 +1623,20 @@ fn check_stmts_camel_case(
                     check_stmts_camel_case(else_body, arena, comptime_branches, diags);
                 }
             }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let vname = arena.text.resolve(*var);
+                if !is_canonical_camel_case(vname) {
+                    emit_camel_case_diag(diags, "with binding", vname, span);
+                }
+                check_expr_bindings_camel_case(*init, arena, diags);
+                check_stmts_camel_case(body, arena, comptime_branches, diags);
+                check_stmts_camel_case(else_body, arena, comptime_branches, diags);
+            }
             Stmt::Switch { scrutinee, arms } => {
                 check_expr_bindings_camel_case(*scrutinee, arena, diags);
                 for arm in arms {
@@ -1658,7 +1737,7 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
                 check_expr_bindings_camel_case(a, arena, diags);
             }
         }
-        Expr::Field { base, .. } => {
+        Expr::Field { base, .. } | Expr::OptionalField { base, .. } => {
             check_expr_bindings_camel_case(*base, arena, diags);
         }
         Expr::NumericConversion { receiver, .. } => {
@@ -1806,6 +1885,30 @@ fn check_builtin_capabilities(
                         diags,
                     );
                 }
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                check_expr_builtin_caps(*init, arena, fn_name, declared_caps, diags);
+                check_builtin_capabilities(
+                    body,
+                    arena,
+                    comptime_branches,
+                    fn_name,
+                    declared_caps,
+                    diags,
+                );
+                check_builtin_capabilities(
+                    else_body,
+                    arena,
+                    comptime_branches,
+                    fn_name,
+                    declared_caps,
+                    diags,
+                );
             }
             Stmt::Switch { scrutinee, arms } => {
                 check_expr_builtin_caps(*scrutinee, arena, fn_name, declared_caps, diags);
@@ -2002,6 +2105,16 @@ pub(crate) fn collect_stmt_builtin_capabilities(
                 collect_stmt_builtin_capabilities(then_body, arena, caps);
                 collect_stmt_builtin_capabilities(else_body, arena, caps);
             }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_expr_builtin_capabilities(*init, arena, caps);
+                collect_stmt_builtin_capabilities(body, arena, caps);
+                collect_stmt_builtin_capabilities(else_body, arena, caps);
+            }
             Stmt::Switch { scrutinee, arms } => {
                 collect_expr_builtin_capabilities(*scrutinee, arena, caps);
                 for arm in arms {
@@ -2071,7 +2184,7 @@ fn collect_expr_builtin_capabilities(
                 collect_expr_builtin_capabilities(a, arena, caps);
             }
         }
-        Expr::Field { base, .. } => {
+        Expr::Field { base, .. } | Expr::OptionalField { base, .. } => {
             collect_expr_builtin_capabilities(*base, arena, caps);
         }
         Expr::NumericConversion { receiver, .. } => {
@@ -2175,7 +2288,7 @@ fn check_expr_builtin_caps(
                 check_expr_builtin_caps(a, arena, fn_name, declared_caps, diags);
             }
         }
-        Expr::Field { base, .. } => {
+        Expr::Field { base, .. } | Expr::OptionalField { base, .. } => {
             check_expr_builtin_caps(*base, arena, fn_name, declared_caps, diags);
         }
         Expr::NumericConversion { receiver, .. } => {
@@ -2336,6 +2449,7 @@ fn check_expr_switch_exhaustiveness(
             }
         }
         Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
         | Expr::NumericConversion { receiver: base, .. }
         | Expr::Grouped(base)
         | Expr::Unary { rhs: base, .. }
@@ -2466,6 +2580,22 @@ fn check_switch_exhaustiveness(
                         diags,
                     );
                 }
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                check_expr_switch_exhaustiveness(*init, arena, enum_variants, diags);
+                check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
+                check_switch_exhaustiveness(
+                    else_body,
+                    arena,
+                    comptime_branches,
+                    enum_variants,
+                    diags,
+                );
             }
             Stmt::While { cond, body } => {
                 check_expr_switch_exhaustiveness(*cond, arena, enum_variants, diags);
@@ -2727,6 +2857,22 @@ fn collect_stmt_effects(
                     column: col,
                     access: ColumnAccess::Write,
                 });
+            } else if let Some((pl, col, id_expr)) =
+                resolve_indexed_field_access(*target, arena, param_region)
+            {
+                if !matches!(op, dekker_front::ast::AssignOp::Assign) {
+                    effects.insert(ColumnEffect {
+                        region: pl.clone(),
+                        column: col.clone(),
+                        access: ColumnAccess::Read,
+                    });
+                }
+                effects.insert(ColumnEffect {
+                    region: pl,
+                    column: col,
+                    access: ColumnAccess::Write,
+                });
+                collect_expr_reads(id_expr, module, param_region, cursor_region, effects, calls);
             }
             collect_expr_reads(*value, module, param_region, cursor_region, effects, calls);
         }
@@ -2851,6 +2997,53 @@ fn collect_stmt_effects(
                     effects,
                     calls,
                 );
+            }
+            for &s in else_body {
+                collect_stmt_effects(
+                    s,
+                    module,
+                    comptime_branches,
+                    regions,
+                    param_region,
+                    cursor_region,
+                    effects,
+                    calls,
+                );
+            }
+        }
+        Stmt::With {
+            var,
+            init,
+            body,
+            else_body,
+        } => {
+            collect_expr_reads(*init, module, param_region, cursor_region, effects, calls);
+            let var_name = arena.text.resolve(*var).to_string();
+            let prev = if let Some(pl) = extract_region_get_call(*init, arena, param_region) {
+                Some(cursor_region.insert(var_name.clone(), pl))
+            } else {
+                cursor_region.remove(&var_name).map(Some)
+            };
+            for &s in body {
+                collect_stmt_effects(
+                    s,
+                    module,
+                    comptime_branches,
+                    regions,
+                    param_region,
+                    cursor_region,
+                    effects,
+                    calls,
+                );
+            }
+            match prev {
+                Some(Some(old)) => {
+                    cursor_region.insert(var_name, old);
+                }
+                Some(None) => {
+                    cursor_region.remove(&var_name);
+                }
+                None => {}
             }
             for &s in else_body {
                 collect_stmt_effects(
@@ -2999,7 +3192,11 @@ fn collect_expr_reads(
     let arena = &module.arena;
     match arena.expr(expr_id) {
         Expr::Field { base, field } => {
-            if let Expr::Ident(base_sym) = arena.expr(*base) {
+            let mut b = *base;
+            while let Expr::Grouped(inner) = arena.expr(b) {
+                b = *inner;
+            }
+            if let Expr::Ident(base_sym) = arena.expr(b) {
                 let base_name = arena.text.resolve(*base_sym);
                 if let Some(pl) = cursor_region.get(base_name) {
                     effects.insert(ColumnEffect {
@@ -3009,6 +3206,37 @@ fn collect_expr_reads(
                     });
                     return;
                 }
+            } else if let Expr::BitIndex {
+                base: reg_expr,
+                bit: id_expr,
+            } = arena.expr(b)
+            {
+                if let Some(pl) = resolve_known_region_var(*reg_expr, arena, param_region) {
+                    effects.insert(ColumnEffect {
+                        region: pl,
+                        column: arena.text.resolve(*field).to_string(),
+                        access: ColumnAccess::Read,
+                    });
+                    collect_expr_reads(
+                        *id_expr,
+                        module,
+                        param_region,
+                        cursor_region,
+                        effects,
+                        calls,
+                    );
+                    return;
+                }
+            }
+            collect_expr_reads(*base, module, param_region, cursor_region, effects, calls);
+        }
+        Expr::OptionalField { base, field } => {
+            if let Some(pl) = extract_region_get_call(*base, arena, param_region) {
+                effects.insert(ColumnEffect {
+                    region: pl,
+                    column: arena.text.resolve(*field).to_string(),
+                    access: ColumnAccess::Read,
+                });
             }
             collect_expr_reads(*base, module, param_region, cursor_region, effects, calls);
         }
@@ -3039,17 +3267,28 @@ fn collect_expr_reads(
             collect_expr_reads(*rhs, module, param_region, cursor_region, effects, calls);
         }
         Expr::Call { callee, args } => {
-            if let Expr::Field { base, field } = arena.expr(*callee) {
+            let mut cu = *callee;
+            while let Expr::Grouped(inner) = arena.expr(cu) {
+                cu = *inner;
+            }
+            if let Expr::Field { base, field } = arena.expr(cu) {
                 let method = arena.text.resolve(*field);
-                if matches!(method, "Spawn" | "SpawnDefault" | "Destroy") {
+                if matches!(method, "Spawn" | "SpawnDefault") {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
                         region: pl,
                         column: "*".to_string(),
-                        access: ColumnAccess::Struct,
+                        access: ColumnAccess::Spawn,
+                    });
+                } else if method == "Destroy" {
+                    let pl = resolve_region_name(*base, arena, param_region);
+                    effects.insert(ColumnEffect {
+                        region: pl,
+                        column: "*".to_string(),
+                        access: ColumnAccess::Destroy,
                     });
                 }
-            } else if let Expr::Ident(fn_sym) = arena.expr(*callee) {
+            } else if let Expr::Ident(fn_sym) = arena.expr(cu) {
                 let callee_name = arena.text.resolve(*fn_sym);
                 if let Some(callee_fn) = module.functions.iter().find(|f| f.name == callee_name) {
                     let mut region_remap = BTreeMap::new();
@@ -3073,6 +3312,25 @@ fn collect_expr_reads(
                         callee: callee_name.to_string(),
                         region_remap,
                     });
+                } else if !is_known_builtin_fn(callee_name)
+                    && !module.pipelines.iter().any(|p| p.name == callee_name)
+                {
+                    // Opaque closure call: fail closed by assuming `Destroy` (`S-`) on every
+                    // non-`[Monotonic]` region in scope.
+                    for reg_name in param_region.values() {
+                        let is_mono = module
+                            .regions
+                            .iter()
+                            .find(|r| r.name == *reg_name)
+                            .is_some_and(|r| has_attr(&r.attrs, "Monotonic"));
+                        if !is_mono {
+                            effects.insert(ColumnEffect {
+                                region: reg_name.clone(),
+                                column: "*".to_string(),
+                                access: ColumnAccess::Destroy,
+                            });
+                        }
+                    }
                 }
             }
             collect_expr_reads(*callee, module, param_region, cursor_region, effects, calls);
@@ -3182,6 +3440,10 @@ fn collect_expr_reads(
     }
 }
 
+fn is_known_builtin_fn(name: &str) -> bool {
+    name == "PrintLn" || check::AGENT_BUILTINS.iter().any(|(b, _, _)| *b == name)
+}
+
 fn resolve_region_name(
     expr_id: ExprId,
     arena: &AstArena,
@@ -3195,6 +3457,77 @@ fn resolve_region_name(
         return name.to_string();
     }
     "<unknown>".to_string()
+}
+
+fn resolve_known_region_var(
+    mut expr_id: ExprId,
+    arena: &AstArena,
+    param_region: &BTreeMap<String, String>,
+) -> Option<String> {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    if let Expr::Ident(sym) = arena.expr(expr_id) {
+        let name = arena.text.resolve(*sym);
+        if let Some(pl) = param_region.get(name) {
+            return Some(pl.clone());
+        }
+    }
+    None
+}
+
+fn extract_region_get_call(
+    mut expr_id: ExprId,
+    arena: &AstArena,
+    param_region: &BTreeMap<String, String>,
+) -> Option<String> {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    if let Expr::Call { callee, .. } = arena.expr(expr_id) {
+        let mut cu = *callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        if let Expr::Field { base, field } = arena.expr(cu) {
+            if arena.text.resolve(*field) == "Get" {
+                return resolve_known_region_var(*base, arena, param_region);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_indexed_field_access(
+    mut expr_id: ExprId,
+    arena: &AstArena,
+    param_region: &BTreeMap<String, String>,
+) -> Option<(String, String, ExprId)> {
+    loop {
+        match arena.expr(expr_id) {
+            Expr::Grouped(inner) => expr_id = *inner,
+            Expr::BitIndex { base, .. } | Expr::BitSlice { base, .. } => {
+                if matches!(arena.expr(*base), Expr::Field { .. }) {
+                    expr_id = *base;
+                } else {
+                    return None;
+                }
+            }
+            Expr::Field { base, field } => {
+                let mut b = *base;
+                while let Expr::Grouped(inner) = arena.expr(b) {
+                    b = *inner;
+                }
+                if let Expr::BitIndex { base: reg, bit: id } = arena.expr(b) {
+                    if let Some(pl) = resolve_known_region_var(*reg, arena, param_region) {
+                        return Some((pl, arena.text.resolve(*field).to_string(), *id));
+                    }
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
 }
 
 fn resolve_field_access(
@@ -3368,6 +3701,12 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
         }
         Expr::Field { base, field } => {
             out.push_str("fld(");
+            push_expr(out, arena, *base);
+            push_len_str(out, arena.text.resolve(*field));
+            out.push(')');
+        }
+        Expr::OptionalField { base, field } => {
+            out.push_str("ofld(");
             push_expr(out, arena, *base);
             push_len_str(out, arena.text.resolve(*field));
             out.push(')');
@@ -3599,6 +3938,19 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
             let _ = write!(out, "if(ct={}:", u8::from(is_comptime));
             push_expr(out, arena, *cond);
             push_stmts(out, arena, then_body);
+            push_stmts(out, arena, else_body);
+            out.push(')');
+        }
+        Stmt::With {
+            var,
+            init,
+            body,
+            else_body,
+        } => {
+            out.push_str("with(");
+            push_len_str(out, arena.text.resolve(*var));
+            push_expr(out, arena, *init);
+            push_stmts(out, arena, body);
             push_stmts(out, arena, else_body);
             out.push(')');
         }
@@ -3901,10 +4253,11 @@ fn compute_canonical_ast_sha256(
     for p in regions {
         let _ = write!(
             canonical,
-            "region_dir:var={}:cap={}:st={}:tmr={}:gpu={}:scr={}:",
+            "region_dir:var={}:cap={}:st={}:mono={}:tmr={}:gpu={}:scr={}:",
             u8::from(p.is_variant),
             p.capacity,
             u8::from(p.is_static),
+            u8::from(p.is_monotonic),
             u8::from(p.is_tmr),
             u8::from(p.is_gpu),
             u8::from(p.is_scrambled),
@@ -4784,6 +5137,228 @@ u32 AddOne(u32 a) requires(a < Limit) ensures(result > a) {
             base_hash,
             digest_of(&struct_changed),
             "changing struct field type must alter ast_sha256"
+        );
+    }
+
+    #[test]
+    fn splits_structural_effects_into_spawn_and_destroy_and_tracks_monotonic() {
+        let src = r#"
+namespace Effects.StructuralSplit;
+
+[Monotonic]
+region Events[64] {
+    u32 Code;
+}
+
+region Items[64] {
+    u32 Value;
+}
+
+Id<Items> SpawnOnly(Items items) {
+    return items.SpawnDefault();
+}
+
+void DestroyOnly(Items items, Id<Items> id) {
+    items.Destroy(id);
+}
+
+void SpawnAndDestroy(Items items) {
+    var id = items.SpawnDefault();
+    items.Destroy(id);
+}
+
+u32 ReadOnly(in Items items) {
+    u32 total = 0;
+    foreach (var e in items) {
+        total += e.Value;
+    }
+    return total;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("split.dk"));
+
+        assert!(dir.regions[dir.region_index["Events"]].is_monotonic);
+        assert!(!dir.regions[dir.region_index["Items"]].is_monotonic);
+
+        let spawn_fn = &dir.functions[dir.fn_index["SpawnOnly"]];
+        assert!(!spawn_fn.is_structurally_frozen("Items"));
+        assert!(spawn_fn.is_destroy_free("Items"));
+        assert!(spawn_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Items".to_string(),
+            column: "*".to_string(),
+            access: ColumnAccess::Spawn,
+        }));
+
+        let destroy_fn = &dir.functions[dir.fn_index["DestroyOnly"]];
+        assert!(!destroy_fn.is_structurally_frozen("Items"));
+        assert!(!destroy_fn.is_destroy_free("Items"));
+        assert!(destroy_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Items".to_string(),
+            column: "*".to_string(),
+            access: ColumnAccess::Destroy,
+        }));
+
+        let read_fn = &dir.functions[dir.fn_index["ReadOnly"]];
+        assert!(read_fn.is_structurally_frozen("Items"));
+        assert!(read_fn.is_destroy_free("Items"));
+
+        let skel = emit_context_skeleton(&module, &dir);
+        assert!(skel.contains("[Monotonic]\nregion Events[64]"));
+        assert!(skel.contains("mutates_layout(Items)"));
+        assert!(!skel.contains("mutates_layout(Items, Items)"));
+    }
+
+    #[test]
+    fn tracks_proven_id_index_with_and_optional_field_effects_and_races() {
+        let ok_src = r#"
+namespace Effects.ProvenAndWith;
+
+region Nodes[64] {
+    u32 Val;
+    u32 Out;
+}
+
+void CopyIndexed(Nodes nodes, ProvenId<Nodes> id) {
+    nodes[id].Out = nodes[id].Val;
+}
+
+void BumpIndexed(Nodes nodes, ProvenId<Nodes> id) {
+    nodes[id].Out += 1;
+}
+
+void CopyWith(Nodes nodes, Id<Nodes> id) {
+    with (var e = nodes.Get(id)) {
+        e.Out = e.Val;
+    }
+}
+
+u32 ReadOptField(in Nodes nodes, Id<Nodes> id) {
+    return nodes.Get(id)?.Val ?? 0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("proven.dk"));
+
+        let copy_idx = &dir.functions[dir.fn_index["CopyIndexed"]];
+        assert!(copy_idx.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "Val".to_string(),
+            access: ColumnAccess::Read,
+        }));
+        assert!(copy_idx.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "Out".to_string(),
+            access: ColumnAccess::Write,
+        }));
+
+        let bump_idx = &dir.functions[dir.fn_index["BumpIndexed"]];
+        assert!(bump_idx.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "Out".to_string(),
+            access: ColumnAccess::Read,
+        }));
+        assert!(bump_idx.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "Out".to_string(),
+            access: ColumnAccess::Write,
+        }));
+
+        let copy_with = &dir.functions[dir.fn_index["CopyWith"]];
+        assert!(copy_with.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "Val".to_string(),
+            access: ColumnAccess::Read,
+        }));
+        assert!(copy_with.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "Out".to_string(),
+            access: ColumnAccess::Write,
+        }));
+
+        let read_opt = &dir.functions[dir.fn_index["ReadOptField"]];
+        assert!(read_opt.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "Val".to_string(),
+            access: ColumnAccess::Read,
+        }));
+
+        let race_src = r#"
+namespace Effects.ProvenRace;
+
+region Nodes[64] {
+    u32 Out;
+}
+
+void WriteIndexed(Nodes nodes, ProvenId<Nodes> id) {
+    nodes[id].Out = 1;
+}
+
+u32 ReadOpt(in Nodes nodes, Id<Nodes> id) {
+    return nodes.Get(id)?.Out ?? 0;
+}
+
+void BadParallel(Nodes nodes, ProvenId<Nodes> pid, Id<Nodes> id) {
+    parallel {
+        WriteIndexed(nodes, pid);
+        ReadOpt(nodes, id);
+    }
+}
+"#;
+        let race_diags = check_src(race_src);
+        assert!(
+            race_diags.items().iter().any(|d| d.code == "DK-E501"),
+            "expected DK-E501 race between r[id].Out write and r.Get(id)?.Out read, got:\n{}",
+            race_diags.to_human("proven_race.dk")
+        );
+    }
+
+    #[test]
+    fn opaque_closure_call_fails_closed_for_destroy_free_on_non_monotonic_regions() {
+        let src = r#"
+namespace Effects.OpaqueClosure;
+
+region Nodes[64] {
+    u32 Value;
+}
+
+[Monotonic]
+region Events[64] {
+    u32 Code;
+}
+
+void RunWithCallback(Nodes nodes, Events events, fn(u32) -> void cb) {
+    cb(1);
+    Print(nodes.LiveCount + events.LiveCount);
+}
+
+void RunBuiltinOnly(in Nodes nodes) {
+    Print(nodes.LiveCount);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("closure_eff.dk"));
+
+        let cb_fn = &dir.functions[dir.fn_index["RunWithCallback"]];
+        assert!(
+            !cb_fn.is_destroy_free("Nodes"),
+            "opaque closure call must conservatively mark non-[Monotonic] region `Nodes` as potentially destroyed"
+        );
+        assert!(
+            cb_fn.is_destroy_free("Events"),
+            "[Monotonic] region `Events` remains destroy-free across opaque closure calls"
+        );
+
+        let builtin_fn = &dir.functions[dir.fn_index["RunBuiltinOnly"]];
+        assert!(
+            builtin_fn.is_destroy_free("Nodes"),
+            "known builtin `Print` must not taint `is_destroy_free`"
         );
     }
 }

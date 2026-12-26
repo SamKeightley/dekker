@@ -154,6 +154,9 @@ enum Ty {
     Id {
         region: String,
     },
+    ProvenId {
+        region: String,
+    },
     OwnedProto {
         region: String,
         proto: String,
@@ -204,6 +207,7 @@ impl Ty {
             Self::Arena => "Arena".into(),
             Self::TextId => "TextId".into(),
             Self::Id { region } => format!("Id<{region}>"),
+            Self::ProvenId { region } => format!("ProvenId<{region}>"),
             Self::OwnedProto {
                 region,
                 proto,
@@ -234,7 +238,7 @@ impl Ty {
         matches!(
             self,
             Self::Int { .. } | Self::IntLit | Self::Enum(_) | Self::TextId
-        ) || matches!(self, Self::Id { .. })
+        ) || matches!(self, Self::Id { .. } | Self::ProvenId { .. })
     }
 
     fn is_numeric(&self) -> bool {
@@ -332,9 +336,25 @@ fn is_proto_mismatch(expected: &Ty, found: &Ty) -> bool {
     }
 }
 
+fn is_proven_id_mismatch(expected: &Ty, found: &Ty) -> bool {
+    match (expected, found) {
+        (Ty::ProvenId { region: a }, Ty::Id { region: b }) => {
+            a.is_empty() || b.is_empty() || a == b
+        }
+        (Ty::Optional(a), Ty::Optional(b)) => is_proven_id_mismatch(a, b),
+        (Ty::Optional(a), b) => is_proven_id_mismatch(a, b),
+        (Ty::Result { ok: aok, err: aerr }, Ty::Result { ok: bok, err: berr }) => {
+            is_proven_id_mismatch(aok, bok) || is_proven_id_mismatch(aerr, berr)
+        }
+        _ => false,
+    }
+}
+
 fn mismatch_code(expected: &Ty, found: &Ty) -> &'static str {
     if is_proto_mismatch(expected, found) {
         "DK-E317"
+    } else if is_proven_id_mismatch(expected, found) {
+        "DK-E318"
     } else if is_unit_mismatch(expected, found) {
         "DK-E312"
     } else {
@@ -369,11 +389,22 @@ struct Checker<'a> {
     local_const_values: BTreeMap<StmtId, (ConstValue, TypeRef)>,
     expr_types: BTreeMap<ExprId, TypeRef>,
     resolved_struct_lits: BTreeMap<ExprId, String>,
+    fn_destroys: BTreeMap<String, BTreeSet<String>>,
+    impl_destroys: BTreeMap<(String, String), BTreeSet<String>>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum DestroyFnKey {
+    Free(String),
+    Impl(String, String),
+}
+
+type DestroyEdge = (DestroyFnKey, BTreeMap<String, String>);
 
 struct RegionInfo {
     columns: BTreeMap<String, Ty>,
     is_variant: bool,
+    is_monotonic: bool,
 }
 
 #[derive(Clone)]
@@ -388,6 +419,8 @@ struct Local {
 struct FnCtx<'a> {
     ret: Ty,
     scopes: Vec<BTreeMap<String, Local>>,
+    proven_handles: Vec<BTreeMap<String, String>>,
+    deferred_destroys: Vec<BTreeSet<String>>,
     loop_depth: u32,
     defer_base_loop_depth: Option<u32>,
     allow_interp_expr: Option<ExprId>,
@@ -397,6 +430,123 @@ struct FnCtx<'a> {
     _marker: std::marker::PhantomData<&'a ()>,
 }
 
+impl<'a> FnCtx<'a> {
+    fn new(ret: Ty, in_transition: bool, schema_bounds: BTreeMap<String, String>) -> Self {
+        Self {
+            ret,
+            scopes: vec![BTreeMap::new()],
+            proven_handles: vec![BTreeMap::new()],
+            deferred_destroys: vec![BTreeSet::new()],
+            loop_depth: 0,
+            defer_base_loop_depth: None,
+            allow_interp_expr: None,
+            in_parallel: false,
+            in_transition,
+            schema_bounds,
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(BTreeMap::new());
+        self.proven_handles.push(BTreeMap::new());
+        self.deferred_destroys.push(BTreeSet::new());
+    }
+
+    fn pop_scope(&mut self) -> BTreeSet<String> {
+        self.scopes.pop();
+        self.proven_handles.pop();
+        let defers = self.deferred_destroys.pop().unwrap_or_default();
+        for region in &defers {
+            self.invalidate_region(region);
+        }
+        defers
+    }
+
+    fn has_deferred_destroy(&self, region: &str) -> bool {
+        self.deferred_destroys
+            .iter()
+            .any(|frame| frame.contains(region))
+    }
+
+    fn mark_proven_in_current_scope(&mut self, handle: String, region: String) {
+        if let Some(top) = self.proven_handles.last_mut() {
+            top.insert(handle, region);
+        }
+    }
+
+    fn mark_proven_at_decl_scope(&mut self, handle: &str, region: String) {
+        for (idx, scope) in self.scopes.iter().enumerate().rev() {
+            if scope.contains_key(handle) {
+                self.proven_handles[idx].insert(handle.to_string(), region);
+                return;
+            }
+        }
+        self.mark_proven_in_current_scope(handle.to_string(), region);
+    }
+
+    fn clear_proven_handle(&mut self, handle: &str) {
+        let decl_idx = self
+            .scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, scope)| scope.contains_key(handle).then_some(idx))
+            .unwrap_or(0);
+        for scope in self.proven_handles.iter_mut().skip(decl_idx) {
+            scope.remove(handle);
+        }
+    }
+
+    fn invalidate_region(&mut self, region: &str) {
+        for scope in &mut self.proven_handles {
+            scope.retain(|_, r| r != region);
+        }
+    }
+
+    fn is_proven_handle(&self, handle: &str, region: &str) -> bool {
+        for (scope, proven) in self.scopes.iter().zip(self.proven_handles.iter()).rev() {
+            if proven.get(handle).is_some_and(|r| r == region) {
+                return true;
+            }
+            if scope.contains_key(handle) {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+fn intersect_proven_scopes(
+    a: &[BTreeMap<String, String>],
+    b: &[BTreeMap<String, String>],
+) -> Vec<BTreeMap<String, String>> {
+    a.iter()
+        .zip(b.iter())
+        .map(|(sa, sb)| {
+            let mut out = BTreeMap::new();
+            for (k, va) in sa {
+                if sb.get(k) == Some(va) {
+                    out.insert(k.clone(), va.clone());
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+fn intersect_proven_many(
+    states: &[Vec<BTreeMap<String, String>>],
+) -> Option<Vec<BTreeMap<String, String>>> {
+    let first = states.first()?.clone();
+    Some(
+        states
+            .iter()
+            .skip(1)
+            .fold(first, |acc, next| intersect_proven_scopes(&acc, next)),
+    )
+}
+
 fn contains_fn_ty(ty: &Ty) -> bool {
     match ty {
         Ty::Fn { .. } => true,
@@ -404,6 +554,36 @@ fn contains_fn_ty(ty: &Ty) -> bool {
         Ty::Result { ok, err } => contains_fn_ty(ok) || contains_fn_ty(err),
         _ => false,
     }
+}
+
+fn contains_proven_id_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::ProvenId { .. } => true,
+        Ty::Optional(inner) => contains_proven_id_ty(inner),
+        Ty::Result { ok, err } => contains_proven_id_ty(ok) || contains_proven_id_ty(err),
+        Ty::Fn { params, ret } => {
+            params.iter().any(contains_proven_id_ty) || contains_proven_id_ty(ret)
+        }
+        _ => false,
+    }
+}
+
+fn collect_proven_id_regions(ty: &Ty, out: &mut BTreeSet<String>) {
+    match ty {
+        Ty::ProvenId { region } if !region.is_empty() => {
+            out.insert(region.clone());
+        }
+        Ty::Optional(inner) => collect_proven_id_regions(inner, out),
+        Ty::Result { ok, err } => {
+            collect_proven_id_regions(ok, out);
+            collect_proven_id_regions(err, out);
+        }
+        _ => {}
+    }
+}
+
+fn is_builtin_fn_name(name: &str) -> bool {
+    AGENT_BUILTINS.iter().any(|(b, _, _)| *b == name)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -436,6 +616,8 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         local_const_values: BTreeMap::new(),
         expr_types: BTreeMap::new(),
         resolved_struct_lits: BTreeMap::new(),
+        fn_destroys: BTreeMap::new(),
+        impl_destroys: BTreeMap::new(),
     };
     cx.collect_decls();
     cx.check_type_aliases();
@@ -468,6 +650,16 @@ impl<'a> Checker<'a> {
             }
             self.check_unknown_type(&decl.ty, &BTreeSet::new());
             let ty = self.resolve_type(&decl.ty);
+            if contains_proven_id_ty(&ty) {
+                self.err(
+                    "DK-E318",
+                    format!(
+                        "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{}`); store `Id<R>` instead",
+                        decl.name
+                    ),
+                    decl.span,
+                );
+            }
             self.const_types.insert(decl.name.clone(), ty);
         }
         for (name, error) in evaluated.errors {
@@ -481,21 +673,11 @@ impl<'a> Checker<'a> {
         }
 
         let decls = self.module.consts.clone();
-        let mut ctx = FnCtx {
-            ret: Ty::Void,
-            scopes: vec![BTreeMap::new()],
-            loop_depth: 0,
-            defer_base_loop_depth: None,
-            allow_interp_expr: None,
-            in_parallel: false,
-            in_transition: false,
-            schema_bounds: BTreeMap::new(),
-            _marker: std::marker::PhantomData,
-        };
+        let mut ctx = FnCtx::new(Ty::Void, false, BTreeMap::new());
         for decl in &decls {
             let found = self.check_expr(&mut ctx, decl.init);
             let expected = self.resolve_type(&decl.ty);
-            if !self.compatible_expr(&expected, &found, decl.init) {
+            if !self.compatible_expr_in_ctx(&ctx, &expected, &found, decl.init) {
                 self.err(
                     "DK-E303",
                     format!(
@@ -811,6 +993,16 @@ impl<'a> Checker<'a> {
                         f.span,
                     );
                 }
+                if contains_proven_id_ty(&ty) {
+                    self.err(
+                        "DK-E318",
+                        format!(
+                            "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{}.{}`); store `Id<R>` instead",
+                            st.name, f.name
+                        ),
+                        f.span,
+                    );
+                }
                 if fields.insert(f.name.clone(), ty).is_some() {
                     self.err(
                         "DK-E211",
@@ -834,6 +1026,16 @@ impl<'a> Checker<'a> {
                             cty.display(),
                             schema.name,
                             c.name
+                        ),
+                        c.span,
+                    );
+                }
+                if contains_proven_id_ty(&cty) {
+                    self.err(
+                        "DK-E318",
+                        format!(
+                            "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{}.{}`); store `Id<R>` instead",
+                            schema.name, c.name
                         ),
                         c.span,
                     );
@@ -871,6 +1073,16 @@ impl<'a> Checker<'a> {
                             col.span,
                         );
                     }
+                    if contains_proven_id_ty(&cty) {
+                        self.err(
+                            "DK-E318",
+                            format!(
+                                "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{}.{}`); store `Id<R>` instead",
+                                region.name, col.name
+                            ),
+                            col.span,
+                        );
+                    }
                 }
                 self.collect_region_member(member, &mut columns, region.span);
             }
@@ -890,15 +1102,27 @@ impl<'a> Checker<'a> {
                                 col.span,
                             );
                         }
+                        if contains_proven_id_ty(&cty) {
+                            self.err(
+                                "DK-E318",
+                                format!(
+                                    "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{}.{}`); store `Id<R>` instead",
+                                    region.name, col.name
+                                ),
+                                col.span,
+                            );
+                        }
                     }
                     self.collect_region_member(member, &mut columns, case.span);
                 }
             }
+            let is_monotonic = region.attrs.iter().any(|a| a.name == "Monotonic");
             self.regions.insert(
                 region.name.clone(),
                 RegionInfo {
                     columns,
                     is_variant: region.is_variant,
+                    is_monotonic,
                 },
             );
         }
@@ -955,6 +1179,515 @@ impl<'a> Checker<'a> {
                 },
             );
         }
+
+        self.compute_fn_destroys();
+    }
+
+    fn compute_fn_destroys(&mut self) {
+        let mut destroys: BTreeMap<DestroyFnKey, BTreeSet<String>> = BTreeMap::new();
+        let mut all_edges: BTreeMap<DestroyFnKey, Vec<DestroyEdge>> = BTreeMap::new();
+
+        for func in &self.module.functions {
+            let key = DestroyFnKey::Free(func.name.clone());
+            let mut var_regions = vec![BTreeMap::new()];
+            for p in &func.params {
+                if let Some(reg) = self.resolve_region_name_from_type_ref(&p.ty) {
+                    var_regions[0].insert(p.name.clone(), reg);
+                }
+            }
+            let mut direct = BTreeSet::new();
+            let mut edges = Vec::new();
+            if let FnBody::Block(stmts) = &func.body {
+                self.scan_stmts_destroys(stmts, &mut var_regions, &mut direct, &mut edges);
+            }
+            if !direct.is_empty() {
+                destroys.insert(key.clone(), direct);
+            }
+            if !edges.is_empty() {
+                all_edges.insert(key, edges);
+            }
+        }
+
+        for pipe in &self.module.pipelines {
+            let key = DestroyFnKey::Free(pipe.name.clone());
+            let mut var_regions = vec![BTreeMap::new()];
+            for p in &pipe.params {
+                if let Some(reg) = self.resolve_region_name_from_type_ref(&p.ty) {
+                    var_regions[0].insert(p.name.clone(), reg);
+                }
+            }
+            let mut direct = BTreeSet::new();
+            let mut edges = Vec::new();
+            self.scan_stmts_destroys(&pipe.steps, &mut var_regions, &mut direct, &mut edges);
+            if !direct.is_empty() {
+                destroys.insert(key.clone(), direct);
+            }
+            if !edges.is_empty() {
+                all_edges.insert(key, edges);
+            }
+        }
+
+        for imp in &self.module.implements {
+            for method in &imp.methods {
+                let key = DestroyFnKey::Impl(imp.target_ty.clone(), method.name.clone());
+                let mut var_regions = vec![BTreeMap::new()];
+                var_regions[0].insert("self".to_string(), imp.target_ty.clone());
+                for p in &method.params {
+                    if let Some(reg) = self.resolve_region_name_from_type_ref(&p.ty) {
+                        var_regions[0].insert(p.name.clone(), reg);
+                    }
+                }
+                let mut direct = BTreeSet::new();
+                let mut edges = Vec::new();
+                if let FnBody::Block(stmts) = &method.body {
+                    self.scan_stmts_destroys(stmts, &mut var_regions, &mut direct, &mut edges);
+                }
+                if !direct.is_empty() {
+                    destroys.insert(key.clone(), direct);
+                }
+                if !edges.is_empty() {
+                    all_edges.insert(key, edges);
+                }
+            }
+        }
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (caller, edges) in &all_edges {
+                for (callee, remap) in edges {
+                    if let Some(callee_set) = destroys.get(callee).cloned() {
+                        let entry = destroys.entry(caller.clone()).or_default();
+                        for reg in callee_set {
+                            let mapped = remap.get(&reg).cloned().unwrap_or(reg);
+                            if entry.insert(mapped) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (key, set) in destroys {
+            if set.is_empty() {
+                continue;
+            }
+            match key {
+                DestroyFnKey::Free(name) => {
+                    self.fn_destroys.insert(name, set);
+                }
+                DestroyFnKey::Impl(target, method) => {
+                    self.impl_destroys.insert((target, method), set);
+                }
+            }
+        }
+    }
+
+    fn resolve_region_name_from_type_ref(&self, ty: &TypeRef) -> Option<String> {
+        if ty.optional || ty.error_ty.is_some() {
+            return None;
+        }
+        let unwrapped = unwrap_alias_type_ref(ty, &self.type_aliases);
+        if unwrapped.optional || unwrapped.error_ty.is_some() {
+            return None;
+        }
+        let name = unwrapped.name.as_str();
+        if self.regions.contains_key(name) {
+            return Some(name.to_string());
+        }
+        if !is_builtin_type_name(name)
+            && !self.enums.contains(name)
+            && !self.structs.contains_key(name)
+            && !name.ends_with("Tag")
+        {
+            return Some(name.to_string());
+        }
+        None
+    }
+
+    fn lookup_var_region(var_regions: &[BTreeMap<String, String>], name: &str) -> Option<String> {
+        for scope in var_regions.iter().rev() {
+            if let Some(r) = scope.get(name) {
+                return Some(r.clone());
+            }
+        }
+        None
+    }
+
+    fn resolve_expr_region(
+        &self,
+        mut expr: ExprId,
+        var_regions: &[BTreeMap<String, String>],
+    ) -> Option<String> {
+        while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
+            expr = *inner;
+        }
+        match self.module.arena.expr(expr) {
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                Self::lookup_var_region(var_regions, name)
+                    .or_else(|| self.regions.contains_key(name).then(|| name.to_string()))
+            }
+            Expr::Call { callee, .. } => {
+                if let Expr::Field { base, field } = self.module.arena.expr(*callee) {
+                    if self.module.arena.text.resolve(*field) == "Init" {
+                        if let Expr::Ident(sym) = self.module.arena.expr(*base) {
+                            let name = self.module.arena.text.resolve(*sym);
+                            if self.regions.contains_key(name) {
+                                return Some(name.to_string());
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn scan_stmts_destroys(
+        &self,
+        stmts: &[StmtId],
+        var_regions: &mut Vec<BTreeMap<String, String>>,
+        direct: &mut BTreeSet<String>,
+        edges: &mut Vec<DestroyEdge>,
+    ) {
+        var_regions.push(BTreeMap::new());
+        for &sid in stmts {
+            self.scan_stmt_destroys(sid, var_regions, direct, edges);
+        }
+        var_regions.pop();
+    }
+
+    fn scan_stmt_destroys(
+        &self,
+        sid: StmtId,
+        var_regions: &mut Vec<BTreeMap<String, String>>,
+        direct: &mut BTreeSet<String>,
+        edges: &mut Vec<DestroyEdge>,
+    ) {
+        match self.module.arena.stmt(sid) {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                self.scan_expr_destroys(*init, var_regions, direct, edges);
+                let vname = self.module.arena.text.resolve(*name).to_string();
+                let reg = ty
+                    .as_ref()
+                    .and_then(|tr| self.resolve_region_name_from_type_ref(tr))
+                    .or_else(|| self.resolve_expr_region(*init, var_regions));
+                if let Some(r) = reg {
+                    if let Some(top) = var_regions.last_mut() {
+                        top.insert(vname, r);
+                    }
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.scan_expr_destroys(*target, var_regions, direct, edges);
+                self.scan_expr_destroys(*value, var_regions, direct, edges);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                self.scan_expr_destroys(*e, var_regions, direct, edges);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                self.scan_expr_destroys(*cond, var_regions, direct, edges);
+                self.scan_stmts_destroys(then_body, var_regions, direct, edges);
+                self.scan_stmts_destroys(else_body, var_regions, direct, edges);
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                self.scan_expr_destroys(*init, var_regions, direct, edges);
+                self.scan_stmts_destroys(body, var_regions, direct, edges);
+                self.scan_stmts_destroys(else_body, var_regions, direct, edges);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.scan_expr_destroys(*scrutinee, var_regions, direct, edges);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = &arm.pattern {
+                        self.scan_expr_destroys(*pe, var_regions, direct, edges);
+                    }
+                    self.scan_stmts_destroys(&arm.body, var_regions, direct, edges);
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.scan_expr_destroys(*cond, var_regions, direct, edges);
+                self.scan_stmts_destroys(body, var_regions, direct, edges);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                var_regions.push(BTreeMap::new());
+                if let Some(i) = init {
+                    self.scan_stmt_destroys(*i, var_regions, direct, edges);
+                }
+                if let Some(c) = cond {
+                    self.scan_expr_destroys(*c, var_regions, direct, edges);
+                }
+                if let Some(s) = step {
+                    self.scan_stmt_destroys(*s, var_regions, direct, edges);
+                }
+                self.scan_stmts_destroys(body, var_regions, direct, edges);
+                var_regions.pop();
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                self.scan_expr_destroys(*start, var_regions, direct, edges);
+                self.scan_expr_destroys(*end, var_regions, direct, edges);
+                self.scan_stmts_destroys(body, var_regions, direct, edges);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                self.scan_stmts_destroys(body, var_regions, direct, edges);
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            } => {
+                self.scan_expr_destroys(*region_expr, var_regions, direct, edges);
+                self.scan_stmts_destroys(body, var_regions, direct, edges);
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+        }
+    }
+
+    fn scan_expr_destroys(
+        &self,
+        eid: ExprId,
+        var_regions: &mut Vec<BTreeMap<String, String>>,
+        direct: &mut BTreeSet<String>,
+        edges: &mut Vec<DestroyEdge>,
+    ) {
+        match self.module.arena.expr(eid) {
+            Expr::Call { callee, args } => {
+                for &a in args {
+                    self.scan_expr_destroys(a, var_regions, direct, edges);
+                }
+                match self.module.arena.expr(*callee) {
+                    Expr::Field { base, field } => {
+                        self.scan_expr_destroys(*base, var_regions, direct, edges);
+                        let method = self.module.arena.text.resolve(*field);
+                        if let Some(reg) = self.resolve_expr_region(*base, var_regions) {
+                            if method == "Destroy" {
+                                direct.insert(reg);
+                            } else {
+                                edges.push((
+                                    DestroyFnKey::Impl(reg, method.to_string()),
+                                    BTreeMap::new(),
+                                ));
+                            }
+                        }
+                    }
+                    Expr::Ident(sym) => {
+                        let fname = self.module.arena.text.resolve(*sym);
+                        if let Some(sig) = self
+                            .functions
+                            .get(fname)
+                            .or_else(|| self.pipelines.get(fname))
+                        {
+                            let mut remap = BTreeMap::new();
+                            for (i, &arg) in args.iter().enumerate() {
+                                if let Some((_, Ty::Region(preg), _)) = sig.params.get(i) {
+                                    if let Some(areg) = self.resolve_expr_region(arg, var_regions) {
+                                        if preg != &areg {
+                                            remap.insert(preg.clone(), areg);
+                                        }
+                                    }
+                                }
+                            }
+                            edges.push((DestroyFnKey::Free(fname.to_string()), remap));
+                        } else if !is_builtin_fn_name(fname) {
+                            // Opaque closure variable call: fail closed across all non-[Monotonic] regions.
+                            for (rname, info) in &self.regions {
+                                if !info.is_monotonic {
+                                    direct.insert(rname.clone());
+                                }
+                            }
+                            for scope in var_regions.iter() {
+                                for reg in scope.values() {
+                                    if !self.regions.get(reg).is_some_and(|r| r.is_monotonic) {
+                                        direct.insert(reg.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Expr::GenericInst { name: sym, .. } => {
+                        let fname = self.module.arena.text.resolve(*sym);
+                        if let Some(sig) = self
+                            .functions
+                            .get(fname)
+                            .or_else(|| self.pipelines.get(fname))
+                        {
+                            let mut remap = BTreeMap::new();
+                            for (i, &arg) in args.iter().enumerate() {
+                                if let Some((_, Ty::Region(preg), _)) = sig.params.get(i) {
+                                    if let Some(areg) = self.resolve_expr_region(arg, var_regions) {
+                                        if preg != &areg {
+                                            remap.insert(preg.clone(), areg);
+                                        }
+                                    }
+                                }
+                            }
+                            edges.push((DestroyFnKey::Free(fname.to_string()), remap));
+                        }
+                    }
+                    _ => self.scan_expr_destroys(*callee, var_regions, direct, edges),
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::Grouped(base)
+            | Expr::Unary { rhs: base, .. }
+            | Expr::Try(base)
+            | Expr::OkVal(Some(base))
+            | Expr::ErrVal(base)
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            }
+            | Expr::NumericConversion { receiver: base, .. } => {
+                self.scan_expr_destroys(*base, var_regions, direct, edges);
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::BitIndex {
+                base: lhs,
+                bit: rhs,
+            } => {
+                self.scan_expr_destroys(*lhs, var_regions, direct, edges);
+                self.scan_expr_destroys(*rhs, var_regions, direct, edges);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.scan_expr_destroys(*base, var_regions, direct, edges);
+                self.scan_expr_destroys(*hi, var_regions, direct, edges);
+                self.scan_expr_destroys(*lo, var_regions, direct, edges);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, v) in fields {
+                    self.scan_expr_destroys(v, var_regions, direct, edges);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.scan_expr_destroys(*scrutinee, var_regions, direct, edges);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = &arm.pattern {
+                        self.scan_expr_destroys(*pe, var_regions, direct, edges);
+                    }
+                    self.scan_expr_destroys(arm.value, var_regions, direct, edges);
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(e) = p {
+                        self.scan_expr_destroys(*e, var_regions, direct, edges);
+                    }
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.scan_expr_destroys(*source, var_regions, direct, edges);
+                for s in stages {
+                    self.scan_expr_destroys(s.lambda_body, var_regions, direct, edges);
+                }
+            }
+            Expr::Lambda { params, body } => {
+                var_regions.push(BTreeMap::new());
+                for lp in params {
+                    if let Some(tr) = &lp.ty {
+                        if let Some(r) = self.resolve_region_name_from_type_ref(tr) {
+                            let pname = self.module.arena.text.resolve(lp.name).to_string();
+                            var_regions.last_mut().unwrap().insert(pname, r);
+                        }
+                    }
+                }
+                match body {
+                    LambdaBody::Expr(e) => {
+                        self.scan_expr_destroys(*e, var_regions, direct, edges);
+                    }
+                    LambdaBody::Block(stmts) => {
+                        self.scan_stmts_destroys(stmts, var_regions, direct, edges);
+                    }
+                }
+                var_regions.pop();
+            }
+            Expr::IntLit(_)
+            | Expr::FloatLit(_)
+            | Expr::StrLit(_)
+            | Expr::CharLit(_, _)
+            | Expr::BoolLit(_)
+            | Expr::NoneLit
+            | Expr::Ident(_)
+            | Expr::GenericInst { .. }
+            | Expr::OutVar(_)
+            | Expr::OkVal(None) => {}
+        }
+    }
+
+    fn var_regions_from_ctx(ctx: &FnCtx<'_>) -> Vec<BTreeMap<String, String>> {
+        ctx.scopes
+            .iter()
+            .map(|scope| {
+                let mut m = BTreeMap::new();
+                for (name, local) in scope {
+                    if let Ty::Region(reg) = &local.ty {
+                        m.insert(name.clone(), reg.clone());
+                    }
+                }
+                m
+            })
+            .collect()
+    }
+
+    fn expand_destroy_edges(
+        &self,
+        mut direct: BTreeSet<String>,
+        edges: &[DestroyEdge],
+    ) -> BTreeSet<String> {
+        for (callee, remap) in edges {
+            let set_opt = match callee {
+                DestroyFnKey::Free(name) => self.fn_destroys.get(name),
+                DestroyFnKey::Impl(target, method) => {
+                    self.impl_destroys.get(&(target.clone(), method.clone()))
+                }
+            };
+            if let Some(set) = set_opt {
+                for reg in set {
+                    let mapped = remap.get(reg).cloned().unwrap_or_else(|| reg.clone());
+                    direct.insert(mapped);
+                }
+            }
+        }
+        direct
+    }
+
+    fn stmts_destroyed_regions(&self, ctx: &FnCtx<'_>, stmts: &[StmtId]) -> BTreeSet<String> {
+        let mut var_regions = Self::var_regions_from_ctx(ctx);
+        let mut direct = BTreeSet::new();
+        let mut edges = Vec::new();
+        self.scan_stmts_destroys(stmts, &mut var_regions, &mut direct, &mut edges);
+        self.expand_destroy_edges(direct, &edges)
+    }
+
+    fn expr_destroyed_regions(&self, ctx: &FnCtx<'_>, expr: ExprId) -> BTreeSet<String> {
+        let mut var_regions = Self::var_regions_from_ctx(ctx);
+        let mut direct = BTreeSet::new();
+        let mut edges = Vec::new();
+        self.scan_expr_destroys(expr, &mut var_regions, &mut direct, &mut edges);
+        self.expand_destroy_edges(direct, &edges)
+    }
+
+    fn stmt_destroyed_regions(&self, ctx: &FnCtx<'_>, stmt: StmtId) -> BTreeSet<String> {
+        let mut var_regions = Self::var_regions_from_ctx(ctx);
+        let mut direct = BTreeSet::new();
+        let mut edges = Vec::new();
+        self.scan_stmt_destroys(stmt, &mut var_regions, &mut direct, &mut edges);
+        self.expand_destroy_edges(direct, &edges)
     }
 
     fn collect_region_member(
@@ -1122,6 +1855,25 @@ impl<'a> Checker<'a> {
                     .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
                 Ty::Id { region: resolved_r }
             }
+            "ProvenId" => {
+                let raw_r = ty.unit.as_deref().unwrap_or("").trim();
+                if raw_r.contains(',') {
+                    self.err(
+                        "DK-E317",
+                        format!(
+                            "protocol typestate requires `OwnedId<Region, Proto.State>`, not `{}`",
+                            ty.format_dekker()
+                        ),
+                        ty.span,
+                    );
+                    return Ty::Unknown;
+                }
+                let resolved_r = self
+                    .type_aliases
+                    .get(raw_r)
+                    .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
+                Ty::ProvenId { region: resolved_r }
+            }
             "OwnedId" => {
                 if let Some((raw_r, proto, state)) = ty.split_owned_protocol() {
                     let resolved_r = self
@@ -1251,7 +2003,7 @@ impl<'a> Checker<'a> {
                 format!("replace `{name}` with a declared type such as `u64`"),
             );
         }
-        if matches!(name, "Id" | "OwnedId" | "SliceRange") {
+        if matches!(name, "Id" | "ProvenId" | "OwnedId" | "SliceRange") {
             if name == "OwnedId" {
                 if let Some((raw_r, _proto, _state)) = ty.split_owned_protocol() {
                     let resolved = self
@@ -1294,7 +2046,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             } else if let Some(region) = &ty.unit {
-                if name == "Id" && region.contains(',') {
+                if matches!(name, "Id" | "ProvenId") && region.contains(',') {
                     self.err(
                         "DK-E317",
                         format!(
@@ -1430,17 +2182,7 @@ impl<'a> Checker<'a> {
     fn check_pipelines(&mut self) {
         let pipes = self.module.pipelines.clone();
         for pipe in &pipes {
-            let mut ctx = FnCtx {
-                ret: Ty::Void,
-                scopes: vec![BTreeMap::new()],
-                loop_depth: 0,
-                defer_base_loop_depth: None,
-                allow_interp_expr: None,
-                in_parallel: false,
-                in_transition: false,
-                schema_bounds: BTreeMap::new(),
-                _marker: std::marker::PhantomData,
-            };
+            let mut ctx = FnCtx::new(Ty::Void, false, BTreeMap::new());
             for p in &pipe.params {
                 self.bind_param(&mut ctx, p);
             }
@@ -1461,22 +2203,15 @@ impl<'a> Checker<'a> {
                 func.ret_ty.span,
             );
         }
-        let mut ctx = FnCtx {
-            ret: ret_ty,
-            scopes: vec![BTreeMap::new()],
-            loop_depth: 0,
-            defer_base_loop_depth: None,
-            allow_interp_expr: None,
-            in_parallel: false,
-            in_transition: func.attrs.iter().any(|a| a.name == "Transition"),
-            schema_bounds: func
-                .where_preds
+        let mut ctx = FnCtx::new(
+            ret_ty,
+            func.attrs.iter().any(|a| a.name == "Transition"),
+            func.where_preds
                 .iter()
                 .filter(|p| p.is_has)
                 .map(|p| (p.param.clone(), p.target.clone()))
                 .collect(),
-            _marker: std::marker::PhantomData,
-        };
+        );
         if let Some(target) = implement_self {
             ctx.scopes[0].insert(
                 "self".into(),
@@ -1519,6 +2254,11 @@ impl<'a> Checker<'a> {
     fn bind_param(&mut self, ctx: &mut FnCtx<'_>, p: &dekker_front::ast::ParamDecl) {
         let ty = self.resolve_type(&p.ty);
         let mutable_region = !matches!(p.mode, ParamMode::In);
+        if let Ty::ProvenId { region } = &ty {
+            if !region.is_empty() {
+                ctx.proven_handles[0].insert(p.name.clone(), region.clone());
+            }
+        }
         ctx.scopes[0].insert(
             p.name.clone(),
             Local {
@@ -1532,11 +2272,11 @@ impl<'a> Checker<'a> {
     }
 
     fn check_stmts(&mut self, ctx: &mut FnCtx<'_>, stmts: &[StmtId]) {
-        ctx.scopes.push(BTreeMap::new());
+        ctx.push_scope();
         for &sid in stmts {
             self.check_stmt(ctx, sid);
         }
-        ctx.scopes.pop();
+        ctx.pop_scope();
     }
 
     fn check_stmt(&mut self, ctx: &mut FnCtx<'_>, sid: StmtId) {
@@ -1585,9 +2325,15 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if let Some(decl) = &declared {
-                    if !self.compatible_expr(decl, &init_ty, init) {
+                    if !self.compatible_expr_in_ctx(ctx, decl, &init_ty, init) {
+                        let code = self.mismatch_code_expr(ctx, decl, &init_ty, init);
+                        let repair = if code == "DK-E318" {
+                            type_repair("DK-E318", "")
+                        } else {
+                            format!("{} {vname} = {};", decl.display(), default_literal(decl))
+                        };
                         self.err_fix(
-                            mismatch_code(decl, &init_ty),
+                            code,
                             format!(
                                 "cannot initialize `{vname}` of type `{}` with value of type `{}`",
                                 decl.display(),
@@ -1599,10 +2345,11 @@ impl<'a> Checker<'a> {
                                 decl.display(),
                                 conversion_guidance(decl)
                             ),
-                            format!("{} {vname} = {};", decl.display(), default_literal(decl)),
+                            repair,
                         );
                     }
                 }
+                let init_was_unknown = matches!(init_ty, Ty::Unknown);
                 let bind_ty = declared.unwrap_or(init_ty);
                 if !matches!(bind_ty, Ty::Fn { .. }) && contains_fn_ty(&bind_ty) {
                     self.err(
@@ -1614,8 +2361,25 @@ impl<'a> Checker<'a> {
                         span,
                     );
                 }
+                let proven_region = match &bind_ty {
+                    Ty::ProvenId { region } if !region.is_empty() => {
+                        if self.expr_is_proven_for_region(ctx, init, region) || init_was_unknown {
+                            Some(region.clone())
+                        } else {
+                            None
+                        }
+                    }
+                    Ty::Id { region } | Ty::OwnedProto { region, .. } if !region.is_empty() => {
+                        if self.expr_is_proven_for_region(ctx, init, region) {
+                            Some(region.clone())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
                 ctx.scopes.last_mut().unwrap().insert(
-                    vname,
+                    vname.clone(),
                     Local {
                         ty: bind_ty,
                         mode: ParamMode::Default,
@@ -1624,14 +2388,48 @@ impl<'a> Checker<'a> {
                         const_value: None,
                     },
                 );
+                if let Some(reg) = proven_region {
+                    ctx.mark_proven_in_current_scope(vname, reg);
+                }
             }
             Stmt::Assign { target, op, value } => {
+                let lvalue_index = extract_region_index_in_lvalue(self.module, target);
                 let lty = self.check_expr(ctx, target);
+                let lvalue_region_proven = lvalue_index.and_then(|(base, bit, idx_span)| {
+                    let var_regions = Self::var_regions_from_ctx(ctx);
+                    let region = self.resolve_expr_region(base, &var_regions)?;
+                    let proven_before = self.expr_is_proven_for_region(ctx, bit, &region);
+                    Some((base, bit, idx_span, region, proven_before))
+                });
                 let rty = if matches!(op, AssignOp::Assign) {
                     self.check_expr_expected(ctx, value, Some(&lty))
                 } else {
                     self.check_expr(ctx, value)
                 };
+                if let Some((base, bit, idx_span, region, true)) = lvalue_region_proven {
+                    let value_destroys = self.expr_destroyed_regions(ctx, value);
+                    let region_monotonic = self
+                        .regions
+                        .get(&region)
+                        .is_some_and(|info| info.is_monotonic);
+                    if (!region_monotonic && value_destroys.contains(&region))
+                        || !self.expr_is_proven_for_region(ctx, bit, &region)
+                    {
+                        let hlabel = expr_label(self.module, bit);
+                        let rlabel = expr_label(self.module, base);
+                        self.err_fix(
+                            "DK-E318",
+                            format!(
+                                "assignment value invalidates handle `{hlabel}` before write to `{rlabel}[{hlabel}]` on region `{region}`"
+                            ),
+                            idx_span,
+                            "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`",
+                            format!(
+                                "evaluate the value before indexing `{rlabel}[{hlabel}]`, then revalidate `{hlabel}`"
+                            ),
+                        );
+                    }
+                }
                 if contains_fn_ty(&lty) || contains_fn_ty(&rty) {
                     self.err(
                         "DK-E303",
@@ -1654,9 +2452,17 @@ impl<'a> Checker<'a> {
                         format!("{target_name} = {};", default_literal(&lty)),
                     );
                 }
-                if matches!(op, AssignOp::Assign) && !self.compatible_expr(&lty, &rty, value) {
+                if matches!(op, AssignOp::Assign)
+                    && !self.compatible_expr_in_ctx(ctx, &lty, &rty, value)
+                {
+                    let code = self.mismatch_code_expr(ctx, &lty, &rty, value);
+                    let repair = if code == "DK-E318" {
+                        type_repair("DK-E318", "")
+                    } else {
+                        format!("{target_name} = {};", default_literal(&lty))
+                    };
                     self.err_fix(
-                        mismatch_code(&lty, &rty),
+                        code,
                         format!(
                             "cannot assign `{target_name}` of type `{}` with value of type `{}`",
                             lty.display(),
@@ -1668,8 +2474,32 @@ impl<'a> Checker<'a> {
                             lty.display(),
                             conversion_guidance(&lty)
                         ),
-                        format!("{target_name} = {};", default_literal(&lty)),
+                        repair,
                     );
+                }
+                if matches!(op, AssignOp::Assign) {
+                    let mut unwrapped_target = target;
+                    while let Expr::Grouped(inner) = self.module.arena.expr(unwrapped_target) {
+                        unwrapped_target = *inner;
+                    }
+                    if let Expr::Ident(sym) = self.module.arena.expr(unwrapped_target) {
+                        let tname = self.module.arena.text.resolve(*sym).to_string();
+                        let new_proven = match &lty {
+                            Ty::Id { region }
+                            | Ty::ProvenId { region }
+                            | Ty::OwnedProto { region, .. }
+                                if !region.is_empty()
+                                    && self.expr_is_proven_for_region(ctx, value, region) =>
+                            {
+                                Some(region.clone())
+                            }
+                            _ => None,
+                        };
+                        ctx.clear_proven_handle(&tname);
+                        if let Some(reg) = new_proven {
+                            ctx.mark_proven_at_decl_scope(&tname, reg);
+                        }
+                    }
                 }
                 if !matches!(op, AssignOp::Assign) {
                     if matches!(op, AssignOp::MulAssign | AssignOp::DivAssign)
@@ -1708,7 +2538,7 @@ impl<'a> Checker<'a> {
                                 value_span,
                             );
                         }
-                    } else if !self.compatible_operands(&lty, &rty, target, value) {
+                    } else if !self.compatible_operands_in_ctx(ctx, &lty, &rty, target, value) {
                         self.err_fix(
                             mismatch_code(&lty, &rty),
                             format!(
@@ -1782,9 +2612,9 @@ impl<'a> Checker<'a> {
                 let neg_wire_decode =
                     extract_negated_wire_try_decode(self.module, &self.wire_structs, cond);
                 if let Some((wire_ty, out_var)) = neg_wire_decode {
-                    ctx.scopes.push(BTreeMap::new());
+                    ctx.push_scope();
                     let cty = self.check_expr(ctx, cond);
-                    ctx.scopes.pop();
+                    ctx.pop_scope();
                     if !matches!(cty, Ty::Bool | Ty::Unknown) {
                         self.err_fix(
                             "DK-E303",
@@ -1794,11 +2624,15 @@ impl<'a> Checker<'a> {
                             "if (value != 0) { ... }",
                         );
                     }
-                    ctx.scopes.push(BTreeMap::new());
+                    let before_if = ctx.proven_handles.clone();
+                    ctx.push_scope();
                     for &sid in &then_body {
                         self.check_stmt(ctx, sid);
                     }
-                    ctx.scopes.pop();
+                    ctx.pop_scope();
+                    let after_then = ctx.proven_handles.clone();
+                    let then_exits =
+                        block_returns(&then_body, self.module, &self.comptime_branches);
                     let wire_local = Local {
                         ty: Ty::Struct(wire_ty),
                         mode: ParamMode::Default,
@@ -1806,21 +2640,40 @@ impl<'a> Checker<'a> {
                         is_constant: false,
                         const_value: None,
                     };
-                    if block_returns(&then_body, self.module, &self.comptime_branches) {
+                    if then_exits {
                         ctx.scopes
                             .last_mut()
                             .unwrap()
                             .insert(out_var.clone(), wire_local.clone());
                     }
-                    ctx.scopes.push(BTreeMap::new());
+                    ctx.proven_handles = before_if.clone();
+                    ctx.push_scope();
                     ctx.scopes.last_mut().unwrap().insert(out_var, wire_local);
                     for &sid in &else_body {
                         self.check_stmt(ctx, sid);
                     }
-                    ctx.scopes.pop();
+                    ctx.pop_scope();
+                    let after_else = ctx.proven_handles.clone();
+                    let else_exits = !else_body.is_empty()
+                        && block_returns(&else_body, self.module, &self.comptime_branches);
+                    Self::join_if_proven(
+                        ctx,
+                        &before_if,
+                        &after_then,
+                        &after_else,
+                        then_exits,
+                        else_exits,
+                        &[],
+                        &[],
+                    );
                 } else if has_wire_decode {
-                    ctx.scopes.push(BTreeMap::new());
+                    let try_get_then = extract_try_get_handles(self.module, cond, true);
+                    let try_get_else = extract_try_get_handles(self.module, cond, false);
+                    ctx.push_scope();
                     let cty = self.check_expr(ctx, cond);
+                    let cond_destroys = self.expr_destroyed_regions(ctx, cond);
+                    let cond_mutated = self.expr_reassigned_handles(ctx, cond);
+                    let before_if = ctx.proven_handles[..ctx.proven_handles.len() - 1].to_vec();
                     if !matches!(cty, Ty::Bool | Ty::Unknown) {
                         self.err_fix(
                             "DK-E303",
@@ -1831,16 +2684,49 @@ impl<'a> Checker<'a> {
                         );
                     }
                     self.bind_try_get_cursors(ctx, cond, true);
+                    self.mark_try_get_proven_handles(
+                        ctx,
+                        &try_get_then,
+                        &cond_destroys,
+                        &cond_mutated,
+                    );
                     for &sid in &then_body {
                         self.check_stmt(ctx, sid);
                     }
-                    ctx.scopes.pop();
-                    ctx.scopes.push(BTreeMap::new());
+                    let mut survived_then = self.collect_survived_proven(ctx, &try_get_then);
+                    let then_defers = ctx.pop_scope();
+                    survived_then.retain(|(_, reg)| !then_defers.contains(reg));
+                    let after_then = ctx.proven_handles.clone();
+                    let then_exits =
+                        block_returns(&then_body, self.module, &self.comptime_branches);
+                    ctx.proven_handles = before_if.clone();
+                    ctx.push_scope();
                     self.bind_try_get_cursors(ctx, cond, false);
+                    self.mark_try_get_proven_handles(
+                        ctx,
+                        &try_get_else,
+                        &cond_destroys,
+                        &cond_mutated,
+                    );
                     for &sid in &else_body {
                         self.check_stmt(ctx, sid);
                     }
-                    ctx.scopes.pop();
+                    let mut survived_else = self.collect_survived_proven(ctx, &try_get_else);
+                    let else_defers = ctx.pop_scope();
+                    survived_else.retain(|(_, reg)| !else_defers.contains(reg));
+                    let after_else = ctx.proven_handles.clone();
+                    let else_exits = !else_body.is_empty()
+                        && block_returns(&else_body, self.module, &self.comptime_branches);
+                    Self::join_if_proven(
+                        ctx,
+                        &before_if,
+                        &after_then,
+                        &after_else,
+                        then_exits,
+                        else_exits,
+                        &survived_then,
+                        &survived_else,
+                    );
                 } else {
                     let cty = self.check_expr(ctx, cond);
                     if !matches!(cty, Ty::Bool | Ty::Unknown) {
@@ -1852,14 +2738,31 @@ impl<'a> Checker<'a> {
                             "if (value != 0) { ... }",
                         );
                     }
-                    ctx.scopes.push(BTreeMap::new());
+                    let cond_destroys = self.expr_destroyed_regions(ctx, cond);
+                    let cond_mutated = self.expr_reassigned_handles(ctx, cond);
+                    let before_if = ctx.proven_handles.clone();
+                    let try_get_then = extract_try_get_handles(self.module, cond, true);
+                    let try_get_else = extract_try_get_handles(self.module, cond, false);
+
+                    ctx.push_scope();
                     self.bind_try_get_cursors(ctx, cond, true);
+                    self.mark_try_get_proven_handles(
+                        ctx,
+                        &try_get_then,
+                        &cond_destroys,
+                        &cond_mutated,
+                    );
                     for &sid in &then_body {
                         self.check_stmt(ctx, sid);
                     }
-                    ctx.scopes.pop();
+                    let mut survived_then = self.collect_survived_proven(ctx, &try_get_then);
+                    let then_defers = ctx.pop_scope();
+                    survived_then.retain(|(_, reg)| !then_defers.contains(reg));
+                    let after_then = ctx.proven_handles.clone();
+                    let then_exits =
+                        block_returns(&then_body, self.module, &self.comptime_branches);
                     if let Some((region_var, out_var, true)) = extract_try_get(self.module, cond) {
-                        if block_returns(&then_body, self.module, &self.comptime_branches) {
+                        if then_exits {
                             if let Some(local) = self.lookup(ctx, &region_var) {
                                 if let Ty::Region(region) = local.ty {
                                     ctx.scopes.last_mut().unwrap().insert(
@@ -1876,29 +2779,169 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    ctx.scopes.push(BTreeMap::new());
+
+                    ctx.proven_handles = before_if.clone();
+                    ctx.push_scope();
                     self.bind_try_get_cursors(ctx, cond, false);
+                    self.mark_try_get_proven_handles(
+                        ctx,
+                        &try_get_else,
+                        &cond_destroys,
+                        &cond_mutated,
+                    );
                     for &sid in &else_body {
                         self.check_stmt(ctx, sid);
                     }
-                    ctx.scopes.pop();
+                    let mut survived_else = self.collect_survived_proven(ctx, &try_get_else);
+                    let else_defers = ctx.pop_scope();
+                    survived_else.retain(|(_, reg)| !else_defers.contains(reg));
+                    let after_else = ctx.proven_handles.clone();
+                    let else_exits = !else_body.is_empty()
+                        && block_returns(&else_body, self.module, &self.comptime_branches);
+                    Self::join_if_proven(
+                        ctx,
+                        &before_if,
+                        &after_then,
+                        &after_else,
+                        then_exits,
+                        else_exits,
+                        &survived_then,
+                        &survived_else,
+                    );
                 }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let init_ty = self.check_expr(ctx, init);
+                let inner_ty = match init_ty {
+                    Ty::Optional(inner) => *inner,
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "`with` initializer must be an optional type `T?`, found `{}`",
+                                other.display()
+                            ),
+                            self.module.arena.expr_span(init),
+                            "pass an optional expression such as `r.Get(id)` to `with`",
+                            "with (var e = r.Get(id)) { ... }",
+                        );
+                        Ty::Unknown
+                    }
+                };
+                let region_get = extract_region_get(self.module, init);
+                let mutable_region = region_get
+                    .as_ref()
+                    .is_none_or(|(recv, _)| self.region_expr_mutable(ctx, *recv));
+                let with_proven_handle = match (&inner_ty, &region_get) {
+                    (Ty::Cursor { region }, Some((_, Some(h_name)))) if !region.is_empty() => {
+                        let matches_region =
+                            self.lookup(ctx, h_name)
+                                .is_some_and(|h_local| match &h_local.ty {
+                                    Ty::Id { region: hr }
+                                    | Ty::ProvenId { region: hr }
+                                    | Ty::OwnedProto { region: hr, .. } => {
+                                        hr.is_empty() || hr == region
+                                    }
+                                    _ => false,
+                                });
+                        matches_region.then(|| (h_name.clone(), region.clone()))
+                    }
+                    _ => None,
+                };
+                let vname = self.module.arena.text.resolve(var).to_string();
+                let before_with = ctx.proven_handles.clone();
+
+                ctx.push_scope();
+                if let Ty::ProvenId { region } = &inner_ty {
+                    if !region.is_empty() {
+                        ctx.mark_proven_in_current_scope(vname.clone(), region.clone());
+                    }
+                }
+                if let Some((h_name, region)) = &with_proven_handle {
+                    ctx.mark_proven_in_current_scope(h_name.clone(), region.clone());
+                }
+                ctx.scopes.last_mut().unwrap().insert(
+                    vname,
+                    Local {
+                        ty: inner_ty,
+                        mode: ParamMode::Default,
+                        mutable_region,
+                        is_constant: false,
+                        const_value: None,
+                    },
+                );
+                for &s in &body {
+                    self.check_stmt(ctx, s);
+                }
+                let mut survived_body = match &with_proven_handle {
+                    Some((h_name, region)) if ctx.is_proven_handle(h_name, region) => {
+                        vec![(h_name.clone(), region.clone())]
+                    }
+                    _ => Vec::new(),
+                };
+                let body_defers = ctx.pop_scope();
+                survived_body.retain(|(_, reg)| !body_defers.contains(reg));
+                let after_body = ctx.proven_handles.clone();
+                let body_exits = block_returns(&body, self.module, &self.comptime_branches);
+
+                ctx.proven_handles = before_with.clone();
+                ctx.push_scope();
+                for &s in &else_body {
+                    self.check_stmt(ctx, s);
+                }
+                ctx.pop_scope();
+                let after_else = ctx.proven_handles.clone();
+                let else_exits = !else_body.is_empty()
+                    && block_returns(&else_body, self.module, &self.comptime_branches);
+                Self::join_if_proven(
+                    ctx,
+                    &before_with,
+                    &after_body,
+                    &after_else,
+                    body_exits,
+                    else_exits,
+                    &survived_body,
+                    &[],
+                );
             }
             Stmt::Switch { scrutinee, arms } => {
                 let sty = self.check_expr(ctx, scrutinee);
                 let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
                 self.check_switch_exhaustiveness_typed(&sty, &patterns, false, span);
+                let guaranteed_exhaustive = self.switch_is_guaranteed_exhaustive(&sty, &patterns);
+                let before_switch = ctx.proven_handles.clone();
+                let mut branch_states: Vec<Vec<BTreeMap<String, String>>> = Vec::new();
                 for arm in arms {
-                    ctx.scopes.push(BTreeMap::new());
+                    ctx.proven_handles = before_switch.clone();
+                    ctx.push_scope();
                     self.check_switch_pattern(ctx, &sty, &arm.pattern, arm.span);
                     for &s in &arm.body {
                         self.check_stmt(ctx, s);
                     }
-                    ctx.scopes.pop();
+                    ctx.pop_scope();
+                    if !block_returns(&arm.body, self.module, &self.comptime_branches) {
+                        branch_states.push(ctx.proven_handles.clone());
+                    }
+                }
+                if !guaranteed_exhaustive {
+                    branch_states.push(before_switch.clone());
+                }
+                if let Some(joined) = intersect_proven_many(&branch_states) {
+                    ctx.proven_handles = joined;
+                } else {
+                    ctx.proven_handles = before_switch;
                 }
             }
             Stmt::While { cond, body } => {
-                ctx.scopes.push(BTreeMap::new());
+                self.pre_invalidate_loop(ctx, Some(cond), None, &body);
+                let before_loop = ctx.proven_handles.clone();
+                ctx.push_scope();
                 let cty = self.check_expr(ctx, cond);
                 if !matches!(cty, Ty::Bool | Ty::Unknown) {
                     self.err_fix(
@@ -1915,7 +2958,8 @@ impl<'a> Checker<'a> {
                 ctx.loop_depth += 1;
                 self.check_stmts(ctx, &body);
                 ctx.loop_depth -= 1;
-                ctx.scopes.pop();
+                ctx.pop_scope();
+                ctx.proven_handles = intersect_proven_scopes(&before_loop, &ctx.proven_handles);
             }
             Stmt::For {
                 init,
@@ -1924,10 +2968,12 @@ impl<'a> Checker<'a> {
                 body,
             } => {
                 ctx.loop_depth += 1;
-                ctx.scopes.push(BTreeMap::new());
+                ctx.push_scope();
                 if let Some(i) = init {
                     self.check_stmt(ctx, i);
                 }
+                self.pre_invalidate_loop(ctx, cond, step, &body);
+                let before_loop = ctx.proven_handles.clone();
                 if let Some(c) = cond {
                     self.check_expr(ctx, c);
                 }
@@ -1935,7 +2981,8 @@ impl<'a> Checker<'a> {
                     self.check_stmt(ctx, s);
                 }
                 self.check_stmts(ctx, &body);
-                ctx.scopes.pop();
+                ctx.proven_handles = intersect_proven_scopes(&before_loop, &ctx.proven_handles);
+                ctx.pop_scope();
                 ctx.loop_depth -= 1;
             }
             Stmt::ForRange {
@@ -1947,8 +2994,10 @@ impl<'a> Checker<'a> {
                 let sty = self.check_expr(ctx, start);
                 let ety = self.check_expr(ctx, end);
                 let elem_ty = self.resolve_range_for_type(&sty, start, &ety, end, span);
+                self.pre_invalidate_loop(ctx, None, None, &body);
+                let before_loop = ctx.proven_handles.clone();
                 ctx.loop_depth += 1;
-                ctx.scopes.push(BTreeMap::new());
+                ctx.push_scope();
                 let vname = self.module.arena.text.resolve(var).to_string();
                 ctx.scopes.last_mut().unwrap().insert(
                     vname,
@@ -1961,16 +3010,23 @@ impl<'a> Checker<'a> {
                     },
                 );
                 self.check_stmts(ctx, &body);
-                ctx.scopes.pop();
+                ctx.pop_scope();
                 ctx.loop_depth -= 1;
+                ctx.proven_handles = intersect_proven_scopes(&before_loop, &ctx.proven_handles);
             }
             Stmt::Defer { body } => {
+                let defer_destroys = self.stmts_destroyed_regions(ctx, &body);
+                let saved_proven = ctx.proven_handles.clone();
                 let prev_defer = ctx.defer_base_loop_depth;
                 ctx.defer_base_loop_depth = Some(ctx.loop_depth);
-                ctx.scopes.push(BTreeMap::new());
+                ctx.push_scope();
                 self.check_stmts(ctx, &body);
-                ctx.scopes.pop();
+                ctx.pop_scope();
                 ctx.defer_base_loop_depth = prev_defer;
+                ctx.proven_handles = saved_proven;
+                if let Some(top_defers) = ctx.deferred_destroys.last_mut() {
+                    top_defers.extend(defer_destroys);
+                }
             }
             Stmt::Break | Stmt::Continue => {
                 if ctx.loop_depth == 0 {
@@ -2018,8 +3074,10 @@ impl<'a> Checker<'a> {
                         String::new()
                     }
                 };
+                self.pre_invalidate_loop(ctx, None, None, &body);
+                let before_loop = ctx.proven_handles.clone();
                 ctx.loop_depth += 1;
-                ctx.scopes.push(BTreeMap::new());
+                ctx.push_scope();
                 let vname = self.module.arena.text.resolve(var).to_string();
                 let mutable_region = self.region_expr_mutable(ctx, region_expr);
                 ctx.scopes.last_mut().unwrap().insert(
@@ -2035,8 +3093,9 @@ impl<'a> Checker<'a> {
                     },
                 );
                 self.check_stmts(ctx, &body);
-                ctx.scopes.pop();
+                ctx.pop_scope();
                 ctx.loop_depth -= 1;
+                ctx.proven_handles = intersect_proven_scopes(&before_loop, &ctx.proven_handles);
             }
             Stmt::Return(None) => {
                 if ctx.defer_base_loop_depth.is_some() {
@@ -2079,12 +3138,46 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
-                if !self.compatible_expr(&ctx.ret, &ety, e)
+                let mut unwrapped_ret_e = e;
+                while let Expr::Grouped(inner) = self.module.arena.expr(unwrapped_ret_e) {
+                    unwrapped_ret_e = *inner;
+                }
+                if !matches!(
+                    self.module.arena.expr(unwrapped_ret_e),
+                    Expr::NoneLit | Expr::ErrVal(_)
+                ) {
+                    let mut ret_proven_regions = BTreeSet::new();
+                    collect_proven_id_regions(&ctx.ret, &mut ret_proven_regions);
+                    for reg in ret_proven_regions {
+                        if ctx.has_deferred_destroy(&reg) {
+                            self.err_fix(
+                                "DK-E318",
+                                format!(
+                                    "cannot return `ProvenId<{reg}>` while an active `defer` block destroys `{reg}` on function exit"
+                                ),
+                                self.module.arena.expr_span(e),
+                                format!(
+                                    "remove the deferred `Destroy` on `{reg}` before returning `ProvenId<{reg}>`, or return `Id<{reg}>` instead"
+                                ),
+                                format!(
+                                    "change the return type to `Id<{reg}>` or remove the deferred destroy"
+                                ),
+                            );
+                        }
+                    }
+                }
+                if !self.compatible_expr_in_ctx(ctx, &ctx.ret, &ety, e)
                     && !self.return_ok_err_ok(ctx, e, &ety)
                     && !(ctx.in_transition && is_same_proto_region(&ctx.ret, &ety))
                 {
+                    let code = self.mismatch_code_expr(ctx, &ctx.ret, &ety, e);
+                    let repair = if code == "DK-E318" {
+                        type_repair("DK-E318", "")
+                    } else {
+                        format!("return {};", default_literal(&ctx.ret))
+                    };
                     self.err_fix(
-                        mismatch_code(&ctx.ret, &ety),
+                        code,
                         format!(
                             "return type `{}` does not match function type `{}`",
                             ety.display(),
@@ -2096,11 +3189,508 @@ impl<'a> Checker<'a> {
                             ctx.ret.display(),
                             conversion_guidance(&ctx.ret)
                         ),
-                        format!("return {};", default_literal(&ctx.ret)),
+                        repair,
                     );
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn join_if_proven(
+        ctx: &mut FnCtx<'_>,
+        before_if: &[BTreeMap<String, String>],
+        after_then: &[BTreeMap<String, String>],
+        after_else: &[BTreeMap<String, String>],
+        then_exits: bool,
+        else_exits: bool,
+        survived_then: &[(String, String)],
+        survived_else: &[(String, String)],
+    ) {
+        if then_exits && !else_exits {
+            ctx.proven_handles = after_else.to_vec();
+            for (hvar, region) in survived_else {
+                ctx.mark_proven_in_current_scope(hvar.clone(), region.clone());
+            }
+        } else if !then_exits && else_exits {
+            ctx.proven_handles = after_then.to_vec();
+            for (hvar, region) in survived_then {
+                ctx.mark_proven_in_current_scope(hvar.clone(), region.clone());
+            }
+        } else if then_exits && else_exits {
+            ctx.proven_handles = before_if.to_vec();
+        } else {
+            ctx.proven_handles = intersect_proven_scopes(after_then, after_else);
+        }
+    }
+
+    fn switch_is_guaranteed_exhaustive(&self, sty: &Ty, patterns: &[&SwitchPattern]) -> bool {
+        if patterns.iter().any(|p| matches!(p, SwitchPattern::Default)) {
+            return true;
+        }
+        match sty {
+            Ty::Optional(_) => {
+                patterns.iter().any(|p| matches!(p, SwitchPattern::Some(_)))
+                    && patterns.iter().any(|p| matches!(p, SwitchPattern::None))
+            }
+            Ty::Result { .. } => {
+                patterns.iter().any(|p| matches!(p, SwitchPattern::Ok(_)))
+                    && patterns.iter().any(|p| matches!(p, SwitchPattern::Err(_)))
+            }
+            Ty::Bool => {
+                let mut has_true = false;
+                let mut has_false = false;
+                for pat in patterns {
+                    if let SwitchPattern::Expr(e) = pat {
+                        match self.module.arena.expr(*e) {
+                            Expr::BoolLit(true) => has_true = true,
+                            Expr::BoolLit(false) => has_false = true,
+                            _ => {}
+                        }
+                    }
+                }
+                has_true && has_false
+            }
+            _ => false,
+        }
+    }
+
+    fn pre_invalidate_loop(
+        &self,
+        ctx: &mut FnCtx<'_>,
+        cond: Option<ExprId>,
+        step: Option<StmtId>,
+        body: &[StmtId],
+    ) {
+        let mut destroyed = self.stmts_destroyed_regions(ctx, body);
+        if let Some(c) = cond {
+            destroyed.extend(self.expr_destroyed_regions(ctx, c));
+        }
+        if let Some(s) = step {
+            destroyed.extend(self.stmt_destroyed_regions(ctx, s));
+        }
+        for reg in destroyed {
+            ctx.invalidate_region(&reg);
+        }
+        let mut var_regions = Self::var_regions_from_ctx(ctx);
+        let mut reassigned = BTreeSet::new();
+        let mut shadowed = BTreeSet::new();
+        if let Some(c) = cond {
+            self.collect_expr_reassigned_handles(c, &mut var_regions, &shadowed, &mut reassigned);
+        }
+        if let Some(s) = step {
+            self.collect_stmt_reassigned_handles(
+                s,
+                &mut var_regions,
+                &mut shadowed,
+                &mut reassigned,
+            );
+        }
+        self.collect_stmts_reassigned_handles(
+            body,
+            &mut var_regions,
+            &mut shadowed,
+            &mut reassigned,
+        );
+        for handle in reassigned {
+            ctx.clear_proven_handle(&handle);
+        }
+    }
+
+    fn expr_reassigned_handles(&self, ctx: &FnCtx<'_>, expr: ExprId) -> BTreeSet<String> {
+        let mut var_regions = Self::var_regions_from_ctx(ctx);
+        let shadowed = BTreeSet::new();
+        let mut out = BTreeSet::new();
+        self.collect_expr_reassigned_handles(expr, &mut var_regions, &shadowed, &mut out);
+        out
+    }
+
+    fn collect_stmts_reassigned_handles(
+        &self,
+        stmts: &[StmtId],
+        var_regions: &mut Vec<BTreeMap<String, String>>,
+        shadowed: &mut BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        var_regions.push(BTreeMap::new());
+        let mut inner_shadowed = shadowed.clone();
+        for &sid in stmts {
+            self.collect_stmt_reassigned_handles(sid, var_regions, &mut inner_shadowed, out);
+        }
+        var_regions.pop();
+    }
+
+    fn collect_stmt_reassigned_handles(
+        &self,
+        sid: StmtId,
+        var_regions: &mut Vec<BTreeMap<String, String>>,
+        shadowed: &mut BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        match self.module.arena.stmt(sid) {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                self.collect_expr_reassigned_handles(*init, var_regions, shadowed, out);
+                let vname = self.module.arena.text.resolve(*name).to_string();
+                let reg = ty
+                    .as_ref()
+                    .and_then(|tr| self.resolve_region_name_from_type_ref(tr))
+                    .or_else(|| self.resolve_expr_region(*init, var_regions));
+                if let Some(r) = reg {
+                    if let Some(top) = var_regions.last_mut() {
+                        top.insert(vname.clone(), r);
+                    }
+                }
+                shadowed.insert(vname);
+            }
+            Stmt::Assign { target, op, value } => {
+                self.collect_expr_reassigned_handles(*target, var_regions, shadowed, out);
+                self.collect_expr_reassigned_handles(*value, var_regions, shadowed, out);
+                if matches!(op, AssignOp::Assign) {
+                    let mut t = *target;
+                    while let Expr::Grouped(inner) = self.module.arena.expr(t) {
+                        t = *inner;
+                    }
+                    if let Expr::Ident(sym) = self.module.arena.expr(t) {
+                        let name = self.module.arena.text.resolve(*sym).to_string();
+                        if !shadowed.contains(&name) && !is_spawn_expr(self.module, *value) {
+                            out.insert(name);
+                        }
+                    }
+                }
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                self.collect_expr_reassigned_handles(*e, var_regions, shadowed, out);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                self.collect_expr_reassigned_handles(*cond, var_regions, shadowed, out);
+                self.collect_stmts_reassigned_handles(then_body, var_regions, shadowed, out);
+                self.collect_stmts_reassigned_handles(else_body, var_regions, shadowed, out);
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                self.collect_expr_reassigned_handles(*init, var_regions, shadowed, out);
+                let mut body_shadowed = shadowed.clone();
+                body_shadowed.insert(self.module.arena.text.resolve(*var).to_string());
+                self.collect_stmts_reassigned_handles(body, var_regions, &mut body_shadowed, out);
+                self.collect_stmts_reassigned_handles(else_body, var_regions, shadowed, out);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.collect_expr_reassigned_handles(*scrutinee, var_regions, shadowed, out);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = &arm.pattern {
+                        self.collect_expr_reassigned_handles(*pe, var_regions, shadowed, out);
+                    }
+                    let mut arm_shadowed = shadowed.clone();
+                    if let Some(sym) = arm.pattern.binding() {
+                        arm_shadowed.insert(self.module.arena.text.resolve(sym).to_string());
+                    }
+                    self.collect_stmts_reassigned_handles(
+                        &arm.body,
+                        var_regions,
+                        &mut arm_shadowed,
+                        out,
+                    );
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.collect_expr_reassigned_handles(*cond, var_regions, shadowed, out);
+                self.collect_stmts_reassigned_handles(body, var_regions, shadowed, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                var_regions.push(BTreeMap::new());
+                let mut loop_shadowed = shadowed.clone();
+                if let Some(i) = init {
+                    self.collect_stmt_reassigned_handles(*i, var_regions, &mut loop_shadowed, out);
+                }
+                if let Some(c) = cond {
+                    self.collect_expr_reassigned_handles(*c, var_regions, &loop_shadowed, out);
+                }
+                if let Some(s) = step {
+                    self.collect_stmt_reassigned_handles(*s, var_regions, &mut loop_shadowed, out);
+                }
+                self.collect_stmts_reassigned_handles(body, var_regions, &mut loop_shadowed, out);
+                var_regions.pop();
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                self.collect_expr_reassigned_handles(*start, var_regions, shadowed, out);
+                self.collect_expr_reassigned_handles(*end, var_regions, shadowed, out);
+                let mut loop_shadowed = shadowed.clone();
+                loop_shadowed.insert(self.module.arena.text.resolve(*var).to_string());
+                self.collect_stmts_reassigned_handles(body, var_regions, &mut loop_shadowed, out);
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                self.collect_expr_reassigned_handles(*region_expr, var_regions, shadowed, out);
+                let mut loop_shadowed = shadowed.clone();
+                loop_shadowed.insert(self.module.arena.text.resolve(*var).to_string());
+                self.collect_stmts_reassigned_handles(body, var_regions, &mut loop_shadowed, out);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                self.collect_stmts_reassigned_handles(body, var_regions, shadowed, out);
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+        }
+    }
+
+    fn collect_expr_reassigned_handles(
+        &self,
+        eid: ExprId,
+        var_regions: &mut Vec<BTreeMap<String, String>>,
+        shadowed: &BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        match self.module.arena.expr(eid) {
+            Expr::Call { callee, args } => {
+                for &a in args {
+                    self.collect_expr_reassigned_handles(a, var_regions, shadowed, out);
+                }
+                match self.module.arena.expr(*callee) {
+                    Expr::Ident(sym) | Expr::GenericInst { name: sym, .. } => {
+                        let fname = self.module.arena.text.resolve(*sym);
+                        if let Some(sig) = self
+                            .functions
+                            .get(fname)
+                            .or_else(|| self.pipelines.get(fname))
+                        {
+                            for (i, &arg) in args.iter().enumerate() {
+                                if sig.params.get(i).is_some_and(|(_, _, mode)| {
+                                    matches!(mode, ParamMode::Ref | ParamMode::Out)
+                                }) {
+                                    let mut a = arg;
+                                    while let Expr::Grouped(inner) = self.module.arena.expr(a) {
+                                        a = *inner;
+                                    }
+                                    if let Expr::Ident(asym) = self.module.arena.expr(a) {
+                                        let aname = self.module.arena.text.resolve(*asym);
+                                        if !shadowed.contains(aname) {
+                                            out.insert(aname.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Expr::Field { base, field } => {
+                        self.collect_expr_reassigned_handles(*base, var_regions, shadowed, out);
+                        let method = self.module.arena.text.resolve(*field);
+                        if let Some(target_ty) = self.resolve_expr_region(*base, var_regions) {
+                            if let Some(m) = self
+                                .module
+                                .implements
+                                .iter()
+                                .filter(|imp| imp.target_ty == target_ty)
+                                .find_map(|imp| imp.methods.iter().find(|m| m.name == method))
+                            {
+                                for (i, &arg) in args.iter().enumerate() {
+                                    if m.params.get(i).is_some_and(|p| {
+                                        matches!(p.mode, ParamMode::Ref | ParamMode::Out)
+                                    }) {
+                                        let mut a = arg;
+                                        while let Expr::Grouped(inner) = self.module.arena.expr(a) {
+                                            a = *inner;
+                                        }
+                                        if let Expr::Ident(asym) = self.module.arena.expr(a) {
+                                            let aname = self.module.arena.text.resolve(*asym);
+                                            if !shadowed.contains(aname) {
+                                                out.insert(aname.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => self.collect_expr_reassigned_handles(*callee, var_regions, shadowed, out),
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::Grouped(base)
+            | Expr::Unary { rhs: base, .. }
+            | Expr::Try(base)
+            | Expr::OkVal(Some(base))
+            | Expr::ErrVal(base)
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            }
+            | Expr::NumericConversion { receiver: base, .. } => {
+                self.collect_expr_reassigned_handles(*base, var_regions, shadowed, out);
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::BitIndex {
+                base: lhs,
+                bit: rhs,
+            } => {
+                self.collect_expr_reassigned_handles(*lhs, var_regions, shadowed, out);
+                self.collect_expr_reassigned_handles(*rhs, var_regions, shadowed, out);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.collect_expr_reassigned_handles(*base, var_regions, shadowed, out);
+                self.collect_expr_reassigned_handles(*hi, var_regions, shadowed, out);
+                self.collect_expr_reassigned_handles(*lo, var_regions, shadowed, out);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, v) in fields {
+                    self.collect_expr_reassigned_handles(v, var_regions, shadowed, out);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.collect_expr_reassigned_handles(*scrutinee, var_regions, shadowed, out);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = &arm.pattern {
+                        self.collect_expr_reassigned_handles(*pe, var_regions, shadowed, out);
+                    }
+                    let mut arm_shadowed = shadowed.clone();
+                    if let Some(sym) = arm.pattern.binding() {
+                        arm_shadowed.insert(self.module.arena.text.resolve(sym).to_string());
+                    }
+                    self.collect_expr_reassigned_handles(
+                        arm.value,
+                        var_regions,
+                        &arm_shadowed,
+                        out,
+                    );
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(e) = p {
+                        self.collect_expr_reassigned_handles(*e, var_regions, shadowed, out);
+                    }
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.collect_expr_reassigned_handles(*source, var_regions, shadowed, out);
+                for s in stages {
+                    let mut stage_shadowed = shadowed.clone();
+                    stage_shadowed
+                        .insert(self.module.arena.text.resolve(s.lambda_param).to_string());
+                    self.collect_expr_reassigned_handles(
+                        s.lambda_body,
+                        var_regions,
+                        &stage_shadowed,
+                        out,
+                    );
+                }
+            }
+            Expr::Lambda { params, body } => {
+                var_regions.push(BTreeMap::new());
+                let mut lambda_shadowed = shadowed.clone();
+                for lp in params {
+                    let pname = self.module.arena.text.resolve(lp.name).to_string();
+                    if let Some(tr) = &lp.ty {
+                        if let Some(r) = self.resolve_region_name_from_type_ref(tr) {
+                            var_regions.last_mut().unwrap().insert(pname.clone(), r);
+                        }
+                    }
+                    lambda_shadowed.insert(pname);
+                }
+                match body {
+                    LambdaBody::Expr(e) => {
+                        self.collect_expr_reassigned_handles(
+                            *e,
+                            var_regions,
+                            &lambda_shadowed,
+                            out,
+                        );
+                    }
+                    LambdaBody::Block(stmts) => {
+                        self.collect_stmts_reassigned_handles(
+                            stmts,
+                            var_regions,
+                            &mut lambda_shadowed,
+                            out,
+                        );
+                    }
+                }
+                var_regions.pop();
+            }
+            Expr::IntLit(_)
+            | Expr::FloatLit(_)
+            | Expr::StrLit(_)
+            | Expr::CharLit(_, _)
+            | Expr::BoolLit(_)
+            | Expr::NoneLit
+            | Expr::Ident(_)
+            | Expr::GenericInst { .. }
+            | Expr::OutVar(_)
+            | Expr::OkVal(None) => {}
+        }
+    }
+
+    fn mark_try_get_proven_handles(
+        &self,
+        ctx: &mut FnCtx<'_>,
+        pairs: &[(String, String)],
+        cond_destroys: &BTreeSet<String>,
+        cond_mutated: &BTreeSet<String>,
+    ) {
+        for (region_var, handle_var) in pairs {
+            if cond_mutated.contains(handle_var) {
+                continue;
+            }
+            let Some(reg_local) = self.lookup(ctx, region_var) else {
+                continue;
+            };
+            let Ty::Region(region) = reg_local.ty else {
+                continue;
+            };
+            if cond_destroys.contains(&region) {
+                continue;
+            }
+            if let Some(h_local) = self.lookup(ctx, handle_var) {
+                let matches_region = match &h_local.ty {
+                    Ty::Id { region: hr }
+                    | Ty::ProvenId { region: hr }
+                    | Ty::OwnedProto { region: hr, .. } => hr.is_empty() || hr == &region,
+                    _ => false,
+                };
+                if matches_region {
+                    ctx.mark_proven_in_current_scope(handle_var.clone(), region);
+                }
+            }
+        }
+    }
+
+    fn collect_survived_proven(
+        &self,
+        ctx: &FnCtx<'_>,
+        pairs: &[(String, String)],
+    ) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .filter_map(|(rvar, hvar)| {
+                let local = self.lookup(ctx, rvar)?;
+                if let Ty::Region(region) = local.ty {
+                    if ctx.is_proven_handle(hvar, &region) {
+                        return Some((hvar.clone(), region));
+                    }
+                }
+                None
+            })
+            .collect()
     }
 
     fn check_local_const(
@@ -2114,6 +3704,15 @@ impl<'a> Checker<'a> {
         let name = self.module.arena.text.resolve(symbol).to_string();
         let init_ty = self.check_expr(ctx, init);
         let declared = self.resolve_type(&ty);
+        if contains_proven_id_ty(&declared) {
+            self.err(
+                "DK-E318",
+                format!(
+                    "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{name}`); store `Id<R>` instead"
+                ),
+                self.module.arena.stmt_span(sid),
+            );
+        }
         if !self.compatible_expr(&declared, &init_ty, init) {
             self.err_fix(
                 "DK-E303",
@@ -2178,14 +3777,14 @@ impl<'a> Checker<'a> {
     fn return_ok_err_ok(&self, ctx: &FnCtx<'_>, expr: ExprId, ety: &Ty) -> bool {
         match (&ctx.ret, self.module.arena.expr(expr), ety) {
             (Ty::Result { ok, .. }, Expr::OkVal(None), _) => matches!(ok.as_ref(), Ty::Void),
-            (Ty::Result { ok, .. }, Expr::OkVal(Some(_)), Ty::Result { ok: got, .. }) => {
-                self.compatible(ok, got)
+            (Ty::Result { ok, .. }, Expr::OkVal(Some(inner)), Ty::Result { ok: got, .. }) => {
+                self.compatible_expr_in_ctx(ctx, ok, got, *inner)
             }
-            (Ty::Result { err, .. }, Expr::ErrVal(_), Ty::Result { err: got, .. }) => {
-                self.compatible(err, got)
+            (Ty::Result { err, .. }, Expr::ErrVal(inner), Ty::Result { err: got, .. }) => {
+                self.compatible_expr_in_ctx(ctx, err, got, *inner)
             }
             (Ty::Result { ok, err }, _, Ty::Result { ok: gok, err: gerr }) => {
-                self.compatible(ok, gok) && self.compatible(err, gerr)
+                self.compatible_expr_in_ctx(ctx, ok, gok, expr) && self.compatible(err, gerr)
             }
             _ => false,
         }
@@ -2453,7 +4052,11 @@ impl<'a> Checker<'a> {
                         signed: false,
                         bits: 32,
                     },
-                    Ty::Id { .. } | Ty::OwnedProto { .. } | Ty::Int { .. } | Ty::IntLit
+                    Ty::Id { .. }
+                    | Ty::ProvenId { .. }
+                    | Ty::OwnedProto { .. }
+                    | Ty::Int { .. }
+                    | Ty::IntLit
                         if fname == "Slot" =>
                     {
                         Ty::Int {
@@ -2469,6 +4072,86 @@ impl<'a> Checker<'a> {
                     other => {
                         // Allow method names to be typed later at the call site.
                         let _ = other;
+                        Ty::Unknown
+                    }
+                }
+            }
+            Expr::OptionalField { base, field } => {
+                let fname = self.module.arena.text.resolve(field).to_string();
+                let bty = self.check_expr(ctx, base);
+                match bty {
+                    Ty::Optional(inner) => match inner.as_ref() {
+                        Ty::Cursor { region } => {
+                            let field_ty = if fname == "Tag" {
+                                Ty::Enum(format!("{region}Tag"))
+                            } else if fname == "Slot" {
+                                Ty::Int {
+                                    signed: false,
+                                    bits: 32,
+                                }
+                            } else if let Some(col) = self.column_ty(ctx, region, &fname) {
+                                col
+                            } else {
+                                self.err_fix(
+                                    "DK-E308",
+                                    format!("region `{region}` has no column `{fname}`"),
+                                    span,
+                                    format!("use a column declared on `{region}`"),
+                                    format!(
+                                        "replace `{fname}` with a column that exists on `{region}`"
+                                    ),
+                                );
+                                return Ty::Optional(Box::new(Ty::Unknown));
+                            };
+                            if matches!(field_ty, Ty::Optional(_)) {
+                                field_ty
+                            } else {
+                                Ty::Optional(Box::new(field_ty))
+                            }
+                        }
+                        Ty::Struct(sname) => {
+                            let Some(field_ty) = self
+                                .structs
+                                .get(sname)
+                                .and_then(|fields| fields.get(&fname))
+                                .cloned()
+                            else {
+                                self.err(
+                                    "DK-E308",
+                                    format!("struct `{sname}` has no field `{fname}`"),
+                                    span,
+                                );
+                                return Ty::Optional(Box::new(Ty::Unknown));
+                            };
+                            if matches!(field_ty, Ty::Optional(_)) {
+                                field_ty
+                            } else {
+                                Ty::Optional(Box::new(field_ty))
+                            }
+                        }
+                        Ty::Unknown => Ty::Optional(Box::new(Ty::Unknown)),
+                        other => {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "optional field access `?.{fname}` requires an optional cursor or struct, found `{}?`",
+                                    other.display()
+                                ),
+                                span,
+                            );
+                            Ty::Unknown
+                        }
+                    },
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "optional field access `?.{fname}` requires an optional receiver, found `{}`",
+                                other.display()
+                            ),
+                            span,
+                        );
                         Ty::Unknown
                     }
                 }
@@ -2522,9 +4205,58 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::BitIndex { base, bit } => {
-                self.check_expr(ctx, base);
-                self.check_expr(ctx, bit);
-                Ty::Bool
+                let bty = self.check_expr(ctx, base);
+                let idx_ty = self.check_expr(ctx, bit);
+                if let Ty::Region(region) = bty {
+                    let handle_region = match &idx_ty {
+                        Ty::Id { region: hr }
+                        | Ty::ProvenId { region: hr }
+                        | Ty::OwnedProto { region: hr, .. } => Some(hr.as_str()),
+                        Ty::Unknown => None,
+                        _ => {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "region index on `{region}` requires `Id<{region}>` or `ProvenId<{region}>`, found `{}`",
+                                    idx_ty.display()
+                                ),
+                                self.module.arena.expr_span(bit),
+                                format!("index `{region}` with a proven handle for `{region}`"),
+                                format!("use a `ProvenId<{region}>` or validated `Id<{region}>`"),
+                            );
+                            return Ty::Cursor { region };
+                        }
+                    };
+                    if let Some(hr) = handle_region {
+                        if !hr.is_empty() && hr != region {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "cannot index region `{region}` with handle of type `{}`",
+                                    idx_ty.display()
+                                ),
+                                self.module.arena.expr_span(bit),
+                                format!("use a handle belonging to region `{region}`"),
+                                format!("pass a `ProvenId<{region}>` or `Id<{region}>`"),
+                            );
+                        } else if !self.expr_is_proven_for_region(ctx, bit, &region) {
+                            let hlabel = expr_label(self.module, bit);
+                            let rlabel = expr_label(self.module, base);
+                            self.err_fix(
+                                "DK-E318",
+                                format!(
+                                    "handle `{hlabel}` is not proven live for direct index `{rlabel}[{hlabel}]` on region `{region}`"
+                                ),
+                                span,
+                                "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`",
+                                format!("with (var e = {rlabel}.Get({hlabel})) {{ ... }}"),
+                            );
+                        }
+                    }
+                    Ty::Cursor { region }
+                } else {
+                    Ty::Bool
+                }
             }
             Expr::BitSlice { base, hi, lo } => {
                 self.check_expr(ctx, base);
@@ -2585,11 +4317,11 @@ impl<'a> Checker<'a> {
                         if matches!(inner.as_ref(), Ty::Unknown) {
                             rt
                         } else {
-                            if !self.compatible_expr(&inner, &rt, rhs)
+                            if !self.compatible_expr_in_ctx(ctx, &inner, &rt, rhs)
                                 && !matches!(rt, Ty::Optional(_))
                             {
                                 self.err(
-                                    mismatch_code(&inner, &rt),
+                                    self.mismatch_code_expr(ctx, &inner, &rt, rhs),
                                     format!(
                                         "`??` fallback type `{}` does not match `{}`",
                                         rt.display(),
@@ -2623,7 +4355,7 @@ impl<'a> Checker<'a> {
                     | BinaryOp::Le
                     | BinaryOp::Gt
                     | BinaryOp::Ge => {
-                        if !self.compatible_operands(&lt, &rt, lhs, rhs) {
+                        if !self.compatible_operands_in_ctx(ctx, &lt, &rt, lhs, rhs) {
                             self.err_fix(
                                 mismatch_code(&lt, &rt),
                                 format!(
@@ -2761,7 +4493,7 @@ impl<'a> Checker<'a> {
                                 Some(bits) => Ty::Float { bits, unit },
                                 None => Ty::FloatLit { unit },
                             };
-                        } else if !self.compatible_operands(&lt, &rt, lhs, rhs) {
+                        } else if !self.compatible_operands_in_ctx(ctx, &lt, &rt, lhs, rhs) {
                             self.err_fix(
                                 mismatch_code(&lt, &rt),
                                 format!(
@@ -2851,6 +4583,11 @@ impl<'a> Checker<'a> {
                         (PatternKind::Some, Ty::Optional(inner)) => *inner,
                         (_, other) => other,
                     };
+                    if let Ty::ProvenId { region } = &bty {
+                        if !region.is_empty() {
+                            ctx.mark_proven_in_current_scope(bname.clone(), region.clone());
+                        }
+                    }
                     ctx.scopes.last_mut().unwrap().insert(
                         bname,
                         Local {
@@ -2872,7 +4609,7 @@ impl<'a> Checker<'a> {
                 };
                 let mut last = Ty::Unknown;
                 for stage in stages {
-                    ctx.scopes.push(BTreeMap::new());
+                    ctx.push_scope();
                     let pname = self
                         .module
                         .arena
@@ -2892,7 +4629,7 @@ impl<'a> Checker<'a> {
                         },
                     );
                     last = self.check_expr(ctx, stage.lambda_body);
-                    ctx.scopes.pop();
+                    ctx.pop_scope();
                 }
                 match last {
                     Ty::Unknown => Ty::Optional(Box::new(Ty::IntLit)),
@@ -3003,7 +4740,7 @@ impl<'a> Checker<'a> {
         }
         let mut resolved_params = Vec::with_capacity(params.len());
         let mut seen_params = BTreeSet::new();
-        ctx.scopes.push(BTreeMap::new());
+        ctx.push_scope();
         for (i, lp) in params.iter().enumerate() {
             let pname = self.module.arena.text.resolve(lp.name).to_string();
             if pname != "_" && !seen_params.insert(pname.clone()) {
@@ -3043,6 +4780,11 @@ impl<'a> Checker<'a> {
                 }
             };
             if pname != "_" {
+                if let Ty::ProvenId { region } = &pty {
+                    if !region.is_empty() {
+                        ctx.mark_proven_in_current_scope(pname.clone(), region.clone());
+                    }
+                }
                 ctx.scopes.last_mut().unwrap().insert(
                     pname,
                     Local {
@@ -3055,6 +4797,14 @@ impl<'a> Checker<'a> {
                 );
             }
             resolved_params.push(pty);
+        }
+
+        let lambda_destroys = match body {
+            LambdaBody::Expr(expr_id) => self.expr_destroyed_regions(ctx, *expr_id),
+            LambdaBody::Block(stmts) => self.stmts_destroyed_regions(ctx, stmts),
+        };
+        for reg in lambda_destroys {
+            ctx.invalidate_region(&reg);
         }
 
         let prev_ret = ctx.ret.clone();
@@ -3074,9 +4824,9 @@ impl<'a> Checker<'a> {
                     );
                 }
                 if let Some(er) = exp_ret {
-                    if !self.compatible_expr(er, &bty, *expr_id) {
+                    if !self.compatible_expr_in_ctx(ctx, er, &bty, *expr_id) {
                         self.err(
-                            mismatch_code(er, &bty),
+                            self.mismatch_code_expr(ctx, er, &bty, *expr_id),
                             format!(
                                 "closure body has type `{}`, expected `{}`",
                                 bty.display(),
@@ -3132,7 +4882,7 @@ impl<'a> Checker<'a> {
         ctx.ret = prev_ret;
         ctx.loop_depth = prev_loop;
         ctx.defer_base_loop_depth = prev_defer;
-        ctx.scopes.pop();
+        ctx.pop_scope();
 
         Ty::Fn {
             params: resolved_params,
@@ -3194,9 +4944,15 @@ impl<'a> Checker<'a> {
                 let expected_field = decl.get(&fname);
                 let vty = self.check_expr_expected(ctx, val, expected_field);
                 if let Some(fty) = expected_field {
-                    if !self.compatible_expr(fty, &vty, val) {
+                    if !self.compatible_expr_in_ctx(ctx, fty, &vty, val) {
+                        let code = self.mismatch_code_expr(ctx, fty, &vty, val);
+                        let repair = if code == "DK-E318" {
+                            type_repair("DK-E318", "")
+                        } else {
+                            format!("{fname} = {}", default_literal(fty))
+                        };
                         self.err_fix(
-                            mismatch_code(fty, &vty),
+                            code,
                             format!(
                                 "field `{fname}` of `{name}` expects `{}`, found `{}`",
                                 fty.display(),
@@ -3208,7 +4964,7 @@ impl<'a> Checker<'a> {
                                 fty.display(),
                                 conversion_guidance(fty)
                             ),
-                            format!("{fname} = {}", default_literal(fty)),
+                            repair,
                         );
                     }
                 } else {
@@ -3268,6 +5024,11 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(sym) = binding {
                     let bname = self.module.arena.text.resolve(*sym).to_string();
+                    if let Ty::ProvenId { region } = &inner_ty {
+                        if !region.is_empty() {
+                            ctx.mark_proven_in_current_scope(bname.clone(), region.clone());
+                        }
+                    }
                     ctx.scopes.last_mut().unwrap().insert(
                         bname,
                         Local {
@@ -3306,6 +5067,11 @@ impl<'a> Checker<'a> {
                         );
                     }
                     let bname = self.module.arena.text.resolve(*sym).to_string();
+                    if let Ty::ProvenId { region } = &ok_ty {
+                        if !region.is_empty() {
+                            ctx.mark_proven_in_current_scope(bname.clone(), region.clone());
+                        }
+                    }
                     ctx.scopes.last_mut().unwrap().insert(
                         bname,
                         Local {
@@ -3336,6 +5102,11 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(sym) = binding {
                     let bname = self.module.arena.text.resolve(*sym).to_string();
+                    if let Ty::ProvenId { region } = &err_ty {
+                        if !region.is_empty() {
+                            ctx.mark_proven_in_current_scope(bname.clone(), region.clone());
+                        }
+                    }
                     ctx.scopes.last_mut().unwrap().insert(
                         bname,
                         Local {
@@ -3361,7 +5132,7 @@ impl<'a> Checker<'a> {
                     self.check_expr(ctx, *pat);
                 } else {
                     let pty = self.check_expr_expected(ctx, *pat, Some(sty));
-                    if !self.compatible_expr(sty, &pty, *pat) {
+                    if !self.compatible_expr_in_ctx(ctx, sty, &pty, *pat) {
                         self.err(
                             "DK-E303",
                             format!(
@@ -3491,7 +5262,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn unify_arm_types(&self, acc: &Ty, arm_ty: &Ty, arm_expr: ExprId) -> Option<Ty> {
+    fn unify_arm_types(
+        &self,
+        ctx: &FnCtx<'_>,
+        acc: &Ty,
+        arm_ty: &Ty,
+        arm_expr: ExprId,
+        has_expected: bool,
+    ) -> Option<Ty> {
         if matches!(acc, Ty::Unknown) {
             return Some(arm_ty.clone());
         }
@@ -3506,6 +5284,18 @@ impl<'a> Checker<'a> {
                 Some(acc.clone())
             }
             (Ty::IntLit, Ty::Int { .. }) => Some(arm_ty.clone()),
+            (Ty::ProvenId { region: a }, Ty::Id { region: b }) if a == b => {
+                if self.expr_is_proven_for_region(ctx, arm_expr, a) {
+                    Some(acc.clone())
+                } else if !has_expected {
+                    Some(Ty::Id { region: a.clone() })
+                } else {
+                    None
+                }
+            }
+            (Ty::Id { region: a }, Ty::ProvenId { region: b }) if a == b => {
+                Some(Ty::Id { region: a.clone() })
+            }
             (Ty::Float { bits, unit: ua }, Ty::FloatLit { unit: ub }) if ua == ub => {
                 Some(Ty::Float {
                     bits: *bits,
@@ -3523,20 +5313,20 @@ impl<'a> Checker<'a> {
                 })
             }
             (Ty::Optional(a), Ty::Optional(b)) => {
-                let inner = self.unify_arm_types(a, b, arm_expr)?;
+                let inner = self.unify_arm_types(ctx, a, b, arm_expr, has_expected)?;
                 Some(Ty::Optional(Box::new(inner)))
             }
             (Ty::Optional(a), b) => {
-                let inner = self.unify_arm_types(a, b, arm_expr)?;
+                let inner = self.unify_arm_types(ctx, a, b, arm_expr, has_expected)?;
                 Some(Ty::Optional(Box::new(inner)))
             }
             (a, Ty::Optional(b)) => {
-                let inner = self.unify_arm_types(a, b, arm_expr)?;
+                let inner = self.unify_arm_types(ctx, a, b, arm_expr, has_expected)?;
                 Some(Ty::Optional(Box::new(inner)))
             }
             (Ty::Result { ok: aok, err: aerr }, Ty::Result { ok: bok, err: berr }) => {
-                let ok = self.unify_arm_types(aok, bok, arm_expr)?;
-                let err = self.unify_arm_types(aerr, berr, arm_expr)?;
+                let ok = self.unify_arm_types(ctx, aok, bok, arm_expr, has_expected)?;
+                let err = self.unify_arm_types(ctx, aerr, berr, arm_expr, has_expected)?;
                 Some(Ty::Result {
                     ok: Box::new(ok),
                     err: Box::new(err),
@@ -3558,10 +5348,13 @@ impl<'a> Checker<'a> {
         let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
         self.check_switch_exhaustiveness_typed(&sty, &patterns, true, span);
 
+        let before_switch = ctx.proven_handles.clone();
+        let mut arm_states: Vec<Vec<BTreeMap<String, String>>> = Vec::with_capacity(arms.len());
         let mut unified = expected.cloned().unwrap_or(Ty::Unknown);
         let mut arm_results: Vec<(ExprId, Ty)> = Vec::with_capacity(arms.len());
         for arm in arms {
-            ctx.scopes.push(BTreeMap::new());
+            ctx.proven_handles = before_switch.clone();
+            ctx.push_scope();
             self.check_switch_pattern(ctx, &sty, &arm.pattern, arm.span);
             let hint = if matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit { .. }) {
                 expected
@@ -3569,12 +5362,17 @@ impl<'a> Checker<'a> {
                 Some(&unified)
             };
             let vty = self.check_expr_expected(ctx, arm.value, hint);
-            ctx.scopes.pop();
-            if let Some(next) = self.unify_arm_types(&unified, &vty, arm.value) {
+            let invalidated = self.is_invalidated_proven_id(ctx, &unified, &vty, arm.value);
+            let unified_next = if invalidated {
+                None
+            } else {
+                self.unify_arm_types(ctx, &unified, &vty, arm.value, expected.is_some())
+            };
+            if let Some(next) = unified_next {
                 unified = next;
             } else {
                 self.err(
-                    mismatch_code(&unified, &vty),
+                    self.mismatch_code_expr(ctx, &unified, &vty, arm.value),
                     format!(
                         "`switch` arm type `{}` does not match expected type `{}`",
                         vty.display(),
@@ -3583,7 +5381,12 @@ impl<'a> Checker<'a> {
                     self.module.arena.expr_span(arm.value),
                 );
             }
+            ctx.pop_scope();
+            arm_states.push(ctx.proven_handles.clone());
             arm_results.push((arm.value, vty));
+        }
+        if let Some(joined) = intersect_proven_many(&arm_states) {
+            ctx.proven_handles = joined;
         }
 
         if expected.is_none()
@@ -3601,7 +5404,9 @@ impl<'a> Checker<'a> {
         // Re-check earlier literal arms against final concrete unified type (e.g. `case true: 300; case false: u8_val;`).
         if !matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit { .. }) {
             for (expr, ty) in &arm_results {
-                if !self.compatible_expr(&unified, ty, *expr) {
+                if matches!(ty, Ty::IntLit | Ty::FloatLit { .. })
+                    && !self.compatible_expr(&unified, ty, *expr)
+                {
                     self.err(
                         mismatch_code(&unified, ty),
                         format!(
@@ -3863,9 +5668,9 @@ impl<'a> Checker<'a> {
                             if matches!(exp, Ty::Region(_)) {
                                 self.require_mutable_region(ctx, a, self.module.arena.expr_span(a));
                             }
-                            if !self.compatible_expr(exp, &at, a) {
+                            if !self.compatible_expr_in_ctx(ctx, exp, &at, a) {
                                 self.err(
-                                    mismatch_code(exp, &at),
+                                    self.mismatch_code_expr(ctx, exp, &at, a),
                                     format!(
                                         "argument {} of closure `{name}` expects `{}`, found `{}`",
                                         i + 1,
@@ -3876,6 +5681,15 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                    }
+                    let regions_to_invalidate: BTreeSet<String> = ctx
+                        .proven_handles
+                        .iter()
+                        .flat_map(|scope| scope.values().cloned())
+                        .filter(|reg| !self.regions.get(reg).is_some_and(|r| r.is_monotonic))
+                        .collect();
+                    for reg in regions_to_invalidate {
+                        ctx.invalidate_region(&reg);
                     }
                     return *ret;
                 }
@@ -3928,9 +5742,15 @@ impl<'a> Checker<'a> {
                         if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
                             self.check_writable(ctx, a, self.module.arena.expr_span(a));
                         }
-                        if !self.compatible_expr(&sig.params[i].1, at, a) {
+                        if !self.compatible_expr_in_ctx(ctx, &sig.params[i].1, at, a) {
+                            let code = self.mismatch_code_expr(ctx, &sig.params[i].1, at, a);
+                            let repair = if code == "DK-E318" {
+                                type_repair("DK-E318", "")
+                            } else {
+                                default_literal(&sig.params[i].1)
+                            };
                             self.err_fix(
-                                mismatch_code(&sig.params[i].1, at),
+                                code,
                                 format!(
                                     "argument {} (`{}`) of `{name}` expects `{}`, found `{}`",
                                     i + 1,
@@ -3945,9 +5765,40 @@ impl<'a> Checker<'a> {
                                     sig.params[i].0,
                                     conversion_guidance(&sig.params[i].1)
                                 ),
-                                default_literal(&sig.params[i].1),
+                                repair,
                             );
                         }
+                        if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
+                            let mut unwrapped_arg = a;
+                            while let Expr::Grouped(inner) = self.module.arena.expr(unwrapped_arg) {
+                                unwrapped_arg = *inner;
+                            }
+                            if let Expr::Ident(asym) = self.module.arena.expr(unwrapped_arg) {
+                                let aname = self.module.arena.text.resolve(*asym).to_string();
+                                ctx.clear_proven_handle(&aname);
+                                if let Ty::ProvenId { region } = &sig.params[i].1 {
+                                    if !region.is_empty() {
+                                        ctx.mark_proven_at_decl_scope(&aname, region.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(destroyed) = self.fn_destroys.get(&name).cloned() {
+                    let mut remap = BTreeMap::new();
+                    for (i, at) in arg_tys.iter().enumerate() {
+                        if let (Some((_, Ty::Region(preg), _)), Ty::Region(areg)) =
+                            (sig.params.get(i), at)
+                        {
+                            if preg != areg {
+                                remap.insert(preg.clone(), areg.clone());
+                            }
+                        }
+                    }
+                    for dreg in destroyed {
+                        let mapped = remap.get(&dreg).unwrap_or(&dreg);
+                        ctx.invalidate_region(mapped);
                     }
                 }
                 return sig.ret;
@@ -4149,12 +6000,74 @@ impl<'a> Checker<'a> {
                 }
                 "Destroy" => {
                     self.require_mutable_region(ctx, base, span);
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_monotonic)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `Destroy` on `[Monotonic]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Monotonic]` (append-only); `Destroy` is forbidden"
+                            ),
+                            format!(
+                                "remove `Destroy(...)` or remove `[Monotonic]` from `region {region}`"
+                            ),
+                        );
+                    }
+                    ctx.invalidate_region(region);
                     Ty::Void
+                }
+                "Get" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!("`{region}.Get` expects 1 argument, found {}", args.len()),
+                            span,
+                        );
+                    } else {
+                        let (arg_expr, arg_ty) = &args[0];
+                        let valid = match arg_ty {
+                            Ty::Id { region: hr }
+                            | Ty::ProvenId { region: hr }
+                            | Ty::OwnedProto { region: hr, .. } => hr.is_empty() || hr == region,
+                            Ty::Unknown => true,
+                            _ => false,
+                        };
+                        if !valid {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `{region}.Get` expects `Id<{region}>`, found `{}`",
+                                    arg_ty.display()
+                                ),
+                                self.module.arena.expr_span(*arg_expr),
+                                format!(
+                                    "pass an `Id<{region}>` or `ProvenId<{region}>` to `{region}.Get(...)`"
+                                ),
+                                format!("{region}.Get(id)"),
+                            );
+                        }
+                    }
+                    Ty::Optional(Box::new(Ty::Cursor {
+                        region: region.clone(),
+                    }))
                 }
                 "TryGet" | "TryGetAt" => Ty::Bool,
                 other => {
                     if let Some(sig) = self.implement_method_sig(region, other) {
                         self.check_implement_method_args(ctx, region, other, &sig, args, span);
+                        if let Some(destroyed) = self
+                            .impl_destroys
+                            .get(&(region.clone(), other.to_string()))
+                            .cloned()
+                        {
+                            for dreg in destroyed {
+                                ctx.invalidate_region(&dreg);
+                            }
+                        }
                         sig.ret
                     } else {
                         self.err(
@@ -4324,9 +6237,15 @@ impl<'a> Checker<'a> {
             if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
                 self.check_writable(ctx, arg_id, self.module.arena.expr_span(arg_id));
             }
-            if !self.compatible_expr(&sig.params[i].1, arg_ty, arg_id) {
+            if !self.compatible_expr_in_ctx(ctx, &sig.params[i].1, arg_ty, arg_id) {
+                let code = self.mismatch_code_expr(ctx, &sig.params[i].1, arg_ty, arg_id);
+                let repair = if code == "DK-E318" {
+                    type_repair("DK-E318", "")
+                } else {
+                    default_literal(&sig.params[i].1)
+                };
                 self.err_fix(
-                    mismatch_code(&sig.params[i].1, arg_ty),
+                    code,
                     format!(
                         "argument {} (`{}`) of `{target}.{method}` expects `{}`, found `{}`",
                         i + 1,
@@ -4341,8 +6260,23 @@ impl<'a> Checker<'a> {
                         sig.params[i].0,
                         conversion_guidance(&sig.params[i].1)
                     ),
-                    default_literal(&sig.params[i].1),
+                    repair,
                 );
+            }
+            if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
+                let mut unwrapped_arg = arg_id;
+                while let Expr::Grouped(inner) = self.module.arena.expr(unwrapped_arg) {
+                    unwrapped_arg = *inner;
+                }
+                if let Expr::Ident(asym) = self.module.arena.expr(unwrapped_arg) {
+                    let aname = self.module.arena.text.resolve(*asym).to_string();
+                    ctx.clear_proven_handle(&aname);
+                    if let Ty::ProvenId { region } = &sig.params[i].1 {
+                        if !region.is_empty() {
+                            ctx.mark_proven_at_decl_scope(&aname, region.clone());
+                        }
+                    }
+                }
             }
         }
     }
@@ -4396,7 +6330,11 @@ impl<'a> Checker<'a> {
                     && ep.iter().zip(fp.iter()).all(|(a, b)| self.compatible(a, b))
                     && self.compatible(er, fr)
             }
-            (Ty::Id { region: a }, Ty::Id { region: b }) => a.is_empty() || b.is_empty() || a == b,
+            (Ty::Id { region: a }, Ty::Id { region: b })
+            | (Ty::Id { region: a }, Ty::ProvenId { region: b })
+            | (Ty::ProvenId { region: a }, Ty::ProvenId { region: b }) => {
+                a.is_empty() || b.is_empty() || a == b
+            }
             (
                 Ty::OwnedProto {
                     region: ra,
@@ -4416,6 +6354,124 @@ impl<'a> Checker<'a> {
             (Ty::Cursor { region: a }, Ty::Cursor { region: b }) => a == b,
             _ => false,
         }
+    }
+
+    fn expr_is_proven_for_region(&self, ctx: &FnCtx<'_>, mut expr: ExprId, region: &str) -> bool {
+        if self.regions.get(region).is_some_and(|r| r.is_monotonic) {
+            return true;
+        }
+        while let Expr::Grouped(inner) | Expr::OkVal(Some(inner)) = self.module.arena.expr(expr) {
+            expr = *inner;
+        }
+        if is_spawn_expr(self.module, expr) {
+            return true;
+        }
+        match self.module.arena.expr(expr) {
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                ctx.is_proven_handle(name, region)
+            }
+            Expr::Call { .. } => {
+                if let Some(tr) = self.expr_types.get(&expr) {
+                    if tr.name == "ProvenId" && !tr.optional && tr.error_ty.is_none() {
+                        if let Some(unit) = &tr.unit {
+                            let resolved = self
+                                .type_aliases
+                                .get(unit.trim())
+                                .map_or(unit.trim(), |a| a.base_ty.name.as_str());
+                            return resolved == region;
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn is_proven_coercion(&self, ctx: &FnCtx<'_>, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
+        match (expected, found) {
+            (Ty::ProvenId { region: er }, Ty::Id { region: fr }) => {
+                (er.is_empty() || fr.is_empty() || er == fr)
+                    && self.expr_is_proven_for_region(ctx, expr, er)
+            }
+            (Ty::Optional(e), f) if !matches!(f, Ty::Optional(_)) => {
+                self.is_proven_coercion(ctx, e, f, expr)
+            }
+            (Ty::Result { ok: eok, err: eerr }, Ty::Result { ok: fok, err: ferr }) => {
+                self.compatible(eerr, ferr) && self.is_proven_coercion(ctx, eok, fok, expr)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_invalidated_proven_id(
+        &self,
+        ctx: &FnCtx<'_>,
+        expected: &Ty,
+        found: &Ty,
+        expr: ExprId,
+    ) -> bool {
+        match (expected, found) {
+            (Ty::ProvenId { region: er }, Ty::ProvenId { region: fr }) => {
+                !er.is_empty() && er == fr && !self.expr_is_proven_for_region(ctx, expr, er)
+            }
+            (Ty::Optional(e), f) if !matches!(f, Ty::Optional(_)) => {
+                self.is_invalidated_proven_id(ctx, e, f, expr)
+            }
+            (Ty::Result { ok: eok, err: eerr }, Ty::Result { ok: fok, err: ferr }) => {
+                self.compatible(eerr, ferr) && self.is_invalidated_proven_id(ctx, eok, fok, expr)
+            }
+            _ => false,
+        }
+    }
+
+    fn mismatch_code_expr(
+        &self,
+        ctx: &FnCtx<'_>,
+        expected: &Ty,
+        found: &Ty,
+        expr: ExprId,
+    ) -> &'static str {
+        if is_proto_mismatch(expected, found) {
+            "DK-E317"
+        } else if is_proven_id_mismatch(expected, found)
+            || self.is_invalidated_proven_id(ctx, expected, found, expr)
+        {
+            "DK-E318"
+        } else if is_unit_mismatch(expected, found) {
+            "DK-E312"
+        } else {
+            "DK-E303"
+        }
+    }
+
+    fn compatible_expr_in_ctx(
+        &self,
+        ctx: &FnCtx<'_>,
+        expected: &Ty,
+        found: &Ty,
+        expr: ExprId,
+    ) -> bool {
+        if self.is_invalidated_proven_id(ctx, expected, found, expr) {
+            return false;
+        }
+        if self.is_proven_coercion(ctx, expected, found, expr) {
+            return true;
+        }
+        self.compatible_expr(expected, found, expr)
+    }
+
+    fn compatible_operands_in_ctx(
+        &self,
+        ctx: &FnCtx<'_>,
+        left: &Ty,
+        right: &Ty,
+        left_expr: ExprId,
+        right_expr: ExprId,
+    ) -> bool {
+        self.compatible_expr_in_ctx(ctx, left, right, right_expr)
+            || self.compatible_expr_in_ctx(ctx, right, left, left_expr)
     }
 
     fn compatible_expr(&self, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
@@ -4440,17 +6496,6 @@ impl<'a> Checker<'a> {
         } else {
             value >= 0 && (value as u128) <= ((1_u128 << bits) - 1)
         }
-    }
-
-    fn compatible_operands(
-        &self,
-        left: &Ty,
-        right: &Ty,
-        left_expr: ExprId,
-        right_expr: ExprId,
-    ) -> bool {
-        self.compatible_expr(left, right, right_expr)
-            || self.compatible_expr(right, left, left_expr)
     }
 
     fn column_ty(&self, ctx: &FnCtx<'_>, region: &str, col: &str) -> Option<Ty> {
@@ -4548,15 +6593,22 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            Expr::Field { base, .. } => {
+            Expr::Field { base, .. } | Expr::BitIndex { base, .. } => {
                 self.check_writable(ctx, *base, span);
+            }
+            Expr::Grouped(inner) => {
+                self.check_writable(ctx, *inner, span);
             }
             _ => {}
         }
     }
 
     fn require_mutable_region(&mut self, ctx: &FnCtx<'_>, base: ExprId, span: Span) {
-        if let Expr::Ident(sym) = self.module.arena.expr(base) {
+        let mut cur = base;
+        while let Expr::Grouped(inner) = self.module.arena.expr(cur) {
+            cur = *inner;
+        }
+        if let Expr::Ident(sym) = self.module.arena.expr(cur) {
             let name = self.module.arena.text.resolve(*sym);
             if let Some(local) = self.lookup(ctx, name) {
                 if !local.mutable_region || matches!(local.mode, ParamMode::In) {
@@ -4574,7 +6626,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn region_expr_mutable(&self, ctx: &FnCtx<'_>, expr: ExprId) -> bool {
+    fn region_expr_mutable(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> bool {
+        while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
+            expr = *inner;
+        }
         if let Expr::Ident(sym) = self.module.arena.expr(expr) {
             let name = self.module.arena.text.resolve(*sym);
             if let Some(local) = self.lookup(ctx, name) {
@@ -4643,6 +6698,14 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
         Ty::Str => Some(simple("str".into())),
         Ty::TextId => Some(simple("TextId".into())),
         Ty::Id { .. } => Some(simple("Id".into())),
+        Ty::ProvenId { region } => Some(TypeRef {
+            name: "ProvenId".into(),
+            unit: (!region.is_empty()).then(|| region.clone()),
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span,
+        }),
         Ty::OwnedProto {
             region,
             proto,
@@ -4751,6 +6814,7 @@ fn type_help(code: &str) -> &'static str {
         "DK-E309" => "move `break` or `continue` inside a loop",
         "DK-E312" => "match physical unit dimensions or declare the unit",
         "DK-E317" => "follow declared protocol transitions and consume affine handles exactly once",
+        "DK-E318" => "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`",
         _ => "fix the type error at the caret",
     }
 }
@@ -4799,6 +6863,7 @@ fn type_repair(code: &str, message: &str) -> String {
         "DK-E211" => "rename or remove the duplicate declaration".into(),
         "DK-E213" => "declare `columns Schema { ... }` or import the defining module".into(),
         "DK-E317" => "use a valid `[Transition(Proto.Event)]` and drive every `OwnedId<R, Proto.State>` to a terminal state".into(),
+        "DK-E318" => "validate with `if (r.TryGet(id, out var e))` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`".into(),
         _ => "repair the construct highlighted by the caret".into(),
     }
 }
@@ -4824,6 +6889,16 @@ fn expr_label(module: &Module, eid: ExprId) -> String {
             "{}.{}",
             expr_label(module, *base),
             module.arena.text.resolve(*field)
+        ),
+        Expr::OptionalField { base, field } => format!(
+            "{}?.{}",
+            expr_label(module, *base),
+            module.arena.text.resolve(*field)
+        ),
+        Expr::BitIndex { base, bit } => format!(
+            "{}[{}]",
+            expr_label(module, *base),
+            expr_label(module, *bit)
         ),
         _ => "value".into(),
     }
@@ -4881,6 +6956,7 @@ fn conversion_guidance(target: &Ty) -> String {
             target.display(),
             target.display()
         ),
+        Ty::ProvenId { .. } => "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`".into(),
         _ => "change the value to match the expected type".into(),
     }
 }
@@ -5096,13 +7172,18 @@ fn expr_contains_wire_try_decode(
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
+        | Expr::OptionalField { base: e, .. }
         | Expr::OkVal(Some(e))
         | Expr::ErrVal(e)
         | Expr::IsPattern { scrutinee: e, .. }
         | Expr::NumericConversion { receiver: e, .. } => {
             expr_contains_wire_try_decode(module, wire_structs, *e)
         }
-        Expr::Binary { lhs, rhs, .. } => {
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
             expr_contains_wire_try_decode(module, wire_structs, *lhs)
                 || expr_contains_wire_try_decode(module, wire_structs, *rhs)
         }
@@ -5177,6 +7258,98 @@ fn extract_try_get(module: &Module, expr_id: ExprId) -> Option<(String, String, 
     None
 }
 
+fn extract_try_get_handles(
+    module: &Module,
+    expr_id: ExprId,
+    positive: bool,
+) -> Vec<(String, String)> {
+    match module.arena.expr(expr_id) {
+        Expr::Grouped(g) => extract_try_get_handles(module, *g, positive),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            rhs,
+        } => extract_try_get_handles(module, *rhs, !positive),
+        Expr::Binary {
+            op: BinaryOp::And,
+            lhs,
+            rhs,
+        } if positive => {
+            let mut out = extract_try_get_handles(module, *lhs, true);
+            out.extend(extract_try_get_handles(module, *rhs, true));
+            out
+        }
+        Expr::Binary {
+            op: BinaryOp::Or,
+            lhs,
+            rhs,
+        } if !positive => {
+            let mut out = extract_try_get_handles(module, *lhs, false);
+            out.extend(extract_try_get_handles(module, *rhs, false));
+            out
+        }
+        Expr::Call { callee, args } if positive && args.len() == 2 => {
+            if let Expr::Field { base, field } = module.arena.expr(*callee) {
+                if module.arena.text.resolve(*field) == "TryGet" {
+                    let mut h_expr = args[0];
+                    while let Expr::Grouped(g) = module.arena.expr(h_expr) {
+                        h_expr = *g;
+                    }
+                    if let (Expr::Ident(reg), Expr::Ident(h_sym), Expr::OutVar(_)) = (
+                        module.arena.expr(*base),
+                        module.arena.expr(h_expr),
+                        module.arena.expr(args[1]),
+                    ) {
+                        return vec![(
+                            module.arena.text.resolve(*reg).to_string(),
+                            module.arena.text.resolve(*h_sym).to_string(),
+                        )];
+                    }
+                }
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn extract_region_get(module: &Module, mut expr: ExprId) -> Option<(ExprId, Option<String>)> {
+    while let Expr::Grouped(inner) = module.arena.expr(expr) {
+        expr = *inner;
+    }
+    if let Expr::Call { callee, args } = module.arena.expr(expr) {
+        if let Expr::Field { base, field } = module.arena.expr(*callee) {
+            if module.arena.text.resolve(*field) == "Get" && args.len() == 1 {
+                let mut arg = args[0];
+                while let Expr::Grouped(inner) = module.arena.expr(arg) {
+                    arg = *inner;
+                }
+                let handle = if let Expr::Ident(sym) = module.arena.expr(arg) {
+                    Some(module.arena.text.resolve(*sym).to_string())
+                } else {
+                    None
+                };
+                return Some((*base, handle));
+            }
+        }
+    }
+    None
+}
+
+fn extract_region_index_in_lvalue(
+    module: &Module,
+    mut target: ExprId,
+) -> Option<(ExprId, ExprId, Span)> {
+    loop {
+        match module.arena.expr(target) {
+            Expr::Field { base, .. } | Expr::Grouped(base) => target = *base,
+            Expr::BitIndex { base, bit } => {
+                return Some((*base, *bit, module.arena.expr_span(target)));
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn block_returns(
     stmts: &[StmtId],
     module: &Module,
@@ -5205,6 +7378,14 @@ fn block_returns(
                 ..
             } if !else_body.is_empty()
                 && block_returns(then_body, module, comptime_branches)
+                && block_returns(else_body, module, comptime_branches) =>
+            {
+                return true;
+            }
+            Stmt::With {
+                body, else_body, ..
+            } if !else_body.is_empty()
+                && block_returns(body, module, comptime_branches)
                 && block_returns(else_body, module, comptime_branches) =>
             {
                 return true;
@@ -5923,6 +8104,435 @@ void Main() {
             "expected >= 11 DK-E312 unit diagnostics, got {}:\n{}",
             e312,
             bad_diags.to_human("bad_p16a.dk")
+        );
+    }
+
+    #[test]
+    fn proven_id_direct_index_monotonic_with_and_optional_field_typecheck() {
+        let ok_src = r#"namespace Ok.P21;
+
+struct Pair {
+    u32 A;
+    u32 B;
+}
+
+region Nodes[16] {
+    u32 Val;
+    Pair Info;
+}
+
+[Monotonic]
+region Events[16] {
+    u32 Kind;
+}
+
+u32 TakePlainId(Id<Nodes> id) {
+    return id.Slot;
+}
+
+u32 ReadProven(in Nodes r, ProvenId<Nodes> p) {
+    u32 slotIdx = p.Slot;
+    u32 plain = TakePlainId(p);
+    return r[p].Val + slotIdx + plain;
+}
+
+u32 ReadViaTryGet(Nodes r, Id<Nodes> raw) {
+    u32 acc = 0;
+    if (r.TryGet(raw, out var cur)) {
+        r[raw].Val = cur.Val + 1;
+        acc = ReadProven(r, raw);
+    }
+    if (!r.TryGet(raw, out var dom)) {
+        return acc;
+    }
+    return acc + r[raw].Val + dom.Val;
+}
+
+u32 ReadViaWith(Nodes r, Id<Nodes> raw) {
+    with (var e = r.Get(raw)) {
+        e.Val = e.Val + 2;
+        u32 direct = r[raw].Val;
+        return direct + ReadProven(r, raw);
+    } else {
+        return 0;
+    }
+}
+
+u32 ReadMonotonic(Events ev, Id<Events> raw) {
+    ev[raw].Kind = 7;
+    ProvenId<Events> promoted = raw;
+    return ev[promoted].Kind;
+}
+
+void Main() {
+    using var nodes = Nodes.Init();
+    using var events = Events.Init();
+    var h = nodes.Spawn();
+    var h2 = nodes.SpawnDefault();
+    defer {
+        nodes.Destroy(h2);
+    }
+    nodes[h].Val = 10;
+    nodes[h2].Val = 20;
+    u32 directSpawn = ReadProven(nodes, h);
+    u32 viaTry = ReadViaTryGet(nodes, h);
+    u32 viaWith = ReadViaWith(nodes, h);
+    u32 viaOpt = nodes.Get(h)?.Val ?? 99;
+    u32 viaNested = nodes.Get(h)?.Info?.A ?? 0;
+    Pair? maybePair = Pair { A = 3, B = 4 };
+    u32 structOpt = maybePair?.B ?? 0;
+    var evId = events.SpawnDefault();
+    u32 monoVal = ReadMonotonic(events, evId);
+    Print(directSpawn + viaTry + viaWith + viaOpt + viaNested + structOpt + monoVal);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        let info = typecheck_module(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ok_p21.dk"));
+
+        let opt_field_ids: Vec<ExprId> = module
+            .arena
+            .exprs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                matches!(e, Expr::OptionalField { .. }).then_some(ExprId(i as u32))
+            })
+            .collect();
+        assert_eq!(opt_field_ids.len(), 4);
+        for eid in opt_field_ids {
+            let tr = info
+                .expr_types
+                .get(&eid)
+                .expect("OptionalField must record concrete TypeRef in expr_types");
+            assert!(
+                tr.optional,
+                "OptionalField TypeRef must be optional: {tr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn proven_id_rejects_unproven_and_invalidated_handles_with_dk_e318() {
+        let bad_src = r#"namespace Bad.P21;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+void TakeProven(ProvenId<Nodes> p) {
+    Print(p.Slot);
+}
+
+void LeafDestroy(Nodes r, Id<Nodes> victim) {
+    r.Destroy(victim);
+}
+
+void TransitiveDestroy(Nodes r, Id<Nodes> victim) {
+    LeafDestroy(r, victim);
+}
+
+void UnprovenIndexAndArg(Nodes r, Id<Nodes> raw) {
+    u32 a = r[raw].Val;
+    TakeProven(raw);
+    ProvenId<Nodes> badLocal = raw;
+    Print(a + badLocal.Slot);
+}
+
+void DirectDestroyInvalidates(Nodes r, Id<Nodes> other, ProvenId<Nodes> p) {
+    var h = r.SpawnDefault();
+    r.Destroy(other);
+    u32 x = r[h].Val;
+    u32 y = r[p].Val;
+    TakeProven(p);
+    Print(x + y);
+}
+
+void TransitiveDestroyInvalidates(Nodes r, Id<Nodes> other) {
+    var h = r.SpawnDefault();
+    TransitiveDestroy(r, other);
+    u32 x = r[h].Val;
+    Print(x);
+}
+
+void LoopDestroyInvalidatesOuter(Nodes r, Id<Nodes> other, bool run) {
+    var h = r.SpawnDefault();
+    while (run) {
+        u32 x = r[h].Val;
+        Print(x);
+        r.Destroy(other);
+    }
+}
+
+void BranchDestroyInvalidatesAfterIf(Nodes r, Id<Nodes> other, bool cond) {
+    var h = r.SpawnDefault();
+    if (cond) {
+        r.Destroy(other);
+    }
+    u32 x = r[h].Val;
+    Print(x);
+}
+
+void ReassignInvalidates(Nodes r, Id<Nodes> raw) {
+    var h = r.SpawnDefault();
+    h = raw;
+    u32 x = r[h].Val;
+    Print(x);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e318: Vec<_> = diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E318")
+            .collect();
+        assert_eq!(
+            e318.len(),
+            10,
+            "expected 10 DK-E318 diagnostics:\n{}",
+            diags.to_human("bad_p21.dk")
+        );
+        let rendered = diags.to_human_with_source("bad_p21.dk", Some(bad_src));
+        assert!(rendered.contains("TryGet"), "{rendered}");
+        assert!(rendered.contains("[Monotonic]"), "{rendered}");
+    }
+
+    #[test]
+    fn region_index_with_and_monotonic_reject_read_only_and_destroy_with_dk_e306() {
+        let bad_src = r#"namespace Bad.P21Write;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+region Other[16] {
+    u32 X;
+}
+
+[Monotonic]
+region Events[16] {
+    u32 Kind;
+}
+
+void ReadOnlyIndexWrite(in Nodes r, ProvenId<Nodes> p) {
+    r[p].Val = 1;
+}
+
+void ReadOnlyWithWrite(in Nodes r, Id<Nodes> raw) {
+    with (var e = r.Get(raw)) {
+        e.Val = 2;
+    }
+}
+
+void MonotonicDestroyForbidden(Events ev, Id<Events> id) {
+    ev.Destroy(id);
+}
+
+void WrongHandleAndMissingField(Nodes r, Id<Other> otherId, Id<Nodes> nodeId) {
+    u32 a = r[otherId].Val;
+    u32 b = r.Get(otherId)?.Val ?? 0;
+    u32 c = r.Get(nodeId)?.Missing ?? 0;
+    Print(a + b + c);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e306 = diags.items().iter().filter(|d| d.code == "DK-E306").count();
+        let e303 = diags.items().iter().filter(|d| d.code == "DK-E303").count();
+        let e308 = diags.items().iter().filter(|d| d.code == "DK-E308").count();
+        assert_eq!(e306, 3, "{}", diags.to_human("bad_p21_write.dk"));
+        assert_eq!(e303, 2, "{}", diags.to_human("bad_p21_write.dk"));
+        assert_eq!(e308, 1, "{}", diags.to_human("bad_p21_write.dk"));
+    }
+
+    #[test]
+    fn proven_id_forbids_storage_laundering_and_deferred_return_escape() {
+        let bad_src = r#"namespace Bad.P21Storage;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+type LiveNode = ProvenId<Nodes>;
+
+struct Holder {
+    ProvenId<Nodes> P;
+    LiveNode? OptP;
+}
+
+columns BadSchema {
+    ProvenId<Nodes> ColP;
+}
+
+region BadReg[8] {
+    ProvenId<Nodes> RegP;
+}
+
+variant region BadVar[8] {
+    case A {
+        ProvenId<Nodes> CaseP;
+    }
+}
+
+const ProvenId<Nodes> ModBadConst = 0;
+
+void LocalBadConst(Nodes r) {
+    var h = r.SpawnDefault();
+    const ProvenId<Nodes> localC = h;
+    Print(localC.Slot);
+}
+
+ProvenId<Nodes> ReturnWithDeferredDestroy(Nodes r) {
+    var h = r.SpawnDefault();
+    defer {
+        r.Destroy(h);
+    }
+    return h;
+}
+
+void BoxLaundering(Nodes r, Holder box) {
+    u32 x = r[box.P].Val;
+    Print(x);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e318 = diags.items().iter().filter(|d| d.code == "DK-E318").count();
+        assert_eq!(
+            e318,
+            9,
+            "expected 9 DK-E318 diagnostics:\n{}",
+            diags.to_human("bad_p21_storage.dk")
+        );
+    }
+
+    #[test]
+    fn proven_id_handles_branch_defers_opaque_closures_ref_mutation_and_assign_rhs() {
+        let bad_src = r#"namespace Bad.P21Soundness;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+[Monotonic]
+region Events[16] {
+    u32 Kind;
+}
+
+void InvokeOpaque(fn() -> void cb) {
+    cb();
+}
+
+bool SwapHandle(ref Id<Nodes> id, Id<Nodes> other) {
+    id = other;
+    return true;
+}
+
+u32 KillAndVal(Nodes r, Id<Nodes> victim) {
+    r.Destroy(victim);
+    return 42;
+}
+
+void DeferInIfDestroysPromoted(Nodes r, Id<Nodes> raw) {
+    if (r.TryGet(raw, out var cur)) {
+        defer {
+            r.Destroy(raw);
+        }
+        Print(cur.Val);
+    } else {
+        return;
+    }
+    u32 x = r[raw].Val;
+    Print(x);
+}
+
+void DeferInWithDestroysPromoted(Nodes r, Id<Nodes> raw) {
+    with (var e = r.Get(raw)) {
+        defer {
+            r.Destroy(raw);
+        }
+        Print(e.Val);
+    } else {
+        return;
+    }
+    u32 x = r[raw].Val;
+    Print(x);
+}
+
+void DirectClosureInvalidates(Nodes r, Events ev, fn() -> void cb) {
+    var h = r.SpawnDefault();
+    var evId = ev.SpawnDefault();
+    cb();
+    u32 okMono = ev[evId].Kind;
+    u32 x = r[h].Val;
+    Print(okMono + x);
+}
+
+void TransitiveClosureInvalidates(Nodes r, fn() -> void cb) {
+    var h = r.SpawnDefault();
+    InvokeOpaque(cb);
+    u32 x = r[h].Val;
+    Print(x);
+}
+
+void LoopClosureInvalidates(Nodes r, fn() -> void cb, bool run) {
+    var h = r.SpawnDefault();
+    while (run) {
+        u32 x = r[h].Val;
+        Print(x);
+        cb();
+    }
+}
+
+void LoopRefMutationInvalidates(Nodes r, Id<Nodes> raw, bool run) {
+    var h = r.SpawnDefault();
+    while (run) {
+        u32 x = r[h].Val;
+        Print(x);
+        SwapHandle(h, raw);
+    }
+}
+
+void CondRefMutationBlocksTryGetProof(Nodes r, Id<Nodes> raw, Id<Nodes> other) {
+    if (r.TryGet(raw, out var cur) && SwapHandle(raw, other)) {
+        u32 x = r[raw].Val;
+        Print(x);
+    }
+}
+
+void GroupedAssignInLoopInvalidates(Nodes r, Id<Nodes> raw, bool run) {
+    var h = r.SpawnDefault();
+    while (run) {
+        u32 x = r[h].Val;
+        Print(x);
+        (h) = raw;
+    }
+}
+
+void AssignRhsInvalidatesLvalue(Nodes r, Id<Nodes> other) {
+    var h = r.SpawnDefault();
+    r[h].Val = KillAndVal(r, other);
+}
+
+void CompoundAssignRhsInvalidatesLvalue(Nodes r, Id<Nodes> other) {
+    var h = r.SpawnDefault();
+    r[h].Val += KillAndVal(r, other);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e318 = diags.items().iter().filter(|d| d.code == "DK-E318").count();
+        assert_eq!(
+            e318,
+            10,
+            "expected 10 DK-E318 diagnostics:\n{}",
+            diags.to_human("bad_p21_soundness.dk")
         );
     }
 }

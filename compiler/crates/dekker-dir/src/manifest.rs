@@ -1105,6 +1105,17 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             then_body: then_body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
             else_body: else_body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
         },
+        Stmt::With {
+            var,
+            init,
+            body,
+            else_body,
+        } => Stmt::With {
+            var: remap_sym(*var, src, dst),
+            init: remap_expr(*init, src, dst),
+            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+            else_body: else_body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+        },
         Stmt::Switch { scrutinee, arms } => Stmt::Switch {
             scrutinee: remap_expr(*scrutinee, src, dst),
             arms: arms
@@ -1208,6 +1219,10 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
             type_args: type_args.clone(),
         },
         Expr::Field { base, field } => Expr::Field {
+            base: remap_expr(*base, src, dst),
+            field: remap_sym(*field, src, dst),
+        },
+        Expr::OptionalField { base, field } => Expr::OptionalField {
             base: remap_expr(*base, src, dst),
             field: remap_sym(*field, src, dst),
         },

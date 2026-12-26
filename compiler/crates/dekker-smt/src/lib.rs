@@ -903,6 +903,7 @@ fn walk_expr(
             }
         }
         Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Try(base)
         | Expr::Unary { rhs: base, .. } => walk_expr(*base, arena, dir, walk, obligations),
@@ -1247,6 +1248,7 @@ fn collect_mutated_vars_expr(
 ) {
     match arena.expr(expr_id) {
         Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
@@ -1352,6 +1354,18 @@ fn collect_mutated_vars_stmts(
                 collect_mutated_vars_stmts(then_body, arena, &local_bound, out);
                 collect_mutated_vars_stmts(else_body, arena, &local_bound, out);
             }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                collect_mutated_vars_expr(*init, arena, &local_bound, out);
+                let mut body_bound = local_bound.clone();
+                body_bound.insert(arena.text.resolve(*var).to_string());
+                collect_mutated_vars_stmts(body, arena, &body_bound, out);
+                collect_mutated_vars_stmts(else_body, arena, &local_bound, out);
+            }
             Stmt::Switch { scrutinee, arms } => {
                 collect_mutated_vars_expr(*scrutinee, arena, &local_bound, out);
                 for arm in arms {
@@ -1438,6 +1452,7 @@ fn condition_bindings(
         }
         Expr::NumericConversion { receiver, .. }
         | Expr::Field { base: receiver, .. }
+        | Expr::OptionalField { base: receiver, .. }
         | Expr::Grouped(receiver)
         | Expr::Try(receiver)
         | Expr::Unary { rhs: receiver, .. }
@@ -1486,6 +1501,7 @@ fn expr_has_call(id: ExprId, arena: &AstArena) -> bool {
         Expr::Call { .. } | Expr::Query { .. } => true,
         Expr::NumericConversion { receiver, .. }
         | Expr::Field { base: receiver, .. }
+        | Expr::OptionalField { base: receiver, .. }
         | Expr::Grouped(receiver)
         | Expr::Try(receiver)
         | Expr::Unary { rhs: receiver, .. }
@@ -1586,6 +1602,15 @@ fn infer_expr_type_name(
             if let Expr::Ident(base_sym) = arena.expr(cursor_base) {
                 let bname = arena.text.resolve(*base_sym);
                 if let Some(&r_idx) = walk.cursors.get(bname) {
+                    if let Some(col) = dir.regions[r_idx].columns.iter().find(|c| c.name == fname) {
+                        if !col.ty.optional && col.ty.error_ty.is_none() {
+                            return Some(col.ty.name.clone());
+                        }
+                    }
+                    return None;
+                }
+            } else if let Expr::BitIndex { base: reg_expr, .. } = arena.expr(cursor_base) {
+                if let Some(r_idx) = region_index_of_expr(*reg_expr, arena, walk) {
                     if let Some(col) = dir.regions[r_idx].columns.iter().find(|c| c.name == fname) {
                         if !col.ty.optional && col.ty.error_ty.is_none() {
                             return Some(col.ty.name.clone());
@@ -1968,6 +1993,52 @@ fn walk_stmt(
                     walk.var_types.insert(name.clone(), ty.clone());
                 }
             }
+        }
+        Stmt::With {
+            var,
+            init,
+            body,
+            else_body,
+        } => {
+            walk_expr(*init, arena, dir, walk, obligations);
+            let reg_idx = extract_region_get_index(*init, arena, walk);
+            let snap = walk.snapshot();
+            let mut written = BTreeSet::new();
+
+            // Walk `with` body with bound cursor/local
+            let vname = arena.text.resolve(*var).to_string();
+            forget_binding(*var, arena, walk);
+            walk.cursors.remove(&vname);
+            if let Some(r_idx) = reg_idx {
+                walk.cursors.insert(vname, r_idx);
+            }
+            walk.nest_depth = snap.nest_depth + 1;
+            walk_stmts(body, arena, dir, walk, obligations);
+            collect_written_locations(body, arena, dir, walk, &mut written);
+            let body_deltas = walk.col_deltas.clone();
+            let body_taint = walk.conservation_tainted.clone();
+
+            // Walk `else` body from pre-`with` snapshot
+            walk.restore(snap.clone_snapshot());
+            walk.nest_depth = snap.nest_depth + 1;
+            walk_stmts(else_body, arena, dir, walk, obligations);
+            collect_written_locations(else_body, arena, dir, walk, &mut written);
+
+            for col in body_deltas.keys().chain(walk.col_deltas.keys()) {
+                if body_deltas.get(col) != walk.col_deltas.get(col)
+                    || snap.nest_depth != walk.nest_depth
+                {
+                    walk.conservation_tainted.insert(col.clone());
+                }
+            }
+            for col in body_taint {
+                walk.conservation_tainted.insert(col);
+            }
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            invalidate_locations(walk, &written);
+            walk.conversion_bounds.clear();
         }
         Stmt::Switch { scrutinee, arms } => {
             walk_expr(*scrutinee, arena, dir, walk, obligations);
@@ -2379,6 +2450,28 @@ fn bind_foreach_cursor(
     }
 }
 
+fn extract_region_get_index(
+    mut expr_id: ExprId,
+    arena: &AstArena,
+    walk: &FnWalk<'_>,
+) -> Option<usize> {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    if let Expr::Call { callee, .. } = arena.expr(expr_id) {
+        let mut cu = *callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        if let Expr::Field { base, field } = arena.expr(cu) {
+            if arena.text.resolve(*field) == "Get" {
+                return region_index_of_expr(*base, arena, walk);
+            }
+        }
+    }
+    None
+}
+
 fn region_index_of_expr(expr_id: ExprId, arena: &AstArena, walk: &FnWalk<'_>) -> Option<usize> {
     match arena.expr(expr_id) {
         Expr::Grouped(inner) => region_index_of_expr(*inner, arena, walk),
@@ -2478,7 +2571,7 @@ fn handle_assign(
     } else if let Expr::Field { base, field } = arena.expr(unwrapped_target) {
         let fname = arena.text.resolve(*field);
         if let Some((reg_name, col_name, _)) =
-            resolve_column_target(unwrapped_target, arena, dir, &walk.cursors)
+            resolve_column_target(unwrapped_target, arena, dir, walk)
         {
             if let Some(col) = dir
                 .regions
@@ -2650,8 +2743,7 @@ fn handle_assign(
             op,
             AssignOp::Assign | AssignOp::MulAssign | AssignOp::DivAssign
         ) {
-            if let Some((_, col_name, _)) = resolve_column_target(target, arena, dir, &walk.cursors)
-            {
+            if let Some((_, col_name, _)) = resolve_column_target(target, arena, dir, walk) {
                 if matches!(op, AssignOp::Assign) {
                     walk.conservation_tainted.insert(col_name);
                 }
@@ -2761,11 +2853,29 @@ fn emit_overflow_obligation(
     );
 }
 
+fn key_mentions_var(expr_k: &str, var: &str) -> bool {
+    if expr_k == var {
+        return true;
+    }
+    if expr_k
+        .strip_prefix(var)
+        .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+    {
+        return true;
+    }
+    matches!(
+        (expr_k.find('['), expr_k.find(']')),
+        (Some(open), Some(close)) if open < close && &expr_k[open + 1..close] == var
+    )
+}
+
 fn invalidate_location(walk: &mut FnWalk<'_>, key: &str) {
     walk.conversion_bounds.remove(key);
     walk.ref_env.invalidate_var(key);
     walk.guards.retain(|g| match g {
-        GuardFact::Ge(lhs, rhs) | GuardFact::AddSafe(lhs, rhs) => lhs != key && rhs != key,
+        GuardFact::Ge(lhs, rhs) | GuardFact::AddSafe(lhs, rhs) => {
+            !key_mentions_var(lhs, key) && !key_mentions_var(rhs, key)
+        }
     });
 }
 
@@ -2819,6 +2929,7 @@ fn collect_written_expr_locations(
             }
         }
         Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
@@ -2896,6 +3007,16 @@ fn collect_written_locations(
                 collect_written_locations(then_body, arena, dir, walk, out);
                 collect_written_locations(else_body, arena, dir, walk, out);
             }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_written_expr_locations(*init, arena, dir, walk, out);
+                collect_written_locations(body, arena, dir, walk, out);
+                collect_written_locations(else_body, arena, dir, walk, out);
+            }
             Stmt::Switch { scrutinee, arms } => {
                 collect_written_expr_locations(*scrutinee, arena, dir, walk, out);
                 for arm in arms {
@@ -2944,7 +3065,7 @@ fn resolve_walk_unsigned_target(
     dir: &DirModule,
     walk: &FnWalk<'_>,
 ) -> Option<(String, Option<String>, String)> {
-    if let Some((region, col, key)) = resolve_column_target(expr_id, arena, dir, &walk.cursors) {
+    if let Some((region, col, key)) = resolve_column_target(expr_id, arena, dir, walk) {
         let ty = dir
             .regions
             .iter()
@@ -2972,24 +3093,43 @@ fn resolve_column_target(
     expr_id: ExprId,
     arena: &AstArena,
     dir: &DirModule,
-    cursors: &BTreeMap<String, usize>,
+    walk: &FnWalk<'_>,
 ) -> Option<(String, String, String)> {
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) => resolve_column_target(*inner, arena, dir, cursors),
+        Expr::Grouped(inner) => resolve_column_target(*inner, arena, dir, walk),
         Expr::Field { base, field } => {
-            if let Expr::Ident(base_sym) = arena.expr(*base) {
-                let bname = arena.text.resolve(*base_sym);
-                let cname = arena.text.resolve(*field);
-                if let Some(&r_idx) = cursors.get(bname) {
-                    let reg = &dir.regions[r_idx];
-                    if reg.columns.iter().any(|c| c.name == cname) {
-                        return Some((
-                            reg.name.clone(),
-                            cname.to_string(),
-                            format!("{}.{}", bname, cname),
-                        ));
+            let cname = arena.text.resolve(*field);
+            let mut b = *base;
+            while let Expr::Grouped(inner) = arena.expr(b) {
+                b = *inner;
+            }
+            match arena.expr(b) {
+                Expr::Ident(base_sym) => {
+                    let bname = arena.text.resolve(*base_sym);
+                    if let Some(&r_idx) = walk.cursors.get(bname) {
+                        let reg = &dir.regions[r_idx];
+                        if reg.columns.iter().any(|c| c.name == cname) {
+                            return Some((
+                                reg.name.clone(),
+                                cname.to_string(),
+                                format!("{}.{}", bname, cname),
+                            ));
+                        }
                     }
                 }
+                Expr::BitIndex { base: reg_expr, .. } => {
+                    if let Some(r_idx) = region_index_of_expr(*reg_expr, arena, walk) {
+                        let reg = &dir.regions[r_idx];
+                        if reg.columns.iter().any(|c| c.name == cname) {
+                            return Some((
+                                reg.name.clone(),
+                                cname.to_string(),
+                                expr_key(expr_id, arena),
+                            ));
+                        }
+                    }
+                }
+                _ => {}
             }
             None
         }
@@ -3329,6 +3469,19 @@ fn calls_pass_positive(
                     return false;
                 }
             }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                if !expr_calls_ok(*init, module, callee, param_idx, saw_call)
+                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
+                    || !calls_pass_positive(else_body, module, callee, param_idx, saw_call)
+                {
+                    return false;
+                }
+            }
             Stmt::Switch { scrutinee, arms } => {
                 if !expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call) {
                     return false;
@@ -3381,6 +3534,7 @@ fn expr_calls_ok(
                     .all(|&a| expr_calls_ok(a, module, callee, param_idx, saw_call))
         }
         Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
         | Expr::Unary { rhs: base, .. }
         | Expr::Grouped(base)
         | Expr::NumericConversion { receiver: base, .. }
@@ -3918,6 +4072,12 @@ fn expr_key(expr_id: ExprId, arena: &AstArena) -> String {
         Expr::Ident(sym) => arena.text.resolve(*sym).to_string(),
         Expr::Field { base, field } => {
             format!("{}.{}", expr_key(*base, arena), arena.text.resolve(*field))
+        }
+        Expr::OptionalField { base, field } => {
+            format!("{}?.{}", expr_key(*base, arena), arena.text.resolve(*field))
+        }
+        Expr::BitIndex { base, bit } => {
+            format!("{}[{}]", expr_key(*base, arena), expr_key(*bit, arena))
         }
         Expr::Binary { op, lhs, rhs } => {
             let op_s = match op {
@@ -5367,6 +5527,88 @@ void BadRequiresInsideClosure() {
             req_obs.iter().all(|o| o.status == ProofStatus::Failed),
             "requires(x > 0) called with 0 inside closure must fail closed: {:?}",
             req_obs
+        );
+    }
+
+    #[test]
+    fn verifies_proven_id_indexed_underflow_and_overflow_guards() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.ProvenIdArithmetic;
+
+region Accounts[64] {
+    u64 Balance;
+}
+
+void UnguardedSub(Accounts a, ProvenId<Accounts> p, u64 amt) {
+    a[p].Balance -= amt;
+}
+
+void GuardedSub(Accounts a, ProvenId<Accounts> p, u64 amt) {
+    if (a[p].Balance < amt) {
+        return;
+    }
+    a[p].Balance -= amt;
+}
+
+void UnguardedAdd(Accounts a, ProvenId<Accounts> p, u64 amt) {
+    a[p].Balance += amt;
+}
+
+void GuardedAdd(Accounts a, ProvenId<Accounts> p, u64 amt) {
+    if (a[p].Balance > u64.MaxValue - amt) {
+        return;
+    }
+    a[p].Balance += amt;
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        let sub_fail: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "UnguardedSub" && o.kind == "underflow_guard")
+            .collect();
+        assert_eq!(
+            sub_fail.len(),
+            1,
+            "expected 1 underflow VC for UnguardedSub"
+        );
+        assert_eq!(sub_fail[0].status, ProofStatus::Failed);
+
+        let sub_ok: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "GuardedSub" && o.kind == "underflow_guard")
+            .collect();
+        assert_eq!(sub_ok.len(), 1, "expected 1 underflow VC for GuardedSub");
+        assert_eq!(
+            sub_ok[0].status,
+            ProofStatus::Proven,
+            "guarded a[p].Balance -= amt must prove: {:?}",
+            sub_ok[0].counterexample
+        );
+
+        let add_fail: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "UnguardedAdd" && o.kind == "overflow_guard")
+            .collect();
+        assert_eq!(add_fail.len(), 1, "expected 1 overflow VC for UnguardedAdd");
+        assert_eq!(add_fail[0].status, ProofStatus::Failed);
+
+        let add_ok: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "GuardedAdd" && o.kind == "overflow_guard")
+            .collect();
+        assert_eq!(add_ok.len(), 1, "expected 1 overflow VC for GuardedAdd");
+        assert_eq!(
+            add_ok[0].status,
+            ProofStatus::Proven,
+            "guarded a[p].Balance += amt must prove: {:?}",
+            add_ok[0].counterexample
         );
     }
 }

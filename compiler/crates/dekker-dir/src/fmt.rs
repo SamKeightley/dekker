@@ -1001,6 +1001,37 @@ impl<'a> Formatter<'a> {
                     let _ = writeln!(self.out, "{}}}", indent);
                 }
             }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let var_name = arena.text.resolve(*var);
+                let init_s = format_expr(*init, arena);
+                let single = format!("{}with (var {} = {}) {{", indent, var_name, init_s);
+                if single.len() <= MAX_WIDTH {
+                    let _ = writeln!(self.out, "{}", single);
+                } else {
+                    let prefix_len =
+                        indent.len() + "with (var ".len() + var_name.len() + " = ".len();
+                    let init_w = format_expr_wrapped(*init, arena, indent, prefix_len, 3);
+                    let _ = writeln!(
+                        self.out,
+                        "{}with (var {} = {}) {{",
+                        indent, var_name, init_w
+                    );
+                }
+                let inner = format!("{}    ", indent);
+                self.format_stmt_list(body, &inner);
+                if else_body.is_empty() {
+                    let _ = writeln!(self.out, "{}}}", indent);
+                } else {
+                    let _ = writeln!(self.out, "{}}} else {{", indent);
+                    self.format_stmt_list(else_body, &inner);
+                    let _ = writeln!(self.out, "{}}}", indent);
+                }
+            }
             Stmt::Switch { scrutinee, arms } => {
                 let scr_s = format_expr(*scrutinee, arena);
                 let _ = writeln!(self.out, "{}switch ({}) {{", indent, scr_s);
@@ -1201,6 +1232,24 @@ fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
                 best = consume_closing_brace(source, best);
             }
         }
+        Stmt::With {
+            init,
+            body,
+            else_body,
+            ..
+        } => {
+            best = best.max(expr_end_offset(*init, arena));
+            for &s in body {
+                best = best.max(stmt_end_offset(s, arena, source));
+            }
+            best = consume_closing_brace(source, best);
+            for &s in else_body {
+                best = best.max(stmt_end_offset(s, arena, source));
+            }
+            if !else_body.is_empty() {
+                best = consume_closing_brace(source, best);
+            }
+        }
         Stmt::Switch { scrutinee, arms } => {
             best = best.max(expr_end_offset(*scrutinee, arena));
             for arm in arms {
@@ -1282,7 +1331,9 @@ fn consume_closing_brace(source: &str, from: u32) -> u32 {
 fn expr_end_offset(expr_id: ExprId, arena: &AstArena) -> u32 {
     let mut best = arena.expr_span(expr_id).end;
     match arena.expr(expr_id) {
-        Expr::Field { base, .. } => best = best.max(expr_end_offset(*base, arena)),
+        Expr::Field { base, .. } | Expr::OptionalField { base, .. } => {
+            best = best.max(expr_end_offset(*base, arena));
+        }
         Expr::NumericConversion { receiver, .. } => {
             best = best.max(expr_end_offset(*receiver, arena));
         }
@@ -1727,6 +1778,13 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
                 arena.text.resolve(*field)
             )
         }
+        Expr::OptionalField { base, field } => {
+            format!(
+                "{}?.{}",
+                format_expr(*base, arena),
+                arena.text.resolve(*field)
+            )
+        }
         Expr::NumericConversion {
             receiver,
             method,
@@ -1932,6 +1990,24 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
                 kw,
                 format_expr(*cond, arena),
                 format_lambda_block_stmts(then_body, arena)
+            );
+            if !else_body.is_empty() {
+                s.push_str(" else ");
+                s.push_str(&format_lambda_block_stmts(else_body, arena));
+            }
+            s
+        }
+        Stmt::With {
+            var,
+            init,
+            body,
+            else_body,
+        } => {
+            let mut s = format!(
+                "with (var {} = {}) {}",
+                arena.text.resolve(*var),
+                format_expr(*init, arena),
+                format_lambda_block_stmts(body, arena)
             );
             if !else_body.is_empty() {
                 s.push_str(" else ");
@@ -2166,6 +2242,7 @@ fn tokenize_fragment(src: &str) -> Vec<String> {
             | (b'.', b'.')
             | (b':', b':')
             | (b'?', b'?')
+            | (b'?', b'.')
             | (b'+', b'%')
             | (b'-', b'%')
             | (b'*', b'%')
@@ -2254,10 +2331,18 @@ fn needs_space_before(tokens: &[String], i: usize, generic_angle: &[bool]) -> bo
         || curr == "."
         || curr == ".."
         || curr == "?"
+        || curr == "?."
     {
         return false;
     }
-    if prev == "(" || prev == "[" || prev == "." || prev == ".." || prev == "::" || curr == "::" {
+    if prev == "("
+        || prev == "["
+        || prev == "."
+        || prev == ".."
+        || prev == "?."
+        || prev == "::"
+        || curr == "::"
+    {
         return false;
     }
     if prev == "!" || prev == "~" {
@@ -2680,5 +2765,42 @@ u32 Read() {
             }
         }
         assert!(checked >= 6, "expected to check Stage 0 example modules");
+    }
+
+    #[test]
+    fn formats_proven_id_with_and_optional_field_idempotently() {
+        let messy = r#"
+namespace Demo.ProvenFmt;
+
+[Monotonic]
+region Nodes[64]
+{
+    u32 Val;
+    u32 Out;
+}
+
+u32 Demo(Nodes nodes, ProvenId<Nodes> pid, Id<Nodes> id)
+{
+    nodes[pid].Out = nodes[pid].Val;
+    u32 fallback = nodes.Get(id)?.Val ?? 0;
+    with (var e = nodes.Get(id))
+    {
+        e.Out = e.Val + fallback;
+    }
+    else
+    {
+        return 0;
+    }
+    return nodes[pid].Out;
+}
+"#;
+        let first = format_source(messy).expect("proven/with format failed");
+        assert!(first.contains("ProvenId<Nodes> pid"));
+        assert!(first.contains("nodes[pid].Out = nodes[pid].Val;"));
+        assert!(first.contains("u32 fallback = nodes.Get(id)?.Val ?? 0;"));
+        assert!(first.contains("with (var e = nodes.Get(id)) {\n"));
+        assert!(first.contains("} else {\n"));
+        let second = format_source(&first).expect("second proven/with format failed");
+        assert_eq!(first, second);
     }
 }

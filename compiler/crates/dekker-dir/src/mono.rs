@@ -774,8 +774,11 @@ impl<'a> Monomorphizer<'a> {
             }
         }
 
-        // Handle Id<Region<...>> / OwnedId<Region<...>[, Proto.State]> / SliceRange<Region<...>>
-        if matches!(ty.name.as_str(), "Id" | "OwnedId" | "SliceRange") {
+        // Handle Id<Region<...>> / ProvenId<Region<...>> / OwnedId<Region<...>[, Proto.State]> / SliceRange<Region<...>>
+        if matches!(
+            ty.name.as_str(),
+            "Id" | "ProvenId" | "OwnedId" | "SliceRange"
+        ) {
             let unit = if let Some((region_raw, proto, state)) = ty.split_owned_protocol() {
                 let inner_ty = parse_type_ref_str(region_raw, ty.span);
                 let rewritten_region = self.rewrite_type(&inner_ty, env).format_dekker();
@@ -925,6 +928,38 @@ impl<'a> Monomorphizer<'a> {
                 Stmt::If {
                     cond: new_cond,
                     then_body: new_then,
+                    else_body: new_else,
+                }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let new_init = self.rewrite_expr(init, env);
+                let mut body_env = env.clone();
+                let vname = self.src.arena.text.resolve(var).to_string();
+                body_env.shadowed.insert(vname.clone());
+                if let Some(mut it) = self.infer_out_expr_type(new_init, env) {
+                    if it.optional {
+                        it.optional = false;
+                        body_env.locals.insert(vname, it);
+                    }
+                }
+                let new_body = body
+                    .iter()
+                    .map(|&s| self.rewrite_stmt(s, &mut body_env))
+                    .collect();
+                let mut else_env = env.clone();
+                let new_else = else_body
+                    .iter()
+                    .map(|&s| self.rewrite_stmt(s, &mut else_env))
+                    .collect();
+                Stmt::With {
+                    var: self.remap_sym(var),
+                    init: new_init,
+                    body: new_body,
                     else_body: new_else,
                 }
             }
@@ -1152,6 +1187,10 @@ impl<'a> Monomorphizer<'a> {
                 Expr::Ident(sym)
             }
             Expr::Field { base, field } => Expr::Field {
+                base: self.rewrite_expr(base, env),
+                field: self.remap_sym(field),
+            },
+            Expr::OptionalField { base, field } => Expr::OptionalField {
                 base: self.rewrite_expr(base, env),
                 field: self.remap_sym(field),
             },
@@ -1516,9 +1555,11 @@ impl<'a> Monomorphizer<'a> {
             self.unify_pattern_type(pe, ae, params, bound_types, bound_consts, span);
         }
 
-        // Match `Id<Ring<T, N>>` against `Id<Ring__u32__16>` (and `OwnedId<Ring<T, N>, Proto.S>`)
-        if matches!(pattern.name.as_str(), "Id" | "OwnedId" | "SliceRange")
-            && pattern.name == actual.name
+        // Match `Id<Ring<T, N>>` / `ProvenId<Ring<T, N>>` against `Id<Ring__u32__16>` (and `OwnedId<Ring<T, N>, Proto.S>`)
+        if matches!(
+            pattern.name.as_str(),
+            "Id" | "ProvenId" | "OwnedId" | "SliceRange"
+        ) && pattern.name == actual.name
         {
             if let (Some((pr, _, _)), Some((ar, _, _))) = (
                 pattern.split_owned_protocol(),
@@ -1643,6 +1684,16 @@ impl<'a> Monomorphizer<'a> {
                 let bty = self.infer_out_expr_type(*base, env)?;
                 if let Some(fields) = self.struct_fields_map.get(&bty.name) {
                     return fields.get(fname).cloned();
+                }
+                None
+            }
+            Expr::OptionalField { base, field } => {
+                let fname = self.out.arena.text.resolve(*field);
+                let bty = self.infer_out_expr_type(*base, env)?;
+                if let Some(fields) = self.struct_fields_map.get(&bty.name) {
+                    let mut fty = fields.get(fname)?.clone();
+                    fty.optional = true;
+                    return Some(fty);
                 }
                 None
             }
@@ -1790,6 +1841,17 @@ fn substitute_consts_in_pred(pred: &str, consts: &BTreeMap<String, i128>) -> Str
                 let nf = dst.text.intern(src.text.resolve(*field));
                 dst.alloc_expr(
                     Expr::Field {
+                        base: nb,
+                        field: nf,
+                    },
+                    sp,
+                )
+            }
+            Expr::OptionalField { base, field } => {
+                let nb = subst_expr(*base, src, dst, consts);
+                let nf = dst.text.intern(src.text.resolve(*field));
+                dst.alloc_expr(
+                    Expr::OptionalField {
                         base: nb,
                         field: nf,
                     },

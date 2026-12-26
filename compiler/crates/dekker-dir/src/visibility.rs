@@ -569,7 +569,7 @@ fn is_builtin_value_name(name: &str) -> bool {
 }
 
 fn is_builtin_type_or_container(name: &str) -> bool {
-    is_builtin_type_name(name) || matches!(name, "fn" | "Span" | "FixedArray")
+    is_builtin_type_name(name) || matches!(name, "fn" | "Span" | "FixedArray" | "ProvenId")
 }
 
 struct ModuleRewriter<'a> {
@@ -1620,6 +1620,17 @@ impl<'a> ModuleRewriter<'a> {
                     span,
                 )
             }
+            Expr::OptionalField { base, field } => {
+                let nb = self.rewrite_standalone_pred_expr(*base, src, dst, locals, span);
+                let nf = dst.text.intern(src.text.resolve(*field));
+                dst.alloc_expr(
+                    Expr::OptionalField {
+                        base: nb,
+                        field: nf,
+                    },
+                    span,
+                )
+            }
             Expr::Grouped(inner) => {
                 let ni = self.rewrite_standalone_pred_expr(*inner, src, dst, locals, span);
                 dst.alloc_expr(Expr::Grouped(ni), span)
@@ -2205,6 +2216,27 @@ impl<'a> ModuleRewriter<'a> {
                     else_body: new_else,
                 }
             }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let new_init = self.rewrite_expr(*init, locals, tparams);
+                let var_name = self.src.arena.text.resolve(*var).to_string();
+                let new_var = self.intern(&var_name);
+                let mut body_locals = locals.clone();
+                body_locals.insert(var_name);
+                let new_body = self.rewrite_stmt_block(body, &mut body_locals, tparams);
+                let mut else_locals = locals.clone();
+                let new_else = self.rewrite_stmt_block(else_body, &mut else_locals, tparams);
+                Stmt::With {
+                    var: new_var,
+                    init: new_init,
+                    body: new_body,
+                    else_body: new_else,
+                }
+            }
             Stmt::Switch { scrutinee, arms } => {
                 let new_scrut = self.rewrite_expr(*scrutinee, locals, tparams);
                 let new_arms = arms
@@ -2461,6 +2493,10 @@ impl<'a> ModuleRewriter<'a> {
                     field: new_field,
                 }
             }
+            Expr::OptionalField { base, field } => Expr::OptionalField {
+                base: self.rewrite_expr(*base, locals, tparams),
+                field: self.copy_sym(*field),
+            },
             Expr::NumericConversion {
                 receiver,
                 method,
@@ -2672,6 +2708,7 @@ fn collect_out_vars(expr_id: ExprId, arena: &AstArena, out: &mut Vec<String>) {
             scrutinee: inner, ..
         }
         | Expr::Field { base: inner, .. }
+        | Expr::OptionalField { base: inner, .. }
         | Expr::NumericConversion {
             receiver: inner, ..
         } => collect_out_vars(*inner, arena, out),

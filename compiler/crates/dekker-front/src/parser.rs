@@ -1697,6 +1697,11 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::KwForeach => this.parse_foreach(false, span),
                 TokenKind::KwIf => this.parse_if(span),
+                TokenKind::Ident(s)
+                    if s == "with" && matches!(this.peek_at(1), TokenKind::LParen) =>
+                {
+                    this.parse_with(span)
+                }
                 TokenKind::KwComptime => this.parse_comptime_if(span),
                 TokenKind::KwSwitch => this.parse_switch(span),
                 TokenKind::KwWhile => this.parse_while(span),
@@ -1739,6 +1744,32 @@ impl<'a> Parser<'a> {
                 }
             }
         })
+    }
+
+    fn parse_with(&mut self, span: Span) -> Option<StmtId> {
+        self.advance(); // contextual `with`
+        self.expect(&TokenKind::LParen, "`(` after with");
+        self.expect(&TokenKind::KwVar, "`var` in `with (var e = ...)`");
+        let (vname, _) = self.expect_ident("binding name in `with`")?;
+        let var = self.module.arena.text.intern(&vname);
+        self.expect(&TokenKind::Eq, "`=` in `with (var e = ...)`");
+        let init = self.parse_expr(0)?;
+        self.expect(&TokenKind::RParen, "`)` after `with` initializer");
+        let body = self.parse_control_body("with");
+        let else_body = if self.eat(&TokenKind::KwElse) {
+            self.parse_control_body("else")
+        } else {
+            Vec::new()
+        };
+        Some(self.module.arena.alloc_stmt(
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            },
+            span,
+        ))
     }
 
     fn parse_switch_pattern(&mut self) -> Option<SwitchPattern> {
@@ -2301,6 +2332,15 @@ impl<'a> Parser<'a> {
                             .module
                             .arena
                             .alloc_expr(Expr::Call { callee: lhs, args }, span);
+                    }
+                    TokenKind::QuestionDot => {
+                        let span = self.advance().span;
+                        let (fname, _) = self.expect_ident("field name after `?.`")?;
+                        let field = self.module.arena.text.intern(&fname);
+                        lhs = self
+                            .module
+                            .arena
+                            .alloc_expr(Expr::OptionalField { base: lhs, field }, span);
                     }
                     TokenKind::Question => {
                         let span = self.advance().span;
@@ -3057,6 +3097,7 @@ fn token_to_source(kind: &TokenKind) -> String {
         TokenKind::FatArrow => "=>".to_string(),
         TokenKind::ThinArrow => "->".to_string(),
         TokenKind::Question => "?".to_string(),
+        TokenKind::QuestionDot => "?.".to_string(),
         TokenKind::QuestionQuestion => "??".to_string(),
         TokenKind::Bang => "!".to_string(),
         TokenKind::Amp => "&".to_string(),
@@ -3855,6 +3896,43 @@ OwnedId<Sockets, SocketProto.Bound> Bind(
         assert_eq!(
             module.functions[0].params[1].ty.split_owned_protocol(),
             Some(("Sockets", "SocketProto", "Unbound"))
+        );
+    }
+
+    #[test]
+    fn parses_proven_id_region_index_optional_field_and_with_stmt() {
+        let src = r#"
+namespace Demo.P21;
+
+[Monotonic]
+region Nodes[16] {
+    u64 Val;
+}
+
+u64 ReadFast(in Nodes n, ProvenId<Nodes> id) {
+    return n[id].Val;
+}
+
+u64 ReadFallible(in Nodes n, Id<Nodes> id) {
+    with (var e = n.Get(id)) {
+        return e.Val;
+    } else {
+        return n.Get(id)?.Val ?? 0;
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "unexpected diagnostics:\n{}",
+            diags.to_human("p21.dk")
+        );
+        assert_eq!(module.functions.len(), 2);
+        assert_eq!(module.functions[0].params[1].ty.name, "ProvenId");
+        assert_eq!(
+            module.functions[0].params[1].ty.unit.as_deref(),
+            Some("Nodes")
         );
     }
 }

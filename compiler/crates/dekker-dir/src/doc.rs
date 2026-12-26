@@ -429,6 +429,9 @@ fn render_module_docs(
 
             // Markdown
             let _ = writeln!(md, "#### `{} {}[{}]`\n", kind_kw, r.name, r.capacity);
+            if r.is_monotonic {
+                let _ = writeln!(md, "- **Attributes:** `[Monotonic]`\n");
+            }
             if !doc.is_empty() {
                 let _ = writeln!(md, "{}\n", doc);
             }
@@ -470,6 +473,9 @@ fn render_module_docs(
             );
             if r.is_static {
                 html.push_str(" <span class=\"badge\">Static</span>");
+            }
+            if r.is_monotonic {
+                html.push_str(" <span class=\"badge badge-ok\">Monotonic</span>");
             }
             if r.is_tmr {
                 html.push_str(" <span class=\"badge badge-sec\">Tmr</span>");
@@ -929,18 +935,18 @@ fn render_module_docs(
                 .filter(|e| e.access == ColumnAccess::Write)
                 .map(|e| format!("{}.{}", e.region, e.column))
                 .collect();
-            let layouts: Vec<String> = dfn
+            let mut layouts: Vec<String> = dfn
                 .inferred_effects
                 .iter()
-                .filter(|e| e.access == ColumnAccess::Struct)
+                .filter(|e| e.access.is_structural())
                 .map(|e| e.region.clone())
                 .collect();
+            layouts.dedup();
             let frozen: Vec<String> = f
                 .params
                 .iter()
                 .filter(|p| {
-                    dir.region_index.contains_key(&p.ty.name)
-                        && dfn.is_structurally_frozen(&p.ty.name)
+                    dir.region_index.contains_key(&p.ty.name) && dfn.is_destroy_free(&p.ty.name)
                 })
                 .map(|p| p.ty.name.clone())
                 .collect();
@@ -970,7 +976,7 @@ fn render_module_docs(
             if !frozen.is_empty() {
                 let _ = writeln!(
                     md,
-                    "- **Zero-`S(R)` Static Epoch Elision:** `{}`",
+                    "- **Zero-`S-(R)` Static Epoch Elision:** `{}`",
                     frozen.join("`, `")
                 );
             }
@@ -1037,7 +1043,7 @@ fn render_module_docs(
                 if !frozen.is_empty() {
                     let _ = write!(
                         html,
-                        "<div><strong>zero-S(R) epoch elision:</strong> <code>{}</code></div>",
+                        "<div><strong>zero-S-(R) epoch elision:</strong> <code>{}</code></div>",
                         html_escape(&frozen.join(", "))
                     );
                 }
