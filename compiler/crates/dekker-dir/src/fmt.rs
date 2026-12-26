@@ -407,9 +407,15 @@ impl<'a> Formatter<'a> {
         items.sort_by_key(|(start, _)| *start);
 
         let mut prev_was_unit = false;
+        let mut prev_was_const = false;
         for (start, item) in items {
             let is_unit = matches!(item, TopItem::Unit(_));
-            if !(is_unit && prev_was_unit) && !self.out.is_empty() {
+            let is_const = matches!(item, TopItem::Const(_));
+            let has_leading_comment = self.comment_idx < self.comments.len()
+                && self.comments[self.comment_idx].end <= start;
+            let tightly_grouped = (is_unit && prev_was_unit)
+                || (is_const && prev_was_const && !has_leading_comment);
+            if !tightly_grouped && !self.out.is_empty() {
                 self.out.push('\n');
             }
             self.flush_comments_before(start, "", false);
@@ -428,6 +434,7 @@ impl<'a> Formatter<'a> {
                 TopItem::Claim(i) => self.format_claim(&self.module.claims[i]),
             }
             prev_was_unit = is_unit;
+            prev_was_const = is_const;
         }
 
         if self.comment_idx < self.comments.len() {
@@ -2787,5 +2794,43 @@ u32 Check(u64 firstParameterValue, u64 secondParameterValue, u64 thirdParameterV
 
         let second = format_source(&formatted).expect("reformat #63/#64");
         assert_eq!(formatted, second);
+    }
+
+    #[test]
+    fn groups_consecutive_usings_and_consts_with_blank_lines_between_sections() {
+        let src = r#"
+namespace Demo.GroupedConsts;
+
+using Demo.Alpha;
+
+using Demo.Beta;
+
+public const u64 FirstMagic = 0x1;
+
+public const u32 SecondSize = 64KiB;
+
+public const u32 ThirdSize = 248KiB;
+
+public enum Kind : u8 {
+    A = 0,
+}
+"#;
+        let formatted = format_source(src).expect("format grouped consts");
+        let expected = "\
+namespace Demo.GroupedConsts;
+
+using Demo.Alpha;
+using Demo.Beta;
+
+public const u64 FirstMagic = 0x1;
+public const u32 SecondSize = 64KiB;
+public const u32 ThirdSize = 248KiB;
+
+public enum Kind : u8 {
+    A = 0,
+}
+";
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted).expect("reformat"), expected);
     }
 }

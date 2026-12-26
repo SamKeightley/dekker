@@ -72,7 +72,7 @@ pub fn evaluate_expr_typed(
     let shadowed = BTreeSet::new();
     let env_types = BTreeMap::new();
     let mut evaluator = Evaluator::new(module, env, &env_types, &shadowed, None);
-    evaluator.eval_at(expr, 0, domain_from_type(ty))
+    evaluator.eval_at(expr, 0, domain_from_type(ty), ty.unit.as_deref())
 }
 
 pub fn evaluate_expr_scoped(
@@ -106,7 +106,12 @@ pub fn evaluate_expr_scoped_typed(
         })
         .collect();
     let mut evaluator = Evaluator::new(module, env, &unwrapped_env, shadowed, None);
-    evaluator.eval_at(expr, 0, unwrapped_ty.as_ref().and_then(domain_from_type))
+    evaluator.eval_at(
+        expr,
+        0,
+        unwrapped_ty.as_ref().and_then(domain_from_type),
+        unwrapped_ty.as_ref().and_then(|t| t.unit.as_deref()),
+    )
 }
 
 /// Evaluate all module constants, resolving forward references and rejecting cycles.
@@ -158,10 +163,11 @@ struct IntDomain {
     bits: u8,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ConstDef {
     expr: ExprId,
     domain: Option<IntDomain>,
+    unit: Option<String>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -194,7 +200,7 @@ impl<'a> Evaluator<'a> {
     }
 
     fn eval(&mut self, expr: ExprId) -> Result<ConstValue, EvalError> {
-        self.eval_at(expr, 0, None)
+        self.eval_at(expr, 0, None, None)
     }
 
     fn eval_at(
@@ -202,13 +208,16 @@ impl<'a> Evaluator<'a> {
         id: ExprId,
         depth: usize,
         domain: Option<IntDomain>,
+        target_unit: Option<&str>,
     ) -> Result<ConstValue, EvalError> {
         self.step(depth)?;
         match self.module.arena.expr(id).clone() {
-            Expr::IntLit(raw) => parse_integer(&raw).map(ConstValue::Int),
+            Expr::IntLit(raw) | Expr::FloatLit(raw) => {
+                parse_integer_with_unit(&raw, target_unit).map(ConstValue::Int)
+            }
             Expr::CharLit(value, _) => Ok(ConstValue::Int(i128::from(value))),
             Expr::BoolLit(value) => Ok(ConstValue::Bool(value)),
-            Expr::Grouped(inner) => self.eval_at(inner, depth + 1, domain),
+            Expr::Grouped(inner) => self.eval_at(inner, depth + 1, domain, target_unit),
             Expr::Ident(sym) => {
                 let name = self.module.arena.text.resolve(sym).to_string();
                 if let Some(value) = self.env.get(&name) {
@@ -225,12 +234,12 @@ impl<'a> Evaluator<'a> {
             Expr::Unary { op, rhs } => {
                 if op == UnaryOp::Neg {
                     if let Expr::IntLit(raw) = self.module.arena.expr(rhs) {
-                        if parse_unsigned(raw) == Some(1_u128 << 127) {
+                        if parse_unsigned_with_unit(raw, target_unit) == Some(1_u128 << 127) {
                             return Ok(ConstValue::Int(i128::MIN));
                         }
                     }
                 }
-                let value = self.eval_at(rhs, depth + 1, domain)?;
+                let value = self.eval_at(rhs, depth + 1, domain, target_unit)?;
                 match (op, value) {
                     (UnaryOp::Neg, ConstValue::Int(n)) => {
                         let result = n.checked_neg().ok_or(EvalError::Overflow)?;
@@ -250,14 +259,14 @@ impl<'a> Evaluator<'a> {
                         .infer_domain(lhs, depth + 1)?
                         .or(self.infer_domain(rhs, depth + 1)?),
                 };
-                let left = self.eval_at(lhs, depth + 1, domain)?;
+                let left = self.eval_at(lhs, depth + 1, domain, target_unit)?;
                 if op == BinaryOp::And && left == ConstValue::Bool(false) {
                     return Ok(ConstValue::Bool(false));
                 }
                 if op == BinaryOp::Or && left == ConstValue::Bool(true) {
                     return Ok(ConstValue::Bool(true));
                 }
-                let right = self.eval_at(rhs, depth + 1, domain)?;
+                let right = self.eval_at(rhs, depth + 1, domain, target_unit)?;
                 eval_binary(op, left, right, domain)
             }
 
@@ -317,11 +326,16 @@ impl<'a> Evaluator<'a> {
         let definition = self
             .defs
             .and_then(|defs| defs.get(name))
-            .copied()
+            .cloned()
             .ok_or_else(|| EvalError::NonConstant(name.to_string()))?;
         self.active.insert(name.to_string());
         self.const_depth += 1;
-        let result = self.eval_at(definition.expr, depth + 1, definition.domain);
+        let result = self.eval_at(
+            definition.expr,
+            depth + 1,
+            definition.domain,
+            definition.unit.as_deref(),
+        );
         self.const_depth -= 1;
         self.active.remove(name);
         if let Ok(value) = result {
@@ -331,7 +345,12 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-fn parse_unsigned(raw: &str) -> Option<u128> {
+fn parse_unsigned_with_unit(raw: &str, target_unit: Option<&str>) -> Option<u128> {
+    if let Some(parsed) = dekker_front::units::parse_unit_literal(raw) {
+        if parsed.unit_suffix.is_some() || parsed.has_decimal_or_exp {
+            return dekker_front::units::eval_exact_uint_in_unit(&parsed, target_unit);
+        }
+    }
     let clean = raw.replace('_', "");
     if let Some(hex) = clean
         .strip_prefix("0x")
@@ -343,13 +362,18 @@ fn parse_unsigned(raw: &str) -> Option<u128> {
         .or_else(|| clean.strip_prefix("0B"))
     {
         u128::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = clean
+        .strip_prefix("0o")
+        .or_else(|| clean.strip_prefix("0O"))
+    {
+        u128::from_str_radix(oct, 8).ok()
     } else {
         clean.parse().ok()
     }
 }
 
-fn parse_integer(raw: &str) -> Result<i128, EvalError> {
-    parse_unsigned(raw)
+fn parse_integer_with_unit(raw: &str, target_unit: Option<&str>) -> Result<i128, EvalError> {
+    parse_unsigned_with_unit(raw, target_unit)
         .and_then(|n| i128::try_from(n).ok())
         .ok_or_else(|| EvalError::InvalidLiteral(raw.to_string()))
 }
@@ -511,6 +535,7 @@ fn typed_def(expr: ExprId, ty: &TypeRef) -> ConstDef {
     ConstDef {
         expr,
         domain: domain_from_type(ty),
+        unit: ty.unit.clone(),
     }
 }
 
@@ -537,6 +562,27 @@ mod tests {
         let mut module = Module::default();
         let id = module.arena.alloc_expr(expr, Span::default());
         evaluate_expr(&module, id, &BTreeMap::new())
+    }
+
+    #[test]
+    fn evaluates_direct_unit_literals_in_const_declarations() {
+        let src = r#"
+namespace Demo.UnitConsts;
+
+public const u32<B> MaxKernel = 64KiB;
+public const u32<B> UsableStack = 248KiB;
+public const u64<Hz> TscFreq = 2.4GHz;
+public const u64<ns> Watchdog = 30s;
+"#;
+        let mut diags = dekker_front::diag::DiagnosticBag::new();
+        let module = dekker_front::parser::parse_module(src, &mut diags);
+        assert!(diags.is_empty(), "parse errors: {:?}", diags.items());
+        let eval = evaluate_module_constants(&module);
+        assert!(eval.errors.is_empty(), "const eval errors: {:?}", eval.errors);
+        assert_eq!(eval.values.get("MaxKernel"), Some(&ConstValue::Int(65_536)));
+        assert_eq!(eval.values.get("UsableStack"), Some(&ConstValue::Int(253_952)));
+        assert_eq!(eval.values.get("TscFreq"), Some(&ConstValue::Int(2_400_000_000)));
+        assert_eq!(eval.values.get("Watchdog"), Some(&ConstValue::Int(30_000_000_000)));
     }
 
     #[test]
