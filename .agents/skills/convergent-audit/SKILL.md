@@ -1,11 +1,6 @@
 ---
 name: convergent-audit
-description: >-
-  Use this skill to run a bounded, high-assurance security or fault audit
-  that converges to an objective Sign-Off Verdict instead of endless
-  speculative findings. Separates security and fault lanes, runs deterministic
-  tools first, enforces quote-first reachability, applies an adversarial
-  retraction pass, and records coverage in docs/assurance-ledger.md.
+description: Use for bounded security and fault audits with deterministic gates, quote-first reachability, retractions, and ledger sign-off.
 ---
 
 # Convergent Security & Fault Audit

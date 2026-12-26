@@ -3,7 +3,7 @@
 > Deterministic systems programming language built on guard-paged SoA Memory Regions, column-effect concurrency, zero-trust capabilities, fail-closed SMT proofs, and a self-hosting compiler (`dekker0` Rust Stage 0 + `dekker1` native `.dk` Stage 1).
 
 - **Stack:** Rust 2021 (`compiler/`, zero external deps, `#![forbid(unsafe_code)]`), native Dekker `.dk` (`dekker1/`, `std/`, `showcase/`), C11/C23 guard-paged runtime (`poc/`), zero-dep Python 3 tooling (`scripts/`, `tools/`).
-- **Single Source of Truth:** This file and `.agents/` govern all coding agents. Check `.agents/handoff.md` (if present), [`AGENTS.dekker.md`](./AGENTS.dekker.md) (live compiler-generated Dekker syntax/diagnostic primer), and local `AGENTS.md` files in subdirectories you touch.
+- **Single Source of Truth:** This file and `.agents/` govern all coding agents. Check `.agents/handoff.md` (if present), [`AGENTS.dekker.md`](./AGENTS.dekker.md) (compiler-generated Dekker syntax primer), and local `AGENTS.md` files.
 
 ## Commands
 
@@ -53,6 +53,6 @@
 
 ## On-Demand Context Hub
 
-- **Rules & Skills Catalog:** [`.agents/INDEX.md`](./.agents/INDEX.md) *(skills under `.agents/skills/` are auto-discovered natively; read `INDEX.md` for all installed core, stack, and domain packs)*
+- **Rules & Skills Catalog:** [`.agents/INDEX.md`](./.agents/INDEX.md) *(read `INDEX.md` for installed core, stack, and domain packs)*
 - **Language Primer & Sharded Hubs:** [`AGENTS.dekker.md`](./AGENTS.dekker.md) · [`compiler/AGENTS.md`](./compiler/AGENTS.md) · [`dekker1/AGENTS.md`](./dekker1/AGENTS.md) · [`poc/AGENTS.md`](./poc/AGENTS.md)
 - **Project Docs:** [`docs/architecture.md`](./docs/architecture.md) · [`docs/assurance-ledger.md`](./docs/assurance-ledger.md) · [`docs/decisions/`](./docs/decisions/0000-template.md) · [`.github/pull_request_template.md`](./.github/pull_request_template.md)

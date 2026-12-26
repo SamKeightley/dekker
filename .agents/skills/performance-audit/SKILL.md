@@ -1,9 +1,6 @@
 ---
 name: performance-audit
-description: >-
-  Use this skill when auditing code for efficiency, latency, throughput,
-  memory usage, or algorithmic bottlenecks—enforcing a measure-first
-  workflow that forbids speculative micro-optimizations.
+description: Use when auditing latency, throughput, memory, or algorithmic hotspots to enforce statistical baselines before any optimization.
 ---
 
 # Measure-First Performance Audit
@@ -23,9 +20,9 @@ Improve real efficiency using empirical baselines—never trade correctness, sec
 2. **Capture Statistical & Zero-Variance Baselines First:**
    - Run interleaved A/B benchmarks with warmup cycles and statistical significance / confidence intervals (`criterion`, `hyperfine`, `benchstat`) rather than single noisy wall-clock timings.
    - For p99/p99.9 latency, avoid **Coordinated Omission**: drive open-loop arrival schedules and record HDR Histograms rather than closed-loop request-wait loops.
-   - In noisy CI runners, pair timings with deterministic zero-variance proxy metrics (CPU instruction counts, Callgrind/Iai cache-simulation reads, exact heap-allocation counts/bytes, or SQL `EXPLAIN (ANALYZE, BUFFERS)` page reads).
+   - In noisy CI runners, pair timings with deterministic zero-variance proxy metrics (CPU instruction counts, Callgrind/Iai cache-simulation reads, exact heap-allocation counts/bytes, DB/RPC round-trip counters, or SQL `EXPLAIN (ANALYZE, BUFFERS)` page reads).
 3. **Hunt High-Leverage Bottlenecks (In Priority Order):**
-   - **I/O & Network:** N+1 queries, missing indexes, unbatched round trips, missing caching/streaming, blocking calls inside async event loops.
+   - **Constant-Wave ($O(1)$) I/O & DB Round-Trip Budgets:** Enforce batched wave execution (1 read wave + 1 write wave with a small constant round-trip ceiling, e.g., `<= 20` DB/RPC round-trips regardless of item count `N`)—never query inside an item loop (N+1), keep slow external network calls strictly outside DB transactions, check missing indexes/caching/streaming, and avoid blocking calls inside async event loops.
    - **Algorithmic Complexity:** Nested scans ($O(n^2)$) over unbounded collections, repeated full-payload parsing/cloning inside loops.
    - **Memory & Concurrency:** Unbounded buffers/queues, retained references/leaks, coarse lock contention across I/O boundaries, excessive allocations in tight loops.
 4. **Optimize Minimal Scope:**

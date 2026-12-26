@@ -1,10 +1,6 @@
 ---
 name: record-decision
-description: >-
-  Use this skill when making a significant architectural, tooling, data model,
-  or dependency choice to save a concise Architecture Decision Record (ADR) in
-  docs/decisions/, or when rolling back a failed experiment/optimization to
-  record counterfactual failure evidence in docs/decisions/TOMBSTONES.md.
+description: Use on major architecture, data, or dependency choices to write an ADR in docs/decisions/ or log rollbacks in TOMBSTONES.md.
 ---
 
 # Record Architectural Decision (ADR)

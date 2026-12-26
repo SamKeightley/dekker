@@ -1,10 +1,6 @@
 ---
 name: safe-refactor
-description: >-
-  Use this skill when refactoring legacy, under-tested, or high-blast-radius
-  modules in an existing codebase—enforcing characterization tests on
-  unmodified code, dependency impact mapping, Strangler Fig vertical slices,
-  and an immutable test gate so historical behavior is never silently broken.
+description: Use when refactoring legacy or high-blast-radius code to map impact, lock behavior with characterization tests, and slice safely.
 ---
 
 # Safe Brownfield Refactoring
@@ -20,7 +16,7 @@ Modernize large or legacy codebases incrementally without breaking undocumented 
 ## Steps
 
 1. **Map Blast Radius & Hidden Contracts (Structural First):**
-   - Use LSP (`find-references`, call hierarchy), workspace dependency tools (`cargo tree`, `nx graph`, `go list -deps`), or code-graph MCP tools (falling back to targeted `ripgrep`) to list every caller, trait/interface impl, serialized schema, and side effect of the target module.
+   - Run `python .agents/interlinked.py impact --target . --files <csv>` alongside LSP (`find-references`, call hierarchy), workspace dependency tools (`cargo tree`, `nx graph`, `go list -deps`), or code-graph MCP tools (falling back to targeted `ripgrep`) to list reverse dependents, historical co-change partners, affected test files, trait/interface impls, serialized schemas, and side effects of the target module.
    - Check `AGENTS.md` for **Legacy Quarantine** notes and the target **Canonical Example** pattern.
 2. **Write Characterization Tests Against Unmodified Code:**
    - Before touching production code, write focused characterization / golden-master tests covering normal inputs, boundary values, error returns, and existing quirks of the untouched module.

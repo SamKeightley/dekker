@@ -1,10 +1,6 @@
 ---
 name: threat-model
-description: >-
-  Use this skill before writing code for Tier 3 features, auth/crypto/API
-  boundaries, or new agent/MCP integrations to enumerate assets, trust
-  boundaries, STRIDE/LINDDUN threats, and invisible failure modes, mapping
-  every mitigation to verifiable tests, fitness gates, and docs/assurance-ledger.md.
+description: Use before coding Tier 3 features, auth/crypto/API edges, or MCP tools to map STRIDE/LINDDUN threats to tests and fitness gates.
 ---
 
 # Shift-Left Threat Model

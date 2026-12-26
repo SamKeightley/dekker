@@ -1,10 +1,6 @@
 ---
 name: protocol-audit
-description: >-
-  Use this skill to run a bounded verification pass on any code dealing with
-  cryptography, keys/tokens, wire codecs, financial ledgers, or deterministic
-  protocols—checking constant-time & zeroization hygiene, NIST/RFC vectors,
-  determinism firewalls, adversarial soundness, and canonical wire integrity.
+description: Use when changing crypto, keys, wire codecs, ledgers, or protocols to audit constant-time hygiene, NIST/RFC vectors, and soundness.
 ---
 
 # Convergent Cryptography & Protocol Audit

@@ -1,9 +1,6 @@
 ---
 name: systematic-debug
-description: >-
-  Use this skill when investigating a bug with an unclear root cause, flaky
-  behavior, or any failure that survived two initial hypotheses—enforcing a
-  4-phase root-cause workflow instead of patch-and-pray guessing.
+description: Use on unclear bugs, flaky tests, or failures surviving 2 hypotheses to reproduce, binary-bisect root causes, and lock a test.
 ---
 
 # Systematic Debug

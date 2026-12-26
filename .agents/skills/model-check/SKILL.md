@@ -1,11 +1,6 @@
 ---
 name: model-check
-description: >-
-  Authors and runs executable representation invariants (`check_rep()`),
-  bounded model checking harnesses (Kani, CBMC, CrossHair), and protocol or
-  concurrency models (TLA+, Quint, Alloy, Stateright), capturing minimal
-  counterexample traces. Use when designing or verifying safety-critical state
-  machines, lock-free algorithms, parsers, or distributed protocols.
+description: Use on safety-critical state machines, lock-free code, or protocols to run check_rep invariants, Kani/CBMC harnesses, and TLA+/Alloy.
 ---
 
 # Formal Contract & Model-Checking Workflow

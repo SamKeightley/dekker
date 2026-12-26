@@ -1,10 +1,6 @@
 ---
 name: design-and-modularize
-description: >-
-  Use this skill when designing a new module, selecting the right overarching
-  software architecture/design pattern for a problem, or deciding whether and
-  how to split large source files into clean, cohesive modules using David
-  Parnas's Information Hiding, Connascence, and Deep Module theory.
+description: Use when designing subsystems, picking architecture patterns, or splitting large files via Parnas information hiding and deep modules.
 ---
 
 # Design Pattern Selection & Scientific File Splitting

@@ -1,9 +1,6 @@
 ---
 name: mutation-tdd
-description: >-
-  Implements features with strict spec-first Red-Green TDD and audits test suites
-  with mutation testing, property-based invariants, differential checks, and
-  metamorphic oracles—eliminating hollow tests and proving real defect detection.
+description: Use when building logic or hardening tests via spec-first Red-Green TDD, mutation testing, property invariants, and metamorphic oracles.
 ---
 
 # Spec-First TDD & Mutation Hardening

@@ -1,9 +1,6 @@
 ---
 name: architecture-review
-description: >-
-  Use this skill to evaluate codebase structural health from Day 1 or on an
-  existing repo—measuring cognitive complexity, copy-paste duplication, dead
-  code, module depth, and layer boundary violations with objective ratchet targets.
+description: Use on new or brownfield repos to audit cognitive complexity, duplication, dead code, module depth, and layer boundary ratchets.
 ---
 
 # Objective Architecture & Health Review

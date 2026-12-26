@@ -1,10 +1,6 @@
 ---
 name: translator-verify
-description: >-
-  Use this skill after changing any parser, binary/media codec, query planner,
-  static analyzer, formatter, policy evaluator, compiler backend, or formal/SMT
-  prover—verifying fail-closed negative tests, differential equivalence,
-  round-trip/idempotency/fixpoint laws, deterministic output, and fuzz resilience.
+description: Use after changing parsers, codecs, compilers, formatters, or provers to verify fail-closed errors, round-trip laws, and fuzz safety.
 ---
 
 # Translator, Parser & Prover Verification Suite
