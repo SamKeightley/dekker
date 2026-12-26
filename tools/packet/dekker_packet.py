@@ -191,6 +191,7 @@ def emit_dekker_module(layout: dict) -> str:
         "    TrailingBytes = 3,",
         "}",
         "",
+        "[Endian(Little), Packed]" if layout.get("endian") == "little" else "[Endian(Big), Packed]",
         f"wire struct {name} {{",
     ]
     for f in layout["fields"]:
