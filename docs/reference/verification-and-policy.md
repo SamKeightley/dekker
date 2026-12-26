@@ -34,5 +34,8 @@ When linking packages via `dekker.toml`, dependencies cannot exceed the capabili
 
 `dekker0 prove` and `dekker1 prove` verify:
 1. **Unsigned underflow & overflow safety:** Tracks dominating early-return guards (`if (src.Balance < amt) { return ...; }`, `if (dst.Balance > u64.MaxValue - amt) { return ...; }`) before `-=` / `+=` updates on unsigned columns.
-2. **Contract & conservation invariants:** Proves `requires(...)` and `ensures(ok => a.Sum(Col) == old(a.Sum(Col)))` via `QF_BV` / `QF_LIA` SMT-LIB2 obligations (discharged by the built-in solver or optional external `z3`).
-3. **Policy claims:** Verifies every `claim "..." { verify policy(...); verify static_proof(...); }` block and emits a deterministic `dekker.proofs.json` certificate bound to `canonical_ast_sha256`.
+2. **Dependent refinement predicates (`F6`):** Lowers `type Alias = T where <pred>;` and inline `T where <pred>` annotations into `QF_LIA` obligations across parameter assumptions, call arguments, local initializers/assignments, and return values, failing closed on unguarded or stale facts.
+3. **Contract & conservation invariants:** Proves `requires(...)` and `ensures(ok => a.Sum(Col) == old(a.Sum(Col)))` via `QF_BV` / `QF_LIA` SMT-LIB2 obligations (discharged by the built-in solver or optional external `z3`).
+4. **Policy claims:** Verifies every `claim "..." { verify policy(...); verify static_proof(...); }` block and emits a deterministic `dekker.proofs.json` certificate bound to `canonical_ast_sha256`.
+
+Affine typestate protocols (`protocol` + `OwnedId<Region, Proto.State>` + `[Transition(Proto.Event)]`, `F5`) are checked statically during `DIR` lowering (`DK-E317`) before codegen and proof emission.
