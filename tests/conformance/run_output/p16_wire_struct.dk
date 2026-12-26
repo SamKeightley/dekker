@@ -1,0 +1,90 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 25\n287454020\n-42\n999999\n1\n
+namespace Test.P16WireStruct;
+
+enum MsgKind : u8 {
+    Ping = 1,
+    Data = 2,
+}
+
+[Endian(Big), Packed]
+wire struct BigHdr {
+    u8 Version;
+    MsgKind Kind;
+    u32 Seq;
+    i16 Delta;
+    bool Urgent;
+}
+
+[Endian(Little)]
+wire struct LittleVec {
+    u32 Tag;
+    f32 Gain;
+    u64 Timestamp;
+}
+
+[Endian(Big), Packed]
+wire struct Envelope {
+    BigHdr Hdr;
+    LittleVec Payload;
+}
+
+void Main() {
+    using var buf = Arena.Scratch(1024);
+    var env = Envelope {
+        Hdr = BigHdr {
+            Version = 1,
+            Kind = MsgKind.Data,
+            Seq = 0x11223344,
+            Delta = -42,
+            Urgent = true,
+        },
+        Payload = LittleVec {
+            Tag = 0xAABBCCDD,
+            Gain = 2.5f,
+            Timestamp = 999999,
+        },
+    };
+    Assert(Envelope.Encode(buf, env));
+    Assert(buf.UsedBytes == Envelope.WireSize);
+    Assert(buf.ByteAt(0) == 1);
+    Assert(buf.ByteAt(1) == 2);
+    Assert(buf.ByteAt(2) == 0x11);
+    Assert(buf.ByteAt(5) == 0x44);
+    Assert(buf.ByteAt(9) == 0xDD);
+    Assert(buf.ByteAt(12) == 0xAA);
+
+    if (!Envelope.TryDecode(buf, out var decoded)) {
+        Assert(false);
+        return;
+    }
+    Assert(decoded.Hdr.Kind == MsgKind.Data);
+    Assert(decoded.Payload.Tag == 0xAABBCCDD);
+    Assert(decoded.Payload.Gain > 2.4f && decoded.Payload.Gain < 2.6f);
+    Assert(decoded.Hdr.Urgent);
+
+    // Fail-closed on truncated buffer, invalid enum discriminant, and invalid bool byte
+    Assert(!Envelope.TryDecode(buf, 4, out var shortBuf));
+    using var badEnum = Arena.Scratch(64);
+    badEnum.AppendByte(1);
+    badEnum.AppendByte(99);
+    for (var i in 0..7) {
+        badEnum.AppendByte(0);
+    }
+    Assert(!BigHdr.TryDecode(badEnum, out var badH));
+
+    using var badBool = Arena.Scratch(64);
+    badBool.AppendByte(1);
+    badBool.AppendByte(1);
+    for (var i in 0..6) {
+        badBool.AppendByte(0);
+    }
+    badBool.AppendByte(2);
+    Assert(!BigHdr.TryDecode(badBool, out var badB));
+
+    Print(Envelope.WireSize);
+    Print(decoded.Hdr.Seq);
+    Print(decoded.Hdr.Delta);
+    Print(decoded.Payload.Timestamp);
+    Print(1);
+}
