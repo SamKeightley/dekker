@@ -1432,7 +1432,9 @@ fn erase_type_ref_for_c23(
             cur.unit = Some(format!("({}) -> {}", new_params.join(", "), new_ret));
         }
     } else if matches!(cur.name.as_str(), "Id" | "OwnedId" | "SliceRange") {
-        if let Some(ref inner) = cur.unit {
+        if let Some((region_raw, _, _)) = cur.split_owned_protocol() {
+            cur.unit = Some(resolve_c23_alias_name(region_raw, module));
+        } else if let Some(ref inner) = cur.unit {
             let resolved = resolve_c23_alias_name(inner.trim(), module);
             cur.unit = Some(resolved);
         }
@@ -1488,6 +1490,8 @@ fn module_has_fn_refinements(module: &Module) -> bool {
 fn erase_type_aliases_for_c23(module: &Module, dir: &DirModule) -> Option<(Module, DirModule)> {
     if module.type_aliases.is_empty()
         && dir.type_aliases.is_empty()
+        && module.protocols.is_empty()
+        && dir.protocols.is_empty()
         && !module_has_fn_refinements(module)
     {
         return None;
@@ -10500,6 +10504,129 @@ void Main() {
         assert!(
             c23.contains("dk_tmr_vote_u64"),
             "TMR column of NonZeroU64 must use 64-bit TMR voting:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn protocol_handles_erase_to_dkid_and_compile_strict_c11() {
+        let src = r#"
+namespace Proto.C23;
+
+pub protocol SocketProto {
+    [Initial]
+    state Unbound {
+        on Bind -> Bound;
+        on Close -> Closed;
+    }
+    state Bound {
+        on Connect -> Connected;
+        on Close -> Closed;
+    }
+    state Connected {
+        on Send -> Connected;
+        on Close -> Closed;
+    }
+    [Terminal]
+    state Closed;
+}
+
+enum NetErr : u8 {
+    InvalidPort = 1,
+}
+
+region Sockets[8] {
+    u32 Port;
+    u32 Sent;
+}
+
+OwnedId<Sockets, SocketProto.Unbound> OpenSocket(Sockets s) {
+    return s.SpawnDefault();
+}
+
+[Transition(SocketProto.Bind)]
+OwnedId<Sockets, SocketProto.Bound> BindSocket(
+    Sockets s,
+    move OwnedId<Sockets, SocketProto.Unbound> h,
+    u32 port,
+) {
+    if (s.TryGet(h, out var cur)) {
+        cur.Port = port;
+        cur.Sent = 0;
+    }
+    return h;
+}
+
+[Transition(SocketProto.Connect)]
+OwnedId<Sockets, SocketProto.Connected> ConnectSocket(
+    move OwnedId<Sockets, SocketProto.Bound> h,
+) {
+    return h;
+}
+
+[Transition(SocketProto.Send)]
+OwnedId<Sockets, SocketProto.Connected> SendBytes(
+    Sockets s,
+    move OwnedId<Sockets, SocketProto.Connected> h,
+) {
+    if (s.TryGet(h, out var cur)) {
+        cur.Sent += 1;
+    }
+    return h;
+}
+
+[Transition(SocketProto.Close)]
+void CloseSocket(Sockets s, move OwnedId<Sockets, SocketProto.Connected> h) {
+    s.Destroy(h);
+}
+
+OwnedId<Sockets, SocketProto.Unbound>? MaybeOpen(Sockets s, bool okFlag) {
+    if (!okFlag) {
+        return none;
+    }
+    return s.SpawnDefault();
+}
+
+OwnedId<Sockets, SocketProto.Unbound> ! NetErr TryOpen(Sockets s, u32 port) {
+    if (port == 0) {
+        return err NetErr.InvalidPort;
+    }
+    return ok s.SpawnDefault();
+}
+
+[Transition(SocketProto.Close)]
+void CloseInitial(Sockets s, move OwnedId<Sockets, SocketProto.Unbound> h) {
+    s.Destroy(h);
+}
+
+void Main() {
+    using var s = Sockets.Init();
+    var h0 = OpenSocket(s);
+    var h1 = BindSocket(s, h0, 443);
+    var h2 = ConnectSocket(h1);
+    h2 = SendBytes(s, h2);
+    CloseSocket(s, h2);
+
+    var opt = MaybeOpen(s, true);
+    if (opt is some var oh) {
+        CloseInitial(s, oh);
+    }
+    var res = TryOpen(s, 8080);
+    if (res is ok var rh) {
+        CloseInitial(s, rh);
+    }
+}
+"#;
+        let c23 = emit_src(src, "p17_proto_c23.dk");
+        assert!(
+            !c23.contains("SocketProto") && !c23.contains("Unbound") && !c23.contains("Connected"),
+            "protocol typestate must erase with zero runtime metadata in C:\n{c23}"
+        );
+        assert!(
+            c23.contains("DkId dk_OpenSocket(")
+                && c23.contains("DkId dk_BindSocket(")
+                && c23.contains("DK_ID_NONE"),
+            "OwnedId<R, P.S> and OwnedId<R, P.S>? must erase to DkId with DK_ID_NONE niche:\n{c23}"
         );
         assert_compiles_strict_c11(&c23);
     }

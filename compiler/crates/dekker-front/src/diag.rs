@@ -719,6 +719,7 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E312", "match physical unit dimensions or declare the unit"),
     ("DK-E313", "mark the declaration `pub` to access it across modules, or qualify ambiguous imports as `Mod.Symbol`"),
     ("DK-E314", "annotate `wire struct` with `[Endian(Big|Little)]`, eliminate implicit padding (or add `[Packed]`), and use only pointer-free fixed-width fields"),
+    ("DK-E317", "follow the declared `protocol` state transitions, avoid using moved `OwnedId` handles, and transition every handle to a terminal state before scope exit"),
     ("DK-E320", "add the missing `case` arms or an explicit `default`"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E701", "remove the forbidden capability, or relax `[ModulePolicy]`"),

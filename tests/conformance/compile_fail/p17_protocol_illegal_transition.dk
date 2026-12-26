@@ -1,0 +1,38 @@
+// EXPECT_ERROR: DK-E317
+namespace Test.P17ProtocolIllegalTransition;
+
+protocol SocketProto {
+    [Initial]
+    state Unbound {
+        on Bind -> Bound;
+        on Close -> Closed;
+    }
+    state Bound {
+        on Connect -> Connected;
+        on Close -> Closed;
+    }
+    state Connected {
+        on Close -> Closed;
+    }
+    [Terminal]
+    state Closed;
+}
+
+region Sockets[8] {
+    u32 Port;
+}
+
+[Transition(SocketProto.Connect)]
+OwnedId<Sockets, SocketProto.Connected> BadConnect(
+    Sockets s,
+    move OwnedId<Sockets, SocketProto.Unbound> h,
+) {
+    return h;
+}
+
+void Main() {
+    using var s = Sockets.Init();
+    OwnedId<Sockets, SocketProto.Unbound> h = s.SpawnDefault();
+    var c = BadConnect(s, h);
+    s.Destroy(c);
+}

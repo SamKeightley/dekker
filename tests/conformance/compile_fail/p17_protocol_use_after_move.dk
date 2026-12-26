@@ -1,0 +1,27 @@
+// EXPECT_ERROR: DK-E317
+namespace Test.P17ProtocolUseAfterMove;
+
+protocol DoorProto {
+    [Initial]
+    state Open {
+        on Close -> Closed;
+    }
+    [Terminal]
+    state Closed;
+}
+
+region Doors[4] {
+    u32 Id;
+}
+
+[Transition(DoorProto.Close)]
+void CloseDoor(Doors d, move OwnedId<Doors, DoorProto.Open> h) {
+    d.Destroy(h);
+}
+
+void Main() {
+    using var d = Doors.Init();
+    OwnedId<Doors, DoorProto.Open> h = d.SpawnDefault();
+    CloseDoor(d, h);
+    CloseDoor(d, h);
+}

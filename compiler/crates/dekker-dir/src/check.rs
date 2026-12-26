@@ -139,23 +139,48 @@ type UnitResolveCtx<'b> = (&'b UnitDeclMap, &'b mut BTreeSet<String>);
 enum Ty {
     Void,
     Bool,
-    Int { signed: bool, bits: u8 },
-    Float { bits: u8, unit: UnitDim },
+    Int {
+        signed: bool,
+        bits: u8,
+    },
+    Float {
+        bits: u8,
+        unit: UnitDim,
+    },
     Str,
     Text,
     Arena,
     TextId,
-    Id { region: String },
-    SliceRange { region: String },
+    Id {
+        region: String,
+    },
+    OwnedProto {
+        region: String,
+        proto: String,
+        state: String,
+    },
+    SliceRange {
+        region: String,
+    },
     Enum(String),
     Struct(String),
     Region(String),
-    Cursor { region: String },
+    Cursor {
+        region: String,
+    },
     Optional(Box<Ty>),
-    Result { ok: Box<Ty>, err: Box<Ty> },
-    Fn { params: Vec<Ty>, ret: Box<Ty> },
+    Result {
+        ok: Box<Ty>,
+        err: Box<Ty>,
+    },
+    Fn {
+        params: Vec<Ty>,
+        ret: Box<Ty>,
+    },
     IntLit,
-    FloatLit { unit: UnitDim },
+    FloatLit {
+        unit: UnitDim,
+    },
     Unknown,
 }
 
@@ -179,6 +204,11 @@ impl Ty {
             Self::Arena => "Arena".into(),
             Self::TextId => "TextId".into(),
             Self::Id { region } => format!("Id<{region}>"),
+            Self::OwnedProto {
+                region,
+                proto,
+                state,
+            } => format!("OwnedId<{region}, {proto}.{state}>"),
             Self::SliceRange { region } => format!("SliceRange<{region}>"),
             Self::Enum(n) | Self::Struct(n) | Self::Region(n) => n.clone(),
             Self::Cursor { region } => format!("cursor<{region}>"),
@@ -238,8 +268,74 @@ fn is_unit_mismatch(expected: &Ty, found: &Ty) -> bool {
     }
 }
 
+fn has_top_level_comma(s: &str) -> bool {
+    let mut depth = 0u32;
+    for ch in s.chars() {
+        match ch {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_spawn_expr(module: &Module, mut expr: ExprId) -> bool {
+    loop {
+        match module.arena.expr(expr) {
+            Expr::Grouped(inner) | Expr::OkVal(Some(inner)) => expr = *inner,
+            Expr::Call { callee, .. } => {
+                if let Expr::Field { field, .. } = module.arena.expr(*callee) {
+                    return matches!(module.arena.text.resolve(*field), "Spawn" | "SpawnDefault");
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn is_same_proto_region(expected: &Ty, found: &Ty) -> bool {
+    match (expected, found) {
+        (
+            Ty::OwnedProto {
+                region: ra,
+                proto: pa,
+                ..
+            },
+            Ty::OwnedProto {
+                region: rb,
+                proto: pb,
+                ..
+            },
+        ) => ra == rb && pa == pb,
+        (Ty::Optional(a), Ty::Optional(b)) => is_same_proto_region(a, b),
+        (Ty::Optional(a), b) => is_same_proto_region(a, b),
+        (Ty::Result { ok: aok, err: aerr }, Ty::Result { ok: bok, err: berr }) => {
+            is_same_proto_region(aok, bok) && (aerr == berr || matches!(berr.as_ref(), Ty::Unknown))
+        }
+        _ => false,
+    }
+}
+
+fn is_proto_mismatch(expected: &Ty, found: &Ty) -> bool {
+    match (expected, found) {
+        (Ty::OwnedProto { .. }, _) | (_, Ty::OwnedProto { .. }) => expected != found,
+        (Ty::Optional(a), Ty::Optional(b)) => is_proto_mismatch(a, b),
+        (Ty::Optional(a), b) => is_proto_mismatch(a, b),
+        (a, Ty::Optional(b)) => is_proto_mismatch(a, b),
+        (Ty::Result { ok: aok, err: aerr }, Ty::Result { ok: bok, err: berr }) => {
+            is_proto_mismatch(aok, bok) || is_proto_mismatch(aerr, berr)
+        }
+        _ => false,
+    }
+}
+
 fn mismatch_code(expected: &Ty, found: &Ty) -> &'static str {
-    if is_unit_mismatch(expected, found) {
+    if is_proto_mismatch(expected, found) {
+        "DK-E317"
+    } else if is_unit_mismatch(expected, found) {
         "DK-E312"
     } else {
         "DK-E303"
@@ -266,6 +362,7 @@ struct Checker<'a> {
     pipelines: BTreeMap<String, FnSig>,
     schemas: BTreeMap<String, BTreeMap<String, Ty>>,
     interfaces: BTreeMap<String, Vec<(String, FnSig)>>,
+    protocols: BTreeMap<String, crate::protocol::ProtocolInfo>,
     const_types: BTreeMap<String, Ty>,
     const_values: BTreeMap<String, ConstValue>,
     comptime_branches: BTreeMap<StmtId, bool>,
@@ -295,6 +392,7 @@ struct FnCtx<'a> {
     defer_base_loop_depth: Option<u32>,
     allow_interp_expr: Option<ExprId>,
     in_parallel: bool,
+    in_transition: bool,
     schema_bounds: BTreeMap<String, String>,
     _marker: std::marker::PhantomData<&'a ()>,
 }
@@ -331,6 +429,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         pipelines: BTreeMap::new(),
         schemas: BTreeMap::new(),
         interfaces: BTreeMap::new(),
+        protocols: BTreeMap::new(),
         const_types: BTreeMap::new(),
         const_values: BTreeMap::new(),
         comptime_branches: BTreeMap::new(),
@@ -389,6 +488,7 @@ impl<'a> Checker<'a> {
             defer_base_loop_depth: None,
             allow_interp_expr: None,
             in_parallel: false,
+            in_transition: false,
             schema_bounds: BTreeMap::new(),
             _marker: std::marker::PhantomData,
         };
@@ -662,6 +762,8 @@ impl<'a> Checker<'a> {
     fn collect_decls(&mut self) {
         self.collect_units();
         self.type_aliases = resolve_type_aliases(self.module, self.diags);
+        self.protocols =
+            crate::protocol::validate_protocols(self.module, &mut DiagnosticBag::new());
 
         for en in &self.module.enums {
             if !self.enums.insert(en.name.clone()) {
@@ -1001,13 +1103,55 @@ impl<'a> Checker<'a> {
             "Text" => Ty::Text,
             "Arena" => Ty::Arena,
             "TextId" => Ty::TextId,
-            "Id" | "OwnedId" => {
+            "Id" => {
                 let raw_r = ty.unit.as_deref().unwrap_or("").trim();
+                if raw_r.contains(',') {
+                    self.err(
+                        "DK-E317",
+                        format!(
+                            "protocol typestate requires `OwnedId<Region, Proto.State>`, not `{}`",
+                            ty.format_dekker()
+                        ),
+                        ty.span,
+                    );
+                    return Ty::Unknown;
+                }
                 let resolved_r = self
                     .type_aliases
                     .get(raw_r)
                     .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
                 Ty::Id { region: resolved_r }
+            }
+            "OwnedId" => {
+                if let Some((raw_r, proto, state)) = ty.split_owned_protocol() {
+                    let resolved_r = self
+                        .type_aliases
+                        .get(raw_r)
+                        .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
+                    Ty::OwnedProto {
+                        region: resolved_r,
+                        proto: proto.to_string(),
+                        state: state.to_string(),
+                    }
+                } else {
+                    let raw_r = ty.unit.as_deref().unwrap_or("").trim();
+                    if has_top_level_comma(raw_r) {
+                        self.err(
+                            "DK-E317",
+                            format!(
+                                "malformed protocol handle type `{}`; expected `OwnedId<Region, Proto.State>`",
+                                ty.format_dekker()
+                            ),
+                            ty.span,
+                        );
+                        return Ty::Unknown;
+                    }
+                    let resolved_r = self
+                        .type_aliases
+                        .get(raw_r)
+                        .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
+                    Ty::Id { region: resolved_r }
+                }
             }
             "SliceRange" => {
                 let raw_r = ty.unit.as_deref().unwrap_or("").trim();
@@ -1108,19 +1252,71 @@ impl<'a> Checker<'a> {
             );
         }
         if matches!(name, "Id" | "OwnedId" | "SliceRange") {
-            if let Some(region) = &ty.unit {
-                let resolved = self
-                    .type_aliases
-                    .get(region.trim())
-                    .map_or(region.trim(), |a| a.base_ty.name.as_str());
-                if !self.regions.contains_key(resolved) && !type_params.contains(resolved) {
-                    self.err_fix(
-                        "DK-E301",
-                        format!("unknown region `{region}` in `{name}<{region}>`"),
+            if name == "OwnedId" {
+                if let Some((raw_r, _proto, _state)) = ty.split_owned_protocol() {
+                    let resolved = self
+                        .type_aliases
+                        .get(raw_r)
+                        .map_or(raw_r, |a| a.base_ty.name.as_str());
+                    if !self.regions.contains_key(resolved) && !type_params.contains(resolved) {
+                        self.err_fix(
+                            "DK-E301",
+                            format!("unknown region `{raw_r}` in `{}`", ty.format_dekker()),
+                            ty.span,
+                            "declare the region, or pass a schema parameter that `has` the columns",
+                            format!("region {raw_r}[1] {{ }}"),
+                        );
+                    }
+                } else if let Some(region) = &ty.unit {
+                    if has_top_level_comma(region) {
+                        self.err(
+                            "DK-E317",
+                            format!(
+                                "malformed protocol handle type `{}`; expected `OwnedId<Region, Proto.State>`",
+                                ty.format_dekker()
+                            ),
+                            ty.span,
+                        );
+                    } else {
+                        let resolved = self
+                            .type_aliases
+                            .get(region.trim())
+                            .map_or(region.trim(), |a| a.base_ty.name.as_str());
+                        if !self.regions.contains_key(resolved) && !type_params.contains(resolved) {
+                            self.err_fix(
+                                "DK-E301",
+                                format!("unknown region `{region}` in `{name}<{region}>`"),
+                                ty.span,
+                                "declare the region, or pass a schema parameter that `has` the columns",
+                                format!("region {region}[1] {{ }}"),
+                            );
+                        }
+                    }
+                }
+            } else if let Some(region) = &ty.unit {
+                if name == "Id" && region.contains(',') {
+                    self.err(
+                        "DK-E317",
+                        format!(
+                            "protocol typestate requires `OwnedId<Region, Proto.State>`, not `{}`",
+                            ty.format_dekker()
+                        ),
                         ty.span,
-                        "declare the region, or pass a schema parameter that `has` the columns",
-                        format!("region {region}[1] {{ }}"),
                     );
+                } else {
+                    let resolved = self
+                        .type_aliases
+                        .get(region.trim())
+                        .map_or(region.trim(), |a| a.base_ty.name.as_str());
+                    if !self.regions.contains_key(resolved) && !type_params.contains(resolved) {
+                        self.err_fix(
+                            "DK-E301",
+                            format!("unknown region `{region}` in `{name}<{region}>`"),
+                            ty.span,
+                            "declare the region, or pass a schema parameter that `has` the columns",
+                            format!("region {region}[1] {{ }}"),
+                        );
+                    }
                 }
             }
         }
@@ -1241,6 +1437,7 @@ impl<'a> Checker<'a> {
                 defer_base_loop_depth: None,
                 allow_interp_expr: None,
                 in_parallel: false,
+                in_transition: false,
                 schema_bounds: BTreeMap::new(),
                 _marker: std::marker::PhantomData,
             };
@@ -1271,6 +1468,7 @@ impl<'a> Checker<'a> {
             defer_base_loop_depth: None,
             allow_interp_expr: None,
             in_parallel: false,
+            in_transition: func.attrs.iter().any(|a| a.name == "Transition"),
             schema_bounds: func
                 .where_preds
                 .iter()
@@ -1881,7 +2079,9 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
-                if !self.compatible_expr(&ctx.ret, &ety, e) && !self.return_ok_err_ok(ctx, e, &ety)
+                if !self.compatible_expr(&ctx.ret, &ety, e)
+                    && !self.return_ok_err_ok(ctx, e, &ety)
+                    && !(ctx.in_transition && is_same_proto_region(&ctx.ret, &ety))
                 {
                     self.err_fix(
                         mismatch_code(&ctx.ret, &ety),
@@ -2253,10 +2453,14 @@ impl<'a> Checker<'a> {
                         signed: false,
                         bits: 32,
                     },
-                    Ty::Id { .. } | Ty::Int { .. } | Ty::IntLit if fname == "Slot" => Ty::Int {
-                        signed: false,
-                        bits: 32,
-                    },
+                    Ty::Id { .. } | Ty::OwnedProto { .. } | Ty::Int { .. } | Ty::IntLit
+                        if fname == "Slot" =>
+                    {
+                        Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        }
+                    }
                     Ty::IntLit if fname == "KB" || fname == "MB" => Ty::Int {
                         signed: false,
                         bits: 32,
@@ -3949,8 +4153,9 @@ impl<'a> Checker<'a> {
                 }
                 "TryGet" | "TryGetAt" => Ty::Bool,
                 other => {
-                    if let Some(ret) = self.implement_method_ret(region, other) {
-                        ret
+                    if let Some(sig) = self.implement_method_sig(region, other) {
+                        self.check_implement_method_args(ctx, region, other, &sig, args, span);
+                        sig.ret
                     } else {
                         self.err(
                             "DK-E308",
@@ -4083,15 +4288,79 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn implement_method_ret(&mut self, region: &str, method: &str) -> Option<Ty> {
-        let ret_ty = self
+    fn implement_method_sig(&mut self, target: &str, method: &str) -> Option<FnSig> {
+        let m = self
             .module
             .implements
             .iter()
-            .filter(|imp| imp.target_ty == region)
+            .filter(|imp| imp.target_ty == target)
             .find_map(|imp| imp.methods.iter().find(|m| m.name == method))
-            .map(|m| m.ret_ty.clone())?;
-        Some(self.resolve_type(&ret_ty))
+            .cloned()?;
+        Some(self.sig_of(&m))
+    }
+
+    fn check_implement_method_args(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        target: &str,
+        method: &str,
+        sig: &FnSig,
+        args: &[(ExprId, Ty)],
+        span: Span,
+    ) {
+        if args.len() != sig.params.len() {
+            self.err(
+                "DK-E304",
+                format!(
+                    "method `{target}.{method}` expects {} argument(s), found {}",
+                    sig.params.len(),
+                    args.len()
+                ),
+                span,
+            );
+            return;
+        }
+        for (i, &(arg_id, ref arg_ty)) in args.iter().enumerate() {
+            if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
+                self.check_writable(ctx, arg_id, self.module.arena.expr_span(arg_id));
+            }
+            if !self.compatible_expr(&sig.params[i].1, arg_ty, arg_id) {
+                self.err_fix(
+                    mismatch_code(&sig.params[i].1, arg_ty),
+                    format!(
+                        "argument {} (`{}`) of `{target}.{method}` expects `{}`, found `{}`",
+                        i + 1,
+                        sig.params[i].0,
+                        sig.params[i].1.display(),
+                        arg_ty.display()
+                    ),
+                    self.module.arena.expr_span(arg_id),
+                    format!(
+                        "pass a `{}` for parameter `{}`; {}",
+                        sig.params[i].1.display(),
+                        sig.params[i].0,
+                        conversion_guidance(&sig.params[i].1)
+                    ),
+                    default_literal(&sig.params[i].1),
+                );
+            }
+        }
+    }
+
+    fn is_spawn_to_proto(&self, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
+        match (expected, found) {
+            (Ty::OwnedProto { region: er, .. }, Ty::Id { region: fr }) => {
+                er == fr && is_spawn_expr(self.module, expr)
+            }
+            (Ty::Optional(inner), Ty::Id { region: fr }) => match inner.as_ref() {
+                Ty::OwnedProto { region: er, .. } => er == fr && is_spawn_expr(self.module, expr),
+                _ => false,
+            },
+            (Ty::Result { ok: eok, err: eerr }, Ty::Result { ok: fok, err: ferr }) => {
+                self.compatible(eerr, ferr) && self.is_spawn_to_proto(eok, fok, expr)
+            }
+            _ => false,
+        }
     }
 
     fn compatible(&self, expected: &Ty, found: &Ty) -> bool {
@@ -4128,6 +4397,18 @@ impl<'a> Checker<'a> {
                     && self.compatible(er, fr)
             }
             (Ty::Id { region: a }, Ty::Id { region: b }) => a.is_empty() || b.is_empty() || a == b,
+            (
+                Ty::OwnedProto {
+                    region: ra,
+                    proto: pa,
+                    state: sa,
+                },
+                Ty::OwnedProto {
+                    region: rb,
+                    proto: pb,
+                    state: sb,
+                },
+            ) => ra == rb && pa == pb && sa == sb,
             (Ty::SliceRange { region: a }, Ty::SliceRange { region: b }) => {
                 a.is_empty() || b.is_empty() || a == b
             }
@@ -4138,6 +4419,9 @@ impl<'a> Checker<'a> {
     }
 
     fn compatible_expr(&self, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
+        if self.is_spawn_to_proto(expected, found, expr) {
+            return true;
+        }
         if !self.compatible(expected, found) {
             return false;
         }
@@ -4359,6 +4643,18 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
         Ty::Str => Some(simple("str".into())),
         Ty::TextId => Some(simple("TextId".into())),
         Ty::Id { .. } => Some(simple("Id".into())),
+        Ty::OwnedProto {
+            region,
+            proto,
+            state,
+        } => Some(TypeRef {
+            name: "OwnedId".into(),
+            unit: Some(format!("{region}, {proto}.{state}")),
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span,
+        }),
         Ty::SliceRange { .. } => Some(simple("SliceRange".into())),
         Ty::Enum(n) | Ty::Struct(n) => Some(simple(n.clone())),
         Ty::IntLit => {
@@ -4454,6 +4750,7 @@ fn type_help(code: &str) -> &'static str {
         "DK-E308" => "use a field, column, or method that exists on the receiver",
         "DK-E309" => "move `break` or `continue` inside a loop",
         "DK-E312" => "match physical unit dimensions or declare the unit",
+        "DK-E317" => "follow declared protocol transitions and consume affine handles exactly once",
         _ => "fix the type error at the caret",
     }
 }
@@ -4501,6 +4798,7 @@ fn type_repair(code: &str, message: &str) -> String {
         "DK-E309" => "move `break;` or `continue;` inside `while` / `for` / `foreach`".into(),
         "DK-E211" => "rename or remove the duplicate declaration".into(),
         "DK-E213" => "declare `columns Schema { ... }` or import the defining module".into(),
+        "DK-E317" => "use a valid `[Transition(Proto.Event)]` and drive every `OwnedId<R, Proto.State>` to a terminal state".into(),
         _ => "repair the construct highlighted by the caret".into(),
     }
 }

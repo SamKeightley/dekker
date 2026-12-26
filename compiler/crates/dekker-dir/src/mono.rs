@@ -179,6 +179,7 @@ impl<'a> Monomorphizer<'a> {
             structs: Vec::new(),
             columns: src.columns.clone(),
             interfaces: src.interfaces.clone(),
+            protocols: src.protocols.clone(),
             regions: Vec::new(),
             implements: Vec::new(),
             functions: Vec::new(),
@@ -773,12 +774,18 @@ impl<'a> Monomorphizer<'a> {
             }
         }
 
-        // Handle Id<Region<...>> / OwnedId<Region<...>> / SliceRange<Region<...>>
+        // Handle Id<Region<...>> / OwnedId<Region<...>[, Proto.State]> / SliceRange<Region<...>>
         if matches!(ty.name.as_str(), "Id" | "OwnedId" | "SliceRange") {
-            let unit = ty.unit.as_ref().map(|inner| {
-                let inner_ty = parse_type_ref_str(inner, ty.span);
-                self.rewrite_type(&inner_ty, env).format_dekker()
-            });
+            let unit = if let Some((region_raw, proto, state)) = ty.split_owned_protocol() {
+                let inner_ty = parse_type_ref_str(region_raw, ty.span);
+                let rewritten_region = self.rewrite_type(&inner_ty, env).format_dekker();
+                Some(format!("{rewritten_region}, {proto}.{state}"))
+            } else {
+                ty.unit.as_ref().map(|inner| {
+                    let inner_ty = parse_type_ref_str(inner, ty.span);
+                    self.rewrite_type(&inner_ty, env).format_dekker()
+                })
+            };
             return TypeRef {
                 name: ty.name.clone(),
                 unit,
@@ -1509,10 +1516,26 @@ impl<'a> Monomorphizer<'a> {
             self.unify_pattern_type(pe, ae, params, bound_types, bound_consts, span);
         }
 
-        // Match `Id<Ring<T, N>>` against `Id<Ring__u32__16>`
+        // Match `Id<Ring<T, N>>` against `Id<Ring__u32__16>` (and `OwnedId<Ring<T, N>, Proto.S>`)
         if matches!(pattern.name.as_str(), "Id" | "OwnedId" | "SliceRange")
             && pattern.name == actual.name
         {
+            if let (Some((pr, _, _)), Some((ar, _, _))) = (
+                pattern.split_owned_protocol(),
+                actual.split_owned_protocol(),
+            ) {
+                let p_inner = parse_type_ref_str(pr, span);
+                let a_inner = parse_type_ref_str(ar, span);
+                self.unify_pattern_type(
+                    &p_inner,
+                    &a_inner,
+                    params,
+                    bound_types,
+                    bound_consts,
+                    span,
+                );
+                return;
+            }
             if let (Some(pu), Some(au)) = (&pattern.unit, &actual.unit) {
                 let p_inner = parse_type_ref_str(pu, span);
                 let a_inner = parse_type_ref_str(au, span);
