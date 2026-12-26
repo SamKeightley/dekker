@@ -254,11 +254,70 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_module(&mut self) {
+        let earliest_item = self
+            .module
+            .usings
+            .first()
+            .map(|u| u.2.start)
+            .into_iter()
+            .chain(self.module.units.iter().map(|u| u.span.start))
+            .chain(self.module.consts.iter().map(|c| c.span.start))
+            .chain(
+                self.module
+                    .enums
+                    .iter()
+                    .map(|e| decl_start(&e.attrs, e.span.start)),
+            )
+            .chain(
+                self.module
+                    .structs
+                    .iter()
+                    .map(|s| decl_start(&s.attrs, s.span.start)),
+            )
+            .chain(
+                self.module
+                    .columns
+                    .iter()
+                    .map(|c| decl_start(&c.attrs, c.span.start)),
+            )
+            .chain(
+                self.module
+                    .interfaces
+                    .iter()
+                    .map(|i| decl_start(&i.attrs, i.span.start)),
+            )
+            .chain(
+                self.module
+                    .regions
+                    .iter()
+                    .map(|r| decl_start(&r.attrs, r.span.start)),
+            )
+            .chain(
+                self.module
+                    .implements
+                    .iter()
+                    .map(|i| decl_start(&i.attrs, i.span.start)),
+            )
+            .chain(
+                self.module
+                    .functions
+                    .iter()
+                    .map(|f| decl_start(&f.attrs, f.ret_ty.span.start)),
+            )
+            .chain(
+                self.module
+                    .pipelines
+                    .iter()
+                    .map(|p| decl_start(&p.attrs, p.span.start)),
+            )
+            .chain(self.module.claims.iter().map(|c| c.span.start))
+            .min();
         let header_start = self
             .module
             .policy_span
             .map(|s| s.start.saturating_sub(1))
             .or_else(|| self.module.namespace_span.map(|s| s.start))
+            .or(earliest_item)
             .unwrap_or(u32::MAX);
 
         // 0. Leading `//!` inner module doc comments
@@ -272,12 +331,12 @@ impl<'a> Formatter<'a> {
             self.format_module_policy();
         }
 
-        // 2. Mandatory `namespace ...;`
+        // 2. Explicit `namespace ...;` (omitted for script/app entry files without one)
         if let Some(ns_span) = self.module.namespace_span {
             self.flush_comments_before(ns_span.start, "", false);
-        }
-        if !self.module.namespace.is_empty() {
-            let _ = writeln!(self.out, "namespace {};", self.module.namespace);
+            if !self.module.namespace.is_empty() {
+                let _ = writeln!(self.out, "namespace {};", self.module.namespace);
+            }
         }
 
         // 3. Grouped, sorted, deduplicated `using` imports (`Std.*` -> external -> local)
