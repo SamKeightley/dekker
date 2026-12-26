@@ -17,7 +17,7 @@
 | `Id<R>`, `OwnedId<R>` | 32-bit | `[31:22]` 10-bit epoch, `[21:0]` 22-bit slot (`0` reserved as empty handle) | `DkId` (`uint32_t`) |
 | `SliceRange<R>` | 64-bit | `{ uint32_t Offset; uint32_t Len; }` | `DkSliceRange` |
 
-Physical units (`f32<m>`, `f32<s>`, `f32<mps>`) are zero-cost compile-time dimensional refinements erased to their underlying scalar type in codegen.
+Physical units (`f32<m>`, `f32<s>`, `f32<mps>`, `f32<m/s^2>`) are zero-cost compile-time dimensional refinements checked via integer exponent algebra (`*`, `/`, `^`, dimensionless cancellation; mismatches and cyclic unit definitions fail closed with `DK-E312`) and erased to their underlying scalar type in codegen.
 
 ## 2. Guard-Paged SoA Region Layout (`poc/dekker_region.h`)
 
@@ -50,3 +50,11 @@ When a region or column carries `[Tmr]`, the runtime allocates **three independe
 - **Monomorphized generics & `const` generics:** `struct Pair<T, U>`, `region Ring<T, const N>[N]`, and generic functions specialize deterministically into concrete structs (`Pair__u32__i32`), regions (`Ring__u32__16`), and functions (`Fold__u32`) before verification and C23 emission. Cyclic generic types and zero-capacity `const` regions fail closed with `DK-E303`.
 - **Non-escaping closures (`fn(P1, P2) -> R`):** Lower to a 16-byte stack fat pointer (`typedef struct DkFn_<P>__<R> { R (*fn)(void *env, ...); void *env; }`) pointing to a stack-allocated capture struct—strictly zero `malloc`. Returning a closure, storing a closure in a `struct` field or `region` column, or reassigning a closure variable is rejected at compile time (`DK-E303`).
 - **String interpolation (`$"..."`):** Compile-time checked against printable scalar/string expressions (`DK-E303` on non-formattable types) and allowed only in direct zero-heap sinks (`Print($"...")`, `arena.Append($"...")`, `arena.Format($"...")`, or literal-only `$"..."`).
+
+## 6. `wire struct` Binary Layouts & Endian-Safe Codecs
+
+A `wire struct` enforces deterministic, zero-UB wire serialization and deserialization (`DK-E314` on violation):
+
+- **Attributes:** Must declare `[Endian(Big)]` or `[Endian(Little)]`. Without `[Packed]`, every field and the struct tail must satisfy natural alignment with zero implicit padding; with `[Packed]`, fields pack contiguously at exact byte offsets.
+- **Pointer-free fields:** Allowed field types are fixed-width scalars (`bool`, `u8`/`byte`..`u64`, `i8`..`i64`, `f32`/`f64` with optional physical units), `enum`s with an explicit integer backing type (`enum Kind : u8`), and acyclic nested `wire struct`s. Pointers (`str`), handles (`Id<R>`, `TextId`, `SliceRange<R>`), `Arena`, `Text`, `T?`, `T ! E`, `fn(...)`, and plain non-wire `struct`s are rejected.
+- **Generated codecs & static assertions:** Every `wire struct T` exposes `T.WireSize` (`u32`), `T.Encode(buf, val) -> bool`, and `T.TryDecode(buf, [offset,] out var val) -> bool`. Emitted C11/C23 performs bounds-checked byte-by-byte endian assembly (validating `bool` in `{0, 1}` and `enum` discriminants fail-closed with zero unaligned pointer casts) and emits `_Static_assert` checks for wire sizes, scalar widths, and (for non-packed scalar structs) exact `sizeof` and `offsetof` invariants.

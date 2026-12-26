@@ -15,6 +15,7 @@ pub mod mono;
 pub(crate) mod scan;
 pub mod sha256;
 pub mod visibility;
+pub mod wire;
 
 pub const AGENT_POLICY_KEYS: &[(&str, &str)] = &[
     ("Environment", "selects the execution environment"),
@@ -170,6 +171,7 @@ pub struct DirModule {
     pub enum_index: BTreeMap<String, usize>,
     pub variant_tag_enums: BTreeMap<String, Vec<String>>,
     pub struct_index: BTreeMap<String, usize>,
+    pub wire_layouts: BTreeMap<String, wire::WireLayout>,
     pub interface_index: BTreeMap<String, usize>,
     pub regions: Vec<DirRegion>,
     pub region_index: BTreeMap<String, usize>,
@@ -221,6 +223,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             );
         }
     }
+    let wire_layouts = wire::validate_wire_structs(module, diags);
 
     let mut interface_index = BTreeMap::new();
     for (idx, iface) in module.interfaces.iter().enumerate() {
@@ -819,6 +822,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         enum_index,
         variant_tag_enums,
         struct_index,
+        wire_layouts,
         interface_index,
         regions,
         region_index,

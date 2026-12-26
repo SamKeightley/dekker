@@ -1709,7 +1709,9 @@ impl<'a> ModuleRewriter<'a> {
                 {
                     return false;
                 }
-                ItemKind::Struct if matches!(next_seg, "TryDecode" | "Encode") => return false,
+                ItemKind::Struct if matches!(next_seg, "TryDecode" | "Encode" | "WireSize") => {
+                    return false
+                }
                 _ => {}
             }
             if let QualifierTarget::Unique(target_idx) = target {

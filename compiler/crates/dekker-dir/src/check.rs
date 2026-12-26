@@ -256,6 +256,7 @@ struct Checker<'a> {
     units: BTreeMap<String, UnitDim>,
     enums: BTreeSet<String>,
     structs: BTreeMap<String, BTreeMap<String, Ty>>,
+    wire_structs: BTreeSet<String>,
     regions: BTreeMap<String, RegionInfo>,
     functions: BTreeMap<String, FnSig>,
     pipelines: BTreeMap<String, FnSig>,
@@ -319,6 +320,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         units: BTreeMap::new(),
         enums: BTreeSet::new(),
         structs: BTreeMap::new(),
+        wire_structs: BTreeSet::new(),
         regions: BTreeMap::new(),
         functions: BTreeMap::new(),
         pipelines: BTreeMap::new(),
@@ -673,6 +675,9 @@ impl<'a> Checker<'a> {
         }
 
         for st in &self.module.structs {
+            if st.is_wire {
+                self.wire_structs.insert(st.name.clone());
+            }
             if self.structs.contains_key(&st.name) {
                 self.err(
                     "DK-E211",
@@ -1545,46 +1550,112 @@ impl<'a> Checker<'a> {
                     self.check_stmts(ctx, if selected { &then_body } else { &else_body });
                     return;
                 }
-                let cty = self.check_expr(ctx, cond);
-                if !matches!(cty, Ty::Bool | Ty::Unknown) {
-                    self.err_fix(
-                        "DK-E303",
-                        format!("`if` condition must be `bool`, found `{}`", cty.display()),
-                        self.module.arena.expr_span(cond),
-                        "compare the value so the condition has type `bool`",
-                        "if (value != 0) { ... }",
-                    );
-                }
-                ctx.scopes.push(BTreeMap::new());
-                self.bind_try_get_cursors(ctx, cond, true);
-                for &sid in &then_body {
-                    self.check_stmt(ctx, sid);
-                }
-                ctx.scopes.pop();
-                if let Some((region_var, out_var, true)) = extract_try_get(self.module, cond) {
+                let has_wire_decode =
+                    expr_contains_wire_try_decode(self.module, &self.wire_structs, cond);
+                let neg_wire_decode =
+                    extract_negated_wire_try_decode(self.module, &self.wire_structs, cond);
+                if let Some((wire_ty, out_var)) = neg_wire_decode {
+                    ctx.scopes.push(BTreeMap::new());
+                    let cty = self.check_expr(ctx, cond);
+                    ctx.scopes.pop();
+                    if !matches!(cty, Ty::Bool | Ty::Unknown) {
+                        self.err_fix(
+                            "DK-E303",
+                            format!("`if` condition must be `bool`, found `{}`", cty.display()),
+                            self.module.arena.expr_span(cond),
+                            "compare the value so the condition has type `bool`",
+                            "if (value != 0) { ... }",
+                        );
+                    }
+                    ctx.scopes.push(BTreeMap::new());
+                    for &sid in &then_body {
+                        self.check_stmt(ctx, sid);
+                    }
+                    ctx.scopes.pop();
+                    let wire_local = Local {
+                        ty: Ty::Struct(wire_ty),
+                        mode: ParamMode::Default,
+                        mutable_region: true,
+                        is_constant: false,
+                        const_value: None,
+                    };
                     if block_returns(&then_body, self.module, &self.comptime_branches) {
-                        if let Some(local) = self.lookup(ctx, &region_var) {
-                            if let Ty::Region(region) = local.ty {
-                                ctx.scopes.last_mut().unwrap().insert(
-                                    out_var,
-                                    Local {
-                                        ty: Ty::Cursor { region },
-                                        mode: ParamMode::Default,
-                                        mutable_region: local.mutable_region,
-                                        is_constant: false,
-                                        const_value: None,
-                                    },
-                                );
+                        ctx.scopes
+                            .last_mut()
+                            .unwrap()
+                            .insert(out_var.clone(), wire_local.clone());
+                    }
+                    ctx.scopes.push(BTreeMap::new());
+                    ctx.scopes.last_mut().unwrap().insert(out_var, wire_local);
+                    for &sid in &else_body {
+                        self.check_stmt(ctx, sid);
+                    }
+                    ctx.scopes.pop();
+                } else if has_wire_decode {
+                    ctx.scopes.push(BTreeMap::new());
+                    let cty = self.check_expr(ctx, cond);
+                    if !matches!(cty, Ty::Bool | Ty::Unknown) {
+                        self.err_fix(
+                            "DK-E303",
+                            format!("`if` condition must be `bool`, found `{}`", cty.display()),
+                            self.module.arena.expr_span(cond),
+                            "compare the value so the condition has type `bool`",
+                            "if (value != 0) { ... }",
+                        );
+                    }
+                    self.bind_try_get_cursors(ctx, cond, true);
+                    for &sid in &then_body {
+                        self.check_stmt(ctx, sid);
+                    }
+                    ctx.scopes.pop();
+                    ctx.scopes.push(BTreeMap::new());
+                    self.bind_try_get_cursors(ctx, cond, false);
+                    for &sid in &else_body {
+                        self.check_stmt(ctx, sid);
+                    }
+                    ctx.scopes.pop();
+                } else {
+                    let cty = self.check_expr(ctx, cond);
+                    if !matches!(cty, Ty::Bool | Ty::Unknown) {
+                        self.err_fix(
+                            "DK-E303",
+                            format!("`if` condition must be `bool`, found `{}`", cty.display()),
+                            self.module.arena.expr_span(cond),
+                            "compare the value so the condition has type `bool`",
+                            "if (value != 0) { ... }",
+                        );
+                    }
+                    ctx.scopes.push(BTreeMap::new());
+                    self.bind_try_get_cursors(ctx, cond, true);
+                    for &sid in &then_body {
+                        self.check_stmt(ctx, sid);
+                    }
+                    ctx.scopes.pop();
+                    if let Some((region_var, out_var, true)) = extract_try_get(self.module, cond) {
+                        if block_returns(&then_body, self.module, &self.comptime_branches) {
+                            if let Some(local) = self.lookup(ctx, &region_var) {
+                                if let Ty::Region(region) = local.ty {
+                                    ctx.scopes.last_mut().unwrap().insert(
+                                        out_var,
+                                        Local {
+                                            ty: Ty::Cursor { region },
+                                            mode: ParamMode::Default,
+                                            mutable_region: local.mutable_region,
+                                            is_constant: false,
+                                            const_value: None,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
+                    ctx.scopes.push(BTreeMap::new());
+                    self.bind_try_get_cursors(ctx, cond, false);
+                    for &sid in &else_body {
+                        self.check_stmt(ctx, sid);
+                    }
+                    ctx.scopes.pop();
                 }
-                ctx.scopes.push(BTreeMap::new());
-                self.bind_try_get_cursors(ctx, cond, false);
-                for &sid in &else_body {
-                    self.check_stmt(ctx, sid);
-                }
-                ctx.scopes.pop();
             }
             Stmt::Switch { scrutinee, arms } => {
                 let sty = self.check_expr(ctx, scrutinee);
@@ -1600,6 +1671,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::While { cond, body } => {
+                ctx.scopes.push(BTreeMap::new());
                 let cty = self.check_expr(ctx, cond);
                 if !matches!(cty, Ty::Bool | Ty::Unknown) {
                     self.err_fix(
@@ -1616,6 +1688,7 @@ impl<'a> Checker<'a> {
                 ctx.loop_depth += 1;
                 self.check_stmts(ctx, &body);
                 ctx.loop_depth -= 1;
+                ctx.scopes.pop();
             }
             Stmt::For {
                 init,
@@ -2084,6 +2157,21 @@ impl<'a> Checker<'a> {
                     }
                     if bname == "Text" || bname == "Arena" || bname == "SliceRange" {
                         return Ty::Unknown;
+                    }
+                    if self.structs.contains_key(bname) && fname == "WireSize" {
+                        if !self.wire_structs.contains(bname) {
+                            self.err(
+                                "DK-E314",
+                                format!(
+                                    "`{bname}.WireSize` is only available on `wire struct` types"
+                                ),
+                                span,
+                            );
+                        }
+                        return Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        };
                     }
                 }
                 let bty = self.check_expr(ctx, base);
@@ -3347,6 +3435,136 @@ impl<'a> Checker<'a> {
                 if self.regions.contains_key(&bname) && method == "Init" {
                     return Ty::Region(bname);
                 }
+                if self.structs.contains_key(&bname)
+                    && matches!(method.as_str(), "TryDecode" | "Encode")
+                {
+                    if !self.wire_structs.contains(&bname) {
+                        self.err(
+                            "DK-E314",
+                            format!("`{bname}.{method}` is only available on `wire struct` types"),
+                            span,
+                        );
+                    }
+                    if method == "TryDecode" {
+                        if args.len() != 2 && args.len() != 3 {
+                            self.err(
+                                "DK-E304",
+                                format!(
+                                    "`{bname}.TryDecode` expects 2 or 3 arguments `(buf, [offset,] out var val)`, found {}",
+                                    args.len()
+                                ),
+                                span,
+                            );
+                            return Ty::Bool;
+                        }
+                        let buf_ty = self.check_expr(ctx, args[0]);
+                        if !matches!(buf_ty, Ty::Arena | Ty::Unknown) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "`{bname}.TryDecode` first argument must be `Arena`, found `{}`",
+                                    buf_ty.display()
+                                ),
+                                self.module.arena.expr_span(args[0]),
+                            );
+                        }
+                        if args.len() == 3 {
+                            let u32_ty = Ty::Int {
+                                signed: false,
+                                bits: 32,
+                            };
+                            let off_ty = self.check_expr_expected(ctx, args[1], Some(&u32_ty));
+                            if !self.compatible_expr(&u32_ty, &off_ty, args[1]) {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "`{bname}.TryDecode` offset argument must be `u32`, found `{}`",
+                                        off_ty.display()
+                                    ),
+                                    self.module.arena.expr_span(args[1]),
+                                );
+                            }
+                        }
+                        let out_arg = *args.last().unwrap();
+                        if let Expr::OutVar(out_sym) = self.module.arena.expr(out_arg) {
+                            let out_name = self.module.arena.text.resolve(*out_sym).to_string();
+                            ctx.scopes.last_mut().unwrap().insert(
+                                out_name,
+                                Local {
+                                    ty: Ty::Struct(bname),
+                                    mode: ParamMode::Default,
+                                    mutable_region: true,
+                                    is_constant: false,
+                                    const_value: None,
+                                },
+                            );
+                        } else {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "final argument of `{bname}.TryDecode` must be `out var <name>`"
+                                ),
+                                self.module.arena.expr_span(out_arg),
+                            );
+                        }
+                        return Ty::Bool;
+                    }
+                    // `WireType.Encode(buf, val) -> bool`
+                    if args.len() != 2 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{bname}.Encode` expects 2 arguments `(buf, val)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                        return Ty::Bool;
+                    }
+                    let buf_ty = self.check_expr(ctx, args[0]);
+                    if !matches!(buf_ty, Ty::Arena | Ty::Unknown) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`{bname}.Encode` first argument must be `Arena`, found `{}`",
+                                buf_ty.display()
+                            ),
+                            self.module.arena.expr_span(args[0]),
+                        );
+                    } else {
+                        let mut arena_arg = args[0];
+                        while let Expr::Grouped(inner) = self.module.arena.expr(arena_arg) {
+                            arena_arg = *inner;
+                        }
+                        if let Expr::Ident(buf_sym) = self.module.arena.expr(arena_arg) {
+                            let buf_name = self.module.arena.text.resolve(*buf_sym);
+                            if let Some(local) = self.lookup(ctx, buf_name) {
+                                if matches!(local.mode, ParamMode::In) {
+                                    self.err(
+                                        "DK-E306",
+                                        format!(
+                                            "cannot call `{bname}.Encode` on read-only `in Arena` parameter `{buf_name}`"
+                                        ),
+                                        self.module.arena.expr_span(args[0]),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    let expected_val = Ty::Struct(bname.clone());
+                    let val_ty = self.check_expr_expected(ctx, args[1], Some(&expected_val));
+                    if !self.compatible_expr(&expected_val, &val_ty, args[1]) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`{bname}.Encode` second argument expects `{bname}`, found `{}`",
+                                val_ty.display()
+                            ),
+                            self.module.arena.expr_span(args[1]),
+                        );
+                    }
+                    return Ty::Bool;
+                }
             }
             let bty = self.check_expr(ctx, base);
             let allow_interp_arg0 = matches!(bty, Ty::Arena)
@@ -4553,6 +4771,86 @@ fn builtin_return(name: &str, argc: usize) -> Option<Ty> {
         "str" => Some(Ty::Str),
         _ => None,
     }
+}
+
+fn expr_contains_wire_try_decode(
+    module: &Module,
+    wire_structs: &BTreeSet<String>,
+    expr_id: ExprId,
+) -> bool {
+    match module.arena.expr(expr_id) {
+        Expr::Call { callee, args } => {
+            if let Expr::Field { base, field } = module.arena.expr(*callee) {
+                if module.arena.text.resolve(*field) == "TryDecode"
+                    && (args.len() == 2 || args.len() == 3)
+                {
+                    if let Expr::Ident(sym) = module.arena.expr(*base) {
+                        if wire_structs.contains(module.arena.text.resolve(*sym)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            expr_contains_wire_try_decode(module, wire_structs, *callee)
+                || args
+                    .iter()
+                    .any(|&a| expr_contains_wire_try_decode(module, wire_structs, a))
+        }
+        Expr::Grouped(e)
+        | Expr::Unary { rhs: e, .. }
+        | Expr::Try(e)
+        | Expr::Field { base: e, .. }
+        | Expr::OkVal(Some(e))
+        | Expr::ErrVal(e)
+        | Expr::IsPattern { scrutinee: e, .. }
+        | Expr::NumericConversion { receiver: e, .. } => {
+            expr_contains_wire_try_decode(module, wire_structs, *e)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_contains_wire_try_decode(module, wire_structs, *lhs)
+                || expr_contains_wire_try_decode(module, wire_structs, *rhs)
+        }
+        _ => false,
+    }
+}
+
+fn extract_negated_wire_try_decode(
+    module: &Module,
+    wire_structs: &BTreeSet<String>,
+    expr_id: ExprId,
+) -> Option<(String, String)> {
+    let inner = match module.arena.expr(expr_id) {
+        Expr::Grouped(g) => return extract_negated_wire_try_decode(module, wire_structs, *g),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            rhs,
+        } => {
+            let mut cur = *rhs;
+            while let Expr::Grouped(g) = module.arena.expr(cur) {
+                cur = *g;
+            }
+            cur
+        }
+        _ => return None,
+    };
+    if let Expr::Call { callee, args } = module.arena.expr(inner) {
+        if let Expr::Field { base, field } = module.arena.expr(*callee) {
+            if module.arena.text.resolve(*field) == "TryDecode"
+                && (args.len() == 2 || args.len() == 3)
+            {
+                if let (Expr::Ident(ty_sym), Expr::OutVar(out_sym)) = (
+                    module.arena.expr(*base),
+                    module.arena.expr(*args.last().unwrap()),
+                ) {
+                    let ty_name = module.arena.text.resolve(*ty_sym).to_string();
+                    if wire_structs.contains(&ty_name) {
+                        return Some((ty_name, module.arena.text.resolve(*out_sym).to_string()));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_try_get(module: &Module, expr_id: ExprId) -> Option<(String, String, bool)> {

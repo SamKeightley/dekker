@@ -11,6 +11,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+mod wire_emit;
+
 use dekker_dir::comptime::{evaluate_expr, ConstValue};
 use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion};
 use dekker_front::ast::{
@@ -126,6 +128,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             emit_optional_typedef_for_name(&st.name, module, &mut out);
         }
     }
+    wire_emit::emit_wire_struct_codecs(dir, &mut out);
 
     // 3. Emit distinct Result union structs (`T ! E`) and non-escaping closure fat-pointer structs (`fn(...) -> R`)
     let result_types = collect_result_types(module, dir);
@@ -434,6 +437,7 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
             emit_optional_typedef_for_name(&st.name, module, &mut out);
         }
     }
+    wire_emit::emit_wire_struct_header_decls(dir, &mut out);
     let result_types = collect_result_types(module, dir);
     for (ok_name, err_name) in &result_types {
         emit_result_def(ok_name, err_name, module, &mut out);
@@ -2317,6 +2321,8 @@ struct FnGenCtx<'a> {
     cursors: BTreeMap<String, CursorBinding<'a>>,
     /// Region names bound as `in` parameters (`const DkRegion *`)
     const_regions: BTreeSet<String>,
+    /// Arena names bound as `in` parameters (`const DkScratchArena *`)
+    const_arenas: BTreeSet<String>,
     /// Scalar local/parameter C types used for overflow, wrap, and sat lowering
     var_c_types: BTreeMap<String, String>,
     /// Non-escaping closure locals/parameters (`fn(...) -> R`)
@@ -2331,6 +2337,8 @@ struct FnGenCtx<'a> {
     optional_vars: BTreeSet<String>,
     /// Hoisted expression temps (used to lower `Expr::Switch` in strict ISO C11 without GNU `({ ... })`)
     hoisted_exprs: BTreeMap<ExprId, String>,
+    /// `wire struct` `TryDecode(..., out var v)` declarations emitted in the current C block
+    wire_out_vars: BTreeMap<String, String>,
     coalesce_temps: RefCell<BTreeMap<u32, String>>,
     /// Regions with zero `ColumnAccess::Struct` effect in this function (eligible for epoch elision)
     frozen_regions: BTreeSet<String>,
@@ -2660,6 +2668,7 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     let region_vars_mark = ctx.region_vars.clone();
     let text_vars_mark = ctx.text_vars.clone();
     let arena_vars_mark = ctx.arena_vars.clone();
+    let wire_out_mark = std::mem::take(&mut ctx.wire_out_vars);
     for &s in stmts {
         emit_stmt(s, ctx, indent, out);
     }
@@ -2676,6 +2685,7 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     ctx.region_vars = region_vars_mark;
     ctx.text_vars = text_vars_mark;
     ctx.arena_vars = arena_vars_mark;
+    ctx.wire_out_vars = wire_out_mark;
 }
 
 fn strip_outer_parens(expr: &str) -> &str {
@@ -2744,6 +2754,7 @@ fn emit_implement_method(
     let mut text_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
+    let mut const_arenas: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_vars: BTreeMap<String, TypeRef> = BTreeMap::new();
     let mut has_self = false;
@@ -2779,6 +2790,7 @@ fn emit_implement_method(
         } else if param.ty.name == "Arena" {
             arena_vars.insert(param.name.clone(), true);
             let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_arenas.insert(param.name.clone());
                 "const DkScratchArena * restrict"
             } else {
                 "DkScratchArena * restrict"
@@ -2815,6 +2827,7 @@ fn emit_implement_method(
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
         const_regions,
+        const_arenas,
         var_c_types,
         fn_vars,
         ref_vars: BTreeSet::new(),
@@ -2822,6 +2835,7 @@ fn emit_implement_method(
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
         hoisted_exprs: BTreeMap::new(),
+        wire_out_vars: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: BTreeSet::new(),
         reassigned_vars,
@@ -2884,6 +2898,7 @@ fn emit_pipeline_fn(
     let mut text_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
+    let mut const_arenas: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_vars: BTreeMap<String, TypeRef> = BTreeMap::new();
     for (i, param) in p_ast.params.iter().enumerate() {
@@ -2911,6 +2926,7 @@ fn emit_pipeline_fn(
         } else if param.ty.name == "Arena" {
             arena_vars.insert(param.name.clone(), true);
             let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_arenas.insert(param.name.clone());
                 "const DkScratchArena * restrict"
             } else {
                 "DkScratchArena * restrict"
@@ -2950,6 +2966,7 @@ fn emit_pipeline_fn(
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
         const_regions,
+        const_arenas,
         var_c_types,
         fn_vars,
         ref_vars: BTreeSet::new(),
@@ -2957,6 +2974,7 @@ fn emit_pipeline_fn(
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
         hoisted_exprs: BTreeMap::new(),
+        wire_out_vars: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: BTreeSet::new(),
         reassigned_vars: BTreeSet::new(),
@@ -3028,6 +3046,7 @@ fn emit_concrete_fn(
     let mut text_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
+    let mut const_arenas: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_vars: BTreeMap<String, TypeRef> = BTreeMap::new();
     for (i, param) in f.params.iter().enumerate() {
@@ -3058,6 +3077,7 @@ fn emit_concrete_fn(
         } else if resolved_ty_name == "Arena" {
             arena_vars.insert(param.name.clone(), true);
             let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_arenas.insert(param.name.clone());
                 "const DkScratchArena * restrict"
             } else {
                 "DkScratchArena * restrict"
@@ -3094,6 +3114,7 @@ fn emit_concrete_fn(
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
         const_regions,
+        const_arenas,
         var_c_types,
         fn_vars,
         ref_vars: BTreeSet::new(),
@@ -3101,6 +3122,7 @@ fn emit_concrete_fn(
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
         hoisted_exprs: BTreeMap::new(),
+        wire_out_vars: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: frozen_regions.clone(),
         reassigned_vars,
@@ -3274,11 +3296,13 @@ fn collect_free_vars_stmts(
         match arena.stmt(sid) {
             Stmt::VarDecl { name, init, .. } => {
                 collect_free_vars_expr(*init, arena, &bound, free);
+                collect_out_vars_expr(*init, arena, &mut bound);
                 bound.insert(arena.text.resolve(*name).to_string());
             }
             Stmt::Assign { target, value, .. } => {
                 collect_free_vars_expr(*target, arena, &bound, free);
                 collect_free_vars_expr(*value, arena, &bound, free);
+                collect_out_vars_expr(*value, arena, &mut bound);
             }
             Stmt::ExprStmt(e) => {
                 if let Some((scrutinee, binding)) = match_assert_is_pattern(*e, arena) {
@@ -3288,6 +3312,7 @@ fn collect_free_vars_stmts(
                     }
                 } else {
                     collect_free_vars_expr(*e, arena, &bound, free);
+                    collect_out_vars_expr(*e, arena, &mut bound);
                 }
             }
             Stmt::If {
@@ -3324,9 +3349,26 @@ fn collect_free_vars_stmts(
                     collect_free_vars_stmts(then_body, arena, &then_bound, free);
                     collect_free_vars_stmts(else_body, arena, &bound, free);
                 } else {
-                    collect_free_vars_expr(*cond, arena, &bound, free);
-                    collect_free_vars_stmts(then_body, arena, &bound, free);
-                    collect_free_vars_stmts(else_body, arena, &bound, free);
+                    let mut cond_out = BTreeSet::new();
+                    collect_out_vars_expr(*cond, arena, &mut cond_out);
+                    let mut cond_bound = bound.clone();
+                    cond_bound.extend(cond_out.iter().cloned());
+                    collect_free_vars_expr(*cond, arena, &cond_bound, free);
+                    let mut then_bound = bound.clone();
+                    then_bound.extend(cond_out.iter().cloned());
+                    collect_free_vars_stmts(then_body, arena, &then_bound, free);
+                    let mut else_bound = bound.clone();
+                    else_bound.extend(cond_out.iter().cloned());
+                    collect_free_vars_stmts(else_body, arena, &else_bound, free);
+                    if matches!(
+                        arena.expr(unwrap_grouped_expr_arena(*cond, arena)),
+                        Expr::Unary {
+                            op: UnaryOp::Not,
+                            ..
+                        }
+                    ) {
+                        bound.extend(cond_out);
+                    }
                 }
             }
             Stmt::Switch { scrutinee, arms } => {
@@ -3342,8 +3384,10 @@ fn collect_free_vars_stmts(
                 }
             }
             Stmt::While { cond, body } => {
-                collect_free_vars_expr(*cond, arena, &bound, free);
-                collect_free_vars_stmts(body, arena, &bound, free);
+                let mut loop_bound = bound.clone();
+                collect_out_vars_expr(*cond, arena, &mut loop_bound);
+                collect_free_vars_expr(*cond, arena, &loop_bound, free);
+                collect_free_vars_stmts(body, arena, &loop_bound, free);
             }
             Stmt::For {
                 init,
@@ -3465,7 +3509,11 @@ fn collect_par_captures(
         if !needed.contains(name) || !seen.insert(name.clone()) {
             continue;
         }
-        let ty = "DkScratchArena * restrict";
+        let ty = if ctx.const_arenas.contains(name) {
+            "const DkScratchArena * restrict"
+        } else {
+            "DkScratchArena * restrict"
+        };
         let fill = if is_ptr {
             name.clone()
         } else {
@@ -3627,6 +3675,7 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         loop_marks: Vec::new(),
         cursors,
         const_regions: ctx.const_regions.clone(),
+        const_arenas: ctx.const_arenas.clone(),
         var_c_types: ctx.var_c_types.clone(),
         fn_vars: ctx.fn_vars.clone(),
         ref_vars: BTreeSet::new(),
@@ -3634,6 +3683,7 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         const_types: ctx.const_types.clone(),
         optional_vars: ctx.optional_vars.clone(),
         hoisted_exprs: BTreeMap::new(),
+        wire_out_vars: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: ctx.frozen_regions.clone(),
         reassigned_vars: ctx.reassigned_vars.clone(),
@@ -4605,16 +4655,40 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
-            hoist_switch_exprs(cond, None, ctx, indent, out);
-            let cond_c = emit_expr(cond, ctx);
-            let _ = writeln!(out, "{}if ({}) {{", indent, strip_outer_parens(&cond_c));
-            let inner = format!("{}    ", indent);
-            emit_scoped_stmts(&then_body, ctx, &inner, out);
-            if !else_body.is_empty() {
-                let _ = writeln!(out, "{}}} else {{", indent);
-                emit_scoped_stmts(&else_body, ctx, &inner, out);
+            let scope_wire_if = expr_has_wire_try_decode(cond, arena, dir)
+                && !is_negated_wire_try_decode(cond, arena, dir);
+            if scope_wire_if {
+                let _ = writeln!(out, "{}{{", indent);
+                let blk = format!("{}    ", indent);
+                let inner = format!("{}    ", blk);
+                let saved_vars = ctx.var_c_types.clone();
+                let saved_refs = ctx.ref_vars.clone();
+                let saved_wire = std::mem::take(&mut ctx.wire_out_vars);
+                hoist_switch_exprs(cond, None, ctx, &blk, out);
+                let cond_c = emit_expr(cond, ctx);
+                let _ = writeln!(out, "{}if ({}) {{", blk, strip_outer_parens(&cond_c));
+                emit_scoped_stmts(&then_body, ctx, &inner, out);
+                if !else_body.is_empty() {
+                    let _ = writeln!(out, "{}}} else {{", blk);
+                    emit_scoped_stmts(&else_body, ctx, &inner, out);
+                }
+                let _ = writeln!(out, "{}}}", blk);
+                ctx.var_c_types = saved_vars;
+                ctx.ref_vars = saved_refs;
+                ctx.wire_out_vars = saved_wire;
+                let _ = writeln!(out, "{}}}", indent);
+            } else {
+                hoist_switch_exprs(cond, None, ctx, indent, out);
+                let cond_c = emit_expr(cond, ctx);
+                let _ = writeln!(out, "{}if ({}) {{", indent, strip_outer_parens(&cond_c));
+                let inner = format!("{}    ", indent);
+                emit_scoped_stmts(&then_body, ctx, &inner, out);
+                if !else_body.is_empty() {
+                    let _ = writeln!(out, "{}}} else {{", indent);
+                    emit_scoped_stmts(&else_body, ctx, &inner, out);
+                }
+                let _ = writeln!(out, "{}}}", indent);
             }
-            let _ = writeln!(out, "{}}}", indent);
         }
         Stmt::Switch { scrutinee, arms } => {
             hoist_switch_exprs(scrutinee, None, ctx, indent, out);
@@ -4622,9 +4696,14 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
         }
         Stmt::While { cond, body } => {
             let inner = format!("{}    ", indent);
+            let saved_vars = ctx.var_c_types.clone();
+            let saved_refs = ctx.ref_vars.clone();
+            let saved_wire_out = ctx.wire_out_vars.clone();
+            let cond_hoisted_wire = expr_has_wire_try_decode(cond, arena, dir);
             if expr_needs_hoisting(cond, arena) {
                 let _ = writeln!(out, "{}while (true) {{", indent);
                 let saved_hoisted = ctx.hoisted_exprs.clone();
+                ctx.wire_out_vars.clear();
                 hoist_switch_exprs(cond, None, ctx, &inner, out);
                 let cond_c = emit_expr(cond, ctx);
                 ctx.hoisted_exprs = saved_hoisted;
@@ -4640,9 +4719,19 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
             let loop_mark = ctx.scope_mark();
             ctx.loop_marks.push(loop_mark);
-            emit_scoped_stmts(&body, ctx, &inner, out);
+            if cond_hoisted_wire {
+                let _ = writeln!(out, "{}{{", inner);
+                let body_pad = format!("{}    ", inner);
+                emit_scoped_stmts(&body, ctx, &body_pad, out);
+                let _ = writeln!(out, "{}}}", inner);
+            } else {
+                emit_scoped_stmts(&body, ctx, &inner, out);
+            }
             ctx.loop_marks.pop();
             let _ = writeln!(out, "{}}}", indent);
+            ctx.var_c_types = saved_vars;
+            ctx.ref_vars = saved_refs;
+            ctx.wire_out_vars = saved_wire_out;
         }
         Stmt::For {
             init,
@@ -4659,13 +4748,16 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             let opt_vars_mark = ctx.optional_vars.clone();
             let const_mark = ctx.const_env.clone();
             let const_type_mark = ctx.const_types.clone();
+            let wire_out_mark = std::mem::take(&mut ctx.wire_out_vars);
             if let Some(i_stmt) = init {
                 emit_stmt(i_stmt, ctx, &inner, out);
             }
             let body_pad = format!("{}    ", inner);
+            let cond_hoisted_wire = cond.is_some_and(|c| expr_has_wire_try_decode(c, arena, dir));
             if let Some(c) = cond.filter(|&c| expr_needs_hoisting(c, arena)) {
                 let _ = writeln!(out, "{}while (true) {{", inner);
                 let saved_hoisted = ctx.hoisted_exprs.clone();
+                ctx.wire_out_vars.clear();
                 hoist_switch_exprs(c, None, ctx, &body_pad, out);
                 let cond_c = emit_expr(c, ctx);
                 ctx.hoisted_exprs = saved_hoisted;
@@ -4683,7 +4775,14 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
             let loop_mark = ctx.scope_mark();
             ctx.loop_marks.push(loop_mark);
-            emit_scoped_stmts(&body, ctx, &body_pad, out);
+            if cond_hoisted_wire {
+                let _ = writeln!(out, "{}{{", body_pad);
+                let nested_pad = format!("{}    ", body_pad);
+                emit_scoped_stmts(&body, ctx, &nested_pad, out);
+                let _ = writeln!(out, "{}}}", body_pad);
+            } else {
+                emit_scoped_stmts(&body, ctx, &body_pad, out);
+            }
             ctx.loop_marks.pop();
             if let Some(st_stmt) = step {
                 emit_stmt(st_stmt, ctx, &body_pad, out);
@@ -4696,6 +4795,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             ctx.optional_vars = opt_vars_mark;
             ctx.const_env = const_mark;
             ctx.const_types = const_type_mark;
+            ctx.wire_out_vars = wire_out_mark;
             let _ = writeln!(out, "{}}}", indent);
         }
         Stmt::ForRange {
@@ -5339,6 +5439,86 @@ fn emit_switch_expr(
     dest_tmp
 }
 
+fn collect_out_vars_expr(expr_id: ExprId, arena: &AstArena, out: &mut BTreeSet<String>) {
+    match arena.expr(expr_id) {
+        Expr::OutVar(sym) => {
+            out.insert(arena.text.resolve(*sym).to_string());
+        }
+        Expr::Grouped(e)
+        | Expr::Unary { rhs: e, .. }
+        | Expr::Try(e)
+        | Expr::Field { base: e, .. }
+        | Expr::OkVal(Some(e))
+        | Expr::ErrVal(e)
+        | Expr::IsPattern { scrutinee: e, .. }
+        | Expr::NumericConversion { receiver: e, .. } => collect_out_vars_expr(*e, arena, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_out_vars_expr(*lhs, arena, out);
+            collect_out_vars_expr(*rhs, arena, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_out_vars_expr(*callee, arena, out);
+            for &a in args {
+                collect_out_vars_expr(a, arena, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expr_has_wire_try_decode(expr_id: ExprId, arena: &AstArena, dir: &DirModule) -> bool {
+    match arena.expr(expr_id) {
+        Expr::Call { callee, args } => {
+            if let Expr::Field { base, field } = arena.expr(*callee) {
+                if arena.text.resolve(*field) == "TryDecode" && (args.len() == 2 || args.len() == 3)
+                {
+                    if let Expr::Ident(sym) = arena.expr(*base) {
+                        if dir.wire_layouts.contains_key(arena.text.resolve(*sym)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            expr_has_wire_try_decode(*callee, arena, dir)
+                || args
+                    .iter()
+                    .any(|&a| expr_has_wire_try_decode(a, arena, dir))
+        }
+        Expr::Grouped(e)
+        | Expr::Unary { rhs: e, .. }
+        | Expr::Try(e)
+        | Expr::Field { base: e, .. }
+        | Expr::OkVal(Some(e))
+        | Expr::ErrVal(e)
+        | Expr::IsPattern { scrutinee: e, .. }
+        | Expr::NumericConversion { receiver: e, .. } => expr_has_wire_try_decode(*e, arena, dir),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_has_wire_try_decode(*lhs, arena, dir) || expr_has_wire_try_decode(*rhs, arena, dir)
+        }
+        _ => false,
+    }
+}
+
+fn is_negated_wire_try_decode(expr_id: ExprId, arena: &AstArena, dir: &DirModule) -> bool {
+    let inner = match arena.expr(unwrap_grouped_expr_arena(expr_id, arena)) {
+        Expr::Unary {
+            op: UnaryOp::Not,
+            rhs,
+        } => unwrap_grouped_expr_arena(*rhs, arena),
+        _ => return false,
+    };
+    if let Expr::Call { callee, args } = arena.expr(inner) {
+        if let Expr::Field { base, field } = arena.expr(*callee) {
+            if arena.text.resolve(*field) == "TryDecode" && (args.len() == 2 || args.len() == 3) {
+                if let Expr::Ident(sym) = arena.expr(*base) {
+                    return dir.wire_layouts.contains_key(arena.text.resolve(*sym));
+                }
+            }
+        }
+    }
+    false
+}
+
 fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
     match arena.expr(expr_id) {
         Expr::Switch { .. } | Expr::Lambda { .. } => true,
@@ -5365,7 +5545,7 @@ fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
         }
         Expr::Call { callee, args } => {
             if let Expr::Field { field, .. } = arena.expr(*callee) {
-                if arena.text.resolve(*field) == "Format" {
+                if matches!(arena.text.resolve(*field), "Format" | "TryDecode") {
                     return true;
                 }
             }
@@ -5504,9 +5684,22 @@ fn collect_mutated_root_vars(
                 then_body,
                 else_body,
             } => {
-                collect_mutated_root_vars_expr(*cond, arena, &local_bound, out);
-                collect_mutated_root_vars(then_body, arena, &local_bound, out);
-                collect_mutated_root_vars(else_body, arena, &local_bound, out);
+                let mut cond_out = BTreeSet::new();
+                collect_out_vars_expr(*cond, arena, &mut cond_out);
+                let mut then_bound = local_bound.clone();
+                then_bound.extend(cond_out.iter().cloned());
+                collect_mutated_root_vars_expr(*cond, arena, &then_bound, out);
+                collect_mutated_root_vars(then_body, arena, &then_bound, out);
+                collect_mutated_root_vars(else_body, arena, &then_bound, out);
+                if matches!(
+                    arena.expr(unwrap_grouped_expr_arena(*cond, arena)),
+                    Expr::Unary {
+                        op: UnaryOp::Not,
+                        ..
+                    }
+                ) {
+                    local_bound.extend(cond_out);
+                }
             }
             Stmt::Switch { scrutinee, arms } => {
                 collect_mutated_root_vars_expr(*scrutinee, arena, &local_bound, out);
@@ -5519,8 +5712,10 @@ fn collect_mutated_root_vars(
                 }
             }
             Stmt::While { cond, body } => {
-                collect_mutated_root_vars_expr(*cond, arena, &local_bound, out);
-                collect_mutated_root_vars(body, arena, &local_bound, out);
+                let mut loop_bound = local_bound.clone();
+                collect_out_vars_expr(*cond, arena, &mut loop_bound);
+                collect_mutated_root_vars_expr(*cond, arena, &loop_bound, out);
+                collect_mutated_root_vars(body, arena, &loop_bound, out);
             }
             Stmt::Defer { body } | Stmt::Parallel(body) => {
                 collect_mutated_root_vars(body, arena, &local_bound, out);
@@ -5637,7 +5832,11 @@ fn collect_closure_captures(
         if !needed.contains(name) || !seen.insert(name.clone()) {
             continue;
         }
-        let ty = "DkScratchArena * restrict";
+        let ty = if ctx.const_arenas.contains(name) {
+            "const DkScratchArena * restrict"
+        } else {
+            "DkScratchArena * restrict"
+        };
         let fill = if is_ptr {
             name.clone()
         } else {
@@ -5846,6 +6045,7 @@ fn emit_lambda_expr(
             helper_ctx.arena_vars.remove(&pname);
             helper_ctx.cursors.remove(&pname);
             helper_ctx.const_regions.remove(&pname);
+            helper_ctx.const_arenas.remove(&pname);
             helper_ctx.var_c_types.remove(&pname);
             if let Some(&p_idx) = ctx.dir.region_index.get(&p_tr.name) {
                 helper_ctx
@@ -5988,6 +6188,35 @@ fn hoist_switch_exprs(
             if let Some(tmp) = try_hoist_arena_format(expr_id, callee, &args, ctx, indent, out) {
                 ctx.hoisted_exprs.insert(expr_id, tmp);
                 return;
+            }
+            if let Expr::Field { base, field } = ctx.module.arena.expr(callee) {
+                let method = ctx.module.arena.text.resolve(*field);
+                if method == "TryDecode" && (args.len() == 2 || args.len() == 3) {
+                    if let Expr::Ident(base_sym) = ctx.module.arena.expr(*base) {
+                        let wire_ty = ctx.module.arena.text.resolve(*base_sym).to_string();
+                        if ctx.dir.wire_layouts.contains_key(&wire_ty) {
+                            if let Expr::OutVar(out_sym) =
+                                ctx.module.arena.expr(*args.last().unwrap())
+                            {
+                                let out_name = ctx.module.arena.text.resolve(*out_sym).to_string();
+                                if !ctx
+                                    .wire_out_vars
+                                    .get(&out_name)
+                                    .is_some_and(|prev| prev == &wire_ty)
+                                {
+                                    let _ = writeln!(
+                                        out,
+                                        "{}DK_MAYBE_UNUSED {} {} = {{0}};",
+                                        indent, wire_ty, out_name
+                                    );
+                                    ctx.wire_out_vars.insert(out_name.clone(), wire_ty.clone());
+                                }
+                                ctx.var_c_types.insert(out_name.clone(), wire_ty);
+                                ctx.ref_vars.remove(&out_name);
+                            }
+                        }
+                    }
+                }
             }
             hoist_switch_exprs(callee, None, ctx, indent, out);
             for a in args {
@@ -7025,6 +7254,11 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     return format!("{}_{}", base_name, field_name);
                 }
 
+                // 2b. `wire struct` compile-time byte size: `WireHeader.WireSize`
+                if ctx.dir.wire_layouts.contains_key(base_name) && field_name == "WireSize" {
+                    return format!("((uint32_t)DK_WIRE_SIZE_{})", base_name);
+                }
+
                 // 3. Built-in numeric bounds: `u64.MaxValue`, `u32.MaxValue`
                 if field_name == "MaxValue" {
                     match base_name {
@@ -7156,6 +7390,38 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             emit_expr(args[0], ctx),
                             emit_expr(args[1], ctx)
                         );
+                    }
+                    if ctx.dir.wire_layouts.contains_key(base_name) {
+                        let emit_arena_arg = |arg: ExprId| -> String {
+                            let inner_arg = unwrap_grouped_expr_arena(arg, arena);
+                            if let Expr::Ident(asym) = arena.expr(inner_arg) {
+                                let aname = arena.text.resolve(*asym);
+                                if let Some(ptr) = ctx.arena_ptr_expr(aname) {
+                                    return ptr;
+                                }
+                            }
+                            emit_expr(arg, ctx)
+                        };
+                        if method == "TryDecode" && (args.len() == 2 || args.len() == 3) {
+                            let buf_c = emit_arena_arg(args[0]);
+                            let off_c = if args.len() == 3 {
+                                emit_expr(args[1], ctx)
+                            } else {
+                                "0u".to_string()
+                            };
+                            if let Expr::OutVar(out_sym) = arena.expr(*args.last().unwrap()) {
+                                let out_name = arena.text.resolve(*out_sym);
+                                return format!(
+                                    "dk_wire_try_decode_{}({}, (uint32_t)({}), &{})",
+                                    base_name, buf_c, off_c, out_name
+                                );
+                            }
+                        }
+                        if method == "Encode" && args.len() == 2 {
+                            let buf_c = emit_arena_arg(args[0]);
+                            let val_c = emit_expr(args[1], ctx);
+                            return format!("dk_wire_encode_{}({}, {})", base_name, buf_c, val_c);
+                        }
                     }
                     if let Some(ptr_expr) = ctx.text_ptr_expr(base_name) {
                         match method {
@@ -7959,6 +8225,9 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 {
                     return bname.to_string();
                 }
+                if ctx.dir.wire_layouts.contains_key(bname) && field_name == "WireSize" {
+                    return "uint32_t".to_string();
+                }
                 if ctx.region_vars.contains_key(bname) && field_name == "LiveCount" {
                     return "uint32_t".to_string();
                 }
@@ -7986,6 +8255,11 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     let bname = arena.text.resolve(*bsym);
                     if bname == "SliceRange" && method == "New" {
                         return "DkSliceRange".to_string();
+                    }
+                    if ctx.dir.wire_layouts.contains_key(bname)
+                        && matches!(method, "TryDecode" | "Encode")
+                    {
+                        return "bool".to_string();
                     }
                     if ctx.text_vars.contains_key(bname) {
                         match method {
@@ -9657,5 +9931,154 @@ void Main() {
             "non-escaping closures must not allocate on the heap"
         );
         assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn wire_struct_codecs_and_static_assertions_compile_strict_c11() {
+        let c23 = emit_src(
+            r#"
+namespace Wire.CodecTest;
+
+enum MsgKind : u8 {
+    Ping = 1,
+    Data = 2,
+}
+
+[Endian(Big), Packed]
+wire struct BigHdr {
+    u8 Version;
+    MsgKind Kind;
+    u32 Seq;
+    i16 Delta;
+    bool Urgent;
+}
+
+[Endian(Little)]
+wire struct LittleVec {
+    u32 Tag;
+    f32 Gain;
+    u64 Timestamp;
+}
+
+[Endian(Big), Packed]
+wire struct Envelope {
+    BigHdr Hdr;
+    LittleVec Payload;
+}
+
+void Main() {
+    using var buf = Arena.Scratch(1024);
+    var env = Envelope {
+        Hdr = BigHdr {
+            Version = 1,
+            Kind = MsgKind.Data,
+            Seq = 0x11223344,
+            Delta = -42,
+            Urgent = true,
+        },
+        Payload = LittleVec {
+            Tag = 0xAABBCCDD,
+            Gain = 2.5f,
+            Timestamp = 999999,
+        },
+    };
+    Assert(Envelope.WireSize == 25);
+    Assert(Envelope.Encode(buf, env));
+    Assert(buf.UsedBytes == Envelope.WireSize);
+    Assert(buf.ByteAt(0) == 1);
+    Assert(buf.ByteAt(1) == 2);
+    Assert(buf.ByteAt(2) == 0x11);
+    Assert(buf.ByteAt(5) == 0x44);
+    Assert(buf.ByteAt(9) == 0xDD);
+    Assert(buf.ByteAt(12) == 0xAA);
+    if (Envelope.TryDecode(buf, 0, out var decoded)) {
+        Assert(decoded.Hdr.Seq == 0x11223344);
+        Assert(decoded.Hdr.Delta == -42);
+        Assert(decoded.Hdr.Urgent);
+        Assert(decoded.Payload.Tag == 0xAABBCCDD);
+        Assert(decoded.Payload.Timestamp == 999999);
+    } else {
+        Assert(false);
+    }
+    Assert(!Envelope.TryDecode(buf, 4, out var truncated));
+    Print(Envelope.WireSize);
+}
+"#,
+            "p16_wire.dk",
+        );
+        assert!(c23.contains("_Static_assert(sizeof(LittleVec) == 16u"));
+        assert!(c23.contains("_Static_assert(offsetof(LittleVec, Timestamp) == 8u"));
+        assert!(c23.contains("#define DK_WIRE_SIZE_Envelope (25u)"));
+        assert!(c23.contains("dk_wire_try_decode_Envelope"));
+        assert!(c23.contains("dk_wire_encode_Envelope"));
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn wire_struct_edge_cases_closures_parallel_loops_grouped_and_clib_header_compile_strict_c11() {
+        let src = r#"
+namespace Wire.EdgeCases;
+
+[Endian(Big)]
+wire struct A {
+    u32 X;
+}
+
+[Endian(Little)]
+wire struct B {
+    u64 Y;
+}
+
+u32 ReadViaClosure(in Arena buf) {
+    u32 v = 7;
+    fn() -> u32 f = () => {
+        if (A.TryDecode((buf), out var v)) {
+            return v.X;
+        }
+        return 0;
+    };
+    return f() + v;
+}
+
+void Main() {
+    using var buf = Arena.Scratch(1024);
+    Assert(A.Encode((buf), A { X = 11 }));
+    Assert(B.Encode(buf, B { Y = 22 }));
+    // Sequential `if` blocks reusing `v` across different wire types + local `v`
+    if (A.TryDecode(buf, 0, out var v)) {
+        Assert(v.X == 11);
+    }
+    if (B.TryDecode(buf, A.WireSize, out var v)) {
+        Assert(v.Y == 22);
+    }
+    u32 v = 99;
+    Assert(v == 99);
+    // `while (TryDecode)` with nested `if (TryDecode)` shadowing `h`
+    u32 off = 0;
+    while (A.TryDecode(buf, off, out var h)) {
+        if (A.TryDecode(buf, off, out var h)) {
+            Assert(h.X == 11);
+        }
+        off += A.WireSize;
+        break;
+    }
+    Assert(ReadViaClosure(buf) == 18);
+    Print(v);
+}
+"#;
+        let c23 = emit_src(src, "wire_edges.dk");
+        assert_compiles_strict_c11(&c23);
+
+        // Verify `--emit=c-lib` header compiles cleanly as strict C11 without internal macros.
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("wire_edges.dk"));
+        let hdr = emit_c_header(&module, &dir, "WIRE_EDGES_H");
+        assert!(hdr.contains("#define DK_WIRE_SIZE_A (4u)"));
+        assert!(hdr.contains("DK_STATIC_ASSERT(sizeof(A) == 4u"));
+        assert!(!hdr.contains("DK_MAYBE_UNUSED"));
+        let probe = format!("{hdr}\nint main(void) {{ return (int)(DK_WIRE_SIZE_A - 4u); }}\n");
+        assert_compiles_strict_c11(&probe);
     }
 }
