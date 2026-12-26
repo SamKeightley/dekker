@@ -40,7 +40,7 @@ Dekker enforces standard BODMAS arithmetic precedence while **requiring explicit
 
 | Level | Operators | Associativity | Notes |
 |---|---|---|---|
-| 1 (Highest) | `expr.Field`, `expr(args)`, `expr[bit]`, `expr[hi..lo]`, `expr?` | Left | Postfix chain |
+| 1 (Highest) | `expr.Field`, `expr?.Field`, `expr(args)`, `expr[idx]`, `expr[hi..lo]`, `expr?` | Left | Postfix chain (`?.` optional member access, `r[id].Col` direct region index) |
 | 2 | `-expr`, `!expr` | Right | Unary prefix |
 | 3 | `*`, `/`, `%`, `*%`, `*\|` | Left | Multiplicative (`*%` wrap, `*\|` saturate) |
 | 4 | `+`, `-`, `+%`, `-%`, `+\|`, `-\|` | Left | Additive |
@@ -54,7 +54,7 @@ Dekker enforces standard BODMAS arithmetic precedence while **requiring explicit
 
 ## 5. Core Grammar (EBNF)
 
-The complete Core grammar, including types, statements, and expressions, is normative in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. Control-flow bodies (`if`, `else`, `while`, `for`, `for (var i in start..end)`, `foreach`, `defer`, and statement `switch` arms) **always require `{ ... }`** (`DK-E131`). Expression `switch` arms use `case <pattern>: <expr>;` / `default: <expr>;` and enforce exhaustiveness (`DK-E320`) across `T?` (`case some var v:` / `case none:`), `T ! E` (`case ok var v:` / `case err var e:`), `bool`, `enum`, and `variant region` tags. Struct literals support zero-default rest (`Point { X = 1, .. }`, `Point { .. }`) and target-typed shorthand (`{ X = 1, .. }`) when an expected struct type is known.
+The complete Core grammar, including types, statements, and expressions, is normative in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. Control-flow bodies (`if`, `else`, `with`, `while`, `for`, `for (var i in start..end)`, `foreach`, `defer`, and statement `switch` arms) **always require `{ ... }`** (`DK-E131`). Expression `switch` arms use `case <pattern>: <expr>;` / `default: <expr>;` and enforce exhaustiveness (`DK-E320`) across `T?` (`case some var v:` / `case none:`), `T ! E` (`case ok var v:` / `case err var e:`), `bool`, `enum`, and `variant region` tags. Struct literals support zero-default rest (`Point { X = 1, .. }`, `Point { .. }`) and target-typed shorthand (`{ X = 1, .. }`) when an expected struct type is known.
 
 - **Generics & `const` generics:** `struct Pair<T, U>`, `region Ring<T, const N>[N]`, and generic functions `T Fold<T>(...)` declare type and `const` value parameters in `<...>` lists; call sites infer type and `const` arguments when omitted.
 - **Non-escaping closures:** Callable parameter/local types use `fn(P1, P2) -> R`. Inline closures use `x => expr`, `(a, b) => expr`, or `(u32 a, u32 b) => { ... }` with bi-directional parameter inference from the expected `fn(...)` target type.
@@ -62,6 +62,7 @@ The complete Core grammar, including types, statements, and expressions, is norm
 - **Module visibility & qualified paths:** Top-level declarations (`unit`, `type`, `const`, `enum`, `struct`, `wire struct`, `columns`, `interface`, `protocol`, `region`, `variant region`, functions, `pipeline`) are module-private by default; prefix with `pub` to export across modules (`DK-E313` on private cross-module access or ambiguous unqualified imports). Imported items can be qualified via short module name (`Math.Add`), full namespace (`Demo.Math.Add`), or import alias (`using Demo.Math as M; M.Add`).
 - **Physical units & `wire struct`:** Derived dimensional units (`unit mps = m / s;`, `unit mps2 = m / s^2;`) support inline float suffixes (`9.8f<m/s^2>`) checked statically (`DK-E312`). `wire struct` declarations require `[Endian(Big | Little)]`, optional `[Packed]`, and strictly fixed-width pointer-free fields (`DK-E314`).
 - **Refinement types & typestate `protocol`s:** `type Name = BaseType [where <pred>];` declares a refinement type alias, and `BaseType where <pred>` refines a parameter, local, or return type inline. `protocol Name { [Initial] state S { on Event -> Target; } [Terminal] state End; }` declares a typestate state machine enforced over `OwnedId<Region, Proto.State>` handles and `[Transition(Proto.Event)]` functions (`DK-E317`).
+- **Direct region indexing & fallible access sugar:** `r[id].Col` reads, writes, or updates a column directly when `id` is a `ProvenId<R>`, is proven-live in an `S-`-free scope, or targets a `[Monotonic]` region (`DK-E318` otherwise). Fallible lookups use optional-member chaining `r.Get(id)?.Col ?? fallback` (`?.` at postfix precedence level 1) or the contextual `with (var e = r.Get(id)) { ... } [else { ... }]` statement binding a live row cursor `e`.
 
 Optional trailing commas are accepted in `[ModulePolicy]`, `enum`, parameter lists, call argument lists, and struct literals.
 

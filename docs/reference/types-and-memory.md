@@ -15,6 +15,7 @@
 | `str` | Pointer | Null-terminated UTF-8 view | `const char *` |
 | `TextId` | 32-bit | 1-based interned string handle (`0` = empty) | `DkTextId` (`uint32_t`) |
 | `Id<R>`, `OwnedId<R>` | 32-bit | `[31:22]` 10-bit epoch, `[21:0]` 22-bit slot (`0` reserved as empty handle) | `DkId` (`uint32_t`) |
+| `ProvenId<R>` | 32-bit | Zero-check proven-live handle (`S-`-free scope or `[Monotonic]` region) | `DkId` (`uint32_t`) |
 | `SliceRange<R>` | 64-bit | `{ uint32_t Offset; uint32_t Len; }` | `DkSliceRange` |
 
 Physical units (`f32<m>`, `f32<s>`, `f32<mps>`, `f32<m/s^2>`) are zero-cost compile-time dimensional refinements checked via integer exponent algebra (`*`, `/`, `^`, dimensionless cancellation; mismatches and cyclic unit definitions fail closed with `DK-E312`) and erased to their underlying scalar type in codegen.
@@ -67,3 +68,14 @@ A `wire struct` enforces deterministic, zero-UB wire serialization and deseriali
   - Functions annotated with `[Transition(Proto.Event)]` consume one `move OwnedId<R, Proto.From>` and return `OwnedId<R, Proto.To>` (or `void` with `r.Destroy(h)` when `To` is terminal).
   - Use-after-move, double-close, illegal state transitions, leaking a non-terminal handle on scope exit/return/overwrite, inconsistent branch consumption, loop consumption without rebinding, closure capture, and storing protocol handles in structs/columns/regions/constants are rejected statically (`DK-E317`).
   - **Zero runtime overhead:** `OwnedId<Region, Proto.State>` erases directly to `DkId` (`uint32_t`), and `OwnedId<Region, Proto.State>?` uses `DK_ID_NONE` niche packing.
+
+## 8. Monotonic-Phase Effects (`S+` / `S-`), `ProvenId<R>` & Direct Column Sugar
+
+The `DIR` column-effect lattice splits structural effects into append-only growth and handle-invalidating deletion: $\emptyset \sqsubset R \sqsubset W \sqsubset S^+ \sqsubset S^-$ (where `S+` covers `Spawn`/`SpawnDefault` and `S-` covers `Destroy`):
+
+- **`ProvenId<R>`:** A zero-runtime-overhead handle type (`DkId` in C23) statically certified live for region `R`. Fresh handles from `r.Spawn()` / `r.SpawnDefault()` and handles validated via `TryGet(id, out var e)` or `with (var e = r.Get(id))` are tracked as proven-live within an `S-`-free scope and may be passed where `ProvenId<R>` is expected. Any `S-(R)` effect (`r.Destroy(...)` or a callee carrying `S-(R)`) immediately invalidates all proven handles for `R` in the enclosing scope.
+- **`[Monotonic]` regions:** Annotating `[Monotonic] region R[Cap] { ... }` forbids `Destroy` (`S-(R)` is statically excluded), so every `Id<R>` handle is unconditionally proven-live for direct column indexing.
+- **Direct column access (`r[id].Col`):** Reads, writes, and compound assignments (`r[id].Col`, `r[id].Col = v`, `r[id].Col += v`) lower directly to zero-check column loads/stores when `R` is `[Monotonic]`, `id` is a `ProvenId<R>`, or `id` is proven-live in the current `S-`-free scope. Indexing an unproven `Id<R>` (or after an `S-(R)` invalidation) fails closed with **`DK-E318`**.
+- **Safe fallible access (`r.Get(id)?.Col` & `with`):**
+  - `r.Get(id)?.Col` performs an epoch-checked lookup returning `ColType?` (`none` if stale), composing cleanly with coalesce (`r.Get(id)?.Col ?? fallback`).
+  - `with (var e = r.Get(id)) { ... } else { ... }` (with optional `else`) binds a live row cursor `e` for the body—equivalent to `if (r.TryGet(id, out var e)) { ... } else { ... }`—and treats `id` as proven-live inside the `with` body until an `S-(R)` effect occurs.
