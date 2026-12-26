@@ -32,7 +32,9 @@ Evaluate every split decision against these exact criteria—never split purely 
 
 ### Split When (Any of These Hold)
 1. **Distinct Design Secrets (Parnas's Criterion):** Two regions change for *different reasons* (e.g., wire framing vs. business rules vs. disk persistence vs. UI rendering).
-2. **Information Leakage / Strong Connascence:** Changing an internal data structure or call order forces edits across unrelated code—encapsulate that secret behind a narrow module interface.
+2. **Information Leakage / Strong Connascence (Page-Jones Refactoring Ladder):** Changing an internal data structure or call order forces edits across unrelated code—encapsulate that secret behind a narrow interface and refactor down the Connascence strength ladder:
+   - *Dynamic (strongest — eliminate or localize first):* **Identity** (shared mutable instance) → **Value** (coupled runtime values) → **Timing** (order-dependent concurrency) → **Execution** (must call A before B) → **Algorithm** (matching encode/decode math).
+   - *Static (weakest — preferred across module boundaries):* **Position** (argument order) → **Meaning** (magic numbers) → **Type** → **Name** (explicit named fields/types).
 3. **Trust, Safety, or Dependency Boundary:** Separating `unsafe`/FFI, OS/socket I/O, platform backends, or adversarial `*_attack_tests` from pure safe/Sans-I/O cores.
 4. **Independent Reasoning & Parallel Ownership:** Distinct domain sub-capabilities (e.g., `handshake` vs. `eclipse_guard` vs. `kademlia_table`) that engineers or parallel agents should own without merge collisions.
 

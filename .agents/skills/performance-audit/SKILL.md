@@ -20,8 +20,10 @@ Improve real efficiency using empirical baselines—never trade correctness, sec
 
 1. **Define Target & Workload:**
    - Identify the exact bottleneck metric (p95 latency, throughput, startup time, peak RSS/allocations, bundle size, query count) and realistic input scale.
-2. **Capture Baseline First:**
-   - Run an existing benchmark, profiler, query analyzer, or minimal reproducible timing harness and record baseline numbers.
+2. **Capture Statistical & Zero-Variance Baselines First:**
+   - Run interleaved A/B benchmarks with warmup cycles and statistical significance / confidence intervals (`criterion`, `hyperfine`, `benchstat`) rather than single noisy wall-clock timings.
+   - For p99/p99.9 latency, avoid **Coordinated Omission**: drive open-loop arrival schedules and record HDR Histograms rather than closed-loop request-wait loops.
+   - In noisy CI runners, pair timings with deterministic zero-variance proxy metrics (CPU instruction counts, Callgrind/Iai cache-simulation reads, exact heap-allocation counts/bytes, or SQL `EXPLAIN (ANALYZE, BUFFERS)` page reads).
 3. **Hunt High-Leverage Bottlenecks (In Priority Order):**
    - **I/O & Network:** N+1 queries, missing indexes, unbatched round trips, missing caching/streaming, blocking calls inside async event loops.
    - **Algorithmic Complexity:** Nested scans ($O(n^2)$) over unbounded collections, repeated full-payload parsing/cloning inside loops.
@@ -29,6 +31,6 @@ Improve real efficiency using empirical baselines—never trade correctness, sec
 4. **Optimize Minimal Scope:**
    - Apply one focused optimization at a time without weakening security checks, bounds, or error handling.
 5. **Re-Measure & Verify Correctness:**
-   - Re-run the exact baseline benchmark and report **Before vs. After** delta.
+   - Re-run the exact interleaved statistical baseline and report **Before vs. After** delta with confidence bounds (or deterministic instruction/allocation counters).
    - Run the full test suite from `AGENTS.md` to confirm zero behavioral regressions.
    - If the change delivers negligible measurable gain while hurting readability, revert it.

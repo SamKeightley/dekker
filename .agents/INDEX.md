@@ -1,6 +1,6 @@
 # Agent Rules & Skills Index
 
-> Load only the rules and skills relevant to your current task. Keep root `AGENTS.md` strictly under 100 lines by registering all stack packs, domain packs, and new skills here instead of inline in `AGENTS.md`.
+> Load only the rules and skills relevant to your current task. Keep root `AGENTS.md` strictly under 100 lines by registering all stack packs, domain packs, and new skills here instead of inline in `AGENTS.md`. Enforce zero-token mechanical checks in [`.agents/fitness.json`](./fitness.json) and log ruled-out experiments in [`docs/decisions/TOMBSTONES.md`](../docs/decisions/TOMBSTONES.md).
 
 ## Core Rules (`.agents/rules/`)
 
@@ -15,8 +15,9 @@
 
 | Skill | When to Use |
 | :--- | :--- |
-| [`orient-codebase`](./skills/orient-codebase/SKILL.md) | Cold-start orientation (LSP/dep-graph first) & picking up `.agents/handoff.md`. |
-| [`spec-feature`](./skills/spec-feature/SKILL.md) | Lean 1-page requirements & Given/When/Then acceptance spec before ambiguous/Tier 3 builds. |
+| [`orient-codebase`](./skills/orient-codebase/SKILL.md) | Cold-start orientation (LSP/dep-graph first), `.agents/handoff.md`, & Tombstone ledger scan. |
+| [`spec-feature`](./skills/spec-feature/SKILL.md) | Lean 1-page Given/When/Then spec & Walking-Skeleton vertical slice before ambiguous/Tier 3 builds. |
+| [`threat-model`](./skills/threat-model/SKILL.md) | Shift-left STRIDE/LINDDUN & attack-tree modeling across trust boundaries, authz, keys, & Lethal Trifecta. |
 | [`agent-orchestration`](./skills/agent-orchestration/SKILL.md) | Scale-invariant Contract-First Fan-Out/Fan-In (1 or N agents) & frontier verification patterns. |
 | [`plan-and-verify`](./skills/plan-and-verify/SKILL.md) | Tier 2/3 planning, blast-radius check, & fresh-context Builder/Verifier review. |
 | [`safe-refactor`](./skills/safe-refactor/SKILL.md) | Legacy/brownfield refactors: characterization tests, impact map, Strangler Fig slices. |
@@ -32,13 +33,8 @@
 
 ## Installed Stack & Domain Packs
 
-### Stack Packs (`rust`, `c-cpp`)
-
 - Stack Rule: [`rust.md`](./rules/rust.md) — Rust deterministic gates (Clippy, Miri, cargo-audit), unsafe/panic kill-list, fitness functions, and fuzz/PBT standards.
 - Stack Rule: [`c-cpp.md`](./rules/c-cpp.md) — C/C++ strict warnings, clang-tidy, ASan/UBSan/TSan gates, memory-safety kill-list, fitness functions, and fuzzing standards.
-
-### Domain Packs (`systems-cleanroom` preset)
-
 - Rule: [`crypto-and-protocols.md`](./rules/crypto-and-protocols.md) — Constant-time & zeroization, CSPRNG/AEAD, NIST/RFC vectors, Sans-I/O determinism, & canonical wire formats.
 - Skill: [`protocol-audit`](./skills/protocol-audit/SKILL.md) — Bounded verification of crypto hygiene, test vectors, determinism firewalls, soundness, & wire integrity.
 - Rule: [`parsers-compilers-and-provers.md`](./rules/parsers-compilers-and-provers.md) — Fail-closed soundness, differential oracles, round-trip/idempotency/fixpoint laws, & zero-crash fuzzing.
@@ -48,3 +44,5 @@
 - Rule: [`architecture-health.md`](./rules/architecture-health.md) — Deep modules, Parnas file splitting, pattern selection, & Day-1 Quality Ratchets.
 - Skill: [`architecture-review`](./skills/architecture-review/SKILL.md) — Objective codebase health audit (complexity, duplication, dead code, layer boundaries).
 - Skill: [`design-and-modularize`](./skills/design-and-modularize/SKILL.md) — Pattern Selection Matrix & Parnas/Connascence file-splitting criteria.
+- Rule: [`formal-methods.md`](./rules/formal-methods.md) — Executable Design-by-Contract, `check_rep()` invariants, Kani/CBMC/CrossHair BMC, & TLA+/Quint/Stateright models.
+- Skill: [`model-check`](./skills/model-check/SKILL.md) — Author and run `check_rep()` invariants, BMC proof harnesses, and protocol model checks with counterexample capture.

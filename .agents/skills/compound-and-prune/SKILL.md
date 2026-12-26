@@ -2,27 +2,35 @@
 name: compound-and-prune
 description: >-
   Use this skill after solving a tricky bug, uncovering an environment/tool
-  landmine, or noticing recurring agent mistakes—capturing non-discoverable
-  lessons, graduating repeated rules into deterministic tooling, and pruning
-  stale prose so context stays lean.
+  landmine, or noticing recurring agent mistakes—classifying defect escapes,
+  enforcing Token-Rent Accounting to graduate repeated prose rules into
+  .agents/fitness.json or deterministic tooling, and pruning stale context.
 ---
 
 # Compound and Prune
 
 Make the repository smarter after hard lessons while actively fighting context rot.
 
-## Step 1: Apply the Non-Discoverable Filter
+## Step 1: Closed-Loop Defect Escape Telemetry & Non-Discoverable Filter
 
-Ask: *Would a fresh agent discover this in 2 seconds from manifests, types, or the file tree?*
-- **If YES:** Do not record it. Skip to Step 4 if stale rules already exist.
-- **If NO** (e.g., an undocumented CLI flag, a library bug, an impossible tool path, a subtle architectural invariant): proceed to Step 2.
+1. **Tag the Harness Escape Class** for every non-trivial bug fix (choose the single root harness gap):
+   - `Missing-Spec`: Ambiguous requirement or edge mode omitted before coding -> tighten `spec-feature` / contracts.
+   - `Rule-Ignored`: Existing prose rule was violated -> triggers **Token-Rent Accounting** in Step 2.
+   - `Missing-Fitness-Gate`: Structural, dependency, or complexity drift escaped -> add a deterministic gate in `.agents/fitness.json` or CI.
+   - `Weak-Test-Oracle`: Tests passed despite the defect -> upgrade oracle with property-based, metamorphic, or mutation tests (`mutation-tdd`).
+   - `Novel-Landmine`: Genuine non-discoverable environment, OS, or API trap -> proceed to Step 2/3.
+2. **Apply the Non-Discoverable Filter:** Ask *would a fresh agent discover this in 2 seconds from manifests, types, or the file tree?*
+   - **If YES:** Do not record prose. Skip to Step 4 to prune stale rules.
+   - **If NO:** Proceed to Step 2.
 
-## Step 2: Rule Graduation Check (Tooling & Fitness Functions > Prose)
+## Step 2: Token-Rent Accounting & Rule Graduation (Tooling > Prose)
 
-Before writing any English instruction, check whether the failure can be prevented **deterministically**:
-- **Code/style/bug rule:** Can a linter rule, formatter setting, strict compiler/type check, unit/PBT test, or git hook catch it automatically?
-- **Architectural boundary rule:** Can an **architectural fitness function** (e.g., Rust workspace crate DAG / `cargo-deny`, TS `dependency-cruiser` / `no-restricted-imports`, Python `import-linter` / `tach`, Go `internal/` / `depguard`, CMake `PRIVATE` targets) enforce it mechanically?
-- **If YES:** Implement (or propose) the deterministic check instead of adding prose—and **delete** any existing prose rule that the check now supersedes.
+Every line of always-loaded prose pays recurring context rent on every turn:
+- **2-Strike Graduation Rule:** Any prose rule tagged `Rule-Ignored` **twice** forfeits its prose budget—it **must** graduate mechanically into `.agents/fitness.json`, a linter/formatter rule, a strict compiler/typestate check, or an automated test, and be **evicted from prose**.
+- **Proactive Graduation Check:** Before writing any new English instruction, verify whether a deterministic tool can enforce it instead:
+  - *Code/style/bug rule:* Linter rule, formatter setting, strict type/typestate check, unit/PBT/metamorphic test, or git hook.
+  - *Architectural boundary rule:* Fitness function in `.agents/fitness.json` or stack-native guard (Rust crate DAG / `cargo-deny`, TS `dependency-cruiser` / `no-restricted-imports`, Python `import-linter` / `tach`, Go `internal/` / `depguard`, CMake `PRIVATE` targets).
+- **If deterministic enforcement is possible:** Implement (or propose) the mechanical check and **delete** any prose rule it supersedes.
 
 ## Step 3: Place Remaining Prose in the Narrowest Scope
 

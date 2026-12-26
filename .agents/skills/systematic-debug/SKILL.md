@@ -16,15 +16,18 @@ Isolate root causes methodically without thrashing or introducing speculative pa
 2. Create or run the smallest possible reproducer—ideally using the **Single Test** command from `AGENTS.md`.
 3. Do not edit production code until you can reliably observe the failure.
 
-## Phase 2: Isolate & Gather Evidence
+## Phase 2: Bayesian Maximum-Entropy-Split Isolation
 
 1. Read the failing code path and surrounding boundary inputs/state—do not assume what a helper returns without inspecting it.
-2. Narrow the fault boundary (binary-search inputs, inspect logs/assertions, check recent `git log` changes in the affected area).
-3. Check `AGENTS.md` **Known Landmines** to avoid repeating previously ruled-out traps.
+2. **Bisect, never linearly guess:** Every diagnostic probe must split the remaining causal search space roughly in half (maximizing Shannon information gain):
+   - *Temporal split:* Run `git bisect` to pinpoint the exact introducing commit.
+   - *Seam binary search:* Probe the midpoint boundary (API edge, parser output, state transition) to rule out half the call path per check.
+   - *Input shrinking (Zeller's `ddmin`):* Delta-debug or binary-shrink failing inputs/configs to the minimal reproducer.
+3. Check `AGENTS.md` **Known Landmines** and `docs/decisions/TOMBSTONES.md` (if present) to avoid re-exploring already ruled-out branches.
 
 ## Phase 3: Falsifiable Hypotheses (2-Cycle Stop Rule)
 
-1. State one clear, falsifiable hypothesis: *"If X is the root cause, then checking/changing Y will produce Z."*
+1. State one clear, falsifiable hypothesis that maximizes information gain across remaining suspects: *"If X is the root cause, then probing/changing Y will produce Z (eliminating half the search space)."*
 2. Test that single hypothesis cleanly (never bundle three speculative fixes at once).
 3. **Stop Condition:** If **two consecutive hypotheses fail**, stop editing. Summarize:
    - What is verified true,

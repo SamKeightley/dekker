@@ -11,6 +11,8 @@ description: >-
 
 Transfer exact working state to the next session or agent with zero context rot and zero re-exploration.
 
+- **Proactive Phase-Boundary Trigger:** Offer or write `.agents/handoff.md` at major phase boundaries (e.g., after completing Bootstrap or a full Baseline Audit before launching heavy Tier 3 remediation) or whenever conversation context exceeds ~150k–200k tokens.
+
 ## Steps
 
 1. **Ensure `.agents/handoff.md` is gitignored:**

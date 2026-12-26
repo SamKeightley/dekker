@@ -5,7 +5,7 @@ description: High-assurance C and C++ standards covering strict compiler warning
 # C / C++ Assurance Standards
 
 ## Deterministic Gates (Run Before Semantic Audit)
-- **Strict Compilation:** Compile with `-Wall -Wextra -Werror` (or `/W4 /WX` on MSVC) and `-Wconversion -Wshadow` where feasible.
+- **Strict Compilation:** Compile with `-Wall -Wextra -Werror` (or `/W4 /WX` on MSVC) and `-Wconversion -Wshadow` where feasible. On Windows when compiling portable C/C++ with Clang `-Werror` against MSVC UCRT, pass `-D_CRT_SECURE_NO_WARNINGS` if standard C library calls (`getenv`, `fopen`) trigger MSVC deprecation warnings, and configure MSVC/Windows SDK `PATH`/`INCLUDE`/`LIB` directly if sandboxed `vcvars64.bat` registry discovery stalls.
 - **Static Analysis:** Run `clang-tidy` (enabling `bugprone-*`, `cert-*`, `clang-analyzer-*`, `cppcoreguidelines-*`) using `compile_commands.json`.
 - **Sanitizer Matrix:** Run test suites under **ASan + UBSan** (`-fsanitize=address,undefined -fno-omit-frame-pointer`) and **TSan** (`-fsanitize=thread`) for concurrent code.
 - **Release Hardening:** Enable `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, PIE, and full RELRO (or MSVC `/GS`, `/DYNAMICBASE`, `/NXCOMPAT`, `/guard:cf`).
