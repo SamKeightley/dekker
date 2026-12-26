@@ -10,8 +10,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use dekker_front::ast::{
-    AstArena, Attr, AttrArg, Expr, ExprId, FnBody, FnDecl, Module, Stmt, StmtId, SwitchArm,
-    SwitchExprArm, SwitchPattern, SymId,
+    AstArena, Attr, AttrArg, Expr, ExprId, FnBody, FnDecl, InterpPart, Module, Stmt, StmtId,
+    SwitchArm, SwitchExprArm, SwitchPattern, SymId,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 use dekker_front::parser::parse_module;
@@ -1178,6 +1178,15 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
         Expr::IntLit(s) => Expr::IntLit(s.clone()),
         Expr::FloatLit(s) => Expr::FloatLit(s.clone()),
         Expr::StrLit(s) => Expr::StrLit(s.clone()),
+        Expr::InterpStr(parts) => Expr::InterpStr(
+            parts
+                .iter()
+                .map(|p| match p {
+                    InterpPart::Literal(s) => InterpPart::Literal(s.clone()),
+                    InterpPart::Expr(e) => InterpPart::Expr(remap_expr(*e, src, dst)),
+                })
+                .collect(),
+        ),
         Expr::CharLit(value, raw) => Expr::CharLit(*value, raw.clone()),
         Expr::BoolLit(b) => Expr::BoolLit(*b),
         Expr::NoneLit => Expr::NoneLit,

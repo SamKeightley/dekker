@@ -21,8 +21,8 @@ use std::fmt::Write;
 use dekker_front::ast::{
     AssignOp, AstArena, Attr, BinaryOp, ClaimDecl, ColumnDecl, ColumnsDecl, ContractClause,
     EffectClause, EffectKind, EnumDecl, Expr, ExprId, FnBody, FnDecl, ImplementDecl, InterfaceDecl,
-    Module, ParamDecl, PatternKind, PipelineDecl, RegionDecl, RegionMember, Stmt, StmtId,
-    StructDecl, SwitchPattern, UnaryOp, UnitDecl,
+    InterpPart, Module, ParamDecl, PatternKind, PipelineDecl, RegionDecl, RegionMember, Stmt,
+    StmtId, StructDecl, SwitchPattern, UnaryOp, UnitDecl,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_module;
@@ -1259,6 +1259,13 @@ fn expr_end_offset(expr_id: ExprId, arena: &AstArena) -> u32 {
                 best = best.max(expr_end_offset(st.lambda_body, arena));
             }
         }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    best = best.max(expr_end_offset(*e, arena));
+                }
+            }
+        }
         Expr::IntLit(_)
         | Expr::FloatLit(_)
         | Expr::StrLit(_)
@@ -1591,6 +1598,21 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
     match arena.expr(expr_id) {
         Expr::IntLit(raw) | Expr::FloatLit(raw) => raw.clone(),
         Expr::StrLit(s) => format!("\"{}\"", escape_str(s)),
+        Expr::InterpStr(parts) => {
+            let mut out = String::from("$\"");
+            for part in parts {
+                match part {
+                    InterpPart::Literal(s) => out.push_str(&escape_interp_str(s)),
+                    InterpPart::Expr(e) => {
+                        out.push('{');
+                        out.push_str(&format_expr(*e, arena));
+                        out.push('}');
+                    }
+                }
+            }
+            out.push('"');
+            out
+        }
         Expr::CharLit(_, raw) => raw.clone(),
         Expr::BoolLit(b) => if *b { "true" } else { "false" }.to_string(),
         Expr::NoneLit => "none".to_string(),
@@ -1758,6 +1780,23 @@ fn format_switch_pattern(pattern: &SwitchPattern, arena: &AstArena) -> String {
         SwitchPattern::None => "case none".to_string(),
         SwitchPattern::Default => "default".to_string(),
     }
+}
+
+fn escape_interp_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '{' => out.push_str("{{"),
+            '}' => out.push_str("}}"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn escape_str(s: &str) -> String {

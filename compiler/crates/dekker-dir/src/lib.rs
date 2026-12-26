@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use dekker_front::ast::{
-    AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, Module, PipelineDecl, RegionMember,
-    Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
+    AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, Module, PipelineDecl,
+    RegionMember, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -1626,6 +1626,13 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
                 check_expr_bindings_camel_case(v, arena, diags);
             }
         }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    check_expr_bindings_camel_case(*e, arena, diags);
+                }
+            }
+        }
         Expr::Switch { scrutinee, arms } => {
             check_expr_bindings_camel_case(*scrutinee, arena, diags);
             for arm in arms {
@@ -2046,6 +2053,13 @@ fn collect_expr_builtin_capabilities(
                 collect_expr_builtin_capabilities(st.lambda_body, arena, caps);
             }
         }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    collect_expr_builtin_capabilities(*e, arena, caps);
+                }
+            }
+        }
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -2136,6 +2150,13 @@ fn check_expr_builtin_caps(
             check_expr_builtin_caps(*source, arena, fn_name, declared_caps, diags);
             for st in stages {
                 check_expr_builtin_caps(st.lambda_body, arena, fn_name, declared_caps, diags);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    check_expr_builtin_caps(*e, arena, fn_name, declared_caps, diags);
+                }
             }
         }
         Expr::IntLit(_)
@@ -2264,6 +2285,13 @@ fn check_expr_switch_exhaustiveness(
             check_expr_switch_exhaustiveness(*source, arena, enum_variants, diags);
             for st in stages {
                 check_expr_switch_exhaustiveness(st.lambda_body, arena, enum_variants, diags);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    check_expr_switch_exhaustiveness(*e, arena, enum_variants, diags);
+                }
             }
         }
         Expr::IntLit(_)
@@ -3015,6 +3043,13 @@ fn collect_expr_reads(
         Expr::OkVal(Some(e)) | Expr::ErrVal(e) => {
             collect_expr_reads(*e, module, param_region, cursor_region, effects, calls);
         }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    collect_expr_reads(*e, module, param_region, cursor_region, effects, calls);
+                }
+            }
+        }
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -3159,6 +3194,22 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
         Expr::StrLit(val) => {
             out.push_str("str:");
             push_len_str(out, val);
+        }
+        Expr::InterpStr(parts) => {
+            let _ = write!(out, "istr[{}](", parts.len());
+            for part in parts {
+                match part {
+                    InterpPart::Literal(s) => {
+                        out.push_str("lit:");
+                        push_len_str(out, s);
+                    }
+                    InterpPart::Expr(e) => {
+                        out.push_str("e:");
+                        push_expr(out, arena, *e);
+                    }
+                }
+            }
+            out.push(')');
         }
         Expr::CharLit(byte, raw) => {
             let _ = write!(out, "chr:{}:", byte);

@@ -3,10 +3,10 @@
 use crate::ast::{
     AssignOp, Attr, AttrArg, BinaryOp, ClaimDecl, ClaimVerify, ColumnDecl, ColumnsDecl, ConstDecl,
     ContractClause, ContractKind, EffectClause, EffectKind, EnumDecl, EnumVariant, Expr, ExprId,
-    FieldDecl, FnBody, FnDecl, ImplementDecl, InterfaceDecl, InterfaceMethodSig, Module, ParamDecl,
-    ParamMode, PatternKind, PipelineDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
-    StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, UnitDecl,
-    VariantCaseDecl, WherePred,
+    FieldDecl, FnBody, FnDecl, ImplementDecl, InterfaceDecl, InterfaceMethodSig, InterpPart,
+    Module, ParamDecl, ParamMode, PatternKind, PipelineDecl, QueryStage, RegionDecl, RegionMember,
+    Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp,
+    UnitDecl, VariantCaseDecl, WherePred,
 };
 use crate::diag::{DiagnosticBag, Span};
 use crate::lexer::{lex, Token, TokenKind};
@@ -1960,6 +1960,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Some(self.module.arena.alloc_expr(Expr::StrLit(s), span))
             }
+            TokenKind::InterpStart => self.parse_interp_str(span),
             TokenKind::CharLit(value, raw) => {
                 self.advance();
                 Some(
@@ -2064,6 +2065,48 @@ impl<'a> Parser<'a> {
                 None
             }
         }
+    }
+
+    fn parse_interp_str(&mut self, span: Span) -> Option<ExprId> {
+        self.advance(); // `InterpStart`
+        let mut parts = Vec::new();
+        while !matches!(self.peek(), TokenKind::InterpEnd | TokenKind::Eof) {
+            match self.peek().clone() {
+                TokenKind::InterpText(s) => {
+                    self.advance();
+                    parts.push(InterpPart::Literal(s));
+                }
+                TokenKind::InterpExprStart => {
+                    self.advance();
+                    if let Some(expr) = self.parse_expr(0) {
+                        parts.push(InterpPart::Expr(expr));
+                    }
+                    self.expect(
+                        &TokenKind::InterpExprEnd,
+                        "`}` closing interpolation expression",
+                    );
+                }
+                _ => {
+                    let bad = self.advance();
+                    self.diags.error(
+                        "DK-E140",
+                        "parse",
+                        format!(
+                            "unexpected token {:?} inside interpolated string literal",
+                            bad.kind
+                        ),
+                        bad.span,
+                    );
+                    break;
+                }
+            }
+        }
+        let end_span = self.peek_span();
+        self.expect(&TokenKind::InterpEnd, "closing `\"` of interpolated string");
+        Some(self.module.arena.alloc_expr(
+            Expr::InterpStr(parts),
+            Span::new(span.start, end_span.end, span.line, span.col),
+        ))
     }
 
     fn parse_query_expr(&mut self, span: Span) -> Option<ExprId> {
@@ -2231,6 +2274,11 @@ fn token_to_source(kind: &TokenKind) -> String {
     match kind {
         TokenKind::Ident(s) | TokenKind::IntLit(s) | TokenKind::FloatLit(s) => s.clone(),
         TokenKind::StrLit(s) => format!("\"{}\"", s),
+        TokenKind::InterpStart => "$\"".to_string(),
+        TokenKind::InterpText(s) => s.clone(),
+        TokenKind::InterpExprStart => "{".to_string(),
+        TokenKind::InterpExprEnd => "}".to_string(),
+        TokenKind::InterpEnd => "\"".to_string(),
         TokenKind::CharLit(_, raw) => raw.clone(),
         TokenKind::KwNamespace => "namespace".to_string(),
         TokenKind::KwUsing => "using".to_string(),

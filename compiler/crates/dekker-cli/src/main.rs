@@ -1416,6 +1416,13 @@ fn collect_expr_names_and_refs(
                 collect_expr_names_and_refs(stage.lambda_body, module, bindings, refs);
             }
         }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(e) = part {
+                    collect_expr_names_and_refs(*e, module, bindings, refs);
+                }
+            }
+        }
         Expr::IntLit(_)
         | Expr::FloatLit(_)
         | Expr::StrLit(_)

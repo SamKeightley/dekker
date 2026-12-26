@@ -919,6 +919,13 @@ fn walk_expr(
         Expr::OkVal(Some(expr)) | Expr::ErrVal(expr) => {
             walk_expr(*expr, arena, dir, walk, obligations)
         }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(expr) = part {
+                    walk_expr(*expr, arena, dir, walk, obligations);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -981,6 +988,13 @@ fn condition_bindings(
         Expr::Switch { scrutinee, .. } => condition_bindings(*scrutinee, arena, patterns, outs),
         // A query's lambda bindings do not escape its expression.
         Expr::Query { source, .. } => condition_bindings(*source, arena, patterns, outs),
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(expr) = part {
+                    condition_bindings(*expr, arena, patterns, outs);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -1005,6 +1019,10 @@ fn expr_has_call(id: ExprId, arena: &AstArena) -> bool {
             expr_has_call(*base, arena) || expr_has_call(*hi, arena) || expr_has_call(*lo, arena)
         }
         Expr::StructLit { fields, .. } => fields.iter().any(|(_, id)| expr_has_call(*id, arena)),
+        Expr::InterpStr(parts) => parts.iter().any(|part| match part {
+            dekker_front::ast::InterpPart::Expr(id) => expr_has_call(*id, arena),
+            dekker_front::ast::InterpPart::Literal(_) => false,
+        }),
         Expr::Switch { scrutinee, arms } => {
             expr_has_call(*scrutinee, arena)
                 || arms.iter().any(|arm| {
@@ -2453,6 +2471,12 @@ fn expr_calls_ok(
         Expr::IsPattern { scrutinee, .. } => {
             expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call)
         }
+        Expr::InterpStr(parts) => parts.iter().all(|part| match part {
+            dekker_front::ast::InterpPart::Expr(e) => {
+                expr_calls_ok(*e, module, callee, param_idx, saw_call)
+            }
+            dekker_front::ast::InterpPart::Literal(_) => true,
+        }),
         _ => true,
     }
 }
