@@ -2104,18 +2104,50 @@ impl<'a> Parser<'a> {
             }
             TokenKind::FloatLit(mut raw) => {
                 self.advance();
-                // Preserve zero-cost physical unit suffix like `0.0f<m>`
-                if matches!(self.peek(), TokenKind::LAngle)
-                    && matches!(self.peek_at(1), TokenKind::Ident(_))
-                    && matches!(self.peek_at(2), TokenKind::RAngle)
-                {
-                    self.advance();
-                    if let TokenKind::Ident(unit_name) = self.advance().kind {
+                // Preserve zero-cost physical unit suffix like `0.0f<m>` or `9.8f<m/s^2>`
+                if matches!(self.peek(), TokenKind::LAngle) {
+                    let mut off = 1usize;
+                    let mut paren_depth: u32 = 0;
+                    let mut valid = false;
+                    let mut saw_atom = false;
+                    loop {
+                        match self.peek_at(off) {
+                            TokenKind::RAngle if paren_depth == 0 && saw_atom => {
+                                valid = true;
+                                break;
+                            }
+                            TokenKind::Ident(_) | TokenKind::IntLit(_) => {
+                                saw_atom = true;
+                                off += 1;
+                            }
+                            TokenKind::Star
+                            | TokenKind::Slash
+                            | TokenKind::Caret
+                            | TokenKind::Minus => {
+                                off += 1;
+                            }
+                            TokenKind::LParen => {
+                                paren_depth += 1;
+                                off += 1;
+                            }
+                            TokenKind::RParen if paren_depth > 0 => {
+                                paren_depth -= 1;
+                                off += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if valid {
+                        self.advance(); // `<`
+                        let mut parts = Vec::new();
+                        for _ in 1..off {
+                            parts.push(token_to_source(&self.advance().kind));
+                        }
+                        self.advance(); // `>`
                         raw.push('<');
-                        raw.push_str(&unit_name);
+                        raw.push_str(&join_token_fragments(&parts));
                         raw.push('>');
                     }
-                    self.advance();
                 }
                 Some(self.module.arena.alloc_expr(Expr::FloatLit(raw), span))
             }

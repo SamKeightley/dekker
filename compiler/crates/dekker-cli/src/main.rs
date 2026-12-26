@@ -227,6 +227,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E307" => ("An implementation does not match its interface.", "Callers must be able to rely on every declared method signature.", "interface Resettable { u32 ResetFlags(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { }", "interface Resettable { u32 ResetFlags(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { u32 ResetFlags() { return 0; } }"),
         "DK-E308" => ("The receiver has no such member.", "Field and method accesses must match the receiver's declared shape.", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.Missing = 1; } }", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.X = 1; } }"),
         "DK-E309" => ("A loop jump is outside a loop.", "break and continue need an enclosing loop target.", "void F() { break; }", "void F() { while (true) { break; } }"),
+        "DK-E312" => ("Physical unit dimensions do not match or are invalid.", "Dimensional exponent algebra checks physical units statically at zero runtime cost.", "unit m;\nunit s;\nf32<m> Bad(f32<m> d, f32<s> t) { return d + t; }", "unit m;\nunit s;\nunit mps = m / s;\nf32<mps> Good(f32<m> d, f32<s> t) { return d / t; }"),
         "DK-E320" => ("A switch is not exhaustive.", "Every possible tag needs a branch so no case is silently missed.", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } } }", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } default: { return; } } }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
         "DK-E701" => ("A function requests a forbidden capability.", "Module policy bounds the authority that code can exercise.", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\n[Capability(Fs)]\nvoid F() { }", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\nvoid F() { }"),
@@ -3130,10 +3131,11 @@ pipeline Tick(Items items) {
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E230", "DK-E231", "DK-E301", "DK-E302",
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
-                "DK-E320", "DK-E501", "DK-E701", "DK-E702", "DK-E703", "DK-E704", "DK-E705",
-                "DK-E706", "DK-E709", "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714",
-                "DK-E910", "DK-E911", "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004",
-                "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E312", "DK-E320", "DK-E501", "DK-E701", "DK-E702", "DK-E703", "DK-E704",
+                "DK-E705", "DK-E706", "DK-E709", "DK-E710", "DK-E711", "DK-E712", "DK-E713",
+                "DK-E714", "DK-E910", "DK-E911", "DK-P001", "DK-T001", "DK-T002", "DK-T003",
+                "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010",
+                "DK-T011",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3156,10 +3158,10 @@ pipeline Tick(Items items) {
                 "DK-E120", "DK-E121", "DK-E130", "DK-E131", "DK-E132", "DK-E140", "DK-E141",
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
-                "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E320", "DK-E501",
-                "DK-E701", "DK-E706", "DK-E910", "DK-E911", "DK-T001", "DK-T002", "DK-T003",
-                "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010",
-                "DK-T011",
+                "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E312", "DK-E320",
+                "DK-E501", "DK-E701", "DK-E706", "DK-E910", "DK-E911", "DK-T001", "DK-T002",
+                "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009",
+                "DK-T010", "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {

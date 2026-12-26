@@ -32,12 +32,112 @@ pub const AGENT_BUILTINS: &[(&str, usize, &str)] = &[
     ("CliArgAt", 1, "str"),
 ];
 
+/// Canonical physical dimension vector: maps base unit name -> non-zero integer exponent.
+/// An empty map represents a dimensionless quantity (`1`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+struct UnitDim(BTreeMap<String, i32>);
+
+impl UnitDim {
+    fn dimensionless() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn base(name: &str) -> Self {
+        let mut m = BTreeMap::new();
+        m.insert(name.to_string(), 1);
+        Self(m)
+    }
+
+    fn is_dimensionless(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn mul(&self, other: &Self) -> Option<Self> {
+        let mut out = self.0.clone();
+        for (k, &v) in &other.0 {
+            let next = out.get(k).copied().unwrap_or(0).checked_add(v)?;
+            if next == 0 {
+                out.remove(k);
+            } else {
+                out.insert(k.clone(), next);
+            }
+        }
+        Some(Self(out))
+    }
+
+    fn div(&self, other: &Self) -> Option<Self> {
+        let mut out = self.0.clone();
+        for (k, &v) in &other.0 {
+            let next = out.get(k).copied().unwrap_or(0).checked_sub(v)?;
+            if next == 0 {
+                out.remove(k);
+            } else {
+                out.insert(k.clone(), next);
+            }
+        }
+        Some(Self(out))
+    }
+
+    fn pow(&self, exp: i32) -> Option<Self> {
+        if exp == 0 {
+            return Some(Self::dimensionless());
+        }
+        let mut out = BTreeMap::new();
+        for (k, &v) in &self.0 {
+            let next = v.checked_mul(exp)?;
+            if next != 0 {
+                out.insert(k.clone(), next);
+            }
+        }
+        Some(Self(out))
+    }
+
+    fn display(&self) -> String {
+        if self.0.is_empty() {
+            return "1".to_string();
+        }
+        let mut num = Vec::new();
+        let mut den = Vec::new();
+        for (k, &v) in &self.0 {
+            if v > 0 {
+                if v == 1 {
+                    num.push(k.clone());
+                } else {
+                    num.push(format!("{k}^{v}"));
+                }
+            } else if v < 0 {
+                let p = v.unsigned_abs();
+                if p == 1 {
+                    den.push(k.clone());
+                } else {
+                    den.push(format!("{k}^{p}"));
+                }
+            }
+        }
+        let num_s = if num.is_empty() {
+            "1".to_string()
+        } else {
+            num.join("*")
+        };
+        if den.is_empty() {
+            num_s
+        } else if den.len() == 1 {
+            format!("{num_s}/{}", den[0])
+        } else {
+            format!("{num_s}/({})", den.join("*"))
+        }
+    }
+}
+
+type UnitDeclMap = BTreeMap<String, (Option<String>, Span)>;
+type UnitResolveCtx<'b> = (&'b UnitDeclMap, &'b mut BTreeSet<String>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Ty {
     Void,
     Bool,
     Int { signed: bool, bits: u8 },
-    Float { bits: u8 },
+    Float { bits: u8, unit: UnitDim },
     Str,
     Text,
     Arena,
@@ -52,7 +152,7 @@ enum Ty {
     Result { ok: Box<Ty>, err: Box<Ty> },
     Fn { params: Vec<Ty>, ret: Box<Ty> },
     IntLit,
-    FloatLit,
+    FloatLit { unit: UnitDim },
     Unknown,
 }
 
@@ -64,7 +164,13 @@ impl Ty {
             Self::Int { signed, bits } => {
                 format!("{}{}", if *signed { "i" } else { "u" }, bits)
             }
-            Self::Float { bits } => format!("f{bits}"),
+            Self::Float { bits, unit } => {
+                if unit.is_dimensionless() {
+                    format!("f{bits}")
+                } else {
+                    format!("f{bits}<{}>", unit.display())
+                }
+            }
             Self::Str => "str".into(),
             Self::Text => "Text".into(),
             Self::Arena => "Arena".into(),
@@ -80,7 +186,13 @@ impl Ty {
                 format!("fn({}) -> {}", ps.join(", "), ret.display())
             }
             Self::IntLit => "integer literal".into(),
-            Self::FloatLit => "float literal".into(),
+            Self::FloatLit { unit } => {
+                if unit.is_dimensionless() {
+                    "float literal".into()
+                } else {
+                    format!("float literal<{}>", unit.display())
+                }
+            }
             Self::Unknown => "<unknown>".into(),
         }
     }
@@ -93,7 +205,41 @@ impl Ty {
     }
 
     fn is_numeric(&self) -> bool {
-        self.is_integerish() || matches!(self, Self::Float { .. } | Self::FloatLit)
+        self.is_integerish() || matches!(self, Self::Float { .. } | Self::FloatLit { .. })
+    }
+
+    fn float_unit(&self) -> Option<&UnitDim> {
+        match self {
+            Self::Float { unit, .. } | Self::FloatLit { unit } => Some(unit),
+            _ => None,
+        }
+    }
+}
+
+fn is_unit_mismatch(expected: &Ty, found: &Ty) -> bool {
+    match (expected, found) {
+        (Ty::Float { bits: a, unit: ua }, Ty::Float { bits: b, unit: ub }) => a == b && ua != ub,
+        (Ty::Float { unit: ua, .. }, Ty::FloatLit { unit: ub })
+        | (Ty::FloatLit { unit: ua }, Ty::Float { unit: ub, .. })
+        | (Ty::FloatLit { unit: ua }, Ty::FloatLit { unit: ub }) => ua != ub,
+        (Ty::Float { unit, .. }, Ty::IntLit) | (Ty::IntLit, Ty::Float { unit, .. }) => {
+            !unit.is_dimensionless()
+        }
+        (Ty::Optional(a), Ty::Optional(b)) => is_unit_mismatch(a, b),
+        (Ty::Optional(a), b) => is_unit_mismatch(a, b),
+        (a, Ty::Optional(b)) => is_unit_mismatch(a, b),
+        (Ty::Result { ok: aok, err: aerr }, Ty::Result { ok: bok, err: berr }) => {
+            is_unit_mismatch(aok, bok) || is_unit_mismatch(aerr, berr)
+        }
+        _ => false,
+    }
+}
+
+fn mismatch_code(expected: &Ty, found: &Ty) -> &'static str {
+    if is_unit_mismatch(expected, found) {
+        "DK-E312"
+    } else {
+        "DK-E303"
     }
 }
 
@@ -107,6 +253,7 @@ struct FnSig {
 struct Checker<'a> {
     module: &'a Module,
     diags: &'a mut DiagnosticBag,
+    units: BTreeMap<String, UnitDim>,
     enums: BTreeSet<String>,
     structs: BTreeMap<String, BTreeMap<String, Ty>>,
     regions: BTreeMap<String, RegionInfo>,
@@ -169,6 +316,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
     let mut cx = Checker {
         module,
         diags,
+        units: BTreeMap::new(),
         enums: BTreeSet::new(),
         structs: BTreeMap::new(),
         regions: BTreeMap::new(),
@@ -266,7 +414,244 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn collect_units(&mut self) {
+        let mut decls: BTreeMap<String, (Option<String>, Span)> = BTreeMap::new();
+        for u in &self.module.units {
+            if decls.contains_key(&u.name) {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate `unit` declaration `{}`", u.name),
+                    u.span,
+                );
+                continue;
+            }
+            decls.insert(u.name.clone(), (u.expr.clone(), u.span));
+        }
+
+        let mut visiting = BTreeSet::new();
+        let names: Vec<String> = decls.keys().cloned().collect();
+        for name in names {
+            self.resolve_unit_decl(&name, &decls, &mut visiting);
+        }
+    }
+
+    fn resolve_unit_decl(
+        &mut self,
+        name: &str,
+        decls: &UnitDeclMap,
+        visiting: &mut BTreeSet<String>,
+    ) -> Option<UnitDim> {
+        if let Some(dim) = self.units.get(name) {
+            return Some(dim.clone());
+        }
+        let (expr_opt, span) = decls.get(name)?.clone();
+        if !visiting.insert(name.to_string()) {
+            self.err(
+                "DK-E312",
+                format!("cyclic physical unit definition involving `{name}`"),
+                span,
+            );
+            return None;
+        }
+        let dim = match expr_opt {
+            None => Some(UnitDim::base(name)),
+            Some(expr_str) => {
+                self.eval_unit_expr_with_decls(&expr_str, span, Some((decls, visiting)))
+            }
+        };
+        visiting.remove(name);
+        if let Some(ref d) = dim {
+            self.units.insert(name.to_string(), d.clone());
+        }
+        dim
+    }
+
+    fn resolve_unit_expr(&mut self, raw: &str, span: Span) -> UnitDim {
+        self.eval_unit_expr_with_decls(raw, span, None)
+            .unwrap_or_else(UnitDim::dimensionless)
+    }
+
+    fn eval_unit_expr_with_decls(
+        &mut self,
+        raw: &str,
+        span: Span,
+        decls_ctx: Option<UnitResolveCtx<'_>>,
+    ) -> Option<UnitDim> {
+        let tokens = tokenize_unit_expr(raw);
+        if tokens.is_empty() {
+            self.err(
+                "DK-E312",
+                format!("invalid empty physical unit expression `{raw}`"),
+                span,
+            );
+            return None;
+        }
+        let mut pos = 0usize;
+        let mut decls_ctx = decls_ctx;
+        let res = self.parse_unit_expr_tokens(&tokens, &mut pos, span, raw, &mut decls_ctx);
+        if res.is_some() && pos != tokens.len() {
+            self.err(
+                "DK-E312",
+                format!("malformed physical unit expression `{raw}`"),
+                span,
+            );
+            return None;
+        }
+        res
+    }
+
+    fn parse_unit_expr_tokens(
+        &mut self,
+        tokens: &[UnitTok],
+        pos: &mut usize,
+        span: Span,
+        raw: &str,
+        decls_ctx: &mut Option<UnitResolveCtx<'_>>,
+    ) -> Option<UnitDim> {
+        let mut acc = self.parse_unit_term_tokens(tokens, pos, span, raw, decls_ctx)?;
+        while let Some(tok) = tokens.get(*pos) {
+            match tok {
+                UnitTok::Star => {
+                    *pos += 1;
+                    let rhs = self.parse_unit_term_tokens(tokens, pos, span, raw, decls_ctx)?;
+                    match acc.mul(&rhs) {
+                        Some(next) => acc = next,
+                        None => {
+                            self.err(
+                                "DK-E312",
+                                format!("physical unit exponent overflow in `{raw}`"),
+                                span,
+                            );
+                            return None;
+                        }
+                    }
+                }
+                UnitTok::Slash => {
+                    *pos += 1;
+                    let rhs = self.parse_unit_term_tokens(tokens, pos, span, raw, decls_ctx)?;
+                    match acc.div(&rhs) {
+                        Some(next) => acc = next,
+                        None => {
+                            self.err(
+                                "DK-E312",
+                                format!("physical unit exponent overflow in `{raw}`"),
+                                span,
+                            );
+                            return None;
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
+        Some(acc)
+    }
+
+    fn parse_unit_term_tokens(
+        &mut self,
+        tokens: &[UnitTok],
+        pos: &mut usize,
+        span: Span,
+        raw: &str,
+        decls_ctx: &mut Option<UnitResolveCtx<'_>>,
+    ) -> Option<UnitDim> {
+        let base = self.parse_unit_factor_tokens(tokens, pos, span, raw, decls_ctx)?;
+        if matches!(tokens.get(*pos), Some(UnitTok::Caret)) {
+            *pos += 1;
+            let neg = if matches!(tokens.get(*pos), Some(UnitTok::Minus)) {
+                *pos += 1;
+                true
+            } else {
+                false
+            };
+            let Some(UnitTok::Int(n)) = tokens.get(*pos) else {
+                self.err(
+                    "DK-E312",
+                    format!("expected integer exponent after `^` in physical unit `{raw}`"),
+                    span,
+                );
+                return None;
+            };
+            *pos += 1;
+            let exp = if neg { n.checked_neg() } else { Some(*n) };
+            let Some(exp) = exp else {
+                self.err(
+                    "DK-E312",
+                    format!("physical unit exponent overflow in `{raw}`"),
+                    span,
+                );
+                return None;
+            };
+            match base.pow(exp) {
+                Some(res) => Some(res),
+                None => {
+                    self.err(
+                        "DK-E312",
+                        format!("physical unit exponent overflow in `{raw}`"),
+                        span,
+                    );
+                    None
+                }
+            }
+        } else {
+            Some(base)
+        }
+    }
+
+    fn parse_unit_factor_tokens(
+        &mut self,
+        tokens: &[UnitTok],
+        pos: &mut usize,
+        span: Span,
+        raw: &str,
+        decls_ctx: &mut Option<UnitResolveCtx<'_>>,
+    ) -> Option<UnitDim> {
+        match tokens.get(*pos).cloned() {
+            Some(UnitTok::LParen) => {
+                *pos += 1;
+                let inner = self.parse_unit_expr_tokens(tokens, pos, span, raw, decls_ctx)?;
+                if !matches!(tokens.get(*pos), Some(UnitTok::RParen)) {
+                    self.err(
+                        "DK-E312",
+                        format!("missing closing `)` in physical unit `{raw}`"),
+                        span,
+                    );
+                    return None;
+                }
+                *pos += 1;
+                Some(inner)
+            }
+            Some(UnitTok::Int(1)) => {
+                *pos += 1;
+                Some(UnitDim::dimensionless())
+            }
+            Some(UnitTok::Ident(ident)) => {
+                *pos += 1;
+                if let Some(dim) = self.units.get(&ident) {
+                    return Some(dim.clone());
+                }
+                if let Some((decls, visiting)) = decls_ctx.as_mut() {
+                    if decls.contains_key(&ident) {
+                        return self.resolve_unit_decl(&ident, decls, visiting);
+                    }
+                }
+                self.err("DK-E312", format!("unknown physical unit `{ident}`"), span);
+                None
+            }
+            _ => {
+                self.err(
+                    "DK-E312",
+                    format!("malformed physical unit expression `{raw}`"),
+                    span,
+                );
+                None
+            }
+        }
+    }
+
     fn collect_decls(&mut self) {
+        self.collect_units();
+
         for en in &self.module.enums {
             if !self.enums.insert(en.name.clone()) {
                 self.err(
@@ -511,7 +896,37 @@ impl<'a> Checker<'a> {
     }
 
     fn resolve_named_type(&mut self, ty: &TypeRef) -> Ty {
-        match ty.name.as_str() {
+        let name = ty.name.as_str();
+        if ty.unit.is_some()
+            && matches!(
+                name,
+                "void"
+                    | "bool"
+                    | "u8"
+                    | "byte"
+                    | "u16"
+                    | "u32"
+                    | "u64"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "str"
+                    | "Text"
+                    | "Arena"
+                    | "TextId"
+            )
+        {
+            self.err(
+                "DK-E312",
+                format!(
+                    "physical units are only supported on `f32` and `f64`, not `{}`",
+                    ty.format_dekker()
+                ),
+                ty.span,
+            );
+        }
+        match name {
             "void" => Ty::Void,
             "bool" => Ty::Bool,
             "u8" | "byte" => Ty::Int {
@@ -546,8 +961,20 @@ impl<'a> Checker<'a> {
                 signed: true,
                 bits: 64,
             },
-            "f32" => Ty::Float { bits: 32 },
-            "f64" => Ty::Float { bits: 64 },
+            "f32" => {
+                let unit = match &ty.unit {
+                    Some(u) => self.resolve_unit_expr(u, ty.span),
+                    None => UnitDim::dimensionless(),
+                };
+                Ty::Float { bits: 32, unit }
+            }
+            "f64" => {
+                let unit = match &ty.unit {
+                    Some(u) => self.resolve_unit_expr(u, ty.span),
+                    None => UnitDim::dimensionless(),
+                };
+                Ty::Float { bits: 64, unit }
+            }
             "str" => Ty::Str,
             "Text" => Ty::Text,
             "Arena" => Ty::Arena,
@@ -928,7 +1355,7 @@ impl<'a> Checker<'a> {
                 if let Some(decl) = &declared {
                     if !self.compatible_expr(decl, &init_ty, init) {
                         self.err_fix(
-                            "DK-E303",
+                            mismatch_code(decl, &init_ty),
                             format!(
                                 "cannot initialize `{vname}` of type `{}` with value of type `{}`",
                                 decl.display(),
@@ -997,7 +1424,7 @@ impl<'a> Checker<'a> {
                 }
                 if matches!(op, AssignOp::Assign) && !self.compatible_expr(&lty, &rty, value) {
                     self.err_fix(
-                        "DK-E303",
+                        mismatch_code(&lty, &rty),
                         format!(
                             "cannot assign `{target_name}` of type `{}` with value of type `{}`",
                             lty.display(),
@@ -1012,20 +1439,56 @@ impl<'a> Checker<'a> {
                         format!("{target_name} = {};", default_literal(&lty)),
                     );
                 }
-                if !matches!(op, AssignOp::Assign)
-                    && !self.compatible_operands(&lty, &rty, target, value)
-                {
-                    self.err_fix(
-                        "DK-E303",
-                        format!(
-                            "compound assignment to `{target_name}` has incompatible operand types `{}` and `{}`",
-                            lty.display(),
-                            rty.display()
-                        ),
-                        value_span,
-                        "use matching numeric types for compound assignment",
-                        format!("convert the value with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()` before assigning to `{target_name}`"),
-                    );
+                if !matches!(op, AssignOp::Assign) {
+                    if matches!(op, AssignOp::MulAssign | AssignOp::DivAssign)
+                        && matches!(lty, Ty::Float { .. })
+                    {
+                        let lbits = match &lty {
+                            Ty::Float { bits, .. } => *bits,
+                            _ => 32,
+                        };
+                        let width_ok = match &rty {
+                            Ty::Float { bits, .. } => *bits == lbits,
+                            Ty::FloatLit { .. } | Ty::IntLit | Ty::Unknown => true,
+                            _ => false,
+                        };
+                        let rhs_dimless = rty.float_unit().is_none_or(UnitDim::is_dimensionless);
+                        if !width_ok {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "compound assignment to `{target_name}` has incompatible operand types `{}` and `{}`",
+                                    lty.display(),
+                                    rty.display()
+                                ),
+                                value_span,
+                                "use matching numeric types for compound assignment",
+                                format!("convert the value with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()` before assigning to `{target_name}`"),
+                            );
+                        } else if !rhs_dimless {
+                            self.err(
+                                "DK-E312",
+                                format!(
+                                    "compound `*=`/`/=` on `{target_name}` of type `{}` requires a dimensionless scalar, found `{}`",
+                                    lty.display(),
+                                    rty.display()
+                                ),
+                                value_span,
+                            );
+                        }
+                    } else if !self.compatible_operands(&lty, &rty, target, value) {
+                        self.err_fix(
+                            mismatch_code(&lty, &rty),
+                            format!(
+                                "compound assignment to `{target_name}` has incompatible operand types `{}` and `{}`",
+                                lty.display(),
+                                rty.display()
+                            ),
+                            value_span,
+                            "use matching numeric types for compound assignment",
+                            format!("convert the value with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()` before assigning to `{target_name}`"),
+                        );
+                    }
                 }
             }
             Stmt::ExprStmt(e) => {
@@ -1319,7 +1782,7 @@ impl<'a> Checker<'a> {
                 if !self.compatible_expr(&ctx.ret, &ety, e) && !self.return_ok_err_ok(ctx, e, &ety)
                 {
                     self.err_fix(
-                        "DK-E303",
+                        mismatch_code(&ctx.ret, &ety),
                         format!(
                             "return type `{}` does not match function type `{}`",
                             ety.display(),
@@ -1478,11 +1941,15 @@ impl<'a> Checker<'a> {
         match self.module.arena.expr(eid).clone() {
             Expr::IntLit(_) => Ty::IntLit,
             Expr::FloatLit(raw) => {
-                let numeric = raw.split('<').next().unwrap_or(&raw);
+                let (numeric, unit_raw) = split_float_lit_unit(&raw);
+                let unit = match unit_raw {
+                    Some(u) => self.resolve_unit_expr(u, span),
+                    None => UnitDim::dimensionless(),
+                };
                 if matches!(numeric.chars().last(), Some('f' | 'F')) {
-                    Ty::Float { bits: 32 }
+                    Ty::Float { bits: 32, unit }
                 } else {
-                    Ty::FloatLit
+                    Ty::FloatLit { unit }
                 }
             }
             Expr::StrLit(_) => Ty::Str,
@@ -1799,7 +2266,7 @@ impl<'a> Checker<'a> {
                                 && !matches!(rt, Ty::Optional(_))
                             {
                                 self.err(
-                                    "DK-E303",
+                                    mismatch_code(&inner, &rt),
                                     format!(
                                         "`??` fallback type `{}` does not match `{}`",
                                         rt.display(),
@@ -1835,7 +2302,7 @@ impl<'a> Checker<'a> {
                     | BinaryOp::Ge => {
                         if !self.compatible_operands(&lt, &rt, lhs, rhs) {
                             self.err_fix(
-                                "DK-E303",
+                                mismatch_code(&lt, &rt),
                                 format!(
                                     "comparison operands have incompatible types `{}` and `{}`",
                                     lt.display(),
@@ -1890,9 +2357,90 @@ impl<'a> Checker<'a> {
                                 ),
                                 span,
                             );
+                        } else if matches!(op, BinaryOp::Mul | BinaryOp::Div)
+                            && (matches!(lt, Ty::Float { .. } | Ty::FloatLit { .. })
+                                || matches!(rt, Ty::Float { .. } | Ty::FloatLit { .. }))
+                        {
+                            let bits_opt = match (&lt, &rt) {
+                                (Ty::Float { bits: a, .. }, Ty::Float { bits: b, .. }) => {
+                                    if a != b {
+                                        self.err_fix(
+                                            "DK-E303",
+                                            format!(
+                                                "numeric operands have incompatible types `{}` and `{}`",
+                                                lt.display(),
+                                                rt.display()
+                                            ),
+                                            span,
+                                            "use operands with matching numeric types",
+                                            "convert one operand with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()`",
+                                        );
+                                    }
+                                    Some(*a)
+                                }
+                                (
+                                    Ty::Float { bits, .. },
+                                    Ty::FloatLit { .. } | Ty::IntLit | Ty::Unknown,
+                                )
+                                | (
+                                    Ty::FloatLit { .. } | Ty::IntLit | Ty::Unknown,
+                                    Ty::Float { bits, .. },
+                                ) => Some(*bits),
+                                (
+                                    Ty::FloatLit { .. },
+                                    Ty::FloatLit { .. } | Ty::IntLit | Ty::Unknown,
+                                )
+                                | (Ty::IntLit | Ty::Unknown, Ty::FloatLit { .. }) => None,
+                                _ => {
+                                    self.err_fix(
+                                        "DK-E303",
+                                        format!(
+                                            "numeric operands have incompatible types `{}` and `{}`",
+                                            lt.display(),
+                                            rt.display()
+                                        ),
+                                        span,
+                                        "use operands with matching numeric types",
+                                        "convert one operand with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()`",
+                                    );
+                                    None
+                                }
+                            };
+                            let lu = lt
+                                .float_unit()
+                                .cloned()
+                                .unwrap_or_else(UnitDim::dimensionless);
+                            let ru = rt
+                                .float_unit()
+                                .cloned()
+                                .unwrap_or_else(UnitDim::dimensionless);
+                            let res_unit = if matches!(op, BinaryOp::Mul) {
+                                lu.mul(&ru)
+                            } else {
+                                lu.div(&ru)
+                            };
+                            let unit = match res_unit {
+                                Some(u) => u,
+                                None => {
+                                    self.err(
+                                        "DK-E312",
+                                        format!(
+                                            "physical unit exponent overflow combining `{}` and `{}`",
+                                            lt.display(),
+                                            rt.display()
+                                        ),
+                                        span,
+                                    );
+                                    UnitDim::dimensionless()
+                                }
+                            };
+                            return match bits_opt {
+                                Some(bits) => Ty::Float { bits, unit },
+                                None => Ty::FloatLit { unit },
+                            };
                         } else if !self.compatible_operands(&lt, &rt, lhs, rhs) {
                             self.err_fix(
-                                "DK-E303",
+                                mismatch_code(&lt, &rt),
                                 format!(
                                     "numeric operands have incompatible types `{}` and `{}`",
                                     lt.display(),
@@ -1907,9 +2455,9 @@ impl<'a> Checker<'a> {
                             lt
                         } else if let Ty::Float { .. } = rt {
                             rt
-                        } else if let Ty::FloatLit = lt {
+                        } else if let Ty::FloatLit { .. } = lt {
                             rt
-                        } else if let Ty::FloatLit = rt {
+                        } else if let Ty::FloatLit { .. } = rt {
                             lt
                         } else if let Ty::Int { .. } = lt {
                             lt
@@ -2147,7 +2695,7 @@ impl<'a> Checker<'a> {
                     let ann_ty = self.resolve_type(ann);
                     if !self.compatible(exp, &ann_ty) {
                         self.err(
-                            "DK-E303",
+                            mismatch_code(exp, &ann_ty),
                             format!(
                                 "closure parameter `{pname}` declares `{}` but expected `{}`",
                                 ann_ty.display(),
@@ -2205,7 +2753,7 @@ impl<'a> Checker<'a> {
                 if let Some(er) = exp_ret {
                     if !self.compatible_expr(er, &bty, *expr_id) {
                         self.err(
-                            "DK-E303",
+                            mismatch_code(er, &bty),
                             format!(
                                 "closure body has type `{}`, expected `{}`",
                                 bty.display(),
@@ -2320,7 +2868,7 @@ impl<'a> Checker<'a> {
                 if let Some(fty) = expected_field {
                     if !self.compatible_expr(fty, &vty, val) {
                         self.err_fix(
-                            "DK-E303",
+                            mismatch_code(fty, &vty),
                             format!(
                                 "field `{fname}` of `{name}` expects `{}`, found `{}`",
                                 fty.display(),
@@ -2630,8 +3178,22 @@ impl<'a> Checker<'a> {
                 Some(acc.clone())
             }
             (Ty::IntLit, Ty::Int { .. }) => Some(arm_ty.clone()),
-            (Ty::Float { .. }, Ty::FloatLit | Ty::IntLit) => Some(acc.clone()),
-            (Ty::FloatLit, Ty::Float { .. }) => Some(arm_ty.clone()),
+            (Ty::Float { bits, unit: ua }, Ty::FloatLit { unit: ub }) if ua == ub => {
+                Some(Ty::Float {
+                    bits: *bits,
+                    unit: ua.clone(),
+                })
+            }
+            (Ty::Float { bits, unit }, Ty::IntLit) if unit.is_dimensionless() => Some(Ty::Float {
+                bits: *bits,
+                unit: unit.clone(),
+            }),
+            (Ty::FloatLit { unit: ua }, Ty::Float { bits, unit: ub }) if ua == ub => {
+                Some(Ty::Float {
+                    bits: *bits,
+                    unit: ub.clone(),
+                })
+            }
             (Ty::Optional(a), Ty::Optional(b)) => {
                 let inner = self.unify_arm_types(a, b, arm_expr)?;
                 Some(Ty::Optional(Box::new(inner)))
@@ -2673,7 +3235,7 @@ impl<'a> Checker<'a> {
         for arm in arms {
             ctx.scopes.push(BTreeMap::new());
             self.check_switch_pattern(ctx, &sty, &arm.pattern, arm.span);
-            let hint = if matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit) {
+            let hint = if matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit { .. }) {
                 expected
             } else {
                 Some(&unified)
@@ -2684,7 +3246,7 @@ impl<'a> Checker<'a> {
                 unified = next;
             } else {
                 self.err(
-                    "DK-E303",
+                    mismatch_code(&unified, &vty),
                     format!(
                         "`switch` arm type `{}` does not match expected type `{}`",
                         vty.display(),
@@ -2709,11 +3271,11 @@ impl<'a> Checker<'a> {
         }
 
         // Re-check earlier literal arms against final concrete unified type (e.g. `case true: 300; case false: u8_val;`).
-        if !matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit) {
+        if !matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit { .. }) {
             for (expr, ty) in &arm_results {
                 if !self.compatible_expr(&unified, ty, *expr) {
                     self.err(
-                        "DK-E303",
+                        mismatch_code(&unified, ty),
                         format!(
                             "`switch` arm value of type `{}` is incompatible with unified type `{}`",
                             ty.display(),
@@ -2742,7 +3304,7 @@ impl<'a> Checker<'a> {
                 | Ty::Enum(_)
                 | Ty::TextId
                 | Ty::IntLit
-                | Ty::FloatLit
+                | Ty::FloatLit { .. }
         )
     }
 
@@ -2845,7 +3407,7 @@ impl<'a> Checker<'a> {
                             }
                             if !self.compatible_expr(exp, &at, a) {
                                 self.err(
-                                    "DK-E303",
+                                    mismatch_code(exp, &at),
                                     format!(
                                         "argument {} of closure `{name}` expects `{}`, found `{}`",
                                         i + 1,
@@ -2910,7 +3472,7 @@ impl<'a> Checker<'a> {
                         }
                         if !self.compatible_expr(&sig.params[i].1, at, a) {
                             self.err_fix(
-                                "DK-E303",
+                                mismatch_code(&sig.params[i].1, at),
                                 format!(
                                     "argument {} (`{}`) of `{name}` expects `{}`, found `{}`",
                                     i + 1,
@@ -3267,16 +3829,15 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn implement_method_ret(&self, region: &str, method: &str) -> Option<Ty> {
-        for imp in &self.module.implements {
-            if imp.target_ty == region {
-                if let Some(m) = imp.methods.iter().find(|m| m.name == method) {
-                    // resolve without mut: reconstruct simply
-                    return Some(simple_type(&m.ret_ty));
-                }
-            }
-        }
-        None
+    fn implement_method_ret(&mut self, region: &str, method: &str) -> Option<Ty> {
+        let ret_ty = self
+            .module
+            .implements
+            .iter()
+            .filter(|imp| imp.target_ty == region)
+            .find_map(|imp| imp.methods.iter().find(|m| m.name == method))
+            .map(|m| m.ret_ty.clone())?;
+        Some(self.resolve_type(&ret_ty))
     }
 
     fn compatible(&self, expected: &Ty, found: &Ty) -> bool {
@@ -3291,7 +3852,8 @@ impl<'a> Checker<'a> {
             | (Ty::Enum(_), Ty::IntLit)
             | (Ty::TextId, Ty::IntLit)
             | (Ty::Id { .. }, Ty::IntLit) => true,
-            (Ty::Float { .. }, Ty::FloatLit | Ty::IntLit) => true,
+            (Ty::Float { unit: eu, .. }, Ty::FloatLit { unit: fu }) => eu == fu,
+            (Ty::Float { unit, .. }, Ty::IntLit) => unit.is_dimensionless(),
             (Ty::Optional(e), Ty::Optional(f)) => self.compatible(e, f),
             (Ty::Optional(e), f) => self.compatible(e, f),
             (Ty::Result { ok: eok, err: eerr }, Ty::Result { ok: fok, err: ferr }) => {
@@ -3531,7 +4093,13 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
             if *signed { "i" } else { "u" },
             bits
         ))),
-        Ty::Float { bits } => Some(simple(format!("f{bits}"))),
+        Ty::Float { bits, unit } => Some(TypeRef {
+            name: format!("f{bits}"),
+            unit: (!unit.is_dimensionless()).then(|| unit.display()),
+            optional: false,
+            error_ty: None,
+            span,
+        }),
         Ty::Str => Some(simple("str".into())),
         Ty::TextId => Some(simple("TextId".into())),
         Ty::Id { .. } => Some(simple("Id".into())),
@@ -3541,7 +4109,13 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
             let is_neg = integer_literal_value(module, expr).is_some_and(|v| v < 0);
             Some(simple(if is_neg { "i64" } else { "u64" }.into()))
         }
-        Ty::FloatLit => Some(simple("f32".into())),
+        Ty::FloatLit { unit } => Some(TypeRef {
+            name: "f32".into(),
+            unit: (!unit.is_dimensionless()).then(|| unit.display()),
+            optional: false,
+            error_ty: None,
+            span,
+        }),
         Ty::Optional(inner) => {
             if matches!(inner.as_ref(), Ty::Unknown) {
                 return None;
@@ -3663,6 +4237,7 @@ fn type_help(code: &str) -> &'static str {
         "DK-E307" => "implement every interface method with the declared signature",
         "DK-E308" => "use a field, column, or method that exists on the receiver",
         "DK-E309" => "move `break` or `continue` inside a loop",
+        "DK-E312" => "match physical unit dimensions or declare the unit",
         _ => "fix the type error at the caret",
     }
 }
@@ -3771,7 +4346,13 @@ fn default_literal(ty: &Ty) -> String {
     match ty {
         Ty::Bool => "false".into(),
         Ty::Str => "\"\"".into(),
-        Ty::Float { .. } | Ty::FloatLit => "0.0".into(),
+        Ty::Float { unit, .. } | Ty::FloatLit { unit } => {
+            if unit.is_dimensionless() {
+                "0.0".into()
+            } else {
+                format!("0.0f<{}>", unit.display())
+            }
+        }
         Ty::Optional(_) => "none".into(),
         Ty::Void => "".into(),
         _ => "0".into(),
@@ -3798,7 +4379,7 @@ fn is_printable_ty(ty: &Ty) -> bool {
             | Ty::Int { .. }
             | Ty::Float { .. }
             | Ty::IntLit
-            | Ty::FloatLit
+            | Ty::FloatLit { .. }
             | Ty::Unknown
     )
 }
@@ -3810,8 +4391,91 @@ fn is_integer_operand(ty: &Ty) -> bool {
 fn is_arithmetic_numeric(ty: &Ty) -> bool {
     matches!(
         ty,
-        Ty::Int { .. } | Ty::Float { .. } | Ty::IntLit | Ty::FloatLit | Ty::Unknown
+        Ty::Int { .. } | Ty::Float { .. } | Ty::IntLit | Ty::FloatLit { .. } | Ty::Unknown
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnitTok {
+    Ident(String),
+    Int(i32),
+    Star,
+    Slash,
+    Caret,
+    Minus,
+    LParen,
+    RParen,
+    Invalid,
+}
+
+fn tokenize_unit_expr(raw: &str) -> Vec<UnitTok> {
+    let mut out = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'*' => {
+                out.push(UnitTok::Star);
+                i += 1;
+            }
+            b'/' => {
+                out.push(UnitTok::Slash);
+                i += 1;
+            }
+            b'^' => {
+                out.push(UnitTok::Caret);
+                i += 1;
+            }
+            b'-' => {
+                out.push(UnitTok::Minus);
+                i += 1;
+            }
+            b'(' => {
+                out.push(UnitTok::LParen);
+                i += 1;
+            }
+            b')' => {
+                out.push(UnitTok::RParen);
+                i += 1;
+            }
+            b'0'..=b'9' => {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                match raw[start..i].parse::<i32>() {
+                    Ok(n) => out.push(UnitTok::Int(n)),
+                    Err(_) => out.push(UnitTok::Invalid),
+                }
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                out.push(UnitTok::Ident(raw[start..i].to_string()));
+            }
+            _ => {
+                out.push(UnitTok::Invalid);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn split_float_lit_unit(raw: &str) -> (&str, Option<&str>) {
+    if let Some(lt) = raw.find('<') {
+        if raw.ends_with('>') && lt + 1 < raw.len() - 1 {
+            return (&raw[..lt], Some(&raw[lt + 1..raw.len() - 1]));
+        }
+    }
+    (raw, None)
 }
 
 fn first_backtick(message: &str) -> Option<String> {
@@ -3869,36 +4533,6 @@ fn edit_distance(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut cur);
     }
     prev[b.len()]
-}
-
-fn simple_type(ty: &TypeRef) -> Ty {
-    let mut base = match ty.name.as_str() {
-        "void" => Ty::Void,
-        "bool" => Ty::Bool,
-        "u32" => Ty::Int {
-            signed: false,
-            bits: 32,
-        },
-        "u64" => Ty::Int {
-            signed: false,
-            bits: 64,
-        },
-        "i32" => Ty::Int {
-            signed: true,
-            bits: 32,
-        },
-        other => Ty::Region(other.to_string()),
-    };
-    if ty.optional {
-        base = Ty::Optional(Box::new(base));
-    }
-    if let Some(err) = &ty.error_ty {
-        base = Ty::Result {
-            ok: Box::new(base),
-            err: Box::new(simple_type(err)),
-        };
-    }
-    base
 }
 
 fn builtin_return(name: &str, argc: usize) -> Option<Ty> {
@@ -4582,6 +5216,119 @@ void Main() {
         assert!(
             e211 >= 1,
             "expected DK-E211 for duplicate closure parameter"
+        );
+    }
+
+    #[test]
+    fn dimensional_unit_algebra_verifies_exponents_and_rejects_mismatches() {
+        let ok_src = r#"namespace Ok.P16A;
+
+unit m;
+unit s;
+unit kg;
+unit mps = m / s;
+unit mps2 = m / s^2;
+unit Newton = kg * m / (s * s);
+unit Joule = Newton * m;
+unit Hz = 1 / s;
+
+struct Motion {
+    f32<m> Dist;
+    f32<mps> Vel;
+}
+
+f32<mps> Speed(f32<m> dist, f32<s> dt) {
+    return dist / dt;
+}
+
+f32<Joule> Work(f32<kg> mass, f32<mps2> accel, f32<m> dist) {
+    f32<Newton> force = mass * accel;
+    return force * dist;
+}
+
+void Main() {
+    f32<m> d = 100.0f<m>;
+    f32<s> t = 4.0f<s>;
+    f32<mps> v = Speed(d, t);
+    f32<m/s> vInline = d / t;
+    f32<m> traveled = v * t;
+    traveled += vInline * t;
+    traveled *= 2.0f;
+    f32 ratio = traveled / d;
+    f32<Hz> freq = 1.0f / t;
+    f32<Joule> energy = Work(2.0f<kg>, 9.8f<m/s^2>, d);
+    Motion mRec = { Dist = traveled, Vel = v };
+    bool cmp = traveled > d && v == vInline;
+    f32<m>? optD = none;
+    f32<m> resolved = optD ?? 0.0f<m>;
+    Print(ratio);
+    Print(freq);
+    Print(energy);
+    Print(mRec.Dist);
+    Print(cmp);
+    Print(resolved);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        crate::lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ok_p16a.dk"));
+
+        let bad_src = r#"namespace Bad.P16A;
+
+unit m;
+unit s;
+unit mps = m / s;
+unit CycA = CycB * m;
+unit CycB = CycA / m;
+
+struct Pos {
+    f32<m> X;
+}
+
+f32<m> BadRet(f32<mps> v) {
+    return v;
+}
+
+void TakeMeters(f32<m> x) {
+    Print(x);
+}
+
+void Main() {
+    f32<m> d = 10.0f<m>;
+    f32<s> t = 2.0f<s>;
+    f32<m> badInit = 5.0f;
+    f32<m> badAdd = d + t;
+    bool badCmp = d < t;
+    d *= t;
+    TakeMeters(t);
+    Pos p = { X = t };
+    f32<unknownUnit> u = 1.0f;
+    u32<m> intUnit = 1;
+    f32<m>? optM = none;
+    f32<m> badCoal = optM ?? 1.0f<s>;
+    Print(badInit);
+    Print(badAdd);
+    Print(badCmp);
+    Print(p.X);
+    Print(u);
+    Print(intUnit);
+    Print(badCoal);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        crate::lower_to_dir(&bad_mod, &mut bad_diags);
+        let e312 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E312")
+            .count();
+        assert!(
+            e312 >= 11,
+            "expected >= 11 DK-E312 unit diagnostics, got {}:\n{}",
+            e312,
+            bad_diags.to_human("bad_p16a.dk")
         );
     }
 }
