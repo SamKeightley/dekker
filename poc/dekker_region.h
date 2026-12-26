@@ -426,9 +426,9 @@ static inline bool dk_region_commit_slots(DkRegion *p, uint32_t target_slots) {
 
     /* Align commit count up to 64-slot boundary for clean SIMD vector chunks */
     uint32_t aligned_slots = p->capacity;
-    if ((size_t)target_slots <= SIZE_MAX - 63u) {
-        size_t aligned = dk_align_up((size_t)target_slots, 64u);
-        if (aligned < (size_t)p->capacity) aligned_slots = (uint32_t)aligned;
+    if (target_slots <= UINT32_MAX - 63u) {
+        uint32_t aligned = (target_slots + 63u) & ~63u;
+        if (aligned < p->capacity) aligned_slots = aligned;
     }
 
     for (uint32_t c = 0u; c < p->col_count; c++) {
