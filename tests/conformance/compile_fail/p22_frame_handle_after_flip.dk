@@ -1,0 +1,15 @@
+// EXPECT_ERROR: DK-E319
+namespace Test.P22FrameHandleAfterFlip;
+
+[Frame]
+region Scratch[64] {
+    u64 Temp;
+}
+
+void Main() {
+    using var scratch = Scratch.Init();
+    var stale = scratch.Spawn();
+    scratch[stale].Temp = 42;
+    scratch.FlipFrame();
+    Print(scratch[stale].Temp);
+}

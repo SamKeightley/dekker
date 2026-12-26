@@ -196,8 +196,18 @@ static inline DkReduceVal dk_reduce_combine_val(DkReduceElemKind kind, DkReduceO
 static inline void dk_reduce_word_range_worker(void *raw) {
     DkReduceWorkerArg *arg = (DkReduceWorkerArg *)raw;
     const DkRegion *p = arg->region;
+    const bool is_linear = (p->is_monotonic || p->is_frame || !p->liveness);
     for (uint32_t w = arg->word_lo; w < arg->word_hi; w++) {
-        uint64_t live = p->liveness[w];
+        uint64_t live = 0ULL;
+        if (is_linear) {
+            uint32_t base = w << 6;
+            if (base < p->live_count) {
+                uint32_t rem = p->live_count - base;
+                live = (rem >= 64u) ? ~0ULL : ((1ULL << rem) - 1ULL);
+            }
+        } else {
+            live = p->liveness[w];
+        }
         DkReduceVal acc = arg->identity;
         bool has_any = false;
         while (live) {

@@ -15,7 +15,7 @@ mod wire_emit;
 
 use dekker_dir::comptime::{evaluate_expr, ConstValue};
 use dekker_dir::refinement::unwrap_alias_type_ref;
-use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion};
+use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion, StackPromotionKind};
 use dekker_front::ast::{
     AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
     LambdaParam, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm,
@@ -92,6 +92,11 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("}\n\n");
 
     out.push_str("DK_MAYBE_UNUSED static inline bool dk_region_try_get_slot(const DkRegion *p, uint32_t slot, uint32_t *out_slot) {\n");
+    out.push_str("    if (p->is_monotonic || p->is_frame) {\n");
+    out.push_str("        if (slot >= p->live_count) { return false; }\n");
+    out.push_str("        *out_slot = slot;\n");
+    out.push_str("        return true;\n");
+    out.push_str("    }\n");
     out.push_str("    if (slot >= p->capacity) { return false; }\n");
     out.push_str("    uint64_t live_bit = (p->liveness[slot >> 6] >> (slot & 63u)) & 1ULL;\n");
     out.push_str("    if (!live_bit) { return false; }\n");
@@ -102,7 +107,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("DK_MAYBE_UNUSED static inline DkId dk_region_spawn_default(DkRegion *p) {\n");
     out.push_str("    DkId id = dk_region_spawn(p);\n");
     out.push_str("    if (id == DK_ID_NONE) { return DK_ID_NONE; }\n");
-    out.push_str("    uint32_t slot = dk_id_slot(id);\n");
+    out.push_str("    uint32_t slot = (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);\n");
     out.push_str("    for (uint32_t c = 0u; c < p->col_count; c++) {\n");
     out.push_str("        DkColMapping *col = &p->cols[c];\n");
     out.push_str("        uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;\n");
@@ -145,8 +150,33 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     emit_numeric_conversion_helpers(module, &mut out);
 
     // 4. Emit Region column enums, initializers, and per-column inline accessors
+    let mut stack_array_regions: BTreeSet<String> = BTreeSet::new();
+    let mut stack_dk_regions: BTreeSet<String> = BTreeSet::new();
+    for &stmt_id in dir.stack_promoted_locals.keys() {
+        if let Stmt::VarDecl { init, .. } = module.arena.stmt(stmt_id) {
+            if let Some(region_name) = match_region_init(*init, &module.arena, dir) {
+                let plane = &dir.regions[dir.region_index[&region_name]];
+                match effective_stack_promotion(stmt_id, plane, module, dir, options.library_mode) {
+                    Some(StackPromotionKind::StackArrays) => {
+                        stack_array_regions.insert(region_name);
+                    }
+                    Some(StackPromotionKind::StackDkRegion) => {
+                        stack_dk_regions.insert(region_name);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
     for plane in &dir.regions {
-        emit_region_defs(plane, module, options.library_mode, &mut out);
+        emit_region_defs(
+            plane,
+            module,
+            options.library_mode,
+            stack_array_regions.contains(&plane.name),
+            stack_dk_regions.contains(&plane.name),
+            &mut out,
+        );
     }
 
     // 5. Build function return-type lookup table for `?` and `is ok/err` lowering
@@ -268,7 +298,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
         let frozen_regions: BTreeSet<String> = dir
             .regions
             .iter()
-            .filter(|r| r.is_monotonic || dfn.is_destroy_free(&r.name))
+            .filter(|r| (r.is_monotonic && !r.is_frame) || dfn.is_destroy_free(&r.name))
             .map(|r| r.name.clone())
             .collect();
 
@@ -349,7 +379,10 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             let frozen_regions: BTreeSet<String> = dir
                 .regions
                 .iter()
-                .filter(|r| r.is_monotonic || dir.functions[main_idx].is_destroy_free(&r.name))
+                .filter(|r| {
+                    (r.is_monotonic && !r.is_frame)
+                        || dir.functions[main_idx].is_destroy_free(&r.name)
+                })
                 .map(|r| r.name.clone())
                 .collect();
             emit_concrete_fn(
@@ -2253,7 +2286,7 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
             if let Some((_, col)) = resolve_cursor_column(expr_id, ctx) {
                 return col.ty.optional;
             }
-            if let Some((plane, _, _, col_name)) = resolve_region_direct_index(expr_id, ctx) {
+            if let Some((plane, _, _, _, col_name)) = resolve_region_direct_index(expr_id, ctx) {
                 if let Some(col) = plane.columns.iter().find(|c| c.name == col_name) {
                     return col.ty.optional;
                 }
@@ -2345,8 +2378,45 @@ fn emit_result_def(ok_name: &str, err_name: &str, module: &Module, out: &mut Str
     let _ = writeln!(out, "}} {};\n", res_name);
 }
 
-fn emit_region_defs(plane: &DirRegion, module: &Module, library_mode: bool, out: &mut String) {
+fn region_is_pub(module: &Module, region_name: &str) -> bool {
+    module
+        .regions
+        .iter()
+        .any(|r| r.name == region_name && r.is_pub)
+}
+
+fn is_linear_region(reg: &DirRegion, module: &Module, library_mode: bool) -> bool {
+    reg.is_frame
+        || reg.is_explicit_monotonic
+        || (reg.is_inferred_monotonic && !(library_mode && region_is_pub(module, &reg.name)))
+}
+
+fn effective_stack_promotion(
+    stmt_id: StmtId,
+    plane: &DirRegion,
+    module: &Module,
+    dir: &DirModule,
+    library_mode: bool,
+) -> Option<StackPromotionKind> {
+    match dir.stack_promoted_locals.get(&stmt_id).copied()? {
+        StackPromotionKind::StackArrays if !is_linear_region(plane, module, library_mode) => {
+            Some(StackPromotionKind::StackDkRegion)
+        }
+        kind => Some(kind),
+    }
+}
+
+fn emit_region_defs(
+    plane: &DirRegion,
+    module: &Module,
+    library_mode: bool,
+    needs_stack_arrays: bool,
+    needs_stack_dk_region: bool,
+    out: &mut String,
+) {
     let upper = plane.name.to_ascii_uppercase();
+    let linear = is_linear_region(plane, module, library_mode);
+    let is_mono = linear && !plane.is_frame;
     let _ = writeln!(out, "/* Region {}[{}] */", plane.name, plane.capacity);
     out.push_str("enum {\n");
     for (i, col) in plane.columns.iter().enumerate() {
@@ -2388,12 +2458,179 @@ fn emit_region_defs(plane: &DirRegion, module: &Module, library_mode: bool, out:
         );
     }
     out.push_str("    };\n");
-    let _ = writeln!(
-        out,
-        "    return dk_region_init(p, {}u, specs, DK_{}_NCOLS, eager_commit);",
-        plane.capacity, upper
-    );
+    if plane.is_resizable {
+        let max_cap = plane.resizable_max_capacity.unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "    return dk_region_init_resizable(p, {}u, {}u, specs, DK_{}_NCOLS, eager_commit, {}, {});",
+            plane.capacity,
+            max_cap,
+            upper,
+            if is_mono { "true" } else { "false" },
+            if plane.is_frame { "true" } else { "false" },
+        );
+    } else if plane.is_frame {
+        let _ = writeln!(
+            out,
+            "    return dk_region_init_frame(p, {}u, specs, DK_{}_NCOLS, eager_commit);",
+            plane.capacity, upper
+        );
+    } else if linear {
+        let _ = writeln!(
+            out,
+            "    return dk_region_init_monotonic(p, {}u, specs, DK_{}_NCOLS, eager_commit);",
+            plane.capacity, upper
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "    return dk_region_init(p, {}u, specs, DK_{}_NCOLS, eager_commit);",
+            plane.capacity, upper
+        );
+    }
     out.push_str("}\n\n");
+
+    if needs_stack_dk_region {
+        let mut size_terms: Vec<String> = Vec::new();
+        let slot_count: u32 = if linear { plane.capacity } else { 64 };
+        if !linear {
+            size_terms.push("(4u * DK_COL_ALIGN + 64u * sizeof(uint16_t))".to_string());
+        }
+        for col in &plane.columns {
+            let cty = c_type_of(&col.ty, module);
+            let banks: u32 = if col.is_tmr { 3 } else { 1 };
+            size_terms.push(format!(
+                "((((size_t){}u * sizeof({})) + (DK_COL_ALIGN - 1u)) & ~(DK_COL_ALIGN - 1u)) * {}u",
+                slot_count, cty, banks
+            ));
+        }
+        let stack_bytes_expr = if size_terms.is_empty() {
+            "DK_COL_ALIGN".to_string()
+        } else {
+            size_terms.join(" + ")
+        };
+        let _ = writeln!(
+            out,
+            "#define DK_{}_STACK_BYTES ({})",
+            upper, stack_bytes_expr
+        );
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline bool dk_init_stack_{}(DkRegion *p, void *buf, size_t buf_len) {{",
+            plane.name
+        );
+        let _ = writeln!(out, "    const DkColSpec specs[DK_{}_NCOLS] = {{", upper);
+        for (i, col) in plane.columns.iter().enumerate() {
+            let flag = if col.is_tmr {
+                "DK_COL_TMR"
+            } else {
+                "DK_COL_NORMAL"
+            };
+            let comma = if i + 1 < plane.columns.len() { "," } else { "" };
+            let _ = writeln!(
+                out,
+                "        {{ sizeof({}), {} }}{}",
+                c_type_of(&col.ty, module),
+                flag,
+                comma
+            );
+        }
+        out.push_str("    };\n");
+        if linear {
+            let _ = writeln!(
+                out,
+                "    return dk_region_init_stack_linear(p, {}u, specs, DK_{}_NCOLS, buf, buf_len, {});",
+                plane.capacity,
+                upper,
+                if plane.is_frame { "true" } else { "false" }
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "    return dk_region_init_stack(p, {}u, specs, DK_{}_NCOLS, buf, buf_len);",
+                plane.capacity, upper
+            );
+        }
+        out.push_str("}\n\n");
+    }
+
+    if needs_stack_arrays {
+        let _ = writeln!(out, "typedef struct DkStack_{} {{", plane.name);
+        out.push_str("    uint32_t live_count;\n");
+        for col in &plane.columns {
+            if col.is_tmr {
+                let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
+                    "uint64_t"
+                } else {
+                    "uint32_t"
+                };
+                for suffix in ["a", "b", "c"] {
+                    let _ = writeln!(
+                        out,
+                        "    {} col_{}_{}[{}];",
+                        bank_ty, col.name, suffix, plane.capacity
+                    );
+                }
+            } else {
+                let cty = c_type_of(&col.ty, module);
+                let _ = writeln!(out, "    {} col_{}[{}];", cty, col.name, plane.capacity);
+            }
+        }
+        let _ = writeln!(out, "}} DkStack_{};\n", plane.name);
+
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline DkId dk_stack_{0}_spawn(DkStack_{0} *p) {{",
+            plane.name
+        );
+        let _ = writeln!(
+            out,
+            "    dk_assert(p->live_count < {}u, \"region capacity exhausted\");",
+            plane.capacity
+        );
+        out.push_str("    uint32_t slot = p->live_count++;\n");
+        out.push_str("    return dk_id_pack_monotonic(slot);\n");
+        out.push_str("}\n\n");
+
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline DkId dk_stack_{0}_spawn_default(DkStack_{0} *p) {{",
+            plane.name
+        );
+        let _ = writeln!(
+            out,
+            "    dk_assert(p->live_count < {}u, \"region capacity exhausted\");",
+            plane.capacity
+        );
+        out.push_str("    uint32_t slot = p->live_count++;\n");
+        for col in &plane.columns {
+            if col.is_tmr {
+                for suffix in ["a", "b", "c"] {
+                    let _ = writeln!(out, "    p->col_{}_{}[slot] = 0u;", col.name, suffix);
+                }
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    memset(&p->col_{0}[slot], 0, sizeof(p->col_{0}[slot]));",
+                    col.name
+                );
+            }
+        }
+        out.push_str("    return dk_id_pack_monotonic(slot);\n");
+        out.push_str("}\n\n");
+
+        if plane.is_variant {
+            let _ = writeln!(
+                out,
+                "DK_MAYBE_UNUSED static inline DkId dk_stack_{0}_spawn_case(DkStack_{0} *p, {0}Tag tag) {{",
+                plane.name
+            );
+            let _ = writeln!(out, "    DkId id = dk_stack_{}_spawn(p);", plane.name);
+            out.push_str("    p->col_Tag[dk_id_slot_monotonic(id)] = tag;\n");
+            out.push_str("    return id;\n");
+            out.push_str("}\n\n");
+        }
+    }
 
     // Emit zero-overhead static inline per-column accessors for verified `TryGet` cursors
     for col in &plane.columns {
@@ -2540,12 +2777,24 @@ fn emit_region_defs(plane: &DirRegion, module: &Module, library_mode: bool, out:
             "{} dk_{}_spawn_case(DkRegion * restrict p, {}Tag tag) {{",
             spawn_linkage, plane.name, plane.name
         );
-        out.push_str("    DkId id = dk_region_spawn(p);\n");
+        let spawn_fn = if plane.is_frame {
+            "dk_region_frame_spawn"
+        } else if linear {
+            "dk_region_spawn_monotonic"
+        } else {
+            "dk_region_spawn"
+        };
+        let slot_fn = if linear {
+            "dk_id_slot_monotonic"
+        } else {
+            "dk_id_slot"
+        };
+        let _ = writeln!(out, "    DkId id = {}(p);", spawn_fn);
         out.push_str("    if (id != DK_ID_NONE) {\n");
         let _ = writeln!(
             out,
-            "        dk_{}_set_Tag(p, dk_id_slot(id), tag);",
-            plane.name
+            "        dk_{}_set_Tag(p, {}(id), tag);",
+            plane.name, slot_fn
         );
         out.push_str("    }\n");
         out.push_str("    return id;\n");
@@ -2560,6 +2809,7 @@ struct CursorBinding<'a> {
     slot_var: String,
     hoisted_foreach: bool,
     hoisted_cols: BTreeSet<String>,
+    stack_array_access: Option<String>,
 }
 
 #[derive(Clone)]
@@ -2577,6 +2827,12 @@ struct FnGenCtx<'a> {
     fn_ret_types: &'a BTreeMap<String, &'a TypeRef>,
     /// Variable name -> (DirRegion, is_pointer)
     region_vars: BTreeMap<String, (&'a DirRegion, bool)>,
+    /// Stack-array promoted local regions (`var_name -> region_name`, lowered to `DkStack_<Reg>`)
+    stack_array_vars: BTreeMap<String, String>,
+    /// Handle variable name -> target region name (used for linear vs epoch-tracked `.Slot`)
+    handle_var_regions: BTreeMap<String, String>,
+    /// Whether codegen is emitting C ABI library mode (`--emit=c-lib`)
+    library_mode: bool,
     /// `Text` pool variable name -> is_pointer
     text_vars: BTreeMap<String, bool>,
     /// `Arena` scratch variable name -> is_pointer
@@ -2645,6 +2901,18 @@ impl<'a> FnGenCtx<'a> {
                 format!("&{}", var_name)
             };
             (pl, expr)
+        })
+    }
+
+    fn stack_array_access(&self, var_name: &str) -> Option<String> {
+        if !self.stack_array_vars.contains_key(var_name) {
+            return None;
+        }
+        let is_ptr = self.region_vars.get(var_name).is_some_and(|&(_, p)| p);
+        Some(if is_ptr {
+            format!("{}->", var_name)
+        } else {
+            format!("{}.", var_name)
         })
     }
 
@@ -2945,6 +3213,8 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     let cursors_mark = ctx.cursors.clone();
     let verified_mark = ctx.verified_handles.clone();
     let region_vars_mark = ctx.region_vars.clone();
+    let stack_array_vars_mark = ctx.stack_array_vars.clone();
+    let handle_var_regions_mark = ctx.handle_var_regions.clone();
     let text_vars_mark = ctx.text_vars.clone();
     let arena_vars_mark = ctx.arena_vars.clone();
     let hoisted_mark = ctx.hoisted_exprs.clone();
@@ -2963,6 +3233,8 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     ctx.cursors = cursors_mark;
     ctx.verified_handles = verified_mark;
     ctx.region_vars = region_vars_mark;
+    ctx.stack_array_vars = stack_array_vars_mark;
+    ctx.handle_var_regions = handle_var_regions_mark;
     ctx.text_vars = text_vars_mark;
     ctx.arena_vars = arena_vars_mark;
     ctx.hoisted_exprs = hoisted_mark;
@@ -3097,12 +3369,21 @@ fn emit_implement_method(
     if let FnBody::Block(stmts) = &method.body {
         collect_reassigned_vars(stmts, &module.arena, dir, &mut reassigned_vars);
     }
+    let mut handle_var_regions: BTreeMap<String, String> = BTreeMap::new();
+    for param in &method.params {
+        if let Some(reg) = type_ref_handle_region(&param.ty) {
+            handle_var_regions.insert(param.name.clone(), reg.to_string());
+        }
+    }
     let mut ctx = FnGenCtx {
         module,
         dir,
         ret_ty: method.ret_ty.clone(),
         fn_ret_types,
         region_vars,
+        stack_array_vars: BTreeMap::new(),
+        handle_var_regions,
+        library_mode: options.library_mode,
         text_vars,
         arena_vars,
         scope_cleanups: Vec::new(),
@@ -3237,12 +3518,21 @@ fn emit_pipeline_fn(
         error_ty: None,
         span: p_ast.span,
     };
+    let mut handle_var_regions: BTreeMap<String, String> = BTreeMap::new();
+    for param in &p_ast.params {
+        if let Some(reg) = type_ref_handle_region(&param.ty) {
+            handle_var_regions.insert(param.name.clone(), reg.to_string());
+        }
+    }
     let mut ctx = FnGenCtx {
         module,
         dir,
         ret_ty: void_ty,
         fn_ret_types,
         region_vars,
+        stack_array_vars: BTreeMap::new(),
+        handle_var_regions,
+        library_mode: options.library_mode,
         text_vars,
         arena_vars,
         scope_cleanups: Vec::new(),
@@ -3386,12 +3676,22 @@ fn emit_concrete_fn(
     if let FnBody::Block(stmts) = &f.body {
         collect_reassigned_vars(stmts, &module.arena, dir, &mut reassigned_vars);
     }
+    let mut handle_var_regions: BTreeMap<String, String> = BTreeMap::new();
+    for param in &f.params {
+        if let Some(reg) = type_ref_handle_region(&param.ty) {
+            let resolved = type_subst.get(reg).map_or(reg, String::as_str);
+            handle_var_regions.insert(param.name.clone(), resolved.to_string());
+        }
+    }
     let mut ctx = FnGenCtx {
         module,
         dir,
         ret_ty: f.ret_ty.clone(),
         fn_ret_types,
         region_vars,
+        stack_array_vars: BTreeMap::new(),
+        handle_var_regions,
+        library_mode: options.library_mode,
         text_vars,
         arena_vars,
         scope_cleanups: Vec::new(),
@@ -3769,10 +4069,16 @@ fn collect_par_captures(
             continue;
         }
         let is_const = ctx.const_regions.contains(name);
-        let ty = if is_const {
-            "const DkRegion * restrict"
+        let ty = if let Some(reg_name) = ctx.stack_array_vars.get(name) {
+            if is_const {
+                format!("const DkStack_{} * restrict", reg_name)
+            } else {
+                format!("DkStack_{} * restrict", reg_name)
+            }
+        } else if is_const {
+            "const DkRegion * restrict".to_string()
         } else {
-            "DkRegion * restrict"
+            "DkRegion * restrict".to_string()
         };
         let fill = if is_ptr {
             name.clone()
@@ -3960,6 +4266,11 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         if let Some(stripped) = binding.region_ptr_expr.strip_prefix('&') {
             binding.region_ptr_expr = stripped.to_string();
         }
+        if let Some(ref mut sa) = binding.stack_array_access {
+            if let Some(base) = sa.strip_suffix('.') {
+                *sa = format!("{}->", base);
+            }
+        }
     }
     FnGenCtx {
         module: ctx.module,
@@ -3967,6 +4278,9 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         ret_ty: ctx.ret_ty.clone(),
         fn_ret_types: ctx.fn_ret_types,
         region_vars,
+        stack_array_vars: ctx.stack_array_vars.clone(),
+        handle_var_regions: ctx.handle_var_regions.clone(),
+        library_mode: ctx.library_mode,
         text_vars,
         arena_vars,
         scope_cleanups: Vec::new(),
@@ -4310,6 +4624,7 @@ fn emit_parallel_foreach(
             slot_var: "dk_idx".to_string(),
             hoisted_foreach: true,
             hoisted_cols: used_cols.clone(),
+            stack_array_access: None,
         },
     );
     helper_ctx
@@ -4328,6 +4643,7 @@ fn emit_parallel_foreach(
     emit_par_cap_typedef(&struct_name, &fields, &mut ctx.par_types);
     let _ = writeln!(ctx.par_protos, "static void {}(void *dk_arg);", helper_name);
 
+    let linear = is_linear_region(plane, ctx.module, ctx.library_mode);
     let mut helper_body = String::new();
     let _ = writeln!(helper_body, "static void {}(void *dk_arg) {{", helper_name);
     let locals_pos = helper_body.len();
@@ -4343,12 +4659,14 @@ fn emit_parallel_foreach(
         helper_body,
         "    for (dk_idx = dk_lo; dk_idx < dk_hi; dk_idx++) {{"
     );
-    let _ = writeln!(
-        helper_body,
-        "        uint64_t dk_live = (({}->liveness[dk_idx >> 6] >> (dk_idx & 63u)) & 1ULL);",
-        plane_ptr
-    );
-    let _ = writeln!(helper_body, "        if (dk_live == 0ULL) {{ continue; }}");
+    if !linear {
+        let _ = writeln!(
+            helper_body,
+            "        uint64_t dk_live = (({}->liveness[dk_idx >> 6] >> (dk_idx & 63u)) & 1ULL);",
+            plane_ptr
+        );
+        let _ = writeln!(helper_body, "        if (dk_live == 0ULL) {{ continue; }}");
+    }
     for &s in body {
         emit_stmt(s, &mut helper_ctx, "        ", &mut helper_body);
     }
@@ -4364,16 +4682,24 @@ fn emit_parallel_foreach(
     );
     let _ = writeln!(out, "{}{{", indent);
     let inner = format!("{}    ", indent);
-    let _ = writeln!(
-        out,
-        "{}uint64_t dk_pfor_end = (uint64_t){}->high_water_word * 64u;",
-        inner, region_ptr_expr
-    );
-    let _ = writeln!(
-        out,
-        "{}if (dk_pfor_end > {}->capacity) {{ dk_pfor_end = {}->capacity; }}",
-        inner, region_ptr_expr, region_ptr_expr
-    );
+    if linear {
+        let _ = writeln!(
+            out,
+            "{}uint64_t dk_pfor_end = (uint64_t){}->live_count;",
+            inner, region_ptr_expr
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{}uint64_t dk_pfor_end = (uint64_t){}->high_water_word * 64u;",
+            inner, region_ptr_expr
+        );
+        let _ = writeln!(
+            out,
+            "{}if (dk_pfor_end > {}->capacity) {{ dk_pfor_end = {}->capacity; }}",
+            inner, region_ptr_expr, region_ptr_expr
+        );
+    }
     let _ = writeln!(
         out,
         "{}uint32_t dk_pfor_slots = (uint32_t)dk_pfor_end;",
@@ -4509,15 +4835,46 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             if let Some(region_name) = match_region_init(init, arena, dir) {
                 let p_idx = dir.region_index[&region_name];
                 let plane = &dir.regions[p_idx];
-                let _ = writeln!(out, "{}DkRegion {};", indent, vname);
-                let _ = writeln!(
-                    out,
-                    "{}dk_assert(dk_init_{}(&{}, false), \"{}.Init()\");",
-                    indent, plane.name, vname, plane.name
-                );
-                ctx.region_vars.insert(vname.clone(), (plane, false));
-                if is_using {
-                    ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
+                match effective_stack_promotion(stmt_id, plane, module, dir, ctx.library_mode) {
+                    Some(StackPromotionKind::StackArrays) => {
+                        let _ =
+                            writeln!(out, "{}DkStack_{} {} = {{ 0 }};", indent, plane.name, vname);
+                        ctx.region_vars.insert(vname.clone(), (plane, false));
+                        ctx.stack_array_vars.insert(vname, plane.name.clone());
+                    }
+                    Some(StackPromotionKind::StackDkRegion) => {
+                        let upper = plane.name.to_ascii_uppercase();
+                        let buf_name = format!("dk_sbuf_{}", vname);
+                        let _ = writeln!(
+                            out,
+                            "{}DK_ALIGNAS(64) uint8_t {}[DK_{}_STACK_BYTES];",
+                            indent, buf_name, upper
+                        );
+                        let _ = writeln!(out, "{}DkRegion {};", indent, vname);
+                        let _ = writeln!(
+                            out,
+                            "{}dk_assert(dk_init_stack_{}(&{}, {}, sizeof({})), \"{}.Init()\");",
+                            indent, plane.name, vname, buf_name, buf_name, plane.name
+                        );
+                        ctx.region_vars.insert(vname.clone(), (plane, false));
+                        ctx.stack_array_vars.remove(&vname);
+                        if is_using {
+                            ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
+                        }
+                    }
+                    None => {
+                        let _ = writeln!(out, "{}DkRegion {};", indent, vname);
+                        let _ = writeln!(
+                            out,
+                            "{}dk_assert(dk_init_{}(&{}, false), \"{}.Init()\");",
+                            indent, plane.name, vname, plane.name
+                        );
+                        ctx.region_vars.insert(vname.clone(), (plane, false));
+                        ctx.stack_array_vars.remove(&vname);
+                        if is_using {
+                            ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
+                        }
+                    }
                 }
                 return;
             }
@@ -4603,6 +4960,17 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
             ctx.var_c_types.insert(vname.clone(), cty.clone());
             ctx.ref_vars.remove(&vname);
+            ctx.stack_array_vars.remove(&vname);
+            if let Some(reg_name) = expected_ty
+                .as_ref()
+                .and_then(type_ref_handle_region)
+                .map(str::to_string)
+                .or_else(|| handle_expr_region_name(init, ctx))
+            {
+                ctx.handle_var_regions.insert(vname.clone(), reg_name);
+            } else {
+                ctx.handle_var_regions.remove(&vname);
+            }
             if let Some(ref ety) = expected_ty {
                 if ety.name == "fn" {
                     ctx.fn_vars.insert(vname.clone(), ety.clone());
@@ -4629,7 +4997,18 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             if let Some((cursor, col)) = resolve_cursor_column(target, ctx) {
                 let rhs_c = emit_expr_as(value, &col.ty, ctx);
                 let dest_ty = c_scalar_type(&col.ty.name, Some(ctx.module));
-                if cursor.hoisted_foreach {
+                if let Some(ref sa_prefix) = cursor.stack_array_access {
+                    emit_stack_array_col_write(
+                        sa_prefix,
+                        col,
+                        &cursor.slot_var,
+                        op,
+                        &rhs_c,
+                        &dest_ty,
+                        indent,
+                        out,
+                    );
+                } else if cursor.hoisted_foreach {
                     if col.is_tmr {
                         let lhs_read = emit_hoisted_col_read(col, &cursor.slot_var);
                         let combined = apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty);
@@ -4673,7 +5052,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
-            if let Some((plane, region_ptr_expr, id_expr, col_name)) =
+            if let Some((plane, region_var, region_ptr_expr, id_expr, col_name)) =
                 resolve_region_direct_index(target, ctx)
             {
                 if let Some(col) = plane.columns.iter().find(|c| c.name == col_name) {
@@ -4681,18 +5060,42 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     let id_c = emit_expr(id_expr, ctx);
                     let rhs_c = emit_expr_as(value, &col.ty, ctx);
                     let dest_ty = c_scalar_type(&col.ty.name, Some(ctx.module));
+                    if let Some(sa_prefix) = ctx.stack_array_access(&region_var) {
+                        if matches!(op, AssignOp::Assign) {
+                            let slot_expr = format!("dk_id_slot_monotonic({})", id_c);
+                            emit_stack_array_col_write(
+                                &sa_prefix, col, &slot_expr, op, &rhs_c, &dest_ty, indent, out,
+                            );
+                        } else {
+                            let idx_tmp = ctx.next_tmp("idx");
+                            let _ = writeln!(
+                                out,
+                                "{}uint32_t {} = dk_id_slot_monotonic({});",
+                                indent, idx_tmp, id_c
+                            );
+                            emit_stack_array_col_write(
+                                &sa_prefix, col, &idx_tmp, op, &rhs_c, &dest_ty, indent, out,
+                            );
+                        }
+                        return;
+                    }
+                    let slot_fn = if is_linear_region(plane, ctx.module, ctx.library_mode) {
+                        "dk_id_slot_monotonic"
+                    } else {
+                        "dk_id_slot"
+                    };
                     if matches!(op, AssignOp::Assign) {
                         let _ = writeln!(
                             out,
-                            "{}dk_{}_set_{}({}, dk_id_slot({}), {});",
-                            indent, plane.name, col.name, region_ptr_expr, id_c, rhs_c
+                            "{}dk_{}_set_{}({}, {}({}), {});",
+                            indent, plane.name, col.name, region_ptr_expr, slot_fn, id_c, rhs_c
                         );
                     } else {
                         let idx_tmp = ctx.next_tmp("idx");
                         let _ = writeln!(
                             out,
-                            "{}uint32_t {} = dk_id_slot({});",
-                            indent, idx_tmp, id_c
+                            "{}uint32_t {} = {}({});",
+                            indent, idx_tmp, slot_fn, id_c
                         );
                         let cur_val = format!(
                             "dk_{}_get_{}({}, {})",
@@ -4810,6 +5213,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             if let Some((pl_var, id_expr, out_var, negated, is_index)) = match_try_get(cond, arena)
             {
                 if let Some((plane, region_ptr_expr)) = ctx.region_ptr_expr(&pl_var) {
+                    let sa_access = ctx.stack_array_access(&pl_var);
+                    let linear = sa_access.is_some()
+                        || is_linear_region(plane, ctx.module, ctx.library_mode);
                     let slot_var = format!("dk_slot_{}", out_var);
                     let handle_key = if !is_index && ctx.frozen_regions.contains(&plane.name) {
                         if let Expr::Ident(id_sym) = arena.expr(id_expr) {
@@ -4839,6 +5245,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                     slot_var: slot_var.clone(),
                                     hoisted_foreach: false,
                                     hoisted_cols: BTreeSet::new(),
+                                    stack_array_access: sa_access,
                                 };
                                 let _ = writeln!(
                                     out,
@@ -4859,6 +5266,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                     slot_var: slot_var.clone(),
                                     hoisted_foreach: false,
                                     hoisted_cols: BTreeSet::new(),
+                                    stack_array_access: sa_access,
                                 };
                                 let _ = writeln!(
                                     out,
@@ -4884,22 +5292,133 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         }
                     }
 
+                    // ProvenId<R> elision in frozen scopes: zero dk_region_try_get
+                    if !is_index
+                        && expr_is_non_optional_proven_id(id_expr, ctx)
+                        && ctx.frozen_regions.contains(&plane.name)
+                        && else_body.is_empty()
+                        && (!negated || stmt_body_exits(&then_body, arena, dir))
+                    {
+                        hoist_switch_exprs(id_expr, None, ctx, indent, out);
+                        let id_c = emit_expr(id_expr, ctx);
+                        let slot_fn = if linear {
+                            "dk_id_slot_monotonic"
+                        } else {
+                            "dk_id_slot"
+                        };
+                        let binding = CursorBinding {
+                            plane,
+                            region_ptr_expr,
+                            slot_var: slot_var.clone(),
+                            hoisted_foreach: false,
+                            hoisted_cols: BTreeSet::new(),
+                            stack_array_access: sa_access,
+                        };
+                        if negated {
+                            let _ = writeln!(
+                                out,
+                                "{}/* [dekker-dir] static epoch guard elided: ProvenId<{}> */",
+                                indent, plane.name
+                            );
+                            let _ = writeln!(
+                                out,
+                                "{}DK_MAYBE_UNUSED uint32_t {} = {}({});",
+                                indent, slot_var, slot_fn, id_c
+                            );
+                            ctx.cursors.insert(out_var, binding);
+                            if let Some(key) = handle_key {
+                                ctx.verified_handles.insert(key, slot_var);
+                            }
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "{}{{ /* [dekker-dir] static epoch check elided: ProvenId<{}> */",
+                                indent, plane.name
+                            );
+                            let inner = format!("{}    ", indent);
+                            let _ = writeln!(
+                                out,
+                                "{}DK_MAYBE_UNUSED uint32_t {} = {}({});",
+                                inner, slot_var, slot_fn, id_c
+                            );
+                            let prev = ctx.cursors.insert(out_var.clone(), binding);
+                            emit_scoped_stmts(&then_body, ctx, &inner, out);
+                            if let Some(old) = prev {
+                                ctx.cursors.insert(out_var, old);
+                            } else {
+                                ctx.cursors.remove(&out_var);
+                            }
+                            let _ = writeln!(out, "{}}}", indent);
+                        }
+                        return;
+                    }
+
                     hoist_switch_exprs(id_expr, None, ctx, indent, out);
                     let id_c = emit_expr(id_expr, ctx);
-                    let _ = writeln!(out, "{}uint32_t {} = 0u;", indent, slot_var);
                     let bang = if negated { "!" } else { "" };
-                    if is_index {
-                        let _ = writeln!(
-                            out,
-                            "{}if ({}dk_region_try_get_slot({}, (uint32_t)({}), &{})) {{",
-                            indent, bang, region_ptr_expr, id_c, slot_var
-                        );
+                    if let Some(ref sa_prefix) = sa_access {
+                        if is_index {
+                            let _ = writeln!(
+                                out,
+                                "{}DK_MAYBE_UNUSED uint32_t {} = (uint32_t)({});",
+                                indent, slot_var, id_c
+                            );
+                            if negated {
+                                let _ = writeln!(
+                                    out,
+                                    "{}if (!({} < {}live_count)) {{",
+                                    indent, slot_var, sa_prefix
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "{}if ({} < {}live_count) {{",
+                                    indent, slot_var, sa_prefix
+                                );
+                            }
+                        } else {
+                            let tid = ctx.next_tmp("tid");
+                            let _ = writeln!(out, "{}DkId {} = {};", indent, tid, id_c);
+                            let _ = writeln!(
+                                out,
+                                "{}DK_MAYBE_UNUSED uint32_t {} = ({} != DK_ID_NONE) ? dk_id_slot_monotonic({}) : 0u;",
+                                indent, slot_var, tid, tid
+                            );
+                            if negated {
+                                let _ = writeln!(
+                                    out,
+                                    "{}if (!({} != DK_ID_NONE && {} < {}live_count)) {{",
+                                    indent, tid, slot_var, sa_prefix
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "{}if ({} != DK_ID_NONE && {} < {}live_count) {{",
+                                    indent, tid, slot_var, sa_prefix
+                                );
+                            }
+                        }
                     } else {
-                        let _ = writeln!(
-                            out,
-                            "{}if ({}dk_region_try_get({}, {}, &{})) {{",
-                            indent, bang, region_ptr_expr, id_c, slot_var
-                        );
+                        let _ = writeln!(out, "{}uint32_t {} = 0u;", indent, slot_var);
+                        if is_index {
+                            let _ = writeln!(
+                                out,
+                                "{}if ({}dk_region_try_get_slot({}, (uint32_t)({}), &{})) {{",
+                                indent, bang, region_ptr_expr, id_c, slot_var
+                            );
+                        } else if linear {
+                            let _ = writeln!(
+                                out,
+                                "{}if ({}dk_region_try_get_monotonic({}, {}, &{})) {{",
+                                indent, bang, region_ptr_expr, id_c, slot_var
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "{}if ({}dk_region_try_get({}, {}, &{})) {{",
+                                indent, bang, region_ptr_expr, id_c, slot_var
+                            );
+                        }
                     }
                     let binding = CursorBinding {
                         plane,
@@ -4907,6 +5426,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         slot_var: slot_var.clone(),
                         hoisted_foreach: false,
                         hoisted_cols: BTreeSet::new(),
+                        stack_array_access: sa_access,
                     };
                     let inner = format!("{}    ", indent);
                     if negated {
@@ -5038,6 +5558,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             // Case 1: `with (var e = r.Get(id))` where `r` is a region variable
             if let Some((r_var, id_expr)) = match_region_get(init, arena) {
                 if let Some((plane, region_ptr_expr)) = ctx.region_ptr_expr(&r_var) {
+                    let sa_access = ctx.stack_array_access(&r_var);
+                    let linear = sa_access.is_some()
+                        || is_linear_region(plane, ctx.module, ctx.library_mode);
                     hoist_switch_exprs(id_expr, None, ctx, indent, out);
                     let handle_key = if ctx.frozen_regions.contains(&plane.name) {
                         if let Expr::Ident(id_sym) =
@@ -5066,6 +5589,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                     slot_var: slot_var.clone(),
                                     hoisted_foreach: false,
                                     hoisted_cols: BTreeSet::new(),
+                                    stack_array_access: sa_access,
                                 };
                                 let _ = writeln!(
                                     out,
@@ -5091,23 +5615,85 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         }
                     }
 
+                    if expr_is_non_optional_proven_id(id_expr, ctx)
+                        && ctx.frozen_regions.contains(&plane.name)
+                        && else_body.is_empty()
+                    {
+                        let slot_var = ctx.next_tmp(&format!("slot_{}", vname));
+                        let id_c = emit_expr(id_expr, ctx);
+                        let slot_fn = if linear {
+                            "dk_id_slot_monotonic"
+                        } else {
+                            "dk_id_slot"
+                        };
+                        let binding = CursorBinding {
+                            plane,
+                            region_ptr_expr,
+                            slot_var: slot_var.clone(),
+                            hoisted_foreach: false,
+                            hoisted_cols: BTreeSet::new(),
+                            stack_array_access: sa_access,
+                        };
+                        let _ = writeln!(
+                            out,
+                            "{}{{ /* [dekker-dir] static epoch check elided: ProvenId<{}> */",
+                            indent, plane.name
+                        );
+                        let inner = format!("{}    ", indent);
+                        let _ = writeln!(
+                            out,
+                            "{}DK_MAYBE_UNUSED uint32_t {} = {}({});",
+                            inner, slot_var, slot_fn, id_c
+                        );
+                        let prev = ctx.cursors.insert(vname.clone(), binding);
+                        emit_scoped_stmts(&body, ctx, &inner, out);
+                        if let Some(old) = prev {
+                            ctx.cursors.insert(vname, old);
+                        } else {
+                            ctx.cursors.remove(&vname);
+                        }
+                        let _ = writeln!(out, "{}}}", indent);
+                        return;
+                    }
+
                     let slot_var = ctx.next_tmp(&format!("slot_{}", vname));
                     let id_c = emit_expr(id_expr, ctx);
                     let _ = writeln!(out, "{}{{", indent);
                     let blk = format!("{}    ", indent);
                     let inner = format!("{}    ", blk);
-                    let _ = writeln!(out, "{}uint32_t {} = 0u;", blk, slot_var);
-                    let _ = writeln!(
-                        out,
-                        "{}if (dk_region_try_get({}, {}, &{})) {{",
-                        blk, region_ptr_expr, id_c, slot_var
-                    );
+                    if let Some(ref sa_prefix) = sa_access {
+                        let tid = ctx.next_tmp("tid");
+                        let _ = writeln!(out, "{}DkId {} = {};", blk, tid, id_c);
+                        let _ = writeln!(
+                            out,
+                            "{}DK_MAYBE_UNUSED uint32_t {} = ({} != DK_ID_NONE) ? dk_id_slot_monotonic({}) : 0u;",
+                            blk, slot_var, tid, tid
+                        );
+                        let _ = writeln!(
+                            out,
+                            "{}if ({} != DK_ID_NONE && {} < {}live_count) {{",
+                            blk, tid, slot_var, sa_prefix
+                        );
+                    } else {
+                        let _ = writeln!(out, "{}uint32_t {} = 0u;", blk, slot_var);
+                        let try_get_fn = if linear {
+                            "dk_region_try_get_monotonic"
+                        } else {
+                            "dk_region_try_get"
+                        };
+                        let _ = writeln!(
+                            out,
+                            "{}if ({}({}, {}, &{})) {{",
+                            blk, try_get_fn, region_ptr_expr, id_c, slot_var
+                        );
+                    }
                     let binding = CursorBinding {
                         plane,
                         region_ptr_expr,
                         slot_var: slot_var.clone(),
                         hoisted_foreach: false,
                         hoisted_cols: BTreeSet::new(),
+                        stack_array_access: sa_access,
                     };
                     let prev_vh = handle_key
                         .as_ref()
@@ -5421,10 +6007,46 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             };
 
+            if let Some(sa_prefix) = ctx.stack_array_access(&region_param_name) {
+                let idx_var = ctx.next_tmp("sidx");
+                let binding = CursorBinding {
+                    plane,
+                    region_ptr_expr: region_ptr_expr.clone(),
+                    slot_var: idx_var.clone(),
+                    hoisted_foreach: false,
+                    hoisted_cols: BTreeSet::new(),
+                    stack_array_access: Some(sa_prefix.clone()),
+                };
+                let prev = ctx.cursors.insert(var_name.clone(), binding);
+                let _ = writeln!(out, "{}{{", indent);
+                let blk_indent = format!("{}    ", indent);
+                let _ = writeln!(
+                    out,
+                    "{0}for (uint32_t {1} = 0u; {1} < {2}live_count; {1}++) {{",
+                    blk_indent, idx_var, sa_prefix
+                );
+                let inner_indent = format!("{}    ", blk_indent);
+                let loop_mark = ctx.scope_mark();
+                ctx.loop_marks.push(loop_mark);
+                emit_scoped_stmts(&body, ctx, &inner_indent, out);
+                ctx.loop_marks.pop();
+                let _ = writeln!(out, "{}}}", blk_indent);
+                let _ = writeln!(out, "{}}}", indent);
+                if let Some(old) = prev {
+                    ctx.cursors.insert(var_name, old);
+                } else {
+                    ctx.cursors.remove(&var_name);
+                }
+                return;
+            }
+
+            let linear = is_linear_region(plane, ctx.module, ctx.library_mode);
             let upper = plane.name.to_ascii_uppercase();
             let region_is_const = ctx.const_regions.contains(&region_param_name);
             let mut used_cols = BTreeSet::new();
             collect_referenced_cols_stmts(&body, arena, &var_name, &mut used_cols);
+            let _ = writeln!(out, "{}{{", indent);
+            let blk_indent = format!("{}    ", indent);
             for col in &plane.columns {
                 if !used_cols.contains(&col.name) {
                     continue;
@@ -5441,13 +6063,13 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                             let _ = writeln!(
                                 out,
                                 "{}const {} * restrict col_{}_{} = (const {} *)dk_region_tmr_bank({}, DK_{}_COL_{}, {}u);",
-                                indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
+                                blk_indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
                             );
                         } else {
                             let _ = writeln!(
                                 out,
                                 "{}{} * restrict col_{}_{} = ({} *)dk_region_tmr_bank({}, DK_{}_COL_{}, {}u);",
-                                indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
+                                blk_indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
                             );
                         }
                     }
@@ -5457,24 +6079,34 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         let _ = writeln!(
                             out,
                             "{}const {} * restrict col_{} = (const {} *)dk_region_col_ptr({}, DK_{}_COL_{});",
-                            indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
+                            blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
                         );
                     } else {
                         let _ = writeln!(
                             out,
                             "{}{} * restrict col_{} = ({} *)dk_region_col_ptr({}, DK_{}_COL_{});",
-                            indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
+                            blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
                         );
                     }
                 }
             }
 
+            let linear_idx_var = if linear {
+                if ctx.cursors.values().any(|c| c.slot_var == "dk_idx") {
+                    ctx.next_tmp("idx")
+                } else {
+                    "dk_idx".to_string()
+                }
+            } else {
+                "dk_idx".to_string()
+            };
             let binding = CursorBinding {
                 plane,
                 region_ptr_expr: region_ptr_expr.clone(),
-                slot_var: "dk_idx".to_string(),
+                slot_var: linear_idx_var.clone(),
                 hoisted_foreach: true,
                 hoisted_cols: used_cols.clone(),
+                stack_array_access: None,
             };
             let prev = ctx.cursors.insert(var_name.clone(), binding);
 
@@ -5487,9 +6119,10 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     region_is_const,
                     &body,
                     ctx,
-                    indent,
+                    &blk_indent,
                     out,
                 );
+                let _ = writeln!(out, "{}}}", indent);
                 if let Some(old) = prev {
                     ctx.cursors.insert(var_name, old);
                 } else {
@@ -5501,42 +6134,67 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 let _ = writeln!(
                     out,
                     "{}/* parallel foreach lowered sequentially: body is not slot-local */",
-                    indent
+                    blk_indent
                 );
             }
 
-            let _ = writeln!(
-                out,
-                "{}DK_REGION_FOREACH_BLOCK({}, dk_w, dk_base, dk_word, {{",
-                indent, region_ptr_expr
-            );
-            let _ = writeln!(
-                out,
-                "{}    for (uint32_t dk_i = 0u; dk_i < 64u; dk_i++) {{",
-                indent
-            );
-            let _ = writeln!(
-                out,
-                "{}        const uint32_t dk_idx = dk_base + dk_i;",
-                indent
-            );
-            let prev_macro = ctx.in_macro_arg;
-            ctx.in_macro_arg = true;
-            let dense_indent = format!("{}        ", indent);
-            let loop_mark = ctx.scope_mark();
-            ctx.loop_marks.push(loop_mark);
-            emit_scoped_stmts(&body, ctx, &dense_indent, out);
-            ctx.loop_marks.pop();
-            let _ = writeln!(out, "{}    }}", indent);
-            let _ = writeln!(out, "{}}}, {{", indent);
-            let _ = writeln!(out, "{}    const uint32_t dk_idx = dk_base + bit;", indent);
-            let sparse_indent = format!("{}    ", indent);
-            let loop_mark = ctx.scope_mark();
-            ctx.loop_marks.push(loop_mark);
-            emit_scoped_stmts(&body, ctx, &sparse_indent, out);
-            ctx.loop_marks.pop();
-            let _ = writeln!(out, "{}}});", indent);
-            ctx.in_macro_arg = prev_macro;
+            if linear {
+                let n_var = ctx.next_tmp("lin_n");
+                let _ = writeln!(
+                    out,
+                    "{}uint32_t {} = ({})->live_count;",
+                    blk_indent, n_var, region_ptr_expr
+                );
+                let _ = writeln!(
+                    out,
+                    "{0}for (uint32_t {1} = 0u; {1} < {2}; {1}++) {{",
+                    blk_indent, linear_idx_var, n_var
+                );
+                let linear_indent = format!("{}    ", blk_indent);
+                let loop_mark = ctx.scope_mark();
+                ctx.loop_marks.push(loop_mark);
+                emit_scoped_stmts(&body, ctx, &linear_indent, out);
+                ctx.loop_marks.pop();
+                let _ = writeln!(out, "{}}}", blk_indent);
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{}DK_REGION_FOREACH_BLOCK({}, dk_w, dk_base, dk_word, {{",
+                    blk_indent, region_ptr_expr
+                );
+                let _ = writeln!(
+                    out,
+                    "{}    for (uint32_t dk_i = 0u; dk_i < 64u; dk_i++) {{",
+                    blk_indent
+                );
+                let _ = writeln!(
+                    out,
+                    "{}        const uint32_t dk_idx = dk_base + dk_i;",
+                    blk_indent
+                );
+                let prev_macro = ctx.in_macro_arg;
+                ctx.in_macro_arg = true;
+                let dense_indent = format!("{}        ", blk_indent);
+                let loop_mark = ctx.scope_mark();
+                ctx.loop_marks.push(loop_mark);
+                emit_scoped_stmts(&body, ctx, &dense_indent, out);
+                ctx.loop_marks.pop();
+                let _ = writeln!(out, "{}    }}", blk_indent);
+                let _ = writeln!(out, "{}}}, {{", blk_indent);
+                let _ = writeln!(
+                    out,
+                    "{}    const uint32_t dk_idx = dk_base + bit;",
+                    blk_indent
+                );
+                let sparse_indent = format!("{}    ", blk_indent);
+                let loop_mark = ctx.scope_mark();
+                ctx.loop_marks.push(loop_mark);
+                emit_scoped_stmts(&body, ctx, &sparse_indent, out);
+                ctx.loop_marks.pop();
+                let _ = writeln!(out, "{}}});", blk_indent);
+                ctx.in_macro_arg = prev_macro;
+            }
+            let _ = writeln!(out, "{}}}", indent);
 
             if let Some(old) = prev {
                 ctx.cursors.insert(var_name, old);
@@ -6300,10 +6958,16 @@ fn collect_closure_captures(
             continue;
         }
         let is_const = ctx.const_regions.contains(name);
-        let ty = if is_const {
-            "const DkRegion * restrict"
+        let ty = if let Some(reg_name) = ctx.stack_array_vars.get(name) {
+            if is_const {
+                format!("const DkStack_{} * restrict", reg_name)
+            } else {
+                format!("DkStack_{} * restrict", reg_name)
+            }
+        } else if is_const {
+            "const DkRegion * restrict".to_string()
         } else {
-            "DkRegion * restrict"
+            "DkRegion * restrict".to_string()
         };
         let fill = if is_ptr {
             name.clone()
@@ -7270,37 +7934,43 @@ fn emit_fused_query_return<'a>(
         return;
     };
 
+    let sa_access = ctx.stack_array_access(&region_param_name);
+    let linear = sa_access.is_some() || is_linear_region(plane, ctx.module, ctx.library_mode);
     let upper = plane.name.to_ascii_uppercase();
     let mut used_cols = BTreeSet::new();
     for st in &stages {
         let st_var = arena.text.resolve(st.lambda_param);
         collect_referenced_cols_expr(st.lambda_body, arena, st_var, &mut used_cols);
     }
-    for col in &plane.columns {
-        if !used_cols.contains(&col.name) {
-            continue;
-        }
-        let col_upper = col.name.to_ascii_uppercase();
-        if col.is_tmr {
-            let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
-                "uint64_t"
+    let _ = writeln!(out, "{}{{", indent);
+    let blk_indent = format!("{}    ", indent);
+    if sa_access.is_none() {
+        for col in &plane.columns {
+            if !used_cols.contains(&col.name) {
+                continue;
+            }
+            let col_upper = col.name.to_ascii_uppercase();
+            if col.is_tmr {
+                let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
+                    "uint64_t"
+                } else {
+                    "uint32_t"
+                };
+                for (b_idx, suffix) in [(0u32, "a"), (1u32, "b"), (2u32, "c")] {
+                    let _ = writeln!(
+                        out,
+                        "{}const {} * restrict col_{}_{} = (const {} *)dk_region_tmr_bank({}, DK_{}_COL_{}, {}u);",
+                        blk_indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
+                    );
+                }
             } else {
-                "uint32_t"
-            };
-            for (b_idx, suffix) in [(0u32, "a"), (1u32, "b"), (2u32, "c")] {
+                let cty = c_scalar_type(&col.ty.name, Some(ctx.module));
                 let _ = writeln!(
                     out,
-                    "{}const {} * restrict col_{}_{} = (const {} *)dk_region_tmr_bank({}, DK_{}_COL_{}, {}u);",
-                    indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
+                    "{}const {} * restrict col_{} = (const {} *)dk_region_col_ptr({}, DK_{}_COL_{});",
+                    blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
                 );
             }
-        } else {
-            let cty = c_scalar_type(&col.ty.name, Some(ctx.module));
-            let _ = writeln!(
-                out,
-                "{}const {} * restrict col_{} = (const {} *)dk_region_col_ptr({}, DK_{}_COL_{});",
-                indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
-            );
         }
     }
 
@@ -7335,8 +8005,8 @@ fn emit_fused_query_return<'a>(
             _ => "0.0f",
         }
     };
-    let _ = writeln!(out, "{}{} dk_acc = {};", indent, ret_c_ty, init_val);
-    let _ = writeln!(out, "{}bool dk_found = false;", indent);
+    let _ = writeln!(out, "{}{} dk_acc = {};", blk_indent, ret_c_ty, init_val);
+    let _ = writeln!(out, "{}bool dk_found = false;", blk_indent);
 
     let where_stage = stages.iter().find(|s| s.op == "where");
 
@@ -7349,8 +8019,9 @@ fn emit_fused_query_return<'a>(
                     plane,
                     region_ptr_expr: region_ptr_expr.clone(),
                     slot_var: "dk_idx".to_string(),
-                    hoisted_foreach: true,
+                    hoisted_foreach: sa_access.is_none(),
                     hoisted_cols: used_cols.clone(),
+                    stack_array_access: sa_access.clone(),
                 },
             );
             let pred_c = emit_expr(ws.lambda_body, ctx);
@@ -7374,8 +8045,9 @@ fn emit_fused_query_return<'a>(
                     plane,
                     region_ptr_expr: region_ptr_expr.clone(),
                     slot_var: "dk_idx".to_string(),
-                    hoisted_foreach: true,
+                    hoisted_foreach: sa_access.is_none(),
                     hoisted_cols: used_cols.clone(),
+                    stack_array_access: sa_access.clone(),
                 },
             );
             let val_c = emit_expr(agg.lambda_body, ctx);
@@ -7431,30 +8103,60 @@ fn emit_fused_query_return<'a>(
         }
     };
 
-    let _ = writeln!(
-        out,
-        "{}DK_REGION_FOREACH_BLOCK({}, dk_w, dk_base, dk_word, {{",
-        indent, region_ptr_expr
-    );
-    let _ = writeln!(
-        out,
-        "{}    for (uint32_t dk_i = 0u; dk_i < 64u; dk_i++) {{",
-        indent
-    );
-    let _ = writeln!(
-        out,
-        "{}        const uint32_t dk_idx = dk_base + dk_i;",
-        indent
-    );
-    let dense_pad = format!("{}        ", indent);
-    emit_body_step(&dense_pad, ctx, out);
-    let _ = writeln!(out, "{}    }}", indent);
-    let _ = writeln!(out, "{}}}, {{", indent);
-    let _ = writeln!(out, "{}    const uint32_t dk_idx = dk_base + bit;", indent);
-    let sparse_pad = format!("{}    ", indent);
-    emit_body_step(&sparse_pad, ctx, out);
-    let _ = writeln!(out, "{}}});", indent);
-    ctx.emit_cleanup(indent, out);
+    if let Some(ref sa_prefix) = sa_access {
+        let _ = writeln!(
+            out,
+            "{}for (uint32_t dk_idx = 0u; dk_idx < {}live_count; dk_idx++) {{",
+            blk_indent, sa_prefix
+        );
+        let body_pad = format!("{}    ", blk_indent);
+        emit_body_step(&body_pad, ctx, out);
+        let _ = writeln!(out, "{}}}", blk_indent);
+    } else if linear {
+        let n_var = ctx.next_tmp("lin_n");
+        let _ = writeln!(
+            out,
+            "{}uint32_t {} = ({})->live_count;",
+            blk_indent, n_var, region_ptr_expr
+        );
+        let _ = writeln!(
+            out,
+            "{}for (uint32_t dk_idx = 0u; dk_idx < {}; dk_idx++) {{",
+            blk_indent, n_var
+        );
+        let body_pad = format!("{}    ", blk_indent);
+        emit_body_step(&body_pad, ctx, out);
+        let _ = writeln!(out, "{}}}", blk_indent);
+    } else {
+        let _ = writeln!(
+            out,
+            "{}DK_REGION_FOREACH_BLOCK({}, dk_w, dk_base, dk_word, {{",
+            blk_indent, region_ptr_expr
+        );
+        let _ = writeln!(
+            out,
+            "{}    for (uint32_t dk_i = 0u; dk_i < 64u; dk_i++) {{",
+            blk_indent
+        );
+        let _ = writeln!(
+            out,
+            "{}        const uint32_t dk_idx = dk_base + dk_i;",
+            blk_indent
+        );
+        let dense_pad = format!("{}        ", blk_indent);
+        emit_body_step(&dense_pad, ctx, out);
+        let _ = writeln!(out, "{}    }}", blk_indent);
+        let _ = writeln!(out, "{}}}, {{", blk_indent);
+        let _ = writeln!(
+            out,
+            "{}    const uint32_t dk_idx = dk_base + bit;",
+            blk_indent
+        );
+        let sparse_pad = format!("{}    ", blk_indent);
+        emit_body_step(&sparse_pad, ctx, out);
+        let _ = writeln!(out, "{}}});", blk_indent);
+    }
+    ctx.emit_cleanup(&blk_indent, out);
     let ret_expr = if ctx.ret_ty.optional {
         let some_expr = emit_some_c(&ctx.ret_ty, "dk_acc");
         let none_expr = match fallback {
@@ -7477,7 +8179,8 @@ fn emit_fused_query_return<'a>(
         };
         format!("dk_found ? dk_acc : {}", fb)
     };
-    let _ = writeln!(out, "{}return {};", indent, ret_expr);
+    let _ = writeln!(out, "{}return {};", blk_indent, ret_expr);
+    let _ = writeln!(out, "{}}}", indent);
 }
 
 fn match_region_init(expr_id: ExprId, arena: &AstArena, dir: &DirModule) -> Option<String> {
@@ -7556,7 +8259,7 @@ fn match_region_get(expr_id: ExprId, arena: &AstArena) -> Option<(String, ExprId
 fn resolve_region_direct_index<'a>(
     expr_id: ExprId,
     ctx: &FnGenCtx<'a>,
-) -> Option<(&'a DirRegion, String, ExprId, String)> {
+) -> Option<(&'a DirRegion, String, String, ExprId, String)> {
     let arena = &ctx.module.arena;
     let Expr::Field { base, field } = arena.expr(expr_id) else {
         return None;
@@ -7576,7 +8279,13 @@ fn resolve_region_direct_index<'a>(
     let r_name = arena.text.resolve(*r_sym);
     let (plane, region_ptr_expr) = ctx.region_ptr_expr(r_name)?;
     let col_name = arena.text.resolve(*field).to_string();
-    Some((plane, region_ptr_expr, *id_expr, col_name))
+    Some((
+        plane,
+        r_name.to_string(),
+        region_ptr_expr,
+        *id_expr,
+        col_name,
+    ))
 }
 
 fn emit_optional_field_hoist(
@@ -7595,13 +8304,15 @@ fn emit_optional_field_hoist(
     // Case 1: `r.Get(id)?.Col` where `r` is a region variable
     if let Some((r_var, id_expr)) = match_region_get(base, arena) {
         if let Some((plane, region_ptr_expr)) = ctx.region_ptr_expr(&r_var) {
+            let sa_access = ctx.stack_array_access(&r_var);
+            let linear =
+                sa_access.is_some() || is_linear_region(plane, ctx.module, ctx.library_mode);
+            let id_is_proven = expr_is_non_optional_proven_id(id_expr, ctx)
+                && ctx.frozen_regions.contains(&plane.name);
             hoist_switch_exprs(id_expr, None, ctx, indent, out);
             let id_c = emit_expr(id_expr, ctx);
-            let col_opt = plane
-                .columns
-                .iter()
-                .find(|c| c.name == field_name)
-                .map(|c| resolve_c23_alias_type_ref(&c.ty, module));
+            let col_decl = plane.columns.iter().find(|c| c.name == field_name);
+            let col_opt = col_decl.map(|c| resolve_c23_alias_type_ref(&c.ty, module));
             let col_already_optional = col_opt.as_ref().is_some_and(|t| t.optional);
             let mut res_ty = ctx
                 .dir
@@ -7635,6 +8346,12 @@ fn emit_optional_field_hoist(
             let slot_tmp = ctx.next_tmp("slot");
             let read_expr = if field_name == "Slot" {
                 slot_tmp.clone()
+            } else if let Some(ref sa_prefix) = sa_access {
+                if let Some(col) = col_decl {
+                    emit_stack_array_col_read(sa_prefix, col, &slot_tmp)
+                } else {
+                    format!("{}col_{}[{}]", sa_prefix, field_name, slot_tmp)
+                }
             } else {
                 format!(
                     "dk_{}_get_{}({}, {})",
@@ -7642,18 +8359,53 @@ fn emit_optional_field_hoist(
                 )
             };
 
+            let slot_fn = if linear {
+                "dk_id_slot_monotonic"
+            } else {
+                "dk_id_slot"
+            };
+            let try_get_fn = if linear {
+                "dk_region_try_get_monotonic"
+            } else {
+                "dk_region_try_get"
+            };
+
             if is_id_optional(&res_ty) {
                 let _ = writeln!(out, "{}DkId {} = DK_ID_NONE;", indent, res_tmp);
                 let _ = writeln!(out, "{}{{", indent);
                 let inner = format!("{}    ", indent);
-                let _ = writeln!(out, "{}uint32_t {} = 0u;", inner, slot_tmp);
-                let _ = writeln!(
-                    out,
-                    "{}if (dk_region_try_get({}, {}, &{})) {{",
-                    inner, region_ptr_expr, id_c, slot_tmp
-                );
-                let _ = writeln!(out, "{}    {} = {};", inner, res_tmp, read_expr);
-                let _ = writeln!(out, "{}}}", inner);
+                if id_is_proven {
+                    let _ = writeln!(
+                        out,
+                        "{}DK_MAYBE_UNUSED uint32_t {} = {}({});",
+                        inner, slot_tmp, slot_fn, id_c
+                    );
+                    let _ = writeln!(out, "{}{} = {};", inner, res_tmp, read_expr);
+                } else if let Some(ref sa_prefix) = sa_access {
+                    let tid = ctx.next_tmp("tid");
+                    let _ = writeln!(out, "{}DkId {} = {};", inner, tid, id_c);
+                    let _ = writeln!(
+                        out,
+                        "{}if ({} != DK_ID_NONE && dk_id_slot_monotonic({}) < {}live_count) {{",
+                        inner, tid, tid, sa_prefix
+                    );
+                    let _ = writeln!(
+                        out,
+                        "{}    DK_MAYBE_UNUSED uint32_t {} = dk_id_slot_monotonic({});",
+                        inner, slot_tmp, tid
+                    );
+                    let _ = writeln!(out, "{}    {} = {};", inner, res_tmp, read_expr);
+                    let _ = writeln!(out, "{}}}", inner);
+                } else {
+                    let _ = writeln!(out, "{}uint32_t {} = 0u;", inner, slot_tmp);
+                    let _ = writeln!(
+                        out,
+                        "{}if ({}({}, {}, &{})) {{",
+                        inner, try_get_fn, region_ptr_expr, id_c, slot_tmp
+                    );
+                    let _ = writeln!(out, "{}    {} = {};", inner, res_tmp, read_expr);
+                    let _ = writeln!(out, "{}}}", inner);
+                }
                 let _ = writeln!(out, "{}}}", indent);
             } else {
                 let opt_c_ty = c_type_of(&res_ty, ctx.module);
@@ -7664,19 +8416,53 @@ fn emit_optional_field_hoist(
                 );
                 let _ = writeln!(out, "{}{{", indent);
                 let inner = format!("{}    ", indent);
-                let _ = writeln!(out, "{}uint32_t {} = 0u;", inner, slot_tmp);
-                let _ = writeln!(
-                    out,
-                    "{}if (dk_region_try_get({}, {}, &{})) {{",
-                    inner, region_ptr_expr, id_c, slot_tmp
-                );
-                if col_already_optional {
-                    let _ = writeln!(out, "{}    {} = {};", inner, res_tmp, read_expr);
+                if id_is_proven {
+                    let _ = writeln!(
+                        out,
+                        "{}DK_MAYBE_UNUSED uint32_t {} = {}({});",
+                        inner, slot_tmp, slot_fn, id_c
+                    );
+                    if col_already_optional {
+                        let _ = writeln!(out, "{}{} = {};", inner, res_tmp, read_expr);
+                    } else {
+                        let _ = writeln!(out, "{}{}.is_some = true;", inner, res_tmp);
+                        let _ = writeln!(out, "{}{}.val = {};", inner, res_tmp, read_expr);
+                    }
+                } else if let Some(ref sa_prefix) = sa_access {
+                    let tid = ctx.next_tmp("tid");
+                    let _ = writeln!(out, "{}DkId {} = {};", inner, tid, id_c);
+                    let _ = writeln!(
+                        out,
+                        "{}if ({} != DK_ID_NONE && dk_id_slot_monotonic({}) < {}live_count) {{",
+                        inner, tid, tid, sa_prefix
+                    );
+                    let _ = writeln!(
+                        out,
+                        "{}    DK_MAYBE_UNUSED uint32_t {} = dk_id_slot_monotonic({});",
+                        inner, slot_tmp, tid
+                    );
+                    if col_already_optional {
+                        let _ = writeln!(out, "{}    {} = {};", inner, res_tmp, read_expr);
+                    } else {
+                        let _ = writeln!(out, "{}    {}.is_some = true;", inner, res_tmp);
+                        let _ = writeln!(out, "{}    {}.val = {};", inner, res_tmp, read_expr);
+                    }
+                    let _ = writeln!(out, "{}}}", inner);
                 } else {
-                    let _ = writeln!(out, "{}    {}.is_some = true;", inner, res_tmp);
-                    let _ = writeln!(out, "{}    {}.val = {};", inner, res_tmp, read_expr);
+                    let _ = writeln!(out, "{}uint32_t {} = 0u;", inner, slot_tmp);
+                    let _ = writeln!(
+                        out,
+                        "{}if ({}({}, {}, &{})) {{",
+                        inner, try_get_fn, region_ptr_expr, id_c, slot_tmp
+                    );
+                    if col_already_optional {
+                        let _ = writeln!(out, "{}    {} = {};", inner, res_tmp, read_expr);
+                    } else {
+                        let _ = writeln!(out, "{}    {}.is_some = true;", inner, res_tmp);
+                        let _ = writeln!(out, "{}    {}.val = {};", inner, res_tmp, read_expr);
+                    }
+                    let _ = writeln!(out, "{}}}", inner);
                 }
-                let _ = writeln!(out, "{}}}", inner);
                 let _ = writeln!(out, "{}}}", indent);
             }
             return res_tmp;
@@ -7691,6 +8477,11 @@ fn emit_optional_field_hoist(
 
     if base_c_ty == "DkId" && field_name == "Slot" {
         let opt_c_ty = opt_struct_name("u32");
+        let slot_fn = if handle_expr_is_linear(base, ctx) {
+            "dk_id_slot_monotonic"
+        } else {
+            "dk_id_slot"
+        };
         let _ = writeln!(
             out,
             "{}{} {} = {{ .is_some = false }};",
@@ -7703,8 +8494,8 @@ fn emit_optional_field_hoist(
         let _ = writeln!(out, "{}    {}.is_some = true;", inner, res_tmp);
         let _ = writeln!(
             out,
-            "{}    {}.val = dk_id_slot({});",
-            inner, res_tmp, base_tmp
+            "{}    {}.val = {}({});",
+            inner, res_tmp, slot_fn, base_tmp
         );
         let _ = writeln!(out, "{}}}", inner);
         let _ = writeln!(out, "{}}}", indent);
@@ -8073,6 +8864,169 @@ fn emit_hoisted_col_tmr_write(
     }
 }
 
+fn emit_stack_array_col_read(sa_prefix: &str, col: &DirColumn, idx_expr: &str) -> String {
+    if col.is_tmr {
+        if col.ty.name == "f32" {
+            format!(
+                "dk_tmr_read_f32({0}col_{1}_a, {0}col_{1}_b, {0}col_{1}_c, {2})",
+                sa_prefix, col.name, idx_expr
+            )
+        } else if matches!(col.ty.name.as_str(), "u64" | "i64") {
+            format!(
+                "dk_tmr_vote_u64({0}col_{1}_a[{2}], {0}col_{1}_b[{2}], {0}col_{1}_c[{2}])",
+                sa_prefix, col.name, idx_expr
+            )
+        } else {
+            format!(
+                "dk_tmr_vote_u32({0}col_{1}_a[{2}], {0}col_{1}_b[{2}], {0}col_{1}_c[{2}])",
+                sa_prefix, col.name, idx_expr
+            )
+        }
+    } else {
+        format!("{}col_{}[{}]", sa_prefix, col.name, idx_expr)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_stack_array_col_write(
+    sa_prefix: &str,
+    col: &DirColumn,
+    idx_expr: &str,
+    op: AssignOp,
+    rhs_c: &str,
+    dest_ty: &str,
+    indent: &str,
+    out: &mut String,
+) {
+    if col.is_tmr {
+        let new_val = if matches!(op, AssignOp::Assign) {
+            rhs_c.to_string()
+        } else {
+            let cur_val = emit_stack_array_col_read(sa_prefix, col, idx_expr);
+            apply_assign_op(op, &cur_val, rhs_c, dest_ty)
+        };
+        if col.ty.name == "f32" {
+            let _ = writeln!(
+                out,
+                "{0}dk_tmr_write_f32({1}col_{2}_a, {1}col_{2}_b, {1}col_{2}_c, {3}, {4});",
+                indent, sa_prefix, col.name, idx_expr, new_val
+            );
+        } else if matches!(col.ty.name.as_str(), "u64" | "i64") {
+            let _ = writeln!(
+                out,
+                "{0}{{ uint64_t dk_tmp = (uint64_t)({1}); {2}col_{3}_a[{4}] = dk_tmp; {2}col_{3}_b[{4}] = dk_tmp; {2}col_{3}_c[{4}] = dk_tmp; }}",
+                indent, new_val, sa_prefix, col.name, idx_expr
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{0}{{ uint32_t dk_tmp = (uint32_t)({1}); {2}col_{3}_a[{4}] = dk_tmp; {2}col_{3}_b[{4}] = dk_tmp; {2}col_{3}_c[{4}] = dk_tmp; }}",
+                indent, new_val, sa_prefix, col.name, idx_expr
+            );
+        }
+    } else if matches!(op, AssignOp::Assign) {
+        let _ = writeln!(
+            out,
+            "{}{}col_{}[{}] = {};",
+            indent, sa_prefix, col.name, idx_expr, rhs_c
+        );
+    } else {
+        let cur_val = format!("{}col_{}[{}]", sa_prefix, col.name, idx_expr);
+        let combined = apply_assign_op(op, &cur_val, rhs_c, dest_ty);
+        let _ = writeln!(
+            out,
+            "{}{}col_{}[{}] = {};",
+            indent, sa_prefix, col.name, idx_expr, combined
+        );
+    }
+}
+
+fn type_ref_handle_region(ty: &TypeRef) -> Option<&str> {
+    if !matches!(ty.name.as_str(), "Id" | "OwnedId" | "ProvenId") {
+        return None;
+    }
+    let unit = ty.unit.as_deref()?;
+    let region = unit.split(',').next().unwrap_or(unit).trim();
+    (!region.is_empty()).then_some(region)
+}
+
+fn handle_expr_region_name(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> Option<String> {
+    let arena = &ctx.module.arena;
+    let inner = unwrap_grouped_expr_arena(expr_id, arena);
+    if let Some(ty) = ctx
+        .dir
+        .expr_types
+        .get(&inner)
+        .or_else(|| ctx.dir.expr_types.get(&expr_id))
+    {
+        if let Some(reg) = type_ref_handle_region(ty) {
+            return Some(reg.to_string());
+        }
+    }
+    match arena.expr(inner) {
+        Expr::Ident(sym) => ctx
+            .handle_var_regions
+            .get(arena.text.resolve(*sym))
+            .cloned(),
+        Expr::Field { base, field } => {
+            if let Some((_, col)) = resolve_cursor_column(inner, ctx) {
+                return type_ref_handle_region(&col.ty).map(str::to_string);
+            }
+            if let Some((plane, _, _, _, col_name)) = resolve_region_direct_index(inner, ctx) {
+                if let Some(col) = plane.columns.iter().find(|c| c.name == col_name) {
+                    return type_ref_handle_region(&col.ty).map(str::to_string);
+                }
+            }
+            let field_name = arena.text.resolve(*field);
+            lookup_struct_field_ty(*base, field_name, ctx)
+                .and_then(type_ref_handle_region)
+                .map(str::to_string)
+        }
+        Expr::Call { callee, .. } => match arena.expr(*callee) {
+            Expr::Field { base, field } => {
+                let method = arena.text.resolve(*field);
+                if matches!(method, "Spawn" | "SpawnDefault") {
+                    if let Expr::Ident(bsym) = arena.expr(unwrap_grouped_expr_arena(*base, arena)) {
+                        let bname = arena.text.resolve(*bsym);
+                        if let Some((plane, _)) = ctx.region_vars.get(bname) {
+                            return Some(plane.name.clone());
+                        }
+                    }
+                }
+                None
+            }
+            Expr::Ident(fn_sym) => {
+                let fname = arena.text.resolve(*fn_sym);
+                ctx.fn_ret_types
+                    .get(fname)
+                    .and_then(|ty| type_ref_handle_region(ty))
+                    .map(str::to_string)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn handle_expr_is_linear(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
+    let Some(reg_name) = handle_expr_region_name(expr_id, ctx) else {
+        return false;
+    };
+    let Some(&idx) = ctx.dir.region_index.get(&reg_name) else {
+        return false;
+    };
+    is_linear_region(&ctx.dir.regions[idx], ctx.module, ctx.library_mode)
+}
+
+fn expr_is_non_optional_proven_id(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
+    let inner = unwrap_grouped_expr(expr_id, ctx);
+    ctx.dir
+        .expr_types
+        .get(&inner)
+        .or_else(|| ctx.dir.expr_types.get(&expr_id))
+        .is_some_and(|ty| !ty.optional && ty.error_ty.is_none() && ty.name == "ProvenId")
+}
+
 fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
     if let Some(hoisted) = ctx.hoisted_exprs.get(&expr_id) {
         return hoisted.clone();
@@ -8110,6 +9064,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
 
             // 1. Cursor column read
             if let Some((cursor, col)) = resolve_cursor_column(expr_id, ctx) {
+                if let Some(ref sa_prefix) = cursor.stack_array_access {
+                    return emit_stack_array_col_read(sa_prefix, col, &cursor.slot_var);
+                }
                 if cursor.hoisted_foreach {
                     return emit_hoisted_col_read(col, &cursor.slot_var);
                 }
@@ -8120,17 +9077,31 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             }
 
             // 1b. Direct 1-instruction region indexing `r[id].Col`
-            if let Some((plane, region_ptr_expr, id_expr, col_name)) =
+            if let Some((plane, region_var, region_ptr_expr, id_expr, col_name)) =
                 resolve_region_direct_index(expr_id, ctx)
             {
                 let id_c = emit_expr(id_expr, ctx);
+                if let Some(sa_prefix) = ctx.stack_array_access(&region_var) {
+                    let slot_expr = format!("dk_id_slot_monotonic({})", id_c);
+                    if col_name == "Slot" {
+                        return slot_expr;
+                    }
+                    if let Some(col) = plane.columns.iter().find(|c| c.name == col_name) {
+                        return emit_stack_array_col_read(&sa_prefix, col, &slot_expr);
+                    }
+                }
+                let slot_fn = if is_linear_region(plane, ctx.module, ctx.library_mode) {
+                    "dk_id_slot_monotonic"
+                } else {
+                    "dk_id_slot"
+                };
                 if col_name == "Slot" {
-                    return format!("dk_id_slot({})", id_c);
+                    return format!("{}({})", slot_fn, id_c);
                 }
                 if col_name == "Tag" || plane.columns.iter().any(|c| c.name == col_name) {
                     return format!(
-                        "dk_{}_get_{}({}, dk_id_slot({}))",
-                        plane.name, col_name, region_ptr_expr, id_c
+                        "dk_{}_get_{}({}, {}({}))",
+                        plane.name, col_name, region_ptr_expr, slot_fn, id_c
                     );
                 }
             }
@@ -8211,7 +9182,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 return format!("((uint32_t)({}) * 1048576u)", emit_expr(*base, ctx));
             }
 
-            // 5. Handle slot index extraction: `id.Slot` -> `dk_id_slot(id)`
+            // 5. Handle slot index extraction: `id.Slot` -> `dk_id_slot(id)` / `dk_id_slot_monotonic(id)`
             if field_name == "Slot"
                 && !ctx
                     .module
@@ -8219,7 +9190,12 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     .iter()
                     .any(|s| s.fields.iter().any(|f| f.name == "Slot"))
             {
-                return format!("dk_id_slot({})", emit_expr(*base, ctx));
+                let slot_fn = if handle_expr_is_linear(*base, ctx) {
+                    "dk_id_slot_monotonic"
+                } else {
+                    "dk_id_slot"
+                };
+                return format!("{}({})", slot_fn, emit_expr(*base, ctx));
             }
 
             format!("{}.{}", emit_expr(*base, ctx), field_name)
@@ -8428,7 +9404,38 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         }
                     }
                     if let Some((plane, ptr_expr)) = ctx.region_ptr_expr(base_name) {
+                        if let Some(sa_prefix) = ctx.stack_array_access(base_name) {
+                            if method == "Spawn" && args.is_empty() {
+                                return format!("dk_stack_{}_spawn({})", plane.name, ptr_expr);
+                            }
+                            if method == "SpawnDefault" && args.is_empty() {
+                                return format!(
+                                    "dk_stack_{}_spawn_default({})",
+                                    plane.name, ptr_expr
+                                );
+                            }
+                            if method == "Spawn" && args.len() == 1 && plane.is_variant {
+                                return format!(
+                                    "dk_stack_{}_spawn_case({}, {})",
+                                    plane.name,
+                                    ptr_expr,
+                                    emit_expr(args[0], ctx)
+                                );
+                            }
+                            if method == "FlipFrame" && args.is_empty() {
+                                return format!("{}live_count = 0u", sa_prefix);
+                            }
+                            if method == "LiveCount" && args.is_empty() {
+                                return format!("{}live_count", sa_prefix);
+                            }
+                        }
                         if method == "Spawn" && args.is_empty() {
+                            if plane.is_frame {
+                                return format!("dk_region_frame_spawn({})", ptr_expr);
+                            }
+                            if is_linear_region(plane, ctx.module, ctx.library_mode) {
+                                return format!("dk_region_spawn_monotonic({})", ptr_expr);
+                            }
                             return format!("dk_region_spawn({})", ptr_expr);
                         }
                         if method == "SpawnDefault" && args.is_empty() {
@@ -8441,6 +9448,12 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                 ptr_expr,
                                 emit_expr(args[0], ctx)
                             );
+                        }
+                        if method == "FlipFrame" && args.is_empty() {
+                            return format!("dk_region_frame_flip({})", ptr_expr);
+                        }
+                        if method == "LiveCount" && args.is_empty() {
+                            return format!("dk_region_live_count({})", ptr_expr);
                         }
                         if method == "Destroy" && args.len() == 1 {
                             return format!(
@@ -9142,7 +10155,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             if let Some((_, col)) = resolve_cursor_column(expr_id, ctx) {
                 return c_type_of(&col.ty, ctx.module);
             }
-            if let Some((plane, _, _, col_name)) = resolve_region_direct_index(expr_id, ctx) {
+            if let Some((plane, _, _, _, col_name)) = resolve_region_direct_index(expr_id, ctx) {
                 if col_name == "Slot" {
                     return "uint32_t".to_string();
                 }
@@ -9219,6 +10232,12 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 }
                 if method == "Spawn" || method == "SpawnDefault" {
                     return "DkId".to_string();
+                }
+                if method == "LiveCount" {
+                    return "uint32_t".to_string();
+                }
+                if method == "FlipFrame" {
+                    return "void".to_string();
                 }
                 if method == "Destroy" {
                     return "bool".to_string();
@@ -11384,6 +12403,10 @@ u64 MonotonicRead(in Nodes nodes, ProvenId<Nodes> nid) {
     return nodes[nid].Value;
 }
 
+void DropItem(Items items, Id<Items> id) {
+    items.Destroy(id);
+}
+
 void Main() {
     using var items = Items.Init();
     var id = items.SpawnDefault();
@@ -11431,8 +12454,8 @@ void Main() {
         );
         let mono_fn = fn_body("MonotonicRead");
         assert!(
-            mono_fn.contains("dk_Nodes_get_Value(nodes, dk_id_slot(nid))"),
-            "Monotonic ProvenId direct index must lower to unchecked load:\n{mono_fn}"
+            mono_fn.contains("dk_Nodes_get_Value(nodes, dk_id_slot_monotonic(nid))"),
+            "Monotonic ProvenId direct index must lower to unchecked monotonic load:\n{mono_fn}"
         );
         assert!(
             !mono_fn.contains("dk_region_try_get"),
@@ -11494,6 +12517,10 @@ void SumTargetsInForeach(Agents agents, in Targets targets) {
     foreach (var a in agents) {
         a.Total += targets.Get(a.Target)?.Val ?? 0;
     }
+}
+
+void DropAgent(Agents agents, Id<Agents> id) {
+    agents.Destroy(id);
 }
 
 u64 ElidedWithUnusedCursor(in Targets targets, Id<Targets> id) {
@@ -11613,5 +12640,578 @@ void Main() {
         );
 
         assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_2_auto_inferred_monotonic_and_library_abi_compile_strict_c11() {
+        let src = r#"
+namespace Perf.AutoMonotonic;
+
+region InternalNodes[256] {
+    u64 Value;
+}
+
+pub region ExportedNodes[256] {
+    u64 Value;
+}
+
+[Monotonic]
+pub region ExplicitMono[256] {
+    u64 Value;
+}
+
+u64 ReadInternal(in InternalNodes nodes, ProvenId<InternalNodes> nid) {
+    return nodes[nid].Value;
+}
+
+u64 SumInternal(in InternalNodes nodes) {
+    u64 acc = 0;
+    foreach (var e in nodes) {
+        acc += e.Value;
+    }
+    return acc;
+}
+
+pub u64 ReadExported(in ExportedNodes nodes, Id<ExportedNodes> id) {
+    return nodes.Get(id)?.Value ?? 0;
+}
+
+pub u64 ReadExplicit(in ExplicitMono nodes, ProvenId<ExplicitMono> id) {
+    return nodes[id].Value;
+}
+
+void Main() {
+    using var internal = InternalNodes.Init();
+    var nid = internal.Spawn();
+    internal[nid].Value = 42;
+    Assert(ReadInternal(internal, nid) == 42);
+    Assert(SumInternal(internal) == 42);
+    Assert(nid.Slot == 0);
+
+    using var exported = ExportedNodes.Init();
+    var eid = exported.Spawn();
+    exported[eid].Value = 9;
+    Assert(ReadExported(exported, eid) == 9);
+
+    using var explicitMono = ExplicitMono.Init();
+    var mid = explicitMono.Spawn();
+    explicitMono[mid].Value = 7;
+    Assert(ReadExplicit(explicitMono, mid) == 7);
+}
+"#;
+        let c23 = emit_src(src, "p2_2_auto_mono.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_init_monotonic(p, 256u, specs, DK_INTERNALNODES_NCOLS"),
+            "auto-inferred monotonic region must use dk_region_init_monotonic:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_spawn_monotonic(&internal)"),
+            "auto-inferred monotonic Spawn must use dk_region_spawn_monotonic:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_InternalNodes_get_Value(nodes, dk_id_slot_monotonic(nid))"),
+            "auto-inferred monotonic direct index must use dk_id_slot_monotonic:\n{c23}"
+        );
+        assert!(
+            c23.contains("(nodes)->live_count") && !c23.contains("DK_REGION_FOREACH_BLOCK"),
+            "auto-inferred monotonic foreach must use plain linear live_count loop:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p2_2_auto_mono.dk")
+        );
+        let lib_c = emit_c23_with_options(
+            &module,
+            &dir,
+            &C23EmitOptions {
+                source_file: None,
+                library_mode: true,
+            },
+        );
+        assert!(
+            lib_c.contains("dk_region_init(p, 256u, specs, DK_EXPORTEDNODES_NCOLS"),
+            "library-mode pub region without explicit [Monotonic] must preserve epoch ABI:\n{lib_c}"
+        );
+        assert!(
+            lib_c.contains("dk_region_init_monotonic(p, 256u, specs, DK_EXPLICITMONO_NCOLS"),
+            "library-mode pub region with explicit [Monotonic] must use monotonic init:\n{lib_c}"
+        );
+        assert!(
+            lib_c.contains("dk_region_init_monotonic(p, 256u, specs, DK_INTERNALNODES_NCOLS"),
+            "library-mode private inferred monotonic region may still use monotonic init:\n{lib_c}"
+        );
+        assert_compiles_strict_c11(&lib_c);
+    }
+
+    #[test]
+    fn p2_2_m13_stack_arrays_promotion_compiles_strict_c11() {
+        let src = r#"
+namespace Perf.M13StackArrays;
+
+region Micro[16] {
+    u64 Val;
+}
+
+void Main() {
+    using var m = Micro.Init();
+    var a = m.Spawn();
+    m[a].Val = 10;
+    var b = m.SpawnDefault();
+    m[b].Val += 5;
+    if (m.TryGet(a, out var ca)) {
+        ca.Val += 2;
+    }
+    with (var cb = m.Get(b)) {
+        cb.Val += 3;
+    }
+    u64 got = m.Get(a)?.Val ?? 0;
+    u64 total = 0;
+    foreach (var e in m) {
+        total += e.Val;
+    }
+    Assert(got == 12);
+    Assert(total == 20);
+    Assert(m.LiveCount == 2);
+}
+"#;
+        let c23 = emit_src(src, "p2_2_stack_arrays.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            c23.contains("typedef struct DkStack_Micro"),
+            "M13 StackArrays must emit DkStack_Micro struct:\n{c23}"
+        );
+        assert!(
+            c23.contains("DkStack_Micro m = { 0 };"),
+            "M13 StackArrays local must initialize DkStack_Micro on stack:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_stack_Micro_spawn(&m)"),
+            "M13 StackArrays Spawn must call dk_stack_Micro_spawn:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_stack_Micro_spawn_default(&m)"),
+            "M13 StackArrays SpawnDefault must call dk_stack_Micro_spawn_default:\n{c23}"
+        );
+        let main_start = c23
+            .find("dk_Main(void) {")
+            .expect("expected dk_Main definition");
+        let main_body = c23[main_start..].split("\n}\n").next().unwrap();
+        assert!(
+            !main_body.contains("dk_init_Micro") && !main_body.contains("dk_region_init"),
+            "M13 StackArrays Main must have ZERO dk_region_init calls:\n{main_body}"
+        );
+        assert!(
+            !main_body.contains("dk_region_free"),
+            "M13 StackArrays Main must have ZERO dk_region_free calls:\n{main_body}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_2_m13_stack_dk_region_promotion_compiles_strict_c11() {
+        let src = r#"
+namespace Perf.M13StackDkRegion;
+
+region SmallPass[16] {
+    u64 Val;
+}
+
+region SmallMut[16] {
+    u64 Val;
+}
+
+u64 ReadSmall(in SmallPass s, Id<SmallPass> id) {
+    return s.Get(id)?.Val ?? 0;
+}
+
+void Main() {
+    using var s = SmallPass.Init();
+    var sid = s.SpawnDefault();
+    s[sid].Val = 19;
+    Assert(ReadSmall(s, sid) == 19);
+
+    using var m = SmallMut.Init();
+    var mid = m.SpawnDefault();
+    m[mid].Val = 7;
+    Assert(m.Destroy(mid));
+}
+"#;
+        let c23 = emit_src(src, "p2_2_stack_dk_region.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_init_stack_SmallPass(DkRegion *p, void *buf, size_t buf_len)"),
+            "StackDkRegion must emit dk_init_stack_SmallPass helper:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_init_stack_SmallMut(DkRegion *p, void *buf, size_t buf_len)"),
+            "StackDkRegion must emit dk_init_stack_SmallMut helper:\n{c23}"
+        );
+        let main_start = c23
+            .find("dk_Main(void) {")
+            .expect("expected dk_Main definition");
+        let main_body = c23[main_start..].split("\n}\n").next().unwrap();
+        assert!(
+            main_body.contains("DK_ALIGNAS(64) uint8_t dk_sbuf_s[DK_SMALLPASS_STACK_BYTES];")
+                && main_body.contains("dk_init_stack_SmallPass(&s, dk_sbuf_s, sizeof(dk_sbuf_s))"),
+            "passed micro-region must use StackDkRegion backing buffer:\n{main_body}"
+        );
+        assert!(
+            main_body.contains("DK_ALIGNAS(64) uint8_t dk_sbuf_m[DK_SMALLMUT_STACK_BYTES];")
+                && main_body.contains("dk_init_stack_SmallMut(&m, dk_sbuf_m, sizeof(dk_sbuf_m))"),
+            "destroy-using micro-region must use StackDkRegion backing buffer:\n{main_body}"
+        );
+        assert!(
+            !main_body.contains("dk_init_SmallPass(") && !main_body.contains("dk_init_SmallMut("),
+            "StackDkRegion locals must not call VM-backed dk_init_*:\n{main_body}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_2_frame_region_codegen_compiles_strict_c11() {
+        let src = r#"
+namespace Perf.FrameSlab;
+
+[Frame]
+region Scratch[128] {
+    u64 Value;
+}
+
+[Frame]
+region TinyScratch[16] {
+    u64 Value;
+}
+
+u64 SumScratch(in Scratch s) {
+    u64 sum = 0;
+    foreach (var e in s) {
+        sum += e.Value;
+    }
+    return sum;
+}
+
+void RunFrame(Scratch s) {
+    var a = s.Spawn();
+    with (var e = s.Get(a)) {
+        e.Value = 13;
+    }
+    Assert(SumScratch(s) == 13);
+    s.FlipFrame();
+    Assert(s.LiveCount == 0);
+}
+
+void Main() {
+    using var s = Scratch.Init();
+    RunFrame(s);
+
+    using var tiny = TinyScratch.Init();
+    var t = tiny.Spawn();
+    tiny[t].Value = 5;
+    Assert(tiny[t].Value == 5);
+    tiny.FlipFrame();
+    Assert(tiny.LiveCount == 0);
+}
+"#;
+        let c23 = emit_src(src, "p2_2_frame.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_init_frame(p, 128u, specs, DK_SCRATCH_NCOLS"),
+            "[Frame] region must emit dk_region_init_frame:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_frame_spawn(s)"),
+            "[Frame] Spawn must emit dk_region_frame_spawn:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_frame_flip(s)"),
+            "[Frame] FlipFrame must emit dk_region_frame_flip:\n{c23}"
+        );
+        assert!(
+            c23.contains("(s)->live_count") && !c23.contains("DK_REGION_FOREACH_BLOCK"),
+            "[Frame] foreach must use plain linear live_count loop:\n{c23}"
+        );
+        assert!(
+            c23.contains("DkStack_TinyScratch tiny = { 0 };")
+                && c23.contains("tiny.live_count = 0u;"),
+            "stack-promoted [Frame] micro-region must reset live_count = 0u on FlipFrame:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_2_resizable_region_explicit_and_app_env_compile_strict_c11() {
+        let explicit_src = r#"
+namespace Perf.ResizableExplicit;
+
+[Resizable]
+region Dynamic[128] {
+    u64 Value;
+}
+
+[Resizable(Max = 4096)]
+region Bounded[128] {
+    u64 Value;
+}
+
+void Main() {
+    using var d = Dynamic.Init();
+    var h1 = d.Spawn();
+    d[h1].Value = 1;
+    using var b = Bounded.Init();
+    var h2 = b.Spawn();
+    b[h2].Value = 2;
+    Assert(d[h1].Value + b[h2].Value == 3);
+}
+"#;
+        let c23_explicit = emit_src(explicit_src, "p2_2_resizable_explicit.dk");
+        assert!(
+            !c23_explicit.contains("({"),
+            "must never emit GNU statement expressions:\n{c23_explicit}"
+        );
+        assert!(
+            c23_explicit.contains(
+                "dk_region_init_resizable(p, 128u, 0u, specs, DK_DYNAMIC_NCOLS, eager_commit, true, false)"
+            ),
+            "[Resizable] without explicit bound must pass max_cap = 0u:\n{c23_explicit}"
+        );
+        assert!(
+            c23_explicit.contains(
+                "dk_region_init_resizable(p, 128u, 4096u, specs, DK_BOUNDED_NCOLS, eager_commit, true, false)"
+            ),
+            "[Resizable(Max = 4096)] must pass max_cap = 4096u:\n{c23_explicit}"
+        );
+        assert_compiles_strict_c11(&c23_explicit);
+
+        let app_src = r#"
+[ModulePolicy(Environment = Std.Env.App)]
+namespace Perf.ResizableAppEnv;
+
+region AppItems[128] {
+    u64 Value;
+}
+
+void Main() {
+    using var items = AppItems.Init();
+    var id = items.Spawn();
+    items[id].Value = 99;
+    Assert(items[id].Value == 99);
+}
+"#;
+        let c23_app = emit_src(app_src, "p2_2_resizable_app.dk");
+        assert!(
+            c23_app.contains(
+                "dk_region_init_resizable(p, 128u, 0u, specs, DK_APPITEMS_NCOLS, eager_commit, true, false)"
+            ),
+            "Std.Env.App regions must default to dk_region_init_resizable:\n{c23_app}"
+        );
+        assert_compiles_strict_c11(&c23_app);
+    }
+
+    #[test]
+    fn p2_2_sequential_foreach_same_column_name_compiles_strict_c11() {
+        let src = r#"
+namespace Perf.SeqForeachSameCol;
+
+region LogA[128] {
+    u64 Value;
+}
+
+[Frame]
+region LogB[128] {
+    u64 Value;
+}
+
+region SmallA[16] {
+    u64 Value;
+}
+
+[Frame]
+region SmallB[16] {
+    u64 Value;
+}
+
+void Main() {
+    using var logA = LogA.Init();
+    var a0 = logA.Spawn();
+    logA[a0].Value = 10;
+
+    using var logB = LogB.Init();
+    var b0 = logB.Spawn();
+    logB[b0].Value = 20;
+
+    u64 total = 0;
+    foreach (var e in logA) {
+        total += e.Value;
+    }
+    foreach (var e in logB) {
+        total += e.Value;
+    }
+    logB.FlipFrame();
+
+    using var smallA = SmallA.Init();
+    var sa0 = smallA.Spawn();
+    smallA[sa0].Value = 3;
+
+    using var smallB = SmallB.Init();
+    var sb0 = smallB.Spawn();
+    smallB[sb0].Value = 4;
+
+    foreach (var e in smallA) {
+        total += e.Value;
+    }
+    foreach (var e in smallB) {
+        total += e.Value;
+    }
+    smallB.FlipFrame();
+    Assert(total == 37);
+}
+"#;
+        let c23 = emit_src(src, "p2_2_seq_foreach_same_col.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("DK_REGION_FOREACH_BLOCK") && !c23.contains("DK_REGION_FOREACH_LINEAR"),
+            "linear sequential foreach loops must emit plain C11 loops without macro argument splitting:\n{c23}"
+        );
+        assert_eq!(
+            c23.matches("->live_count;").count(),
+            2,
+            "expected two sequential linear live_count loops:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_2_linear_foreach_body_with_commas_in_struct_and_optional_literals_compiles_strict_c11() {
+        let src = r#"
+namespace Perf.LinearForeachCommas;
+
+struct Pair {
+    u64 A;
+    u64 B;
+}
+
+region Entries[128] {
+    u64 Value;
+}
+
+[Frame]
+region FrameEntries[128] {
+    u64 Value;
+}
+
+void Main() {
+    using var entries = Entries.Init();
+    var e0 = entries.Spawn();
+    entries[e0].Value = 10;
+
+    using var frameEntries = FrameEntries.Init();
+    var f0 = frameEntries.Spawn();
+    frameEntries[f0].Value = 20;
+
+    u64 acc = 0;
+    foreach (var e in entries) {
+        var pair = Pair { A = e.Value, B = e.Value + 1 };
+        u64? maybeSum = pair.A + pair.B;
+        acc += maybeSum ?? 0;
+    }
+    foreach (var f in frameEntries) {
+        var pair = Pair { A = f.Value, B = f.Value + 2 };
+        u64? maybeSum = pair.A + pair.B;
+        with (var v = maybeSum) {
+            acc += v;
+        }
+    }
+    frameEntries.FlipFrame();
+    Assert(acc == 63);
+}
+"#;
+        let c23 = emit_src(src, "p2_2_linear_foreach_commas.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("DK_REGION_FOREACH_LINEAR") && !c23.contains("DK_REGION_FOREACH_BLOCK"),
+            "linear foreach must emit plain C11 for loop so multi-field compound literals compile:\n{c23}"
+        );
+        assert!(
+            c23.contains("(&entries)->live_count") && c23.contains("(&frameEntries)->live_count"),
+            "expected plain linear live_count loops for both monotonic and [Frame] regions:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_2_c_lib_pub_micro_region_downgrades_to_stack_dk_region_with_consistent_slot_abi() {
+        let src = r#"
+namespace Perf.LibPubMicro;
+
+pub region SmallPub[16] {
+    u64 Value;
+}
+
+pub u32 UseLocalPub() {
+    using var s = SmallPub.Init();
+    var h = s.Spawn();
+    s[h].Value = 77;
+    return h.Slot;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p2_2_lib_pub_micro.dk")
+        );
+
+        let lib_c = emit_c23_with_options(
+            &module,
+            &dir,
+            &C23EmitOptions {
+                source_file: None,
+                library_mode: true,
+            },
+        );
+        assert!(
+            !lib_c.contains("DkStack_SmallPub"),
+            "library-mode pub region without explicit [Monotonic] must NOT use StackArrays monotonic layout:\n{lib_c}"
+        );
+        assert!(
+            lib_c.contains("dk_init_stack_SmallPub(&s, dk_sbuf_s, sizeof(dk_sbuf_s))"),
+            "library-mode local pub micro-region must downgrade to stack-backed DkRegion:\n{lib_c}"
+        );
+        assert!(
+            lib_c.contains("dk_region_init_stack(p, 16u, specs, DK_SMALLPUB_NCOLS, buf, buf_len)"),
+            "downgraded pub micro-region stack init must use epoch-tracked dk_region_init_stack:\n{lib_c}"
+        );
+        assert!(
+            lib_c.contains("dk_id_slot(h)") && !lib_c.contains("dk_id_slot_monotonic(h)"),
+            "h.Slot must use dk_id_slot(h) matching epoch-tracked dk_region_spawn(&s):\n{lib_c}"
+        );
+        assert_compiles_strict_c11(&lib_c);
     }
 }

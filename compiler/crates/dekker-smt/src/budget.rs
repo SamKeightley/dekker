@@ -216,10 +216,32 @@ impl Walker<'_> {
     fn stmt(&mut self, id: StmtId) {
         match self.module.arena.stmt(id) {
             Stmt::VarDecl { ty, init, .. } => {
-                let size = ty.as_ref().map_or_else(
-                    || self.inferred_size(*init),
-                    |ty| size_of(ty, self.module, self.dir),
-                );
+                let size = if let Some(&promo_kind) = self.dir.stack_promoted_locals.get(&id) {
+                    dekker_dir::extract_region_init_name(*init, &self.module.arena)
+                        .and_then(|reg_name| self.dir.region_index.get(reg_name))
+                        .map_or_else(
+                            || {
+                                ty.as_ref().map_or_else(
+                                    || self.inferred_size(*init),
+                                    |ty| size_of(ty, self.module, self.dir),
+                                )
+                            },
+                            |&r_idx| {
+                                dekker_dir::stack_promoted_region_bytes(
+                                    self.module,
+                                    self.dir,
+                                    &self.dir.regions[r_idx],
+                                    promo_kind,
+                                )
+                                .max(8)
+                            },
+                        )
+                } else {
+                    ty.as_ref().map_or_else(
+                        || self.inferred_size(*init),
+                        |ty| size_of(ty, self.module, self.dir),
+                    )
+                };
                 self.local_bytes = self.local_bytes.saturating_add(size);
                 self.expr(*init);
             }
@@ -541,7 +563,14 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
         cur = best_next[c];
     }
     let best = (best_total, peak_chain);
+    let (promoted_inits, non_promoted_inits) = collect_region_init_usage(module, dir);
     let total_region_bytes = dir.regions.iter().fold(0u64, |total, region| {
+        if !region.is_static
+            && promoted_inits.contains(&region.name)
+            && !non_promoted_inits.contains(&region.name)
+        {
+            return total;
+        }
         let capacity = u64::from(region.capacity);
         let columns = region.columns.iter().fold(0u64, |n, col| {
             n.saturating_add(size_of(&col.ty, module, dir).saturating_mul(if col.is_tmr {
@@ -586,6 +615,232 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
         },
         peak_chain: best.1,
         frames,
+    }
+}
+
+fn collect_region_init_usage(
+    module: &Module,
+    dir: &DirModule,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut promoted = BTreeSet::new();
+    let mut non_promoted = BTreeSet::new();
+    for func in &module.functions {
+        if let FnBody::Block(stmts) = &func.body {
+            scan_stmts_for_region_inits(stmts, module, dir, &mut promoted, &mut non_promoted);
+        }
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            if let FnBody::Block(stmts) = &method.body {
+                scan_stmts_for_region_inits(stmts, module, dir, &mut promoted, &mut non_promoted);
+            }
+        }
+    }
+    for pipe in &module.pipelines {
+        scan_stmts_for_region_inits(&pipe.steps, module, dir, &mut promoted, &mut non_promoted);
+    }
+    (promoted, non_promoted)
+}
+
+fn scan_stmts_for_region_inits(
+    stmts: &[StmtId],
+    module: &Module,
+    dir: &DirModule,
+    promoted: &mut BTreeSet<String>,
+    non_promoted: &mut BTreeSet<String>,
+) {
+    let arena = &module.arena;
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => {
+                if let Some(reg_name) = dekker_dir::extract_region_init_name(*init, arena) {
+                    if dir.region_index.contains_key(reg_name) {
+                        if dir.stack_promoted_locals.contains_key(&sid) {
+                            promoted.insert(reg_name.to_string());
+                        } else {
+                            non_promoted.insert(reg_name.to_string());
+                        }
+                        continue;
+                    }
+                }
+                scan_expr_for_non_promoted_inits(*init, module, dir, non_promoted);
+            }
+            Stmt::Assign { target, value, .. } => {
+                scan_expr_for_non_promoted_inits(*target, module, dir, non_promoted);
+                scan_expr_for_non_promoted_inits(*value, module, dir, non_promoted);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                scan_expr_for_non_promoted_inits(*e, module, dir, non_promoted);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if arena.comptime_if_stmts.contains(&sid) {
+                    let selected = dir.comptime_branches.get(&sid).copied().unwrap_or(false);
+                    scan_stmts_for_region_inits(
+                        if selected { then_body } else { else_body },
+                        module,
+                        dir,
+                        promoted,
+                        non_promoted,
+                    );
+                } else {
+                    scan_expr_for_non_promoted_inits(*cond, module, dir, non_promoted);
+                    scan_stmts_for_region_inits(then_body, module, dir, promoted, non_promoted);
+                    scan_stmts_for_region_inits(else_body, module, dir, promoted, non_promoted);
+                }
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                scan_expr_for_non_promoted_inits(*init, module, dir, non_promoted);
+                scan_stmts_for_region_inits(body, module, dir, promoted, non_promoted);
+                scan_stmts_for_region_inits(else_body, module, dir, promoted, non_promoted);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                scan_expr_for_non_promoted_inits(*scrutinee, module, dir, non_promoted);
+                for arm in arms {
+                    if let dekker_front::ast::SwitchPattern::Expr(p) = arm.pattern {
+                        scan_expr_for_non_promoted_inits(p, module, dir, non_promoted);
+                    }
+                    scan_stmts_for_region_inits(&arm.body, module, dir, promoted, non_promoted);
+                }
+            }
+            Stmt::While { cond, body } => {
+                scan_expr_for_non_promoted_inits(*cond, module, dir, non_promoted);
+                scan_stmts_for_region_inits(body, module, dir, promoted, non_promoted);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    scan_stmts_for_region_inits(&[*i], module, dir, promoted, non_promoted);
+                }
+                if let Some(c) = cond {
+                    scan_expr_for_non_promoted_inits(*c, module, dir, non_promoted);
+                }
+                if let Some(s) = step {
+                    scan_stmts_for_region_inits(&[*s], module, dir, promoted, non_promoted);
+                }
+                scan_stmts_for_region_inits(body, module, dir, promoted, non_promoted);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                scan_expr_for_non_promoted_inits(*start, module, dir, non_promoted);
+                scan_expr_for_non_promoted_inits(*end, module, dir, non_promoted);
+                scan_stmts_for_region_inits(body, module, dir, promoted, non_promoted);
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            } => {
+                scan_expr_for_non_promoted_inits(*region_expr, module, dir, non_promoted);
+                scan_stmts_for_region_inits(body, module, dir, promoted, non_promoted);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                scan_stmts_for_region_inits(body, module, dir, promoted, non_promoted);
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+        }
+    }
+}
+
+fn scan_expr_for_non_promoted_inits(
+    id: ExprId,
+    module: &Module,
+    dir: &DirModule,
+    non_promoted: &mut BTreeSet<String>,
+) {
+    let arena = &module.arena;
+    if let Some(reg_name) = dekker_dir::extract_region_init_name(id, arena) {
+        if dir.region_index.contains_key(reg_name) {
+            non_promoted.insert(reg_name.to_string());
+            return;
+        }
+    }
+    match arena.expr(id) {
+        Expr::Call { callee, args } => {
+            scan_expr_for_non_promoted_inits(*callee, module, dir, non_promoted);
+            for &arg in args {
+                scan_expr_for_non_promoted_inits(arg, module, dir, non_promoted);
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Try(base)
+        | Expr::ErrVal(base)
+        | Expr::OkVal(Some(base))
+        | Expr::Unary { rhs: base, .. }
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => scan_expr_for_non_promoted_inits(*base, module, dir, non_promoted),
+        Expr::BitIndex { base, bit } => {
+            scan_expr_for_non_promoted_inits(*base, module, dir, non_promoted);
+            scan_expr_for_non_promoted_inits(*bit, module, dir, non_promoted);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            scan_expr_for_non_promoted_inits(*base, module, dir, non_promoted);
+            scan_expr_for_non_promoted_inits(*hi, module, dir, non_promoted);
+            scan_expr_for_non_promoted_inits(*lo, module, dir, non_promoted);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            scan_expr_for_non_promoted_inits(*lhs, module, dir, non_promoted);
+            scan_expr_for_non_promoted_inits(*rhs, module, dir, non_promoted);
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, v) in fields {
+                scan_expr_for_non_promoted_inits(v, module, dir, non_promoted);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            scan_expr_for_non_promoted_inits(*scrutinee, module, dir, non_promoted);
+            for arm in arms {
+                if let dekker_front::ast::SwitchPattern::Expr(p) = arm.pattern {
+                    scan_expr_for_non_promoted_inits(p, module, dir, non_promoted);
+                }
+                scan_expr_for_non_promoted_inits(arm.value, module, dir, non_promoted);
+            }
+        }
+        Expr::Query { source, stages } => {
+            scan_expr_for_non_promoted_inits(*source, module, dir, non_promoted);
+            for st in stages {
+                scan_expr_for_non_promoted_inits(st.lambda_body, module, dir, non_promoted);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(e) = part {
+                    scan_expr_for_non_promoted_inits(*e, module, dir, non_promoted);
+                }
+            }
+        }
+        Expr::Lambda { body, .. } => match body {
+            dekker_front::ast::LambdaBody::Expr(e) => {
+                scan_expr_for_non_promoted_inits(*e, module, dir, non_promoted);
+            }
+            dekker_front::ast::LambdaBody::Block(stmts) => {
+                let mut ignored_promoted = BTreeSet::new();
+                scan_stmts_for_region_inits(
+                    stmts,
+                    module,
+                    dir,
+                    &mut ignored_promoted,
+                    non_promoted,
+                );
+                non_promoted.extend(ignored_promoted);
+            }
+        },
+        _ => {}
     }
 }
 
@@ -712,5 +967,71 @@ void Main() { using var scratch = Arena.Scratch(64.KB); }
         assert!(clique_analysis.report.has_recursion);
         assert_eq!(clique_analysis.report.recursive_functions.len(), 20);
         assert_eq!(clique_analysis.report.peak_stack_bytes, 20 * 64);
+    }
+
+    #[test]
+    fn stack_promoted_locals_account_for_m13_bytes_and_avoid_vm_double_count() {
+        // StackArrays: align_up(8 + align_up(16 * 8, 8), 64) = 192 B + 32 inferred `id` + 64 base = 288.
+        let arr_report = budget(
+            r#"
+namespace Budget.M13Arrays;
+region SmallMono[16] { u64 Value; }
+void Main() {
+    using var s = SmallMono.Init();
+    var id = s.SpawnDefault();
+    s[id].Value = 42;
+}
+"#,
+        );
+        assert_eq!(arr_report.peak_stack_bytes, 288);
+        assert_eq!(arr_report.total_region_bytes, 0);
+        assert_eq!(arr_report.total_memory_bytes, 288);
+
+        // StackDkRegion (non-linear): 3840 (DkRegion) + 384 (meta) + align_up(64 * 8, 64) (512) = 4736 B
+        // + 32 inferred `id` + 64 base = 4832.
+        let dk_report = budget(
+            r#"
+namespace Budget.M13DkRegion;
+region SmallDyn[16] { u64 Value; }
+void Main() {
+    using var s = SmallDyn.Init();
+    var id = s.SpawnDefault();
+    s.Destroy(id);
+}
+"#,
+        );
+        assert_eq!(dk_report.peak_stack_bytes, 4832);
+        assert_eq!(dk_report.total_region_bytes, 0);
+        assert_eq!(dk_report.total_memory_bytes, 4832);
+
+        // MaxStackBytes = 2048 must prevent promoting 4736 B StackDkRegion so budget stays sound.
+        let capped_report = budget(
+            r#"
+[ModulePolicy(MaxStackBytes = 2048)]
+namespace Budget.M13Capped;
+region SmallDyn[16] { u64 Value; }
+void Main() {
+    using var s = SmallDyn.Init();
+    var id = s.SpawnDefault();
+    s.Destroy(id);
+}
+"#,
+        );
+        assert_eq!(capped_report.peak_stack_bytes, 128);
+        assert!(capped_report.total_region_bytes > 0);
+
+        // Non-promoted (cap > 64): only 32-byte handle on stack, VM bytes counted in total_region_bytes.
+        let vm_report = budget(
+            r#"
+namespace Budget.M13Vm;
+region Large[128] { u64 Value; }
+void Main() {
+    using var r = Large.Init();
+    Print(r.LiveCount);
+}
+"#,
+        );
+        assert_eq!(vm_report.peak_stack_bytes, 96);
+        assert!(vm_report.total_region_bytes > 0);
     }
 }

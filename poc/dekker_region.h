@@ -99,6 +99,7 @@ extern "C" {
 #define DK_SLOT_BITS       22u
 #define DK_EPOCH_BITS      10u
 #define DK_MAX_SLOTS       (1u << DK_SLOT_BITS)          /* 4,194,304 slots */
+#define DK_MONOTONIC_MAX_SLOTS (UINT32_MAX - 1u)         /* Full 32-bit epoch-free slots */
 #define DK_SLOT_MASK       (DK_MAX_SLOTS - 1u)           /* 0x003FFFFFu */
 #define DK_EPOCH_MASK      ((1u << DK_EPOCH_BITS) - 1u)  /* 0x3FFu */
 #define DK_ID_NONE         ((DkId)0u)
@@ -119,6 +120,15 @@ static inline uint32_t dk_id_slot(DkId id) {
 
 static inline uint16_t dk_id_epoch(DkId id) {
     return (uint16_t)((id >> DK_SLOT_BITS) & DK_EPOCH_MASK);
+}
+
+static inline DkId dk_id_pack_monotonic(uint32_t slot) {
+    return (DkId)(slot + 1u);
+}
+
+static inline uint32_t dk_id_slot_monotonic(DkId id) {
+    if (id == DK_ID_NONE) abort();
+    return (uint32_t)(id - 1u);
 }
 
 /* -------------------------------------------------------------------------
@@ -326,8 +336,10 @@ typedef struct DkRegion {
     size_t       vm_total_bytes;
     size_t       granularity;       /* >= 64 KiB guard & commit alignment */
 
-    uint32_t     capacity;          /* Always a multiple of 64, <= DK_MAX_SLOTS */
+    uint32_t     capacity;          /* Active slot capacity (aligned to 64 unless max) */
+    uint32_t     virtual_capacity;  /* Reserved VA slot ceiling (>= capacity for [Resizable]) */
     uint32_t     committed_slots;   /* High-water committed capacity across columns */
+    uint32_t     meta_committed_slots; /* Committed metadata slots for [Resizable] epoch regions */
     DK_ALIGNAS(64) uint32_t live_count;
     uint32_t     retired_count;
     uint32_t     high_water_word;   /* One past highest liveness word ever touched */
@@ -347,6 +359,9 @@ typedef struct DkRegion {
     uint64_t     frozen_col_mask;
     bool         is_persistent;
     bool         is_stack_backed;
+    bool         is_monotonic;      /* Epoch-free append-only 32-bit slot mode */
+    bool         is_frame;          /* Epoch-free transient slab reset via dk_region_frame_flip */
+    bool         is_resizable;      /* VA-bounded physical page growth up to virtual_capacity */
 #ifdef _WIN32
     HANDLE       persist_file;
     HANDLE       persist_mapping;
@@ -410,8 +425,11 @@ static inline bool dk_region_commit_slots(DkRegion *p, uint32_t target_slots) {
     if (target_slots <= p->committed_slots) return true;
 
     /* Align commit count up to 64-slot boundary for clean SIMD vector chunks */
-    uint32_t aligned_slots = (uint32_t)dk_align_up((size_t)target_slots, 64u);
-    if (aligned_slots > p->capacity) aligned_slots = p->capacity;
+    uint32_t aligned_slots = p->capacity;
+    if ((size_t)target_slots <= SIZE_MAX - 63u) {
+        size_t aligned = dk_align_up((size_t)target_slots, 64u);
+        if (aligned < (size_t)p->capacity) aligned_slots = (uint32_t)aligned;
+    }
 
     for (uint32_t c = 0u; c < p->col_count; c++) {
         DkColMapping *col = &p->cols[c];
@@ -535,6 +553,8 @@ static inline bool dk_region_init_layout(
     p->vm_total_bytes   = cursor;
     p->granularity      = gran;
     p->capacity         = cap;
+    p->virtual_capacity = cap;
+    p->meta_committed_slots = cap;
     p->liveness_words   = liv_w;
     p->summary_l1_words = l1_w;
     p->summary_l2_words = l2_w;
@@ -619,7 +639,7 @@ static inline bool dk_region_init_stack(DkRegion *p, uint32_t capacity,
     p->vm_base = base;
     p->vm_total_bytes = needed;
     p->granularity = DK_COL_ALIGN;
-    p->capacity = p->committed_slots = 64u;
+    p->capacity = p->virtual_capacity = p->committed_slots = p->meta_committed_slots = 64u;
     p->liveness_words = p->summary_l1_words = p->summary_l2_words = 1u;
     p->summary_l2 = (uint64_t *)(void *)base;
     p->summary_l1 = (uint64_t *)(void *)(base + DK_COL_ALIGN);
@@ -646,6 +666,351 @@ static inline bool dk_region_init_stack(DkRegion *p, uint32_t capacity,
     return true;
 }
 
+/* Epoch-free linear stack-backed micro-region (M13 for [Monotonic]/[Frame] <= 64 slots). */
+static inline size_t dk_region_stack_bytes_needed_linear(uint32_t cap, const DkColSpec *specs,
+                                                         uint32_t col_count) {
+    if (!cap || cap > 64u || !specs || !col_count || col_count > DK_MAX_COLUMNS)
+        return 0u;
+    size_t cursor = 0u;
+    for (uint32_t c = 0u; c < col_count; c++) {
+        if (!specs[c].elem_size || specs[c].elem_size > SIZE_MAX / 64u) return 0u;
+        size_t bank = (size_t)cap * specs[c].elem_size;
+        uint32_t banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
+        if (bank > SIZE_MAX - (DK_COL_ALIGN - 1u)) return 0u;
+        bank = dk_align_up(bank, DK_COL_ALIGN);
+        if (bank > (SIZE_MAX - cursor) / banks) return 0u;
+        cursor += bank * banks;
+    }
+    return cursor;
+}
+
+static inline bool dk_region_init_stack_linear(DkRegion *p, uint32_t cap,
+                                               const DkColSpec *specs, uint32_t col_count,
+                                               void *backing_buf, size_t backing_bytes,
+                                               bool is_frame) {
+    if (!p) return false;
+    memset(p, 0, sizeof(*p));
+    size_t needed = dk_region_stack_bytes_needed_linear(cap, specs, col_count);
+    if (!needed || !backing_buf || ((uintptr_t)backing_buf & (DK_COL_ALIGN - 1u)) ||
+        backing_bytes < needed) return false;
+    uint8_t *base = (uint8_t *)backing_buf;
+    memset(base, 0, needed);
+    p->vm_base = base;
+    p->vm_total_bytes = needed;
+    p->granularity = DK_COL_ALIGN;
+    p->capacity = p->virtual_capacity = p->committed_slots = cap;
+    p->col_count = col_count;
+    p->is_stack_backed = true;
+    p->is_monotonic = !is_frame;
+    p->is_frame = is_frame;
+    size_t cursor = 0u;
+    for (uint32_t c = 0u; c < col_count; c++) {
+        DkColMapping *col = &p->cols[c];
+        col->elem_size = specs[c].elem_size;
+        col->flags = specs[c].flags;
+        col->bank_reserved_bytes = col->bank_committed_bytes =
+            dk_align_up((size_t)cap * col->elem_size, DK_COL_ALIGN);
+        uint32_t banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
+        for (uint32_t b = 0u; b < banks; b++) {
+            col->banks[b] = base + cursor;
+            cursor += col->bank_reserved_bytes;
+        }
+    }
+    return true;
+}
+
+/* Epoch-free guard-paged monotonic or [Frame] slab (zero metadata VM pages, full 32-bit slots). */
+static inline bool dk_region_init_linear_internal(
+    DkRegion *p,
+    uint32_t initial_capacity,
+    uint32_t max_virtual_capacity,
+    const DkColSpec *specs,
+    uint32_t col_count,
+    bool eager_commit,
+    bool is_frame,
+    bool is_resizable
+) {
+    if (!p) return false;
+    memset(p, 0, sizeof(*p));
+    if (!specs || initial_capacity == 0u || initial_capacity > DK_MONOTONIC_MAX_SLOTS ||
+        col_count == 0u || col_count > DK_MAX_COLUMNS) {
+        return false;
+    }
+    if (max_virtual_capacity < initial_capacity) max_virtual_capacity = initial_capacity;
+    if (max_virtual_capacity > DK_MONOTONIC_MAX_SLOTS) max_virtual_capacity = DK_MONOTONIC_MAX_SLOTS;
+
+    uint32_t init_cap = initial_capacity <= (DK_MONOTONIC_MAX_SLOTS - 63u)
+        ? (uint32_t)dk_align_up((size_t)initial_capacity, 64u)
+        : initial_capacity;
+    uint32_t max_cap = max_virtual_capacity <= (DK_MONOTONIC_MAX_SLOTS - 63u)
+        ? (uint32_t)dk_align_up((size_t)max_virtual_capacity, 64u)
+        : max_virtual_capacity;
+    if (max_cap < init_cap) max_cap = init_cap;
+
+    const size_t gran = dk_os_page_granularity();
+    const size_t page_size = dk_os_page_size();
+    size_t cursor = gran;
+    size_t col_offsets[DK_MAX_COLUMNS][3];
+    size_t col_sizes[DK_MAX_COLUMNS];
+
+    for (uint32_t c = 0u; c < col_count; c++) {
+        if (specs[c].elem_size == 0u ||
+            specs[c].elem_size > (SIZE_MAX - (gran - 1u)) / (size_t)max_cap) {
+            return false;
+        }
+        size_t bank_sz = dk_align_up((size_t)max_cap * specs[c].elem_size, gran);
+        col_sizes[c] = bank_sz;
+        uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
+        for (uint32_t b = 0u; b < n_banks; b++) {
+            size_t extra = (size_t)c * page_size;
+            if (cursor > SIZE_MAX - extra || cursor + extra > SIZE_MAX - bank_sz ||
+                cursor + extra + bank_sz > SIZE_MAX - 2u * gran) {
+                return false;
+            }
+            col_offsets[c][b] = cursor + extra;
+            cursor = dk_align_up(col_offsets[c][b] + bank_sz + gran, gran);
+        }
+    }
+
+    uint8_t *base = (uint8_t *)dk_vm_reserve(cursor);
+    if (!base) return false;
+
+    p->vm_base          = base;
+    p->vm_total_bytes   = cursor;
+    p->granularity      = gran;
+    p->capacity         = init_cap;
+    p->virtual_capacity = max_cap;
+    p->col_count        = col_count;
+    p->is_monotonic     = !is_frame;
+    p->is_frame         = is_frame;
+    p->is_resizable     = is_resizable;
+
+    for (uint32_t c = 0u; c < col_count; c++) {
+        p->cols[c].elem_size            = specs[c].elem_size;
+        p->cols[c].flags                = specs[c].flags;
+        p->cols[c].bank_reserved_bytes  = col_sizes[c];
+        p->cols[c].bank_committed_bytes = 0u;
+        uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
+        for (uint32_t b = 0u; b < n_banks; b++) {
+            p->cols[c].banks[b] = base + col_offsets[c][b];
+        }
+    }
+
+    if (eager_commit) {
+        if (!dk_region_commit_slots(p, init_cap)) {
+            dk_vm_release(base, cursor);
+            memset(p, 0, sizeof(*p));
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline bool dk_region_init_monotonic(DkRegion *p, uint32_t requested_capacity,
+                                            const DkColSpec *specs, uint32_t col_count,
+                                            bool eager_commit) {
+    return dk_region_init_linear_internal(p, requested_capacity, requested_capacity, specs,
+                                          col_count, eager_commit, false, false);
+}
+
+static inline bool dk_region_init_frame(DkRegion *p, uint32_t requested_capacity,
+                                        const DkColSpec *specs, uint32_t col_count,
+                                        bool eager_commit) {
+    return dk_region_init_linear_internal(p, requested_capacity, requested_capacity, specs,
+                                          col_count, eager_commit, true, false);
+}
+
+static inline bool dk_region_commit_epoch_meta(DkRegion *p, uint32_t target_cap) {
+    if (target_cap > p->virtual_capacity) target_cap = p->virtual_capacity;
+    if (target_cap <= p->meta_committed_slots) return true;
+    const size_t gran = p->granularity;
+    uint32_t old_slots = p->meta_committed_slots;
+
+    size_t old_bm = old_slots == 0u ? 0u : dk_align_up((size_t)(old_slots / 64u) * sizeof(uint64_t), gran);
+    size_t new_bm = dk_align_up((size_t)(target_cap / 64u) * sizeof(uint64_t), gran);
+    if (new_bm > old_bm) {
+        if (!dk_vm_commit((uint8_t *)p->liveness + old_bm, new_bm - old_bm)) return false;
+        if (!dk_vm_commit((uint8_t *)p->retired + old_bm, new_bm - old_bm)) return false;
+    }
+
+    size_t old_gen = old_slots == 0u ? 0u : dk_align_up((size_t)old_slots * sizeof(uint16_t), gran);
+    size_t new_gen = dk_align_up((size_t)target_cap * sizeof(uint16_t), gran);
+    if (new_gen > old_gen) {
+        if (!dk_vm_commit((uint8_t *)p->generations + old_gen, new_gen - old_gen)) return false;
+    }
+
+    for (uint32_t i = old_slots; i < target_cap; i++) {
+        p->generations[i] = 1u;
+    }
+    uint32_t old_w = old_slots / 64u;
+    uint32_t new_w = target_cap / 64u;
+    for (uint32_t w = old_w; w < new_w; w++) {
+        p->summary_l1[w >> 6] |= (1ULL << (w & 63u));
+        uint32_t w1 = w >> 6;
+        p->summary_l2[w1 >> 6] |= (1ULL << (w1 & 63u));
+    }
+
+    p->meta_committed_slots = target_cap;
+    p->capacity             = target_cap;
+    p->liveness_words       = new_w;
+    p->summary_l1_words     = (new_w + 63u) / 64u;
+    p->summary_l2_words     = (p->summary_l1_words + 63u) / 64u;
+    return true;
+}
+
+static inline bool dk_region_init_resizable(
+    DkRegion *p,
+    uint32_t initial_capacity,
+    uint32_t max_virtual_capacity,
+    const DkColSpec *specs,
+    uint32_t col_count,
+    bool eager_commit,
+    bool is_monotonic,
+    bool is_frame
+) {
+    if (is_monotonic || is_frame) {
+        if (max_virtual_capacity == 0u) {
+            uint64_t scaled = (uint64_t)initial_capacity * 16u;
+            if (scaled < 65536u) scaled = 65536u;
+            if (scaled > (uint64_t)DK_MONOTONIC_MAX_SLOTS) scaled = (uint64_t)DK_MONOTONIC_MAX_SLOTS;
+            max_virtual_capacity = (uint32_t)scaled;
+        }
+        return dk_region_init_linear_internal(p, initial_capacity, max_virtual_capacity, specs,
+                                              col_count, eager_commit, is_frame, true);
+    }
+
+    if (!p) return false;
+    memset(p, 0, sizeof(*p));
+    if (!specs || initial_capacity == 0u || initial_capacity > DK_MAX_SLOTS ||
+        col_count == 0u || col_count > DK_MAX_COLUMNS) {
+        return false;
+    }
+    if (max_virtual_capacity == 0u) {
+        uint64_t scaled = (uint64_t)initial_capacity * 16u;
+        if (scaled < 65536u) scaled = 65536u;
+        if (scaled > (uint64_t)DK_MAX_SLOTS) scaled = (uint64_t)DK_MAX_SLOTS;
+        max_virtual_capacity = (uint32_t)scaled;
+    }
+    if (max_virtual_capacity < initial_capacity) max_virtual_capacity = initial_capacity;
+    if (max_virtual_capacity > DK_MAX_SLOTS) max_virtual_capacity = DK_MAX_SLOTS;
+
+    uint32_t init_cap = (uint32_t)dk_align_up((size_t)initial_capacity, 64u);
+    uint32_t max_cap  = (uint32_t)dk_align_up((size_t)max_virtual_capacity, 64u);
+    if (init_cap > DK_MAX_SLOTS) init_cap = DK_MAX_SLOTS;
+    if (max_cap > DK_MAX_SLOTS) max_cap = DK_MAX_SLOTS;
+    if (max_cap < init_cap) max_cap = init_cap;
+
+    const size_t gran = dk_os_page_granularity();
+    const size_t page_size = dk_os_page_size();
+    const uint32_t max_liv_w = max_cap / 64u;
+    const uint32_t max_l1_w  = (max_liv_w + 63u) / 64u;
+    const uint32_t max_l2_w  = (max_l1_w + 63u) / 64u;
+
+    size_t sum_sz = dk_align_up(
+        dk_align_up((size_t)max_l2_w * sizeof(uint64_t), DK_COL_ALIGN) +
+        (size_t)max_l1_w * sizeof(uint64_t),
+        gran
+    );
+    size_t bm_sz  = dk_align_up((size_t)max_liv_w * sizeof(uint64_t), gran);
+    size_t gen_sz = dk_align_up((size_t)max_cap * sizeof(uint16_t), gran);
+
+    size_t off_sum = gran;
+    size_t off_liv = off_sum + sum_sz;
+    size_t off_ret = off_liv + bm_sz;
+    size_t off_gen = off_ret + bm_sz;
+    size_t cursor  = off_gen + gen_sz + gran;
+
+    size_t col_offsets[DK_MAX_COLUMNS][3];
+    size_t col_sizes[DK_MAX_COLUMNS];
+    for (uint32_t c = 0u; c < col_count; c++) {
+        if (specs[c].elem_size == 0u ||
+            specs[c].elem_size > (SIZE_MAX - (gran - 1u)) / (size_t)max_cap) {
+            return false;
+        }
+        size_t bank_sz = dk_align_up((size_t)max_cap * specs[c].elem_size, gran);
+        col_sizes[c] = bank_sz;
+        uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
+        for (uint32_t b = 0u; b < n_banks; b++) {
+            size_t extra = (size_t)c * page_size;
+            if (cursor > SIZE_MAX - extra || cursor + extra > SIZE_MAX - bank_sz ||
+                cursor + extra + bank_sz > SIZE_MAX - 2u * gran) {
+                return false;
+            }
+            col_offsets[c][b] = cursor + extra;
+            cursor = dk_align_up(col_offsets[c][b] + bank_sz + gran, gran);
+        }
+    }
+
+    uint8_t *base = (uint8_t *)dk_vm_reserve(cursor);
+    if (!base) return false;
+    if (!dk_vm_commit(base + off_sum, sum_sz)) {
+        dk_vm_release(base, cursor);
+        return false;
+    }
+
+    p->vm_base          = base;
+    p->vm_total_bytes   = cursor;
+    p->granularity      = gran;
+    p->capacity         = 0u;
+    p->virtual_capacity = max_cap;
+    p->meta_committed_slots = 0u;
+    p->summary_l2       = (uint64_t *)(base + off_sum);
+    p->summary_l1       = (uint64_t *)(base + off_sum +
+                           dk_align_up((size_t)max_l2_w * sizeof(uint64_t), DK_COL_ALIGN));
+    p->liveness         = (uint64_t *)(base + off_liv);
+    p->retired          = (uint64_t *)(base + off_ret);
+    p->generations      = (uint16_t *)(base + off_gen);
+    p->col_count        = col_count;
+    p->is_resizable     = true;
+
+    for (uint32_t c = 0u; c < col_count; c++) {
+        p->cols[c].elem_size            = specs[c].elem_size;
+        p->cols[c].flags                = specs[c].flags;
+        p->cols[c].bank_reserved_bytes  = col_sizes[c];
+        p->cols[c].bank_committed_bytes = 0u;
+        uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
+        for (uint32_t b = 0u; b < n_banks; b++) {
+            p->cols[c].banks[b] = base + col_offsets[c][b];
+        }
+    }
+
+    if (!dk_region_commit_epoch_meta(p, init_cap)) {
+        dk_vm_release(base, cursor);
+        memset(p, 0, sizeof(*p));
+        return false;
+    }
+
+    if (eager_commit) {
+        if (!dk_region_commit_slots(p, init_cap)) {
+            dk_vm_release(base, cursor);
+            memset(p, 0, sizeof(*p));
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline bool dk_region_grow_linear(DkRegion *p) {
+    if (!p || !p->is_resizable || p->capacity >= p->virtual_capacity) return false;
+    uint32_t next = (p->capacity <= p->virtual_capacity / 2u)
+        ? (p->capacity * 2u)
+        : p->virtual_capacity;
+    if (next <= p->capacity) next = p->virtual_capacity;
+    p->capacity = next;
+    return true;
+}
+
+static inline bool dk_region_grow_epoch_capacity(DkRegion *p) {
+    if (!p || !p->is_resizable || p->capacity >= p->virtual_capacity) return false;
+    uint32_t next = (p->capacity <= p->virtual_capacity / 2u)
+        ? (p->capacity * 2u)
+        : p->virtual_capacity;
+    if (next <= p->capacity) next = p->virtual_capacity;
+    next = (uint32_t)dk_align_up((size_t)next, 64u);
+    if (next > p->virtual_capacity) next = p->virtual_capacity;
+    return dk_region_commit_epoch_meta(p, next);
+}
+
 static inline void dk_region_persist_counts(DkRegion *p) {
     if (p->is_persistent) {
         DkPersistHeader *h = (DkPersistHeader *)p->vm_base;
@@ -658,6 +1023,14 @@ static inline void dk_region_persist_counts(DkRegion *p) {
 /* Quiescence requires discarding all external handles and snapshots. */
 static inline bool dk_region_frame_reset(DkRegion *p) {
     if (!p || !p->vm_base || p->frozen_col_mask) return false;
+    if (p->is_monotonic || p->is_frame || !p->liveness) {
+        p->live_count = 0u;
+        p->retired_count = 0u;
+        p->high_water_word = 0u;
+        p->frame_epoch++;
+        dk_region_persist_counts(p);
+        return true;
+    }
     for (uint32_t w = 0u; w < p->high_water_word; w++) {
         p->liveness[w] = p->retired[w] = 0u;
         p->summary_l1[w >> 6] |= UINT64_C(1) << (w & 63u);
@@ -880,47 +1253,109 @@ static inline void dk_region_free(DkRegion *p) {
  * O(1) Compacting Spawn, Destroy & Verified TryGet
  * ------------------------------------------------------------------------- */
 
-static inline DkId dk_region_try_spawn(DkRegion *p) {
-    for (uint32_t w2 = 0u; w2 < p->summary_l2_words; w2++) {
-        uint64_t m2 = p->summary_l2[w2];
-        if (m2 == 0ULL) continue;
-
-        uint32_t b2   = dk_ctz64(m2);
-        uint32_t w1   = (w2 << 6) | b2;
-        if (w1 >= p->summary_l1_words || !p->summary_l1[w1]) return DK_ID_NONE;
-        uint32_t b1   = dk_ctz64(p->summary_l1[w1]);
-        uint32_t w    = (w1 << 6) | b1;
-        if (w >= p->liveness_words) return DK_ID_NONE;
-        uint64_t free_bits = ~(p->liveness[w] | p->retired[w]);
-        if (!free_bits || p->live_count >= p->capacity) return DK_ID_NONE;
-        uint32_t b0   = dk_ctz64(free_bits);
-        uint32_t slot = (w << 6) | b0;
-        if (!p->generations[slot] || p->generations[slot] > DK_EPOCH_MASK)
+static inline DkId dk_region_try_spawn_monotonic(DkRegion *p) {
+    if (!p || !p->vm_base) return DK_ID_NONE;
+    if (p->live_count >= p->capacity) {
+        if (!dk_region_grow_linear(p)) return DK_ID_NONE;
+    }
+    uint32_t slot = p->live_count;
+    if (slot >= p->committed_slots) {
+        uint32_t next_commit = (p->capacity >= 4096u && slot <= p->capacity - 4096u)
+            ? (slot + 4096u)
+            : p->capacity;
+        if (next_commit <= slot) next_commit = p->capacity;
+        if (!dk_region_commit_slots(p, next_commit)) {
             return DK_ID_NONE;
+        }
+    }
+    p->live_count = slot + 1u;
+    uint32_t w = slot >> 6;
+    if (w + 1u > p->high_water_word) p->high_water_word = w + 1u;
+    dk_region_persist_counts(p);
+    return dk_id_pack_monotonic(slot);
+}
 
-        if (slot >= p->committed_slots) {
-            /* Lazily commit in 4096-slot increments to amortize syscalls */
-            uint32_t next_commit = slot + 4096u;
-            if (!dk_region_commit_slots(p, next_commit)) {
+static inline DkId dk_region_spawn_monotonic(DkRegion *p) {
+    return dk_region_try_spawn_monotonic(p);
+}
+
+static inline bool dk_region_try_get_monotonic(const DkRegion *p, DkId id, uint32_t *out_slot) {
+    if (!p || id == DK_ID_NONE) return false;
+    uint32_t slot = dk_id_slot_monotonic(id);
+    if (slot >= p->live_count) return false;
+    *out_slot = slot;
+    return true;
+}
+
+static inline DkId dk_region_frame_spawn(DkRegion *p) {
+    return dk_region_try_spawn_monotonic(p);
+}
+
+/* M19: 1-instruction transient frame slab reset (caller enforces no cross-frame handle leaks). */
+static inline void dk_region_frame_flip(DkRegion *p) {
+    if (!p) return;
+    p->live_count = 0u;
+    p->high_water_word = 0u;
+    p->frame_epoch++;
+}
+
+#define DK_REGION_FOREACH_LINEAR(PLANE_PTR, IDX_VAR, BODY) \
+    do { \
+        const DkRegion *_dk_lin_p = (PLANE_PTR); \
+        uint32_t _dk_lin_n = _dk_lin_p->live_count; \
+        for (uint32_t IDX_VAR = 0u; IDX_VAR < _dk_lin_n; IDX_VAR++) { \
+            BODY \
+        } \
+    } while (0)
+
+static inline DkId dk_region_try_spawn(DkRegion *p) {
+    if (!p) return DK_ID_NONE;
+    if (p->is_monotonic || p->is_frame) return dk_region_try_spawn_monotonic(p);
+    for (int _attempt = 0; _attempt < 2; _attempt++) {
+        for (uint32_t w2 = 0u; w2 < p->summary_l2_words; w2++) {
+            uint64_t m2 = p->summary_l2[w2];
+            if (m2 == 0ULL) continue;
+
+            uint32_t b2   = dk_ctz64(m2);
+            uint32_t w1   = (w2 << 6) | b2;
+            if (w1 >= p->summary_l1_words || !p->summary_l1[w1]) return DK_ID_NONE;
+            uint32_t b1   = dk_ctz64(p->summary_l1[w1]);
+            uint32_t w    = (w1 << 6) | b1;
+            if (w >= p->liveness_words) return DK_ID_NONE;
+            uint64_t free_bits = ~(p->liveness[w] | p->retired[w]);
+            if (!free_bits || p->live_count >= p->capacity) return DK_ID_NONE;
+            uint32_t b0   = dk_ctz64(free_bits);
+            uint32_t slot = (w << 6) | b0;
+            if (!p->generations[slot] || p->generations[slot] > DK_EPOCH_MASK)
                 return DK_ID_NONE;
+
+            if (slot >= p->committed_slots) {
+                /* Lazily commit in 4096-slot increments to amortize syscalls */
+                uint32_t next_commit = (p->capacity >= 4096u && slot <= p->capacity - 4096u)
+                    ? (slot + 4096u)
+                    : p->capacity;
+                if (!dk_region_commit_slots(p, next_commit)) {
+                    return DK_ID_NONE;
+                }
             }
-        }
 
-        p->liveness[w] |= (1ULL << b0);
-        if ((p->liveness[w] | p->retired[w]) == ~0ULL) {
-            p->summary_l1[w1] &= ~(1ULL << b1);
-            if (p->summary_l1[w1] == 0ULL) {
-                p->summary_l2[w2] &= ~(1ULL << b2);
+            p->liveness[w] |= (1ULL << b0);
+            if ((p->liveness[w] | p->retired[w]) == ~0ULL) {
+                p->summary_l1[w1] &= ~(1ULL << b1);
+                if (p->summary_l1[w1] == 0ULL) {
+                    p->summary_l2[w2] &= ~(1ULL << b2);
+                }
             }
-        }
 
-        p->live_count++;
-        if (w + 1u > p->high_water_word) {
-            p->high_water_word = w + 1u;
-        }
+            p->live_count++;
+            if (w + 1u > p->high_water_word) {
+                p->high_water_word = w + 1u;
+            }
 
-        dk_region_persist_counts(p);
-        return dk_id_pack(slot, p->generations[slot]);
+            dk_region_persist_counts(p);
+            return dk_id_pack(slot, p->generations[slot]);
+        }
+        if (!p->is_resizable || !dk_region_grow_epoch_capacity(p)) break;
     }
     return DK_ID_NONE;
 }
@@ -938,7 +1373,8 @@ static inline uint32_t dk_region_retired_count(const DkRegion *p) {
 }
 
 static inline bool dk_region_try_get(const DkRegion *p, DkId id, uint32_t *out_slot) {
-    if (id == DK_ID_NONE) return false;
+    if (!p || id == DK_ID_NONE) return false;
+    if (p->is_monotonic || p->is_frame) return dk_region_try_get_monotonic(p, id, out_slot);
     uint32_t slot  = dk_id_slot(id);
     uint16_t epoch = dk_id_epoch(id);
     if (slot >= p->capacity) return false;
@@ -951,6 +1387,7 @@ static inline bool dk_region_try_get(const DkRegion *p, DkId id, uint32_t *out_s
 }
 
 static inline bool dk_region_destroy(DkRegion *p, DkId id) {
+    if (!p || p->is_monotonic || p->is_frame) return false;
     uint32_t slot = 0u;
     if (!p->live_count || !dk_region_try_get(p, id, &slot)) return false;
 
@@ -986,7 +1423,8 @@ typedef struct DkFkColRef {
 static inline bool dk_region_compact(DkRegion *p, const DkFkColRef *fk_cols,
                                     uint32_t fk_count, uint32_t *scratch_remap,
                                     uint32_t scratch_cap) {
-    if (!p || !p->vm_base || p->frozen_col_mask || !scratch_remap || scratch_cap < p->capacity ||
+    if (!p || !p->vm_base || p->is_monotonic || p->is_frame || !p->liveness ||
+        p->frozen_col_mask || !scratch_remap || scratch_cap < p->capacity ||
         (fk_count && !fk_cols)) return false;
     for (uint32_t k = 0u; k < fk_count; k++) {
         DkRegion *owner = fk_cols[k].plane;
@@ -1010,6 +1448,23 @@ static inline bool dk_region_compact(DkRegion *p, const DkFkColRef *fk_cols,
         DkColMapping *col = &owner->cols[fk_cols[k].col_idx];
         uint32_t banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < banks; b++) {
+            if (owner->is_monotonic || owner->is_frame || !owner->liveness) {
+                for (uint32_t slot = 0u; slot < owner->live_count; slot++) {
+                    uint8_t *cell = col->banks[b] + (size_t)slot * sizeof(DkId);
+                    DkId id;
+                    memcpy(&id, cell, sizeof(id));
+                    uint32_t old = dk_id_slot(id);
+                    if (id != DK_ID_NONE && old < p->capacity &&
+                        scratch_remap[old] != UINT32_MAX &&
+                        dk_id_epoch(id) == p->generations[old]) {
+                        id = dk_id_pack(scratch_remap[old], 1u);
+                    } else {
+                        id = DK_ID_NONE;
+                    }
+                    memcpy(cell, &id, sizeof(id));
+                }
+                continue;
+            }
             for (uint32_t w = 0u; w < owner->high_water_word; w++) {
                 uint64_t live = owner->liveness[w];
                 while (live) {
@@ -1236,7 +1691,8 @@ static inline uint32_t dk_tmr_vote_u32(uint32_t a, uint32_t b, uint32_t c) {
 
 static inline uint32_t dk_region_cascade_sweep(DkRegion *child, uint32_t fk_col_idx,
                                                const DkRegion *parent) {
-    if (!child || !child->vm_base || !parent || !parent->vm_base ||
+    if (!child || !child->vm_base || child->is_monotonic || child->is_frame || !child->liveness ||
+        !parent || !parent->vm_base ||
         fk_col_idx >= child->col_count ||
         child->cols[fk_col_idx].elem_size != sizeof(DkId)) return 0u;
     DkColMapping *col = &child->cols[fk_col_idx];
@@ -1279,7 +1735,7 @@ typedef struct DkRegionSnapshot {
  * Rollback retains any physical pages committed during the snapshot for reuse. */
 static inline bool dk_region_snapshot_begin(DkRegion *p, uint64_t write_col_mask,
                                             DkRegionSnapshot *snap) {
-    if (!p || !p->vm_base || !snap ||
+    if (!p || !p->vm_base || p->is_monotonic || p->is_frame || !p->liveness || !snap ||
         (p->col_count < 64u && (write_col_mask >> p->col_count))) return false;
     memset(snap, 0, sizeof(*snap));
     size_t words = p->committed_slots / 64u;
@@ -1406,9 +1862,25 @@ static inline uint32_t dk_tmr_scrub_col_u32(DkRegion *p, uint32_t col_idx) {
     uint32_t * DK_RESTRICT a = (uint32_t *)p->cols[col_idx].banks[0];
     uint32_t * DK_RESTRICT b = (uint32_t *)p->cols[col_idx].banks[1];
     uint32_t * DK_RESTRICT c = (uint32_t *)p->cols[col_idx].banks[2];
+    uint32_t repairs = 0u;
+
+    if (p->is_monotonic || p->is_frame || !p->liveness) {
+        const uint32_t n = p->live_count;
+        for (uint32_t idx = 0u; idx < n; idx++) {
+            uint32_t va = a[idx], vb = b[idx], vc = c[idx];
+            if ((va ^ vb) | (vb ^ vc)) {
+                uint32_t maj = dk_tmr_vote_u32(va, vb, vc);
+                a[idx] = maj;
+                b[idx] = maj;
+                c[idx] = maj;
+                repairs++;
+            }
+        }
+        return repairs;
+    }
+
     const uint64_t * DK_RESTRICT liv = p->liveness;
     const uint32_t max_w = p->high_water_word;
-    uint32_t repairs = 0u;
 
     for (uint32_t w = 0u; w < max_w; w++) {
         uint64_t word = liv[w];

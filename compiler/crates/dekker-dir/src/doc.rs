@@ -429,8 +429,39 @@ fn render_module_docs(
 
             // Markdown
             let _ = writeln!(md, "#### `{} {}[{}]`\n", kind_kw, r.name, r.capacity);
-            if r.is_monotonic {
-                let _ = writeln!(md, "- **Attributes:** `[Monotonic]`\n");
+            let mut md_attrs: Vec<String> = Vec::new();
+            if r.is_static {
+                md_attrs.push("`[Static]`".to_string());
+            }
+            if r.is_explicit_monotonic {
+                md_attrs.push("`[Monotonic]`".to_string());
+            } else if r.is_inferred_monotonic {
+                md_attrs.push("`[Monotonic]` *(inferred)*".to_string());
+            }
+            if r.is_frame {
+                md_attrs.push("`[Frame]`".to_string());
+            }
+            if r.is_resizable {
+                if let Some(max_cap) = r.resizable_max_capacity {
+                    md_attrs.push(format!("`[Resizable({})]`", max_cap));
+                } else {
+                    md_attrs.push("`[Resizable]`".to_string());
+                }
+            }
+            if r.is_tmr {
+                md_attrs.push("`[Tmr]`".to_string());
+            }
+            if r.is_gpu {
+                md_attrs.push("`[Gpu]`".to_string());
+            }
+            if r.is_scrambled {
+                md_attrs.push("`[Scrambled]`".to_string());
+            }
+            if let Some(sc) = &r.scrub_period {
+                md_attrs.push(format!("`[Scrub({})]`", sc));
+            }
+            if !md_attrs.is_empty() {
+                let _ = writeln!(md, "- **Attributes:** {}\n", md_attrs.join(", "));
             }
             if !doc.is_empty() {
                 let _ = writeln!(md, "{}\n", doc);
@@ -474,11 +505,29 @@ fn render_module_docs(
             if r.is_static {
                 html.push_str(" <span class=\"badge\">Static</span>");
             }
-            if r.is_monotonic {
+            if r.is_explicit_monotonic {
                 html.push_str(" <span class=\"badge badge-ok\">Monotonic</span>");
+            } else if r.is_inferred_monotonic {
+                html.push_str(" <span class=\"badge badge-ok\">Monotonic (inferred)</span>");
+            }
+            if r.is_frame {
+                html.push_str(" <span class=\"badge badge-env\">Frame</span>");
+            }
+            if r.is_resizable {
+                if let Some(max_cap) = r.resizable_max_capacity {
+                    let _ = write!(html, " <span class=\"badge\">Resizable({})</span>", max_cap);
+                } else {
+                    html.push_str(" <span class=\"badge\">Resizable</span>");
+                }
             }
             if r.is_tmr {
                 html.push_str(" <span class=\"badge badge-sec\">Tmr</span>");
+            }
+            if r.is_gpu {
+                html.push_str(" <span class=\"badge\">Gpu</span>");
+            }
+            if r.is_scrambled {
+                html.push_str(" <span class=\"badge badge-sec\">Scrambled</span>");
             }
             if let Some(sc) = &r.scrub_period {
                 let _ = write!(
@@ -2012,5 +2061,54 @@ void SafeRender() {
         assert!(!is_safe_doc_href("vbscript:msgbox(1)"));
         assert!(!is_safe_doc_href("//evil.example/x"));
         assert!(!is_safe_doc_href("   "));
+    }
+
+    #[test]
+    fn surfaces_frame_resizable_and_inferred_monotonic_in_docs() {
+        let src = r#"
+namespace Docs.RegionModes;
+
+[Frame]
+region Scratch[64] {
+    u32 Temp;
+}
+
+[Resizable(4096)]
+region Growable[64] {
+    u32 Val;
+}
+
+region AutoMono[64] {
+    u32 Val;
+}
+
+void Step(Scratch s, Growable g, AutoMono a) {
+    s.FlipFrame();
+    var gid = g.SpawnDefault();
+    g.Destroy(gid);
+    var aid = a.SpawnDefault();
+    a[aid].Val = 1;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("modes_doc.dk"));
+
+        let bundle = generate_docs(
+            "modes_test",
+            &[DocSourceModule {
+                file_path: "modes.dk".to_string(),
+                source: src,
+                module: &module,
+                dir: &dir,
+            }],
+        );
+        assert!(bundle.markdown.contains("`[Frame]`"));
+        assert!(bundle.markdown.contains("`[Resizable(4096)]`"));
+        assert!(bundle.markdown.contains("`[Monotonic]` *(inferred)*"));
+        assert!(bundle.index_html.contains("badge-env\">Frame</span>"));
+        assert!(bundle.index_html.contains(">Resizable(4096)</span>"));
+        assert!(bundle.index_html.contains(">Monotonic (inferred)</span>"));
     }
 }

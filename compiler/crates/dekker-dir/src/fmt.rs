@@ -2803,4 +2803,48 @@ u32 Demo(Nodes nodes, ProvenId<Nodes> pid, Id<Nodes> id)
         let second = format_source(&first).expect("second proven/with format failed");
         assert_eq!(first, second);
     }
+
+    #[test]
+    fn formats_frame_resizable_and_flip_frame_idempotently() {
+        let messy = r#"
+namespace Demo.FrameResizableFmt;
+
+[Frame]
+region Scratch[64]
+{
+    u32 Val;
+}
+
+[Resizable]
+region DynA[32]
+{
+    u32 Val;
+}
+
+[Resizable(4096)]
+region DynB[32]
+{
+    u32 Val;
+}
+
+[Resizable(Max=8192)]
+region DynC[32]
+{
+    u32 Val;
+}
+
+void Reset(Scratch s)
+{
+    s.FlipFrame();
+}
+"#;
+        let first = format_source(messy).expect("frame/resizable format failed");
+        assert!(first.contains("[Frame]\nregion Scratch[64] {\n"));
+        assert!(first.contains("[Resizable]\nregion DynA[32] {\n"));
+        assert!(first.contains("[Resizable(4096)]\nregion DynB[32] {\n"));
+        assert!(first.contains("[Resizable(Max = 8192)]\nregion DynC[32] {\n"));
+        assert!(first.contains("    s.FlipFrame();\n"));
+        let second = format_source(&first).expect("second frame/resizable format failed");
+        assert_eq!(first, second);
+    }
 }

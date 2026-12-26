@@ -833,6 +833,21 @@ fn enforce_package_policy_non_weakening(
             _ => {}
         }
     }
+    if pkg_policy.no_dynamic_growth {
+        for r in &module.regions {
+            if let Some(attr) = r.attrs.iter().find(|a| a.name == "Resizable") {
+                diags.error(
+                    "DK-E707",
+                    "policy",
+                    format!(
+                        "region `{}` in module `{}` declares `[Resizable]`, which is forbidden when `dekker.toml` sets `no_dynamic_growth = true`",
+                        r.name, module.namespace
+                    ),
+                    attr.span,
+                );
+            }
+        }
+    }
 }
 
 fn resolve_using_order(
@@ -931,7 +946,11 @@ fn merge_modules(
     let mut ndg = manifest.policy.no_dynamic_growth;
     let mut max_stack = manifest.policy.max_stack_bytes;
     let mut forbid = manifest.policy.forbid_capabilities.clone();
-    let mut env_name = manifest.package.environment.clone();
+    let mut env_name = if manifest.package.environment.is_empty() {
+        "Std.Env.Sys".to_string()
+    } else {
+        manifest.package.environment.clone()
+    };
 
     for &(m, is_dep) in &ordered_resolved {
         if is_dep {
@@ -1003,6 +1022,30 @@ fn merge_modules(
             key: Some("MaxStackBytes".to_string()),
             value: ms.to_string(),
         });
+    }
+
+    if ndg {
+        for &(m, _) in &ordered_resolved {
+            for r in &m.regions {
+                if let Some(attr) = r.attrs.iter().find(|a| a.name == "Resizable") {
+                    if !diags
+                        .items()
+                        .iter()
+                        .any(|d| d.code == "DK-E707" && d.span == attr.span)
+                    {
+                        diags.error(
+                            "DK-E707",
+                            "policy",
+                            format!(
+                                "region `{}` in module `{}` declares `[Resizable]`, which is forbidden when `NoDynamicGrowth = true`",
+                                r.name, m.namespace
+                            ),
+                            attr.span,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // Merge all declarations in topological order, remapping AST arena IDs cleanly
@@ -2720,5 +2763,73 @@ i32 Main() {
             "expected DK-E012 on user-written DkMod0__Bad const:\n{}",
             d4.to_human("badc")
         );
+    }
+
+    #[test]
+    fn enforces_no_dynamic_growth_dk_e707_and_propagates_app_env_resizable_defaults() {
+        // 1. `no_dynamic_growth = true` rejects `[Resizable]` with DK-E707.
+        let mut ndg_loader = InMemoryPackageLoader::from_entries([
+            (
+                "ndg/dekker.toml",
+                "[package]\nname = \"ndg.demo\"\nversion = \"0.1.0\"\nenvironment = \"Std.Env.Sys\"\nentry = \"src/main.dk\"\n\n[policy]\nno_dynamic_growth = true\n",
+            ),
+            (
+                "ndg/src/main.dk",
+                r#"
+namespace Ndg.Demo;
+[Resizable(1024)]
+region Items[32] {
+    u32 Val;
+}
+i32 Main() {
+    return 0;
+}
+"#,
+            ),
+        ]);
+        let mut d1 = DiagnosticBag::new();
+        assert!(
+            load_package_with_loader(Path::new("ndg/dekker.toml"), &mut ndg_loader, &mut d1)
+                .is_none()
+        );
+        assert!(
+            d1.items().iter().any(|d| d.code == "DK-E707"),
+            "expected DK-E707 when no_dynamic_growth = true forbids [Resizable], got:\n{}",
+            d1.to_human("ndg")
+        );
+
+        // 2. `environment = "Std.Env.App"` propagates into merged [ModulePolicy] and makes
+        // non-`[Static]` regions resizable by default when `no_dynamic_growth` is false.
+        let mut app_loader = InMemoryPackageLoader::from_entries([
+            (
+                "app/dekker.toml",
+                "[package]\nname = \"app.demo\"\nversion = \"0.1.0\"\nenvironment = \"Std.Env.App\"\nentry = \"src/main.dk\"\n",
+            ),
+            (
+                "app/src/main.dk",
+                r#"
+namespace App.Demo;
+region DynamicItems[32] {
+    u32 Val;
+}
+[Static]
+region StaticItems[32] {
+    u32 Val;
+}
+i32 Main() {
+    return 0;
+}
+"#,
+            ),
+        ]);
+        let mut d2 = DiagnosticBag::new();
+        let pkg = load_package_with_loader(Path::new("app/dekker.toml"), &mut app_loader, &mut d2)
+            .unwrap_or_else(|| panic!("{}", d2.to_human("app")));
+        let dir = lower_to_dir(&pkg.merged_module, &mut d2);
+        assert!(!d2.has_errors(), "{}", d2.to_human("app"));
+        assert_eq!(dir.policy.environment, "Std.Env.App");
+        assert!(!dir.policy.no_dynamic_growth);
+        assert!(dir.regions[dir.region_index["DynamicItems"]].is_resizable);
+        assert!(!dir.regions[dir.region_index["StaticItems"]].is_resizable);
     }
 }
