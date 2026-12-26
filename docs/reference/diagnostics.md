@@ -118,6 +118,7 @@ if ((a && b) || c) {
 | `DK-E313` | Private cross-module symbol access or ambiguous module qualifier | Mark cross-module exports `pub` or qualify with a full namespace / `using ... as Alias` |
 | `DK-E314` | Invalid `wire struct` layout, endian attribute, padding, or field type | Add `[Endian(Big \| Little)]`, eliminate padding (or add `[Packed]`), and use fixed-width pointer-free fields |
 | `DK-E317` | Invalid `protocol` FSM, illegal state transition, use-after-move, or non-terminal handle leak | Follow declared `[Transition(Proto.Event)]` edges and drive every `OwnedId<R, Proto.State>` to a terminal state |
+| `DK-E318` | Direct `r[id].Col` indexing on an unproven `Id<R>` handle or after an `S-(R)` (`Destroy`) invalidation | Validate with `with (var e = r.Get(id)) { ... }`, `r.Get(id)?.Col ?? fallback`, or `TryGet(id, out var e)` in an `S-`-free scope, accept `ProvenId<R>`, or mark the region `[Monotonic]` |
 | `DK-E320` | Non-exhaustive `switch` over an `enum` or `variant region` tag | Add the missing `case` arm(s) or an explicit `default: { ... }` |
 
 ## Concurrency Errors (`DK-E501`)
