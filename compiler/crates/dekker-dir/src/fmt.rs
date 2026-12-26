@@ -560,7 +560,8 @@ impl<'a> Formatter<'a> {
     fn format_struct(&mut self, st: &StructDecl) {
         self.format_attrs_line(&st.attrs, "");
         let wire = if st.is_wire { "wire " } else { "" };
-        let _ = writeln!(self.out, "{}struct {} {{", wire, st.name);
+        let gp = format_generic_params(&st.generic_params);
+        let _ = writeln!(self.out, "{}struct {}{} {{", wire, st.name, gp);
         for f in &st.fields {
             let prefix = if f.attrs.is_empty() {
                 String::new()
@@ -676,11 +677,13 @@ impl<'a> Formatter<'a> {
     fn format_region(&mut self, r: &RegionDecl) {
         self.format_attrs_line(&r.attrs, "");
         let prefix = if r.is_variant { "variant " } else { "" };
+        let gp = format_generic_params(&r.generic_params);
         let _ = writeln!(
             self.out,
-            "{}region {}[{}] {{",
+            "{}region {}{}[{}] {{",
             prefix,
             r.name,
+            gp,
             r.capacity_const
                 .as_deref()
                 .map(str::to_string)
@@ -719,7 +722,9 @@ impl<'a> Formatter<'a> {
     fn format_fn(&mut self, f: &FnDecl, indent: &str) {
         self.format_attrs_line(&f.attrs, indent);
         let mut head = format!("{}{} {}", indent, f.ret_ty.format_dekker(), f.name);
-        if !f.type_params.is_empty() {
+        if !f.generic_params.is_empty() {
+            head.push_str(&format_generic_params(&f.generic_params));
+        } else if !f.type_params.is_empty() {
             let _ = write!(head, "<{}>", f.type_params.join(", "));
         }
         let where_str = if f.where_preds.is_empty() {
@@ -1273,6 +1278,7 @@ fn expr_end_offset(expr_id: ExprId, arena: &AstArena) -> u32 {
         | Expr::BoolLit(_)
         | Expr::NoneLit
         | Expr::Ident(_)
+        | Expr::GenericInst { .. }
         | Expr::OutVar(_)
         | Expr::OkVal(None) => {}
     }
@@ -1533,11 +1539,19 @@ fn format_expr_wrapped(
         }
         Expr::StructLit {
             ty_name,
+            type_args,
             fields,
             has_default_rest,
         } if !fields.is_empty() => {
             let child_indent = format!("{}    ", indent);
             let mut out = match ty_name {
+                Some(sym) if !type_args.is_empty() => {
+                    format!(
+                        "{}<{}> {{\n",
+                        arena.text.resolve(*sym),
+                        type_args.join(", ")
+                    )
+                }
                 Some(sym) => format!("{} {{\n", arena.text.resolve(*sym)),
                 None => "{\n".to_string(),
             };
@@ -1617,6 +1631,9 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
         Expr::BoolLit(b) => if *b { "true" } else { "false" }.to_string(),
         Expr::NoneLit => "none".to_string(),
         Expr::Ident(sym) => arena.text.resolve(*sym).to_string(),
+        Expr::GenericInst { name, type_args } => {
+            format!("{}<{}>", arena.text.resolve(*name), type_args.join(", "))
+        }
         Expr::Field { base, field } => {
             format!(
                 "{}.{}",
@@ -1700,12 +1717,17 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
         }
         Expr::StructLit {
             ty_name,
+            type_args,
             fields,
             has_default_rest,
         } => {
-            let prefix = ty_name
-                .map(|s| format!("{} ", arena.text.resolve(s)))
-                .unwrap_or_default();
+            let prefix = match ty_name {
+                Some(s) if !type_args.is_empty() => {
+                    format!("{}<{}> ", arena.text.resolve(*s), type_args.join(", "))
+                }
+                Some(s) => format!("{} ", arena.text.resolve(*s)),
+                None => String::new(),
+            };
             if fields.is_empty() {
                 if *has_default_rest {
                     format!("{prefix}{{ .. }}")
@@ -1766,6 +1788,14 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
         Expr::OkVal(Some(e)) => format!("ok {}", format_expr(*e, arena)),
         Expr::ErrVal(e) => format!("err {}", format_expr(*e, arena)),
     }
+}
+
+fn format_generic_params(params: &[dekker_front::ast::GenericParam]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let rendered: Vec<String> = params.iter().map(|p| p.format_dekker()).collect();
+    format!("<{}>", rendered.join(", "))
 }
 
 fn format_switch_pattern(pattern: &SwitchPattern, arena: &AstArena) -> String {

@@ -1,0 +1,12 @@
+// EXPECT_ERROR: DK-E304
+namespace Test.P15GenericArity;
+
+struct Pair<T, U> {
+    T First;
+    U Second;
+}
+
+void Main() {
+    Pair<u32> bad = Pair<u32> { First = 1 };
+    Print(bad.First);
+}

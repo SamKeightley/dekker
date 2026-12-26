@@ -344,6 +344,7 @@ pub fn verify_module_with_external_solver(
     mode: VerifyMode,
     z3_runner: Option<&ExternalZ3Fn>,
 ) -> VerificationReport {
+    let module = dir.mono_module.as_ref().unwrap_or(module);
     let solver_mode = match backend {
         SolverBackend::Builtin => SolverMode::Builtin,
         SolverBackend::Z3 => {

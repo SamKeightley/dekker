@@ -3,10 +3,10 @@
 use crate::ast::{
     AssignOp, Attr, AttrArg, BinaryOp, ClaimDecl, ClaimVerify, ColumnDecl, ColumnsDecl, ConstDecl,
     ContractClause, ContractKind, EffectClause, EffectKind, EnumDecl, EnumVariant, Expr, ExprId,
-    FieldDecl, FnBody, FnDecl, ImplementDecl, InterfaceDecl, InterfaceMethodSig, InterpPart,
-    Module, ParamDecl, ParamMode, PatternKind, PipelineDecl, QueryStage, RegionDecl, RegionMember,
-    Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp,
-    UnitDecl, VariantCaseDecl, WherePred,
+    FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl, InterfaceMethodSig,
+    InterpPart, Module, ParamDecl, ParamMode, PatternKind, PipelineDecl, QueryStage, RegionDecl,
+    RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
+    TypeRef, UnaryOp, UnitDecl, VariantCaseDecl, WherePred,
 };
 use crate::diag::{DiagnosticBag, Span};
 use crate::lexer::{lex, Token, TokenKind};
@@ -500,6 +500,7 @@ impl<'a> Parser<'a> {
         let Some((name, _)) = self.expect_ident("struct") else {
             return;
         };
+        let generic_params = self.parse_generic_params();
         if !self.expect(&TokenKind::LBrace, "`{` opening struct body") {
             return;
         }
@@ -531,6 +532,7 @@ impl<'a> Parser<'a> {
             attrs,
             is_wire,
             name,
+            generic_params,
             fields,
             span,
         });
@@ -872,11 +874,112 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_generic_params(&mut self) -> Vec<GenericParam> {
+        let mut params = Vec::new();
+        if !self.eat(&TokenKind::LAngle) {
+            return params;
+        }
+        while !matches!(self.peek(), TokenKind::RAngle | TokenKind::Eof) {
+            if self.eat(&TokenKind::KwConst) {
+                if matches!(self.peek(), TokenKind::Ident(_))
+                    && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RAngle)
+                {
+                    if let Some((name, span)) = self.expect_ident("const generic parameter") {
+                        params.push(GenericParam::Const {
+                            name,
+                            ty: None,
+                            span,
+                        });
+                    }
+                } else {
+                    let ty = self.parse_type();
+                    if let Some((name, span)) = self.expect_ident("const generic parameter") {
+                        params.push(GenericParam::Const { name, ty, span });
+                    }
+                }
+            } else if let Some((name, span)) = self.expect_ident("type parameter") {
+                params.push(GenericParam::Type { name, span });
+            } else {
+                break;
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RAngle, "`>` closing generic parameters");
+        params
+    }
+
+    fn scan_generic_args_end(&self, start_off: usize) -> Option<usize> {
+        if !matches!(self.peek_at(start_off), TokenKind::LAngle) {
+            return None;
+        }
+        let mut depth: u32 = 1;
+        let mut off = start_off + 1;
+        let limit = off.saturating_add(128);
+        while depth > 0 {
+            if off >= limit {
+                return None;
+            }
+            match self.peek_at(off) {
+                TokenKind::LAngle => depth += 1,
+                TokenKind::RAngle => depth -= 1,
+                TokenKind::Ident(_)
+                | TokenKind::IntLit(_)
+                | TokenKind::Dot
+                | TokenKind::Comma
+                | TokenKind::Question
+                | TokenKind::Bang
+                | TokenKind::Minus => {}
+                _ => return None,
+            }
+            off += 1;
+        }
+        if off <= start_off + 2 {
+            return None;
+        }
+        Some(off)
+    }
+
+    fn parse_generic_arg_list(&mut self) -> Vec<String> {
+        let mut args = Vec::new();
+        if !self.eat(&TokenKind::LAngle) {
+            return args;
+        }
+        let mut current: Vec<String> = Vec::new();
+        let mut depth: u32 = 1;
+        while !self.is_eof() && depth > 0 {
+            let tok = self.advance();
+            match &tok.kind {
+                TokenKind::LAngle => {
+                    depth += 1;
+                    current.push("<".to_string());
+                }
+                TokenKind::RAngle => {
+                    depth -= 1;
+                    if depth > 0 {
+                        current.push(">".to_string());
+                    }
+                }
+                TokenKind::Comma if depth == 1 => {
+                    args.push(join_token_fragments(&current));
+                    current.clear();
+                }
+                other => current.push(token_to_source(other)),
+            }
+        }
+        if !current.is_empty() {
+            args.push(join_token_fragments(&current));
+        }
+        args
+    }
+
     fn parse_region(&mut self, attrs: Vec<Attr>, is_variant: bool, decl_span: Span) {
         self.advance(); // `region`
         let Some((name, _)) = self.expect_ident("region") else {
             return;
         };
+        let generic_params = self.parse_generic_params();
         let mut capacity: u32 = 64;
         let mut capacity_const = None;
         if self.eat(&TokenKind::LBracket) {
@@ -908,6 +1011,11 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect(&TokenKind::RBracket, "`]` after region capacity");
+        } else if let Some(const_name) = generic_params.iter().find_map(|p| match p {
+            GenericParam::Const { name, .. } => Some(name.clone()),
+            GenericParam::Type { .. } => None,
+        }) {
+            capacity_const = Some(const_name);
         }
         if !self.expect(&TokenKind::LBrace, "`{` opening region body") {
             return;
@@ -957,6 +1065,7 @@ impl<'a> Parser<'a> {
             attrs,
             is_variant,
             name,
+            generic_params,
             capacity,
             capacity_const,
             members,
@@ -988,19 +1097,15 @@ impl<'a> Parser<'a> {
             return None;
         };
 
-        // Optional generic type parameters `<P, T>`
-        let mut type_params = Vec::new();
-        if self.eat(&TokenKind::LAngle) {
-            while !matches!(self.peek(), TokenKind::RAngle | TokenKind::Eof) {
-                if let Some((tp, _)) = self.expect_ident("type parameter") {
-                    type_params.push(tp);
-                }
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            self.expect(&TokenKind::RAngle, "`>` closing generic type parameters");
-        }
+        // Optional generic parameters `<P, T, const N>`
+        let generic_params = self.parse_generic_params();
+        let type_params: Vec<String> = generic_params
+            .iter()
+            .filter_map(|p| match p {
+                GenericParam::Type { name, .. } => Some(name.clone()),
+                GenericParam::Const { .. } => None,
+            })
+            .collect();
 
         let params = self.parse_param_list();
 
@@ -1039,6 +1144,7 @@ impl<'a> Parser<'a> {
             ret_ty,
             name,
             type_params,
+            generic_params,
             params,
             where_preds,
             effects,
@@ -1458,7 +1564,12 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn parse_struct_lit_body(&mut self, ty_name: Option<SymId>, span: Span) -> Option<ExprId> {
+    fn parse_struct_lit_body(
+        &mut self,
+        ty_name: Option<SymId>,
+        type_args: Vec<String>,
+        span: Span,
+    ) -> Option<ExprId> {
         self.advance(); // `{`
         let mut fields = Vec::new();
         let mut has_default_rest = false;
@@ -1482,6 +1593,7 @@ impl<'a> Parser<'a> {
         Some(self.module.arena.alloc_expr(
             Expr::StructLit {
                 ty_name,
+                type_args,
                 fields,
                 has_default_rest,
             },
@@ -2012,18 +2124,45 @@ impl<'a> Parser<'a> {
                     || (matches!(self.peek_at(1), TokenKind::Ident(_))
                         && matches!(self.peek_at(2), TokenKind::Eq)) =>
             {
-                self.parse_struct_lit_body(None, span)
+                self.parse_struct_lit_body(None, Vec::new(), span)
             }
             TokenKind::Ident(name) => {
                 self.advance();
                 let sym = self.module.arena.text.intern(&name);
+                // Check for explicit generic instantiation:
+                // `Pair<u32, i32> { ... }`, `Ring<u32, 16>.Init()`, or `Swap<u32, i32>(p)`
+                if let Some(after_args) = self.scan_generic_args_end(0) {
+                    let is_struct_lit = matches!(self.peek_at(after_args), TokenKind::LBrace)
+                        && (matches!(
+                            self.peek_at(after_args + 1),
+                            TokenKind::RBrace | TokenKind::DotDot
+                        ) || (matches!(self.peek_at(after_args + 1), TokenKind::Ident(_))
+                            && matches!(self.peek_at(after_args + 2), TokenKind::Eq)));
+                    let is_call_or_member = matches!(self.peek_at(after_args), TokenKind::LParen)
+                        || (matches!(self.peek_at(after_args), TokenKind::Dot)
+                            && matches!(self.peek_at(after_args + 1), TokenKind::Ident(_)));
+                    if is_struct_lit {
+                        let type_args = self.parse_generic_arg_list();
+                        return self.parse_struct_lit_body(Some(sym), type_args, span);
+                    }
+                    if is_call_or_member {
+                        let type_args = self.parse_generic_arg_list();
+                        return Some(self.module.arena.alloc_expr(
+                            Expr::GenericInst {
+                                name: sym,
+                                type_args,
+                            },
+                            span,
+                        ));
+                    }
+                }
                 // LL(3) check for struct literal: `TypeName { Field = expr, ... }` or `TypeName { .. }`
                 if matches!(self.peek(), TokenKind::LBrace)
                     && (matches!(self.peek_at(1), TokenKind::RBrace | TokenKind::DotDot)
                         || (matches!(self.peek_at(1), TokenKind::Ident(_))
                             && matches!(self.peek_at(2), TokenKind::Eq)))
                 {
-                    return self.parse_struct_lit_body(Some(sym), span);
+                    return self.parse_struct_lit_body(Some(sym), Vec::new(), span);
                 }
                 Some(self.module.arena.alloc_expr(Expr::Ident(sym), span))
             }

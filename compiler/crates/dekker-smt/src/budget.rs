@@ -18,6 +18,7 @@ pub struct MemoryBudgetReport {
 }
 
 pub fn compute_memory_budget(module: &Module, dir: &DirModule) -> MemoryBudgetReport {
+    let module = dir.mono_module.as_ref().unwrap_or(module);
     analyze(module, dir).report
 }
 

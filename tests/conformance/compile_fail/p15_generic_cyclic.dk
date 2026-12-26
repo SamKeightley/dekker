@@ -1,0 +1,16 @@
+// EXPECT_ERROR: DK-E303
+namespace Test.P15GenericCyclic;
+
+struct Node<T> {
+    Node<Pair<T, T>> Next;
+}
+
+struct Pair<A, B> {
+    A First;
+    B Second;
+}
+
+void Main() {
+    Node<u32> n = Node<u32> { .. };
+    Print(1);
+}

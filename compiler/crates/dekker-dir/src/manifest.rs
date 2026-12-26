@@ -1191,6 +1191,10 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
         Expr::BoolLit(b) => Expr::BoolLit(*b),
         Expr::NoneLit => Expr::NoneLit,
         Expr::Ident(sym) => Expr::Ident(remap_sym(*sym, src, dst)),
+        Expr::GenericInst { name, type_args } => Expr::GenericInst {
+            name: remap_sym(*name, src, dst),
+            type_args: type_args.clone(),
+        },
         Expr::Field { base, field } => Expr::Field {
             base: remap_expr(*base, src, dst),
             field: remap_sym(*field, src, dst),
@@ -1229,10 +1233,12 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
         },
         Expr::StructLit {
             ty_name,
+            type_args,
             fields,
             has_default_rest,
         } => Expr::StructLit {
             ty_name: ty_name.map(|s| remap_sym(s, src, dst)),
+            type_args: type_args.clone(),
             fields: fields
                 .iter()
                 .map(|&(f, v)| (remap_sym(f, src, dst), remap_expr(v, src, dst)))

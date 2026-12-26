@@ -1,0 +1,64 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 42\n-7\n9\n16\n99\n10\n
+
+struct Pair<T, U> {
+    T First;
+    U Second;
+}
+
+struct Wrapper {
+    Pair<u32, i32> Inner;
+}
+
+region Ring<T, const N>[N] {
+    T Value;
+}
+
+Pair<U, T> Swap<T, U>(Pair<T, U> p) {
+    return Pair<U, T> { First = p.Second, Second = p.First };
+}
+
+T Max<T>(T a, T b) {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+u32 CapOf<const N>() {
+    return N;
+}
+
+u32 PushAndRead<T, const N>(Ring<T, N> r, T val) {
+    var id = r.Spawn();
+    if (r.TryGet(id, out var entry)) {
+        entry.Value = val;
+    }
+    u32 count = r.LiveCount;
+    r.Destroy(id);
+    return count + N;
+}
+
+void Main() {
+    Pair<u32, i32> p = { First = 42, Second = -7 };
+    Wrapper w = { Inner = p };
+    var swapped = Swap(w.Inner);
+    Print(swapped.Second);
+    Print(swapped.First);
+
+    u32 x = 4;
+    u32 y = 9;
+    Print(Max(x, y));
+    Print(CapOf<16>());
+
+    using var ring = Ring<u32, 8>.Init();
+    var h = ring.Spawn();
+    if (ring.TryGet(h, out var item)) {
+        item.Value = 99;
+    }
+    if (ring.TryGet(h, out var readBack)) {
+        Print(readBack.Value);
+    }
+    Print(PushAndRead(ring, 5));
+    ring.Destroy(h);
+}
