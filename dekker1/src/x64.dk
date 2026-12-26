@@ -943,7 +943,7 @@ void X64EmitExpr(
                             return;
                         }
                     }
-                    using var valBuf = Arena.Scratch(1.KB);
+                    using var valBuf = Arena.Scratch(1KB);
                     if (X64LookupEnumVal(decls, members, text, be.Sym, e.FieldName, xs, valBuf)) {
                         u64 ev = valBuf.GetU64(0);
                         X64EmitU8(code, 72);
@@ -2400,7 +2400,7 @@ void X64CheckExpr(
             if (StrEq(fStr, "MaxValue") && (StrEq(bStr, "u32") || StrEq(bStr, "u64"))) {
                 return;
             }
-            using var valBuf = Arena.Scratch(1.KB);
+            using var valBuf = Arena.Scratch(1KB);
             if (!X64LookupEnumVal(decls, members, text, be.Sym, e.FieldName, xs, valBuf)) {
                 X64BumpError(xs);
             }
@@ -2683,7 +2683,7 @@ void X64ValidateModule(
     }
 }
 
-pub bool CompileToX64Binary(
+public bool CompileToX64Binary(
     in Decls decls,
     in Params params,
     in Members members,
@@ -2696,8 +2696,8 @@ pub bool CompileToX64Binary(
     Arena outBin,
 ) {
     outBin.Reset();
-    using var rdata = Arena.Scratch(64.KB);
-    using var code = Arena.Scratch(128.KB);
+    using var rdata = Arena.Scratch(64KB);
+    using var code = Arena.Scratch(128KB);
     using var strs = X64Strs.Init();
     using var fns = X64Fns.Init();
     using var calls = X64Calls.Init();

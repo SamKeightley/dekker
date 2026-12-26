@@ -6,41 +6,44 @@
 
 Dekker is a statically compiled systems language. Persistent data uses typed `region` storage; there is no ad-hoc global heap, null, exceptions, implicit allocation, or ambient authority. `columns` + `include` describe shared structure, and static `interface` + `implement` provide behavior. Keep canonical source formatted and verify changes with `check`, `fmt`, and `prove`.
 
-1. **Memory:** use typed `region` slabs or lexical `Arena.Scratch`; do not use `new`, `malloc`, or `free`.
+1. **Memory:** use typed `region` slabs or lexical `Arena.Scratch(16KB)`; do not use `new`, `malloc`, or `free`.
 2. **Optional values:** use `T?`, `none`, `??`, and `is some`; never use `null`.
-3. **Errors:** use `T ! E`, propagate with `?`, and inspect with `is ok` / `is err`; there is no exception unwinding.
+3. **Errors & visibility:** use `T ! E`, propagate with `?`, and inspect with `is ok` / `is err` (`void ! E Main()` supports implicit `ok` fallthrough; no exceptions). Mark cross-module exports `public` (never `pub`).
 4. **Effects:** declare required `[Capability(...)]`; `[ModulePolicy]` and `dekker.toml` restrict authority.
-5. **Arithmetic:** checked operations require proof or trap; use `+%`/`-%`/`*%` for wrapping and `+|`/`-|`/`*|` for saturation.
-6. **Verification:** `dekker prove --mode=dev` permits checked runtime traps; `--mode=release` fails closed on unproved obligations.
+5. **Arithmetic & bitwise:** checked ops require proof or trap; use `wrapping { ... }`, `saturating { ... }`, `[Wrapping]`, `[Saturating]`, or `.WrapAdd`/`.WrapSub`/`.WrapMul`/`.WrapShl`/`.SatAdd`/`.SatSub`/`.SatMul` (never `+%`/`-%`/`*%`/`+|`/`-|`/`*|`). For bitwise ops use `.Xor(other)`, `.RotLeft(n)`, `.RotRight(n)`, `.LeadingZeros()`, `.TrailingZeros()`, `.PopCount()` (never integer `^`).
+6. **Units:** attach physical unit suffixes directly to integer/float literals (`2.4GHz`, `250us`, `30s`, `16KB`, `2.5KiB`, `0x40KB`, `0b1010ms`, `0x1000<B>`, `1.5ns`); never use dot-suffixes (`16.KB`, `50.ms`).
+7. **Verification:** `dekker prove --mode=dev` permits checked runtime traps; `--mode=release` fails closed on unproved obligations.
 
 ## Core syntax
 
 ```ebnf
 Module       ::= Policy? "namespace" Name ";" Using* Declaration* ;
 Policy       ::= "[ModulePolicy(" PolicyEntry ("," PolicyEntry)* ")]" ;
-Declaration ::= TypeDecl | RegionDecl | InterfaceDecl | ImplementDecl | Function | Claim ;
+Declaration ::= "public"? (TypeDecl | RegionDecl | InterfaceDecl | ImplementDecl | Function) | Claim ;
 TypeDecl     ::= "struct" Name "{" Field* "}" | "columns" Name "{" Field* "}" ;
 RegionDecl   ::= "region" Name "[" Expr "]" "{" (Field | "include" Name ";")* "}" ;
 InterfaceDecl::= "interface" Name "{" FunctionSignature* "}" ;
 ImplementDecl::= "implement" Name "for" Type "{" Function* "}" ;
-Function     ::= Attr* Type ("!" Type)? Name "(" Params? ")" Contracts? Block ;
+Function     ::= Attr* "public"? Type ("!" Type)? Name "(" Params? ")" Contracts? Block ;
+Loop         ::= "for" "(" "var" Ident "in" Expr ".." Expr ")" Block ;
+ArithMode    ::= ("wrapping" | "saturating") Block ;
 Optional     ::= Type "?" ;
 Result       ::= Type "!" Type ;
 Claim        ::= "claim" String "{" "verify" Name "(" Args? ");"* "}" ;
 ```
 
-Expression examples: `T? value = none;`, `value ?? fallback`, `value is some var x`, `return ok;`, and `return err ErrorKind;`. Use braces on control flow and terminate declarations/statements with `;`.
+Expression examples: `T? value = none;`, `value ?? fallback`, `value is some var x`, `for (var i in 0..n) { ... }`, `wrapping { x = a + b; }`, `a.Xor(b)`, `return ok;`, and `return err ErrorKind;`. Use braces on control flow and terminate declarations/statements with `;`.
 
 ## Live lexer keywords
 
 ```text
-namespace using as pub type unit space lattice environment enum
+namespace using as public type unit space lattice environment enum
 struct wire mmio at columns interface implement for region variant
 case include where has reads writes mutates_layout requires ensures invariant
 pipeline schedule slot protocol state on parallel foreach in ref
-out move var if else switch default while defer break
-continue is some return ok err todo query claim verify
-true false none const ghost comptime async extern
+out move var if else switch default while defer wrapping
+saturating break continue is some return ok err todo query
+claim verify true false none const ghost comptime async extern
 ```
 
 ## Builtin function signatures
@@ -91,6 +94,9 @@ Guidance below is emitted by the compiler's diagnostic repair table. Keep codes 
 | `DK-T008` | replace the preprocessor directive with `using`, `const`, or `comptime if` |
 | `DK-T009` | replace `trait` with `interface Name { ... }` |
 | `DK-T010` | replace `impl` with `implement Name for Target { ... }` |
+| `DK-T011` | replace `pub` with `public` |
+| `DK-T012` | replace `+%`/`-%`/`*%`/`+\|`/`-\|`/`*\|` with `[Wrapping]`/`wrapping { }`, `[Saturating]`/`saturating { }`, or `.WrapAdd`/`.SatAdd` |
+| `DK-T013` | replace integer `^` with `.Xor(other)` |
 | `DK-E301` | use a declared type, or import the module that defines it |
 | `DK-E302` | declare the name before use, or check the spelling |
 | `DK-E303` | make the value type match the expected type, or unwrap `T?` / `T ! E` first |

@@ -324,7 +324,7 @@ void VerifyFnArithmetic(
     ProofCounters pc,
 ) {
     using var facts = GuardFacts.Init();
-    using var tmpName = Arena.Scratch(1.KB);
+    using var tmpName = Arena.Scratch(1KB);
     u32 cur = bodyFirst;
     while (cur != u32.MaxValue) {
         if (!stmts.TryGetAt(cur, out var s)) {
@@ -370,7 +370,7 @@ void VerifyFnArithmetic(
     }
 }
 
-pub ProofSummary ProveModule(
+public ProofSummary ProveModule(
     in Decls decls,
     in Params params,
     in Members members,
@@ -482,7 +482,7 @@ pub ProofSummary ProveModule(
     };
 }
 
-pub void EmitProofsManifestJson(
+public void EmitProofsManifestJson(
     in Decls decls,
     in Text text,
     TextId nsSym,

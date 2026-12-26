@@ -742,6 +742,10 @@ fn verify_function(
         conservation_tainted: BTreeSet::new(),
         nest_depth: 0,
         parallel_depth: 0,
+        arith_wrapping_or_sat: func
+            .attrs
+            .iter()
+            .any(|a| a.name == "Wrapping" || a.name == "Saturating"),
         solver,
         mode,
     };
@@ -813,6 +817,7 @@ struct FnWalk<'a> {
     conservation_tainted: BTreeSet<String>,
     nest_depth: u32,
     parallel_depth: u32,
+    arith_wrapping_or_sat: bool,
     solver: SolverCtx<'a>,
     mode: VerifyMode,
 }
@@ -830,6 +835,7 @@ impl FnWalk<'_> {
             conservation_tainted: self.conservation_tainted.clone(),
             nest_depth: self.nest_depth,
             parallel_depth: self.parallel_depth,
+            arith_wrapping_or_sat: self.arith_wrapping_or_sat,
         }
     }
 
@@ -844,6 +850,7 @@ impl FnWalk<'_> {
         self.conservation_tainted = snap.conservation_tainted;
         self.nest_depth = snap.nest_depth;
         self.parallel_depth = snap.parallel_depth;
+        self.arith_wrapping_or_sat = snap.arith_wrapping_or_sat;
     }
 }
 
@@ -858,6 +865,7 @@ struct WalkSnapshot {
     conservation_tainted: BTreeSet<String>,
     nest_depth: u32,
     parallel_depth: u32,
+    arith_wrapping_or_sat: bool,
 }
 
 fn walk_stmts(
@@ -1410,7 +1418,10 @@ fn collect_mutated_vars_stmts(
                 loop_bound.insert(arena.text.resolve(*var).to_string());
                 collect_mutated_vars_stmts(body, arena, &loop_bound, out);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body) => {
                 collect_mutated_vars_stmts(body, arena, &local_bound, out);
             }
             _ => {}
@@ -1543,9 +1554,9 @@ fn integer_literal(id: ExprId, arena: &AstArena) -> Option<i128> {
         } => integer_literal(*rhs, arena)?.checked_neg(),
         Expr::IntLit(raw) => {
             let raw = raw.replace('_', "");
-            if let Some(hex) = raw.strip_prefix("0x") {
+            if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
                 i128::from_str_radix(hex, 16).ok()
-            } else if let Some(binary) = raw.strip_prefix("0b") {
+            } else if let Some(binary) = raw.strip_prefix("0b").or_else(|| raw.strip_prefix("0B")) {
                 i128::from_str_radix(binary, 2).ok()
             } else {
                 raw.parse().ok()
@@ -1636,6 +1647,21 @@ fn infer_expr_type_name(
                         _ => None,
                     },
                     Some("Text") if method == "Len" => Some("u32".to_string()),
+                    Some(ty) if integer_range(ty).is_some() => match method {
+                        "Xor"
+                        | "WrapAdd"
+                        | "WrapSub"
+                        | "WrapMul"
+                        | "WrapShl"
+                        | "SatAdd"
+                        | "SatSub"
+                        | "SatMul"
+                        | "RotLeft"
+                        | "RotRight"
+                        | "Raw" => Some(ty.to_string()),
+                        "LeadingZeros" | "TrailingZeros" | "PopCount" => Some("u32".to_string()),
+                        _ => None,
+                    },
                     _ => None,
                 }
             }
@@ -1644,6 +1670,27 @@ fn infer_expr_type_name(
                 "StrByteAt" => Some("u8".to_string()),
                 _ => None,
             },
+            _ => None,
+        },
+        Expr::NumericConversion { method, target, .. } => {
+            if matches!(arena.text.resolve(*method), "ProvenTo" | "ClampTo") {
+                Some(arena.text.resolve(*target).to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn const_int_expr(id: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128> {
+    if let Some(value) = integer_literal(id, arena) {
+        return Some(value);
+    }
+    match arena.expr(id) {
+        Expr::Grouped(inner) => const_int_expr(*inner, arena, dir),
+        Expr::Ident(sym) => match dir.const_values.get(arena.text.resolve(*sym)) {
+            Some(dekker_dir::comptime::ConstValue::Int(n)) => Some(*n),
             _ => None,
         },
         _ => None,
@@ -1669,6 +1716,48 @@ fn conversion_source_range(
                 hi = hi.min(guard_hi);
             }
             Some((lo, hi))
+        }
+        Expr::Binary {
+            op: BinaryOp::BitAnd,
+            lhs,
+            rhs,
+        } => {
+            let l_const = const_int_expr(*lhs, arena, dir).filter(|&m| m >= 0);
+            let r_const = const_int_expr(*rhs, arena, dir).filter(|&m| m >= 0);
+            match (l_const, r_const) {
+                (Some(a), Some(b)) => {
+                    let v = a & b;
+                    Some((v, v))
+                }
+                (Some(m), None) | (None, Some(m)) => Some((0, m)),
+                (None, None) => None,
+            }
+        }
+        Expr::Binary {
+            op: BinaryOp::Shr,
+            lhs,
+            rhs,
+        } => {
+            let (lo, hi) = conversion_source_range(*lhs, arena, dir, walk)?;
+            let shift = const_int_expr(*rhs, arena, dir)?;
+            if lo >= 0 && (0..128).contains(&shift) {
+                Some((lo >> shift, hi >> shift))
+            } else {
+                None
+            }
+        }
+        Expr::Binary {
+            op: BinaryOp::Rem,
+            lhs,
+            rhs,
+        } => {
+            let (lo, _) = conversion_source_range(*lhs, arena, dir, walk)?;
+            let m = const_int_expr(*rhs, arena, dir)?;
+            if lo >= 0 && m > 0 {
+                Some((0, m - 1))
+            } else {
+                None
+            }
         }
         _ => {
             let ty = infer_expr_type_name(id, arena, dir, walk)?;
@@ -2155,6 +2244,12 @@ fn walk_stmt(
             invalidate_locations(walk, &written);
             walk.conversion_bounds.clear();
         }
+        Stmt::Wrapping(body) | Stmt::Saturating(body) => {
+            let prev = walk.arith_wrapping_or_sat;
+            walk.arith_wrapping_or_sat = true;
+            walk_stmts(body, arena, dir, walk, obligations);
+            walk.arith_wrapping_or_sat = prev;
+        }
         Stmt::Parallel(body) => {
             let snap = walk.snapshot();
             walk.nest_depth = snap.nest_depth + 1;
@@ -2188,6 +2283,7 @@ impl WalkSnapshot {
             conservation_tainted: self.conservation_tainted.clone(),
             nest_depth: self.nest_depth,
             parallel_depth: self.parallel_depth,
+            arith_wrapping_or_sat: self.arith_wrapping_or_sat,
         }
     }
 }
@@ -2321,6 +2417,7 @@ fn walk_if(
         conservation_tainted: walk.conservation_tainted.clone(),
         nest_depth: snap.nest_depth,
         parallel_depth: snap.parallel_depth,
+        arith_wrapping_or_sat: snap.arith_wrapping_or_sat,
     });
     invalidate_locations(walk, &written);
     walk.conversion_bounds.clear();
@@ -2560,15 +2657,17 @@ fn handle_assign(
         let val_key = expr_key(value, arena);
         match op {
             AssignOp::SubAssign => {
-                emit_underflow_obligation(
-                    walk,
-                    &col_ty,
-                    &target_key,
-                    &val_key,
-                    value,
-                    arena,
-                    obligations,
-                );
+                if !walk.arith_wrapping_or_sat {
+                    emit_underflow_obligation(
+                        walk,
+                        &col_ty,
+                        &target_key,
+                        &val_key,
+                        value,
+                        arena,
+                        obligations,
+                    );
+                }
                 if let Some(cname) = col_name {
                     if walk.nest_depth > 0 {
                         walk.conservation_tainted.insert(cname.clone());
@@ -2584,7 +2683,7 @@ fn handle_assign(
                 // Keep skipping overflow obligations only for `+= 1` (loop/index idiom,
                 // including ledger `src.Nonce += 1`). Every other addend is checked.
                 // Literals up to 1024 are no longer treated as overflow-safe.
-                if !is_uint_literal_one(value, arena) {
+                if !walk.arith_wrapping_or_sat && !is_uint_literal_one(value, arena) {
                     emit_overflow_obligation(
                         walk,
                         &col_ty,
@@ -2592,6 +2691,7 @@ fn handle_assign(
                         &val_key,
                         value,
                         arena,
+                        dir,
                         obligations,
                     );
                 }
@@ -2614,28 +2714,30 @@ fn handle_assign(
                 invalidate_location(walk, &target_key);
             }
             AssignOp::MulAssign | AssignOp::DivAssign => {
-                let smt2 = format!(
-                    "; Unsupported unsigned assignment on `{}` in `{}`\n(set-logic QF_BV)\n(declare-const lhs (_ BitVec 8))\n(assert (= (bvudiv lhs lhs) lhs))\n(check-sat)\n",
-                    sanitize_smt_comment(&target_key),
-                    sanitize_smt_comment(&walk.subject)
-                );
-                let (status, solver_name, cex) =
-                    solve_or_builtin(&smt2, false, walk.solver, || {
-                        format!(
-                            "assignment operator on `{}` is not a recognized overflow/underflow VC",
-                            target_key
-                        )
-                    });
-                push_obligation(
-                    obligations,
-                    walk.subject.clone(),
-                    "unsupported_assign".to_string(),
-                    format!("unsupported assignment to `{}`", target_key),
-                    smt2,
-                    status,
-                    solver_name,
-                    cex,
-                );
+                if !(walk.arith_wrapping_or_sat && matches!(op, AssignOp::MulAssign)) {
+                    let smt2 = format!(
+                        "; Unsupported unsigned assignment on `{}` in `{}`\n(set-logic QF_BV)\n(declare-const lhs (_ BitVec 8))\n(assert (= (bvudiv lhs lhs) lhs))\n(check-sat)\n",
+                        sanitize_smt_comment(&target_key),
+                        sanitize_smt_comment(&walk.subject)
+                    );
+                    let (status, solver_name, cex) =
+                        solve_or_builtin(&smt2, false, walk.solver, || {
+                            format!(
+                                "assignment operator on `{}` is not a recognized overflow/underflow VC",
+                                target_key
+                            )
+                        });
+                    push_obligation(
+                        obligations,
+                        walk.subject.clone(),
+                        "unsupported_assign".to_string(),
+                        format!("unsupported assignment to `{}`", target_key),
+                        smt2,
+                        status,
+                        solver_name,
+                        cex,
+                    );
+                }
                 if let Some(cname) = col_name {
                     walk.conservation_tainted.insert(cname);
                 }
@@ -2716,6 +2818,7 @@ fn emit_underflow_obligation(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_overflow_obligation(
     walk: &FnWalk<'_>,
     col_ty: &str,
@@ -2723,10 +2826,22 @@ fn emit_overflow_obligation(
     val_key: &str,
     value: ExprId,
     arena: &AstArena,
+    dir: &DirModule,
     obligations: &mut Vec<ProofObligation>,
 ) {
     let bit_width = unsigned_bit_width(col_ty).unwrap_or(64);
+    let bounds_safe = integer_range(col_ty).is_some_and(|(_, max_val)| {
+        walk.conversion_bounds
+            .get(target_key)
+            .zip(conversion_source_range(value, arena, dir, walk))
+            .is_some_and(|(&(_, hi), (val_lo, val_hi))| {
+                val_lo >= 0
+                    && val_hi >= 0
+                    && hi.checked_add(val_hi).is_some_and(|sum| sum <= max_val)
+            })
+    });
     let guarded = is_zero_literal(value, arena)
+        || bounds_safe
         || walk.guards.contains(&GuardFact::AddSafe(
             target_key.to_string(),
             val_key.to_string(),
@@ -2913,7 +3028,11 @@ fn collect_written_locations(
                 collect_written_expr_locations(*end, arena, dir, walk, out);
                 collect_written_locations(body, arena, dir, walk, out);
             }
-            Stmt::Defer { body } | Stmt::Foreach { body, .. } | Stmt::Parallel(body) => {
+            Stmt::Defer { body }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Parallel(body)
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body) => {
                 collect_written_locations(body, arena, dir, walk, out);
             }
             Stmt::For {
@@ -3324,7 +3443,7 @@ fn calls_pass_positive(
                     return false;
                 }
             }
-            Stmt::Parallel(body) => {
+            Stmt::Parallel(body) | Stmt::Wrapping(body) | Stmt::Saturating(body) => {
                 if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
                     return false;
                 }
@@ -3817,9 +3936,11 @@ fn push_obligation(
 }
 
 fn body_always_exits(stmts: &[StmtId], arena: &AstArena) -> bool {
-    stmts
-        .last()
-        .is_some_and(|&sid| matches!(arena.stmt(sid), Stmt::Return(_)))
+    stmts.last().is_some_and(|&sid| match arena.stmt(sid) {
+        Stmt::Return(_) => true,
+        Stmt::Wrapping(body) | Stmt::Saturating(body) => body_always_exits(body, arena),
+        _ => false,
+    })
 }
 
 fn extract_try_get(expr_id: ExprId, arena: &AstArena) -> Option<(String, String, bool)> {
@@ -3925,6 +4046,11 @@ fn expr_key(expr_id: ExprId, arena: &AstArena) -> String {
                 BinaryOp::Sub => "-",
                 BinaryOp::Mul => "*",
                 BinaryOp::Div => "/",
+                BinaryOp::Rem => "%",
+                BinaryOp::BitAnd => "&",
+                BinaryOp::BitOr => "|",
+                BinaryOp::Shl => "<<",
+                BinaryOp::Shr => ">>",
                 _ => "?",
             };
             format!(
@@ -4658,6 +4784,7 @@ u32 Nested(u8 x) {
             conservation_tainted: BTreeSet::new(),
             nest_depth: 0,
             parallel_depth: 0,
+            arith_wrapping_or_sat: false,
             solver: SolverCtx::builtin(),
             mode: VerifyMode::Release,
         };
@@ -5183,13 +5310,13 @@ u32 ArenaByteWiden(in Arena buf) {
 u64 ArenaPropsWiden(in Arena buf) {
     u64 used = buf.UsedBytes.ProvenTo<u64>();
     u64 cap = buf.CapacityBytes.ProvenTo<u64>();
-    return used +% cap;
+    return used.WrapAdd(cap);
 }
 
 u64 StringBuiltinsWiden(str s) {
     u64 n = StrLen(s).ProvenTo<u64>();
     u32 b = StrByteAt(s, 0).ProvenTo<u32>();
-    return n +% b.ProvenTo<u64>();
+    return n.WrapAdd(b.ProvenTo<u64>());
 }
 
 u64 RegionLiveCountParamWiden(in ParsedFrames frames) {
@@ -5198,9 +5325,9 @@ u64 RegionLiveCountParamWiden(in ParsedFrames frames) {
 
 u64 LocalInitLiveCountWiden() {
     using var frames = ParsedFrames.Init();
-    using var scratch = Arena.Scratch(4.KB);
+    using var scratch = Arena.Scratch(4KB);
     u32 b = scratch.ByteAt(0).ProvenTo<u32>();
-    return frames.LiveCount.ProvenTo<u64>() +% b.ProvenTo<u64>();
+    return frames.LiveCount.ProvenTo<u64>().WrapAdd(b.ProvenTo<u64>());
 }
 
 u64 VariantFieldsWiden(in ParsedFrames frames) {
@@ -5208,10 +5335,13 @@ u64 VariantFieldsWiden(in ParsedFrames frames) {
     foreach (var f in frames) {
         switch (f.Tag) {
             case ParsedFramesTag.Telemetry: {
-                acc = acc +% f.Sequence.ProvenTo<u64>() +% f.SensorId.ProvenTo<u64>() +% f.ReadingMilli.ProvenTo<u64>();
+                acc = acc
+                    .WrapAdd(f.Sequence.ProvenTo<u64>())
+                    .WrapAdd(f.SensorId.ProvenTo<u64>())
+                    .WrapAdd(f.ReadingMilli.ProvenTo<u64>());
             }
             case ParsedFramesTag.Command: {
-                acc = acc +% f.Opcode.ProvenTo<u64>();
+                acc = acc.WrapAdd(f.Opcode.ProvenTo<u64>());
             }
         }
     }
@@ -5367,6 +5497,207 @@ void BadRequiresInsideClosure() {
             req_obs.iter().all(|o| o.status == ProofStatus::Failed),
             "requires(x > 0) called with 0 inside closure must fail closed: {:?}",
             req_obs
+        );
+    }
+
+    #[test]
+    fn wrapping_and_saturating_attrs_and_blocks_discharge_overflow_underflow() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.WrappingSmt;
+
+[Wrapping]
+u64 WrappingFn(u64 x, u64 y) {
+    x += y;
+    x -= y;
+    x *= y;
+    return x;
+}
+
+[Saturating]
+u64 SaturatingFn(u64 x, u64 y) {
+    x += y;
+    x -= y;
+    x *= y;
+    return x;
+}
+
+u64 WrappingBlock(u64 x, u64 y) {
+    wrapping {
+        x += y;
+        x -= y;
+        x *= y;
+    }
+    return x;
+}
+
+u64 SaturatingBlock(u64 x, u64 y) {
+    saturating {
+        x += y;
+        x -= y;
+        x *= y;
+    }
+    return x;
+}
+
+u64 RestoresCheckedAfterBlock(u64 x, u64 y) {
+    wrapping {
+        x += y;
+    }
+    x += y;
+    return x;
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        for ok_fn in [
+            "WrappingFn",
+            "SaturatingFn",
+            "WrappingBlock",
+            "SaturatingBlock",
+        ] {
+            let bad: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == ok_fn && o.status != ProofStatus::Proven)
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "expected no unproved obligations in {ok_fn}, got: {bad:?}"
+            );
+        }
+        let post_block: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "RestoresCheckedAfterBlock" && o.kind == "overflow_guard")
+            .collect();
+        assert_eq!(post_block.len(), 1);
+        assert_eq!(post_block[0].status, ProofStatus::Failed);
+    }
+
+    #[test]
+    fn bit_mask_shift_rem_and_integer_methods_prove_conversion_bounds() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.BitRanges;
+
+u8 MaskLowByte(u32 x) {
+    return (x & 0xFF).ProvenTo<u8>();
+}
+
+u8 ShiftAndMaskByte(u32 x) {
+    return ((x >> 24) & 0xFF).ProvenTo<u8>();
+}
+
+u8 ShiftHighByte(u32 x) {
+    return (x >> 24).ProvenTo<u8>();
+}
+
+u8 RemByte(u32 x) {
+    return (x % 256).ProvenTo<u8>();
+}
+
+u64 MethodTypes(u8 a, u8 b, u32 w) {
+    u64 x1 = a.Xor(b).ProvenTo<u64>();
+    u64 x2 = a.WrapAdd(b).ProvenTo<u64>();
+    u64 x3 = a.RotLeft(3).ProvenTo<u64>();
+    u64 x4 = w.LeadingZeros().ProvenTo<u64>();
+    u64 x5 = w.TrailingZeros().ProvenTo<u64>();
+    u64 x6 = w.PopCount().ProvenTo<u64>();
+    u64 x7 = a.Raw().ProvenTo<u64>();
+    return x1.WrapAdd(x2).WrapAdd(x3).WrapAdd(x4).WrapAdd(x5).WrapAdd(x6).WrapAdd(x7);
+}
+
+u8 BoundedOverflowSafe(u8 i) {
+    if (i < 250) {
+        i += 5;
+    }
+    return i;
+}
+
+u8 MaskTooWideFails(u32 x) {
+    return (x & 0x1FF).ProvenTo<u8>();
+}
+
+u8 SignedRemFails(i32 x) {
+    return (x % 256).ProvenTo<u8>();
+}
+
+u8 BoundedOverflowUnsafeFails(u8 i) {
+    if (i < 252) {
+        i += 5;
+    }
+    return i;
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        for ok_fn in [
+            "MaskLowByte",
+            "ShiftAndMaskByte",
+            "ShiftHighByte",
+            "RemByte",
+            "MethodTypes",
+            "BoundedOverflowSafe",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == ok_fn)
+                .collect();
+            assert!(!obs.is_empty(), "expected obligations for {ok_fn}");
+            for ob in obs {
+                assert_eq!(
+                    ob.status,
+                    ProofStatus::Proven,
+                    "{ok_fn}: {} ({:?})",
+                    ob.description,
+                    ob.counterexample
+                );
+            }
+        }
+        for fail_fn in [
+            "MaskTooWideFails",
+            "SignedRemFails",
+            "BoundedOverflowUnsafeFails",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == fail_fn)
+                .collect();
+            assert!(!obs.is_empty(), "expected obligations for {fail_fn}");
+            assert!(
+                obs.iter().any(|o| o.status == ProofStatus::Failed),
+                "expected failure in {fail_fn}: {obs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn arena_scratch_direct_unit_literals_compute_exact_byte_budgets() {
+        let (mod16, dir16) = parse_ok(
+            r#"namespace Test.Scratch16;
+void Main() {
+    using var s = Arena.Scratch(16KB);
+}
+"#,
+        );
+        assert_eq!(
+            budget::compute_memory_budget(&mod16, &dir16).total_scratch_arena_bytes,
+            16_384
+        );
+
+        let (mod25, dir25) = parse_ok(
+            r#"namespace Test.Scratch25;
+void Main() {
+    using var s = Arena.Scratch(2.5KiB);
+}
+"#,
+        );
+        assert_eq!(
+            budget::compute_memory_budget(&mod25, &dir25).total_scratch_arena_bytes,
+            2_560
         );
     }
 }

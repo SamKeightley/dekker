@@ -696,7 +696,7 @@ void FmtCanonicalizeOutput(in Arena rawBuf, Arena outBuf) {
 }
 
 void FmtCompactTrailingNewlines(Arena buf) {
-    using var tmp = Arena.Scratch(512.KB);
+    using var tmp = Arena.Scratch(512KB);
     u32 n = buf.UsedBytes;
     while (n >= 2 && buf.ByteAt(n - 1) == 10 && buf.ByteAt(n - 2) == 10) {
         n = n - 1;
@@ -738,10 +738,10 @@ bool FmtSourcesEqual(str a, str b) {
     return true;
 }
 
-pub bool FormatSource(str src, in Tokens tokens, u32 tokenCount, in Text text, Arena outBuf) {
+public bool FormatSource(str src, in Tokens tokens, u32 tokenCount, in Text text, Arena outBuf) {
     using var comments = FmtComments.Init();
     using var st = FmtState.Init();
-    using var rawBuf = Arena.Scratch(512.KB);
+    using var rawBuf = Arena.Scratch(512KB);
     var stId = st.Spawn();
     if (st.TryGet(stId, out var initSt)) {
         initSt.Indent = 0;
@@ -1075,7 +1075,7 @@ pub bool FormatSource(str src, in Tokens tokens, u32 tokenCount, in Text text, A
     return true;
 }
 
-pub bool FormattedEquals(str src, str formatted) {
+public bool FormattedEquals(str src, str formatted) {
     return FmtSourcesEqual(src, formatted);
 }
 

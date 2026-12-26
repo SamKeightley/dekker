@@ -771,6 +771,8 @@ pub enum Stmt {
     Defer {
         body: Vec<StmtId>,
     },
+    Wrapping(Vec<StmtId>),
+    Saturating(Vec<StmtId>),
     Break,
     Continue,
     Parallel(Vec<StmtId>),

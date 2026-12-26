@@ -14,7 +14,7 @@ namespace Dekker1.Diag;
 // Fixed-size, SoA diagnostic bag. Text fields are interned in the caller's Text pool.
 // Severity: 1 = error, 2 = warning.
 [Static]
-pub region Diagnostics[4_096] {
+public region Diagnostics[4_096] {
     TextId Code;
     u32 Severity;
     TextId Category;
@@ -72,7 +72,7 @@ void DiagAppendJsonEscaped(Arena outBuf, str value) {
     }
 }
 
-pub bool ExplainDiagCode(str code, Arena outBuf) {
+public bool ExplainDiagCode(str code, Arena outBuf) {
     outBuf.Reset();
     if (StrEq(code, "DK-E001")) {
         outBuf.AppendStr("DK-E001 — Lexical: close the unterminated block comment before EOF.");
@@ -341,7 +341,7 @@ pub bool ExplainDiagCode(str code, Arena outBuf) {
 }
 
 // Register one diagnostic in the fixed diagnostic bag.
-pub u32 EmitDiag(
+public u32 EmitDiag(
     Diagnostics diags,
     Text text,
     str code,
@@ -517,7 +517,7 @@ void RenderDiagnosticHuman(
     }
 
     if (StrLen(hint) == 0) {
-        using var explainBuf = Arena.Scratch(4.KB);
+        using var explainBuf = Arena.Scratch(4KB);
         if (ExplainDiagCode(code, explainBuf)) {
             outBuf.AppendStr("   = help: ");
             outBuf.AppendStr(explainBuf.AsStr());
@@ -543,7 +543,7 @@ void RenderDiagnosticHuman(
     }
 }
 
-pub void RenderDiagsHuman(
+public void RenderDiagsHuman(
     in Diagnostics diags,
     in Text text,
     str fileName,

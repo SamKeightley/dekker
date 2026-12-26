@@ -623,7 +623,11 @@ impl<'a> RefinementValidator<'a> {
                         self.validate_stmts(&arm.body, &mut arm_env);
                     }
                 }
-                Stmt::While { body, .. } | Stmt::Defer { body } | Stmt::Parallel(body) => {
+                Stmt::While { body, .. }
+                | Stmt::Defer { body }
+                | Stmt::Wrapping(body)
+                | Stmt::Saturating(body)
+                | Stmt::Parallel(body) => {
                     let mut inner = env.clone();
                     self.validate_stmts(body, &mut inner);
                 }
@@ -975,7 +979,7 @@ mod tests {
         let src = r#"
 namespace Refined.Chain;
 
-pub type NonZeroU64 = u64 where self != 0;
+public type NonZeroU64 = u64 where self != 0;
 type SmallPositive = NonZeroU64 where self <= 100;
 
 SmallPositive ClampPos(u64 x) {
@@ -1066,8 +1070,8 @@ u32 F(u32 where self < Helper() idx) {
         let lib_src = r#"
 namespace Lib.Limits;
 
-pub const u32 MaxCap = 64;
-pub type NonZeroU64 = u64 where self != 0;
+public const u32 MaxCap = 64;
+public type NonZeroU64 = u64 where self != 0;
 type SecretRange = u32 where self < MaxCap;
 "#;
         let app_ok_src = r#"

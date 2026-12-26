@@ -103,12 +103,51 @@ pub fn parse_manifest(source: &str, diags: &mut DiagnosticBag) -> DekkerManifest
     };
 
     let mut section = String::new();
-    for (idx, raw_line) in source.lines().enumerate() {
+    let raw_lines: Vec<&str> = source.lines().collect();
+    let mut idx: usize = 0;
+    while idx < raw_lines.len() {
         let line_no = (idx + 1) as u32;
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
+        let mut owned_line = strip_toml_comment(raw_lines[idx]).trim().to_string();
+        idx += 1;
+        if owned_line.is_empty() {
             continue;
         }
+        // Accumulate multi-line `[...]` TOML arrays cleanly (`#59`).
+        if owned_line.contains('=') {
+            let mut bracket_depth: i32 = 0;
+            let mut in_str = false;
+            let mut escaped = false;
+            let scan_depth = |s: &str, depth: &mut i32, in_s: &mut bool, esc: &mut bool| {
+                for ch in s.chars() {
+                    if *esc {
+                        *esc = false;
+                        continue;
+                    }
+                    if ch == '\\' && *in_s {
+                        *esc = true;
+                    } else if ch == '"' {
+                        *in_s = !*in_s;
+                    } else if !*in_s {
+                        if ch == '[' {
+                            *depth += 1;
+                        } else if ch == ']' {
+                            *depth -= 1;
+                        }
+                    }
+                }
+            };
+            scan_depth(&owned_line, &mut bracket_depth, &mut in_str, &mut escaped);
+            while bracket_depth > 0 && idx < raw_lines.len() {
+                let cont = strip_toml_comment(raw_lines[idx]).trim();
+                idx += 1;
+                if !cont.is_empty() {
+                    owned_line.push(' ');
+                    owned_line.push_str(cont);
+                    scan_depth(cont, &mut bracket_depth, &mut in_str, &mut escaped);
+                }
+            }
+        }
+        let line = owned_line.as_str();
         let span = Span::new(0, 0, line_no, 1);
 
         if line.starts_with('[') && line.ends_with(']') {
@@ -1144,6 +1183,12 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
         Stmt::Defer { body } => Stmt::Defer {
             body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
         },
+        Stmt::Wrapping(body) => {
+            Stmt::Wrapping(body.iter().map(|&s| remap_stmt(s, src, dst)).collect())
+        }
+        Stmt::Saturating(body) => {
+            Stmt::Saturating(body.iter().map(|&s| remap_stmt(s, src, dst)).collect())
+        }
         Stmt::Break => Stmt::Break,
         Stmt::Continue => Stmt::Continue,
         Stmt::Parallel(body) => {
@@ -1532,10 +1577,10 @@ forbid_capabilities = ["Net", "Fs"]
     fn resolves_cross_module_usings_and_merges_arenas_cleanly() {
         let m1_src = r#"
 namespace Demo.Model;
-pub region Counters[64] {
+public region Counters[64] {
     u64 Value;
 }
-pub u64 AddTwo(u64 x) {
+public u64 AddTwo(u64 x) {
     return x + 2;
 }
 "#;
@@ -2177,7 +2222,7 @@ deterministic = true
                 r#"
 [ModulePolicy(Deterministic = true)]
 namespace Mem.Math;
-pub u64 DoubleValue(u64 x) {
+public u64 DoubleValue(u64 x) {
     return x + x;
 }
 "#,
@@ -2271,7 +2316,7 @@ const u64 SecretConst = 99;
 struct SecretBox { u64 Value; }
 region SecretNodes[8] { u64 Value; }
 u64 SecretFn(u64 x) { return x + 1; }
-pub u64 PublicFn(u64 x) { return SecretFn(x) + SecretConst; }
+public u64 PublicFn(u64 x) { return SecretFn(x) + SecretConst; }
 "#,
             ),
             (
@@ -2344,16 +2389,16 @@ i32 Main() {
                 r#"
 namespace Qual.Alpha;
 const u64 LocalOffset = 10;
-pub columns PosCols { u64 X; }
-pub struct Pair { u64 First; u64 Second; }
-pub enum Mode : u8 { Fast = 1, Safe = 2 }
-pub interface Scorer { u64 Score(); }
-pub region Items[16] {
+public columns PosCols { u64 X; }
+public struct Pair { u64 First; u64 Second; }
+public enum Mode : u8 { Fast = 1, Safe = 2 }
+public interface Scorer { u64 Score(); }
+public region Items[16] {
     include PosCols;
     u64 Bonus;
 }
 u64 Helper(u64 x) { return x + LocalOffset; }
-pub u64 Compute(u64 x) { return Helper(x); }
+public u64 Compute(u64 x) { return Helper(x); }
 "#,
             ),
             (
@@ -2361,9 +2406,9 @@ pub u64 Compute(u64 x) { return Helper(x); }
                 r#"
 namespace Qual.Beta;
 const u64 LocalOffset = 100;
-pub region Items[16] { u64 Val; }
+public region Items[16] { u64 Val; }
 u64 Helper(u64 x) { return x + LocalOffset; }
-pub u64 Compute(u64 x) { return Helper(x); }
+public u64 Compute(u64 x) { return Helper(x); }
 "#,
             ),
             (
@@ -2444,11 +2489,11 @@ i32 Main() {
             ),
             (
                 "unimp/src/a_utils.dk",
-                "namespace Left.Utils;\npub u64 OnlyInA() { return 1; }\n",
+                "namespace Left.Utils;\npublic u64 OnlyInA() { return 1; }\n",
             ),
             (
                 "unimp/src/b_utils.dk",
-                "namespace Right.Utils;\npub u64 OnlyInB() { return 2; }\n",
+                "namespace Right.Utils;\npublic u64 OnlyInB() { return 2; }\n",
             ),
             (
                 "unimp/src/main.dk",
@@ -2531,13 +2576,13 @@ i32 Main() {
                 "genq/src/phys.dk",
                 r#"
 namespace Demo.Phys;
-pub unit m;
-pub unit s;
-pub unit mps = m / s;
-pub struct Box<T> {
+public unit m;
+public unit s;
+public unit mps = m / s;
+public struct Box<T> {
     T Val;
 }
-pub T Identity<T>(T x) {
+public T Identity<T>(T x) {
     return x;
 }
 "#,
@@ -2575,7 +2620,7 @@ i32 Main() {
             ),
             (
                 "ucol/src/a.dk",
-                "namespace Demo.A;\npub unit S;\nstruct S { u32 X; }\n",
+                "namespace Demo.A;\npublic unit S;\nstruct S { u32 X; }\n",
             ),
             (
                 "ucol/src/b.dk",
@@ -2601,11 +2646,11 @@ i32 Main() {
             ),
             (
                 "reentry/src/secret.dk",
-                "namespace Demo.Secret;\npub u32 Leaked() { return 77; }\n",
+                "namespace Demo.Secret;\npublic u32 Leaked() { return 77; }\n",
             ),
             (
                 "reentry/src/lib.dk",
-                "namespace Demo.Lib;\npub enum App : u8 { Ready = 1 }\npub u32 Steal() { return App.Leaked(); }\n",
+                "namespace Demo.Lib;\npublic enum App : u8 { Ready = 1 }\npublic u32 Steal() { return App.Leaked(); }\n",
             ),
             (
                 "reentry/src/main.dk",
@@ -2634,19 +2679,19 @@ i32 Main() {
                 "edge/src/limits.dk",
                 r#"
 namespace Demo.Limits;
-pub unit m;
-pub const u32 MaxNodes = 16;
-pub struct Box<T> { T Val; }
+public unit m;
+public const u32 MaxNodes = 16;
+public struct Box<T> { T Val; }
 struct Balance { u32 Unused; }
 u32 Helper() { return 1; }
-pub T Identity<T>(T x) { return x; }
+public T Identity<T>(T x) { return x; }
 "#,
             ),
             (
                 "edge/src/slice_range.dk",
                 r#"
 namespace Demo.SliceRange;
-pub u32 DkMod0__Helper() { return 2; }
+public u32 DkMod0__Helper() { return 2; }
 "#,
             ),
             (
@@ -2704,5 +2749,44 @@ i32 Main() {
             "expected DK-E012 on user-written DkMod0__Bad const:\n{}",
             d4.to_human("badc")
         );
+    }
+
+    #[test]
+    fn parses_multiline_toml_arrays_in_manifest() {
+        let toml = r#"
+[package]
+name = "multiline.demo"
+version = "0.2.0"
+edition = "2027"
+entry = "src/main.dk"
+modules = [
+    "src/types.dk",
+    "src/logic.dk",
+    # inline comment inside multi-line array
+    "src/main.dk",
+]
+
+[policy]
+deterministic = true
+forbid_capabilities = [
+    "Net",
+    "Fs",
+    "Ffi",
+]
+"#;
+        let mut diags = DiagnosticBag::new();
+        let m = parse_manifest(toml, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "multi-line TOML arrays should parse cleanly:\n{}",
+            diags.to_human("dekker.toml")
+        );
+        assert_eq!(
+            m.package.modules,
+            vec!["src/types.dk", "src/logic.dk", "src/main.dk"]
+        );
+        assert!(m.policy.forbid_capabilities.contains("Net"));
+        assert!(m.policy.forbid_capabilities.contains("Fs"));
+        assert!(m.policy.forbid_capabilities.contains("Ffi"));
     }
 }

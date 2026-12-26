@@ -31,7 +31,7 @@ i32 Main() {
     using var text = Text.Init();
     var promoTag = text.Intern("EARLY_BIRD");
     Assert(text.Len(promoTag) == 10);
-    using var scratch = Arena.Scratch(32.KB);
+    using var scratch = Arena.Scratch(32KB);
     var s0 = scratch.PushU64(90);
     var bonusBase = scratch.GetU64(s0);
     using var events = LedgerEvents.Init();

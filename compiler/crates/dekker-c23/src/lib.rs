@@ -17,11 +17,12 @@ use dekker_dir::comptime::{evaluate_expr, ConstValue};
 use dekker_dir::refinement::unwrap_alias_type_ref;
 use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion};
 use dekker_front::ast::{
-    AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
-    LambdaParam, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm,
-    SwitchPattern, TypeRef, UnaryOp,
+    AssignOp, AstArena, Attr, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart,
+    LambdaBody, LambdaParam, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl,
+    SwitchExprArm, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::json_escape;
+use dekker_front::units::{eval_exact_uint_in_unit, eval_f64_in_unit, parse_unit_literal};
 
 /// Code generation options for Tier-2 C23 output.
 #[derive(Debug, Clone, Default)]
@@ -343,9 +344,27 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
 
     // 6c. Emit `Main()` and C `main()` wrapper only in standalone executable mode
     if !options.library_mode {
-        let mut has_main: Option<bool> = None;
+        enum MainReturnKind {
+            Void,
+            VoidResult(String),
+            IntResult(String),
+            Int,
+        }
+        let mut main_kind: Option<MainReturnKind> = None;
         if let Some((mf, main_idx)) = main_fn {
-            has_main = Some(mf.ret_ty.name == "void");
+            let resolved_ret = resolve_c23_alias_type_ref(&mf.ret_ty, module);
+            main_kind = Some(if let Some(err_ty) = &resolved_ret.error_ty {
+                let res_name = result_struct_name(&resolved_ret.name, &err_ty.name);
+                if resolved_ret.name == "void" {
+                    MainReturnKind::VoidResult(res_name)
+                } else {
+                    MainReturnKind::IntResult(res_name)
+                }
+            } else if resolved_ret.name == "void" {
+                MainReturnKind::Void
+            } else {
+                MainReturnKind::Int
+            });
             let frozen_regions: BTreeSet<String> = dir
                 .regions
                 .iter()
@@ -369,15 +388,26 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             );
         }
 
-        if let Some(returns_void) = has_main {
+        if let Some(kind) = main_kind {
             out.push_str("int main(int argc, char **argv) {\n");
             out.push_str("    dk_cli_argc = argc;\n");
             out.push_str("    dk_cli_argv = argv;\n");
-            if returns_void {
-                out.push_str("    dk_Main();\n");
-                out.push_str("    return 0;\n");
-            } else {
-                out.push_str("    return (int)dk_Main();\n");
+            match kind {
+                MainReturnKind::Void => {
+                    out.push_str("    dk_Main();\n");
+                    out.push_str("    return 0;\n");
+                }
+                MainReturnKind::VoidResult(res_name) => {
+                    let _ = writeln!(out, "    {} dk_main_res = dk_Main();", res_name);
+                    out.push_str("    return dk_main_res.is_ok ? 0 : 1;\n");
+                }
+                MainReturnKind::IntResult(res_name) => {
+                    let _ = writeln!(out, "    {} dk_main_res = dk_Main();", res_name);
+                    out.push_str("    return dk_main_res.is_ok ? (int)dk_main_res.ok : 1;\n");
+                }
+                MainReturnKind::Int => {
+                    out.push_str("    return (int)dk_Main();\n");
+                }
             }
             out.push_str("}\n");
         }
@@ -939,6 +969,117 @@ DK_MAYBE_UNUSED static inline uint64_t dk_bit_slice_u(uint64_t val, uint64_t hi,
     uint64_t width = hi - lo + 1ULL;
     uint64_t mask = (width >= 64ULL) ? UINT64_MAX : ((1ULL << width) - 1ULL);
     return (val >> lo) & mask;
+}
+
+DK_MAYBE_UNUSED static inline uint8_t dk_shl_wrap_u8(uint8_t v, uint64_t s) {
+    return s >= 8ULL ? (uint8_t)0u : (uint8_t)(((uint32_t)v << (uint32_t)s) & 0xFFu);
+}
+DK_MAYBE_UNUSED static inline uint16_t dk_shl_wrap_u16(uint16_t v, uint64_t s) {
+    return s >= 16ULL ? (uint16_t)0u : (uint16_t)(((uint32_t)v << (uint32_t)s) & 0xFFFFu);
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_shl_wrap_u32(uint32_t v, uint64_t s) {
+    return s >= 32ULL ? 0u : (uint32_t)(v << (uint32_t)s);
+}
+DK_MAYBE_UNUSED static inline uint64_t dk_shl_wrap_u64(uint64_t v, uint64_t s) {
+    return s >= 64ULL ? 0ULL : (uint64_t)(v << (uint32_t)s);
+}
+DK_MAYBE_UNUSED static inline int64_t dk_shl_wrap_i(int64_t v, uint64_t s, uint32_t bits) {
+    if (s >= (uint64_t)bits) { return 0; }
+    uint64_t mask = dk_width_mask_u(bits);
+    uint64_t out = (((uint64_t)v & mask) << (uint32_t)s) & mask;
+    return dk_sign_extend_i(out, bits);
+}
+
+DK_MAYBE_UNUSED static inline uint8_t dk_rotl_u8(uint8_t v, uint64_t s) {
+    uint32_t r = (uint32_t)(s & 7ULL);
+    return r == 0u ? v : (uint8_t)((((uint32_t)v << r) | ((uint32_t)v >> (8u - r))) & 0xFFu);
+}
+DK_MAYBE_UNUSED static inline uint16_t dk_rotl_u16(uint16_t v, uint64_t s) {
+    uint32_t r = (uint32_t)(s & 15ULL);
+    return r == 0u ? v : (uint16_t)((((uint32_t)v << r) | ((uint32_t)v >> (16u - r))) & 0xFFFFu);
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_rotl_u32(uint32_t v, uint64_t s) {
+    uint32_t r = (uint32_t)(s & 31ULL);
+    return r == 0u ? v : (uint32_t)((v << r) | (v >> (32u - r)));
+}
+DK_MAYBE_UNUSED static inline uint64_t dk_rotl_u64(uint64_t v, uint64_t s) {
+    uint32_t r = (uint32_t)(s & 63ULL);
+    return r == 0u ? v : (uint64_t)((v << r) | (v >> (64u - r)));
+}
+
+DK_MAYBE_UNUSED static inline uint8_t dk_rotr_u8(uint8_t v, uint64_t s) {
+    uint32_t r = (uint32_t)(s & 7ULL);
+    return r == 0u ? v : (uint8_t)((((uint32_t)v >> r) | ((uint32_t)v << (8u - r))) & 0xFFu);
+}
+DK_MAYBE_UNUSED static inline uint16_t dk_rotr_u16(uint16_t v, uint64_t s) {
+    uint32_t r = (uint32_t)(s & 15ULL);
+    return r == 0u ? v : (uint16_t)((((uint32_t)v >> r) | ((uint32_t)v << (16u - r))) & 0xFFFFu);
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_rotr_u32(uint32_t v, uint64_t s) {
+    uint32_t r = (uint32_t)(s & 31ULL);
+    return r == 0u ? v : (uint32_t)((v >> r) | (v << (32u - r)));
+}
+DK_MAYBE_UNUSED static inline uint64_t dk_rotr_u64(uint64_t v, uint64_t s) {
+    uint32_t r = (uint32_t)(s & 63ULL);
+    return r == 0u ? v : (uint64_t)((v >> r) | (v << (64u - r)));
+}
+
+DK_MAYBE_UNUSED static inline uint32_t dk_clz_u64(uint64_t v) {
+    if (v == 0ULL) { return 64u; }
+    uint32_t n = 0u;
+    if ((v & 0xFFFFFFFF00000000ULL) == 0ULL) { n += 32u; v <<= 32u; }
+    if ((v & 0xFFFF000000000000ULL) == 0ULL) { n += 16u; v <<= 16u; }
+    if ((v & 0xFF00000000000000ULL) == 0ULL) { n += 8u; v <<= 8u; }
+    if ((v & 0xF000000000000000ULL) == 0ULL) { n += 4u; v <<= 4u; }
+    if ((v & 0xC000000000000000ULL) == 0ULL) { n += 2u; v <<= 2u; }
+    if ((v & 0x8000000000000000ULL) == 0ULL) { n += 1u; }
+    return n;
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_clz_u32(uint32_t v) {
+    return v == 0u ? 32u : dk_clz_u64((uint64_t)v) - 32u;
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_clz_u16(uint16_t v) {
+    return v == 0u ? 16u : dk_clz_u64((uint64_t)v) - 48u;
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_clz_u8(uint8_t v) {
+    return v == 0u ? 8u : dk_clz_u64((uint64_t)v) - 56u;
+}
+
+DK_MAYBE_UNUSED static inline uint32_t dk_ctz_u64(uint64_t v) {
+    if (v == 0ULL) { return 64u; }
+    uint32_t n = 0u;
+    if ((v & 0x00000000FFFFFFFFULL) == 0ULL) { n += 32u; v >>= 32u; }
+    if ((v & 0x000000000000FFFFULL) == 0ULL) { n += 16u; v >>= 16u; }
+    if ((v & 0x00000000000000FFULL) == 0ULL) { n += 8u; v >>= 8u; }
+    if ((v & 0x000000000000000FULL) == 0ULL) { n += 4u; v >>= 4u; }
+    if ((v & 0x0000000000000003ULL) == 0ULL) { n += 2u; v >>= 2u; }
+    if ((v & 0x0000000000000001ULL) == 0ULL) { n += 1u; }
+    return n;
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_ctz_u32(uint32_t v) {
+    return v == 0u ? 32u : dk_ctz_u64((uint64_t)v);
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_ctz_u16(uint16_t v) {
+    return v == 0u ? 16u : dk_ctz_u64((uint64_t)v);
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_ctz_u8(uint8_t v) {
+    return v == 0u ? 8u : dk_ctz_u64((uint64_t)v);
+}
+
+DK_MAYBE_UNUSED static inline uint32_t dk_popcnt_u64(uint64_t v) {
+    v = v - ((v >> 1u) & 0x5555555555555555ULL);
+    v = (v & 0x3333333333333333ULL) + ((v >> 2u) & 0x3333333333333333ULL);
+    v = (v + (v >> 4u)) & 0x0F0F0F0F0F0F0F0FULL;
+    return (uint32_t)((v * 0x0101010101010101ULL) >> 56u);
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_popcnt_u32(uint32_t v) {
+    return dk_popcnt_u64((uint64_t)v);
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_popcnt_u16(uint16_t v) {
+    return dk_popcnt_u64((uint64_t)v);
+}
+DK_MAYBE_UNUSED static inline uint32_t dk_popcnt_u8(uint8_t v) {
+    return dk_popcnt_u64((uint64_t)v);
 }
 
 "#,
@@ -1941,6 +2082,8 @@ fn collect_optional_names_stmts(stmts: &[StmtId], module: &Module, names: &mut B
             Stmt::While { body, .. }
             | Stmt::ForRange { body, .. }
             | Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
             | Stmt::Foreach { body, .. }
             | Stmt::Parallel(body) => collect_optional_names_stmts(body, module, names),
             Stmt::For {
@@ -2304,6 +2447,13 @@ fn emit_expr_as(expr_id: ExprId, expected: &TypeRef, ctx: &FnGenCtx<'_>) -> Stri
         };
         return emit_some_c(expected, &emit_expr_as(expr_id, &inner_ty, ctx));
     }
+    match ctx.module.arena.expr(unwrapped) {
+        Expr::IntLit(raw) => return emit_numeric_literal(unwrapped, raw, false, Some(expected), ctx),
+        Expr::FloatLit(raw) => {
+            return emit_numeric_literal(unwrapped, raw, true, Some(expected), ctx)
+        }
+        _ => {}
+    }
     emit_expr(expr_id, ctx)
 }
 
@@ -2543,10 +2693,30 @@ enum ScopeCleanup {
     Defer(Vec<StmtId>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArithMode {
+    Checked,
+    Wrapping,
+    Saturating,
+}
+
+fn fn_arith_mode(attrs: &[Attr]) -> ArithMode {
+    for attr in attrs {
+        if attr.name == "Wrapping" {
+            return ArithMode::Wrapping;
+        }
+        if attr.name == "Saturating" {
+            return ArithMode::Saturating;
+        }
+    }
+    ArithMode::Checked
+}
+
 struct FnGenCtx<'a> {
     module: &'a Module,
     dir: &'a DirModule,
     ret_ty: TypeRef,
+    arith_mode: ArithMode,
     fn_ret_types: &'a BTreeMap<String, &'a TypeRef>,
     /// Variable name -> (DirRegion, is_pointer)
     region_vars: BTreeMap<String, (&'a DirRegion, bool)>,
@@ -2850,7 +3020,11 @@ fn collect_reassigned_vars(
                 collect_reassigned_vars_expr(*end, arena, dir, out);
                 collect_reassigned_vars(body, arena, dir, out);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. } => {
                 collect_reassigned_vars(body, arena, dir, out);
             }
             _ => {}
@@ -2861,6 +3035,7 @@ fn collect_reassigned_vars(
 fn stmt_body_exits(stmts: &[StmtId], arena: &AstArena, dir: &DirModule) -> bool {
     stmts.last().is_some_and(|&sid| match arena.stmt(sid) {
         Stmt::Return(_) => true,
+        Stmt::Wrapping(body) | Stmt::Saturating(body) => stmt_body_exits(body, arena, dir),
         Stmt::If {
             then_body,
             else_body,
@@ -2880,6 +3055,7 @@ fn stmt_body_exits(stmts: &[StmtId], arena: &AstArena, dir: &DirModule) -> bool 
 fn stmt_body_terminates(stmts: &[StmtId], arena: &AstArena, dir: &DirModule) -> bool {
     stmts.last().is_some_and(|&sid| match arena.stmt(sid) {
         Stmt::Return(_) | Stmt::Break | Stmt::Continue => true,
+        Stmt::Wrapping(body) | Stmt::Saturating(body) => stmt_body_terminates(body, arena, dir),
         Stmt::If {
             then_body,
             else_body,
@@ -3061,6 +3237,7 @@ fn emit_implement_method(
         module,
         dir,
         ret_ty: method.ret_ty.clone(),
+        arith_mode: fn_arith_mode(&method.attrs),
         fn_ret_types,
         region_vars,
         text_vars,
@@ -3102,6 +3279,16 @@ fn emit_implement_method(
     if let FnBody::Block(stmts) = &method.body {
         for &stmt_id in stmts {
             emit_stmt(stmt_id, &mut ctx, "    ", out);
+        }
+        let resolved_ret = resolve_c23_alias_type_ref(&method.ret_ty, module);
+        if resolved_ret.name == "void" && !stmt_body_exits(stmts, &module.arena, dir) {
+            if ctx.has_owned_resources() {
+                ctx.emit_cleanup("    ", out);
+            }
+            if let Some(err_ty) = &resolved_ret.error_ty {
+                let res_name = result_struct_name(&resolved_ret.name, &err_ty.name);
+                let _ = writeln!(out, "    return ({}){{ .is_ok = true }};", res_name);
+            }
         }
     }
     insert_coalesce_temps(out, locals_pos, &ctx);
@@ -3201,6 +3388,7 @@ fn emit_pipeline_fn(
         module,
         dir,
         ret_ty: void_ty,
+        arith_mode: fn_arith_mode(&p_ast.attrs),
         fn_ret_types,
         region_vars,
         text_vars,
@@ -3350,6 +3538,7 @@ fn emit_concrete_fn(
         module,
         dir,
         ret_ty: f.ret_ty.clone(),
+        arith_mode: fn_arith_mode(&f.attrs),
         fn_ret_types,
         region_vars,
         text_vars,
@@ -3392,9 +3581,15 @@ fn emit_concrete_fn(
         for &stmt_id in stmts {
             emit_stmt(stmt_id, &mut ctx, "    ", out);
         }
-        // If void function reaches end of block with owned planes, free them cleanly
-        if f.ret_ty.name == "void" && f.ret_ty.error_ty.is_none() && ctx.has_owned_resources() {
-            ctx.emit_cleanup("    ", out);
+        let resolved_ret = resolve_c23_alias_type_ref(&f.ret_ty, module);
+        if resolved_ret.name == "void" && !stmt_body_exits(stmts, &module.arena, dir) {
+            if ctx.has_owned_resources() {
+                ctx.emit_cleanup("    ", out);
+            }
+            if let Some(err_ty) = &resolved_ret.error_ty {
+                let res_name = result_struct_name(&resolved_ret.name, &err_ty.name);
+                let _ = writeln!(out, "    return ({}){{ .is_ok = true }};", res_name);
+            }
         }
     }
 
@@ -3666,7 +3861,7 @@ fn collect_free_vars_stmts(
                 inner_bound.insert(arena.text.resolve(*var).to_string());
                 collect_free_vars_stmts(body, arena, &inner_bound, free);
             }
-            Stmt::Defer { body } => {
+            Stmt::Defer { body } | Stmt::Wrapping(body) | Stmt::Saturating(body) => {
                 collect_free_vars_stmts(body, arena, &bound, free);
             }
             Stmt::Parallel(branches) => {
@@ -3911,6 +4106,7 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         module: ctx.module,
         dir: ctx.dir,
         ret_ty: ctx.ret_ty.clone(),
+        arith_mode: ctx.arith_mode,
         fn_ret_types: ctx.fn_ret_types,
         region_vars,
         text_vars,
@@ -4147,6 +4343,9 @@ fn stmt_parallel_foreach_safe(stmt_id: StmtId, arena: &AstArena, cursor_var: &st
                             .all(|&s| stmt_parallel_foreach_safe(s, arena, cursor_var))
                 })
         }
+        Stmt::Wrapping(body) | Stmt::Saturating(body) => body
+            .iter()
+            .all(|&s| stmt_parallel_foreach_safe(s, arena, cursor_var)),
         Stmt::VarDecl { is_using: true, .. }
         | Stmt::While { .. }
         | Stmt::For { .. }
@@ -4576,7 +4775,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 if cursor.hoisted_foreach {
                     if col.is_tmr {
                         let lhs_read = emit_hoisted_col_read(col, &cursor.slot_var);
-                        let combined = apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty);
+                        let combined =
+                            apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty, ctx.arith_mode);
                         emit_hoisted_col_tmr_write(col, &cursor.slot_var, &combined, indent, out);
                     } else if matches!(op, AssignOp::Assign) {
                         let _ = writeln!(
@@ -4586,7 +4786,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         );
                     } else {
                         let lhs_read = format!("col_{}[{}]", col.name, cursor.slot_var);
-                        let combined = apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty);
+                        let combined =
+                            apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty, ctx.arith_mode);
                         let _ = writeln!(
                             out,
                             "{}col_{}[{}] = {};",
@@ -4601,7 +4802,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                             "dk_{}_get_{}({}, {})",
                             cursor.plane.name, col.name, cursor.region_ptr_expr, cursor.slot_var
                         );
-                        apply_assign_op(op, &cur_val, &rhs_c, &dest_ty)
+                        apply_assign_op(op, &cur_val, &rhs_c, &dest_ty, ctx.arith_mode)
                     };
                     let _ = writeln!(
                         out,
@@ -4670,7 +4871,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 let _ = writeln!(out, "{}{} = {};", indent, lhs_c, rhs_c);
             } else {
                 let dest_ty = infer_expr_c_type(target, ctx);
-                let combined = apply_assign_op(op, &lhs_c, &rhs_c, &dest_ty);
+                let combined = apply_assign_op(op, &lhs_c, &rhs_c, &dest_ty, ctx.arith_mode);
                 let _ = writeln!(out, "{}{} = {};", indent, lhs_c, combined);
             }
         }
@@ -5133,6 +5334,24 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
         }
         Stmt::Defer { body } => {
             ctx.scope_cleanups.push(ScopeCleanup::Defer(body));
+        }
+        Stmt::Wrapping(body) => {
+            let prev_mode = ctx.arith_mode;
+            ctx.arith_mode = ArithMode::Wrapping;
+            let _ = writeln!(out, "{}{{", indent);
+            let inner = format!("{}    ", indent);
+            emit_scoped_stmts(&body, ctx, &inner, out);
+            let _ = writeln!(out, "{}}}", indent);
+            ctx.arith_mode = prev_mode;
+        }
+        Stmt::Saturating(body) => {
+            let prev_mode = ctx.arith_mode;
+            ctx.arith_mode = ArithMode::Saturating;
+            let _ = writeln!(out, "{}{{", indent);
+            let inner = format!("{}    ", indent);
+            emit_scoped_stmts(&body, ctx, &inner, out);
+            let _ = writeln!(out, "{}}}", indent);
+            ctx.arith_mode = prev_mode;
         }
         Stmt::Break => {
             if let Some(&lmark) = ctx.loop_marks.last() {
@@ -5962,7 +6181,10 @@ fn collect_mutated_root_vars(
                 collect_mutated_root_vars_expr(*cond, arena, &loop_bound, out);
                 collect_mutated_root_vars(body, arena, &loop_bound, out);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
+            | Stmt::Parallel(body) => {
                 collect_mutated_root_vars(body, arena, &local_bound, out);
             }
             Stmt::For {
@@ -6368,8 +6590,19 @@ fn emit_lambda_expr(
             for &s in stmts {
                 emit_stmt(s, &mut helper_ctx, "    ", &mut helper_body);
             }
-            if ret_c == "void" && helper_ctx.has_owned_resources() {
-                helper_ctx.emit_cleanup("    ", &mut helper_body);
+            let resolved_ret = resolve_c23_alias_type_ref(&ret_tr, ctx.module);
+            if resolved_ret.name == "void" && !stmt_body_exits(stmts, &ctx.module.arena, ctx.dir) {
+                if helper_ctx.has_owned_resources() {
+                    helper_ctx.emit_cleanup("    ", &mut helper_body);
+                }
+                if let Some(err_ty) = &resolved_ret.error_ty {
+                    let res_name = result_struct_name(&resolved_ret.name, &err_ty.name);
+                    let _ = writeln!(
+                        helper_body,
+                        "    return ({}){{ .is_ok = true }};",
+                        res_name
+                    );
+                }
             }
         }
     }
@@ -7035,24 +7268,11 @@ fn emit_fused_query_return<'a>(
                 }
                 _ => {
                     if is_int_acc {
-                        let bits = match c_type_arith_kind(&ret_c_ty) {
-                            Some(ArithKind::Unsigned { bits })
-                            | Some(ArithKind::Signed { bits }) => bits,
-                            _ => 64u32,
-                        };
-                        if ret_c_ty.starts_with('u') {
-                            let _ = writeln!(
-                                buf,
-                                "{}dk_acc = ({})dk_add_trap_u((uint64_t)dk_acc, (uint64_t)dk_v, {}u); dk_found = true;",
-                                inner_pad, ret_c_ty, bits
-                            );
-                        } else {
-                            let _ = writeln!(
-                                buf,
-                                "{}dk_acc = ({})dk_add_trap_i((int64_t)dk_acc, (int64_t)dk_v, {}u); dk_found = true;",
-                                inner_pad, ret_c_ty, bits
-                            );
-                        }
+                        let kind = c_type_arith_kind(&ret_c_ty)
+                            .unwrap_or(ArithKind::Unsigned { bits: 64 });
+                        let sum_c =
+                            emit_int_arith(BinaryOp::Add, "dk_acc", "dk_v", kind, ctx.arith_mode);
+                        let _ = writeln!(buf, "{}dk_acc = {}; dk_found = true;", inner_pad, sum_c);
                     } else {
                         let _ = writeln!(buf, "{}dk_acc += dk_v; dk_found = true;", inner_pad);
                     }
@@ -7261,7 +7481,11 @@ fn collect_referenced_cols_stmts(
                 collect_referenced_cols_expr(*end, arena, cursor_var, out_cols);
                 collect_referenced_cols_stmts(body, arena, cursor_var, out_cols);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. } => {
                 collect_referenced_cols_stmts(body, arena, cursor_var, out_cols);
             }
             Stmt::Return(Some(e)) => {
@@ -7446,15 +7670,258 @@ fn emit_hoisted_col_tmr_write(
     }
 }
 
+fn format_c_uint_lit(val: u128) -> String {
+    if val > i64::MAX as u128 {
+        format!("{val}ULL")
+    } else {
+        val.to_string()
+    }
+}
+
+fn format_c_float_lit(val: f64, is_f32: bool) -> String {
+    let mut s = format!("{val}");
+    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        s.push_str(".0");
+    }
+    if is_f32 {
+        s.push('f');
+    }
+    s
+}
+
+fn emit_numeric_literal(
+    eid: ExprId,
+    raw: &str,
+    is_float_tok: bool,
+    expected_override: Option<&TypeRef>,
+    ctx: &FnGenCtx<'_>,
+) -> String {
+    let Some(parsed) = parse_unit_literal(raw) else {
+        return raw.split('<').next().unwrap_or(raw).replace('_', "");
+    };
+    let expr_ty = ctx.dir.expr_types.get(&eid);
+    let target_ty = expected_override.or(expr_ty);
+
+    if parsed.unit_suffix.is_some() {
+        let target_unit = expected_override
+            .and_then(|t| t.unit.as_deref())
+            .or_else(|| expr_ty.and_then(|t| t.unit.as_deref()));
+        let is_float_ty = parsed.is_legacy_f32
+            || target_ty.is_some_and(|t| matches!(t.name.as_str(), "f32" | "f64"));
+        if !is_float_ty {
+            if let Some(val) = eval_exact_uint_in_unit(&parsed, target_unit) {
+                return format_c_uint_lit(val);
+            }
+        }
+        let is_f32 =
+            parsed.is_legacy_f32 || target_ty.is_some_and(|t| t.name == "f32");
+        if let Some(val) = eval_f64_in_unit(&parsed, target_unit) {
+            return format_c_float_lit(val, is_f32);
+        }
+    }
+
+    if !is_float_tok && !parsed.has_decimal_or_exp {
+        let cleaned = parsed.numeric_text.replace('_', "");
+        if cleaned.starts_with("0b")
+            || cleaned.starts_with("0B")
+            || cleaned.starts_with("0o")
+            || cleaned.starts_with("0O")
+        {
+            return format_c_uint_lit(parsed.mantissa);
+        }
+        if !cleaned.starts_with("0x")
+            && !cleaned.starts_with("0X")
+            && parsed.mantissa > i64::MAX as u128
+        {
+            return format!("{}ULL", parsed.mantissa);
+        }
+        return cleaned;
+    }
+
+    if !parsed.is_legacy_f32
+        && target_ty.is_some_and(|t| {
+            matches!(
+                t.name.as_str(),
+                "byte" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
+            )
+        })
+    {
+        if let Some(val) = eval_exact_uint_in_unit(&parsed, None) {
+            return format_c_uint_lit(val);
+        }
+    }
+
+    raw.split('<').next().unwrap_or(raw).replace('_', "")
+}
+
+fn emit_scalar_method_call(
+    call_id: ExprId,
+    base: ExprId,
+    method: &str,
+    args: &[ExprId],
+    ctx: &FnGenCtx<'_>,
+) -> Option<String> {
+    if method == "Raw" && args.is_empty() {
+        return Some(format!("({})", emit_expr(base, ctx)));
+    }
+    let recv_cty = if matches!(
+        ctx.module.arena.expr(unwrap_grouped_expr(base, ctx)),
+        Expr::IntLit(_)
+    ) {
+        ctx.dir
+            .expr_types
+            .get(&call_id)
+            .map(|ty| c_type_of(ty, ctx.module))
+            .unwrap_or_else(|| infer_expr_c_type(base, ctx))
+    } else {
+        infer_expr_c_type(base, ctx)
+    };
+    let kind = c_type_arith_kind(&recv_cty)?;
+    let (is_signed, bits) = match kind {
+        ArithKind::Unsigned { bits } => (false, bits),
+        ArithKind::Signed { bits } => (true, bits),
+        ArithKind::Float => return None,
+    };
+    let cty = arith_kind_c_type(kind);
+    let u_cty = arith_kind_c_type(ArithKind::Unsigned { bits });
+    let l = emit_expr(base, ctx);
+
+    match method {
+        "Xor" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            if is_signed {
+                Some(format!(
+                    "(({})dk_sign_extend_i((uint64_t)({}) ^ (uint64_t)({}), {}u))",
+                    cty, l, r, bits
+                ))
+            } else {
+                Some(format!("(({})(({})({}) ^ ({})({})))", cty, cty, l, cty, r))
+            }
+        }
+        "WrapAdd" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            Some(emit_int_arith(
+                BinaryOp::AddWrap,
+                &l,
+                &r,
+                kind,
+                ArithMode::Wrapping,
+            ))
+        }
+        "WrapSub" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            Some(emit_int_arith(
+                BinaryOp::SubWrap,
+                &l,
+                &r,
+                kind,
+                ArithMode::Wrapping,
+            ))
+        }
+        "WrapMul" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            Some(emit_int_arith(
+                BinaryOp::MulWrap,
+                &l,
+                &r,
+                kind,
+                ArithMode::Wrapping,
+            ))
+        }
+        "WrapShl" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            Some(emit_int_arith(
+                BinaryOp::Shl,
+                &l,
+                &r,
+                kind,
+                ArithMode::Wrapping,
+            ))
+        }
+        "SatAdd" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            Some(emit_int_arith(
+                BinaryOp::AddSat,
+                &l,
+                &r,
+                kind,
+                ArithMode::Saturating,
+            ))
+        }
+        "SatSub" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            Some(emit_int_arith(
+                BinaryOp::SubSat,
+                &l,
+                &r,
+                kind,
+                ArithMode::Saturating,
+            ))
+        }
+        "SatMul" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            Some(emit_int_arith(
+                BinaryOp::MulSat,
+                &l,
+                &r,
+                kind,
+                ArithMode::Saturating,
+            ))
+        }
+        "RotLeft" | "RotRight" if args.len() == 1 => {
+            let r = emit_expr(args[0], ctx);
+            let helper = match (method, bits) {
+                ("RotLeft", 8) => "dk_rotl_u8",
+                ("RotLeft", 16) => "dk_rotl_u16",
+                ("RotLeft", 32) => "dk_rotl_u32",
+                ("RotLeft", _) => "dk_rotl_u64",
+                ("RotRight", 8) => "dk_rotr_u8",
+                ("RotRight", 16) => "dk_rotr_u16",
+                ("RotRight", 32) => "dk_rotr_u32",
+                ("RotRight", _) => "dk_rotr_u64",
+                _ => unreachable!(),
+            };
+            let call = format!("{}(({})({}), (uint64_t)({}))", helper, u_cty, l, r);
+            if is_signed {
+                Some(format!(
+                    "(({})dk_sign_extend_i((uint64_t){}, {}u))",
+                    cty, call, bits
+                ))
+            } else {
+                Some(call)
+            }
+        }
+        "LeadingZeros" | "TrailingZeros" | "PopCount" if args.is_empty() => {
+            let helper = match (method, bits) {
+                ("LeadingZeros", 8) => "dk_clz_u8",
+                ("LeadingZeros", 16) => "dk_clz_u16",
+                ("LeadingZeros", 32) => "dk_clz_u32",
+                ("LeadingZeros", _) => "dk_clz_u64",
+                ("TrailingZeros", 8) => "dk_ctz_u8",
+                ("TrailingZeros", 16) => "dk_ctz_u16",
+                ("TrailingZeros", 32) => "dk_ctz_u32",
+                ("TrailingZeros", _) => "dk_ctz_u64",
+                ("PopCount", 8) => "dk_popcnt_u8",
+                ("PopCount", 16) => "dk_popcnt_u16",
+                ("PopCount", 32) => "dk_popcnt_u32",
+                ("PopCount", _) => "dk_popcnt_u64",
+                _ => unreachable!(),
+            };
+            Some(format!("{}(({})({}))", helper, u_cty, l))
+        }
+        _ => None,
+    }
+}
+
 fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
     if let Some(hoisted) = ctx.hoisted_exprs.get(&expr_id) {
         return hoisted.clone();
     }
     let arena = &ctx.module.arena;
     match arena.expr(expr_id) {
-        Expr::IntLit(raw) => raw.replace('_', ""),
+        Expr::IntLit(raw) => emit_numeric_literal(expr_id, raw, false, None, ctx),
         Expr::CharLit(value, _) => format!("((uint8_t)0x{:02X}u)", value),
-        Expr::FloatLit(raw) => raw.split('<').next().unwrap_or(raw).replace('_', ""),
+        Expr::FloatLit(raw) => emit_numeric_literal(expr_id, raw, true, None, ctx),
         Expr::StrLit(s) => format!("\"{}\"", json_escape(s)),
         Expr::InterpStr(parts) => {
             let mut literal = String::new();
@@ -7560,14 +8027,6 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 }
             }
 
-            // 4b. Byte-size suffixes: `64.KB`, `2.MB`
-            if field_name == "KB" {
-                return format!("((uint32_t)({}) * 1024u)", emit_expr(*base, ctx));
-            }
-            if field_name == "MB" {
-                return format!("((uint32_t)({}) * 1048576u)", emit_expr(*base, ctx));
-            }
-
             // 5. Handle slot index extraction: `id.Slot` -> `dk_id_slot(id)`
             if field_name == "Slot"
                 && !ctx
@@ -7612,12 +8071,35 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             ctx,
         ),
         Expr::Unary { op, rhs } => {
+            if matches!(op, UnaryOp::Neg) {
+                let inner = unwrap_grouped_expr(*rhs, ctx);
+                if let Expr::IntLit(raw) = arena.expr(inner) {
+                    if let Some(parsed) = parse_unit_literal(raw) {
+                        if parsed.unit_suffix.is_none()
+                            && !parsed.has_decimal_or_exp
+                            && parsed.mantissa == (1u128 << 63)
+                        {
+                            return "INT64_MIN".to_string();
+                        }
+                    }
+                }
+            }
             let r = emit_expr(*rhs, ctx);
             match op {
                 UnaryOp::Neg => {
                     let rty = infer_expr_c_type(*rhs, ctx);
                     if let Some(ArithKind::Signed { bits }) = c_type_arith_kind(&rty) {
-                        format!("(({})dk_neg_trap_i((int64_t)({}), {}u))", rty, r, bits)
+                        match ctx.arith_mode {
+                            ArithMode::Checked => {
+                                format!("(({})dk_neg_trap_i((int64_t)({}), {}u))", rty, r, bits)
+                            }
+                            ArithMode::Wrapping => {
+                                format!("(({})dk_wrap_sub_i(0, (int64_t)({}), {}u))", rty, r, bits)
+                            }
+                            ArithMode::Saturating => {
+                                format!("(({})dk_sat_sub_i(0, (int64_t)({}), {}u))", rty, r, bits)
+                            }
+                        }
                     } else {
                         format!("(-({}))", r)
                     }
@@ -7823,6 +8305,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             );
                         }
                     }
+                }
+                if let Some(scalar_c) = emit_scalar_method_call(expr_id, *base, method, args, ctx) {
+                    return scalar_c;
                 }
             }
 
@@ -8180,9 +8665,27 @@ fn operand_arith(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> OperandArith {
     let expr_id = unwrap_grouped_expr(expr_id, ctx);
     let arena = &ctx.module.arena;
     match arena.expr(expr_id) {
-        Expr::IntLit(_) => OperandArith::Literal,
+        Expr::IntLit(_) => {
+            if ctx
+                .dir
+                .expr_types
+                .get(&expr_id)
+                .is_some_and(|ty| matches!(ty.name.as_str(), "f32" | "f64"))
+            {
+                OperandArith::Known(ArithKind::Float)
+            } else {
+                OperandArith::Literal
+            }
+        }
         Expr::CharLit(_, _) => OperandArith::Known(ArithKind::Unsigned { bits: 8 }),
-        Expr::FloatLit(_) => OperandArith::Known(ArithKind::Float),
+        Expr::FloatLit(_) => {
+            if let Some(ty) = ctx.dir.expr_types.get(&expr_id) {
+                if !matches!(ty.name.as_str(), "f32" | "f64") {
+                    return OperandArith::Literal;
+                }
+            }
+            OperandArith::Known(ArithKind::Float)
+        }
         Expr::Unary {
             op: UnaryOp::Neg,
             rhs,
@@ -8249,10 +8752,19 @@ fn emit_plain_binop(l: &str, op: &str, r: &str) -> String {
     format!("({} {} {})", l, op, r)
 }
 
-fn emit_int_arith(op: BinaryOp, l: &str, r: &str, kind: ArithKind) -> String {
+fn emit_int_arith(op: BinaryOp, l: &str, r: &str, kind: ArithKind, mode: ArithMode) -> String {
+    let eff_op = match (op, mode) {
+        (BinaryOp::Add, ArithMode::Wrapping) => BinaryOp::AddWrap,
+        (BinaryOp::Sub, ArithMode::Wrapping) => BinaryOp::SubWrap,
+        (BinaryOp::Mul, ArithMode::Wrapping) => BinaryOp::MulWrap,
+        (BinaryOp::Add, ArithMode::Saturating) => BinaryOp::AddSat,
+        (BinaryOp::Sub, ArithMode::Saturating) => BinaryOp::SubSat,
+        (BinaryOp::Mul, ArithMode::Saturating) => BinaryOp::MulSat,
+        _ => op,
+    };
     match kind {
         ArithKind::Float => {
-            let op_s = match op {
+            let op_s = match eff_op {
                 BinaryOp::Add | BinaryOp::AddWrap | BinaryOp::AddSat => "+",
                 BinaryOp::Sub | BinaryOp::SubWrap | BinaryOp::SubSat => "-",
                 BinaryOp::Mul | BinaryOp::MulWrap | BinaryOp::MulSat => "*",
@@ -8264,7 +8776,7 @@ fn emit_int_arith(op: BinaryOp, l: &str, r: &str, kind: ArithKind) -> String {
         }
         ArithKind::Unsigned { bits } => {
             let cty = arith_kind_c_type(kind);
-            match op {
+            match eff_op {
                 BinaryOp::AddWrap if bits == 64 => format!(
                     "(({})dk_wrap_add_u64((uint64_t)({}), (uint64_t)({})))",
                     cty, l, r
@@ -8321,6 +8833,15 @@ fn emit_int_arith(op: BinaryOp, l: &str, r: &str, kind: ArithKind) -> String {
                     "(({})dk_rem_trap_u((uint64_t)({}), (uint64_t)({}), {}u))",
                     cty, l, r, bits
                 ),
+                BinaryOp::Shl if mode == ArithMode::Wrapping => {
+                    let helper = match bits {
+                        8 => "dk_shl_wrap_u8",
+                        16 => "dk_shl_wrap_u16",
+                        32 => "dk_shl_wrap_u32",
+                        _ => "dk_shl_wrap_u64",
+                    };
+                    format!("{}(({})({}), (uint64_t)({}))", helper, cty, l, r)
+                }
                 BinaryOp::Shl => format!(
                     "(({})dk_shl_trap_u((uint64_t)({}), (uint64_t)({}), {}u))",
                     cty, l, r, bits
@@ -8334,19 +8855,25 @@ fn emit_int_arith(op: BinaryOp, l: &str, r: &str, kind: ArithKind) -> String {
         }
         ArithKind::Signed { bits } => {
             let cty = arith_kind_c_type(kind);
-            if matches!(op, BinaryOp::Shl) {
+            if matches!(eff_op, BinaryOp::Shl) {
+                if mode == ArithMode::Wrapping {
+                    return format!(
+                        "(({})dk_shl_wrap_i((int64_t)({}), (uint64_t)({}), {}u))",
+                        cty, l, r, bits
+                    );
+                }
                 return format!(
                     "(({})dk_shl_trap_i((int64_t)({}), (int64_t)({}), {}u))",
                     cty, l, r, bits
                 );
             }
-            if matches!(op, BinaryOp::Shr) {
+            if matches!(eff_op, BinaryOp::Shr) {
                 return format!(
                     "(({})dk_shr_trap_i((int64_t)({}), (int64_t)({}), {}u))",
                     cty, l, r, bits
                 );
             }
-            let helper = match op {
+            let helper = match eff_op {
                 BinaryOp::Add => "dk_add_trap_i",
                 BinaryOp::Sub => "dk_sub_trap_i",
                 BinaryOp::Mul => "dk_mul_trap_i",
@@ -8410,8 +8937,12 @@ fn emit_binary_expr(
         | BinaryOp::MulWrap
         | BinaryOp::AddSat
         | BinaryOp::SubSat
-        | BinaryOp::MulSat => emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx)),
-        BinaryOp::Shl | BinaryOp::Shr => emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx)),
+        | BinaryOp::MulSat => {
+            emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx), ctx.arith_mode)
+        }
+        BinaryOp::Shl | BinaryOp::Shr => {
+            emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx), ctx.arith_mode)
+        }
         BinaryOp::Eq => emit_plain_binop(&l, "==", &r),
         BinaryOp::Ne => emit_plain_binop(&l, "!=", &r),
         BinaryOp::Lt => emit_plain_binop(&l, "<", &r),
@@ -8429,11 +8960,23 @@ fn emit_binary_expr(
 fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
     let arena = &ctx.module.arena;
     match arena.expr(expr_id) {
-        Expr::FloatLit(_) => "float".to_string(),
+        Expr::FloatLit(_) => ctx
+            .dir
+            .expr_types
+            .get(&expr_id)
+            .map(|ty| c_type_of(ty, ctx.module))
+            .unwrap_or_else(|| "float".to_string()),
         Expr::BoolLit(_) => "bool".to_string(),
         Expr::CharLit(_, _) => "uint8_t".to_string(),
         Expr::NoneLit => "DkId".to_string(),
-        Expr::IntLit(_) => "uint64_t".to_string(),
+        Expr::IntLit(_) => {
+            if let Some(ty) = ctx.dir.expr_types.get(&expr_id) {
+                if matches!(ty.name.as_str(), "f32" | "f64") {
+                    return c_type_of(ty, ctx.module);
+                }
+            }
+            "uint64_t".to_string()
+        }
         Expr::StrLit(_) | Expr::InterpStr(_) => "const char *".to_string(),
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
@@ -8491,7 +9034,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             if let Some(fty) = lookup_struct_field_ty(*base, field_name, ctx) {
                 return c_type_of(fty, ctx.module);
             }
-            if matches!(field_name, "Slot" | "Offset" | "Len" | "KB" | "MB") {
+            if matches!(field_name, "Slot" | "Offset" | "Len") {
                 return "uint32_t".to_string();
             }
             "uint64_t".to_string()
@@ -8537,6 +9080,28 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 }
                 if method == "Destroy" {
                     return "bool".to_string();
+                }
+                if matches!(method, "LeadingZeros" | "TrailingZeros" | "PopCount") {
+                    return "uint32_t".to_string();
+                }
+                if matches!(
+                    method,
+                    "Xor"
+                        | "WrapAdd"
+                        | "WrapSub"
+                        | "WrapMul"
+                        | "WrapShl"
+                        | "SatAdd"
+                        | "SatSub"
+                        | "SatMul"
+                        | "RotLeft"
+                        | "RotRight"
+                        | "Raw"
+                ) {
+                    if let Some(ty) = ctx.dir.expr_types.get(&expr_id) {
+                        return c_type_of(ty, ctx.module);
+                    }
+                    return infer_expr_c_type(*base, ctx);
                 }
             }
             if let Expr::Ident(fn_sym) = arena.expr(*callee) {
@@ -8691,7 +9256,13 @@ fn infer_try_ok_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
     infer_pattern_ok_c_type(expr_id, &res_c_ty, ctx)
 }
 
-fn apply_assign_op(op: AssignOp, lhs: &str, rhs: &str, dest_ty: &str) -> String {
+fn apply_assign_op(
+    op: AssignOp,
+    lhs: &str,
+    rhs: &str,
+    dest_ty: &str,
+    mode: ArithMode,
+) -> String {
     if matches!(op, AssignOp::Assign) {
         return rhs.to_string();
     }
@@ -8703,7 +9274,7 @@ fn apply_assign_op(op: AssignOp, lhs: &str, rhs: &str, dest_ty: &str) -> String 
         AssignOp::MulAssign => BinaryOp::Mul,
         AssignOp::DivAssign => BinaryOp::Div,
     };
-    emit_int_arith(bin, lhs, rhs, kind)
+    emit_int_arith(bin, lhs, rhs, kind, mode)
 }
 
 fn emit_refinement_param_uses(f: &FnDecl, out: &mut String) {
@@ -8925,7 +9496,7 @@ columns VerticalKinematics
     [Align(64)] f32<mps> ClimbRate;
 }
 
-[Static, Tmr, Scrub(50.ms)]
+[Static, Tmr, Scrub(50ms)]
 region Drones[4_096]
 {
     include VerticalKinematics;
@@ -9247,7 +9818,7 @@ i32 Main() {
     using var text = Text.Init();
     var sym = text.Intern("alpha");
     Assert(text.Len(sym) == 5);
-    using var scratch = Arena.Scratch(64.KB);
+    using var scratch = Arena.Scratch(64KB);
     var idx = scratch.PushU64(42);
     var v = scratch.GetU64(idx);
     using var exprs = Exprs.Init();
@@ -9297,7 +9868,7 @@ bool LoadSrc(str path, Arena buf) {
 
 i32 Main() {
     using var text = Text.Init(65536);
-    using var buf = Arena.Scratch(16.KB);
+    using var buf = Arena.Scratch(16KB);
     buf.AppendStr("region ");
     buf.AppendU64(42);
     buf.AppendByte(59);
@@ -9308,7 +9879,7 @@ i32 Main() {
     Assert(len > 0 && first == 114);
     Assert(StrEq(text.Get(sym), "region"));
     if (CliArgCount() > 1) {
-        using var innerBuf = Arena.Scratch(4.KB);
+        using var innerBuf = Arena.Scratch(4KB);
         var loaded = LoadSrc(CliArgAt(1), innerBuf);
         Assert(loaded);
     }
@@ -9370,8 +9941,8 @@ namespace T;
 i32 Main() {
     u64 a = 1;
     u64 b = 2;
-    u64 w = a +% b;
-    u64 s = a +| b;
+    u64 w = a.WrapAdd(b);
+    u64 s = a.SatAdd(b);
     u64 p = a + b;
     return 0;
 }
@@ -9507,7 +10078,7 @@ i32 Main() { return 0; }
 namespace Test.RuntimeSafety;
 i32 Main() {
     using var text = Text.Init(4096);
-    using var buf = Arena.Scratch(4.KB);
+    using var buf = Arena.Scratch(4KB);
     var idx = buf.PushU64(7);
     var v = buf.GetU64(idx);
     var s = buf.AsStr();
@@ -9549,7 +10120,7 @@ i64 Neg64(i64 x) { return -x; }
 f32 NegF32(f32 x) { return -x; }
 i32 Main() {
     using var text = Text.Init(4096);
-    using var buf = Arena.Scratch(4.KB);
+    using var buf = Arena.Scratch(4KB);
     buf.AppendStr("hello");
     var s = buf.AsStr();
     var id = text.InternSlice(s, 0, 5);
@@ -9662,11 +10233,11 @@ region A[64] { u32 ValA; u32 ValB; }
 region B[64] { u32 Val; }
 
 void TouchA(A r, u32 delta) {
-    foreach (var e in r) { e.ValA = e.ValA +% delta; }
+    foreach (var e in r) { e.ValA = e.ValA.WrapAdd(delta); }
 }
 
 void TouchB(B r, u32 delta) {
-    foreach (var e in r) { e.Val = e.Val +% delta; }
+    foreach (var e in r) { e.Val = e.Val.WrapAdd(delta); }
 }
 
 i32 Main() {
@@ -9676,9 +10247,9 @@ i32 Main() {
     while (i < 4) {
         var id = a.Spawn();
         if (a.TryGet(id, out var rowA)) { rowA.ValA = i; }
-        i = i +% 1;
+        i = i.WrapAdd(1);
     }
-    for (u32 j = 0; j < 4; j = j +% 1) {
+    for (u32 j = 0; j < 4; j = j.WrapAdd(1)) {
         var pId = b.Spawn();
         if (b.TryGet(pId, out var rowB)) { rowB.Val = j; }
     }
@@ -9910,7 +10481,7 @@ i32 Main() {
     fn zero_namespace_void_main_print_and_arena_mark_restore_compile_strict_c11() {
         let c23 = emit_src(
             r#"void Main() {
-    using var scratch = Arena.Scratch(16.KB);
+    using var scratch = Arena.Scratch(16KB);
     scratch.AppendStr("head");
     var mark = scratch.Mark();
     scratch.AppendStr("-tail");
@@ -10072,7 +10643,7 @@ void Main() {
 }
 
 void Main() {
-    using var scratch = Arena.Scratch(16.KB);
+    using var scratch = Arena.Scratch(16KB);
     u32 id = 7;
     i32 bal = -12;
     f64 rate = 1.5;
@@ -10361,7 +10932,7 @@ void Main() {
         let src = r#"
 namespace Refined.C23;
 
-pub type NonZeroU64 = u64 where self != 0;
+public type NonZeroU64 = u64 where self != 0;
 type Percent = u32 where self <= 100;
 type PositivePercent = NonZeroU64 where self <= 100;
 
@@ -10500,6 +11071,281 @@ void Main() {
         assert!(
             c23.contains("dk_tmr_vote_u64"),
             "TMR column of NonZeroU64 must use 64-bit TMR voting:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn wrapping_saturating_blocks_and_fn_attrs_lower_to_ub_free_helpers() {
+        let c23 = emit_src(
+            r#"
+namespace Test.ArithModes;
+
+[Wrapping]
+u64 MixHash(u64 a, u64 b) {
+    u64 h = a + b;
+    h *= 0x9E3779B97F4A7C15;
+    h = h << 7;
+    h -= 1;
+    return h;
+}
+
+[Saturating]
+u8 ClampGain(u8 a, u8 b) {
+    u8 total = a + b;
+    total *= 2;
+    total -= 5;
+    return total;
+}
+
+u32 ScopedModes(u32 a, u32 b) {
+    u32 acc = a + b;
+    wrapping {
+        acc += b;
+        acc = (acc * 3) << 2;
+    }
+    saturating {
+        acc += 100;
+        acc -= 50;
+    }
+    return acc + 1;
+}
+
+void Main() {
+    Assert(MixHash(1, 2) > 0);
+    Assert(ClampGain(200, 100) == 250);
+    Assert(ScopedModes(10, 20) > 0);
+}
+"#,
+            "arith_modes.dk",
+        );
+
+        let mix_body = c23
+            .split("dk_MixHash(uint64_t a, uint64_t b) {")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(mix_body.contains("dk_wrap_add_u64"), "{mix_body}");
+        assert!(mix_body.contains("dk_wrap_mul_u64"), "{mix_body}");
+        assert!(mix_body.contains("dk_shl_wrap_u64"), "{mix_body}");
+        assert!(mix_body.contains("dk_wrap_sub_u64"), "{mix_body}");
+        assert!(!mix_body.contains("_trap_"), "{mix_body}");
+
+        let clamp_body = c23
+            .split("dk_ClampGain(uint8_t a, uint8_t b) {")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(clamp_body.contains("dk_sat_add_u"), "{clamp_body}");
+        assert!(clamp_body.contains("dk_sat_mul_u"), "{clamp_body}");
+        assert!(clamp_body.contains("dk_sat_sub_u"), "{clamp_body}");
+        assert!(!clamp_body.contains("_trap_"), "{clamp_body}");
+
+        let scoped_body = c23
+            .split("dk_ScopedModes(uint32_t a, uint32_t b) {")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(scoped_body.contains("dk_wrap_add_u"), "{scoped_body}");
+        assert!(scoped_body.contains("dk_wrap_mul_u"), "{scoped_body}");
+        assert!(scoped_body.contains("dk_shl_wrap_u32"), "{scoped_body}");
+        assert!(scoped_body.contains("dk_sat_add_u"), "{scoped_body}");
+        assert!(scoped_body.contains("dk_sat_sub_u"), "{scoped_body}");
+        assert!(
+            scoped_body.contains("return ((uint32_t)dk_add_trap_u("),
+            "checked mode must be restored after wrapping/saturating blocks:\n{scoped_body}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn scalar_bit_and_arith_methods_lower_and_compile_strict_c11() {
+        let c23 = emit_src(
+            r#"
+namespace Test.ScalarMethods;
+
+void Main() {
+    u8 b = 0xA5;
+    u16 h = 0x1234;
+    u32 w = 0x80000001;
+    u64 q = 0xF000000000000001;
+    i32 s = -100;
+
+    u8 bx = b.Xor(0xFF);
+    u8 bw = b.WrapAdd(100).WrapSub(10).WrapMul(3).WrapShl(2);
+    u8 bs = b.SatAdd(200).SatSub(50).SatMul(3);
+    u8 br = b.RotLeft(3).RotRight(1);
+    u32 bc = b.LeadingZeros() + b.TrailingZeros() + b.PopCount();
+
+    u16 hr = h.RotLeft(4).RotRight(2).WrapShl(1);
+    u32 hc = h.LeadingZeros() + h.TrailingZeros() + h.PopCount();
+
+    u32 wx = w.Xor(0x55555555).RotLeft(7).RotRight(3).WrapShl(1);
+    u32 wc = w.LeadingZeros() + w.TrailingZeros() + w.PopCount();
+
+    u64 qx = q.Xor(0x1111111111111111).RotLeft(13).RotRight(5).WrapShl(2);
+    u64 qw = q.WrapAdd(10).WrapSub(5).WrapMul(3);
+    u64 qs = q.SatAdd(100).SatSub(20).SatMul(2);
+    u32 qc = q.LeadingZeros() + q.TrailingZeros() + q.PopCount();
+
+    i32 sx = s.Xor(0x0F).WrapAdd(5).SatSub(20);
+
+    Assert(bx > 0 || bw > 0 || bs > 0 || br > 0 || bc > 0);
+    Assert(hr > 0 || hc > 0 || wx > 0 || wc > 0);
+    Assert(qx > 0 || qw > 0 || qs > 0 || qc > 0 || sx != 0);
+}
+"#,
+            "scalar_methods.dk",
+        );
+        assert!(c23.contains("dk_shl_wrap_u8("));
+        assert!(c23.contains("dk_shl_wrap_u16("));
+        assert!(c23.contains("dk_shl_wrap_u32("));
+        assert!(c23.contains("dk_shl_wrap_u64("));
+        assert!(c23.contains("dk_rotl_u8("));
+        assert!(c23.contains("dk_rotr_u8("));
+        assert!(c23.contains("dk_rotl_u16("));
+        assert!(c23.contains("dk_rotr_u16("));
+        assert!(c23.contains("dk_rotl_u32("));
+        assert!(c23.contains("dk_rotr_u32("));
+        assert!(c23.contains("dk_rotl_u64("));
+        assert!(c23.contains("dk_rotr_u64("));
+        assert!(c23.contains("dk_clz_u8("));
+        assert!(c23.contains("dk_ctz_u8("));
+        assert!(c23.contains("dk_popcnt_u8("));
+        assert!(c23.contains("dk_clz_u64("));
+        assert!(c23.contains("dk_ctz_u64("));
+        assert!(c23.contains("dk_popcnt_u64("));
+        assert!(c23.contains(" ^ "));
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn direct_unit_literals_and_u64_ull_suffix_compile_strict_c11() {
+        let c23 = emit_src(
+            r#"
+namespace Test.UnitsAndUll;
+
+void Main() {
+    using var buf = Arena.Scratch(16KB);
+    u64<Hz> clk = 2.4GHz;
+    u64<B> chunk = 2.5KiB;
+    u64<ns> timeout = 30s;
+    u64<ns> elapsed = 250us;
+    bool timedOut = elapsed > 30s;
+    u64 rawClk = clk.Raw();
+    var fractional = 1.5ns;
+    f32<ms> halfMs = 500us;
+
+    u64 highBit = 9223372036854775808;
+    u64 maxU64 = 18446744073709551615;
+
+    Assert(buf.CapacityBytes >= 16384);
+    Assert(rawClk == 2400000000);
+    Assert(chunk.Raw() == 2560);
+    Assert(timeout.Raw() == 30000000000);
+    Assert(elapsed.Raw() == 250000);
+    Assert(!timedOut);
+    Assert(fractional.Raw() > 1.0);
+    Assert(halfMs.Raw() > 0.4f);
+    Assert(highBit < maxU64);
+}
+"#,
+            "units_and_ull.dk",
+        );
+        assert!(c23.contains("16384"), "16KB must scale to 16384:\n{c23}");
+        assert!(
+            c23.contains("2400000000"),
+            "2.4GHz must scale to 2400000000:\n{c23}"
+        );
+        assert!(c23.contains("2560"), "2.5KiB must scale to 2560:\n{c23}");
+        assert!(
+            c23.contains("30000000000"),
+            "30s in u64<ns> must scale to 30000000000:\n{c23}"
+        );
+        assert!(
+            c23.contains("250000"),
+            "250us in u64<ns> must scale to 250000:\n{c23}"
+        );
+        assert!(
+            c23.contains("9223372036854775808ULL"),
+            "u64 >= 2^63 must emit ULL suffix:\n{c23}"
+        );
+        assert!(
+            c23.contains("18446744073709551615ULL"),
+            "u64::MAX must emit ULL suffix:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn void_result_main_and_implicit_ok_fallthrough_compile_strict_c11() {
+        let c23 = emit_src(
+            r#"
+namespace Test.VoidResultMain;
+
+enum AppErr : u8 {
+    Boom = 1,
+}
+
+void ! AppErr Step(bool fail) {
+    if (fail) {
+        return err AppErr.Boom;
+    }
+}
+
+void ! AppErr Main() {
+    using var scratch = Arena.Scratch(16KB);
+    Step(false)?;
+    scratch.AppendStr("done");
+}
+"#,
+            "void_result_main.dk",
+        );
+        let step_body = c23
+            .split("dk_Step(bool fail) {")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            step_body.contains("return (DkRes_void_AppErr){ .is_ok = true };"),
+            "Step must emit implicit ok fallthrough:\n{step_body}"
+        );
+
+        let main_fn_body = c23
+            .split("dk_Main(void) {")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            main_fn_body.contains("dk_arena_free(&scratch);"),
+            "implicit ok fallthrough must run RAII cleanup:\n{main_fn_body}"
+        );
+        assert!(
+            main_fn_body.contains("return (DkRes_void_AppErr){ .is_ok = true };"),
+            "Main must emit implicit ok fallthrough:\n{main_fn_body}"
+        );
+
+        let c_main_body = c23
+            .split("int main(int argc, char **argv) {")
+            .nth(1)
+            .unwrap();
+        assert!(
+            c_main_body.contains("DkRes_void_AppErr dk_main_res = dk_Main();"),
+            "C main wrapper must capture DkRes_void_AppErr:\n{c_main_body}"
+        );
+        assert!(
+            c_main_body.contains("return dk_main_res.is_ok ? 0 : 1;"),
+            "C main wrapper must map is_ok to 0/1:\n{c_main_body}"
         );
         assert_compiles_strict_c11(&c23);
     }

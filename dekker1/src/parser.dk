@@ -194,7 +194,7 @@ TextId ParseQualIdent(ParseState ps, in Tokens tokens, Text text) {
     if (PeekKind(ps, tokens) != TokenKind.Dot) {
         return first;
     }
-    using var nameBuf = Arena.Scratch(4.KB);
+    using var nameBuf = Arena.Scratch(4KB);
     nameBuf.AppendStr(text.Get(first));
     while (EatKind(ps, tokens, TokenKind.Dot)) {
         nameBuf.AppendByte(46);
@@ -272,7 +272,7 @@ bool LooksLikeTypedLocal(in ParseState ps, in Tokens tokens) {
 }
 
 TextId InternTokenRange(in Tokens tokens, Text text, u32 startIdx, u32 endIdx) {
-    using var nameBuf = Arena.Scratch(1.KB);
+    using var nameBuf = Arena.Scratch(1KB);
     u32 i = startIdx;
     while (i < endIdx) {
         nameBuf.AppendStr(text.Get(PeekLexemeAt(tokens, i)));
@@ -762,7 +762,7 @@ u32 ParsePostfix(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Expr
                 }
                 TextId optionalType = 0;
                 if (conversionKind == 2) {
-                    using var optionalBuf = Arena.Scratch(1.KB);
+                    using var optionalBuf = Arena.Scratch(1KB);
                     optionalBuf.AppendStr(text.Get(target));
                     optionalBuf.AppendStr("?");
                     optionalType = text.Intern(optionalBuf.AsStr());
@@ -1984,7 +1984,7 @@ void ParseTopDecl(
     ParseFnDecl(ps, tokens, text, params, args, arms, decls, stmts, exprs, attrCount, hasCapFs, 0);
 }
 
-pub ParseSummary ParseTokens(
+public ParseSummary ParseTokens(
     in Tokens tokens,
     u32 tokenCount,
     Text text,

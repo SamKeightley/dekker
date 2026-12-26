@@ -132,7 +132,7 @@ bool DocPathEndsWith(str path, str suffix) {
     return true;
 }
 
-pub bool WantsHtml(str outPath) {
+public bool WantsHtml(str outPath) {
     if (DocPathEndsWith(outPath, ".html") || DocPathEndsWith(outPath, ".htm")) {
         return true;
     }
@@ -634,7 +634,7 @@ void DocEmitAnchorClose(Arena outBuf, bool asHtml) {
     }
 }
 
-pub bool EmitDocs(
+public bool EmitDocs(
     str src,
     str filePath,
     in Tokens tokens,
@@ -648,7 +648,7 @@ pub bool EmitDocs(
     bool asHtml,
 ) {
     using var blocks = DocBlocks.Init();
-    using var moduleDoc = Arena.Scratch(16.KB);
+    using var moduleDoc = Arena.Scratch(16KB);
     u32 paramLive = params.LiveCount;
     if (paramLive > 100_000) {
         return false;

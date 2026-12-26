@@ -527,7 +527,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_unit(&mut self, u: &UnitDecl) {
-        let vis = if u.is_pub { "pub " } else { "" };
+        let vis = if u.is_pub { "public " } else { "" };
         if let Some(expr) = &u.expr {
             let _ = writeln!(
                 self.out,
@@ -543,7 +543,7 @@ impl<'a> Formatter<'a> {
 
     fn format_type_alias(&mut self, ta: &TypeAliasDecl) {
         self.format_attrs_line(&ta.attrs, "");
-        let vis = if ta.is_pub { "pub " } else { "" };
+        let vis = if ta.is_pub { "public " } else { "" };
         let _ = writeln!(
             self.out,
             "{}type {} = {};",
@@ -554,7 +554,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_const(&mut self, c: &dekker_front::ast::ConstDecl) {
-        let vis = if c.is_pub { "pub " } else { "" };
+        let vis = if c.is_pub { "public " } else { "" };
         let init = format_expr(c.init, &self.module.arena);
         let _ = writeln!(
             self.out,
@@ -568,7 +568,7 @@ impl<'a> Formatter<'a> {
 
     fn format_enum(&mut self, en: &EnumDecl) {
         self.format_attrs_line(&en.attrs, "");
-        let vis = if en.is_pub { "pub " } else { "" };
+        let vis = if en.is_pub { "public " } else { "" };
         let backing = en
             .backing_ty
             .as_ref()
@@ -587,7 +587,7 @@ impl<'a> Formatter<'a> {
 
     fn format_struct(&mut self, st: &StructDecl) {
         self.format_attrs_line(&st.attrs, "");
-        let vis = if st.is_pub { "pub " } else { "" };
+        let vis = if st.is_pub { "public " } else { "" };
         let wire = if st.is_wire { "wire " } else { "" };
         let gp = format_generic_params(&st.generic_params);
         let _ = writeln!(self.out, "{}{}struct {}{} {{", vis, wire, st.name, gp);
@@ -610,7 +610,7 @@ impl<'a> Formatter<'a> {
 
     fn format_columns(&mut self, cols: &ColumnsDecl) {
         self.format_attrs_line(&cols.attrs, "");
-        let vis = if cols.is_pub { "pub " } else { "" };
+        let vis = if cols.is_pub { "public " } else { "" };
         let _ = writeln!(self.out, "{}columns {} {{", vis, cols.name);
         for c in &cols.columns {
             self.format_column_decl(c, "    ");
@@ -636,7 +636,7 @@ impl<'a> Formatter<'a> {
 
     fn format_interface(&mut self, iface: &InterfaceDecl) {
         self.format_attrs_line(&iface.attrs, "");
-        let vis = if iface.is_pub { "pub " } else { "" };
+        let vis = if iface.is_pub { "public " } else { "" };
         let _ = writeln!(self.out, "{}interface {} {{", vis, iface.name);
         for m in &iface.methods {
             let prefix = if m.attrs.is_empty() {
@@ -707,7 +707,7 @@ impl<'a> Formatter<'a> {
 
     fn format_region(&mut self, r: &RegionDecl) {
         self.format_attrs_line(&r.attrs, "");
-        let vis = if r.is_pub { "pub " } else { "" };
+        let vis = if r.is_pub { "public " } else { "" };
         let prefix = if r.is_variant { "variant " } else { "" };
         let gp = format_generic_params(&r.generic_params);
         let _ = writeln!(
@@ -754,7 +754,7 @@ impl<'a> Formatter<'a> {
 
     fn format_fn(&mut self, f: &FnDecl, indent: &str) {
         self.format_attrs_line(&f.attrs, indent);
-        let vis = if f.is_pub { "pub " } else { "" };
+        let vis = if f.is_pub { "public " } else { "" };
         let mut head = format!("{}{}{} {}", indent, vis, f.ret_ty.format_dekker(), f.name);
         if !f.generic_params.is_empty() {
             head.push_str(&format_generic_params(&f.generic_params));
@@ -847,7 +847,7 @@ impl<'a> Formatter<'a> {
 
     fn format_pipeline(&mut self, pipe: &PipelineDecl) {
         self.format_attrs_line(&pipe.attrs, "");
-        let vis = if pipe.is_pub { "pub " } else { "" };
+        let vis = if pipe.is_pub { "public " } else { "" };
         let single = format!(
             "{}pipeline {}({}) {{",
             vis,
@@ -896,7 +896,10 @@ impl<'a> Formatter<'a> {
                 .filter(|c| c.end <= span.start)
                 .map(|c| c.start);
             if idx > 0 {
-                if let Some(pe) = prev_end {
+                let prev_is_if = matches!(self.module.arena.stmt(stmts[idx - 1]), Stmt::If { .. });
+                if prev_is_if && !self.out.ends_with("\n\n") {
+                    self.out.push('\n');
+                } else if let Some(pe) = prev_end {
                     let target = next_comment_before.unwrap_or(span.start);
                     if has_blank_line_between(self.source, pe, target)
                         && !self.out.ends_with("\n\n")
@@ -1034,6 +1037,18 @@ impl<'a> Formatter<'a> {
                 self.format_stmt_list(body, &inner);
                 let _ = writeln!(self.out, "{}}}", indent);
             }
+            Stmt::Wrapping(body) => {
+                let _ = writeln!(self.out, "{}wrapping {{", indent);
+                let inner = format!("{}    ", indent);
+                self.format_stmt_list(body, &inner);
+                let _ = writeln!(self.out, "{}}}", indent);
+            }
+            Stmt::Saturating(body) => {
+                let _ = writeln!(self.out, "{}saturating {{", indent);
+                let inner = format!("{}    ", indent);
+                self.format_stmt_list(body, &inner);
+                let _ = writeln!(self.out, "{}}}", indent);
+            }
             Stmt::Parallel(branches) => {
                 let _ = writeln!(self.out, "{}parallel {{", indent);
                 let inner = format!("{}    ", indent);
@@ -1070,17 +1085,17 @@ impl<'a> Formatter<'a> {
             return;
         }
         if let Some((op_str, parts)) = flatten_logical_chain(cond, arena) {
-            let _ = writeln!(self.out, "{}{} (", indent, kw);
             let inner = format!("{}    ", indent);
+            let last_idx = parts.len().saturating_sub(1);
             for (i, part) in parts.iter().enumerate() {
                 let p_s = format_expr(*part, arena);
+                let suffix = if i == last_idx { ") {" } else { "" };
                 if i == 0 {
-                    let _ = writeln!(self.out, "{}{}", inner, p_s);
+                    let _ = writeln!(self.out, "{}{} ({}{}", indent, kw, p_s, suffix);
                 } else {
-                    let _ = writeln!(self.out, "{}{} {}", inner, op_str, p_s);
+                    let _ = writeln!(self.out, "{}{} {}{}", inner, op_str, p_s, suffix);
                 }
             }
-            let _ = writeln!(self.out, "{}) {{", indent);
         } else {
             let cond_w = format_expr_wrapped(cond, arena, indent, indent.len() + kw.len() + 2, 3);
             let _ = writeln!(self.out, "{}{} ({}) {{", indent, kw, cond_w);
@@ -1100,17 +1115,17 @@ impl<'a> Formatter<'a> {
             if single_len <= MAX_WIDTH {
                 let _ = writeln!(self.out, "if ({}) {{", cond_s);
             } else if let Some((op_str, parts)) = flatten_logical_chain(*cond, arena) {
-                self.out.push_str("if (\n");
                 let inner = format!("{}    ", indent);
+                let last_idx = parts.len().saturating_sub(1);
                 for (i, part) in parts.iter().enumerate() {
                     let p_s = format_expr(*part, arena);
+                    let suffix = if i == last_idx { ") {" } else { "" };
                     if i == 0 {
-                        let _ = writeln!(self.out, "{}{}", inner, p_s);
+                        let _ = writeln!(self.out, "if ({}{}", p_s, suffix);
                     } else {
-                        let _ = writeln!(self.out, "{}{} {}", inner, op_str, p_s);
+                        let _ = writeln!(self.out, "{}{} {}{}", inner, op_str, p_s, suffix);
                     }
                 }
-                let _ = writeln!(self.out, "{}) {{", indent);
             } else {
                 let cond_w = format_expr_wrapped(
                     *cond,
@@ -1216,7 +1231,11 @@ fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
             }
             best = consume_closing_brace(source, best);
         }
-        Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+        Stmt::Defer { body }
+        | Stmt::Wrapping(body)
+        | Stmt::Saturating(body)
+        | Stmt::Parallel(body)
+        | Stmt::Foreach { body, .. } => {
             for &s in body {
                 best = best.max(stmt_end_offset(s, arena, source));
             }
@@ -1977,6 +1996,8 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
             )
         }
         Stmt::Defer { body } => format!("defer {}", format_lambda_block_stmts(body, arena)),
+        Stmt::Wrapping(body) => format!("wrapping {}", format_lambda_block_stmts(body, arena)),
+        Stmt::Saturating(body) => format!("saturating {}", format_lambda_block_stmts(body, arena)),
         Stmt::Parallel(body) => format!("parallel {}", format_lambda_block_stmts(body, arena)),
         _ => format!("{};", format_simple_stmt(stmt_id, arena)),
     }
@@ -2081,10 +2102,56 @@ fn tokenize_fragment(src: &str) -> Vec<String> {
         }
         if b.is_ascii_digit() {
             let start = pos;
-            if b == b'0' && pos + 1 < len && matches!(bytes[pos + 1], b'x' | b'X' | b'b' | b'B') {
+            if b == b'0'
+                && pos + 1 < len
+                && matches!(bytes[pos + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
+            {
+                let prefix = bytes[pos + 1];
                 pos += 2;
-                while pos < len && (bytes[pos].is_ascii_hexdigit() || bytes[pos] == b'_') {
-                    pos += 1;
+                match prefix {
+                    b'x' | b'X' => {
+                        while pos < len && (bytes[pos].is_ascii_hexdigit() || bytes[pos] == b'_') {
+                            pos += 1;
+                        }
+                        if pos < len
+                            && bytes[pos].is_ascii_alphabetic()
+                            && !bytes[pos].is_ascii_hexdigit()
+                        {
+                            while pos < len
+                                && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                            {
+                                pos += 1;
+                            }
+                        }
+                    }
+                    b'b' | b'B' => {
+                        while pos < len
+                            && (bytes[pos] == b'0' || bytes[pos] == b'1' || bytes[pos] == b'_')
+                        {
+                            pos += 1;
+                        }
+                        if pos < len && bytes[pos].is_ascii_alphabetic() {
+                            while pos < len
+                                && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                            {
+                                pos += 1;
+                            }
+                        }
+                    }
+                    _ => {
+                        while pos < len
+                            && ((b'0'..=b'7').contains(&bytes[pos]) || bytes[pos] == b'_')
+                        {
+                            pos += 1;
+                        }
+                        if pos < len && bytes[pos].is_ascii_alphabetic() {
+                            while pos < len
+                                && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                            {
+                                pos += 1;
+                            }
+                        }
+                    }
                 }
             } else {
                 while pos < len && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
@@ -2096,21 +2163,40 @@ fn tokenize_fragment(src: &str) -> Vec<String> {
                         pos += 1;
                     }
                 }
-                if pos < len && matches!(bytes[pos], b'f' | b'F' | b'm') {
-                    pos += 1;
-                }
-                if pos + 2 < len && bytes[pos] == b'<' {
+                if pos < len && (bytes[pos] == b'e' || bytes[pos] == b'E') {
                     let mut look = pos + 1;
-                    if look < len && (bytes[look].is_ascii_alphabetic() || bytes[look] == b'_') {
+                    if look < len && (bytes[look] == b'+' || bytes[look] == b'-') {
                         look += 1;
-                        while look < len
-                            && (bytes[look].is_ascii_alphanumeric() || bytes[look] == b'_')
-                        {
-                            look += 1;
+                    }
+                    if look < len && bytes[look].is_ascii_digit() {
+                        pos = look + 1;
+                        while pos < len && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
+                            pos += 1;
                         }
-                        if look < len && bytes[look] == b'>' {
-                            pos = look + 1;
-                        }
+                    }
+                }
+                if pos < len && bytes[pos].is_ascii_alphabetic() {
+                    while pos < len && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+                        pos += 1;
+                    }
+                }
+            }
+            if pos + 2 < len && bytes[pos] == b'<' {
+                let mut look = pos + 1;
+                if look < len && (bytes[look].is_ascii_alphabetic() || bytes[look] == b'_') {
+                    look += 1;
+                    while look < len
+                        && (bytes[look].is_ascii_alphanumeric()
+                            || bytes[look] == b'_'
+                            || bytes[look] == b'.'
+                            || bytes[look] == b'/'
+                            || bytes[look] == b'*'
+                            || bytes[look] == b'^')
+                    {
+                        look += 1;
+                    }
+                    if look < len && bytes[look] == b'>' {
+                        pos = look + 1;
                     }
                 }
             }
@@ -2647,5 +2733,59 @@ u32 Read() {
             }
         }
         assert!(checked >= 6, "expected to check Stage 0 example modules");
+    }
+
+    #[test]
+    fn formats_inline_multiline_if_conditions_and_blank_line_after_if() {
+        let src = r#"
+namespace Demo.Fmt6364;
+
+u32 Check(u64 firstParameterValue, u64 secondParameterValue, u64 thirdParameterValue, u64 fourthParameterValue) {
+    if (firstParameterValue > 10 && secondParameterValue > 20 && thirdParameterValue > 30 && fourthParameterValue > 40) {
+        return 1;
+    }
+    if (firstParameterValue == 0) {
+        return 0;
+    } else {
+        u32 tmp = 2;
+        if (secondParameterValue == 0) {
+            return tmp;
+        }
+        return tmp + 1;
+    }
+}
+"#;
+        let formatted = format_source(src).expect("format #63/#64");
+
+        // #63: first clause inline with `if (`, `) {` on final clause (no standalone `) {` line)
+        assert!(
+            formatted.contains("    if (firstParameterValue > 10\n        && secondParameterValue > 20\n        && thirdParameterValue > 30\n        && fourthParameterValue > 40) {\n"),
+            "expected inline multi-line `if (...) {{` (#63), got:\n{formatted}"
+        );
+        assert!(
+            !formatted.contains("\n    ) {\n"),
+            "must not emit standalone `) {{` line (#63):\n{formatted}"
+        );
+
+        // #64: 1 blank line after `if`/`else` before next statement, flush first statement, no blank line before `}`
+        assert!(
+            formatted.contains("        return 1;\n    }\n\n    if (firstParameterValue == 0) {\n"),
+            "expected 1 blank line after `if` before next statement (#64), got:\n{formatted}"
+        );
+        assert!(
+            formatted.contains("            return tmp;\n        }\n\n        return tmp + 1;\n    }\n}\n"),
+            "expected 1 blank line after nested `if`, no blank line before `}}` (#64), got:\n{formatted}"
+        );
+        assert!(
+            !formatted.contains("{\n\n"),
+            "first statement inside block must be flush (#64):\n{formatted}"
+        );
+        assert!(
+            !formatted.contains("\n\n    }\n") && !formatted.contains("\n\n}\n"),
+            "no blank line before closing `}}` (#64):\n{formatted}"
+        );
+
+        let second = format_source(&formatted).expect("reformat #63/#64");
+        assert_eq!(formatted, second);
     }
 }

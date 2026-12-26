@@ -65,7 +65,7 @@ i32 Main() {
     PrintU64("Interned unique symbols", text.Count);
 
     // 2. Guard-paged lexical Arena.Scratch bump allocator (zero malloc, RAII cleanup)
-    using var scratch = Arena.Scratch(64.KB);
+    using var scratch = Arena.Scratch(64KB);
     var slot0 = scratch.PushU64(40);
     var slot1 = scratch.PushU64(2);
     u64 scratchLeft = scratch.GetU64(slot0);

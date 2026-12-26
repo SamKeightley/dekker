@@ -373,7 +373,7 @@ void EmitOptCTypeName(str optTy, Arena outBuf) {
 TextId InternOptionalInner(Text text, TextId tySym) {
     var s = text.Get(tySym);
     u32 len = OptionalInnerLen(s);
-    using var buf = Arena.Scratch(1.KB);
+    using var buf = Arena.Scratch(1KB);
     u32 i = 0;
     while (i < len) {
         buf.AppendByte(StrByteAt(s, i));
@@ -477,7 +477,7 @@ void EmitInnerCTypeOfOptional(in Decls decls, Text text, TextId optTySym, Arena 
         i += 1;
     }
     if (cut != len) {
-        using var buf = Arena.Scratch(1.KB);
+        using var buf = Arena.Scratch(1KB);
         u32 j = 0;
         while (j < cut) {
             buf.AppendByte(StrByteAt(inner, j));
@@ -1431,7 +1431,7 @@ bool ExprIsNoneLit(in Exprs exprs, in Text text, u32 exprSlot) {
     return StrEq(text.Get(e.Sym), "none");
 }
 
-pub bool HasNumericConversions(in Exprs exprs) {
+public bool HasNumericConversions(in Exprs exprs) {
     u32 index = 0;
     while (index < exprs.LiveCount) {
         if (exprs.TryGetAt(index, out var expr)) {
@@ -1538,7 +1538,7 @@ u64 ConversionIntegerValue(str raw) {
             } else {
                 break;
             }
-            value = value *% base +% digit;
+            value = value.WrapMul(base).WrapAdd(digit);
         }
         pos += 1;
     }
@@ -3054,7 +3054,7 @@ bool TryEmitTryGetIf(
     if (ov.Tag != ExprsTag.OutVar) {
         return false;
     }
-    using var slotNameBuf = Arena.Scratch(1.KB);
+    using var slotNameBuf = Arena.Scratch(1KB);
     slotNameBuf.AppendStr("dk_slot_");
     slotNameBuf.AppendStr(text.Get(ov.Sym));
     slotNameBuf.AppendStr("_");
@@ -3304,7 +3304,7 @@ bool TryEmitIsPatIf(
     if (pe.Tag != ExprsTag.IsPat) {
         return false;
     }
-    using var tmpBuf = Arena.Scratch(1.KB);
+    using var tmpBuf = Arena.Scratch(1KB);
     tmpBuf.AppendStr("dk_pat_");
     tmpBuf.AppendU64(vars.LiveCount);
     var tmpSym = text.Intern(tmpBuf.AsStr());
@@ -3474,7 +3474,7 @@ bool TryEmitTryVarDecl(
     if (te.Tag != ExprsTag.TryOp) {
         return false;
     }
-    using var tmpBuf = Arena.Scratch(1.KB);
+    using var tmpBuf = Arena.Scratch(1KB);
     tmpBuf.AppendStr("dk_try_");
     tmpBuf.AppendU64(vars.LiveCount);
     var tmpSym = text.Intern(tmpBuf.AsStr());
@@ -4716,7 +4716,7 @@ void EmitOptionalTypedefs(
     Text text,
     Arena outBuf,
 ) {
-    using var seen = Arena.Scratch(4.KB);
+    using var seen = Arena.Scratch(4KB);
     u32 di = 0;
     u32 dCount = decls.LiveCount;
     while (di < dCount) {
@@ -4782,13 +4782,13 @@ void EmitConversionName(u32 kind, str target, Arena outBuf) {
 }
 
 void EmitConversionHelpers(in Decls decls, in Exprs exprs, Text text, Arena outBuf) {
-    using var seen = Arena.Scratch(4.KB);
+    using var seen = Arena.Scratch(4KB);
     u32 i = 0;
     while (i < exprs.LiveCount) {
         if (exprs.TryGetAt(i, out var e)) {
             if (e.Tag == ExprsTag.NumericConversion) {
                 var target = text.Get(e.ConversionTarget);
-                using var nameBuf = Arena.Scratch(1.KB);
+                using var nameBuf = Arena.Scratch(1KB);
                 EmitConversionName(e.ConversionKind, target, nameBuf);
                 if (!ArenaContainsLine(seen, nameBuf.AsStr())) {
                     seen.AppendStr(nameBuf.AsStr());
@@ -4811,10 +4811,10 @@ void EmitConversionHelpers(in Decls decls, in Exprs exprs, Text text, Arena outB
                     ) {
                         bits = 64;
                     }
-                    using var cty = Arena.Scratch(1.KB);
+                    using var cty = Arena.Scratch(1KB);
                     EmitCType(decls, text, e.ConversionTarget, cty);
-                    using var min = Arena.Scratch(1.KB);
-                    using var max = Arena.Scratch(1.KB);
+                    using var min = Arena.Scratch(1KB);
+                    using var max = Arena.Scratch(1KB);
                     if (floating) {
                         if (bits == 32) {
                             min.AppendStr("-FLT_MAX");
@@ -4851,8 +4851,8 @@ void EmitConversionHelpers(in Decls decls, in Exprs exprs, Text text, Arena outB
                             srcType = "double";
                         }
                         bool srcFloat = src >= 2;
-                        using var low = Arena.Scratch(1.KB);
-                        using var high = Arena.Scratch(1.KB);
+                        using var low = Arena.Scratch(1KB);
+                        using var high = Arena.Scratch(1KB);
                         if (floating) {
                             if (srcFloat) {
                                 low.AppendStr("x < ");
@@ -5009,7 +5009,7 @@ bool ResultPairSeenBefore(in Decls decls, u32 limitIdx, TextId okTy, TextId errT
     return false;
 }
 
-pub void EmitC23Module(
+public void EmitC23Module(
     in Decls decls,
     in Params params,
     in Members members,

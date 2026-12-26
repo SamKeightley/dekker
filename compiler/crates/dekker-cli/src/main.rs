@@ -189,7 +189,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E002" => ("A string literal is not closed.", "A closing quote separates text from the following program.", "void F() { str s = \"hello; }", "void F() { str s = \"hello\"; }"),
         "DK-E003" => ("The source contains an unrecognized character.", "Every character must have a defined lexical meaning.", "void F() { @ }", "void F() { return; }"),
         "DK-E010" => ("Top-level declarations are out of order.", "Canonical file anatomy makes modules predictable to read and process.", "namespace Demo;\nvoid F() { }\nstruct S { u32 X; }", "namespace Demo;\nstruct S { u32 X; }\nvoid F() { }"),
-        "DK-E012" => ("A local or parameter is not camelCase.", "Consistent naming distinguishes local bindings from types and members.", "void F(u32 BadParam) { u32 bad_name = BadParam; }", "void F(u32 goodParam) { u32 goodName = goodParam; }"),
+        "DK-E012" => ("A local/parameter is not camelCase, or a module constant is not PascalCase.", "Consistent naming distinguishes camelCase locals/parameters from PascalCase module constants, types, and members.", "void F(u32 BadParam) { u32 bad_name = BadParam; }", "void F(u32 goodParam) { u32 goodName = goodParam; }"),
         "DK-E100" => ("A required token is missing or unexpected.", "Explicit delimiters make the grammar unambiguous.", "namespace Demo", "namespace Demo;"),
         "DK-E101" => ("An identifier was expected.", "Declarations and qualified names need an explicit name.", "namespace ;", "namespace Demo;"),
         "DK-E102" => ("An attribute other than ModulePolicy precedes the namespace.", "Only the module policy belongs before the namespace header.", "[Hot]\nnamespace Demo;\nvoid F() { }", "namespace Demo;\n[Hot]\nvoid F() { }"),
@@ -228,7 +228,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E308" => ("The receiver has no such member.", "Field and method accesses must match the receiver's declared shape.", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.Missing = 1; } }", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.X = 1; } }"),
         "DK-E309" => ("A loop jump is outside a loop.", "break and continue need an enclosing loop target.", "void F() { break; }", "void F() { while (true) { break; } }"),
         "DK-E312" => ("Physical unit dimensions do not match or are invalid.", "Dimensional exponent algebra checks physical units statically at zero runtime cost.", "unit m;\nunit s;\nf32<m> Bad(f32<m> d, f32<s> t) { return d + t; }", "unit m;\nunit s;\nunit mps = m / s;\nf32<mps> Good(f32<m> d, f32<s> t) { return d / t; }"),
-        "DK-E313" => ("A cross-module symbol is private or ambiguous.", "Declarations are module-private by default; mark cross-module exports `pub` and qualify ambiguous imports as `Mod.Symbol`.", "// Demo.Lib\nnamespace Demo.Lib;\nu32 Secret() { return 1; }\n// Demo.App\nnamespace Demo.App;\nusing Demo.Lib;\nvoid Main() { Print(Lib.Secret()); }", "// Demo.Lib\nnamespace Demo.Lib;\npub u32 PublicVal() { return 1; }\n// Demo.App\nnamespace Demo.App;\nusing Demo.Lib;\nvoid Main() { Print(Lib.PublicVal()); }"),
+        "DK-E313" => ("A cross-module symbol is private or ambiguous.", "Declarations are module-private by default; mark cross-module exports `public` and qualify ambiguous imports as `Mod.Symbol`.", "// Demo.Lib\nnamespace Demo.Lib;\nu32 Secret() { return 1; }\n// Demo.App\nnamespace Demo.App;\nusing Demo.Lib;\nvoid Main() { Print(Lib.Secret()); }", "// Demo.Lib\nnamespace Demo.Lib;\npublic u32 PublicVal() { return 1; }\n// Demo.App\nnamespace Demo.App;\nusing Demo.Lib;\nvoid Main() { Print(Lib.PublicVal()); }"),
         "DK-E314" => ("A `wire struct` layout, attribute, or codec call is invalid.", "`wire struct` requires `[Endian(Big | Little)]`, zero implicit padding (or `[Packed]`), and strictly pointer-free fixed-width fields.", "wire struct Bad {\n    u8 Tag;\n    u32 Len;\n}", "[Endian(Big), Packed]\nwire struct Good {\n    u8 Tag;\n    u32 Len;\n}"),
         "DK-E320" => ("A switch is not exhaustive.", "Every possible tag needs a branch so no case is silently missed.", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } } }", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } default: { return; } } }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
@@ -256,7 +256,9 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-T008" => ("Preprocessor directives are not Dekker syntax.", "Imports and compile-time constructs are part of the language grammar.", "#include <Demo.Types>", "using Demo.Types;"),
         "DK-T009" => ("trait is not a Dekker declaration.", "Interfaces express explicit contracts for implementations.", "trait Resettable { u32 Reset(); }", "interface Resettable { u32 Reset(); }"),
         "DK-T010" => ("impl is not a Dekker declaration.", "An implement block explicitly names its interface and target.", "interface Resettable { u32 Reset(); }\nregion R[8] { u32 X; }\nimpl Resettable for R { u32 Reset() { return 0; } }", "interface Resettable { u32 Reset(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { u32 Reset() { return 0; } }"),
-        "DK-T011" => ("Wildcard imports are forbidden.", "Explicit imports keep name resolution deterministic.", "using Demo.*;", "using Demo.Types;"),
+        "DK-T011" => ("Abbreviated `pub` visibility (or wildcard `using *`) is forbidden.", "Dekker uses full English keywords (`public`) and explicit imports so module boundaries stay deterministic.", "pub struct Item { u32 X; }", "public struct Item { u32 X; }"),
+        "DK-T012" => ("Punctuation wrapping/saturating operators (`+%`, `-%`, `*%`, `+|`, `-|`, `*|`) do not exist in Dekker.", "Dekker uses readable scoped blocks (`wrapping { }`, `saturating { }`), function attributes (`[Wrapping]`, `[Saturating]`), or named scalar methods (`.WrapAdd`, `.SatAdd`) instead of punctuation operators.", "u32 F(u32 a, u32 b) { return a +% b; }", "u32 F(u32 a, u32 b) { return a.WrapAdd(b); }"),
+        "DK-T013" => ("Integer `^` bitwise XOR does not exist in Dekker.", "Dekker reserves `^` for physical unit exponents (`m / s^2`) and uses `.Xor(other)` for bitwise XOR.", "u32 F(u32 a, u32 b) { return a ^ b; }", "u32 F(u32 a, u32 b) { return a.Xor(b); }"),
         "DK-P001" => ("A proof obligation failed or could not be discharged.", "Verification requires evidence that a claim or safety condition holds.", "[ModulePolicy(Deterministic = false)]\nnamespace Demo;\nclaim \"policy\" { verify policy(Demo, Deterministic); }", "[ModulePolicy(Deterministic = true)]\nnamespace Demo;\nclaim \"policy\" { verify policy(Demo, Deterministic); }"),
         _ => return None,
     };
@@ -1199,6 +1201,8 @@ fn collect_local_declarations(
             Stmt::While { body, .. }
             | Stmt::ForRange { body, .. }
             | Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
             | Stmt::Parallel(body)
             | Stmt::Foreach { body, .. } => {
                 collect_local_declarations(body, module, source, tokens, out);
@@ -1323,7 +1327,10 @@ fn collect_function_names_and_refs(
                 collect_expr_names_and_refs(*end, module, bindings, refs);
                 collect_function_names_and_refs(body, module, bindings, refs);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
+            | Stmt::Parallel(body) => {
                 collect_function_names_and_refs(body, module, bindings, refs);
             }
             Stmt::Foreach {
@@ -2607,33 +2614,43 @@ fn generate_agent_primer() -> String {
          ambient authority. `columns` + `include` describe shared structure, and static \
          `interface` + `implement` provide behavior. Keep canonical source formatted and verify \
          changes with `check`, `fmt`, and `prove`.\n\n\
-         1. **Memory:** use typed `region` slabs or lexical `Arena.Scratch`; do not use `new`, \
+         1. **Memory:** use typed `region` slabs or lexical `Arena.Scratch(16KB)`; do not use `new`, \
          `malloc`, or `free`.\n\
          2. **Optional values:** use `T?`, `none`, `??`, and `is some`; never use `null`.\n\
-         3. **Errors:** use `T ! E`, propagate with `?`, and inspect with `is ok` / `is err`; \
-         there is no exception unwinding.\n\
+         3. **Errors & visibility:** use `T ! E`, propagate with `?`, and inspect with `is ok` / \
+         `is err` (`void ! E Main()` supports implicit `ok` fallthrough; no exceptions). Mark \
+         cross-module exports `public` (never `pub`).\n\
          4. **Effects:** declare required `[Capability(...)]`; `[ModulePolicy]` and `dekker.toml` \
          restrict authority.\n\
-         5. **Arithmetic:** checked operations require proof or trap; use `+%`/`-%`/`*%` for \
-         wrapping and `+|`/`-|`/`*|` for saturation.\n\
-         6. **Verification:** `dekker prove --mode=dev` permits checked runtime traps; \
+         5. **Arithmetic & bitwise:** checked ops require proof or trap; use `wrapping { ... }`, \
+         `saturating { ... }`, `[Wrapping]`, `[Saturating]`, or `.WrapAdd`/`.WrapSub`/`.WrapMul`/\
+         `.WrapShl`/`.SatAdd`/`.SatSub`/`.SatMul` (never `+%`/`-%`/`*%`/`+|`/`-|`/`*|`). For \
+         bitwise ops use `.Xor(other)`, `.RotLeft(n)`, `.RotRight(n)`, `.LeadingZeros()`, \
+         `.TrailingZeros()`, `.PopCount()` (never integer `^`).\n\
+         6. **Units:** attach physical unit suffixes directly to integer/float literals \
+         (`2.4GHz`, `250us`, `30s`, `16KB`, `2.5KiB`, `0x40KB`, `0b1010ms`, `0x1000<B>`, `1.5ns`); \
+         never use dot-suffixes (`16.KB`, `50.ms`).\n\
+         7. **Verification:** `dekker prove --mode=dev` permits checked runtime traps; \
          `--mode=release` fails closed on unproved obligations.\n\n\
          ## Core syntax\n\n\
          ```ebnf\n\
          Module       ::= Policy? \"namespace\" Name \";\" Using* Declaration* ;\n\
          Policy       ::= \"[ModulePolicy(\" PolicyEntry (\",\" PolicyEntry)* \")]\" ;\n\
-         Declaration ::= TypeDecl | RegionDecl | InterfaceDecl | ImplementDecl | Function | Claim ;\n\
+         Declaration ::= \"public\"? (TypeDecl | RegionDecl | InterfaceDecl | ImplementDecl | Function) | Claim ;\n\
          TypeDecl     ::= \"struct\" Name \"{\" Field* \"}\" | \"columns\" Name \"{\" Field* \"}\" ;\n\
          RegionDecl   ::= \"region\" Name \"[\" Expr \"]\" \"{\" (Field | \"include\" Name \";\")* \"}\" ;\n\
          InterfaceDecl::= \"interface\" Name \"{\" FunctionSignature* \"}\" ;\n\
          ImplementDecl::= \"implement\" Name \"for\" Type \"{\" Function* \"}\" ;\n\
-         Function     ::= Attr* Type (\"!\" Type)? Name \"(\" Params? \")\" Contracts? Block ;\n\
+         Function     ::= Attr* \"public\"? Type (\"!\" Type)? Name \"(\" Params? \")\" Contracts? Block ;\n\
+         Loop         ::= \"for\" \"(\" \"var\" Ident \"in\" Expr \"..\" Expr \")\" Block ;\n\
+         ArithMode    ::= (\"wrapping\" | \"saturating\") Block ;\n\
          Optional     ::= Type \"?\" ;\n\
          Result       ::= Type \"!\" Type ;\n\
          Claim        ::= \"claim\" String \"{\" \"verify\" Name \"(\" Args? \");\"* \"}\" ;\n\
          ```\n\n\
          Expression examples: `T? value = none;`, `value ?? fallback`, `value is some var x`, \
-         `return ok;`, and `return err ErrorKind;`. Use braces on control flow and terminate \
+         `for (var i in 0..n) { ... }`, `wrapping { x = a + b; }`, `a.Xor(b)`, `return ok;`, \
+         and `return err ErrorKind;`. Use braces on control flow and terminate \
          declarations/statements with `;`.\n\n\
          ## Live lexer keywords\n\n\
          ```text\n",
@@ -2664,7 +2681,7 @@ fn generate_agent_primer() -> String {
          Guidance below is emitted by the compiler's diagnostic repair table. Keep codes \
          verbatim when reporting failures.\n\n| Code | Compiler guidance |\n|---|---|\n",
     );
-    for (prefix, first, last) in [("DK-T", 1, 10), ("DK-E", 301, 309)] {
+    for (prefix, first, last) in [("DK-T", 1, 13), ("DK-E", 301, 309)] {
         for number in first..=last {
             let code = format!("{prefix}{number:03}");
             let help = agent_diagnostic_help(&code)
@@ -3137,7 +3154,7 @@ pipeline Tick(Items items) {
                 "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E709", "DK-E710", "DK-E711",
                 "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911", "DK-P001", "DK-T001",
                 "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008",
-                "DK-T009", "DK-T010", "DK-T011",
+                "DK-T009", "DK-T010", "DK-T011", "DK-T012", "DK-T013",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3163,7 +3180,7 @@ pipeline Tick(Items items) {
                 "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E312", "DK-E320",
                 "DK-E501", "DK-E701", "DK-E706", "DK-E910", "DK-E911", "DK-T001", "DK-T002",
                 "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009",
-                "DK-T010", "DK-T011",
+                "DK-T010", "DK-T011", "DK-T012", "DK-T013",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {
@@ -3255,10 +3272,21 @@ pipeline Tick(Items items) {
             "`none`",
             "`??`",
             "`is some`",
+            "`public`",
+            "`wrapping { ... }`",
+            "`saturating { ... }`",
+            "`.WrapAdd`",
+            "`.SatAdd`",
+            "`.Xor(other)`",
+            "`2.4GHz`",
+            "`16KB`",
             "`dekker fmt ",
             "`dekker doc ",
             "`dekker prove ",
             "`DK-T010`",
+            "`DK-T011`",
+            "`DK-T012`",
+            "`DK-T013`",
             "`DK-E309`",
         ] {
             assert!(primer.contains(expected), "missing {expected}");

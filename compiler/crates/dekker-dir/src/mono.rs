@@ -1015,6 +1015,22 @@ impl<'a> Monomorphizer<'a> {
                         .collect(),
                 }
             }
+            Stmt::Wrapping(body) => {
+                let mut body_env = env.clone();
+                Stmt::Wrapping(
+                    body.iter()
+                        .map(|&s| self.rewrite_stmt(s, &mut body_env))
+                        .collect(),
+                )
+            }
+            Stmt::Saturating(body) => {
+                let mut body_env = env.clone();
+                Stmt::Saturating(
+                    body.iter()
+                        .map(|&s| self.rewrite_stmt(s, &mut body_env))
+                        .collect(),
+                )
+            }
             Stmt::Break => Stmt::Break,
             Stmt::Continue => Stmt::Continue,
             Stmt::Parallel(body) => {

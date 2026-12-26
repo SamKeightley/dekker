@@ -8,7 +8,7 @@
 namespace Dekker1.Token;
 
 // Canonical Stage 1 token kinds mirroring dekker-front
-pub enum TokenKind : u8 {
+public enum TokenKind : u8 {
     Eof = 0,
     Ident = 1,
     IntLit = 2,
@@ -59,7 +59,7 @@ pub enum TokenKind : u8 {
 }
 
 // Summary telemetry returned by Dekker1.Lexer.LexSource
-pub struct LexStats {
+public struct LexStats {
     u32 TokenCount;
     u32 KeywordCount;
     u32 IdentCount;
@@ -71,7 +71,7 @@ pub struct LexStats {
 
 // Flat SoA Token slab: zero malloc, cache-aligned columns, guard-paged isolation
 [Static]
-pub region Tokens[32_768] {
+public region Tokens[32_768] {
     TokenKind Kind;
     TextId Lexeme;
     u32 Offset;

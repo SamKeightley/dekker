@@ -65,6 +65,8 @@ pub enum TokenKind {
     KwDefault,
     KwWhile,
     KwDefer,
+    KwWrapping,
+    KwSaturating,
     KwBreak,
     KwContinue,
     KwIs,
@@ -142,7 +144,7 @@ pub const AGENT_KEYWORDS: &[(&str, TokenKind)] = &[
     ("namespace", TokenKind::KwNamespace),
     ("using", TokenKind::KwUsing),
     ("as", TokenKind::KwAs),
-    ("pub", TokenKind::KwPub),
+    ("public", TokenKind::KwPub),
     ("type", TokenKind::KwType),
     ("unit", TokenKind::KwUnit),
     ("space", TokenKind::KwSpace),
@@ -188,6 +190,8 @@ pub const AGENT_KEYWORDS: &[(&str, TokenKind)] = &[
     ("default", TokenKind::KwDefault),
     ("while", TokenKind::KwWhile),
     ("defer", TokenKind::KwDefer),
+    ("wrapping", TokenKind::KwWrapping),
+    ("saturating", TokenKind::KwSaturating),
     ("break", TokenKind::KwBreak),
     ("continue", TokenKind::KwContinue),
     ("is", TokenKind::KwIs),
@@ -532,21 +536,68 @@ pub fn lex(source: &str, diags: &mut DiagnosticBag) -> Vec<Token> {
             continue;
         }
 
-        // Numeric literals (decimal, hex 0x, binary 0b, floats with optional `f` / `m` suffix)
+        // Numeric literals (decimal, hex 0x, binary 0b, octal 0o, scientific notation,
+        // and direct unit suffixes like `2.4GHz`, `250us`, `30s`, `16KB`, `0x40KB`, `0b1010ms`)
         if b.is_ascii_digit() {
             let mut is_float = false;
             if b == b'0'
                 && pos + 1 < len
-                && (bytes[pos + 1] == b'x'
-                    || bytes[pos + 1] == b'X'
-                    || bytes[pos + 1] == b'b'
-                    || bytes[pos + 1] == b'B')
+                && matches!(bytes[pos + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
             {
+                let prefix = bytes[pos + 1];
                 pos += 2;
                 col += 2;
-                while pos < len && (bytes[pos].is_ascii_hexdigit() || bytes[pos] == b'_') {
-                    pos += 1;
-                    col += 1;
+                match prefix {
+                    b'x' | b'X' => {
+                        while pos < len && (bytes[pos].is_ascii_hexdigit() || bytes[pos] == b'_') {
+                            pos += 1;
+                            col += 1;
+                        }
+                        // Direct unit suffix on hex when starting with a non-hex ASCII letter (`G-Z`, `g-z`).
+                        if pos < len
+                            && bytes[pos].is_ascii_alphabetic()
+                            && !bytes[pos].is_ascii_hexdigit()
+                        {
+                            while pos < len
+                                && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                            {
+                                pos += 1;
+                                col += 1;
+                            }
+                        }
+                    }
+                    b'b' | b'B' => {
+                        while pos < len
+                            && (bytes[pos] == b'0' || bytes[pos] == b'1' || bytes[pos] == b'_')
+                        {
+                            pos += 1;
+                            col += 1;
+                        }
+                        if pos < len && bytes[pos].is_ascii_alphabetic() {
+                            while pos < len
+                                && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                            {
+                                pos += 1;
+                                col += 1;
+                            }
+                        }
+                    }
+                    _ => {
+                        while pos < len
+                            && ((b'0'..=b'7').contains(&bytes[pos]) || bytes[pos] == b'_')
+                        {
+                            pos += 1;
+                            col += 1;
+                        }
+                        if pos < len && bytes[pos].is_ascii_alphabetic() {
+                            while pos < len
+                                && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                            {
+                                pos += 1;
+                                col += 1;
+                            }
+                        }
+                    }
                 }
             } else {
                 while pos < len && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
@@ -562,10 +613,36 @@ pub fn lex(source: &str, diags: &mut DiagnosticBag) -> Vec<Token> {
                         col += 1;
                     }
                 }
-                if pos < len && (bytes[pos] == b'f' || bytes[pos] == b'F' || bytes[pos] == b'm') {
-                    is_float = true;
-                    pos += 1;
-                    col += 1;
+                // Scientific notation exponent: `e`/`E` followed immediately by optional `+`/`-` and digit.
+                if pos < len && (bytes[pos] == b'e' || bytes[pos] == b'E') {
+                    let mut look = pos + 1;
+                    if look < len && (bytes[look] == b'+' || bytes[look] == b'-') {
+                        look += 1;
+                    }
+                    if look < len && bytes[look].is_ascii_digit() {
+                        is_float = true;
+                        let advance_to = {
+                            let mut j = look;
+                            while j < len && (bytes[j].is_ascii_digit() || bytes[j] == b'_') {
+                                j += 1;
+                            }
+                            j
+                        };
+                        col += (advance_to - pos) as u32;
+                        pos = advance_to;
+                    }
+                }
+                // Optional direct unit or float suffix (`2.4GHz`, `250us`, `16KB`, `1fs`, `1F`, `1.0f`).
+                if pos < len && bytes[pos].is_ascii_alphabetic() {
+                    let suf_start = pos;
+                    while pos < len && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+                        pos += 1;
+                        col += 1;
+                    }
+                    let suf = &source[suf_start..pos];
+                    if suf == "f" && is_float {
+                        is_float = true;
+                    }
                 }
             }
             let text = source[start as usize..pos].to_string();
@@ -591,8 +668,13 @@ pub fn lex(source: &str, diags: &mut DiagnosticBag) -> Vec<Token> {
             let span = Span::new(start, pos as u32, start_line, start_col);
 
             if intercept_foreign_idiom(ident, span, diags) {
+                let recovery_kind = if ident == "pub" {
+                    TokenKind::KwPub
+                } else {
+                    TokenKind::Ident(ident.to_string())
+                };
                 tokens.push(Token {
-                    kind: TokenKind::Ident(ident.to_string()),
+                    kind: recovery_kind,
                     span,
                 });
                 continue;
@@ -663,12 +745,43 @@ pub fn lex(source: &str, diags: &mut DiagnosticBag) -> Vec<Token> {
             (b'.', b'.') => (Some(TokenKind::DotDot), 2),
             (b':', b':') => (Some(TokenKind::ColonColon), 2),
             (b'?', b'?') => (Some(TokenKind::QuestionQuestion), 2),
-            (b'+', b'%') => (Some(TokenKind::PlusWrap), 2),
-            (b'-', b'%') => (Some(TokenKind::MinusWrap), 2),
-            (b'*', b'%') => (Some(TokenKind::StarWrap), 2),
-            (b'+', b'|') => (Some(TokenKind::PlusSat), 2),
-            (b'-', b'|') => (Some(TokenKind::MinusSat), 2),
-            (b'*', b'|') => (Some(TokenKind::StarSat), 2),
+            (b'+', b'%') | (b'-', b'%') | (b'*', b'%') | (b'+', b'|') | (b'-', b'|') | (b'*', b'|') => {
+                let op_txt = &source[pos..pos + 2];
+                let op_span = Span::new(start, (pos + 2) as u32, start_line, start_col);
+                let is_wrap = next == b'%';
+                let (suggest_method, suggest_block) = match op_txt {
+                    "+%" => (".WrapAdd(rhs)", "`[Wrapping]` / `wrapping { ... }`"),
+                    "-%" => (".WrapSub(rhs)", "`[Wrapping]` / `wrapping { ... }`"),
+                    "*%" => (".WrapMul(rhs)", "`[Wrapping]` / `wrapping { ... }`"),
+                    "+|" => (".SatAdd(rhs)", "`[Saturating]` / `saturating { ... }`"),
+                    "-|" => (".SatSub(rhs)", "`[Saturating]` / `saturating { ... }`"),
+                    _ => (".SatMul(rhs)", "`[Saturating]` / `saturating { ... }`"),
+                };
+                diags.foreign_idiom(
+                    "DK-T012",
+                    format!(
+                        "cryptic {} operator `{}` does not exist in Dekker",
+                        if is_wrap { "wrapping" } else { "saturating" },
+                        op_txt
+                    ),
+                    op_span,
+                    "Dekker uses readable scoped blocks (`wrapping { }`, `saturating { }`) or named scalar methods instead of punctuation operators.",
+                    format!(
+                        "Replace `{}` with `lhs{}` or wrap the block in {}.",
+                        op_txt, suggest_method, suggest_block
+                    ),
+                    None,
+                );
+                let recovery = match op_txt {
+                    "+%" => TokenKind::PlusWrap,
+                    "-%" => TokenKind::MinusWrap,
+                    "*%" => TokenKind::StarWrap,
+                    "+|" => TokenKind::PlusSat,
+                    "-|" => TokenKind::MinusSat,
+                    _ => TokenKind::StarSat,
+                };
+                (Some(recovery), 2)
+            }
             (b'+', b'=') => (Some(TokenKind::PlusEq), 2),
             (b'-', b'=') => (Some(TokenKind::MinusEq), 2),
             (b'*', b'=') => (Some(TokenKind::StarEq), 2),
@@ -959,6 +1072,17 @@ fn intercept_foreign_idiom(ident: &str, span: Span, diags: &mut DiagnosticBag) -
                 "Dekker uses the full keyword `implement` for static interface implementations.",
                 "Replace `impl Interface for Type { ... }` with `implement Interface for Type { ... }`.",
                 Some("ImplementDecl ::= Attr* \"implement\" QualIdent \"for\" Type \"{\" FnDecl+ \"}\" ;"),
+            );
+            true
+        }
+        "pub" => {
+            diags.foreign_idiom(
+                "DK-T011",
+                "abbreviated keyword `pub` is spelled `public` in Dekker",
+                span,
+                "Dekker uses full, self-documenting English keywords (`public`, `interface`, `implement`, `namespace`).",
+                "Replace `pub` with `public`.",
+                Some("Visibility ::= \"public\" ;"),
             );
             true
         }

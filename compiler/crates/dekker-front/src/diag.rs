@@ -243,10 +243,13 @@ fn render_diagnostic(out: &mut String, d: &Diagnostic, filename: &str, source: O
         render_snippet(out, sn);
     }
 
-    let hint = d
-        .hint
-        .clone()
-        .or_else(|| default_help(&d.code).map(str::to_string));
+    let hint = d.hint.clone().or_else(|| {
+        if d.code == "DK-E012" && d.message.contains("module constant") {
+            Some("rename the module constant to PascalCase".to_string())
+        } else {
+            default_help(&d.code).map(str::to_string)
+        }
+    });
     if let Some(hint) = hint {
         let _ = writeln!(out, "   = help: {}", hint);
     }
@@ -717,7 +720,7 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E308", "use a field, column, or method that exists on the receiver"),
     ("DK-E309", "move `break` or `continue` inside a loop"),
     ("DK-E312", "match physical unit dimensions or declare the unit"),
-    ("DK-E313", "mark the declaration `pub` to access it across modules, or qualify ambiguous imports as `Mod.Symbol`"),
+    ("DK-E313", "mark the declaration `public` to access it across modules, or qualify ambiguous imports as `Mod.Symbol`"),
     ("DK-E314", "annotate `wire struct` with `[Endian(Big|Little)]`, eliminate implicit padding (or add `[Packed]`), and use only pointer-free fixed-width fields"),
     ("DK-E320", "add the missing `case` arms or an explicit `default`"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
@@ -735,6 +738,9 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-T008", "replace the preprocessor directive with `using`, `const`, or `comptime if`"),
     ("DK-T009", "replace `trait` with `interface Name { ... }`"),
     ("DK-T010", "replace `impl` with `implement Name for Target { ... }`"),
+    ("DK-T011", "replace `pub` with `public`"),
+    ("DK-T012", "replace `+%`/`-%`/`*%`/`+|`/`-|`/`*|` with `[Wrapping]`/`wrapping { }`, `[Saturating]`/`saturating { }`, or `.WrapAdd`/`.SatAdd`"),
+    ("DK-T013", "replace integer `^` with `.Xor(other)`"),
 ];
 
 pub fn agent_diagnostic_help(code: &str) -> Option<&'static str> {
@@ -779,7 +785,11 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
             if let Some(rename) = extract_rename_target(&d.message) {
                 out.push(rename);
             } else if let Some(name) = extract_backtick_ident(&d.message) {
-                out.push(suggest_camel_case(&name));
+                if d.message.contains("module constant") {
+                    out.push(suggest_pascal_case(&name));
+                } else {
+                    out.push(suggest_camel_case(&name));
+                }
             }
         }
         "DK-E131" => {
@@ -852,7 +862,7 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
             out.push("declare the physical unit (`unit m;`) or combine compatible unit dimensions".to_string());
         }
         "DK-E313" => {
-            out.push("add `pub` to the declaration in its defining module, or qualify ambiguous symbols as `Mod.Symbol`".to_string());
+            out.push("add `public` to the declaration in its defining module, or qualify ambiguous symbols as `Mod.Symbol`".to_string());
         }
         "DK-E314" => {
             out.push("add `[Endian(Big)]` or `[Endian(Little)]`, add `[Packed]` or align fields with zero padding, and use only fixed-width pointer-free fields".to_string());
@@ -904,6 +914,12 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
             "Replace `impl Interface for Type { ... }` with `implement Interface for Type { ... }`."
                 .to_string(),
         ),
+        "DK-T011" => out.push("Replace `pub` with `public`.".to_string()),
+        "DK-T012" => out.push(
+            "Use `[Wrapping]` / `wrapping { ... }`, `[Saturating]` / `saturating { ... }`, or `.WrapAdd(...)` / `.SatAdd(...)`."
+                .to_string(),
+        ),
+        "DK-T013" => out.push("Replace `a ^ b` with `a.Xor(b)`.".to_string()),
         _ => {}
     }
     out
@@ -1090,6 +1106,28 @@ fn extract_function_name(message: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
+fn suggest_pascal_case(name: &str) -> String {
+    let mut out = String::new();
+    let mut cap_next = true;
+    for ch in name.chars() {
+        if ch == '_' {
+            cap_next = true;
+            continue;
+        }
+        if cap_next {
+            out.extend(ch.to_uppercase());
+            cap_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "Const".to_string()
+    } else {
+        out
+    }
+}
+
 fn suggest_camel_case(name: &str) -> String {
     let mut out = String::new();
     let mut cap_next = false;
@@ -1190,6 +1228,21 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("= repair: badParam"), "{rendered}");
+
+        let const_diag = error_diag(
+            "DK-E012",
+            "module constant `bad_const` must use canonical `PascalCase`",
+            Span::new(0, 0, 1, 1),
+        );
+        let const_rendered = bag_with(const_diag).to_human("naming.dk");
+        assert!(
+            const_rendered.contains("= help: rename the module constant to PascalCase"),
+            "{const_rendered}"
+        );
+        assert!(
+            const_rendered.contains("= repair: BadConst"),
+            "{const_rendered}"
+        );
     }
 
     #[test]

@@ -85,7 +85,7 @@ u32 FindModulesArrayStart(str toml) {
 }
 
 i32 BuildPackage(str manifestPath, str outPath) {
-    using var manifestBuf = Arena.Scratch(32.KB);
+    using var manifestBuf = Arena.Scratch(32KB);
     if (!ReadSourceFile(manifestPath, manifestBuf)) {
         PrintStr("[ERROR] Failed to read dekker.toml manifest");
         return 1;
@@ -96,9 +96,9 @@ i32 BuildPackage(str manifestPath, str outPath) {
         PrintStr("[ERROR] No `modules = [...]` list found in manifest");
         return 1;
     }
-    using var dirPrefix = Arena.Scratch(4.KB);
-    using var modPathBuf = Arena.Scratch(4.KB);
-    using var srcBuf = Arena.Scratch(256.KB);
+    using var dirPrefix = Arena.Scratch(4KB);
+    using var modPathBuf = Arena.Scratch(4KB);
+    using var srcBuf = Arena.Scratch(256KB);
     ExtractDirPrefix(manifestPath, dirPrefix);
     using var text = Text.Init(524_288);
     using var params = Params.Init();
@@ -187,7 +187,7 @@ i32 BuildPackage(str manifestPath, str outPath) {
         PrintU64("DIR errors", dir.ErrorCount);
         return 1;
     }
-    using var c23Buf = Arena.Scratch(2.MB);
+    using var c23Buf = Arena.Scratch(2MB);
     EmitC23Module(decls, params, members, args, arms, stmts, exprs, text, lastNs, c23Buf);
     if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
         PrintStr("[ERROR] Failed to write C23 package output");
@@ -219,7 +219,7 @@ void RunSelfTest() {
     using var decls = Decls.Init();
     using var stmts = Stmts.Init();
     using var exprs = Exprs.Init();
-    using var c23Buf = Arena.Scratch(64.KB);
+    using var c23Buf = Arena.Scratch(64KB);
     var sample = "[ModulePolicy(Deterministic = true)] namespace SelfHost.Demo; [Static] variant region Nodes[64] { case Lit { u64 Value; } } u64 Eval(in Nodes n, Id<Nodes> id) { if (!n.TryGet(id, out var node)) { return 0; } switch (node.Tag) { case NodesTag.Lit: { return node.Value; } } } i32 Main() { using var n = Nodes.Init(); var id = n.Spawn(NodesTag.Lit); if (n.TryGet(id, out var c)) { c.Value = 42; } Assert(Eval(n, id) == 42); return 0; }";
     var lexStats = LexSource(sample, text, tokens);
     var ast = ParseTokens(
@@ -301,8 +301,8 @@ void RunSelfTest() {
     Assert(prGood.FailedCount == 0);
 
     // Tier 1 must reject the region/self-host sample, then accept a scalar x86-64 subset program
-    using var peBin = Arena.Scratch(32.KB);
-    using var elfBin = Arena.Scratch(32.KB);
+    using var peBin = Arena.Scratch(32KB);
+    using var elfBin = Arena.Scratch(32KB);
     Assert(!CompileToX64Binary(decls, params, members, args, arms, stmts, exprs, text, true, peBin));
     using var x64Tokens = Tokens.Init();
     using var x64Params = Params.Init();
@@ -378,7 +378,7 @@ bool FrontEndFailed(u32 unknownCount, u32 parseErrors) {
 }
 
 i32 RunCliMode(str cmd, str filePath, str outPath) {
-    using var srcBuf = Arena.Scratch(256.KB);
+    using var srcBuf = Arena.Scratch(256KB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -428,7 +428,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
             PrintU64("DIR errors", dir.ErrorCount);
             return 1;
         }
-        using var ctxBuf = Arena.Scratch(64.KB);
+        using var ctxBuf = Arena.Scratch(64KB);
         EmitContextSkeleton(decls, params, members, text, ast.Namespace, ctxBuf);
         PrintStr(ctxBuf.AsStr());
         return 0;
@@ -459,7 +459,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
         PrintU64("Obligations proven", pr.ProvenCount);
         PrintU64("Obligations failed", pr.FailedCount);
         if (StrLen(outPath) > 0) {
-            using var proofBuf = Arena.Scratch(32.KB);
+            using var proofBuf = Arena.Scratch(32KB);
             EmitProofsManifestJson(
                 decls,
                 text,
@@ -493,7 +493,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
             return 1;
         }
         bool isPe = StrEq(cmd, "build-pe");
-        using var binBuf = Arena.Scratch(256.KB);
+        using var binBuf = Arena.Scratch(256KB);
         if (!CompileToX64Binary(
             decls,
             params,
@@ -530,7 +530,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
             PrintU64("DIR errors", dir.ErrorCount);
             return 1;
         }
-        using var c23Buf = Arena.Scratch(256.KB);
+        using var c23Buf = Arena.Scratch(256KB);
         EmitC23Module(
             decls,
             params,
@@ -565,7 +565,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
     PrintU64("AST Exprs", ast.ExprCount);
     PrintU64("Parse errors", ast.ErrorCount);
     if (diags.LiveCount > 0) {
-        using var diagBuf = Arena.Scratch(256.KB);
+        using var diagBuf = Arena.Scratch(256KB);
         RenderDiagsHuman(diags, text, filePath, srcBuf.AsStr(), diagBuf);
         PrintStr(diagBuf.AsStr());
     }
@@ -583,7 +583,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
 
 [Capability(Fs)]
 i32 RunFmt(str filePath, bool checkOnly) {
-    using var srcBuf = Arena.Scratch(256.KB);
+    using var srcBuf = Arena.Scratch(256KB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -614,7 +614,7 @@ i32 RunFmt(str filePath, bool checkOnly) {
     if (FrontEndFailed(lexStats.UnknownCount, ast.ErrorCount)) {
         return 1;
     }
-    using var fmtBuf = Arena.Scratch(512.KB);
+    using var fmtBuf = Arena.Scratch(512KB);
     if (!FormatSource(srcBuf.AsStr(), tokens, lexStats.TokenCount, text, fmtBuf)) {
         PrintStr("[ERROR] Formatter failed");
         return 1;
@@ -648,7 +648,7 @@ bool WriteDocFile(str outPath, str content) {
     if (WriteOutputFile(outPath, content)) {
         return true;
     }
-    using var alt = Arena.Scratch(4.KB);
+    using var alt = Arena.Scratch(4KB);
     alt.AppendStr(outPath);
     u32 n = StrLen(outPath);
     if (n > 0) {
@@ -667,7 +667,7 @@ bool WriteDocFile(str outPath, str content) {
 
 [Capability(Fs)]
 i32 RunDoc(str filePath, str outPath) {
-    using var srcBuf = Arena.Scratch(256.KB);
+    using var srcBuf = Arena.Scratch(256KB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -699,7 +699,7 @@ i32 RunDoc(str filePath, str outPath) {
         return 1;
     }
     bool asHtml = WantsHtml(outPath);
-    using var docBuf = Arena.Scratch(512.KB);
+    using var docBuf = Arena.Scratch(512KB);
     if (!EmitDocs(
         srcBuf.AsStr(),
         filePath,
@@ -736,7 +736,7 @@ i32 Main() {
     }
     var arg1 = CliArgAt(1);
     if (StrEq(arg1, "--explain") && argc == 3) {
-        using var explainBuf = Arena.Scratch(16.KB);
+        using var explainBuf = Arena.Scratch(16KB);
         if (!ExplainDiagCode(CliArgAt(2), explainBuf)) {
             PrintStr("Unknown diagnostic code");
             return 1;

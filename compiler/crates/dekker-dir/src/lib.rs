@@ -553,15 +553,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     if !module.visibility_resolved {
         for decl in &module.consts {
             if !is_canonical_pascal_case(&decl.name) {
-                diags.error(
-                    "DK-E012",
-                    "naming",
-                    format!(
-                        "module constant `{}` must use canonical `PascalCase`",
-                        decl.name
-                    ),
-                    decl.span,
-                );
+                emit_pascal_case_const_diag(diags, &decl.name, decl.span);
             }
         }
     }
@@ -1242,6 +1234,8 @@ fn check_parallel_blocks(
             | Stmt::For { body, .. }
             | Stmt::ForRange { body, .. }
             | Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
             | Stmt::Foreach { body, .. } => {
                 check_parallel_blocks(
                     body,
@@ -1450,6 +1444,47 @@ fn suggest_camel_case(name: &str) -> String {
     }
 }
 
+pub(crate) fn suggest_pascal_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut upper_next = true;
+    for ch in name.chars() {
+        if ch == '_' {
+            upper_next = true;
+            continue;
+        }
+        if upper_next {
+            out.push(ch.to_ascii_uppercase());
+            upper_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "Const".to_string()
+    } else {
+        out
+    }
+}
+
+pub(crate) fn emit_pascal_case_const_diag(
+    diags: &mut DiagnosticBag,
+    name: &str,
+    span: dekker_front::diag::Span,
+) {
+    let suggested = suggest_pascal_case(name);
+    diags.error_with_repair(
+        "DK-E012",
+        "naming",
+        format!(
+            "module constant `{}` must use canonical `PascalCase` (rename to `{}`)",
+            name, suggested
+        ),
+        span,
+        "rename the module constant to PascalCase",
+        suggested,
+    );
+}
+
 fn emit_camel_case_diag(
     diags: &mut DiagnosticBag,
     kind: &str,
@@ -1571,7 +1606,10 @@ fn check_stmts_camel_case(
                 check_expr_bindings_camel_case(*end, arena, diags);
                 check_stmts_camel_case(body, arena, comptime_branches, diags);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
+            | Stmt::Parallel(body) => {
                 check_stmts_camel_case(body, arena, comptime_branches, diags);
             }
             Stmt::Foreach {
@@ -1857,7 +1895,10 @@ fn check_builtin_capabilities(
                     diags,
                 );
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
+            | Stmt::Parallel(body) => {
                 check_builtin_capabilities(
                     body,
                     arena,
@@ -2010,7 +2051,10 @@ pub(crate) fn collect_stmt_builtin_capabilities(
                 collect_expr_builtin_capabilities(*end, arena, caps);
                 collect_stmt_builtin_capabilities(body, arena, caps);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
+            | Stmt::Parallel(body) => {
                 collect_stmt_builtin_capabilities(body, arena, caps);
             }
             Stmt::Foreach {
@@ -2478,7 +2522,11 @@ fn check_switch_exhaustiveness(
                 check_expr_switch_exhaustiveness(*end, arena, enum_variants, diags);
                 check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            Stmt::Defer { body }
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body)
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. } => {
                 check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
             }
             _ => {}
@@ -2942,7 +2990,7 @@ fn collect_stmt_effects(
                 );
             }
         }
-        Stmt::Defer { body } => {
+        Stmt::Defer { body } | Stmt::Wrapping(body) | Stmt::Saturating(body) => {
             for &s in body {
                 collect_stmt_effects(
                     s,
@@ -3638,6 +3686,16 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
             push_stmts(out, arena, body);
             out.push(')');
         }
+        Stmt::Wrapping(body) => {
+            out.push_str("wrap(");
+            push_stmts(out, arena, body);
+            out.push(')');
+        }
+        Stmt::Saturating(body) => {
+            out.push_str("sat(");
+            push_stmts(out, arena, body);
+            out.push(')');
+        }
         Stmt::Break => out.push_str("brk;"),
         Stmt::Continue => out.push_str("cnt;"),
         Stmt::Parallel(stmts) => {
@@ -4108,13 +4166,22 @@ void Step(u32 BadParam) {
 
     #[test]
     fn checks_module_constant_pascal_case_without_functions() {
-        let diags = check_src("namespace Naming.Constants; const u32 badName = 1;");
+        let diags = check_src("namespace Naming.Constants; const u32 bad_name = 1;");
         let naming_errors: Vec<_> = diags
             .items()
             .iter()
             .filter(|d| d.code == "DK-E012")
             .collect();
         assert_eq!(naming_errors.len(), 1, "{}", diags.to_human("naming.dk"));
+        let rendered = diags.to_human("naming.dk");
+        assert!(
+            rendered.contains("rename the module constant to PascalCase"),
+            "DK-E012 module constant help must recommend PascalCase:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("= repair: BadName"),
+            "DK-E012 module constant repair must suggest PascalCase:\n{rendered}"
+        );
     }
 
     #[test]

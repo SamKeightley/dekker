@@ -141,15 +141,7 @@ pub fn resolve_package_visibility(
     for &(module, _) in ordered {
         for decl in &module.consts {
             if !crate::is_canonical_pascal_case(&decl.name) {
-                diags.error(
-                    "DK-E012",
-                    "naming",
-                    format!(
-                        "module constant `{}` must use canonical `PascalCase`",
-                        decl.name
-                    ),
-                    decl.span,
-                );
+                crate::emit_pascal_case_const_diag(diags, &decl.name, decl.span);
             }
         }
     }
@@ -2199,6 +2191,14 @@ impl<'a> ModuleRewriter<'a> {
                 Stmt::Defer {
                     body: self.rewrite_stmt_block(body, &mut defer_locals, tparams),
                 }
+            }
+            Stmt::Wrapping(body) => {
+                let mut wrap_locals = locals.clone();
+                Stmt::Wrapping(self.rewrite_stmt_block(body, &mut wrap_locals, tparams))
+            }
+            Stmt::Saturating(body) => {
+                let mut sat_locals = locals.clone();
+                Stmt::Saturating(self.rewrite_stmt_block(body, &mut sat_locals, tparams))
             }
             Stmt::Break => Stmt::Break,
             Stmt::Continue => Stmt::Continue,

@@ -1257,7 +1257,7 @@ mod tests {
         let src = r#"
 namespace Smt.RefinedPass;
 
-pub type NonZeroU64 = u64 where self != 0;
+public type NonZeroU64 = u64 where self != 0;
 type Percent = u32 where self <= 100;
 type PositivePercent = NonZeroU64 where self <= 100;
 
@@ -1396,7 +1396,7 @@ const NonZeroU64 Zero = 0;
                 r#"
 namespace Smt.WrapBad;
 type NonZeroU64 = u64 where self != 0;
-NonZeroU64 BadWrap(u64 x) { return x +% 1; }
+NonZeroU64 BadWrap(u64 x) { return x.WrapAdd(1); }
 "#,
             ),
             // Regression tests for every soundness finding from fresh-context review:

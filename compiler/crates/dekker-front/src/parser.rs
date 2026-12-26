@@ -1629,6 +1629,16 @@ impl<'a> Parser<'a> {
                     let body = this.parse_control_body("defer");
                     Some(this.module.arena.alloc_stmt(Stmt::Defer { body }, span))
                 }
+                TokenKind::KwWrapping => {
+                    this.advance();
+                    let body = this.parse_control_body("wrapping");
+                    Some(this.module.arena.alloc_stmt(Stmt::Wrapping(body), span))
+                }
+                TokenKind::KwSaturating => {
+                    this.advance();
+                    let body = this.parse_control_body("saturating");
+                    Some(this.module.arena.alloc_stmt(Stmt::Saturating(body), span))
+                }
                 TokenKind::KwFor => this.parse_for(span),
                 TokenKind::KwBreak => {
                     this.advance();
@@ -2288,6 +2298,16 @@ impl<'a> Parser<'a> {
                 break;
             }
             let op_span = self.advance().span;
+            if op == BinaryOp::BitXor {
+                self.diags.foreign_idiom(
+                    "DK-T013",
+                    "integer `^` bitwise XOR does not exist in Dekker",
+                    op_span,
+                    "Dekker reserves `^` for exponents in physical units (`m / s^2`) and uses `.Xor(other)` for bitwise XOR.",
+                    "Replace `a ^ b` with `a.Xor(b)`.",
+                    None,
+                );
+            }
             if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                 self.advance();
             }
@@ -2305,8 +2325,54 @@ impl<'a> Parser<'a> {
     fn parse_prefix(&mut self) -> Option<ExprId> {
         let span = self.peek_span();
         match self.peek().clone() {
-            TokenKind::IntLit(raw) => {
+            TokenKind::IntLit(mut raw) => {
                 self.advance();
+                // Allow explicit zero-cost physical unit suffix like `0x1000<B>` or `256<cyc>`
+                if matches!(self.peek(), TokenKind::LAngle) {
+                    let mut off = 1usize;
+                    let mut paren_depth: u32 = 0;
+                    let mut valid = false;
+                    let mut saw_atom = false;
+                    loop {
+                        match self.peek_at(off) {
+                            TokenKind::RAngle if paren_depth == 0 && saw_atom => {
+                                valid = true;
+                                break;
+                            }
+                            TokenKind::Ident(_) | TokenKind::IntLit(_) => {
+                                saw_atom = true;
+                                off += 1;
+                            }
+                            TokenKind::Star
+                            | TokenKind::Slash
+                            | TokenKind::Caret
+                            | TokenKind::Minus
+                            | TokenKind::Dot => {
+                                off += 1;
+                            }
+                            TokenKind::LParen => {
+                                paren_depth += 1;
+                                off += 1;
+                            }
+                            TokenKind::RParen if paren_depth > 0 => {
+                                paren_depth -= 1;
+                                off += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if valid {
+                        self.advance(); // `<`
+                        let mut parts = Vec::new();
+                        for _ in 1..off {
+                            parts.push(token_to_source(&self.advance().kind));
+                        }
+                        self.advance(); // `>`
+                        raw.push('<');
+                        raw.push_str(&join_token_fragments(&parts));
+                        raw.push('>');
+                    }
+                }
                 Some(self.module.arena.alloc_expr(Expr::IntLit(raw), span))
             }
             TokenKind::FloatLit(mut raw) => {
@@ -2878,7 +2944,7 @@ fn token_to_source(kind: &TokenKind) -> String {
         TokenKind::KwNamespace => "namespace".to_string(),
         TokenKind::KwUsing => "using".to_string(),
         TokenKind::KwAs => "as".to_string(),
-        TokenKind::KwPub => "pub".to_string(),
+        TokenKind::KwPub => "public".to_string(),
         TokenKind::KwType => "type".to_string(),
         TokenKind::KwUnit => "unit".to_string(),
         TokenKind::KwSpace => "space".to_string(),
@@ -2924,6 +2990,8 @@ fn token_to_source(kind: &TokenKind) -> String {
         TokenKind::KwDefault => "default".to_string(),
         TokenKind::KwWhile => "while".to_string(),
         TokenKind::KwDefer => "defer".to_string(),
+        TokenKind::KwWrapping => "wrapping".to_string(),
+        TokenKind::KwSaturating => "saturating".to_string(),
         TokenKind::KwBreak => "break".to_string(),
         TokenKind::KwContinue => "continue".to_string(),
         TokenKind::KwIs => "is".to_string(),
@@ -3675,7 +3743,7 @@ u32 Nested(Outer<Inner<u32>> item) { return 1 << 2; }
         let src = r#"
 namespace Math.Refined;
 
-pub type NonZeroU64 = u64 where self != 0;
+public type NonZeroU64 = u64 where self != 0;
 type Percent = u32 where self <= 100;
 
 u32 where self < cap BoundedAdd(u32 cap, u32 where self < cap idx) {
@@ -3719,5 +3787,97 @@ u32 where self < cap BoundedAdd(u32 cap, u32 where self < cap idx) {
         };
         assert_eq!(lty.name, "u32");
         assert_eq!(lty.refinement.as_deref(), Some("self > 0"));
+    }
+
+    #[test]
+    fn intercepts_pub_wrapping_ops_and_xor_with_migration_repairs() {
+        let mut d_pub = DiagnosticBag::new();
+        let _ = parse_module("namespace Demo;\npub struct S { u32 X; }\n", &mut d_pub);
+        let pub_diag = d_pub
+            .items()
+            .iter()
+            .find(|d| d.code == "DK-T011")
+            .expect("expected DK-T011 for `pub`");
+        assert!(
+            pub_diag
+                .repair_options
+                .iter()
+                .any(|r| r.contains("public")),
+            "expected repair to `public`: {pub_diag:?}"
+        );
+
+        for (op, expected_method, expected_block) in [
+            ("+%", "WrapAdd", "wrapping"),
+            ("*%", "WrapMul", "wrapping"),
+            ("+|", "SatAdd", "saturating"),
+        ] {
+            let mut d_op = DiagnosticBag::new();
+            let src = format!("namespace Demo;\nu32 F(u32 a, u32 b) {{ return a {op} b; }}\n");
+            let _ = parse_module(&src, &mut d_op);
+            let op_diag = d_op
+                .items()
+                .iter()
+                .find(|d| d.code == "DK-T012")
+                .unwrap_or_else(|| panic!("expected DK-T012 for `{op}`"));
+            assert!(
+                op_diag
+                    .repair_options
+                    .iter()
+                    .any(|r| r.contains(expected_method) && r.contains(expected_block)),
+                "expected migration repair for `{op}`: {op_diag:?}"
+            );
+        }
+
+        let mut d_xor = DiagnosticBag::new();
+        let _ = parse_module(
+            "namespace Demo;\nu32 F(u32 a, u32 b) { return a ^ b; }\n",
+            &mut d_xor,
+        );
+        let xor_diag = d_xor
+            .items()
+            .iter()
+            .find(|d| d.code == "DK-T013")
+            .expect("expected DK-T013 for integer `^`");
+        assert!(
+            xor_diag
+                .repair_options
+                .iter()
+                .any(|r| r.contains(".Xor(")),
+            "expected migration repair to `.Xor(...)`: {xor_diag:?}"
+        );
+    }
+
+    #[test]
+    fn lexes_and_parses_direct_unit_suffix_literals() {
+        let src = r#"
+namespace Units.Lex;
+void Main() {
+    var a = 2.4GHz;
+    var b = 250us;
+    var c = 30s;
+    var d = 16KB;
+    var e = 2.5KiB;
+    var f = 0x40KB;
+    var g = 0b1010ms;
+    var h = 0x1000<B>;
+    var i = 1e9Hz;
+    var j = 1e-9s;
+    var k = 1fs;
+    var l = 1F;
+    var m = 1Em;
+    var n = 1.5ns;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "direct unit literals must parse cleanly:\n{}",
+            diags.to_human("direct_units.dk")
+        );
+        let FnBody::Block(stmts) = &module.functions[0].body else {
+            panic!("expected block body");
+        };
+        assert_eq!(stmts.len(), 14);
     }
 }

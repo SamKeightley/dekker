@@ -81,7 +81,18 @@ fn scratch_bytes(module: &Module, id: ExprId) -> Option<u64> {
     let arena = &module.arena;
     match arena.expr(id) {
         Expr::Grouped(inner) => scratch_bytes(module, *inner),
-        Expr::IntLit(raw) => {
+        Expr::IntLit(raw) | Expr::FloatLit(raw) => {
+            if let Some(parsed) = dekker_front::units::parse_unit_literal(raw) {
+                let target = parsed
+                    .unit_suffix
+                    .as_deref()
+                    .and_then(dekker_front::units::lookup_builtin_unit)
+                    .filter(|info| info.family == dekker_front::units::UnitFamily::Bytes)
+                    .map(|_| "B");
+                if let Some(val) = dekker_front::units::eval_exact_uint_in_unit(&parsed, target) {
+                    return u64::try_from(val).ok();
+                }
+            }
             let raw = raw.replace('_', "");
             if let Some(hex) = raw.strip_prefix("0x") {
                 u64::from_str_radix(hex, 16).ok()
@@ -90,14 +101,6 @@ fn scratch_bytes(module: &Module, id: ExprId) -> Option<u64> {
             } else {
                 raw.parse().ok()
             }
-        }
-        Expr::Field { base, field } => {
-            let multiplier: u64 = match arena.text.resolve(*field) {
-                "KB" => 1024,
-                "MB" => 1024 * 1024,
-                _ => return None,
-            };
-            Some(scratch_bytes(module, *base)?.saturating_mul(multiplier))
         }
         _ => None,
     }
@@ -275,7 +278,10 @@ impl Walker<'_> {
                 self.expr(*end);
                 self.stmts(body);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => self.stmts(body),
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Wrapping(body)
+            | Stmt::Saturating(body) => self.stmts(body),
             Stmt::Foreach {
                 region_expr, body, ..
             } => {
@@ -629,7 +635,7 @@ void Caller() { A(); }
             r#"
 namespace Budget.Test;
 [Tmr] region Data[65] { u32 Value; u8 Flag; }
-void Main() { using var scratch = Arena.Scratch(64.KB); }
+void Main() { using var scratch = Arena.Scratch(64KB); }
 "#,
         );
         assert_eq!(
