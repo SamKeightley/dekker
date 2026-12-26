@@ -7,14 +7,14 @@
 )]
 namespace PkgDemo.Model;
 
-struct BatchSummary {
+pub struct BatchSummary {
     u64 Total;
     u32 EventCount;
 }
 
 // Variant SoA region shared across modules via `using PkgDemo.Model;`
 [Static]
-variant region LedgerEvents[512] {
+pub variant region LedgerEvents[512] {
     u32 Sequence;
     case Deposit {
         u64 Amount;

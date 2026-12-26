@@ -1431,7 +1431,7 @@ bool ExprIsNoneLit(in Exprs exprs, in Text text, u32 exprSlot) {
     return StrEq(text.Get(e.Sym), "none");
 }
 
-bool HasNumericConversions(in Exprs exprs) {
+pub bool HasNumericConversions(in Exprs exprs) {
     u32 index = 0;
     while (index < exprs.LiveCount) {
         if (exprs.TryGetAt(index, out var expr)) {
@@ -5009,7 +5009,7 @@ bool ResultPairSeenBefore(in Decls decls, u32 limitIdx, TextId okTy, TextId errT
     return false;
 }
 
-void EmitC23Module(
+pub void EmitC23Module(
     in Decls decls,
     in Params params,
     in Members members,

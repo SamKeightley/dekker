@@ -16,7 +16,7 @@
 namespace Std.Lir;
 
 /// LIR SSA opcode table covering scalar integer/control-flow/memory/trap ops.
-enum LirOp : u8 {
+pub enum LirOp : u8 {
     Nop = 0,
     ConstI64 = 1,
     AddI64 = 2,
@@ -31,7 +31,7 @@ enum LirOp : u8 {
 }
 
 /// SSA LIR verification error codes.
-enum LirVerifyErr : u8 {
+pub enum LirVerifyErr : u8 {
     EmptyFunction = 1,
     MissingTerminator = 2,
     UndefinedOperand = 3,
@@ -41,7 +41,7 @@ enum LirVerifyErr : u8 {
 
 /// Top-level compiled function descriptors.
 [Static]
-region LirFns[256] {
+pub region LirFns[256] {
     TextId Name;
     u32 FirstBlock;
     u32 BlockCount;
@@ -51,7 +51,7 @@ region LirFns[256] {
 
 /// Basic blocks belonging to functions in `LirFns`.
 [Static]
-region LirBlocks[1_024] {
+pub region LirBlocks[1_024] {
     u32 FnIdx;
     u32 FirstInst;
     u32 InstCount;
@@ -61,7 +61,7 @@ region LirBlocks[1_024] {
 
 /// Flat SSA instruction stream (each instruction's slot index is its SSA value ID).
 [Static]
-region LirInsts[8_192] {
+pub region LirInsts[8_192] {
     LirOp Op;
     u32 BlockIdx;
     u32 Src0;
@@ -71,17 +71,17 @@ region LirInsts[8_192] {
 }
 
 /// Returns `true` if `op` terminates a basic block.
-bool LirOpIsTerminator(LirOp op) {
+pub bool LirOpIsTerminator(LirOp op) {
     return op == LirOp.Branch || op == LirOp.CondBranch || op == LirOp.Return || op == LirOp.Trap;
 }
 
 /// Returns `true` if `op` reads `Src0` and `Src1` as binary SSA value indices.
-bool LirOpIsBinary(LirOp op) {
+pub bool LirOpIsBinary(LirOp op) {
     return op == LirOp.AddI64 || op == LirOp.SubI64 || op == LirOp.MulI64 || op == LirOp.CmpLtI64 || op == LirOp.CmpEqI64;
 }
 
 /// Appends a new function record to `fns` and returns its slot index.
-u32 ! LirVerifyErr LirAddFn(LirFns fns, TextId name, u32 firstBlock, u32 paramCount) {
+pub u32 ! LirVerifyErr LirAddFn(LirFns fns, TextId name, u32 firstBlock, u32 paramCount) {
     var id = fns.Spawn();
     if (!fns.TryGet(id, out var f)) {
         return err LirVerifyErr.SlabFull;
@@ -96,7 +96,7 @@ u32 ! LirVerifyErr LirAddFn(LirFns fns, TextId name, u32 firstBlock, u32 paramCo
 }
 
 /// Appends a new basic block to `blocks` and links it into function `fnIdx`.
-u32 ! LirVerifyErr LirAddBlock(LirFns fns, LirBlocks blocks, u32 fnIdx, u32 firstInst) {
+pub u32 ! LirVerifyErr LirAddBlock(LirFns fns, LirBlocks blocks, u32 fnIdx, u32 firstInst) {
     var id = blocks.Spawn();
     if (!blocks.TryGet(id, out var b)) {
         return err LirVerifyErr.SlabFull;
@@ -114,7 +114,7 @@ u32 ! LirVerifyErr LirAddBlock(LirFns fns, LirBlocks blocks, u32 fnIdx, u32 firs
 }
 
 /// Emits an SSA instruction into `blockIdx` and returns its SSA value index.
-u32 ! LirVerifyErr LirEmitInst(
+pub u32 ! LirVerifyErr LirEmitInst(
     LirBlocks blocks,
     LirInsts insts,
     u32 blockIdx,
@@ -144,7 +144,7 @@ u32 ! LirVerifyErr LirEmitInst(
 /// - every function has at least one basic block
 /// - every basic block ends with a terminator instruction
 /// - binary / return operands reference strictly earlier SSA definitions
-void ! LirVerifyErr LirVerifyModule(in LirFns fns, in LirBlocks blocks, in LirInsts insts) {
+pub void ! LirVerifyErr LirVerifyModule(in LirFns fns, in LirBlocks blocks, in LirInsts insts) {
     u32 fi = 0;
     while (fi < fns.LiveCount) {
         if (fns.TryGetAt(fi, out var f)) {
@@ -200,7 +200,7 @@ void ! LirVerifyErr LirVerifyModule(in LirFns fns, in LirBlocks blocks, in LirIn
 
 /// Constant-folding optimization pass over SSA `AddI64`/`SubI64`/`MulI64` instructions.
 /// Returns the number of instructions folded into `ConstI64`.
-u32 LirFoldConstants(LirInsts insts) {
+pub u32 LirFoldConstants(LirInsts insts) {
     u32 folded = 0;
     u32 n = insts.LiveCount;
     u32 i = 0;
@@ -258,7 +258,7 @@ u32 LirFoldConstants(LirInsts insts) {
 }
 
 /// Dumps a human-readable textual representation of `LirInsts` into `outBuf`.
-void LirDumpText(
+pub void LirDumpText(
     in LirFns fns,
     in LirBlocks blocks,
     in LirInsts insts,

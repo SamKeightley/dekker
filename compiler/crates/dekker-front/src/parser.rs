@@ -249,45 +249,55 @@ impl<'a> Parser<'a> {
 
     fn parse_top_decl_with_attrs(&mut self, attrs: Vec<Attr>) {
         let span = self.peek_span();
+        let is_pub = self.eat(&TokenKind::KwPub);
+        let item_span = self.peek_span();
         match self.peek() {
             TokenKind::KwUsing => {
-                self.check_section(FileSection::Header, "`using` import", span);
+                if is_pub {
+                    self.diags.error(
+                        "DK-E104",
+                        "parse",
+                        "`pub` cannot modify `using` imports",
+                        span,
+                    );
+                }
+                self.check_section(FileSection::Header, "`using` import", item_span);
                 self.parse_using();
             }
             TokenKind::KwUnit => {
                 self.check_section(FileSection::Domain, "`unit` declaration", span);
-                self.parse_unit();
+                self.parse_unit(is_pub);
             }
             TokenKind::KwConst => {
                 self.check_section(FileSection::Domain, "`const` declaration", span);
-                self.parse_module_const();
+                self.parse_module_const(is_pub);
             }
             TokenKind::KwEnum => {
                 self.check_section(FileSection::Domain, "`enum` declaration", span);
-                self.parse_enum(attrs);
+                self.parse_enum(attrs, is_pub);
             }
             TokenKind::KwWire => {
                 self.check_section(FileSection::Domain, "`wire struct` declaration", span);
                 self.advance();
-                self.parse_struct(attrs, true);
+                self.parse_struct(attrs, is_pub, true);
             }
             TokenKind::KwStruct => {
                 self.check_section(FileSection::Domain, "`struct` declaration", span);
-                self.parse_struct(attrs, false);
+                self.parse_struct(attrs, is_pub, false);
             }
             TokenKind::KwColumns => {
                 self.check_section(FileSection::Domain, "`columns` declaration", span);
-                self.parse_columns(attrs);
+                self.parse_columns(attrs, is_pub);
             }
             TokenKind::KwInterface => {
                 self.check_section(FileSection::Domain, "`interface` declaration", span);
-                self.parse_interface(attrs);
+                self.parse_interface(attrs, is_pub);
             }
             TokenKind::KwVariant => {
                 self.check_section(FileSection::Domain, "`variant region` declaration", span);
                 self.advance(); // `variant`
                 if self.peek() == &TokenKind::KwRegion {
-                    self.parse_region(attrs, true, span);
+                    self.parse_region(attrs, is_pub, true, span);
                 } else {
                     self.diags.error(
                         "DK-E105",
@@ -299,18 +309,34 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KwRegion => {
                 self.check_section(FileSection::Domain, "`region` declaration", span);
-                self.parse_region(attrs, false, span);
+                self.parse_region(attrs, is_pub, false, span);
             }
             TokenKind::KwImplement => {
-                self.check_section(FileSection::Exec, "`implement` block", span);
+                if is_pub {
+                    self.diags.error(
+                        "DK-E104",
+                        "parse",
+                        "`pub` cannot modify `implement` blocks",
+                        span,
+                    );
+                }
+                self.check_section(FileSection::Exec, "`implement` block", item_span);
                 self.parse_implement(attrs);
             }
             TokenKind::KwPipeline => {
                 self.check_section(FileSection::Exec, "`pipeline` declaration", span);
-                self.parse_pipeline(attrs);
+                self.parse_pipeline(attrs, is_pub);
             }
             TokenKind::KwClaim => {
-                self.check_section(FileSection::Claim, "`claim` block", span);
+                if is_pub {
+                    self.diags.error(
+                        "DK-E104",
+                        "parse",
+                        "`pub` cannot modify `claim` blocks",
+                        span,
+                    );
+                }
+                self.check_section(FileSection::Claim, "`claim` block", item_span);
                 self.parse_claim();
             }
             TokenKind::Ident(_)
@@ -318,7 +344,7 @@ impl<'a> Parser<'a> {
             | TokenKind::KwComptime
             | TokenKind::KwAsync => {
                 self.check_section(FileSection::Exec, "function declaration", span);
-                self.parse_fn(attrs);
+                self.parse_fn(attrs, is_pub);
             }
             _ => {
                 let bad = self.advance();
@@ -371,7 +397,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_unit(&mut self) {
+    fn parse_unit(&mut self, is_pub: bool) {
         let span = self.advance().span; // `unit`
         let Some((name, _)) = self.expect_ident("unit") else {
             return;
@@ -382,10 +408,15 @@ impl<'a> Parser<'a> {
             None
         };
         self.expect(&TokenKind::Semi, "`;` after unit declaration");
-        self.module.units.push(UnitDecl { name, expr, span });
+        self.module.units.push(UnitDecl {
+            is_pub,
+            name,
+            expr,
+            span,
+        });
     }
 
-    fn parse_module_const(&mut self) {
+    fn parse_module_const(&mut self, is_pub: bool) {
         let span = self.advance().span;
         let Some(ty) = self.parse_type() else {
             self.sync_to_semi_or_brace();
@@ -402,6 +433,7 @@ impl<'a> Parser<'a> {
         };
         self.expect(&TokenKind::Semi, "`;` after constant declaration");
         self.module.consts.push(ConstDecl {
+            is_pub,
             ty,
             name,
             init,
@@ -409,7 +441,7 @@ impl<'a> Parser<'a> {
         });
     }
 
-    fn parse_enum(&mut self, attrs: Vec<Attr>) {
+    fn parse_enum(&mut self, attrs: Vec<Attr>, is_pub: bool) {
         let span = self.advance().span; // `enum`
         let Some((name, _)) = self.expect_ident("enum") else {
             return;
@@ -485,6 +517,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::RBrace, "`}` closing enum body");
         self.module.enums.push(EnumDecl {
             attrs,
+            is_pub,
             name,
             backing_ty,
             variants,
@@ -492,7 +525,7 @@ impl<'a> Parser<'a> {
         });
     }
 
-    fn parse_struct(&mut self, attrs: Vec<Attr>, is_wire: bool) {
+    fn parse_struct(&mut self, attrs: Vec<Attr>, is_pub: bool, is_wire: bool) {
         let span = self.peek_span();
         if !self.expect(&TokenKind::KwStruct, "`struct`") {
             return;
@@ -530,6 +563,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::RBrace, "`}` closing struct body");
         self.module.structs.push(StructDecl {
             attrs,
+            is_pub,
             is_wire,
             name,
             generic_params,
@@ -770,7 +804,7 @@ impl<'a> Parser<'a> {
         matches!(self.peek_at(after_ty), TokenKind::Ident(_))
     }
 
-    fn parse_columns(&mut self, attrs: Vec<Attr>) {
+    fn parse_columns(&mut self, attrs: Vec<Attr>, is_pub: bool) {
         let span = self.advance().span; // `columns`
         let Some((name, _)) = self.expect_ident("columns schema") else {
             return;
@@ -794,6 +828,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::RBrace, "`}` closing columns block");
         self.module.columns.push(ColumnsDecl {
             attrs,
+            is_pub,
             name,
             columns,
             span,
@@ -812,7 +847,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_interface(&mut self, attrs: Vec<Attr>) {
+    fn parse_interface(&mut self, attrs: Vec<Attr>, is_pub: bool) {
         let span = self.advance().span; // `interface`
         let Some((name, _)) = self.expect_ident("interface") else {
             return;
@@ -850,6 +885,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::RBrace, "`}` closing interface block");
         self.module.interfaces.push(InterfaceDecl {
             attrs,
+            is_pub,
             name,
             methods,
             span,
@@ -875,7 +911,7 @@ impl<'a> Parser<'a> {
             } else {
                 Vec::new()
             };
-            if let Some(m) = self.parse_fn_decl(m_attrs) {
+            if let Some(m) = self.parse_fn_decl(m_attrs, false) {
                 methods.push(m);
             }
         }
@@ -889,7 +925,7 @@ impl<'a> Parser<'a> {
         });
     }
 
-    fn parse_pipeline(&mut self, attrs: Vec<Attr>) {
+    fn parse_pipeline(&mut self, attrs: Vec<Attr>, is_pub: bool) {
         let span = self.advance().span; // `pipeline`
         let Some((name, _)) = self.expect_ident("pipeline") else {
             return;
@@ -898,6 +934,7 @@ impl<'a> Parser<'a> {
         let steps = self.parse_block();
         self.module.pipelines.push(PipelineDecl {
             attrs,
+            is_pub,
             name,
             params,
             steps,
@@ -907,7 +944,8 @@ impl<'a> Parser<'a> {
 
     fn parse_region_member(&mut self) -> Option<RegionMember> {
         if self.eat(&TokenKind::KwInclude) {
-            if let Some((schema, inc_span)) = self.expect_ident("columns schema name") {
+            let inc_span = self.peek_span();
+            if let Some(schema) = self.parse_qual_ident() {
                 self.expect(&TokenKind::Semi, "`;` after include");
                 return Some(RegionMember::Include {
                     schema,
@@ -1025,7 +1063,7 @@ impl<'a> Parser<'a> {
         args
     }
 
-    fn parse_region(&mut self, attrs: Vec<Attr>, is_variant: bool, decl_span: Span) {
+    fn parse_region(&mut self, attrs: Vec<Attr>, is_pub: bool, is_variant: bool, decl_span: Span) {
         self.advance(); // `region`
         let Some((name, _)) = self.expect_ident("region") else {
             return;
@@ -1048,7 +1086,17 @@ impl<'a> Parser<'a> {
                         ),
                     }
                 }
-                TokenKind::Ident(name) => capacity_const = Some(name),
+                TokenKind::Ident(mut name) => {
+                    while self.eat(&TokenKind::Dot) {
+                        if let Some((seg, _)) = self.expect_ident("qualified capacity constant") {
+                            name.push('.');
+                            name.push_str(&seg);
+                        } else {
+                            break;
+                        }
+                    }
+                    capacity_const = Some(name);
+                }
                 other => {
                     self.diags.error(
                         "DK-E110",
@@ -1114,6 +1162,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::RBrace, "`}` closing region body");
         self.module.regions.push(RegionDecl {
             attrs,
+            is_pub,
             is_variant,
             name,
             generic_params,
@@ -1125,13 +1174,13 @@ impl<'a> Parser<'a> {
         });
     }
 
-    fn parse_fn(&mut self, attrs: Vec<Attr>) {
-        if let Some(f) = self.parse_fn_decl(attrs) {
+    fn parse_fn(&mut self, attrs: Vec<Attr>, is_pub: bool) {
+        if let Some(f) = self.parse_fn_decl(attrs, is_pub) {
             self.module.functions.push(f);
         }
     }
 
-    fn parse_fn_decl(&mut self, attrs: Vec<Attr>) -> Option<FnDecl> {
+    fn parse_fn_decl(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Option<FnDecl> {
         // Skip optional modifier keywords (ghost / comptime / async)
         while matches!(
             self.peek(),
@@ -1192,6 +1241,7 @@ impl<'a> Parser<'a> {
 
         Some(FnDecl {
             attrs,
+            is_pub,
             ret_ty,
             name,
             type_params,
@@ -2123,7 +2173,8 @@ impl<'a> Parser<'a> {
                             TokenKind::Star
                             | TokenKind::Slash
                             | TokenKind::Caret
-                            | TokenKind::Minus => {
+                            | TokenKind::Minus
+                            | TokenKind::Dot => {
                                 off += 1;
                             }
                             TokenKind::LParen => {
@@ -2226,6 +2277,88 @@ impl<'a> Parser<'a> {
                         },
                         span,
                     ));
+                }
+                // Check for qualified struct literal or qualified generic instantiation:
+                // `Mod.Vec2 { X = 1, Y = 2 }`, `Mod.Pair<u32, i32> { ... }`,
+                // `Mod.Ring<u32, 16>.Init()`, or `Mod.Swap<u32, i32>(p)`
+                if matches!(self.peek(), TokenKind::Dot) {
+                    let mut off = 0usize;
+                    let mut last_seg = "";
+                    while matches!(self.peek_at(off), TokenKind::Dot) {
+                        if let TokenKind::Ident(seg) = self.peek_at(off + 1) {
+                            last_seg = seg.as_str();
+                            off += 2;
+                        } else {
+                            break;
+                        }
+                    }
+                    let is_num_conv = matches!(
+                        last_seg,
+                        "ClampTo" | "TryTo" | "ProvenTo" | "WrapTo" | "SaturateTo"
+                    );
+                    if off > 0 {
+                        let qual_struct_lit = matches!(self.peek_at(off), TokenKind::LBrace)
+                            && (matches!(
+                                self.peek_at(off + 1),
+                                TokenKind::RBrace | TokenKind::DotDot
+                            ) || (matches!(self.peek_at(off + 1), TokenKind::Ident(_))
+                                && matches!(self.peek_at(off + 2), TokenKind::Eq)));
+                        let qual_generic = if is_num_conv {
+                            None
+                        } else {
+                            self.scan_generic_args_end(off).and_then(|after_args| {
+                                let is_sl = matches!(self.peek_at(after_args), TokenKind::LBrace)
+                                    && (matches!(
+                                        self.peek_at(after_args + 1),
+                                        TokenKind::RBrace | TokenKind::DotDot
+                                    ) || (matches!(
+                                        self.peek_at(after_args + 1),
+                                        TokenKind::Ident(_)
+                                    ) && matches!(
+                                        self.peek_at(after_args + 2),
+                                        TokenKind::Eq
+                                    )));
+                                let is_cm = matches!(self.peek_at(after_args), TokenKind::LParen)
+                                    || (matches!(self.peek_at(after_args), TokenKind::Dot)
+                                        && matches!(
+                                            self.peek_at(after_args + 1),
+                                            TokenKind::Ident(_)
+                                        ));
+                                if is_sl {
+                                    Some(true)
+                                } else if is_cm {
+                                    Some(false)
+                                } else {
+                                    None
+                                }
+                            })
+                        };
+                        if qual_struct_lit || qual_generic.is_some() {
+                            let mut qual = name.clone();
+                            for _ in 0..(off / 2) {
+                                self.advance(); // `.`
+                                if let TokenKind::Ident(seg) = self.advance().kind {
+                                    qual.push('.');
+                                    qual.push_str(&seg);
+                                }
+                            }
+                            let qsym = self.module.arena.text.intern(&qual);
+                            if let Some(is_sl) = qual_generic {
+                                let type_args = self.parse_generic_arg_list();
+                                if is_sl {
+                                    return self.parse_struct_lit_body(Some(qsym), type_args, span);
+                                }
+                                return Some(self.module.arena.alloc_expr(
+                                    Expr::GenericInst {
+                                        name: qsym,
+                                        type_args,
+                                    },
+                                    span,
+                                ));
+                            }
+                            return self.parse_struct_lit_body(Some(qsym), Vec::new(), span);
+                        }
+                    }
                 }
                 // Check for explicit generic instantiation:
                 // `Pair<u32, i32> { ... }`, `Ring<u32, 16>.Init()`, or `Swap<u32, i32>(p)`
@@ -2588,6 +2721,7 @@ fn token_to_source(kind: &TokenKind) -> String {
         TokenKind::KwNamespace => "namespace".to_string(),
         TokenKind::KwUsing => "using".to_string(),
         TokenKind::KwAs => "as".to_string(),
+        TokenKind::KwPub => "pub".to_string(),
         TokenKind::KwUnit => "unit".to_string(),
         TokenKind::KwSpace => "space".to_string(),
         TokenKind::KwLattice => "lattice".to_string(),

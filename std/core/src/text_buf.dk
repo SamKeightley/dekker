@@ -13,27 +13,27 @@
 namespace Std.Core.TextBuf;
 
 /// Returns `true` if `ch` is an ASCII decimal digit (`'0'`..`'9'`).
-bool IsAsciiDigit(u8 ch) {
+pub bool IsAsciiDigit(u8 ch) {
     return ch >= '0' && ch <= '9';
 }
 
 /// Returns `true` if `ch` is an ASCII uppercase letter (`'A'`..`'Z'`).
-bool IsAsciiUpper(u8 ch) {
+pub bool IsAsciiUpper(u8 ch) {
     return ch >= 'A' && ch <= 'Z';
 }
 
 /// Returns `true` if `ch` is an ASCII lowercase letter (`'a'`..`'z'`).
-bool IsAsciiLower(u8 ch) {
+pub bool IsAsciiLower(u8 ch) {
     return ch >= 'a' && ch <= 'z';
 }
 
 /// Returns `true` if `ch` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`).
-bool IsAsciiWhitespace(u8 ch) {
+pub bool IsAsciiWhitespace(u8 ch) {
     return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
 }
 
 /// Returns `true` if `text` begins with `prefix`.
-bool StrStartsWith(str text, str prefix) {
+pub bool StrStartsWith(str text, str prefix) {
     u32 tLen = StrLen(text);
     u32 pLen = StrLen(prefix);
     if (pLen > tLen) {
@@ -52,7 +52,7 @@ bool StrStartsWith(str text, str prefix) {
 }
 
 /// Returns `true` if `text` ends with `suffix`.
-bool StrEndsWith(str text, str suffix) {
+pub bool StrEndsWith(str text, str suffix) {
     u32 tLen = StrLen(text);
     u32 sLen = StrLen(suffix);
     if (sLen > tLen) {
@@ -72,7 +72,7 @@ bool StrEndsWith(str text, str suffix) {
 }
 
 /// Returns the first byte index of `needle` in `text`, or `none` if absent.
-u32? StrFindByte(str text, u8 needle) {
+pub u32? StrFindByte(str text, u8 needle) {
     u32 len = StrLen(text);
     u32 i = 0;
     while (i < len) {
@@ -87,7 +87,7 @@ u32? StrFindByte(str text, u8 needle) {
 
 /// Parses an unsigned base-10 integer from `text`, returning `none` on empty,
 /// non-digit, or overflowing input.
-u64? ParseU64Decimal(str text) {
+pub u64? ParseU64Decimal(str text) {
     u32 len = StrLen(text);
     if (len == 0) {
         return none;
@@ -113,7 +113,7 @@ u64? ParseU64Decimal(str text) {
 }
 
 /// Appends a signed 64-bit integer in decimal into `buf`.
-void AppendI64(Arena buf, i64 val) {
+pub void AppendI64(Arena buf, i64 val) {
     if (val < 0) {
         if (val < -9_223_372_036_854_775_807) {
             buf.AppendStr("-9223372036854775808");
@@ -132,7 +132,7 @@ void AppendI64(Arena buf, i64 val) {
 }
 
 /// Appends a `bool` (`"true"` or `"false"`) into `buf`.
-void AppendBool(Arena buf, bool val) {
+pub void AppendBool(Arena buf, bool val) {
     if (val) {
         buf.AppendStr("true");
     } else {
@@ -141,7 +141,7 @@ void AppendBool(Arena buf, bool val) {
 }
 
 /// Appends a lower-case hexadecimal representation of `val` (`0x...`) into `buf`.
-void AppendHexU64(Arena buf, u64 val) {
+pub void AppendHexU64(Arena buf, u64 val) {
     buf.AppendStr("0x");
     if (val == 0) {
         buf.AppendByte('0');
@@ -170,7 +170,7 @@ void AppendHexU64(Arena buf, u64 val) {
 }
 
 /// Appends `"key=value"` followed by `'\n'` into `buf`.
-void AppendKeyValueU64(Arena buf, str key, u64 val) {
+pub void AppendKeyValueU64(Arena buf, str key, u64 val) {
     buf.AppendStr(key);
     buf.AppendByte('=');
     buf.AppendU64(val);

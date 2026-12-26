@@ -10,7 +10,7 @@ namespace Dekker1.Ast;
 using Dekker1.Token;
 
 // Summary telemetry emitted by Dekker1.Parser.ParseTokens
-struct ParseSummary {
+pub struct ParseSummary {
     TextId Namespace;
     u32 PolicyDeterministic;
     u32 PolicyNoDynGrowth;
@@ -37,7 +37,7 @@ struct ParseSummary {
 
 // Mutable single-slot parser cursor region (zero heap, passed by mutable pointer)
 [Static]
-region ParseState[64] {
+pub region ParseState[64] {
     u32 Pos;
     u32 TokenCount;
     TextId Namespace;
@@ -68,7 +68,7 @@ region ParseState[64] {
 
 // Function and pipeline parameter list nodes
 [Static]
-region Params[4_096] {
+pub region Params[4_096] {
     TextId Name;
     TextId TypeName;
     u32 IsIn;
@@ -82,7 +82,7 @@ region Params[4_096] {
 
 // Enum variants, struct fields, columns, region members/cases, and claim verifies
 [Static]
-region Members[8_192] {
+pub region Members[8_192] {
     TextId Name;
     TextId TypeName;
     TextId ValLit;
@@ -95,7 +95,7 @@ region Members[8_192] {
 
 // Call arguments and struct-literal field initializers
 [Static]
-region ArgLinks[32_768] {
+pub region ArgLinks[32_768] {
     TextId FieldName;
     u32 ExprSlot;
     u32 NextArg;
@@ -103,7 +103,7 @@ region ArgLinks[32_768] {
 
 // Switch arm nodes linking pattern expressions to statement chains
 [Static]
-region SwitchArms[4_096] {
+pub region SwitchArms[4_096] {
     u32 PatExpr;
     u32 BodyFirst;
     u32 NextArm;
@@ -111,7 +111,7 @@ region SwitchArms[4_096] {
 
 // Flat SoA variant expression arena (zero heap, zero vtables, cache-aligned columns)
 [Static]
-variant region Exprs[65_536] {
+pub variant region Exprs[65_536] {
     u32 Line;
     case IntLit {
         TextId Raw;
@@ -187,7 +187,7 @@ variant region Exprs[65_536] {
 
 // Flat SoA variant statement arena with intrusive NextStmt links + SliceRange<Stmts>
 [Static]
-variant region Stmts[32_768] {
+pub variant region Stmts[32_768] {
     u32 Line;
     u32 NextStmt;
     case VarDecl {
@@ -252,7 +252,7 @@ variant region Stmts[32_768] {
 
 // Flat SoA variant top-level declaration arena
 [Static]
-variant region Decls[4_096] {
+pub variant region Decls[4_096] {
     TextId Name;
     u32 Line;
     u32 AttrCount;

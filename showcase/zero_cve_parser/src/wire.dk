@@ -47,7 +47,7 @@ enum FrameKind : u8 {
 }
 
 /// Fail-closed parser error taxonomy (zero silent truncation or buffer over-reads).
-enum ParseErr : u8 {
+pub enum ParseErr : u8 {
     TruncatedHeader = 1,
     BadMagic = 2,
     UnsupportedVersion = 3,
@@ -69,7 +69,7 @@ wire struct WireHeader {
 
 /// Flat SoA `variant region` holding decoded protocol frames with zero heap allocation.
 [Static]
-variant region ParsedFrames[FrameSlabCapacity] {
+pub variant region ParsedFrames[FrameSlabCapacity] {
     u32 Sequence;
     u32 Checksum;
     case Ping {
@@ -129,7 +129,7 @@ void WriteBeU32(Arena buf, u32 val) {
 }
 
 /// Appends a framed, FNV-1a-checksummed `Ping` packet (0-byte payload; non-cryptographic integrity check).
-void EncodePingFrame(Arena buf, u32 seq) {
+pub void EncodePingFrame(Arena buf, u32 seq) {
     u32 start = buf.UsedBytes;
     buf.AppendByte(MagicByte0);
     buf.AppendByte(MagicByte1);
@@ -142,7 +142,7 @@ void EncodePingFrame(Arena buf, u32 seq) {
 }
 
 /// Appends a framed, FNV-1a-checksummed `Telemetry` packet (8-byte payload; non-cryptographic integrity check).
-void EncodeTelemetryFrame(Arena buf, u32 seq, u32 sensorId, u32 readingMilli) {
+pub void EncodeTelemetryFrame(Arena buf, u32 seq, u32 sensorId, u32 readingMilli) {
     u32 start = buf.UsedBytes;
     buf.AppendByte(MagicByte0);
     buf.AppendByte(MagicByte1);
@@ -157,7 +157,7 @@ void EncodeTelemetryFrame(Arena buf, u32 seq, u32 sensorId, u32 readingMilli) {
 }
 
 /// Appends a framed, FNV-1a-checksummed `Command` packet (4-byte payload; non-cryptographic integrity check).
-void EncodeCommandFrame(Arena buf, u32 seq, u32 opcode) {
+pub void EncodeCommandFrame(Arena buf, u32 seq, u32 opcode) {
     u32 start = buf.UsedBytes;
     buf.AppendByte(MagicByte0);
     buf.AppendByte(MagicByte1);
@@ -173,7 +173,7 @@ void EncodeCommandFrame(Arena buf, u32 seq, u32 opcode) {
 /// Strictly validates and decodes a full binary wire stream into `ParsedFrames`.
 /// Fails closed on any truncation, magic/version mismatch, oversized length,
 /// unknown frame kind, checksum mismatch, or slab exhaustion.
-u32 ! ParseErr DecodeWireStream(in Arena buf, ParsedFrames outFrames) {
+pub u32 ! ParseErr DecodeWireStream(in Arena buf, ParsedFrames outFrames) {
     u32 totalLen = buf.UsedBytes;
     u32 off = 0;
     u32 decoded = 0;
@@ -268,7 +268,7 @@ u32 ! ParseErr DecodeWireStream(in Arena buf, ParsedFrames outFrames) {
 }
 
 /// Exhaustive tag-dispatched sum across all decoded `ParsedFrames` variants.
-u64 ChecksumParsedFrames(in ParsedFrames frames) {
+pub u64 ChecksumParsedFrames(in ParsedFrames frames) {
     u64 acc = 0;
     foreach (var f in frames) {
         switch (f.Tag) {

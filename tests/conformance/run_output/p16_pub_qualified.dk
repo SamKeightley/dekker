@@ -1,0 +1,33 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 42\n
+namespace Conformance.PubQualified;
+
+pub const u32 BaseOffset = 10;
+
+pub enum Scale : u32 {
+    Single = 1,
+    Double = 2,
+}
+
+pub struct Payload {
+    u32 Value;
+}
+
+pub region Store[8] {
+    u32 Value;
+}
+
+pub u32 AddOffset(u32 x) {
+    return x + PubQualified.BaseOffset;
+}
+
+i32 Main() {
+    using var store = PubQualified.Store.Init();
+    var id = store.Spawn();
+    var payload = PubQualified.Payload { Value = 16 };
+    if (store.TryGet(id, out var entry)) {
+        entry.Value = Conformance.PubQualified.AddOffset(payload.Value * 2);
+        Print(entry.Value);
+    }
+    return 0;
+}

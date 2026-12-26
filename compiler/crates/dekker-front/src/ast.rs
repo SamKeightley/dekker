@@ -230,6 +230,7 @@ impl TypeRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitDecl {
+    pub is_pub: bool,
     pub name: String,
     pub expr: Option<String>,
     pub span: Span,
@@ -237,6 +238,7 @@ pub struct UnitDecl {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConstDecl {
+    pub is_pub: bool,
     pub ty: TypeRef,
     pub name: String,
     pub init: ExprId,
@@ -253,6 +255,7 @@ pub struct EnumVariant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDecl {
     pub attrs: Vec<Attr>,
+    pub is_pub: bool,
     pub name: String,
     pub backing_ty: Option<String>,
     pub variants: Vec<EnumVariant>,
@@ -301,6 +304,7 @@ impl GenericParam {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDecl {
     pub attrs: Vec<Attr>,
+    pub is_pub: bool,
     pub is_wire: bool,
     pub name: String,
     pub generic_params: Vec<GenericParam>,
@@ -319,6 +323,7 @@ pub struct ColumnDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnsDecl {
     pub attrs: Vec<Attr>,
+    pub is_pub: bool,
     pub name: String,
     pub columns: Vec<ColumnDecl>,
     pub span: Span,
@@ -340,6 +345,7 @@ pub struct VariantCaseDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionDecl {
     pub attrs: Vec<Attr>,
+    pub is_pub: bool,
     pub is_variant: bool,
     pub name: String,
     pub generic_params: Vec<GenericParam>,
@@ -363,6 +369,7 @@ pub struct InterfaceMethodSig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceDecl {
     pub attrs: Vec<Attr>,
+    pub is_pub: bool,
     pub name: String,
     pub methods: Vec<InterfaceMethodSig>,
     pub span: Span,
@@ -380,6 +387,7 @@ pub struct ImplementDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineDecl {
     pub attrs: Vec<Attr>,
+    pub is_pub: bool,
     pub name: String,
     pub params: Vec<ParamDecl>,
     pub steps: Vec<StmtId>,
@@ -470,6 +478,7 @@ pub enum FnBody {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnDecl {
     pub attrs: Vec<Attr>,
+    pub is_pub: bool,
     pub ret_ty: TypeRef,
     pub name: String,
     pub type_params: Vec<String>,
@@ -764,4 +773,5 @@ pub struct Module {
     pub pipelines: Vec<PipelineDecl>,
     pub claims: Vec<ClaimDecl>,
     pub arena: AstArena,
+    pub visibility_resolved: bool,
 }
