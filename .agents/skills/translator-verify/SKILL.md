@@ -18,8 +18,9 @@ Prove soundness, algebraic laws, deterministic output, and crash-free error hand
 
 ## Checks
 
-1. **Fail-Closed Soundness & Negative Corpus:**
-   - Run must-reject negative tests (ill-typed inputs, policy/effect/region violations, overflow traps, unprovable obligations, truncated/corrupted binary streams) and confirm every one fails closed with a clean diagnostic.
+1. **Fail-Closed Soundness, Injection & Negative Corpus:**
+   - Run must-reject negative tests (ill-typed inputs, policy/effect/region violations, overflow traps, unprovable obligations, truncated/corrupted binary streams) and confirm every one fails closed with a clean diagnostic—and verify no unimplemented policy/security attribute can emit a false `PROVEN` verdict.
+   - Test multiline/special-character AST strings (descriptions, identifiers, comments, paths) against solver emitters, codegen directives, and doc generators to verify **zero comment/directive/script injection**.
    - Run fuzz or malformed-input corpus tests to confirm **0 panics / ICEs / unbounded allocations**.
 2. **Algebraic Laws (Apply What Matches):**
    - *Codecs/Serializers:* Run round-trip property tests (`decode(encode(x)) == x`) and bit-exact reference oracle comparisons.

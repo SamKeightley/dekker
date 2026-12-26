@@ -29,8 +29,11 @@ Eliminate silent guesswork before writing a single line of code—without heavy 
    - **Compatibility:** Does this alter any wire format, public API, CLI flag, or stored schema?
 3. **Draft a Compact 1-Page Acceptance Spec (<= 35 lines):**
    - **Goal & Non-Goals** (3 bullets max)
+   - **Walking-Skeleton Vertical Slice** (smallest runnable end-to-end slice crossing real layers/boundaries to prove wiring before expanding breadth)
    - **Interfaces / Contracts Touched** (API, CLI, schema, or module boundary)
    - **Executable Acceptance Criteria** (3–6 concrete `Given / When / Then` examples covering happy, boundary, and error paths)
    - **Verification Plan** (tests, PBT/mutation/audit checks)
 4. **Confirm & Hand Off to Execution:**
-   - Wait for a quick user sign-off on the acceptance criteria, then proceed directly to `plan-and-verify` (or `mutation-tdd` for spec-first Red-Green implementation).
+   - Wait for a quick user sign-off on the acceptance criteria.
+   - For Tier 3 features crossing trust boundaries (auth, crypto, PII, external APIs, or agent/MCP integrations), run `threat-model` first.
+   - Proceed directly to `plan-and-verify` (or `mutation-tdd` for spec-first Red-Green implementation).

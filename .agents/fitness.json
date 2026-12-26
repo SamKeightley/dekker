@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0.0",
+  "maxAgentLines": 100,
+  "importRules": [
+    {
+      "name": "smt-solver-no-upward-crate-imports",
+      "fromGlob": "compiler/crates/dekker-smt/src/solver/**",
+      "forbidImportPattern": "use\\s+crate::|crate::"
+    }
+  ],
+  "bannedPatterns": [
+    {
+      "name": "no-unsafe-in-stage0-crates",
+      "glob": "compiler/crates/**/*.rs",
+      "pattern": "^\\s*(?:pub\\s+)?unsafe\\s+(?:fn|impl|trait|\\{)"
+    },
+    {
+      "name": "no-malloc-in-dekker1",
+      "glob": "dekker1/src/**/*.dk",
+      "pattern": "\\bmalloc\\s*\\("
+    }
+  ],
+  "maxFileLines": []
+}

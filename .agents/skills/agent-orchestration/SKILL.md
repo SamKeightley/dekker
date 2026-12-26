@@ -28,10 +28,11 @@ Runs identically whether **1 agent executes sequentially across stages** OR **N 
    - Author executable spec tests + negative/adversarial attack tests against the frozen contract *before* implementation.
 3. **Isolated Slice Execution (1 Sequential Loop OR N Parallel Worktrees):**
    - Each slice implements strictly inside its owned files against the frozen contract, passing `Single → Affected` tests locally.
+   - **Parallel Build-Lock Isolation:** For concurrent workers in compiled workspaces (Cargo, CMake, Gradle, Bazel), either assign each worker a private build directory (e.g., `CARGO_TARGET_DIR=build/wN-target`) OR enforce a **Single-Writer Build Lock** (workers edit owned files and run lightweight format/static hygiene checks while the coordinator executes unified compile/test verification) to prevent lock contention and formatting fixup cycles.
 4. **Fresh-Context Evaluator-Optimizer (Hard Cap `<= 2` Cycles):**
    - An isolated read-only **Verifier** (fresh subagent or fresh session given *only* `git diff`, the contract, and deterministic gates—zero builder confirmation bias) audits correctness, security, and architecture. Stop and escalate to the user if unresolved after 2 cycles.
 5. **Deterministic Gate & Compound:**
-   - Run the full deterministic suite + `sync-docs` + `compound-and-prune` before opening a Draft PR.
+   - Run the full deterministic suite + `sync-docs` + `compound-and-prune` before opening a Draft PR. Keep foundational setup/bootstrap commits cleanly separated from subsequent feature or remediation branches.
 
 ## Frontier Patterns (Use on High-Assurance & Critical Subsystems)
 
