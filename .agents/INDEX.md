@@ -27,6 +27,7 @@
 | [`git-pr-workflow`](./skills/git-pr-workflow/SKILL.md) | Splitting diffs into atomic commits, PR slicing/stacking, & opening Draft PRs. |
 | [`sync-docs`](./skills/sync-docs/SKILL.md) | Same-PR code-to-docs parity, Diátaxis authoring, & doctest/link verification. |
 | [`compound-and-prune`](./skills/compound-and-prune/SKILL.md) | Capturing landmines, graduating rules to linters/fitness functions, & pruning bloat. |
+| [`garbage-collect`](./skills/garbage-collect/SKILL.md) | Periodic entropy sweeps & doc-gardening via `interlinked.py doctor`, retiring expired landmines, & small cleanup PRs. |
 | [`audit-context`](./skills/audit-context/SKILL.md) | Verifying commands, links, canonical examples, `INDEX.md`, & `<100`-line root budget. |
 | [`session-handoff`](./skills/session-handoff/SKILL.md) | Writing a compact gitignored `.agents/handoff.md` before context rot or tool switches. |
 | [`record-decision`](./skills/record-decision/SKILL.md) | Recording concise Architecture Decision Records (ADRs) in `docs/decisions/`. |
