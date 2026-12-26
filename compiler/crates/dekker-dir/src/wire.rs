@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dekker_front::ast::{Attr, EnumDecl, Module, StructDecl};
 use dekker_front::diag::{DiagnosticBag, Span};
 
+use crate::refinement::{resolve_type_aliases, unwrap_alias_type_ref, ResolvedTypeAlias};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireEndian {
     Big,
@@ -70,6 +72,9 @@ pub fn validate_wire_structs(
         enum_map.entry(en.name.as_str()).or_insert(en);
     }
 
+    let mut alias_diags = DiagnosticBag::new();
+    let type_aliases = resolve_type_aliases(module, &mut alias_diags);
+
     let mut validated: BTreeMap<String, WireLayout> = BTreeMap::new();
     let mut failed: BTreeSet<String> = BTreeSet::new();
     let mut visiting: BTreeSet<String> = BTreeSet::new();
@@ -82,6 +87,7 @@ pub fn validate_wire_structs(
             st,
             &struct_map,
             &enum_map,
+            &type_aliases,
             &mut validated,
             &mut failed,
             &mut visiting,
@@ -91,10 +97,12 @@ pub fn validate_wire_structs(
     validated
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_one(
     st: &StructDecl,
     struct_map: &BTreeMap<&str, &StructDecl>,
     enum_map: &BTreeMap<&str, &EnumDecl>,
+    type_aliases: &BTreeMap<String, ResolvedTypeAlias>,
     validated: &mut BTreeMap<String, WireLayout>,
     failed: &mut BTreeSet<String>,
     visiting: &mut BTreeSet<String>,
@@ -143,12 +151,29 @@ fn validate_one(
     let mut max_align: u32 = 1;
 
     for field in &st.fields {
+        let preds =
+            crate::refinement::effective_payload_refinement_predicates(&field.ty, type_aliases);
+        if !preds.is_empty() {
+            diags.error(
+                "DK-E314",
+                "wire",
+                format!(
+                    "`wire struct {}` field `{}` cannot carry refinement predicate `where {}`; decode raw fixed-width scalars and validate untrusted bytes explicitly",
+                    st.name, field.name, preds[0]
+                ),
+                field.span,
+            );
+            ok = false;
+            continue;
+        }
+        let unwrapped_ty = unwrap_alias_type_ref(&field.ty, type_aliases);
         let Some((size, align, kind, nested_is_packed)) = resolve_wire_field(
             &st.name,
             &field.name,
-            &field.ty,
+            &unwrapped_ty,
             struct_map,
             enum_map,
+            type_aliases,
             validated,
             failed,
             visiting,
@@ -328,6 +353,7 @@ fn resolve_wire_field(
     ty: &dekker_front::ast::TypeRef,
     struct_map: &BTreeMap<&str, &StructDecl>,
     enum_map: &BTreeMap<&str, &EnumDecl>,
+    type_aliases: &BTreeMap<String, ResolvedTypeAlias>,
     validated: &mut BTreeMap<String, WireLayout>,
     failed: &mut BTreeSet<String>,
     visiting: &mut BTreeSet<String>,
@@ -529,7 +555,14 @@ fn resolve_wire_field(
             return None;
         }
         let layout = validate_one(
-            nested, struct_map, enum_map, validated, failed, visiting, diags,
+            nested,
+            struct_map,
+            enum_map,
+            type_aliases,
+            validated,
+            failed,
+            visiting,
+            diags,
         )?;
         return Some((
             layout.total_bytes,

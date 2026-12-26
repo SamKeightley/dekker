@@ -2868,37 +2868,48 @@ fn lia_cmp(op: &str, a: Lin, b: Lin) -> Option<LiaForm> {
 
 fn simplify_lia(form: LiaForm) -> LiaForm {
     match form {
-        LiaForm::Not(x) => match simplify_lia(*x) {
-            LiaForm::True => LiaForm::False,
-            LiaForm::False => LiaForm::True,
-            LiaForm::Not(y) => *y,
-            LiaForm::AtomLe(l) => {
-                // not (l <= 0) <=> -l + 1 <= 0
-                match l
-                    .checked_scale(Rat::int(-1))
-                    .and_then(|t| t.checked_add(&Lin::constant(1)))
-                {
-                    Some(t) => LiaForm::AtomLe(t),
-                    None => LiaForm::Not(Box::new(LiaForm::AtomLe(l))),
-                }
+        LiaForm::Not(x) => {
+            if let LiaForm::Not(y) = *x {
+                return simplify_lia(*y);
             }
-            LiaForm::AtomEq(l) => LiaForm::Or(vec![
-                LiaForm::AtomLe(match l.checked_add(&Lin::constant(1)) {
-                    Some(t) => t,
-                    None => return LiaForm::Not(Box::new(LiaForm::AtomEq(l))),
-                }),
-                LiaForm::AtomLe(
+            match simplify_lia(*x) {
+                LiaForm::True => LiaForm::False,
+                LiaForm::False => LiaForm::True,
+                LiaForm::Not(y) => *y,
+                LiaForm::And(xs) => simplify_lia(LiaForm::Or(
+                    xs.into_iter().map(|a| LiaForm::Not(Box::new(a))).collect(),
+                )),
+                LiaForm::Or(xs) => simplify_lia(LiaForm::And(
+                    xs.into_iter().map(|a| LiaForm::Not(Box::new(a))).collect(),
+                )),
+                LiaForm::AtomLe(l) => {
+                    // not (l <= 0) <=> -l + 1 <= 0
                     match l
                         .checked_scale(Rat::int(-1))
                         .and_then(|t| t.checked_add(&Lin::constant(1)))
                     {
+                        Some(t) => LiaForm::AtomLe(t),
+                        None => LiaForm::Not(Box::new(LiaForm::AtomLe(l))),
+                    }
+                }
+                LiaForm::AtomEq(l) => LiaForm::Or(vec![
+                    LiaForm::AtomLe(match l.checked_add(&Lin::constant(1)) {
                         Some(t) => t,
                         None => return LiaForm::Not(Box::new(LiaForm::AtomEq(l))),
-                    },
-                ),
-            ]),
-            other => LiaForm::Not(Box::new(other)),
-        },
+                    }),
+                    LiaForm::AtomLe(
+                        match l
+                            .checked_scale(Rat::int(-1))
+                            .and_then(|t| t.checked_add(&Lin::constant(1)))
+                        {
+                            Some(t) => t,
+                            None => return LiaForm::Not(Box::new(LiaForm::AtomEq(l))),
+                        },
+                    ),
+                ]),
+                other => LiaForm::Not(Box::new(other)),
+            }
+        }
         LiaForm::And(xs) => {
             let mut out = Vec::new();
             for x in xs {

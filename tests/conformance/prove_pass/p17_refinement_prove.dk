@@ -1,0 +1,53 @@
+namespace Conformance.P17RefinementProve;
+
+pub type NonZeroU64 = u64 where self != 0;
+type Percent = u32 where self <= 100;
+type PositivePercent = NonZeroU64 where self <= 100;
+
+const NonZeroU64 DefaultDiv = 8;
+
+u64 SafeDiv(u64 a, NonZeroU64 b) {
+    return a / b;
+}
+
+u32 CheckedIdx(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+
+u64 GuardedDiv(u64 x, u64 y) {
+    if (y == 0) {
+        return 0;
+    }
+    return SafeDiv(x, y);
+}
+
+u32 GuardedIdx(u32 n, u32 i) {
+    if (i < n) {
+        return CheckedIdx(n, i);
+    }
+    return 0;
+}
+
+NonZeroU64 NextPositive(u64 x) {
+    if (x < 1000) {
+        return x + 1;
+    }
+    return DefaultDiv;
+}
+
+u8 PercentToByte(Percent p) {
+    return p.ProvenTo<u8>();
+}
+
+PositivePercent MakeMid() {
+    PositivePercent p = 50;
+    return p;
+}
+
+void Main() {
+    Print(GuardedDiv(100, 4));
+    Print(GuardedIdx(10, 3));
+    Print(NextPositive(9));
+    Print(PercentToByte(75));
+    Print(MakeMid());
+}

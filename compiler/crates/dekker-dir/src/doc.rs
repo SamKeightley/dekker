@@ -241,6 +241,9 @@ fn bind_item_docs(module: &Module, blocks: &[DocBlock]) -> BTreeMap<u32, String>
     for u in &module.units {
         item_starts.push(u.span.start);
     }
+    for ta in &module.type_aliases {
+        item_starts.push(decl_start_offset(&ta.attrs, ta.span.start));
+    }
     for en in &module.enums {
         item_starts.push(decl_start_offset(&en.attrs, en.span.start));
     }
@@ -517,8 +520,9 @@ fn render_module_docs(
         sidebar.push_str("</ul>");
     }
 
-    // 2. Types (Enums, Structs, Columns, Interfaces)
-    let has_types = !module.enums.is_empty()
+    // 2. Types (Refinement Type Aliases, Enums, Structs, Columns, Interfaces)
+    let has_types = !module.type_aliases.is_empty()
+        || !module.enums.is_empty()
         || !module.structs.is_empty()
         || !module.columns.is_empty()
         || !module.interfaces.is_empty();
@@ -526,6 +530,45 @@ fn render_module_docs(
         md.push_str("### Types & Schemas\n\n");
         html.push_str("  <h3>Types &amp; Schemas</h3>\n");
         sidebar.push_str("  <div class=\"nav-group\">Types</div><ul>");
+
+        for ta in &module.type_aliases {
+            let start = decl_start_offset(&ta.attrs, ta.span.start);
+            let doc = item_docs.get(&start).map(String::as_str).unwrap_or("");
+            let anchor = format!("{}-type-{}", ns_slug, slugify(&ta.name));
+            let _ = write!(
+                sidebar,
+                "<li><a href=\"#{}\">{}</a></li>",
+                anchor,
+                html_escape(&ta.name)
+            );
+            search.push(SearchEntry {
+                name: ta.name.clone(),
+                kind: "type",
+                namespace: ns.clone(),
+                anchor: anchor.clone(),
+                summary: search_blurb(doc),
+            });
+            let rhs = ta.base_ty.format_dekker();
+            let _ = writeln!(md, "#### `type {} = {}`\n", ta.name, rhs);
+            if !doc.is_empty() {
+                let _ = writeln!(md, "{}\n", doc);
+            }
+            let _ = writeln!(
+                html,
+                "  <article class=\"card\" id=\"{}\"><div class=\"card-head\"><span class=\"kw\">type</span> <code class=\"sym\">{} = {}</code></div>",
+                anchor,
+                html_escape(&ta.name),
+                html_escape(&rhs)
+            );
+            if !doc.is_empty() {
+                let _ = writeln!(
+                    html,
+                    "    <div class=\"doc-prose\">{}</div>",
+                    render_doc_html(doc, &anchor, &links)
+                );
+            }
+            html.push_str("  </article>\n");
+        }
 
         for en in &module.enums {
             let start = decl_start_offset(&en.attrs, en.span.start);
@@ -1086,6 +1129,9 @@ fn build_link_index(ns_slug: &str, module: &Module, dir: &DirModule) -> LinkInde
     let mut links = LinkIndex::default();
     for r in &dir.regions {
         links.insert(&r.name, format!("{}-region-{}", ns_slug, slugify(&r.name)));
+    }
+    for ta in &module.type_aliases {
+        links.insert(&ta.name, format!("{}-type-{}", ns_slug, slugify(&ta.name)));
     }
     for en in &module.enums {
         links.insert(&en.name, format!("{}-enum-{}", ns_slug, slugify(&en.name)));

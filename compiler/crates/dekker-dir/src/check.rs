@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::comptime::{
     evaluate_expr_scoped_typed, evaluate_module_constants, value_fits_type, ConstValue,
 };
+use crate::refinement::{
+    resolve_type_aliases, unwrap_alias_type_ref, validate_all_refinements, ResolvedTypeAlias,
+};
 use dekker_front::ast::{
     AssignOp, BinaryOp, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, LambdaParam, Module,
     ParamMode, PatternKind, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
@@ -254,6 +257,7 @@ struct Checker<'a> {
     module: &'a Module,
     diags: &'a mut DiagnosticBag,
     units: BTreeMap<String, UnitDim>,
+    type_aliases: BTreeMap<String, ResolvedTypeAlias>,
     enums: BTreeSet<String>,
     structs: BTreeMap<String, BTreeMap<String, Ty>>,
     wire_structs: BTreeSet<String>,
@@ -318,6 +322,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         module,
         diags,
         units: BTreeMap::new(),
+        type_aliases: BTreeMap::new(),
         enums: BTreeSet::new(),
         structs: BTreeMap::new(),
         wire_structs: BTreeSet::new(),
@@ -334,10 +339,12 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         resolved_struct_lits: BTreeMap::new(),
     };
     cx.collect_decls();
+    cx.check_type_aliases();
     cx.check_module_constants();
     cx.check_implements();
     cx.check_functions();
     cx.check_pipelines();
+    validate_all_refinements(cx.module, &cx.type_aliases, cx.diags);
     ComptimeInfo {
         const_values: cx.const_values,
         branches: cx.comptime_branches,
@@ -401,7 +408,8 @@ impl<'a> Checker<'a> {
                 );
             }
             if let Some(value) = self.const_values.get(&decl.name).copied() {
-                if !value_fits_type(value, &decl.ty) {
+                let unwrapped = unwrap_alias_type_ref(&decl.ty, &self.type_aliases);
+                if !value_fits_type(value, &unwrapped) {
                     self.err(
                         "DK-E303",
                         format!(
@@ -653,6 +661,7 @@ impl<'a> Checker<'a> {
 
     fn collect_decls(&mut self) {
         self.collect_units();
+        self.type_aliases = resolve_type_aliases(self.module, self.diags);
 
         for en in &self.module.enums {
             if !self.enums.insert(en.name.clone()) {
@@ -885,12 +894,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_type_aliases(&mut self) {
+        let empty = BTreeSet::new();
+        for decl in &self.module.type_aliases {
+            self.check_unknown_type(&decl.base_ty, &empty);
+        }
+    }
+
     fn resolve_type(&mut self, ty: &TypeRef) -> Ty {
-        let mut base = self.resolve_named_type(ty);
-        if ty.optional {
+        let unwrapped = unwrap_alias_type_ref(ty, &self.type_aliases);
+        let mut base = self.resolve_named_type(&unwrapped);
+        if unwrapped.optional {
             base = Ty::Optional(Box::new(base));
         }
-        if let Some(err) = &ty.error_ty {
+        if let Some(err) = &unwrapped.error_ty {
             let err_ty = self.resolve_type(err);
             base = Ty::Result {
                 ok: Box::new(base),
@@ -984,15 +1001,22 @@ impl<'a> Checker<'a> {
             "Text" => Ty::Text,
             "Arena" => Ty::Arena,
             "TextId" => Ty::TextId,
-            "Id" => Ty::Id {
-                region: ty.unit.clone().unwrap_or_default(),
-            },
-            "OwnedId" => Ty::Id {
-                region: ty.unit.clone().unwrap_or_default(),
-            },
-            "SliceRange" => Ty::SliceRange {
-                region: ty.unit.clone().unwrap_or_default().trim().to_string(),
-            },
+            "Id" | "OwnedId" => {
+                let raw_r = ty.unit.as_deref().unwrap_or("").trim();
+                let resolved_r = self
+                    .type_aliases
+                    .get(raw_r)
+                    .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
+                Ty::Id { region: resolved_r }
+            }
+            "SliceRange" => {
+                let raw_r = ty.unit.as_deref().unwrap_or("").trim();
+                let resolved_r = self
+                    .type_aliases
+                    .get(raw_r)
+                    .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
+                Ty::SliceRange { region: resolved_r }
+            }
             "fn" => {
                 if let Some((param_strs, ret_str)) = ty.split_fn_sig() {
                     let params = param_strs
@@ -1068,6 +1092,7 @@ impl<'a> Checker<'a> {
             }
         }
         let known = is_builtin_type_name(name)
+            || self.type_aliases.contains_key(name)
             || self.enums.contains(name)
             || self.structs.contains_key(name)
             || self.regions.contains_key(name)
@@ -1084,7 +1109,11 @@ impl<'a> Checker<'a> {
         }
         if matches!(name, "Id" | "OwnedId" | "SliceRange") {
             if let Some(region) = &ty.unit {
-                if !self.regions.contains_key(region) && !type_params.contains(region) {
+                let resolved = self
+                    .type_aliases
+                    .get(region.trim())
+                    .map_or(region.trim(), |a| a.base_ty.name.as_str());
+                if !self.regions.contains_key(resolved) && !type_params.contains(resolved) {
                     self.err_fix(
                         "DK-E301",
                         format!("unknown region `{region}` in `{name}<{region}>`"),
@@ -1908,9 +1937,10 @@ impl<'a> Checker<'a> {
         let types = self.constant_type_env(ctx);
         let evaluated =
             evaluate_expr_scoped_typed(self.module, init, &env, &types, &shadowed, Some(&ty));
+        let unwrapped_ty = unwrap_alias_type_ref(&ty, &self.type_aliases);
         let value = match evaluated {
-            Ok(value) if value_fits_type(value, &ty) => {
-                self.local_const_values.insert(sid, (value, ty.clone()));
+            Ok(value) if value_fits_type(value, &unwrapped_ty) => {
+                self.local_const_values.insert(sid, (value, unwrapped_ty));
                 Some(value)
             }
             Ok(_) => {
@@ -2251,6 +2281,7 @@ impl<'a> Checker<'a> {
                     name: target_name.clone(),
                     unit: None,
                     optional: false,
+                    refinement: None,
                     error_ty: None,
                     span,
                 });
@@ -2915,7 +2946,12 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Ty {
         let name = match ty_name {
-            Some(sym) => self.module.arena.text.resolve(sym).to_string(),
+            Some(sym) => {
+                let raw = self.module.arena.text.resolve(sym);
+                self.type_aliases
+                    .get(raw)
+                    .map_or_else(|| raw.to_string(), |a| a.base_ty.name.clone())
+            }
             None => match expected {
                 Some(Ty::Struct(sname)) => sname.clone(),
                 Some(Ty::Optional(inner)) => match inner.as_ref() {
@@ -4300,6 +4336,7 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
         name,
         unit: None,
         optional: false,
+        refinement: None,
         error_ty: None,
         span,
     };
@@ -4315,6 +4352,7 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
             name: format!("f{bits}"),
             unit: (!unit.is_dimensionless()).then(|| unit.display()),
             optional: false,
+            refinement: None,
             error_ty: None,
             span,
         }),
@@ -4331,6 +4369,7 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
             name: "f32".into(),
             unit: (!unit.is_dimensionless()).then(|| unit.display()),
             optional: false,
+            refinement: None,
             error_ty: None,
             span,
         }),
@@ -4361,6 +4400,7 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
                 name: "fn".to_string(),
                 unit: Some(format!("({}) -> {}", p_strs.join(", "), r_str)),
                 optional: false,
+                refinement: None,
                 error_ty: None,
                 span,
             })
@@ -4370,58 +4410,15 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
 }
 
 fn parse_fn_type_piece(raw: &str, span: Span) -> TypeRef {
+    if let Some(parsed) = dekker_front::parser::parse_standalone_type(raw, span) {
+        return parsed;
+    }
     let s = raw.trim();
-    if let Some(sig) = s.strip_prefix("fn") {
-        let sig = sig.trim();
-        if sig.starts_with('(') {
-            return TypeRef {
-                name: "fn".to_string(),
-                unit: Some(sig.to_string()),
-                optional: false,
-                error_ty: None,
-                span,
-            };
-        }
-    }
-    let mut depth: u32 = 0;
-    let mut bang_pos = None;
-    for (idx, ch) in s.char_indices() {
-        match ch {
-            '<' | '(' => depth += 1,
-            '>' | ')' => depth = depth.saturating_sub(1),
-            '!' if depth == 0 => {
-                bang_pos = Some(idx);
-                break;
-            }
-            _ => {}
-        }
-    }
-    if let Some(pos) = bang_pos {
-        let mut base = parse_fn_type_piece(&s[..pos], span);
-        base.error_ty = Some(Box::new(parse_fn_type_piece(&s[pos + 1..], span)));
-        return base;
-    }
-    let (body, optional) = match s.strip_suffix('?') {
-        Some(rest) => (rest.trim(), true),
-        None => (s, false),
-    };
-    if let Some(open) = body.find('<') {
-        if let Some(close) = body.rfind('>') {
-            if close > open {
-                return TypeRef {
-                    name: body[..open].trim().to_string(),
-                    unit: Some(body[open + 1..close].trim().to_string()),
-                    optional,
-                    error_ty: None,
-                    span,
-                };
-            }
-        }
-    }
     TypeRef {
-        name: body.to_string(),
+        name: s.to_string(),
         unit: None,
-        optional,
+        optional: false,
+        refinement: None,
         error_ty: None,
         span,
     }
@@ -4437,6 +4434,7 @@ fn type_ref_from_ty(ty: &Ty) -> Option<TypeRef> {
         name,
         unit: None,
         optional: false,
+        refinement: None,
         error_ty: None,
         span: Span::default(),
     })

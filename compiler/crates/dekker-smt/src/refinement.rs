@@ -1,0 +1,1530 @@
+#![forbid(unsafe_code)]
+
+//! Lowering of dependent refinement types (`type NonZeroU64 = u64 where self != 0;`
+//! and inline `u32 where self < cap`) into fail-closed `QF_LIA` SMT-LIB2 proof
+//! obligations.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+use dekker_dir::comptime::ConstValue;
+use dekker_dir::refinement::{
+    effective_payload_refinement_predicates, effective_refinement_predicates, unwrap_alias_type_ref,
+};
+use dekker_dir::DirModule;
+use dekker_front::ast::{AstArena, BinaryOp, Expr, ExprId, FnDecl, ParamMode, TypeRef, UnaryOp};
+use dekker_front::diag::{DiagnosticBag, Span};
+use dekker_front::parser::{parse_standalone_expr, parse_standalone_type};
+
+use crate::{
+    integer_literal, integer_range, push_obligation, sanitize_smt_comment, smt_integer,
+    solve_or_builtin, ProofObligation, ProofStatus, SolverCtx, VerifyMode,
+};
+
+#[derive(Debug, Clone)]
+pub(crate) struct RefinementPremise {
+    pub smt: String,
+    pub vars: BTreeSet<String>,
+}
+
+/// Active path-sensitive refinement environment for a single function body.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RefinementEnv {
+    /// Logical premises currently guaranteed to hold (`QF_LIA` assertions).
+    pub premises: Vec<RefinementPremise>,
+    /// Declared refinement `TypeRef` per local variable / parameter (preserving `?` / `! E`).
+    pub var_declared_tys: BTreeMap<String, TypeRef>,
+    /// Underlying scalar type name (`u8`..`u64`, `i8`..`i64`, `bool`) per variable.
+    pub var_scalar_types: BTreeMap<String, String>,
+    /// Underlying integer/bool sort of each SMT variable (`true` = Bool, `false` = Int).
+    pub var_is_bool: BTreeMap<String, bool>,
+    /// Declared `fn(...) -> R` type per local/param for indirect call refinement checking.
+    pub var_fn_types: BTreeMap<String, TypeRef>,
+}
+
+impl RefinementEnv {
+    pub fn record_var_type(&mut self, name: &str, ty: &TypeRef, dir: &DirModule) {
+        self.var_declared_tys.insert(name.to_string(), ty.clone());
+        let base = unwrap_alias_type_ref(ty, &dir.type_aliases);
+        if !base.optional && base.error_ty.is_none() {
+            if base.name == "bool" {
+                self.var_scalar_types
+                    .insert(name.to_string(), "bool".to_string());
+                self.var_is_bool.insert(name.to_string(), true);
+                self.var_fn_types.remove(name);
+            } else if integer_range(&base.name).is_some() {
+                self.var_scalar_types
+                    .insert(name.to_string(), base.name.clone());
+                self.var_is_bool.insert(name.to_string(), false);
+                self.var_fn_types.remove(name);
+            } else if base.name == "fn" {
+                self.var_scalar_types.remove(name);
+                self.var_is_bool.remove(name);
+                self.var_fn_types.insert(name.to_string(), base);
+            } else {
+                self.var_scalar_types.remove(name);
+                self.var_is_bool.remove(name);
+                self.var_fn_types.remove(name);
+            }
+        } else {
+            self.var_scalar_types.remove(name);
+            self.var_is_bool.remove(name);
+            self.var_fn_types.remove(name);
+        }
+    }
+
+    pub fn record_inferred_type(&mut self, name: &str, ty_name: &str) {
+        if ty_name == "bool" {
+            self.var_scalar_types
+                .insert(name.to_string(), "bool".to_string());
+            self.var_is_bool.insert(name.to_string(), true);
+        } else if integer_range(ty_name).is_some() {
+            self.var_scalar_types
+                .insert(name.to_string(), ty_name.to_string());
+            self.var_is_bool.insert(name.to_string(), false);
+        } else {
+            self.var_scalar_types.remove(name);
+            self.var_is_bool.remove(name);
+        }
+    }
+
+    pub fn assume_predicate_for_var(&mut self, var_name: &str, pred: &str, dir: &DirModule) {
+        let mut subst = BTreeMap::new();
+        subst.insert("self".to_string(), smt_var_name(var_name));
+        let mut vars = BTreeSet::new();
+        vars.insert(var_name.to_string());
+        if let Some(smt) = lower_predicate_str(
+            pred,
+            dir,
+            &subst,
+            &self.var_scalar_types,
+            &self.var_is_bool,
+            &mut vars,
+        ) {
+            self.premises.push(RefinementPremise { smt, vars });
+        }
+    }
+
+    /// Assumes a callee's return-type refinement predicates onto `var_name`,
+    /// simultaneously substituting the callee's parameter names with the lowered
+    /// call arguments (or fresh unconstrained variables so caller locals are never captured).
+    pub fn assume_callee_return_refinements(
+        &mut self,
+        var_name: &str,
+        callee_fn: &FnDecl,
+        args: &[ExprId],
+        arena: &AstArena,
+        dir: &DirModule,
+    ) {
+        let preds = effective_refinement_predicates(&callee_fn.ret_ty, &dir.type_aliases);
+        if preds.is_empty() {
+            return;
+        }
+        let mut base_subst = BTreeMap::new();
+        let mut base_vars = BTreeSet::new();
+        base_subst.insert("self".to_string(), smt_var_name(var_name));
+        base_vars.insert(var_name.to_string());
+
+        let empty = BTreeMap::new();
+        for (j, p) in callee_fn.params.iter().enumerate() {
+            let p_is_bool = unwrap_alias_type_ref(&p.ty, &dir.type_aliases).name == "bool";
+            let lowered = args.get(j).and_then(|&arg_id| {
+                let mut vs = BTreeSet::new();
+                let s = if p_is_bool {
+                    lower_bool_expr(
+                        arg_id,
+                        arena,
+                        dir,
+                        &empty,
+                        &self.var_scalar_types,
+                        &self.var_is_bool,
+                        &mut vs,
+                    )
+                } else {
+                    lower_int_expr(arg_id, arena, dir, &empty, &self.var_scalar_types, &mut vs)
+                };
+                s.map(|expr_s| (expr_s, vs))
+            });
+            if let Some((s, vs)) = lowered {
+                base_subst.insert(p.name.clone(), s);
+                base_vars.extend(vs);
+            } else {
+                // Bind to a fresh unmentioned symbol so a caller local with the same
+                // name as the callee parameter is NEVER captured.
+                let fresh = format!("__dk_ret_arg_{j}");
+                base_subst.insert(p.name.clone(), smt_var_name(&fresh));
+                base_vars.insert(fresh);
+            }
+        }
+
+        for pred in &preds {
+            let mut vars = base_vars.clone();
+            if let Some(smt) = lower_predicate_str(
+                pred,
+                dir,
+                &base_subst,
+                &self.var_scalar_types,
+                &self.var_is_bool,
+                &mut vars,
+            ) {
+                self.premises.push(RefinementPremise { smt, vars });
+            }
+        }
+    }
+
+    pub fn assume_cond_expr(
+        &mut self,
+        cond: ExprId,
+        truth: bool,
+        arena: &AstArena,
+        dir: &DirModule,
+    ) {
+        let empty = BTreeMap::new();
+        let mut vars = BTreeSet::new();
+        if let Some(smt) = lower_bool_expr(
+            cond,
+            arena,
+            dir,
+            &empty,
+            &self.var_scalar_types,
+            &self.var_is_bool,
+            &mut vars,
+        ) {
+            let final_smt = if truth { smt } else { format!("(not {smt})") };
+            self.premises.push(RefinementPremise {
+                smt: final_smt,
+                vars,
+            });
+        }
+    }
+
+    pub fn assume_var_eq_expr(
+        &mut self,
+        var_name: &str,
+        init: ExprId,
+        arena: &AstArena,
+        dir: &DirModule,
+    ) {
+        let empty = BTreeMap::new();
+        let mut vars = BTreeSet::new();
+        let Some(&is_bool) = self.var_is_bool.get(var_name) else {
+            return;
+        };
+        let rhs = if is_bool {
+            lower_bool_expr(
+                init,
+                arena,
+                dir,
+                &empty,
+                &self.var_scalar_types,
+                &self.var_is_bool,
+                &mut vars,
+            )
+        } else {
+            lower_int_expr(init, arena, dir, &empty, &self.var_scalar_types, &mut vars)
+        };
+        if let Some(rhs_smt) = rhs {
+            if !vars.contains(var_name) {
+                vars.insert(var_name.to_string());
+                self.premises.push(RefinementPremise {
+                    smt: format!("(= {} {})", smt_var_name(var_name), rhs_smt),
+                    vars,
+                });
+            }
+        }
+    }
+
+    pub fn invalidate_var(&mut self, name: &str) {
+        self.premises.retain(|p| !p.vars.contains(name));
+    }
+
+    pub fn invalidate_vars(&mut self, names: &BTreeSet<String>) {
+        self.premises
+            .retain(|p| !p.vars.iter().any(|v| names.contains(v)));
+    }
+
+    pub fn clear_premises(&mut self) {
+        self.premises.clear();
+    }
+
+    pub fn forget_var(&mut self, name: &str) {
+        self.invalidate_var(name);
+        self.var_declared_tys.remove(name);
+        self.var_scalar_types.remove(name);
+        self.var_is_bool.remove(name);
+        self.var_fn_types.remove(name);
+    }
+}
+
+/// Extracts simple constant integer bounds from a refinement predicate (e.g.,
+/// `self != 0` on unsigned -> `(1, MAX)`, `self <= 100` -> `(MIN, 100)`) so
+/// existing `ProvenTo<T>()` range checks also benefit from refined parameters.
+pub(crate) fn extract_refinement_bounds(
+    pred: &str,
+    base_ty: &str,
+    dir: &DirModule,
+) -> Option<(i128, i128)> {
+    let (type_lo, type_hi) = integer_range(base_ty)?;
+    let mut diags = DiagnosticBag::new();
+    let (arena, root) = parse_standalone_expr(pred, &mut diags)?;
+    if diags.has_errors() {
+        return None;
+    }
+    let mut lo = type_lo;
+    let mut hi = type_hi;
+    collect_self_bounds(root, &arena, dir, type_lo, type_hi, &mut lo, &mut hi);
+    if lo != type_lo || hi != type_hi {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+fn collect_self_bounds(
+    id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    type_lo: i128,
+    type_hi: i128,
+    lo: &mut i128,
+    hi: &mut i128,
+) {
+    match arena.expr(id) {
+        Expr::Grouped(inner) => {
+            collect_self_bounds(*inner, arena, dir, type_lo, type_hi, lo, hi);
+        }
+        Expr::Binary {
+            op: BinaryOp::And,
+            lhs,
+            rhs,
+        } => {
+            collect_self_bounds(*lhs, arena, dir, type_lo, type_hi, lo, hi);
+            collect_self_bounds(*rhs, arena, dir, type_lo, type_hi, lo, hi);
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let lhs_is_self = matches!(
+                arena.expr(*lhs),
+                Expr::Ident(sym) if arena.text.resolve(*sym) == "self"
+            );
+            let rhs_is_self = matches!(
+                arena.expr(*rhs),
+                Expr::Ident(sym) if arena.text.resolve(*sym) == "self"
+            );
+            if lhs_is_self {
+                if let Some(n) = const_int_value(*rhs, arena, dir) {
+                    apply_bound(*op, n, type_lo, type_hi, lo, hi);
+                }
+            } else if rhs_is_self {
+                if let Some(n) = const_int_value(*lhs, arena, dir) {
+                    let flipped = match op {
+                        BinaryOp::Lt => BinaryOp::Gt,
+                        BinaryOp::Le => BinaryOp::Ge,
+                        BinaryOp::Gt => BinaryOp::Lt,
+                        BinaryOp::Ge => BinaryOp::Le,
+                        other => *other,
+                    };
+                    apply_bound(flipped, n, type_lo, type_hi, lo, hi);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_bound(op: BinaryOp, n: i128, type_lo: i128, type_hi: i128, lo: &mut i128, hi: &mut i128) {
+    match op {
+        BinaryOp::Lt => {
+            if let Some(v) = n.checked_sub(1) {
+                *hi = (*hi).min(v);
+            }
+        }
+        BinaryOp::Le => *hi = (*hi).min(n),
+        BinaryOp::Gt => {
+            if let Some(v) = n.checked_add(1) {
+                *lo = (*lo).max(v);
+            }
+        }
+        BinaryOp::Ge => *lo = (*lo).max(n),
+        BinaryOp::Eq => {
+            *lo = (*lo).max(n);
+            *hi = (*hi).min(n);
+        }
+        BinaryOp::Ne => {
+            if n == type_lo {
+                if let Some(v) = n.checked_add(1) {
+                    *lo = (*lo).max(v);
+                }
+            } else if n == type_hi {
+                if let Some(v) = n.checked_sub(1) {
+                    *hi = (*hi).min(v);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn const_int_value(id: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128> {
+    if let Some(v) = integer_literal(id, arena) {
+        return Some(v);
+    }
+    match arena.expr(id) {
+        Expr::Ident(sym) => match dir.const_values.get(arena.text.resolve(*sym)) {
+            Some(ConstValue::Int(n)) => Some(*n),
+            _ => None,
+        },
+        Expr::Field { base, field } => {
+            if let Expr::Ident(bsym) = arena.expr(*base) {
+                let bname = arena.text.resolve(*bsym);
+                let fname = arena.text.resolve(*field);
+                let (lo, hi) = integer_range(bname)?;
+                match fname {
+                    "MinValue" => Some(lo),
+                    "MaxValue" => Some(hi),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Unwraps `Expr::Grouped` layers around an expression.
+pub(crate) fn unwrap_grouped(mut id: ExprId, arena: &AstArena) -> ExprId {
+    while let Expr::Grouped(inner) = arena.expr(id) {
+        id = *inner;
+    }
+    id
+}
+
+/// Verifies a list of refinement predicates for an expression value under a
+/// simultaneous substitution (`self -> val_smt`, plus any dependent bindings).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_refinement_predicates(
+    subject: &str,
+    kind: &str,
+    context_label: &str,
+    preds: &[String],
+    subst: &BTreeMap<String, String>,
+    subst_vars: &BTreeSet<String>,
+    env: &RefinementEnv,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    for pred in preds {
+        let mut mentioned_vars: BTreeSet<String> = subst_vars.clone();
+        let goal_smt = lower_predicate_str(
+            pred,
+            dir,
+            subst,
+            &env.var_scalar_types,
+            &env.var_is_bool,
+            &mut mentioned_vars,
+        );
+
+        let mut smt2 = String::new();
+        let _ = writeln!(
+            smt2,
+            "; Dekker Refinement VC ({}) in `{}`: {} satisfies `where {}`",
+            sanitize_smt_comment(kind),
+            sanitize_smt_comment(subject),
+            sanitize_smt_comment(context_label),
+            sanitize_smt_comment(pred)
+        );
+        smt2.push_str("(set-logic QF_LIA)\n");
+
+        let mut all_vars = mentioned_vars;
+        for p in &env.premises {
+            all_vars.extend(p.vars.iter().cloned());
+        }
+
+        for v in &all_vars {
+            let is_bool = env.var_is_bool.get(v).copied().unwrap_or(false);
+            let sort = if is_bool { "Bool" } else { "Int" };
+            let _ = writeln!(smt2, "(declare-const {} {})", smt_var_name(v), sort);
+        }
+
+        for v in &all_vars {
+            if let Some(ty_name) = env.var_scalar_types.get(v) {
+                if let Some((lo, hi)) = integer_range(ty_name) {
+                    let sv = smt_var_name(v);
+                    let _ = writeln!(
+                        smt2,
+                        "(assert (and (>= {} {}) (<= {} {}))) ; domain of `{}: {}`",
+                        sv,
+                        smt_integer(lo),
+                        sv,
+                        smt_integer(hi),
+                        sanitize_smt_comment(v),
+                        sanitize_smt_comment(ty_name)
+                    );
+                }
+            }
+        }
+
+        for p in &env.premises {
+            let _ = writeln!(smt2, "(assert {})", p.smt);
+        }
+
+        if let Some(goal) = goal_smt {
+            let _ = writeln!(smt2, "(assert (not {})) ; negated refinement", goal);
+        } else {
+            smt2.push_str("(assert true) ; fail-closed: unlowerable refinement expression\n");
+        }
+        smt2.push_str("(check-sat)\n");
+
+        let (raw_status, solver_name, raw_cex) = solve_or_builtin(&smt2, false, solver, || {
+            format!(
+                "cannot prove {} satisfies refinement `where {}`",
+                context_label, pred
+            )
+        });
+        let (status, cex) = if mode == VerifyMode::Dev && raw_status != ProofStatus::Proven {
+            (ProofStatus::CheckedTrap, raw_cex)
+        } else {
+            (raw_status, raw_cex)
+        };
+        push_obligation(
+            obligations,
+            subject.to_string(),
+            kind.to_string(),
+            format!("{} satisfies `where {}`", context_label, pred),
+            smt2,
+            status,
+            solver_name,
+            cex,
+        );
+    }
+}
+
+/// Checks a value expression against a target `TypeRef`, properly handling
+/// optional (`T?` skips `none`) and fallible (`T ! E` skips `err`, checks `ok inner`)
+/// wrappers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_typed_value_refinements(
+    subject: &str,
+    kind: &str,
+    label: &str,
+    target_ty: &TypeRef,
+    val_expr: ExprId,
+    arena: &AstArena,
+    env: &RefinementEnv,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let preds = effective_payload_refinement_predicates(target_ty, &dir.type_aliases);
+    if preds.is_empty() {
+        return;
+    }
+    let base = unwrap_alias_type_ref(target_ty, &dir.type_aliases);
+    let unwrapped_expr = unwrap_grouped(val_expr, arena);
+
+    if base.error_ty.is_some() {
+        match arena.expr(unwrapped_expr) {
+            Expr::ErrVal(_) => return,
+            Expr::OkVal(Some(inner)) => {
+                check_value_refinements(
+                    subject,
+                    kind,
+                    label,
+                    &preds,
+                    *inner,
+                    base.name == "bool",
+                    arena,
+                    env,
+                    dir,
+                    solver,
+                    mode,
+                    obligations,
+                );
+            }
+            Expr::Ident(sym) => {
+                // Passing an already-verified variable of the same Result type is allowed if its
+                // declared type carries the exact same predicates; otherwise fail closed.
+                let name = arena.text.resolve(*sym);
+                if env.var_declared_tys.get(name).is_some_and(|vty| {
+                    effective_payload_refinement_predicates(vty, &dir.type_aliases) == preds
+                }) {
+                    return;
+                }
+                emit_unlowerable_refinement(
+                    subject,
+                    kind,
+                    label,
+                    &preds,
+                    solver,
+                    mode,
+                    obligations,
+                );
+            }
+            _ => {
+                emit_unlowerable_refinement(
+                    subject,
+                    kind,
+                    label,
+                    &preds,
+                    solver,
+                    mode,
+                    obligations,
+                );
+            }
+        }
+        return;
+    }
+
+    if base.optional {
+        match arena.expr(unwrapped_expr) {
+            Expr::NoneLit => return,
+            Expr::Ident(sym) => {
+                let name = arena.text.resolve(*sym);
+                // If `name` is an optional local/param of the same refined optional type, allow;
+                // if `name` is a direct scalar being implicitly wrapped as `some`, check its value.
+                if let Some(vty) = env.var_declared_tys.get(name) {
+                    let vbase = unwrap_alias_type_ref(vty, &dir.type_aliases);
+                    if vbase.optional {
+                        if effective_payload_refinement_predicates(vty, &dir.type_aliases) == preds
+                        {
+                            return;
+                        }
+                        emit_unlowerable_refinement(
+                            subject,
+                            kind,
+                            label,
+                            &preds,
+                            solver,
+                            mode,
+                            obligations,
+                        );
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    check_value_refinements(
+        subject,
+        kind,
+        label,
+        &preds,
+        unwrapped_expr,
+        base.name == "bool",
+        arena,
+        env,
+        dir,
+        solver,
+        mode,
+        obligations,
+    );
+}
+
+/// Checks refinement obligations on a call `Callee(arg0, arg1, ...)` for every
+/// refined parameter of `callee_fn`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_call_arg_refinements(
+    subject: &str,
+    callee_name: &str,
+    callee_fn: &FnDecl,
+    args: &[ExprId],
+    arena: &AstArena,
+    env: &RefinementEnv,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let mut arg_smts: Vec<Option<(String, BTreeSet<String>)>> = Vec::with_capacity(args.len());
+    for (idx, &arg_id) in args.iter().enumerate() {
+        let param_base = callee_fn
+            .params
+            .get(idx)
+            .map(|p| unwrap_alias_type_ref(&p.ty, &dir.type_aliases));
+        let param_is_bool = param_base.as_ref().is_some_and(|b| b.name == "bool");
+        let is_wrapped = param_base
+            .as_ref()
+            .is_some_and(|b| b.optional || b.error_ty.is_some());
+        if is_wrapped {
+            arg_smts.push(None);
+            continue;
+        }
+        let mut vars = BTreeSet::new();
+        let empty = BTreeMap::new();
+        let lowered = if param_is_bool {
+            lower_bool_expr(
+                arg_id,
+                arena,
+                dir,
+                &empty,
+                &env.var_scalar_types,
+                &env.var_is_bool,
+                &mut vars,
+            )
+        } else {
+            lower_int_expr(arg_id, arena, dir, &empty, &env.var_scalar_types, &mut vars)
+        };
+        arg_smts.push(lowered.map(|s| (s, vars)));
+    }
+
+    for (idx, param) in callee_fn.params.iter().enumerate() {
+        if matches!(param.mode, ParamMode::Out) {
+            continue;
+        }
+        let base = unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+        let label = format!("call `{callee_name}` argument `{}`", param.name);
+        if base.optional || base.error_ty.is_some() {
+            if let Some(&arg_id) = args.get(idx) {
+                check_typed_value_refinements(
+                    subject,
+                    "refinement_arg",
+                    &label,
+                    &param.ty,
+                    arg_id,
+                    arena,
+                    env,
+                    dir,
+                    solver,
+                    mode,
+                    obligations,
+                );
+            }
+            continue;
+        }
+        let preds = effective_refinement_predicates(&param.ty, &dir.type_aliases);
+        if preds.is_empty() {
+            continue;
+        }
+        let mut subst = BTreeMap::new();
+        let mut subst_vars = BTreeSet::new();
+        let mut all_ok = true;
+        if let Some(Some((s, vs))) = arg_smts.get(idx) {
+            subst.insert("self".to_string(), s.clone());
+            subst_vars.extend(vs.iter().cloned());
+        } else {
+            all_ok = false;
+        }
+        for (j, other_p) in callee_fn.params.iter().enumerate() {
+            if let Some(Some((s, vs))) = arg_smts.get(j) {
+                subst.insert(other_p.name.clone(), s.clone());
+                subst_vars.extend(vs.iter().cloned());
+            } else {
+                let fresh = format!("__dk_unlowered_arg_{j}");
+                subst.insert(other_p.name.clone(), smt_var_name(&fresh));
+                subst_vars.insert(fresh);
+            }
+        }
+        if all_ok {
+            verify_refinement_predicates(
+                subject,
+                "refinement_arg",
+                &label,
+                &preds,
+                &subst,
+                &subst_vars,
+                env,
+                dir,
+                solver,
+                mode,
+                obligations,
+            );
+        } else {
+            emit_unlowerable_refinement(
+                subject,
+                "refinement_arg",
+                &label,
+                &preds,
+                solver,
+                mode,
+                obligations,
+            );
+        }
+    }
+}
+
+/// Checks refinement obligations on an indirect `fn(P1, P2) -> R` call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_indirect_fn_call_refinements(
+    subject: &str,
+    callee_name: &str,
+    fn_ty: &TypeRef,
+    args: &[ExprId],
+    arena: &AstArena,
+    env: &RefinementEnv,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let Some((param_strs, _)) = fn_ty.split_fn_sig() else {
+        return;
+    };
+    for (idx, p_str) in param_strs.iter().enumerate() {
+        let Some(p_ty) = parse_standalone_type(p_str, Span::default()) else {
+            continue;
+        };
+        if let Some(&arg_id) = args.get(idx) {
+            let label = format!("indirect call `{callee_name}` argument #{idx}");
+            check_typed_value_refinements(
+                subject,
+                "refinement_arg",
+                &label,
+                &p_ty,
+                arg_id,
+                arena,
+                env,
+                dir,
+                solver,
+                mode,
+                obligations,
+            );
+        }
+    }
+}
+
+/// Checks refinement obligations for a single direct value expression.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_value_refinements(
+    subject: &str,
+    kind: &str,
+    label: &str,
+    preds: &[String],
+    val_expr: ExprId,
+    is_bool_target: bool,
+    arena: &AstArena,
+    env: &RefinementEnv,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    if preds.is_empty() {
+        return;
+    }
+    let empty = BTreeMap::new();
+    let mut vars = BTreeSet::new();
+    let lowered = if is_bool_target {
+        lower_bool_expr(
+            val_expr,
+            arena,
+            dir,
+            &empty,
+            &env.var_scalar_types,
+            &env.var_is_bool,
+            &mut vars,
+        )
+    } else {
+        lower_int_expr(
+            val_expr,
+            arena,
+            dir,
+            &empty,
+            &env.var_scalar_types,
+            &mut vars,
+        )
+    };
+    if let Some(val_smt) = lowered {
+        let mut subst = BTreeMap::new();
+        subst.insert("self".to_string(), val_smt);
+        verify_refinement_predicates(
+            subject,
+            kind,
+            label,
+            preds,
+            &subst,
+            &vars,
+            env,
+            dir,
+            solver,
+            mode,
+            obligations,
+        );
+    } else {
+        emit_unlowerable_refinement(subject, kind, label, preds, solver, mode, obligations);
+    }
+}
+
+/// Checks refinement obligations for a compound assignment (`x += delta` or `x -= delta`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_compound_assign_refinements(
+    subject: &str,
+    var_name: &str,
+    op_smt: Option<&str>,
+    rhs_expr: ExprId,
+    preds: &[String],
+    arena: &AstArena,
+    env: &RefinementEnv,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    if preds.is_empty() {
+        return;
+    }
+    let label = format!("assignment to `{var_name}`");
+    let Some(op) = op_smt else {
+        emit_unlowerable_refinement(
+            subject,
+            "refinement_assign",
+            &label,
+            preds,
+            solver,
+            mode,
+            obligations,
+        );
+        return;
+    };
+    let empty = BTreeMap::new();
+    let mut vars = BTreeSet::new();
+    vars.insert(var_name.to_string());
+    if let Some(rhs_smt) = lower_int_expr(
+        rhs_expr,
+        arena,
+        dir,
+        &empty,
+        &env.var_scalar_types,
+        &mut vars,
+    ) {
+        let mut subst = BTreeMap::new();
+        subst.insert(
+            "self".to_string(),
+            format!("({op} {} {rhs_smt})", smt_var_name(var_name)),
+        );
+        verify_refinement_predicates(
+            subject,
+            "refinement_assign",
+            &label,
+            preds,
+            &subst,
+            &vars,
+            env,
+            dir,
+            solver,
+            mode,
+            obligations,
+        );
+    } else {
+        emit_unlowerable_refinement(
+            subject,
+            "refinement_assign",
+            &label,
+            preds,
+            solver,
+            mode,
+            obligations,
+        );
+    }
+}
+
+pub(crate) fn emit_unlowerable_refinement(
+    subject: &str,
+    kind: &str,
+    label: &str,
+    preds: &[String],
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    for pred in preds {
+        let smt2 = format!(
+            "; Dekker Refinement VC ({}) in `{}`: {} satisfies `where {}`\n(set-logic QF_LIA)\n(assert true) ; fail-closed: expression outside QF_LIA fragment\n(check-sat)\n",
+            sanitize_smt_comment(kind),
+            sanitize_smt_comment(subject),
+            sanitize_smt_comment(label),
+            sanitize_smt_comment(pred)
+        );
+        let (raw_status, solver_name, raw_cex) = solve_or_builtin(&smt2, false, solver, || {
+            format!(
+                "cannot prove {} satisfies refinement `where {}`",
+                label, pred
+            )
+        });
+        let (status, cex) = if mode == VerifyMode::Dev && raw_status != ProofStatus::Proven {
+            (ProofStatus::CheckedTrap, raw_cex)
+        } else {
+            (raw_status, raw_cex)
+        };
+        push_obligation(
+            obligations,
+            subject.to_string(),
+            kind.to_string(),
+            format!("{} satisfies `where {}`", label, pred),
+            smt2,
+            status,
+            solver_name,
+            cex,
+        );
+    }
+}
+
+pub(crate) fn smt_var_name(name: &str) -> String {
+    let mut out = String::from("v_");
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+fn lower_predicate_str(
+    pred: &str,
+    dir: &DirModule,
+    subst: &BTreeMap<String, String>,
+    var_scalar_types: &BTreeMap<String, String>,
+    var_is_bool: &BTreeMap<String, bool>,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<String> {
+    let mut diags = DiagnosticBag::new();
+    let (arena, root) = parse_standalone_expr(pred, &mut diags)?;
+    if diags.has_errors() {
+        return None;
+    }
+    lower_bool_expr(
+        root,
+        &arena,
+        dir,
+        subst,
+        var_scalar_types,
+        var_is_bool,
+        vars_out,
+    )
+}
+
+pub(crate) fn lower_bool_expr(
+    id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    subst: &BTreeMap<String, String>,
+    var_scalar_types: &BTreeMap<String, String>,
+    var_is_bool: &BTreeMap<String, bool>,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<String> {
+    match arena.expr(id) {
+        Expr::Grouped(inner) => lower_bool_expr(
+            *inner,
+            arena,
+            dir,
+            subst,
+            var_scalar_types,
+            var_is_bool,
+            vars_out,
+        ),
+        Expr::BoolLit(b) => Some(if *b { "true" } else { "false" }.to_string()),
+        Expr::Ident(sym) => {
+            let name = arena.text.resolve(*sym);
+            if let Some(rep) = subst.get(name) {
+                return Some(rep.clone());
+            }
+            if let Some(ConstValue::Bool(b)) = dir.const_values.get(name) {
+                return Some(if *b { "true" } else { "false" }.to_string());
+            }
+            if var_is_bool.get(name).copied().unwrap_or(false) {
+                vars_out.insert(name.to_string());
+                return Some(smt_var_name(name));
+            }
+            None
+        }
+        Expr::Unary {
+            op: UnaryOp::Not,
+            rhs,
+        } => {
+            let inner = lower_bool_expr(
+                *rhs,
+                arena,
+                dir,
+                subst,
+                var_scalar_types,
+                var_is_bool,
+                vars_out,
+            )?;
+            Some(format!("(not {inner})"))
+        }
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinaryOp::And => {
+                let l = lower_bool_expr(
+                    *lhs,
+                    arena,
+                    dir,
+                    subst,
+                    var_scalar_types,
+                    var_is_bool,
+                    vars_out,
+                )?;
+                let r = lower_bool_expr(
+                    *rhs,
+                    arena,
+                    dir,
+                    subst,
+                    var_scalar_types,
+                    var_is_bool,
+                    vars_out,
+                )?;
+                Some(format!("(and {l} {r})"))
+            }
+            BinaryOp::Or => {
+                let l = lower_bool_expr(
+                    *lhs,
+                    arena,
+                    dir,
+                    subst,
+                    var_scalar_types,
+                    var_is_bool,
+                    vars_out,
+                )?;
+                let r = lower_bool_expr(
+                    *rhs,
+                    arena,
+                    dir,
+                    subst,
+                    var_scalar_types,
+                    var_is_bool,
+                    vars_out,
+                )?;
+                Some(format!("(or {l} {r})"))
+            }
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                let l = lower_int_expr(*lhs, arena, dir, subst, var_scalar_types, vars_out)?;
+                let r = lower_int_expr(*rhs, arena, dir, subst, var_scalar_types, vars_out)?;
+                let sym = match op {
+                    BinaryOp::Lt => "<",
+                    BinaryOp::Le => "<=",
+                    BinaryOp::Gt => ">",
+                    BinaryOp::Ge => ">=",
+                    _ => unreachable!(),
+                };
+                Some(format!("({sym} {l} {r})"))
+            }
+            BinaryOp::Eq | BinaryOp::Ne => {
+                let pair = if let (Some(l), Some(r)) = (
+                    lower_int_expr(*lhs, arena, dir, subst, var_scalar_types, vars_out),
+                    lower_int_expr(*rhs, arena, dir, subst, var_scalar_types, vars_out),
+                ) {
+                    Some((l, r))
+                } else {
+                    match (
+                        lower_bool_expr(
+                            *lhs,
+                            arena,
+                            dir,
+                            subst,
+                            var_scalar_types,
+                            var_is_bool,
+                            vars_out,
+                        ),
+                        lower_bool_expr(
+                            *rhs,
+                            arena,
+                            dir,
+                            subst,
+                            var_scalar_types,
+                            var_is_bool,
+                            vars_out,
+                        ),
+                    ) {
+                        (Some(l), Some(r)) => Some((l, r)),
+                        _ => None,
+                    }
+                };
+                let (l, r) = pair?;
+                if matches!(op, BinaryOp::Eq) {
+                    Some(format!("(= {l} {r})"))
+                } else {
+                    Some(format!("(not (= {l} {r}))"))
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn lower_int_expr(
+    id: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    subst: &BTreeMap<String, String>,
+    var_scalar_types: &BTreeMap<String, String>,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<String> {
+    if let Some(n) = integer_literal(id, arena) {
+        return Some(smt_integer(n));
+    }
+    match arena.expr(id) {
+        Expr::Grouped(inner) => {
+            lower_int_expr(*inner, arena, dir, subst, var_scalar_types, vars_out)
+        }
+        Expr::CharLit(b, _) => Some(smt_integer(i128::from(*b))),
+        Expr::Ident(sym) => {
+            let name = arena.text.resolve(*sym);
+            if let Some(rep) = subst.get(name) {
+                return Some(rep.clone());
+            }
+            if let Some(ConstValue::Int(n)) = dir.const_values.get(name) {
+                return Some(smt_integer(*n));
+            }
+            // Soundness: ONLY lower identifiers known to have an integer scalar type!
+            // Floats (`f32`/`f64` with NaN), structs, strings, etc. must return None.
+            if var_scalar_types
+                .get(name)
+                .is_some_and(|ty| integer_range(ty).is_some())
+            {
+                vars_out.insert(name.to_string());
+                Some(smt_var_name(name))
+            } else {
+                None
+            }
+        }
+        Expr::Field { base, field } => {
+            if let Expr::Ident(bsym) = arena.expr(*base) {
+                let bname = arena.text.resolve(*bsym);
+                let fname = arena.text.resolve(*field);
+                let (lo, hi) = integer_range(bname)?;
+                match fname {
+                    "MinValue" => Some(smt_integer(lo)),
+                    "MaxValue" => Some(smt_integer(hi)),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            rhs,
+        } => {
+            let inner = lower_int_expr(*rhs, arena, dir, subst, var_scalar_types, vars_out)?;
+            Some(format!("(- {inner})"))
+        }
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinaryOp::Add => {
+                let l = lower_int_expr(*lhs, arena, dir, subst, var_scalar_types, vars_out)?;
+                let r = lower_int_expr(*rhs, arena, dir, subst, var_scalar_types, vars_out)?;
+                Some(format!("(+ {l} {r})"))
+            }
+            BinaryOp::Sub => {
+                let l = lower_int_expr(*lhs, arena, dir, subst, var_scalar_types, vars_out)?;
+                let r = lower_int_expr(*rhs, arena, dir, subst, var_scalar_types, vars_out)?;
+                Some(format!("(- {l} {r})"))
+            }
+            BinaryOp::Mul => {
+                // Keep strictly linear (QF_LIA): at least one side must be a constant integer.
+                let lc = const_int_value(*lhs, arena, dir);
+                let rc = const_int_value(*rhs, arena, dir);
+                if lc.is_some() || rc.is_some() {
+                    let l = lower_int_expr(*lhs, arena, dir, subst, var_scalar_types, vars_out)?;
+                    let r = lower_int_expr(*rhs, arena, dir, subst, var_scalar_types, vars_out)?;
+                    Some(format!("(* {l} {r})"))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+
+    fn prove_release(src: &str) -> crate::VerificationReport {
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "unexpected parse/dir errors:\n{}",
+            diags.to_human("test.dk")
+        );
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release)
+    }
+
+    #[test]
+    fn proves_non_zero_and_dependent_inline_refinements() {
+        let src = r#"
+namespace Smt.RefinedPass;
+
+pub type NonZeroU64 = u64 where self != 0;
+type Percent = u32 where self <= 100;
+type PositivePercent = NonZeroU64 where self <= 100;
+
+const NonZeroU64 DefaultDiv = 8;
+
+enum MathErr : u8 {
+    ZeroDiv = 1,
+}
+
+u64 SafeDiv(u64 a, NonZeroU64 b) {
+    return a / b;
+}
+
+u32 CheckedIdx(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+
+u64 UseSafeDiv(u64 x, u64 y) {
+    if (y == 0) {
+        return 0;
+    }
+    return SafeDiv(x, y);
+}
+
+u32 UseCheckedIdx(u32 n, u32 i) {
+    if (i < n) {
+        return CheckedIdx(n, i);
+    }
+    return 0;
+}
+
+NonZeroU64 NextPositive(u64 x) {
+    if (x < 1000) {
+        return x + 1;
+    }
+    return DefaultDiv;
+}
+
+u8 PercentToByte(Percent p) {
+    return p.ProvenTo<u8>();
+}
+
+PositivePercent MakeMid() {
+    PositivePercent p = 50;
+    return p;
+}
+
+NonZeroU64? MaybeNz(u64 x) {
+    NonZeroU64? empty = none;
+    if (x == 0) {
+        return empty;
+    }
+    return x;
+}
+
+NonZeroU64 ! MathErr TryNz(u64 x) {
+    NonZeroU64 ! MathErr fail = err MathErr.ZeroDiv;
+    if (x == 0) {
+        return fail;
+    }
+    return ok x;
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            !report.has_failures() && !report.has_unimplemented(),
+            "expected all refinement obligations to prove:\n{}",
+            report.to_human("pass.dk")
+        );
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| o.kind == "refinement_arg" && o.status == ProofStatus::Proven),
+            "expected proven refinement_arg obligation"
+        );
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| o.kind == "refinement_return" && o.status == ProofStatus::Proven),
+            "expected proven refinement_return obligation"
+        );
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| o.kind == "numeric_conversion_range" && o.status == ProofStatus::Proven),
+            "expected Percent refinement to prove ProvenTo<u8>()"
+        );
+    }
+
+    #[test]
+    fn fails_closed_on_unguarded_stale_or_violated_refinements() {
+        let cases = [
+            (
+                "unguarded",
+                r#"
+namespace Smt.Unguarded;
+type NonZeroU64 = u64 where self != 0;
+u64 SafeDiv(u64 a, NonZeroU64 b) { return a / b; }
+u64 Bad(u64 x, u64 y) { return SafeDiv(x, y); }
+"#,
+            ),
+            (
+                "stale_after_assign",
+                r#"
+namespace Smt.Stale;
+type NonZeroU64 = u64 where self != 0;
+u64 SafeDiv(u64 a, NonZeroU64 b) { return a / b; }
+u64 Bad(u64 x, u64 y) {
+    if (y == 0) { return 0; }
+    y = x;
+    return SafeDiv(x, y);
+}
+"#,
+            ),
+            (
+                "dependent_violation",
+                r#"
+namespace Smt.DepBad;
+u32 CheckedIdx(u32 cap, u32 where self < cap idx) { return idx; }
+u32 Bad(u32 n, u32 i) { return CheckedIdx(n, i); }
+"#,
+            ),
+            (
+                "bad_const",
+                r#"
+namespace Smt.BadConst;
+type NonZeroU64 = u64 where self != 0;
+const NonZeroU64 Zero = 0;
+"#,
+            ),
+            (
+                "wrapping_add",
+                r#"
+namespace Smt.WrapBad;
+type NonZeroU64 = u64 where self != 0;
+NonZeroU64 BadWrap(u64 x) { return x +% 1; }
+"#,
+            ),
+            // Regression tests for every soundness finding from fresh-context review:
+            (
+                "callee_return_var_capture",
+                r#"
+namespace Smt.RetCapture;
+type NonZeroU64 = u64 where self != 0;
+u64 SafeDiv(u64 a, NonZeroU64 b) { return a / b; }
+u32 where self < cap GetLess(u32 where self > 0 cap) { return cap - 1; }
+u64 Exploit() {
+    u32 cap = 0;
+    var x = GetLess(10);
+    return SafeDiv(1, 0);
+}
+"#,
+            ),
+            (
+                "struct_lit_default_rest_capture",
+                r#"
+namespace Smt.StructCapture;
+const u32 Cap = 100;
+struct Range {
+    u32 Cap;
+    u32 where self < Cap Idx;
+}
+Range Bad() {
+    return Range { Idx = 5, .. };
+}
+"#,
+            ),
+            (
+                "float_nan_not_int",
+                r#"
+namespace Smt.NanExploit;
+type NonZeroU64 = u64 where self != 0;
+u64 SafeDiv(u64 a, NonZeroU64 b) { return a / b; }
+u64 Exploit(f64 f) {
+    if (f != f) { return SafeDiv(10, 0); }
+    return 1;
+}
+"#,
+            ),
+            (
+                "while_cond_stale_preloop",
+                r#"
+namespace Smt.WhileCond;
+type NonZeroU64 = u64 where self != 0;
+bool CheckDiv(u64 a, NonZeroU64 b) { return (a / b) > 0; }
+void Bad(u64 x) {
+    u64 y = 1;
+    while (CheckDiv(x, y)) { y = 0; }
+}
+"#,
+            ),
+            (
+                "defer_body_post_mutation",
+                r#"
+namespace Smt.DeferStale;
+type NonZeroU64 = u64 where self != 0;
+u64 SafeDiv(u64 a, NonZeroU64 b) { return a / b; }
+void Bad() {
+    u64 y = 1;
+    defer { Print(SafeDiv(10, y)); }
+    y = 0;
+}
+"#,
+            ),
+            (
+                "for_range_mutated_start",
+                r#"
+namespace Smt.ForRangeMut;
+type NonZeroU64 = u64 where self != 0;
+u64 SafeDiv(u64 a, NonZeroU64 b) { return a / b; }
+u64 Bad() {
+    u32 s = 1;
+    for (var i in s..10) {
+        if (i == 2 && s == 5) { return SafeDiv(1, 0); }
+        s = 5;
+    }
+    return 1;
+}
+"#,
+            ),
+            (
+                "ref_call_invalidates_guard",
+                r#"
+namespace Smt.RefMut;
+type NonZeroU64 = u64 where self != 0;
+u64 SafeDiv(u64 a, NonZeroU64 b) { return a / b; }
+void ZeroOut(ref u64 v) { v = 0; }
+u64 Bad(u64 x, u64 y) {
+    if (y == 0) { return 0; }
+    ZeroOut(y);
+    return SafeDiv(x, y);
+}
+"#,
+            ),
+            (
+                "grouped_assign_checked",
+                r#"
+namespace Smt.GroupedAssign;
+type NonZeroU64 = u64 where self != 0;
+void Bad() {
+    NonZeroU64 x = 5;
+    (x) = 0;
+}
+"#,
+            ),
+            (
+                "indirect_fn_call_checked",
+                r#"
+namespace Smt.IndirectFn;
+type NonZeroU64 = u64 where self != 0;
+u64 CallIt(fn(NonZeroU64) -> u64 cb, u64 y) {
+    return cb(y);
+}
+"#,
+            ),
+        ];
+
+        for (name, src) in cases {
+            let report = prove_release(src);
+            assert!(
+                report.has_failures(),
+                "case `{name}` must fail closed:\n{}",
+                report.to_human(name)
+            );
+        }
+    }
+}

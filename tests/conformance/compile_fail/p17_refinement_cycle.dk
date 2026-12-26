@@ -1,0 +1,9 @@
+// EXPECT_ERROR: DK-E301
+namespace Test.P17RefinementCycle;
+
+type A = B where self != 0;
+type B = A where self < 100;
+
+void Main() {
+    Print(1);
+}

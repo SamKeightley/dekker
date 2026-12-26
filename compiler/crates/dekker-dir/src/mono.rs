@@ -173,6 +173,7 @@ impl<'a> Monomorphizer<'a> {
             namespace_span: src.namespace_span,
             usings: src.usings.clone(),
             units: src.units.clone(),
+            type_aliases: Vec::new(),
             consts: Vec::new(),
             enums: src.enums.clone(),
             structs: Vec::new(),
@@ -212,6 +213,13 @@ impl<'a> Monomorphizer<'a> {
 
     fn run(&mut self) {
         let empty = SubstEnv::default();
+
+        // 0. Rewrite type aliases so generic instantiations in aliases (e.g. `type U32Box = Box<u32>;`) work
+        for ta in &self.src.type_aliases {
+            let mut ta_out = ta.clone();
+            ta_out.base_ty = self.rewrite_type(&ta.base_ty, &empty);
+            self.out.type_aliases.push(ta_out);
+        }
 
         // 1. Copy & rewrite module constants
         for c in &self.src.consts {
@@ -710,7 +718,12 @@ impl<'a> Monomorphizer<'a> {
     }
 
     fn rewrite_type(&mut self, ty: &TypeRef, env: &SubstEnv) -> TypeRef {
-        // Direct type-parameter substitution (preserving outer `?` and `! E`)
+        let substituted_refinement = ty
+            .refinement
+            .as_deref()
+            .map(|pred| substitute_consts_in_pred(pred, &env.consts));
+
+        // Direct type-parameter substitution (preserving outer `?`, `where`, and `! E`)
         if ty.unit.is_none() {
             if let Some(sub) = env.types.get(&ty.name) {
                 let mut out = sub.clone();
@@ -718,6 +731,12 @@ impl<'a> Monomorphizer<'a> {
                 if ty.optional {
                     out.optional = true;
                 }
+                out.refinement = match (out.refinement.take(), substituted_refinement) {
+                    (Some(a), Some(b)) => Some(format!("({a}) && ({b})")),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
                 if let Some(err) = &ty.error_ty {
                     out.error_ty = Some(Box::new(self.rewrite_type(err, env)));
                 }
@@ -747,6 +766,7 @@ impl<'a> Monomorphizer<'a> {
                     name: "fn".to_string(),
                     unit: Some(format!("({}) -> {}", new_params.join(", "), new_ret)),
                     optional: ty.optional,
+                    refinement: substituted_refinement,
                     error_ty,
                     span: ty.span,
                 };
@@ -763,6 +783,7 @@ impl<'a> Monomorphizer<'a> {
                 name: ty.name.clone(),
                 unit,
                 optional: ty.optional,
+                refinement: substituted_refinement,
                 error_ty,
                 span: ty.span,
             };
@@ -784,6 +805,7 @@ impl<'a> Monomorphizer<'a> {
                     name: mangled,
                     unit: None,
                     optional: ty.optional,
+                    refinement: substituted_refinement,
                     error_ty,
                     span: ty.span,
                 };
@@ -792,6 +814,7 @@ impl<'a> Monomorphizer<'a> {
                 name: ty.name.clone(),
                 unit: None,
                 optional: ty.optional,
+                refinement: substituted_refinement,
                 error_ty,
                 span: ty.span,
             };
@@ -813,6 +836,7 @@ impl<'a> Monomorphizer<'a> {
                     name: mangled,
                     unit: None,
                     optional: ty.optional,
+                    refinement: substituted_refinement,
                     error_ty,
                     span: ty.span,
                 };
@@ -821,6 +845,7 @@ impl<'a> Monomorphizer<'a> {
                 name: ty.name.clone(),
                 unit: None,
                 optional: ty.optional,
+                refinement: substituted_refinement,
                 error_ty,
                 span: ty.span,
             };
@@ -830,6 +855,7 @@ impl<'a> Monomorphizer<'a> {
             name: ty.name.clone(),
             unit: ty.unit.clone(),
             optional: ty.optional,
+            refinement: substituted_refinement,
             error_ty,
             span: ty.span,
         }
@@ -1557,6 +1583,7 @@ impl<'a> Monomorphizer<'a> {
             name: name.to_string(),
             unit: None,
             optional: false,
+            refinement: None,
             error_ty: None,
             span,
         };
@@ -1617,6 +1644,7 @@ impl<'a> Monomorphizer<'a> {
                                     name: "Id".to_string(),
                                     unit: Some(rty.name.clone()),
                                     optional: false,
+                                    refinement: None,
                                     error_ty: None,
                                     span,
                                 });
@@ -1634,6 +1662,7 @@ impl<'a> Monomorphizer<'a> {
                     name: tname.to_string(),
                     unit: None,
                     optional: mname == "TryTo",
+                    refinement: None,
                     error_ty: None,
                     span,
                 })
@@ -1674,65 +1703,97 @@ fn split_generic_args(raw: &str) -> Vec<String> {
     args
 }
 
-fn parse_type_ref_str(raw: &str, span: Span) -> TypeRef {
-    let s = raw.trim();
-    if let Some(sig) = s.strip_prefix("fn") {
-        let sig = sig.trim();
-        if sig.starts_with('(') {
-            return TypeRef {
-                name: "fn".to_string(),
-                unit: Some(sig.to_string()),
-                optional: false,
-                error_ty: None,
-                span,
-            };
-        }
+fn substitute_consts_in_pred(pred: &str, consts: &BTreeMap<String, i128>) -> String {
+    if consts.is_empty() {
+        return pred.to_string();
     }
-    // Split top-level `T ! E`
-    let mut depth: u32 = 0;
-    let mut bang_pos = None;
-    for (idx, ch) in s.char_indices() {
-        match ch {
-            '<' | '(' => depth += 1,
-            '>' | ')' => depth = depth.saturating_sub(1),
-            '!' if depth == 0 => {
-                bang_pos = Some(idx);
-                break;
-            }
-            _ => {}
-        }
-    }
-    if let Some(pos) = bang_pos {
-        let lhs = &s[..pos];
-        let rhs = &s[pos + 1..];
-        let mut base = parse_type_ref_str(lhs, span);
-        base.error_ty = Some(Box::new(parse_type_ref_str(rhs, span)));
-        return base;
-    }
-
-    let (body, optional) = match s.strip_suffix('?') {
-        Some(rest) => (rest.trim(), true),
-        None => (s, false),
+    let mut diags = DiagnosticBag::new();
+    let Some((src, root)) = dekker_front::parser::parse_standalone_expr(pred, &mut diags) else {
+        return pred.to_string();
     };
-
-    if let Some(open) = body.find('<') {
-        if let Some(close) = body.rfind('>') {
-            if close > open {
-                return TypeRef {
-                    name: body[..open].trim().to_string(),
-                    unit: Some(body[open + 1..close].trim().to_string()),
-                    optional,
-                    error_ty: None,
-                    span,
-                };
+    if diags.has_errors() {
+        return pred.to_string();
+    }
+    fn subst_expr(
+        id: ExprId,
+        src: &AstArena,
+        dst: &mut AstArena,
+        consts: &BTreeMap<String, i128>,
+    ) -> ExprId {
+        let sp = src.expr_span(id);
+        match src.expr(id) {
+            Expr::Ident(sym) => {
+                let name = src.text.resolve(*sym);
+                if let Some(&v) = consts.get(name) {
+                    if v < 0 {
+                        let lit = dst.alloc_expr(Expr::IntLit(v.unsigned_abs().to_string()), sp);
+                        dst.alloc_expr(
+                            Expr::Unary {
+                                op: UnaryOp::Neg,
+                                rhs: lit,
+                            },
+                            sp,
+                        )
+                    } else {
+                        dst.alloc_expr(Expr::IntLit(v.to_string()), sp)
+                    }
+                } else {
+                    let s = dst.text.intern(name);
+                    dst.alloc_expr(Expr::Ident(s), sp)
+                }
             }
+            Expr::Grouped(i) => {
+                let ni = subst_expr(*i, src, dst, consts);
+                dst.alloc_expr(Expr::Grouped(ni), sp)
+            }
+            Expr::Unary { op, rhs } => {
+                let nr = subst_expr(*rhs, src, dst, consts);
+                dst.alloc_expr(Expr::Unary { op: *op, rhs: nr }, sp)
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                let nl = subst_expr(*lhs, src, dst, consts);
+                let nr = subst_expr(*rhs, src, dst, consts);
+                dst.alloc_expr(
+                    Expr::Binary {
+                        op: *op,
+                        lhs: nl,
+                        rhs: nr,
+                    },
+                    sp,
+                )
+            }
+            Expr::Field { base, field } => {
+                let nb = subst_expr(*base, src, dst, consts);
+                let nf = dst.text.intern(src.text.resolve(*field));
+                dst.alloc_expr(
+                    Expr::Field {
+                        base: nb,
+                        field: nf,
+                    },
+                    sp,
+                )
+            }
+            Expr::IntLit(s) => dst.alloc_expr(Expr::IntLit(s.clone()), sp),
+            Expr::FloatLit(s) => dst.alloc_expr(Expr::FloatLit(s.clone()), sp),
+            Expr::BoolLit(b) => dst.alloc_expr(Expr::BoolLit(*b), sp),
+            Expr::CharLit(b, raw) => dst.alloc_expr(Expr::CharLit(*b, raw.clone()), sp),
+            _ => dst.alloc_expr(Expr::NoneLit, sp),
         }
     }
+    let mut dst = AstArena::new();
+    let nr = subst_expr(root, &src, &mut dst, consts);
+    dekker_front::ast::format_expr_canonical(&dst, nr)
+}
 
+fn parse_type_ref_str(raw: &str, span: Span) -> TypeRef {
+    if let Some(parsed) = dekker_front::parser::parse_standalone_type(raw, span) {
+        return parsed;
+    }
     TypeRef {
-        name: body.to_string(),
+        name: raw.trim().to_string(),
         unit: None,
-        optional,
+        optional: false,
+        refinement: None,
         error_ty: None,
         span,
     }

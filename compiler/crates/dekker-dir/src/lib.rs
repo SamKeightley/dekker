@@ -12,6 +12,7 @@ pub mod doc;
 pub mod fmt;
 pub mod manifest;
 pub mod mono;
+pub mod refinement;
 pub(crate) mod scan;
 pub mod sha256;
 pub mod visibility;
@@ -170,6 +171,7 @@ pub struct DirModule {
     pub policy: DirPolicy,
     pub enum_index: BTreeMap<String, usize>,
     pub variant_tag_enums: BTreeMap<String, Vec<String>>,
+    pub type_aliases: BTreeMap<String, refinement::ResolvedTypeAlias>,
     pub struct_index: BTreeMap<String, usize>,
     pub wire_layouts: BTreeMap<String, wire::WireLayout>,
     pub interface_index: BTreeMap<String, usize>,
@@ -196,6 +198,8 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     let pre_mono = resolved_single.as_ref().unwrap_or(module);
     let mono_module = mono::monomorphize_module(pre_mono, diags).or(resolved_single);
     let module = mono_module.as_ref().unwrap_or(module);
+    let mut alias_diags = DiagnosticBag::new();
+    let type_aliases = refinement::resolve_type_aliases(module, &mut alias_diags);
     let comptime = check::typecheck_module(module, diags);
     let comptime_branches = &comptime.branches;
     let policy = parse_policy(module);
@@ -290,6 +294,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                     name: tag_enum_name,
                     unit: None,
                     optional: false,
+                    refinement: None,
                     error_ty: None,
                     span: p.span,
                 },
@@ -721,8 +726,9 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 let mut param_region = BTreeMap::new();
                 param_region.insert("self".to_string(), imp.target_ty.clone());
                 for p in &method.params {
-                    if regions.iter().any(|r| r.name == p.ty.name) {
-                        param_region.insert(p.name.clone(), p.ty.name.clone());
+                    let pname = refinement::unwrap_alias_type_ref(&p.ty, &type_aliases).name;
+                    if regions.iter().any(|r| r.name == pname) {
+                        param_region.insert(p.name.clone(), pname);
                     }
                 }
                 check_parallel_blocks(
@@ -821,6 +827,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         policy,
         enum_index,
         variant_tag_enums,
+        type_aliases,
         struct_index,
         wire_layouts,
         interface_index,
@@ -1043,10 +1050,11 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         let frozen: Vec<String> = f
             .params
             .iter()
-            .filter(|p| {
-                dir.region_index.contains_key(&p.ty.name) && dfn.is_structurally_frozen(&p.ty.name)
+            .filter_map(|p| {
+                let rname = refinement::unwrap_alias_type_ref(&p.ty, &dir.type_aliases).name;
+                (dir.region_index.contains_key(&rname) && dfn.is_structurally_frozen(&rname))
+                    .then_some(rname)
             })
-            .map(|p| p.ty.name.clone())
             .collect();
         if !frozen.is_empty() {
             let _ = writeln!(
@@ -1265,8 +1273,9 @@ fn schedule_pipeline(
 ) -> DirPipeline {
     let mut param_region: BTreeMap<String, String> = BTreeMap::new();
     for p in &pipe.params {
-        if regions.iter().any(|pl| pl.name == p.ty.name) {
-            param_region.insert(p.name.clone(), p.ty.name.clone());
+        let pname = resolve_region_alias_name(&p.ty.name, module);
+        if regions.iter().any(|pl| pl.name == pname) {
+            param_region.insert(p.name.clone(), pname);
         }
     }
 
@@ -2565,8 +2574,9 @@ fn infer_fn_direct_effects(
 
     let mut param_region: BTreeMap<String, String> = BTreeMap::new();
     for p in &func.params {
-        if regions.iter().any(|pl| pl.name == p.ty.name) {
-            param_region.insert(p.name.clone(), p.ty.name.clone());
+        let pname = resolve_region_alias_name(&p.ty.name, module);
+        if regions.iter().any(|pl| pl.name == pname) {
+            param_region.insert(p.name.clone(), pname);
         } else if let Some(wp) = func
             .where_preds
             .iter()
@@ -3195,11 +3205,24 @@ fn push_opt_str(out: &mut String, opt: Option<&str>) {
     }
 }
 
+fn resolve_region_alias_name(name: &str, module: &Module) -> String {
+    let mut cur = name;
+    for _ in 0..32 {
+        if let Some(ta) = module.type_aliases.iter().find(|t| t.name == cur) {
+            cur = ta.base_ty.name.as_str();
+        } else {
+            break;
+        }
+    }
+    cur.to_string()
+}
+
 fn push_type_ref(out: &mut String, ty: &TypeRef) {
     out.push_str("ty(");
     push_len_str(out, &ty.name);
     push_opt_str(out, ty.unit.as_deref());
     let _ = write!(out, "opt={};", u8::from(ty.optional));
+    push_opt_str(out, ty.refinement.as_deref());
     match &ty.error_ty {
         Some(err_ty) => {
             out.push_str("err=1:");
@@ -3729,6 +3752,14 @@ fn compute_canonical_ast_sha256(
         let _ = write!(canonical, "unit:pub={}:", u8::from(unit.is_pub));
         push_len_str(&mut canonical, &unit.name);
         push_opt_str(&mut canonical, unit.expr.as_deref());
+        canonical.push('\n');
+    }
+
+    for ta in &module.type_aliases {
+        let _ = write!(canonical, "type:pub={}:", u8::from(ta.is_pub));
+        push_attrs(&mut canonical, &ta.attrs);
+        push_len_str(&mut canonical, &ta.name);
+        push_type_ref(&mut canonical, &ta.base_ty);
         canonical.push('\n');
     }
 

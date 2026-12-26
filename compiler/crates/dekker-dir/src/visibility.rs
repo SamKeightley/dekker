@@ -8,17 +8,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dekker_front::ast::{
-    AstArena, ColumnDecl, ContractClause, EffectClause, Expr, ExprId, FieldDecl, FnBody, FnDecl,
-    GenericParam, ImplementDecl, InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody,
-    LambdaParam, Module, ParamDecl, PipelineDecl, QueryStage, RegionDecl, RegionMember, Stmt,
-    StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnitDecl,
-    VariantCaseDecl, WherePred,
+    format_expr_canonical, AstArena, ColumnDecl, ContractClause, EffectClause, Expr, ExprId,
+    FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl, InterfaceMethodSig,
+    InterpPart, LambdaBody, LambdaParam, Module, ParamDecl, PipelineDecl, QueryStage, RegionDecl,
+    RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
+    TypeAliasDecl, TypeRef, UnitDecl, VariantCaseDecl, WherePred,
 };
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
+use dekker_front::parser::{parse_standalone_expr, parse_standalone_type};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemKind {
     Unit,
+    TypeAlias,
     Const,
     Enum,
     Struct,
@@ -50,7 +52,8 @@ impl LookupContext {
             Self::FnOnly => kind == ItemKind::Fn,
             Self::Type => matches!(
                 kind,
-                ItemKind::Enum
+                ItemKind::TypeAlias
+                    | ItemKind::Enum
                     | ItemKind::Struct
                     | ItemKind::Region
                     | ItemKind::Interface
@@ -264,6 +267,9 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
                 .insert(mod_idx);
             reserved_decl_names.insert(name.to_string());
         };
+        for t in &m.type_aliases {
+            record_decl(&t.name);
+        }
         for c in &m.consts {
             record_decl(&c.name);
         }
@@ -364,6 +370,16 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
             }
         };
 
+        for t in &m.type_aliases {
+            let merged = pick_decl_name(&t.name, t.is_pub, ItemKind::TypeAlias, false);
+            insert_decl(
+                &t.name,
+                t.is_pub,
+                ItemKind::TypeAlias,
+                BTreeSet::new(),
+                merged,
+            );
+        }
         for c in &m.consts {
             let merged = pick_decl_name(&c.name, c.is_pub, ItemKind::Const, false);
             insert_decl(&c.name, c.is_pub, ItemKind::Const, BTreeSet::new(), merged);
@@ -593,6 +609,21 @@ impl<'a> ModuleRewriter<'a> {
             });
         }
 
+        for ta in &self.src.type_aliases {
+            let name = self.own_merged_decl_name(&ta.name);
+            if name != ta.name {
+                self.changed = true;
+            }
+            let base_ty = self.rewrite_type_ref(&ta.base_ty, &empty_tparams);
+            out.type_aliases.push(TypeAliasDecl {
+                attrs: ta.attrs.clone(),
+                is_pub: ta.is_pub,
+                name,
+                base_ty,
+                span: ta.span,
+            });
+        }
+
         for c in &self.src.consts {
             let name = self.own_merged_decl_name(&c.name);
             if name != c.name {
@@ -627,12 +658,19 @@ impl<'a> ModuleRewriter<'a> {
                 self.changed = true;
             }
             let generic_params = self.rewrite_generic_params(&s.generic_params, &tparams);
+            let mut field_locals: BTreeSet<String> =
+                s.fields.iter().map(|f| f.name.clone()).collect();
+            for gp in &s.generic_params {
+                if let GenericParam::Const { name, .. } = gp {
+                    field_locals.insert(name.clone());
+                }
+            }
             let fields = s
                 .fields
                 .iter()
                 .map(|f| FieldDecl {
                     attrs: f.attrs.clone(),
-                    ty: self.rewrite_type_ref(&f.ty, &tparams),
+                    ty: self.rewrite_type_ref_with_locals(&f.ty, &tparams, &field_locals),
                     name: f.name.clone(),
                     span: f.span,
                 })
@@ -653,12 +691,14 @@ impl<'a> ModuleRewriter<'a> {
             if name != schema.name {
                 self.changed = true;
             }
+            let col_locals: BTreeSet<String> =
+                schema.columns.iter().map(|c| c.name.clone()).collect();
             let columns = schema
                 .columns
                 .iter()
                 .map(|c| ColumnDecl {
                     attrs: c.attrs.clone(),
-                    ty: self.rewrite_type_ref(&c.ty, &empty_tparams),
+                    ty: self.rewrite_type_ref_with_locals(&c.ty, &empty_tparams, &col_locals),
                     name: c.name.clone(),
                     span: c.span,
                 })
@@ -681,23 +721,27 @@ impl<'a> ModuleRewriter<'a> {
                 .methods
                 .iter()
                 .map(|m| {
+                    let mut locals: BTreeSet<String> =
+                        m.params.iter().map(|p| p.name.clone()).collect();
+                    locals.insert("self".to_string());
                     let params: Vec<ParamDecl> = m
                         .params
                         .iter()
                         .map(|p| ParamDecl {
                             mode: p.mode,
-                            ty: self.rewrite_type_ref(&p.ty, &empty_tparams),
+                            ty: self.rewrite_type_ref_with_locals(&p.ty, &empty_tparams, &locals),
                             name: p.name.clone(),
                             span: p.span,
                         })
                         .collect();
-                    let mut locals: BTreeSet<String> =
-                        params.iter().map(|p| p.name.clone()).collect();
-                    locals.insert("self".to_string());
                     let contracts = self.rewrite_contracts(&m.contracts, &locals);
                     InterfaceMethodSig {
                         attrs: m.attrs.clone(),
-                        ret_ty: self.rewrite_type_ref(&m.ret_ty, &empty_tparams),
+                        ret_ty: self.rewrite_type_ref_with_locals(
+                            &m.ret_ty,
+                            &empty_tparams,
+                            &locals,
+                        ),
                         name: m.name.clone(),
                         params,
                         contracts,
@@ -728,14 +772,33 @@ impl<'a> ModuleRewriter<'a> {
                     self.resolve_dotted_or_simple(cc, LookupContext::Value, r.span)
                 }
             });
-            let members = self.rewrite_region_members(&r.members, &tparams);
+            let mut reg_locals = BTreeSet::new();
+            for gp in &r.generic_params {
+                if let GenericParam::Const { name, .. } = gp {
+                    reg_locals.insert(name.clone());
+                }
+            }
+            for m in &r.members {
+                if let RegionMember::Column(col) = m {
+                    reg_locals.insert(col.name.clone());
+                }
+            }
+            let members = self.rewrite_region_members(&r.members, &tparams, &reg_locals);
             let cases = r
                 .cases
                 .iter()
-                .map(|c| VariantCaseDecl {
-                    name: c.name.clone(),
-                    members: self.rewrite_region_members(&c.members, &tparams),
-                    span: c.span,
+                .map(|c| {
+                    let mut case_locals = reg_locals.clone();
+                    for m in &c.members {
+                        if let RegionMember::Column(col) = m {
+                            case_locals.insert(col.name.clone());
+                        }
+                    }
+                    VariantCaseDecl {
+                        name: c.name.clone(),
+                        members: self.rewrite_region_members(&c.members, &tparams, &case_locals),
+                        span: c.span,
+                    }
                 })
                 .collect();
             out.regions.push(RegionDecl {
@@ -787,17 +850,17 @@ impl<'a> ModuleRewriter<'a> {
             if name != p.name {
                 self.changed = true;
             }
+            let mut locals: BTreeSet<String> = p.params.iter().map(|pa| pa.name.clone()).collect();
             let params: Vec<ParamDecl> = p
                 .params
                 .iter()
                 .map(|param| ParamDecl {
                     mode: param.mode,
-                    ty: self.rewrite_type_ref(&param.ty, &empty_tparams),
+                    ty: self.rewrite_type_ref_with_locals(&param.ty, &empty_tparams, &locals),
                     name: param.name.clone(),
                     span: param.span,
                 })
                 .collect();
-            let mut locals: BTreeSet<String> = params.iter().map(|pa| pa.name.clone()).collect();
             let steps = self.rewrite_stmt_block(&p.steps, &mut locals, &empty_tparams);
             out.pipelines.push(PipelineDecl {
                 attrs: p.attrs.clone(),
@@ -860,6 +923,7 @@ impl<'a> ModuleRewriter<'a> {
         &mut self,
         members: &[RegionMember],
         tparams: &BTreeSet<String>,
+        locals: &BTreeSet<String>,
     ) -> Vec<RegionMember> {
         members
             .iter()
@@ -877,7 +941,7 @@ impl<'a> ModuleRewriter<'a> {
                 }
                 RegionMember::Column(c) => RegionMember::Column(ColumnDecl {
                     attrs: c.attrs.clone(),
-                    ty: self.rewrite_type_ref(&c.ty, tparams),
+                    ty: self.rewrite_type_ref_with_locals(&c.ty, tparams, locals),
                     name: c.name.clone(),
                     span: c.span,
                 }),
@@ -900,13 +964,22 @@ impl<'a> ModuleRewriter<'a> {
             m
         };
         let generic_params = self.rewrite_generic_params(&f.generic_params, &tparams);
-        let ret_ty = self.rewrite_type_ref(&f.ret_ty, &tparams);
+        let mut param_locals: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        for gp in &f.generic_params {
+            if let GenericParam::Const { name, .. } = gp {
+                param_locals.insert(name.clone());
+            }
+        }
+        if is_impl_method {
+            param_locals.insert("self".to_string());
+        }
+        let ret_ty = self.rewrite_type_ref_with_locals(&f.ret_ty, &tparams, &param_locals);
         let params: Vec<ParamDecl> = f
             .params
             .iter()
             .map(|p| ParamDecl {
                 mode: p.mode,
-                ty: self.rewrite_type_ref(&p.ty, &tparams),
+                ty: self.rewrite_type_ref_with_locals(&p.ty, &tparams, &param_locals),
                 name: p.name.clone(),
                 span: p.span,
             })
@@ -1306,6 +1379,15 @@ impl<'a> ModuleRewriter<'a> {
     }
 
     fn rewrite_type_ref(&mut self, ty: &TypeRef, tparams: &BTreeSet<String>) -> TypeRef {
+        self.rewrite_type_ref_with_locals(ty, tparams, &BTreeSet::new())
+    }
+
+    fn rewrite_type_ref_with_locals(
+        &mut self,
+        ty: &TypeRef,
+        tparams: &BTreeSet<String>,
+        locals: &BTreeSet<String>,
+    ) -> TypeRef {
         let mut out = ty.clone();
         if ty.name == "fn" {
             if let Some((params, ret)) = ty.split_fn_sig() {
@@ -1350,10 +1432,224 @@ impl<'a> ModuleRewriter<'a> {
                 out.unit = Some(joined);
             }
         }
+        if let Some(pred) = &ty.refinement {
+            let mut pred_locals = locals.clone();
+            pred_locals.insert("self".to_string());
+            let rewritten_pred = self.rewrite_refinement_pred(pred, &pred_locals, ty.span);
+            if rewritten_pred != *pred {
+                self.changed = true;
+            }
+            out.refinement = Some(rewritten_pred);
+        }
         if let Some(err) = &ty.error_ty {
-            out.error_ty = Some(Box::new(self.rewrite_type_ref(err, tparams)));
+            out.error_ty = Some(Box::new(
+                self.rewrite_type_ref_with_locals(err, tparams, locals),
+            ));
         }
         out
+    }
+
+    fn rewrite_refinement_pred(
+        &mut self,
+        pred: &str,
+        locals: &BTreeSet<String>,
+        span: Span,
+    ) -> String {
+        let mut parse_diags = DiagnosticBag::new();
+        let Some((src_arena, root)) = parse_standalone_expr(pred, &mut parse_diags) else {
+            return pred.to_string();
+        };
+        if parse_diags.has_errors() {
+            return pred.to_string();
+        }
+        let mut dst_arena = AstArena::new();
+        let new_root =
+            self.rewrite_standalone_pred_expr(root, &src_arena, &mut dst_arena, locals, span);
+        format_expr_canonical(&dst_arena, new_root)
+    }
+
+    fn rewrite_standalone_pred_expr(
+        &mut self,
+        expr_id: ExprId,
+        src: &AstArena,
+        dst: &mut AstArena,
+        locals: &BTreeSet<String>,
+        span: Span,
+    ) -> ExprId {
+        match src.expr(expr_id) {
+            Expr::Ident(sym) => {
+                let name = src.text.resolve(*sym);
+                let resolved = if locals.contains(name) || is_builtin_value_name(name) {
+                    name.to_string()
+                } else {
+                    self.resolve_unqualified(name, LookupContext::Value, span)
+                };
+                let new_sym = dst.text.intern(&resolved);
+                dst.alloc_expr(Expr::Ident(new_sym), span)
+            }
+            Expr::Field { base, field } => {
+                let mut segs = Vec::new();
+                let mut cur = *base;
+                let mut all_ident_chain = true;
+                while let Expr::Field { base: b, field: f } = src.expr(cur) {
+                    segs.push(src.text.resolve(*f).to_string());
+                    cur = *b;
+                }
+                if let Expr::Ident(root_sym) = src.expr(cur) {
+                    segs.push(src.text.resolve(*root_sym).to_string());
+                    segs.reverse();
+                    segs.push(src.text.resolve(*field).to_string());
+                } else {
+                    all_ident_chain = false;
+                }
+                if all_ident_chain && segs.len() >= 2 && !locals.contains(&segs[0]) {
+                    for k in (1..segs.len()).rev() {
+                        let prefix = segs[..k].join(".");
+                        if self.is_qualifier_prefix(&prefix, &segs[k], k) {
+                            if let Some(resolved) = self.resolve_qualified(
+                                &prefix,
+                                &segs[k],
+                                LookupContext::Value,
+                                span,
+                            ) {
+                                let mut acc = {
+                                    let s = dst.text.intern(&resolved);
+                                    dst.alloc_expr(Expr::Ident(s), span)
+                                };
+                                for tail in &segs[k + 1..] {
+                                    let f = dst.text.intern(tail);
+                                    acc = dst.alloc_expr(
+                                        Expr::Field {
+                                            base: acc,
+                                            field: f,
+                                        },
+                                        span,
+                                    );
+                                }
+                                return acc;
+                            }
+                        }
+                    }
+                }
+                let nb = self.rewrite_standalone_pred_expr(*base, src, dst, locals, span);
+                let nf = dst.text.intern(src.text.resolve(*field));
+                dst.alloc_expr(
+                    Expr::Field {
+                        base: nb,
+                        field: nf,
+                    },
+                    span,
+                )
+            }
+            Expr::Grouped(inner) => {
+                let ni = self.rewrite_standalone_pred_expr(*inner, src, dst, locals, span);
+                dst.alloc_expr(Expr::Grouped(ni), span)
+            }
+            Expr::Unary { op, rhs } => {
+                let nr = self.rewrite_standalone_pred_expr(*rhs, src, dst, locals, span);
+                dst.alloc_expr(Expr::Unary { op: *op, rhs: nr }, span)
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                let nl = self.rewrite_standalone_pred_expr(*lhs, src, dst, locals, span);
+                let nr = self.rewrite_standalone_pred_expr(*rhs, src, dst, locals, span);
+                dst.alloc_expr(
+                    Expr::Binary {
+                        op: *op,
+                        lhs: nl,
+                        rhs: nr,
+                    },
+                    span,
+                )
+            }
+            Expr::Call { callee, args } => {
+                let nc = self.rewrite_standalone_pred_expr(*callee, src, dst, locals, span);
+                let nargs = args
+                    .iter()
+                    .map(|&a| self.rewrite_standalone_pred_expr(a, src, dst, locals, span))
+                    .collect();
+                dst.alloc_expr(
+                    Expr::Call {
+                        callee: nc,
+                        args: nargs,
+                    },
+                    span,
+                )
+            }
+            Expr::BitIndex { base, bit } => {
+                let nb = self.rewrite_standalone_pred_expr(*base, src, dst, locals, span);
+                let nbit = self.rewrite_standalone_pred_expr(*bit, src, dst, locals, span);
+                dst.alloc_expr(
+                    Expr::BitIndex {
+                        base: nb,
+                        bit: nbit,
+                    },
+                    span,
+                )
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                let nb = self.rewrite_standalone_pred_expr(*base, src, dst, locals, span);
+                let nhi = self.rewrite_standalone_pred_expr(*hi, src, dst, locals, span);
+                let nlo = self.rewrite_standalone_pred_expr(*lo, src, dst, locals, span);
+                dst.alloc_expr(
+                    Expr::BitSlice {
+                        base: nb,
+                        hi: nhi,
+                        lo: nlo,
+                    },
+                    span,
+                )
+            }
+            Expr::NumericConversion {
+                receiver,
+                method,
+                target,
+            } => {
+                let nr = self.rewrite_standalone_pred_expr(*receiver, src, dst, locals, span);
+                let nm = dst.text.intern(src.text.resolve(*method));
+                let nt = dst.text.intern(src.text.resolve(*target));
+                dst.alloc_expr(
+                    Expr::NumericConversion {
+                        receiver: nr,
+                        method: nm,
+                        target: nt,
+                    },
+                    span,
+                )
+            }
+            Expr::Try(inner) => {
+                let ni = self.rewrite_standalone_pred_expr(*inner, src, dst, locals, span);
+                dst.alloc_expr(Expr::Try(ni), span)
+            }
+            Expr::OutVar(sym) => {
+                let ns = dst.text.intern(src.text.resolve(*sym));
+                dst.alloc_expr(Expr::OutVar(ns), span)
+            }
+            Expr::OkVal(opt) => {
+                let no = opt.map(|e| self.rewrite_standalone_pred_expr(e, src, dst, locals, span));
+                dst.alloc_expr(Expr::OkVal(no), span)
+            }
+            Expr::ErrVal(inner) => {
+                let ni = self.rewrite_standalone_pred_expr(*inner, src, dst, locals, span);
+                dst.alloc_expr(Expr::ErrVal(ni), span)
+            }
+            Expr::GenericInst { name, type_args } => {
+                let nn = dst.text.intern(src.text.resolve(*name));
+                dst.alloc_expr(
+                    Expr::GenericInst {
+                        name: nn,
+                        type_args: type_args.clone(),
+                    },
+                    span,
+                )
+            }
+            Expr::IntLit(s) => dst.alloc_expr(Expr::IntLit(s.clone()), span),
+            Expr::FloatLit(s) => dst.alloc_expr(Expr::FloatLit(s.clone()), span),
+            Expr::StrLit(s) => dst.alloc_expr(Expr::StrLit(s.clone()), span),
+            Expr::CharLit(b, raw) => dst.alloc_expr(Expr::CharLit(*b, raw.clone()), span),
+            Expr::BoolLit(b) => dst.alloc_expr(Expr::BoolLit(*b), span),
+            Expr::NoneLit => dst.alloc_expr(Expr::NoneLit, span),
+            _ => dst.alloc_expr(Expr::NoneLit, span),
+        }
     }
 
     fn rewrite_type_str(&mut self, raw: &str, tparams: &BTreeSet<String>, span: Span) -> String {
@@ -1363,6 +1659,9 @@ impl<'a> ModuleRewriter<'a> {
         }
         if trimmed.starts_with('-') || trimmed.as_bytes()[0].is_ascii_digit() {
             return trimmed.to_string();
+        }
+        if let Some(parsed) = parse_standalone_type(trimmed, span) {
+            return self.rewrite_type_ref(&parsed, tparams).format_dekker();
         }
         if let Some((ok_part, err_part)) = split_top_level_bang(trimmed) {
             let ok_r = self.rewrite_type_str(ok_part, tparams, span);
@@ -1380,6 +1679,7 @@ impl<'a> ModuleRewriter<'a> {
                     name: "fn".to_string(),
                     unit: Some(rest.to_string()),
                     optional: is_opt,
+                    refinement: None,
                     error_ty: None,
                     span,
                 };
@@ -1780,7 +2080,9 @@ impl<'a> ModuleRewriter<'a> {
                 name,
                 init,
             } => {
-                let new_ty = ty.as_ref().map(|t| self.rewrite_type_ref(t, tparams));
+                let new_ty = ty
+                    .as_ref()
+                    .map(|t| self.rewrite_type_ref_with_locals(t, tparams, locals));
                 let new_init = self.rewrite_expr(*init, locals, tparams);
                 let var_name = self.src.arena.text.resolve(*name).to_string();
                 let new_name = self.intern(&var_name);

@@ -1013,6 +1013,7 @@ fn merge_modules(
                 merged.units.push(u.clone());
             }
         }
+        merged.type_aliases.extend(m.type_aliases.iter().cloned());
         for c in &m.consts {
             let mut remapped = c.clone();
             remapped.init = remap_expr(c.init, &m.arena, &mut merged.arena);

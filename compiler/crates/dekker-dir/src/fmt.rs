@@ -22,7 +22,7 @@ use dekker_front::ast::{
     AssignOp, AstArena, Attr, BinaryOp, ClaimDecl, ColumnDecl, ColumnsDecl, ContractClause,
     EffectClause, EffectKind, EnumDecl, Expr, ExprId, FnBody, FnDecl, ImplementDecl, InterfaceDecl,
     InterpPart, LambdaBody, Module, ParamDecl, PatternKind, PipelineDecl, RegionDecl, RegionMember,
-    Stmt, StmtId, StructDecl, SwitchPattern, UnaryOp, UnitDecl,
+    Stmt, StmtId, StructDecl, SwitchPattern, TypeAliasDecl, UnaryOp, UnitDecl,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_module;
@@ -186,6 +186,7 @@ fn has_blank_line_between(source: &str, prev_end: u32, next_start: u32) -> bool 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopItem {
     Unit(usize),
+    TypeAlias(usize),
     Const(usize),
     Enum(usize),
     Struct(usize),
@@ -261,6 +262,12 @@ impl<'a> Formatter<'a> {
             .map(|u| u.2.start)
             .into_iter()
             .chain(self.module.units.iter().map(|u| u.span.start))
+            .chain(
+                self.module
+                    .type_aliases
+                    .iter()
+                    .map(|t| decl_start(&t.attrs, t.span.start)),
+            )
             .chain(self.module.consts.iter().map(|c| c.span.start))
             .chain(
                 self.module
@@ -352,6 +359,9 @@ impl<'a> Formatter<'a> {
         for (i, u) in self.module.units.iter().enumerate() {
             items.push((u.span.start, TopItem::Unit(i)));
         }
+        for (i, ta) in self.module.type_aliases.iter().enumerate() {
+            items.push((decl_start(&ta.attrs, ta.span.start), TopItem::TypeAlias(i)));
+        }
         for (i, c) in self.module.consts.iter().enumerate() {
             items.push((c.span.start, TopItem::Const(i)));
         }
@@ -405,6 +415,7 @@ impl<'a> Formatter<'a> {
             self.flush_comments_before(start, "", false);
             match item {
                 TopItem::Unit(i) => self.format_unit(&self.module.units[i]),
+                TopItem::TypeAlias(i) => self.format_type_alias(&self.module.type_aliases[i]),
                 TopItem::Const(i) => self.format_const(&self.module.consts[i]),
                 TopItem::Enum(i) => self.format_enum(&self.module.enums[i]),
                 TopItem::Struct(i) => self.format_struct(&self.module.structs[i]),
@@ -528,6 +539,18 @@ impl<'a> Formatter<'a> {
         } else {
             let _ = writeln!(self.out, "{}unit {};", vis, u.name);
         }
+    }
+
+    fn format_type_alias(&mut self, ta: &TypeAliasDecl) {
+        self.format_attrs_line(&ta.attrs, "");
+        let vis = if ta.is_pub { "pub " } else { "" };
+        let _ = writeln!(
+            self.out,
+            "{}type {} = {};",
+            vis,
+            ta.name,
+            ta.base_ty.format_dekker()
+        );
     }
 
     fn format_const(&mut self, c: &dekker_front::ast::ConstDecl) {
