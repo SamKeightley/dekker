@@ -11,7 +11,7 @@ use crate::comptime::{
 };
 use dekker_front::ast::{
     AssignOp, BinaryOp, Expr, ExprId, FnBody, FnDecl, Module, ParamMode, PatternKind, Stmt, StmtId,
-    TypeRef, UnaryOp,
+    SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
 
@@ -113,6 +113,8 @@ struct Checker<'a> {
     const_values: BTreeMap<String, ConstValue>,
     comptime_branches: BTreeMap<StmtId, bool>,
     local_const_values: BTreeMap<StmtId, (ConstValue, TypeRef)>,
+    expr_types: BTreeMap<ExprId, TypeRef>,
+    resolved_struct_lits: BTreeMap<ExprId, String>,
 }
 
 struct RegionInfo {
@@ -143,6 +145,8 @@ pub struct ComptimeInfo {
     pub const_values: BTreeMap<String, ConstValue>,
     pub branches: BTreeMap<StmtId, bool>,
     pub local_const_values: BTreeMap<StmtId, (ConstValue, TypeRef)>,
+    pub expr_types: BTreeMap<ExprId, TypeRef>,
+    pub resolved_struct_lits: BTreeMap<ExprId, String>,
 }
 
 pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeInfo {
@@ -160,6 +164,8 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         const_values: BTreeMap::new(),
         comptime_branches: BTreeMap::new(),
         local_const_values: BTreeMap::new(),
+        expr_types: BTreeMap::new(),
+        resolved_struct_lits: BTreeMap::new(),
     };
     cx.collect_decls();
     cx.check_module_constants();
@@ -170,6 +176,8 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         const_values: cx.const_values,
         branches: cx.comptime_branches,
         local_const_values: cx.local_const_values,
+        expr_types: cx.expr_types,
+        resolved_struct_lits: cx.resolved_struct_lits,
     }
 }
 
@@ -750,18 +758,34 @@ impl<'a> Checker<'a> {
                     }
                     return;
                 }
-                let init_ty = self.check_expr(ctx, init);
                 let declared = ty.as_ref().map(|t| self.resolve_type(t));
+                let init_ty = self.check_expr_expected(ctx, init, declared.as_ref());
                 let vname = self.module.arena.text.resolve(name).to_string();
                 let init_span = self.module.arena.expr_span(init);
-                if declared.is_none() && matches!(self.module.arena.expr(init), Expr::NoneLit) {
-                    self.err_fix(
-                        "DK-E303",
-                        format!("cannot initialize `{vname}` with `none`: `none` needs an optional type annotation such as `i32?`"),
-                        init_span,
-                        "annotate the local with an optional type",
-                        format!("i32? {vname} = none;"),
-                    );
+                if declared.is_none() {
+                    if matches!(&init_ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Unknown))
+                    {
+                        self.err_fix(
+                            "DK-E303",
+                            format!("cannot initialize `{vname}` with `none`: `none` needs an optional type annotation such as `i32?`"),
+                            init_span,
+                            "annotate the local with an optional type",
+                            format!("i32? {vname} = none;"),
+                        );
+                    } else if matches!(
+                        &init_ty,
+                        Ty::Result { ok, err }
+                            if matches!(ok.as_ref(), Ty::Unknown)
+                                || matches!(err.as_ref(), Ty::Unknown)
+                    ) {
+                        self.err_fix(
+                            "DK-E303",
+                            format!("cannot infer full `T ! E` type for `{vname}`: add a type annotation such as `u32 ! MyErr`"),
+                            init_span,
+                            "annotate the local with an explicit `T ! E` result type",
+                            format!("u32 ! MyErr {vname} = ...;"),
+                        );
+                    }
                 }
                 if let Some(decl) = &declared {
                     if !self.compatible_expr(decl, &init_ty, init) {
@@ -796,7 +820,11 @@ impl<'a> Checker<'a> {
             }
             Stmt::Assign { target, op, value } => {
                 let lty = self.check_expr(ctx, target);
-                let rty = self.check_expr(ctx, value);
+                let rty = if matches!(op, AssignOp::Assign) {
+                    self.check_expr_expected(ctx, value, Some(&lty))
+                } else {
+                    self.check_expr(ctx, value)
+                };
                 self.check_writable(ctx, target, span);
                 let value_span = self.module.arena.expr_span(value);
                 let target_name = expr_label(self.module, target);
@@ -941,12 +969,16 @@ impl<'a> Checker<'a> {
                 ctx.scopes.pop();
             }
             Stmt::Switch { scrutinee, arms } => {
-                self.check_expr(ctx, scrutinee);
+                let sty = self.check_expr(ctx, scrutinee);
+                let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
+                self.check_switch_exhaustiveness_typed(&sty, &patterns, false, span);
                 for arm in arms {
-                    if let Some(pat) = arm.pattern {
-                        self.check_expr(ctx, pat);
+                    ctx.scopes.push(BTreeMap::new());
+                    self.check_switch_pattern(ctx, &sty, &arm.pattern, arm.span);
+                    for &s in &arm.body {
+                        self.check_stmt(ctx, s);
                     }
-                    self.check_stmts(ctx, &arm.body);
+                    ctx.scopes.pop();
                 }
             }
             Stmt::While { cond, body } => {
@@ -1108,7 +1140,8 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Return(Some(e)) => {
-                let ety = self.check_expr(ctx, e);
+                let expected_ret = ctx.ret.clone();
+                let ety = self.check_expr_expected(ctx, e, Some(&expected_ret));
                 if ctx.defer_base_loop_depth.is_some() {
                     self.err(
                         "DK-E309",
@@ -1249,6 +1282,32 @@ impl<'a> Checker<'a> {
     }
 
     fn check_expr(&mut self, ctx: &mut FnCtx<'_>, eid: ExprId) -> Ty {
+        self.check_expr_expected(ctx, eid, None)
+    }
+
+    fn record_expr_type(&mut self, eid: ExprId, ty: &Ty) {
+        if let Some(tr) = type_ref_from_concrete_ty(ty, eid, self.module) {
+            self.expr_types.insert(eid, tr);
+        }
+    }
+
+    fn check_expr_expected(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        eid: ExprId,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let ty = self.check_expr_expected_inner(ctx, eid, expected);
+        self.record_expr_type(eid, &ty);
+        ty
+    }
+
+    fn check_expr_expected_inner(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        eid: ExprId,
+        expected: Option<&Ty>,
+    ) -> Ty {
         let span = self.module.arena.expr_span(eid);
         match self.module.arena.expr(eid).clone() {
             Expr::IntLit(_) => Ty::IntLit,
@@ -1266,7 +1325,13 @@ impl<'a> Checker<'a> {
                 bits: 8,
             },
             Expr::BoolLit(_) => Ty::Bool,
-            Expr::NoneLit => Ty::Optional(Box::new(Ty::Unknown)),
+            Expr::NoneLit => {
+                if let Some(Ty::Optional(inner)) = expected {
+                    Ty::Optional(inner.clone())
+                } else {
+                    Ty::Optional(Box::new(Ty::Unknown))
+                }
+            }
             Expr::Ident(sym) => {
                 let name = self.module.arena.text.resolve(sym).to_string();
                 if let Some(local) = self.lookup(ctx, &name) {
@@ -1473,7 +1538,7 @@ impl<'a> Checker<'a> {
                     bits: 32,
                 }
             }
-            Expr::Grouped(inner) => self.check_expr(ctx, inner),
+            Expr::Grouped(inner) => self.check_expr_expected(ctx, inner, expected),
             Expr::Unary { op, rhs } => {
                 let t = self.check_expr(ctx, rhs);
                 match op {
@@ -1506,6 +1571,52 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Binary { op, lhs, rhs } => {
+                if matches!(op, BinaryOp::Coalesce) {
+                    let lhs_expected = expected.map(|t| match t {
+                        Ty::Optional(_) => t.clone(),
+                        other => Ty::Optional(Box::new(other.clone())),
+                    });
+                    let lt = self.check_expr_expected(ctx, lhs, lhs_expected.as_ref());
+                    let rhs_expected = match &lt {
+                        Ty::Optional(inner) if !matches!(inner.as_ref(), Ty::Unknown) => {
+                            Some(inner.as_ref())
+                        }
+                        _ => expected,
+                    };
+                    let rt = self.check_expr_expected(ctx, rhs, rhs_expected);
+                    return if let Ty::Optional(inner) = lt {
+                        if matches!(inner.as_ref(), Ty::Unknown) {
+                            rt
+                        } else {
+                            if !self.compatible_expr(&inner, &rt, rhs)
+                                && !matches!(rt, Ty::Optional(_))
+                            {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "`??` fallback type `{}` does not match `{}`",
+                                        rt.display(),
+                                        inner.display()
+                                    ),
+                                    span,
+                                );
+                            }
+                            *inner
+                        }
+                    } else if matches!(lt, Ty::Unknown) {
+                        rt
+                    } else {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`??` requires an optional left-hand side, found `{}`",
+                                lt.display()
+                            ),
+                            span,
+                        );
+                        lt
+                    };
+                }
                 let lt = self.check_expr(ctx, lhs);
                 let rt = self.check_expr(ctx, rhs);
                 match op {
@@ -1546,36 +1657,7 @@ impl<'a> Checker<'a> {
                         }
                         Ty::Bool
                     }
-                    BinaryOp::Coalesce => {
-                        if let Ty::Optional(inner) = lt {
-                            if !self.compatible_expr(&inner, &rt, rhs)
-                                && !matches!(rt, Ty::Optional(_))
-                            {
-                                self.err(
-                                    "DK-E303",
-                                    format!(
-                                        "`??` fallback type `{}` does not match `{}`",
-                                        rt.display(),
-                                        inner.display()
-                                    ),
-                                    span,
-                                );
-                            }
-                            *inner
-                        } else if matches!(lt, Ty::Unknown) {
-                            rt
-                        } else {
-                            self.err(
-                                "DK-E303",
-                                format!(
-                                    "`??` requires an optional left-hand side, found `{}`",
-                                    lt.display()
-                                ),
-                                span,
-                            );
-                            lt
-                        }
-                    }
+                    BinaryOp::Coalesce => unreachable!(),
                     _ => {
                         let bitwise = matches!(
                             op,
@@ -1635,43 +1717,9 @@ impl<'a> Checker<'a> {
             Expr::Call { callee, args } => self.check_call(ctx, callee, &args, span),
             Expr::StructLit {
                 ty_name, fields, ..
-            } => {
-                let name = self.module.arena.text.resolve(ty_name).to_string();
-                if let Some(decl) = self.structs.get(&name).cloned() {
-                    for (fsym, val) in fields {
-                        let fname = self.module.arena.text.resolve(fsym).to_string();
-                        let vty = self.check_expr(ctx, val);
-                        if let Some(fty) = decl.get(&fname) {
-                            if !self.compatible_expr(fty, &vty, val) {
-                                self.err_fix(
-                                    "DK-E303",
-                                    format!(
-                                        "field `{fname}` of `{name}` expects `{}`, found `{}`",
-                                        fty.display(),
-                                        vty.display()
-                                    ),
-                                    self.module.arena.expr_span(val),
-                                    format!(
-                                        "initialize `{fname}` with a `{}`; {}",
-                                        fty.display(),
-                                        conversion_guidance(fty)
-                                    ),
-                                    format!("{fname}: {}", default_literal(fty)),
-                                );
-                            }
-                        } else {
-                            self.err(
-                                "DK-E308",
-                                format!("struct `{name}` has no field `{fname}`"),
-                                span,
-                            );
-                        }
-                    }
-                    Ty::Struct(name)
-                } else {
-                    self.err("DK-E301", format!("unknown struct `{name}`"), span);
-                    Ty::Unknown
-                }
+            } => self.check_struct_lit(ctx, eid, ty_name, &fields, expected, span),
+            Expr::Switch { scrutinee, arms } => {
+                self.check_switch_expr(ctx, scrutinee, &arms, expected, span)
             }
             Expr::Try(inner) => {
                 if ctx.defer_base_loop_depth.is_some() {
@@ -1774,28 +1822,527 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::OkVal(inner) => {
-                let ok = inner.map(|e| self.check_expr(ctx, e)).unwrap_or(Ty::Void);
-                if let Ty::Result { err, .. } = &ctx.ret {
-                    Ty::Result {
-                        ok: Box::new(ok),
-                        err: err.clone(),
+                let target_res = match expected {
+                    Some(Ty::Result { ok, err }) => {
+                        Some((ok.as_ref().clone(), err.as_ref().clone()))
                     }
-                } else {
-                    ok
+                    None => match &ctx.ret {
+                        Ty::Result { ok, err } => Some((ok.as_ref().clone(), err.as_ref().clone())),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let ok = match inner {
+                    Some(e) => self.check_expr_expected(
+                        ctx,
+                        e,
+                        target_res.as_ref().map(|(ok_ty, _)| ok_ty),
+                    ),
+                    None => Ty::Void,
+                };
+                let resolved_ok = match (&target_res, &ok) {
+                    (Some((expected_ok, _)), Ty::IntLit)
+                        if matches!(expected_ok, Ty::Int { .. }) =>
+                    {
+                        if let Some(e) = inner {
+                            if self.compatible_expr(expected_ok, &ok, e) {
+                                expected_ok.clone()
+                            } else {
+                                ok
+                            }
+                        } else {
+                            ok
+                        }
+                    }
+                    _ => ok,
+                };
+                let err = target_res.map(|(_, err_ty)| err_ty).unwrap_or(Ty::Unknown);
+                Ty::Result {
+                    ok: Box::new(resolved_ok),
+                    err: Box::new(err),
                 }
             }
             Expr::ErrVal(inner) => {
-                let err = self.check_expr(ctx, inner);
-                if let Ty::Result { ok, .. } = &ctx.ret {
-                    Ty::Result {
-                        ok: ok.clone(),
-                        err: Box::new(err),
+                let target_res = match expected {
+                    Some(Ty::Result { ok, err }) => {
+                        Some((ok.as_ref().clone(), err.as_ref().clone()))
                     }
-                } else {
-                    err
+                    None => match &ctx.ret {
+                        Ty::Result { ok, err } => Some((ok.as_ref().clone(), err.as_ref().clone())),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let err = self.check_expr_expected(
+                    ctx,
+                    inner,
+                    target_res.as_ref().map(|(_, err_ty)| err_ty),
+                );
+                let ok = target_res.map(|(ok_ty, _)| ok_ty).unwrap_or(Ty::Unknown);
+                Ty::Result {
+                    ok: Box::new(ok),
+                    err: Box::new(err),
                 }
             }
         }
+    }
+
+    fn check_struct_lit(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        eid: ExprId,
+        ty_name: Option<dekker_front::ast::SymId>,
+        fields: &[(dekker_front::ast::SymId, ExprId)],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let name = match ty_name {
+            Some(sym) => self.module.arena.text.resolve(sym).to_string(),
+            None => match expected {
+                Some(Ty::Struct(sname)) => sname.clone(),
+                Some(Ty::Optional(inner)) => match inner.as_ref() {
+                    Ty::Struct(sname) => sname.clone(),
+                    _ => {
+                        self.err(
+                            "DK-E303",
+                            "anonymous struct literal `{ ... }` requires an expected struct type"
+                                .into(),
+                            span,
+                        );
+                        for &(_, val) in fields {
+                            self.check_expr(ctx, val);
+                        }
+                        return Ty::Unknown;
+                    }
+                },
+                _ => {
+                    self.err(
+                        "DK-E303",
+                        "anonymous struct literal `{ ... }` requires an expected struct type"
+                            .into(),
+                        span,
+                    );
+                    for &(_, val) in fields {
+                        self.check_expr(ctx, val);
+                    }
+                    return Ty::Unknown;
+                }
+            },
+        };
+        if let Some(decl) = self.structs.get(&name).cloned() {
+            self.resolved_struct_lits.insert(eid, name.clone());
+            for &(fsym, val) in fields {
+                let fname = self.module.arena.text.resolve(fsym).to_string();
+                let expected_field = decl.get(&fname);
+                let vty = self.check_expr_expected(ctx, val, expected_field);
+                if let Some(fty) = expected_field {
+                    if !self.compatible_expr(fty, &vty, val) {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "field `{fname}` of `{name}` expects `{}`, found `{}`",
+                                fty.display(),
+                                vty.display()
+                            ),
+                            self.module.arena.expr_span(val),
+                            format!(
+                                "initialize `{fname}` with a `{}`; {}",
+                                fty.display(),
+                                conversion_guidance(fty)
+                            ),
+                            format!("{fname} = {}", default_literal(fty)),
+                        );
+                    }
+                } else {
+                    self.err(
+                        "DK-E308",
+                        format!("struct `{name}` has no field `{fname}`"),
+                        span,
+                    );
+                }
+            }
+            Ty::Struct(name)
+        } else {
+            self.err("DK-E301", format!("unknown struct `{name}`"), span);
+            for &(_, val) in fields {
+                self.check_expr(ctx, val);
+            }
+            Ty::Unknown
+        }
+    }
+
+    fn check_switch_pattern(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        sty: &Ty,
+        pattern: &SwitchPattern,
+        span: Span,
+    ) {
+        match pattern {
+            SwitchPattern::Default => {}
+            SwitchPattern::None => {
+                if !matches!(sty, Ty::Optional(_) | Ty::Unknown) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`case none` requires an optional scrutinee, found `{}`",
+                            sty.display()
+                        ),
+                        span,
+                    );
+                }
+            }
+            SwitchPattern::Some(binding) => {
+                let inner_ty = match sty {
+                    Ty::Optional(inner) => inner.as_ref().clone(),
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`case some` requires an optional scrutinee, found `{}`",
+                                other.display()
+                            ),
+                            span,
+                        );
+                        Ty::Unknown
+                    }
+                };
+                if let Some(sym) = binding {
+                    let bname = self.module.arena.text.resolve(*sym).to_string();
+                    ctx.scopes.last_mut().unwrap().insert(
+                        bname,
+                        Local {
+                            ty: inner_ty,
+                            mode: ParamMode::Default,
+                            mutable_region: true,
+                            is_constant: false,
+                            const_value: None,
+                        },
+                    );
+                }
+            }
+            SwitchPattern::Ok(binding) => {
+                let ok_ty = match sty {
+                    Ty::Result { ok, .. } => ok.as_ref().clone(),
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`case ok` requires a `T ! E` scrutinee, found `{}`",
+                                other.display()
+                            ),
+                            span,
+                        );
+                        Ty::Unknown
+                    }
+                };
+                if let Some(sym) = binding {
+                    if matches!(ok_ty, Ty::Void) {
+                        self.err(
+                            "DK-E303",
+                            "cannot bind a value in `case ok var ...` when ok type is `void`"
+                                .into(),
+                            span,
+                        );
+                    }
+                    let bname = self.module.arena.text.resolve(*sym).to_string();
+                    ctx.scopes.last_mut().unwrap().insert(
+                        bname,
+                        Local {
+                            ty: ok_ty,
+                            mode: ParamMode::Default,
+                            mutable_region: true,
+                            is_constant: false,
+                            const_value: None,
+                        },
+                    );
+                }
+            }
+            SwitchPattern::Err(binding) => {
+                let err_ty = match sty {
+                    Ty::Result { err, .. } => err.as_ref().clone(),
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`case err` requires a `T ! E` scrutinee, found `{}`",
+                                other.display()
+                            ),
+                            span,
+                        );
+                        Ty::Unknown
+                    }
+                };
+                if let Some(sym) = binding {
+                    let bname = self.module.arena.text.resolve(*sym).to_string();
+                    ctx.scopes.last_mut().unwrap().insert(
+                        bname,
+                        Local {
+                            ty: err_ty,
+                            mode: ParamMode::Default,
+                            mutable_region: true,
+                            is_constant: false,
+                            const_value: None,
+                        },
+                    );
+                }
+            }
+            SwitchPattern::Expr(pat) => {
+                if matches!(sty, Ty::Optional(_) | Ty::Result { .. }) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "cannot match `{}` with a value pattern; use `case some`/`case none` or `case ok`/`case err`",
+                            sty.display()
+                        ),
+                        self.module.arena.expr_span(*pat),
+                    );
+                    self.check_expr(ctx, *pat);
+                } else {
+                    let pty = self.check_expr_expected(ctx, *pat, Some(sty));
+                    if !self.compatible_expr(sty, &pty, *pat) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`switch` case type `{}` does not match scrutinee type `{}`",
+                                pty.display(),
+                                sty.display()
+                            ),
+                            self.module.arena.expr_span(*pat),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_switch_exhaustiveness_typed(
+        &mut self,
+        sty: &Ty,
+        patterns: &[&SwitchPattern],
+        is_expr: bool,
+        span: Span,
+    ) {
+        if is_expr && patterns.is_empty() {
+            self.diags.error(
+                "DK-E320",
+                "exhaustiveness",
+                "non-exhaustive `switch` expression: must contain at least one arm".to_string(),
+                span,
+            );
+            return;
+        }
+        let has_default = patterns.iter().any(|p| matches!(p, SwitchPattern::Default));
+        if has_default {
+            return;
+        }
+        match sty {
+            Ty::Optional(_) => {
+                let has_some = patterns.iter().any(|p| matches!(p, SwitchPattern::Some(_)));
+                let has_none = patterns.iter().any(|p| matches!(p, SwitchPattern::None));
+                let mut missing = Vec::new();
+                if !has_some {
+                    missing.push("some");
+                }
+                if !has_none {
+                    missing.push("none");
+                }
+                if !missing.is_empty() {
+                    self.diags.error(
+                        "DK-E320",
+                        "exhaustiveness",
+                        format!(
+                            "non-exhaustive `switch` over `{}`: missing case(s): {}",
+                            sty.display(),
+                            missing.join(", ")
+                        ),
+                        span,
+                    );
+                }
+            }
+            Ty::Result { .. } => {
+                let has_ok = patterns.iter().any(|p| matches!(p, SwitchPattern::Ok(_)));
+                let has_err = patterns.iter().any(|p| matches!(p, SwitchPattern::Err(_)));
+                let mut missing = Vec::new();
+                if !has_ok {
+                    missing.push("ok");
+                }
+                if !has_err {
+                    missing.push("err");
+                }
+                if !missing.is_empty() {
+                    self.diags.error(
+                        "DK-E320",
+                        "exhaustiveness",
+                        format!(
+                            "non-exhaustive `switch` over `{}`: missing case(s): {}",
+                            sty.display(),
+                            missing.join(", ")
+                        ),
+                        span,
+                    );
+                }
+            }
+            Ty::Bool if is_expr => {
+                let mut has_true = false;
+                let mut has_false = false;
+                for pat in patterns {
+                    if let SwitchPattern::Expr(e) = pat {
+                        match self.module.arena.expr(*e) {
+                            Expr::BoolLit(true) => has_true = true,
+                            Expr::BoolLit(false) => has_false = true,
+                            _ => {}
+                        }
+                    }
+                }
+                let mut missing = Vec::new();
+                if !has_true {
+                    missing.push("true");
+                }
+                if !has_false {
+                    missing.push("false");
+                }
+                if !missing.is_empty() {
+                    self.diags.error(
+                        "DK-E320",
+                        "exhaustiveness",
+                        format!(
+                            "non-exhaustive `switch` over `bool`: missing case(s): {}",
+                            missing.join(", ")
+                        ),
+                        span,
+                    );
+                }
+            }
+            Ty::Enum(_) | Ty::Unknown => {}
+            other if is_expr => {
+                self.diags.error(
+                    "DK-E320",
+                    "exhaustiveness",
+                    format!(
+                        "non-exhaustive `switch` expression over `{}`: missing `default` arm",
+                        other.display()
+                    ),
+                    span,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn unify_arm_types(&self, acc: &Ty, arm_ty: &Ty, arm_expr: ExprId) -> Option<Ty> {
+        if matches!(acc, Ty::Unknown) {
+            return Some(arm_ty.clone());
+        }
+        if matches!(arm_ty, Ty::Unknown) {
+            return Some(acc.clone());
+        }
+        if acc == arm_ty {
+            return Some(acc.clone());
+        }
+        match (acc, arm_ty) {
+            (Ty::Int { .. }, Ty::IntLit) if self.compatible_expr(acc, arm_ty, arm_expr) => {
+                Some(acc.clone())
+            }
+            (Ty::IntLit, Ty::Int { .. }) => Some(arm_ty.clone()),
+            (Ty::Float { .. }, Ty::FloatLit | Ty::IntLit) => Some(acc.clone()),
+            (Ty::FloatLit, Ty::Float { .. }) => Some(arm_ty.clone()),
+            (Ty::Optional(a), Ty::Optional(b)) => {
+                let inner = self.unify_arm_types(a, b, arm_expr)?;
+                Some(Ty::Optional(Box::new(inner)))
+            }
+            (Ty::Optional(a), b) => {
+                let inner = self.unify_arm_types(a, b, arm_expr)?;
+                Some(Ty::Optional(Box::new(inner)))
+            }
+            (a, Ty::Optional(b)) => {
+                let inner = self.unify_arm_types(a, b, arm_expr)?;
+                Some(Ty::Optional(Box::new(inner)))
+            }
+            (Ty::Result { ok: aok, err: aerr }, Ty::Result { ok: bok, err: berr }) => {
+                let ok = self.unify_arm_types(aok, bok, arm_expr)?;
+                let err = self.unify_arm_types(aerr, berr, arm_expr)?;
+                Some(Ty::Result {
+                    ok: Box::new(ok),
+                    err: Box::new(err),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn check_switch_expr(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        scrutinee: ExprId,
+        arms: &[dekker_front::ast::SwitchExprArm],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let sty = self.check_expr(ctx, scrutinee);
+        let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
+        self.check_switch_exhaustiveness_typed(&sty, &patterns, true, span);
+
+        let mut unified = expected.cloned().unwrap_or(Ty::Unknown);
+        let mut arm_results: Vec<(ExprId, Ty)> = Vec::with_capacity(arms.len());
+        for arm in arms {
+            ctx.scopes.push(BTreeMap::new());
+            self.check_switch_pattern(ctx, &sty, &arm.pattern, arm.span);
+            let hint = if matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit) {
+                expected
+            } else {
+                Some(&unified)
+            };
+            let vty = self.check_expr_expected(ctx, arm.value, hint);
+            ctx.scopes.pop();
+            if let Some(next) = self.unify_arm_types(&unified, &vty, arm.value) {
+                unified = next;
+            } else {
+                self.err(
+                    "DK-E303",
+                    format!(
+                        "`switch` arm type `{}` does not match expected type `{}`",
+                        vty.display(),
+                        unified.display()
+                    ),
+                    self.module.arena.expr_span(arm.value),
+                );
+            }
+            arm_results.push((arm.value, vty));
+        }
+
+        if expected.is_none()
+            && matches!(unified, Ty::IntLit)
+            && arms
+                .iter()
+                .any(|a| integer_literal_value(self.module, a.value).is_some_and(|v| v < 0))
+        {
+            unified = Ty::Int {
+                signed: true,
+                bits: 64,
+            };
+        }
+
+        // Re-check earlier literal arms against final concrete unified type (e.g. `case true: 300; case false: u8_val;`).
+        if !matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit) {
+            for (expr, ty) in &arm_results {
+                if !self.compatible_expr(&unified, ty, *expr) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`switch` arm value of type `{}` is incompatible with unified type `{}`",
+                            ty.display(),
+                            unified.display()
+                        ),
+                        self.module.arena.expr_span(*expr),
+                    );
+                }
+            }
+        }
+        unified
     }
 
     fn is_numeric_conversion_type(ty: &Ty) -> bool {
@@ -1868,13 +2415,24 @@ impl<'a> Checker<'a> {
 
         if let Expr::Ident(sym) = self.module.arena.expr(callee) {
             let name = self.module.arena.text.resolve(*sym).to_string();
-            let arg_tys: Vec<Ty> = args.iter().map(|&a| self.check_expr(ctx, a)).collect();
             if let Some(sig) = self
                 .functions
                 .get(&name)
                 .cloned()
                 .or_else(|| self.pipelines.get(&name).cloned())
             {
+                let arg_tys: Vec<Ty> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &a)| {
+                        let expected_arg = if sig.type_params.is_empty() {
+                            sig.params.get(i).map(|(_, pty, _)| pty)
+                        } else {
+                            None
+                        };
+                        self.check_expr_expected(ctx, a, expected_arg)
+                    })
+                    .collect();
                 if sig.type_params.is_empty() && args.len() != sig.params.len() {
                     let expected_args = sig
                         .params
@@ -1929,6 +2487,7 @@ impl<'a> Checker<'a> {
                 }
                 return sig.ret;
             }
+            let arg_tys: Vec<Ty> = args.iter().map(|&a| self.check_expr(ctx, a)).collect();
             if name == "Print" {
                 if args.len() != 1 {
                     self.err_fix(
@@ -2453,6 +3012,55 @@ impl<'a> Checker<'a> {
         candidates.extend(self.functions.keys().cloned());
         candidates.extend(self.pipelines.keys().cloned());
         closest_name(name, &candidates)
+    }
+}
+
+fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<TypeRef> {
+    let span = module.arena.expr_span(expr);
+    let simple = |name: String| TypeRef {
+        name,
+        unit: None,
+        optional: false,
+        error_ty: None,
+        span,
+    };
+    match ty {
+        Ty::Void => Some(simple("void".into())),
+        Ty::Bool => Some(simple("bool".into())),
+        Ty::Int { signed, bits } => Some(simple(format!(
+            "{}{}",
+            if *signed { "i" } else { "u" },
+            bits
+        ))),
+        Ty::Float { bits } => Some(simple(format!("f{bits}"))),
+        Ty::Str => Some(simple("str".into())),
+        Ty::TextId => Some(simple("TextId".into())),
+        Ty::Id { .. } => Some(simple("Id".into())),
+        Ty::SliceRange { .. } => Some(simple("SliceRange".into())),
+        Ty::Enum(n) | Ty::Struct(n) => Some(simple(n.clone())),
+        Ty::IntLit => {
+            let is_neg = integer_literal_value(module, expr).is_some_and(|v| v < 0);
+            Some(simple(if is_neg { "i64" } else { "u64" }.into()))
+        }
+        Ty::FloatLit => Some(simple("f32".into())),
+        Ty::Optional(inner) => {
+            if matches!(inner.as_ref(), Ty::Unknown) {
+                return None;
+            }
+            let mut tr = type_ref_from_concrete_ty(inner, expr, module)?;
+            tr.optional = true;
+            Some(tr)
+        }
+        Ty::Result { ok, err } => {
+            if matches!(ok.as_ref(), Ty::Unknown) || matches!(err.as_ref(), Ty::Unknown) {
+                return None;
+            }
+            let mut ok_tr = type_ref_from_concrete_ty(ok, expr, module)?;
+            let err_tr = type_ref_from_concrete_ty(err, expr, module)?;
+            ok_tr.error_ty = Some(Box::new(err_tr));
+            Some(ok_tr)
+        }
+        _ => None,
     }
 }
 
@@ -3029,5 +3637,158 @@ u32 ! E Main() {
             .filter(|d| d.code == "DK-E309")
             .count();
         assert_eq!(e309, 3, "{}", bad_diags.to_human("bad_p14b.dk"));
+    }
+
+    #[test]
+    fn switch_expr_and_bidirectional_inference_typecheck_and_format() {
+        let ok_src = r#"namespace Ok.P14C;
+
+enum MathErr : u8 {
+    DivZero = 1,
+}
+
+enum Color : u8 {
+    Red = 1,
+    Blue = 2,
+}
+
+struct Point {
+    u32 X;
+    u32 Y;
+}
+
+struct Boxed {
+    Point Center;
+    u32? Tag;
+}
+
+Point MakePoint(u32 x) {
+    return { X = x, .. };
+}
+
+u32 SumPoint(Point p) {
+    return p.X + p.Y;
+}
+
+u32 ! MathErr SafeDiv(u32 a, u32 b) {
+    return switch (b == 0) {
+        case true: err MathErr.DivZero;
+        case false: ok a / b;
+    };
+}
+
+void Main() {
+    Point p = { X = 5, .. };
+    Point? maybePt = { X = 2, Y = 3 };
+    Boxed b = { Center = { X = 1, .. }, Tag = none };
+    u32 sum = SumPoint({ X = 3, Y = 4 });
+    u32 ! MathErr localRes = ok 10;
+    var inferredRes = switch (sum > 0) {
+        case true: ok p.X;
+        case false: err MathErr.DivZero;
+    };
+    var inferredOpt = switch (sum > 0) {
+        case true: none;
+        case false: p.X;
+    };
+    var fromOpt = switch (maybePt) {
+        case some var pt: pt.X + pt.Y;
+        case none: 0;
+    };
+    var fromRes = switch (SafeDiv(20, 4)) {
+        case ok var q: switch (inferredOpt) {
+            case some var v: q + v;
+            case none: q;
+        };
+        case err var e: 99;
+    };
+    Color c = Color.Red;
+    var fromEnum = switch (c) {
+        case Color.Red: 1;
+        case Color.Blue: 2;
+    };
+    switch (inferredRes) {
+        case ok var okVal: {
+            Print(okVal);
+        }
+        case err var errVal: {
+            Print(errVal == MathErr.DivZero);
+        }
+    }
+    Print(MakePoint(1).X + b.Center.X + fromOpt + fromRes + fromEnum);
+    Print(localRes is ok);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        let dir = crate::lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ok_p14c.dk"));
+        assert!(!dir.resolved_struct_lits.is_empty());
+        let formatted = crate::fmt::format_source(ok_src).expect("format ok_p14c");
+        assert!(formatted.contains("return { X = x, .. };"));
+        assert!(formatted.contains("case some var pt:"));
+        assert!(formatted.contains("case err var e:"));
+        assert_eq!(
+            crate::fmt::format_source(&formatted).expect("reformat ok_p14c"),
+            formatted
+        );
+
+        let bad_src = r#"namespace Bad.P14C;
+enum ErrCode : u8 { Bad = 1 }
+enum Kind : u8 { A = 1, B = 2 }
+struct Pt { u32 X; }
+u32 ! ErrCode GetRes() { return ok 1; }
+void Main() {
+    var untyped = { X = 1 };
+    var uninferredOk = ok 1;
+    u32? opt = none;
+    var missNone = switch (opt) {
+        case some var v: v;
+    };
+    var missErr = switch (GetRes()) {
+        case ok var v: v;
+    };
+    Kind k = Kind.A;
+    var missEnum = switch (k) {
+        case Kind.A: 1;
+    };
+    u32 n = 5;
+    var missDefault = switch (n) {
+        case 1: 10;
+    };
+    u8 small = 1;
+    var mismatchArms = switch (n == 5) {
+        case true: small;
+        case false: "nope";
+    };
+    var oobArm = switch (n == 5) {
+        case true: 300;
+        case false: small;
+    };
+    Print(untyped);
+    Print(uninferredOk);
+    Print(missNone);
+    Print(missErr);
+    Print(missEnum);
+    Print(missDefault);
+    Print(mismatchArms);
+    Print(oobArm);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        crate::lower_to_dir(&bad_mod, &mut bad_diags);
+        let e320 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E320")
+            .count();
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        assert_eq!(e320, 4, "{}", bad_diags.to_human("bad_p14c.dk"));
+        assert!(e303 >= 4, "{}", bad_diags.to_human("bad_p14c.dk"));
     }
 }

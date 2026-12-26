@@ -443,10 +443,41 @@ pub struct QueryStage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchPattern {
+    /// `case <expr>:`
+    Expr(ExprId),
+    /// `case ok:` or `case ok var v:`
+    Ok(Option<SymId>),
+    /// `case err:` or `case err var e:`
+    Err(Option<SymId>),
+    /// `case some:` or `case some var v:`
+    Some(Option<SymId>),
+    /// `case none:`
+    None,
+    /// `default:`
+    Default,
+}
+
+impl SwitchPattern {
+    pub fn binding(&self) -> Option<SymId> {
+        match self {
+            Self::Ok(b) | Self::Err(b) | Self::Some(b) => *b,
+            Self::Expr(_) | Self::None | Self::Default => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchArm {
-    /// `Some(expr)` for `case <expr>: { ... }`, `None` for `default: { ... }`.
-    pub pattern: Option<ExprId>,
+    pub pattern: SwitchPattern,
     pub body: Vec<StmtId>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchExprArm {
+    pub pattern: SwitchPattern,
+    pub value: ExprId,
     pub span: Span,
 }
 
@@ -492,9 +523,13 @@ pub enum Expr {
         args: Vec<ExprId>,
     },
     StructLit {
-        ty_name: SymId,
+        ty_name: Option<SymId>,
         fields: Vec<(SymId, ExprId)>,
         has_default_rest: bool,
+    },
+    Switch {
+        scrutinee: ExprId,
+        arms: Vec<SwitchExprArm>,
     },
     Try(ExprId),
     OutVar(SymId),

@@ -11,7 +11,18 @@ Dekker is a statically compiled systems programming language with **no global he
 
 ## Your First Dekker Program
 
-Create `hello.dk`:
+For quick scripts and standalone apps defining `Main`, `namespace` is optional (defaulting to `App`), `void Main()` is a valid entry point, and `Print(x)` dispatches at compile time for `str`, `bool`, integers, and floats:
+
+```dekker
+void Main() {
+    for (var i in 0..3) {
+        Print(i);
+    }
+    Print("hello, dekker");
+}
+```
+
+For libraries and verified modules, declare an explicit `namespace` and `[ModulePolicy(...)]`. Create `hello.dk`:
 
 ```dekker
 //! Minimal deterministic Dekker example.
@@ -72,7 +83,7 @@ cargo run --bin dekker0 -- run hello.dk
 Every `.dk` file follows one strict top-to-bottom layout (enforced by diagnostic `DK-E010`):
 
 1. **Module Documentation (`//!`)** — Optional inner Markdown doc comments describing the namespace.
-2. **Header** — Optional `[ModulePolicy(...)]`, mandatory `namespace Qual.Name;`, and grouped `using` imports (`Std.*`, external dependencies, then local package namespaces).
+2. **Header** — Optional `[ModulePolicy(...)]`, `namespace Qual.Name;` (required for library modules; optional for script entries defining `Main`), and grouped `using` imports (`Std.*`, external dependencies, then local package namespaces).
 3. **Domain Declarations** — `unit`, `enum`, `struct`, `wire struct`, `columns`, `interface`, `region`, and `variant region`.
 4. **Executables** — `implement` blocks, functions, and `pipeline` DAGs.
 5. **Verification Claims** — `claim "..." { verify ...; }` blocks.

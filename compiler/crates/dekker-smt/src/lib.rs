@@ -877,6 +877,24 @@ fn walk_expr(
                 walk_expr(*expr, arena, dir, walk, obligations);
             }
         }
+        Expr::Switch { scrutinee, arms } => {
+            walk_expr(*scrutinee, arena, dir, walk, obligations);
+            let snap = walk.snapshot();
+            for arm in arms {
+                walk.restore(snap.clone_snapshot());
+                if let dekker_front::ast::SwitchPattern::Expr(pat) = arm.pattern {
+                    walk_expr(pat, arena, dir, walk, obligations);
+                }
+                if let Some(binding) = arm.pattern.binding() {
+                    forget_binding(binding, arena, walk);
+                }
+                walk_expr(arm.value, arena, dir, walk, obligations);
+            }
+            let tainted = walk.conservation_tainted.clone();
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            walk.conversion_bounds.clear();
+        }
         Expr::IsPattern {
             scrutinee, binding, ..
         } => {
@@ -960,6 +978,7 @@ fn condition_bindings(
                 condition_bindings(*expr, arena, patterns, outs);
             }
         }
+        Expr::Switch { scrutinee, .. } => condition_bindings(*scrutinee, arena, patterns, outs),
         // A query's lambda bindings do not escape its expression.
         Expr::Query { source, .. } => condition_bindings(*source, arena, patterns, outs),
         _ => {}
@@ -986,6 +1005,16 @@ fn expr_has_call(id: ExprId, arena: &AstArena) -> bool {
             expr_has_call(*base, arena) || expr_has_call(*hi, arena) || expr_has_call(*lo, arena)
         }
         Expr::StructLit { fields, .. } => fields.iter().any(|(_, id)| expr_has_call(*id, arena)),
+        Expr::Switch { scrutinee, arms } => {
+            expr_has_call(*scrutinee, arena)
+                || arms.iter().any(|arm| {
+                    let pat_call = match arm.pattern {
+                        dekker_front::ast::SwitchPattern::Expr(p) => expr_has_call(p, arena),
+                        _ => false,
+                    };
+                    pat_call || expr_has_call(arm.value, arena)
+                })
+        }
         _ => false,
     }
 }
@@ -1363,8 +1392,11 @@ fn walk_stmt(
             let mut written = BTreeSet::new();
             for arm in arms {
                 walk.restore(snap.clone_snapshot());
-                if let Some(pattern) = arm.pattern {
+                if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
                     walk_expr(pattern, arena, dir, walk, obligations);
+                }
+                if let Some(binding) = arm.pattern.binding() {
+                    forget_binding(binding, arena, walk);
                 }
                 walk.nest_depth = snap.nest_depth + 1;
                 walk_stmts(&arm.body, arena, dir, walk, obligations);
@@ -2406,6 +2438,18 @@ fn expr_calls_ok(
         Expr::StructLit { fields, .. } => fields
             .iter()
             .all(|(_, e)| expr_calls_ok(*e, module, callee, param_idx, saw_call)),
+        Expr::Switch { scrutinee, arms } => {
+            expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call)
+                && arms.iter().all(|arm| {
+                    let pat_ok = match arm.pattern {
+                        dekker_front::ast::SwitchPattern::Expr(p) => {
+                            expr_calls_ok(p, module, callee, param_idx, saw_call)
+                        }
+                        _ => true,
+                    };
+                    pat_ok && expr_calls_ok(arm.value, module, callee, param_idx, saw_call)
+                })
+        }
         Expr::IsPattern { scrutinee, .. } => {
             expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call)
         }

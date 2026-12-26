@@ -5,7 +5,8 @@ use crate::ast::{
     ContractClause, ContractKind, EffectClause, EffectKind, EnumDecl, EnumVariant, Expr, ExprId,
     FieldDecl, FnBody, FnDecl, ImplementDecl, InterfaceDecl, InterfaceMethodSig, Module, ParamDecl,
     ParamMode, PatternKind, PipelineDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
-    StructDecl, SwitchArm, TypeRef, UnaryOp, UnitDecl, VariantCaseDecl, WherePred,
+    StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, UnitDecl,
+    VariantCaseDecl, WherePred,
 };
 use crate::diag::{DiagnosticBag, Span};
 use crate::lexer::{lex, Token, TokenKind};
@@ -1300,6 +1301,52 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_switch_pattern(&mut self) -> Option<SwitchPattern> {
+        match self.peek() {
+            TokenKind::KwOk => {
+                self.advance();
+                let binding = if self.eat(&TokenKind::KwVar) {
+                    Some(
+                        self.expect_ident("`ok` pattern binding")
+                            .map(|(n, _)| self.module.arena.text.intern(&n))?,
+                    )
+                } else {
+                    None
+                };
+                Some(SwitchPattern::Ok(binding))
+            }
+            TokenKind::KwErr => {
+                self.advance();
+                let binding = if self.eat(&TokenKind::KwVar) {
+                    Some(
+                        self.expect_ident("`err` pattern binding")
+                            .map(|(n, _)| self.module.arena.text.intern(&n))?,
+                    )
+                } else {
+                    None
+                };
+                Some(SwitchPattern::Err(binding))
+            }
+            TokenKind::KwSome => {
+                self.advance();
+                let binding = if self.eat(&TokenKind::KwVar) {
+                    Some(
+                        self.expect_ident("`some` pattern binding")
+                            .map(|(n, _)| self.module.arena.text.intern(&n))?,
+                    )
+                } else {
+                    None
+                };
+                Some(SwitchPattern::Some(binding))
+            }
+            TokenKind::KwNone => {
+                self.advance();
+                Some(SwitchPattern::None)
+            }
+            _ => Some(SwitchPattern::Expr(self.parse_expr(0)?)),
+        }
+    }
+
     fn parse_switch(&mut self, span: Span) -> Option<StmtId> {
         self.advance(); // `switch`
         self.expect(&TokenKind::LParen, "`(` after switch");
@@ -1312,12 +1359,12 @@ impl<'a> Parser<'a> {
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
             let arm_span = self.peek_span();
             let pattern = if self.eat(&TokenKind::KwCase) {
-                let pat = self.parse_expr(0)?;
+                let pat = self.parse_switch_pattern()?;
                 self.expect(&TokenKind::Colon, "`:` after switch case pattern");
-                Some(pat)
+                pat
             } else if self.eat(&TokenKind::KwDefault) {
                 self.expect(&TokenKind::Colon, "`:` after `default`");
-                None
+                SwitchPattern::Default
             } else {
                 let bad = self.advance();
                 self.diags.error(
@@ -1359,6 +1406,87 @@ impl<'a> Parser<'a> {
                 .arena
                 .alloc_stmt(Stmt::Switch { scrutinee, arms }, span),
         )
+    }
+
+    fn parse_switch_expr(&mut self, span: Span) -> Option<ExprId> {
+        self.advance(); // `switch`
+        self.expect(&TokenKind::LParen, "`(` after switch");
+        let scrutinee = self.parse_expr(0)?;
+        self.expect(&TokenKind::RParen, "`)` after switch scrutinee");
+        if !self.expect(&TokenKind::LBrace, "`{` opening switch expression") {
+            return None;
+        }
+        let mut arms = Vec::new();
+        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+            let arm_span = self.peek_span();
+            let pattern = if self.eat(&TokenKind::KwCase) {
+                let pat = self.parse_switch_pattern()?;
+                self.expect(&TokenKind::Colon, "`:` after switch case pattern");
+                pat
+            } else if self.eat(&TokenKind::KwDefault) {
+                self.expect(&TokenKind::Colon, "`:` after `default`");
+                SwitchPattern::Default
+            } else {
+                let bad = self.advance();
+                self.diags.error(
+                    "DK-E132",
+                    "parse",
+                    format!(
+                        "expected `case` or `default` inside `switch`, found {:?}",
+                        bad.kind
+                    ),
+                    bad.span,
+                );
+                continue;
+            };
+            let Some(value) = self.parse_expr(0) else {
+                self.sync_to_semi_or_brace();
+                continue;
+            };
+            self.expect(&TokenKind::Semi, "`;` after switch expression arm");
+            arms.push(SwitchExprArm {
+                pattern,
+                value,
+                span: arm_span,
+            });
+        }
+        let close_span = self.peek_span();
+        self.expect(&TokenKind::RBrace, "`}` closing switch expression");
+        Some(self.module.arena.alloc_expr(
+            Expr::Switch { scrutinee, arms },
+            Span::new(span.start, close_span.end, span.line, span.col),
+        ))
+    }
+
+    fn parse_struct_lit_body(&mut self, ty_name: Option<SymId>, span: Span) -> Option<ExprId> {
+        self.advance(); // `{`
+        let mut fields = Vec::new();
+        let mut has_default_rest = false;
+        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+            if self.eat(&TokenKind::DotDot) {
+                has_default_rest = true;
+                self.eat(&TokenKind::Comma);
+                break;
+            }
+            let (fname, _) = self.expect_ident("struct field")?;
+            let fsym = self.module.arena.text.intern(&fname);
+            self.expect(&TokenKind::Eq, "`=` in struct literal");
+            let val = self.parse_expr(0)?;
+            fields.push((fsym, val));
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let close_span = self.peek_span();
+        self.expect(&TokenKind::RBrace, "`}` closing struct literal");
+        Some(self.module.arena.alloc_expr(
+            Expr::StructLit {
+                ty_name,
+                fields,
+                has_default_rest,
+            },
+            Span::new(span.start, close_span.end, span.line, span.col),
+        ))
     }
 
     /// Parses a semicolon-free simple statement (var/typed decl, assignment, or expression).
@@ -1861,7 +1989,10 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KwOk => {
                 self.advance();
-                let val = if matches!(self.peek(), TokenKind::Semi | TokenKind::RParen) {
+                let val = if matches!(
+                    self.peek(),
+                    TokenKind::Semi | TokenKind::RParen | TokenKind::Comma
+                ) {
                     None
                 } else {
                     self.parse_expr(0)
@@ -1873,7 +2004,15 @@ impl<'a> Parser<'a> {
                 let val = self.parse_expr(0)?;
                 Some(self.module.arena.alloc_expr(Expr::ErrVal(val), span))
             }
+            TokenKind::KwSwitch => self.parse_switch_expr(span),
             TokenKind::KwQuery => self.parse_query_expr(span),
+            TokenKind::LBrace
+                if matches!(self.peek_at(1), TokenKind::RBrace | TokenKind::DotDot)
+                    || (matches!(self.peek_at(1), TokenKind::Ident(_))
+                        && matches!(self.peek_at(2), TokenKind::Eq)) =>
+            {
+                self.parse_struct_lit_body(None, span)
+            }
             TokenKind::Ident(name) => {
                 self.advance();
                 let sym = self.module.arena.text.intern(&name);
@@ -1883,33 +2022,7 @@ impl<'a> Parser<'a> {
                         || (matches!(self.peek_at(1), TokenKind::Ident(_))
                             && matches!(self.peek_at(2), TokenKind::Eq)))
                 {
-                    self.advance(); // `{`
-                    let mut fields = Vec::new();
-                    let mut has_default_rest = false;
-                    while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
-                        if self.eat(&TokenKind::DotDot) {
-                            has_default_rest = true;
-                            self.eat(&TokenKind::Comma);
-                            break;
-                        }
-                        let (fname, _) = self.expect_ident("struct field")?;
-                        let fsym = self.module.arena.text.intern(&fname);
-                        self.expect(&TokenKind::Eq, "`=` in struct literal");
-                        let val = self.parse_expr(0)?;
-                        fields.push((fsym, val));
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(&TokenKind::RBrace, "`}` closing struct literal");
-                    return Some(self.module.arena.alloc_expr(
-                        Expr::StructLit {
-                            ty_name: sym,
-                            fields,
-                            has_default_rest,
-                        },
-                        span,
-                    ));
+                    return self.parse_struct_lit_body(Some(sym), span);
                 }
                 Some(self.module.arena.alloc_expr(Expr::Ident(sym), span))
             }
