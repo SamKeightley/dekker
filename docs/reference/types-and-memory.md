@@ -44,3 +44,9 @@ When a region or column carries `[Tmr]`, the runtime allocates **three independe
 
 - **`variant region R[Cap]`:** Column 0 holds synthesized `enum RTag` (`1..=N`). Case-specific columns share flat SoA column slots across the region; conflicting types for the same column name across cases are rejected by **`DK-E215`** (Law 3).
 - **`T ! E`:** Lowers to `typedef struct DkRes_T_E { bool is_ok; T ok; E err; }` (omitting `.ok` when `T == void`), avoiding stack unwinding and RTTI completely.
+
+## 5. Monomorphized Generics, Closures & Zero-Heap Interpolation
+
+- **Monomorphized generics & `const` generics:** `struct Pair<T, U>`, `region Ring<T, const N>[N]`, and generic functions specialize deterministically into concrete structs (`Pair__u32__i32`), regions (`Ring__u32__16`), and functions (`Fold__u32`) before verification and C23 emission. Cyclic generic types and zero-capacity `const` regions fail closed with `DK-E303`.
+- **Non-escaping closures (`fn(P1, P2) -> R`):** Lower to a 16-byte stack fat pointer (`typedef struct DkFn_<P>__<R> { R (*fn)(void *env, ...); void *env; }`) pointing to a stack-allocated capture struct—strictly zero `malloc`. Returning a closure, storing a closure in a `struct` field or `region` column, or reassigning a closure variable is rejected at compile time (`DK-E303`).
+- **String interpolation (`$"..."`):** Compile-time checked against printable scalar/string expressions (`DK-E303` on non-formattable types) and allowed only in direct zero-heap sinks (`Print($"...")`, `arena.Append($"...")`, `arena.Format($"...")`, or literal-only `$"..."`).

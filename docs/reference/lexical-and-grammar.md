@@ -54,7 +54,13 @@ Dekker enforces standard BODMAS arithmetic precedence while **requiring explicit
 
 ## 5. Core Grammar (EBNF)
 
-The complete Core grammar, including types, statements, and expressions, is normative in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. Control-flow bodies (`if`, `else`, `while`, `for`, `for (var i in start..end)`, `foreach`, `defer`, and statement `switch` arms) **always require `{ ... }`** (`DK-E131`). Expression `switch` arms use `case <pattern>: <expr>;` / `default: <expr>;` and enforce exhaustiveness (`DK-E320`) across `T?` (`case some var v:` / `case none:`), `T ! E` (`case ok var v:` / `case err var e:`), `bool`, `enum`, and `variant region` tags. Struct literals support zero-default rest (`Point { X = 1, .. }`, `Point { .. }`) and target-typed shorthand (`{ X = 1, .. }`) when an expected struct type is known. Optional trailing commas are accepted in `[ModulePolicy]`, `enum`, parameter lists, call argument lists, and struct literals.
+The complete Core grammar, including types, statements, and expressions, is normative in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. Control-flow bodies (`if`, `else`, `while`, `for`, `for (var i in start..end)`, `foreach`, `defer`, and statement `switch` arms) **always require `{ ... }`** (`DK-E131`). Expression `switch` arms use `case <pattern>: <expr>;` / `default: <expr>;` and enforce exhaustiveness (`DK-E320`) across `T?` (`case some var v:` / `case none:`), `T ! E` (`case ok var v:` / `case err var e:`), `bool`, `enum`, and `variant region` tags. Struct literals support zero-default rest (`Point { X = 1, .. }`, `Point { .. }`) and target-typed shorthand (`{ X = 1, .. }`) when an expected struct type is known.
+
+- **Generics & `const` generics:** `struct Pair<T, U>`, `region Ring<T, const N>[N]`, and generic functions `T Fold<T>(...)` declare type and `const` value parameters in `<...>` lists; call sites infer type and `const` arguments when omitted.
+- **Non-escaping closures:** Callable parameter/local types use `fn(P1, P2) -> R`. Inline closures use `x => expr`, `(a, b) => expr`, or `(u32 a, u32 b) => { ... }` with bi-directional parameter inference from the expected `fn(...)` target type.
+- **Interpolated strings:** `$"User {id}: {balance}"` supports `{expr}` holes and `{{` / `}}` literal brace escapes; dynamic interpolation lowers directly to `Print($"...")`, `arena.Append($"...")`, or `arena.Format($"...")` with zero hidden heap allocation.
+
+Optional trailing commas are accepted in `[ModulePolicy]`, `enum`, parameter lists, call argument lists, and struct literals.
 
 ## 6. Canonical Formatting Specification (`dekker fmt`)
 
