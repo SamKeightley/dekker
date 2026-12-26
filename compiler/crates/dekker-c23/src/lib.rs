@@ -1915,10 +1915,17 @@ fn const_value_c(value: ConstValue, ty: Option<&TypeRef>, module: &Module) -> St
             }
         }
         ConstValue::Int(v) => {
-            if let Some(ty) = ty {
-                format!("(({})({}))", c_type_of(ty, module), v)
+            let lit = if v == i128::from(i64::MIN) {
+                "INT64_MIN".to_string()
+            } else if v > i128::from(i64::MAX) {
+                format!("{v}ULL")
             } else {
                 v.to_string()
+            };
+            if let Some(ty) = ty {
+                format!("(({})({}))", c_type_of(ty, module), lit)
+            } else {
+                lit
             }
         }
     }
