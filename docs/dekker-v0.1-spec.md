@@ -358,14 +358,14 @@ A `[GuardPaged]` Region reserves a contiguous virtual address window up front (`
 ```
 
 ### 4.3 Handle Bit-Packing & Affine Transfer
-* **Standard 32-Bit `Id<P>`:** Bits `0..21` = Slot Index (up to 4,194,304 slots); Bits `22..31` = 10-bit Generation Epoch (`0` reserved for null/empty).
-  * `[StrictEpoch]` widens generation counters to 32 bits (64-bit handle) and retires exhausted slots permanently.
+* **Standard 32-Bit `Id<P>`:** Bits `0..21` = Slot Index (up to 4,194,304 slots); Bits `22..31` = 10-bit Generation Epoch (`0` reserved for null/empty `DK_ID_NONE`).
+  * `[StrictEpoch]` enforces strict 10-bit generation-epoch tracking (opting out of automatic `[Monotonic]` inference; mutually exclusive with `[Monotonic]` (`DK-E303`) and `[Frame]` (`DK-E319`)) and permanently retires exhausted slots at epoch `1023` (tracked via `r.RetiredCount`) until quiescent compaction (`Compact`) resets epochs.
   * `[LargeRegion]` widens slot indices to 40+ bits.
   * Custom 8/16-bit Environments (`Target.HandleBits = 8 | 16`) pack indices directly into `u8`/`u16` with static SMT safety.
 * **Liveness Verification (`TryGet`):** `p.TryGet(id, out var cursor)` validates index bounds, liveness bit, and epoch tag once (~1–2 cycles) and exposes a register-resident verified cursor inside the block with zero subsequent checks.
 * **Zero-`S(R)` Static Epoch Elision:** Whenever the interprocedural column-effect analyzer proves a function or scope performs no structural mutations (`S(R)` — no `Spawn`/`Destroy`) on Region `R`, redundant `TryGet` bounds/epoch checks on already-validated handles are elided automatically at compile time.
 * **Affine `OwnedId<P>`:** Acquired via `pool.AcquireOwned()`. Can be transferred via `move slot` across a `channel<OwnedId<P>>` or returned via `pool.Release(move slot)`. Any post-move use is a compile error.
-* **Epoch wrap:** a 10-bit epoch has 1,023 live generations after reserving `0`. Core requires `TryGet` to reject a handle whose epoch does not match the slot. A later Core revision must specify whether exhausted slots are retired (`[StrictEpoch]`) or recycled; until then, implementations must not silently accept a wrapped stale handle.
+* **Epoch wrap (`[StrictEpoch]`):** a 10-bit epoch has 1,023 live generations (`1..=1023`) after reserving `0`. Core requires `TryGet` to reject a handle whose epoch does not match the slot; destroying a slot at epoch `1023` permanently retires that slot (incrementing `r.RetiredCount`) rather than wrapping back to `1`, so stale handles can never silently alias a recycled slot until quiescent compaction (`Compact`) resets epochs.
 
 ### 4.5 Core Region, Text, Arena & SliceRange APIs
 
@@ -374,15 +374,20 @@ A `[GuardPaged]` Region reserves a contiguous virtual address window up front (`
 | Operation | Result | Rule |
 |---|---|---|
 | `R.Init()` | `R` | Creates a live region. Prefer `using var r = R.Init();` |
-| `r.Spawn()` | `Id<R>` | Allocates a live slot. Traps if the region is full |
-| `r.Spawn(RTag.Case)` | `Id<R>` | `variant region` only; sets `Tag` |
+| `r.Spawn()` | `Id<R>` | Allocates a live slot. Traps deterministically if the region is full or exhausted |
+| `r.SpawnDefault()` | `Id<R>` | Allocates a zero-initialized live slot. Traps if full or exhausted |
+| `r.Spawn(RTag.Case)` | `Id<R>` | `variant region` only; sets `Tag`. Traps if full or exhausted |
+| `r.TrySpawn()` | `Id<R>?` | Fallible allocation; returns `none` (`DK_ID_NONE` niche) if full or exhausted |
+| `r.TrySpawnDefault()` | `Id<R>?` | Fallible zero-initialized allocation; returns `none` if full or exhausted |
+| `r.TrySpawn(RTag.Case)` | `Id<R>?` | `variant region` only; sets `Tag`, returns `none` if full or exhausted |
 | `r.TryGet(id, out var e)` | `bool` | True iff `id` is live and the epoch matches; binds cursor `e` |
 | `r.TryGetAt(slot, out var e)` | `bool` | True iff `slot` is live; binds cursor `e` |
-| `r.Destroy(id)` | `void` | Ends the slot and increments its epoch. Requires a mutable region |
+| `r.Destroy(id)` | `void` | Ends the slot and increments its epoch (retiring the slot at epoch `1023`). Requires a mutable region |
 | `r.LiveCount` | `u32` | Number of live slots |
+| `r.RetiredCount` | `u32` | Number of permanently retired slots whose 10-bit epoch reached `1023` |
 | `r.Sum(Col)` | column type | Sum of `Col` over live slots; used by conservation contracts |
 
-A region parameter without `in` is mutable. An `in R` parameter is read-only: `Spawn`, `Destroy`, and cursor writes are illegal. `foreach (var e in r)` walks live slots and binds a cursor. A cursor from an `in` region is read-only.
+A region parameter without `in` is mutable. An `in R` parameter is read-only: `Spawn`, `SpawnDefault`, `TrySpawn`, `TrySpawnDefault`, `Destroy`, and cursor writes are illegal (`DK-E306`). `foreach (var e in r)` walks live slots and binds a cursor. A cursor from an `in` region is read-only.
 
 `using var r = R.Init();` destroys the region on every exit from the declaring scope, including `return`, `break`, and `continue`. Cleanup runs in reverse declaration order.
 
