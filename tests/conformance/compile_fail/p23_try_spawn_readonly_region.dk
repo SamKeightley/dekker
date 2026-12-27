@@ -1,0 +1,17 @@
+// EXPECT_ERROR: DK-E306
+namespace Test.P23TrySpawnReadonlyRegion;
+
+region Items[64] {
+    u64 Val;
+}
+
+void TryMutate(in Items r) {
+    if (r.TrySpawn() is some var id) {
+        Print(id.Slot);
+    }
+}
+
+void Main() {
+    using var items = Items.Init();
+    TryMutate(items);
+}

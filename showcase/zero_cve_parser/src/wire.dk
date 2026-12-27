@@ -224,41 +224,50 @@ pub u32 ! ParseErr DecodeWireStream(in Arena buf, ParsedFrames outFrames) {
                 return err ParseErr.InvalidPayloadSize;
             }
 
-            var id = outFrames.Spawn(ParsedFramesTag.Ping);
-            if (!outFrames.TryGet(id, out var f)) {
+            if (outFrames.TrySpawn(ParsedFramesTag.Ping) is some var id) {
+                if (!outFrames.TryGet(id, out var f)) {
+                    return err ParseErr.SlabFull;
+                }
+
+                f.Sequence = seq;
+                f.Checksum = wireCrc;
+                f.Reserved = 0;
+            } else {
                 return err ParseErr.SlabFull;
             }
-
-            f.Sequence = seq;
-            f.Checksum = wireCrc;
-            f.Reserved = 0;
         } else if (kindByte == 2) {
             if (payloadLen != 8) {
                 return err ParseErr.InvalidPayloadSize;
             }
 
-            var id = outFrames.Spawn(ParsedFramesTag.Telemetry);
-            if (!outFrames.TryGet(id, out var f)) {
+            if (outFrames.TrySpawn(ParsedFramesTag.Telemetry) is some var id) {
+                if (!outFrames.TryGet(id, out var f)) {
+                    return err ParseErr.SlabFull;
+                }
+
+                f.Sequence = seq;
+                f.Checksum = wireCrc;
+                f.SensorId = ReadBeU32(buf, payloadOff);
+                f.ReadingMilli = ReadBeU32(buf, payloadOff +% 4);
+            } else {
                 return err ParseErr.SlabFull;
             }
-
-            f.Sequence = seq;
-            f.Checksum = wireCrc;
-            f.SensorId = ReadBeU32(buf, payloadOff);
-            f.ReadingMilli = ReadBeU32(buf, payloadOff +% 4);
         } else {
             if (payloadLen != 4) {
                 return err ParseErr.InvalidPayloadSize;
             }
 
-            var id = outFrames.Spawn(ParsedFramesTag.Command);
-            if (!outFrames.TryGet(id, out var f)) {
+            if (outFrames.TrySpawn(ParsedFramesTag.Command) is some var id) {
+                if (!outFrames.TryGet(id, out var f)) {
+                    return err ParseErr.SlabFull;
+                }
+
+                f.Sequence = seq;
+                f.Checksum = wireCrc;
+                f.Opcode = ReadBeU32(buf, payloadOff);
+            } else {
                 return err ParseErr.SlabFull;
             }
-
-            f.Sequence = seq;
-            f.Checksum = wireCrc;
-            f.Opcode = ReadBeU32(buf, payloadOff);
         }
 
         off = off +% frameBytes;

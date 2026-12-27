@@ -441,6 +441,9 @@ fn render_module_docs(
             if r.is_frame {
                 md_attrs.push("`[Frame]`".to_string());
             }
+            if r.is_strict_epoch {
+                md_attrs.push("`[StrictEpoch]`".to_string());
+            }
             if r.is_resizable {
                 if let Some(max_cap) = r.resizable_max_capacity {
                     md_attrs.push(format!("`[Resizable({})]`", max_cap));
@@ -512,6 +515,9 @@ fn render_module_docs(
             }
             if r.is_frame {
                 html.push_str(" <span class=\"badge badge-env\">Frame</span>");
+            }
+            if r.is_strict_epoch {
+                html.push_str(" <span class=\"badge badge-sec\">StrictEpoch</span>");
             }
             if r.is_resizable {
                 if let Some(max_cap) = r.resizable_max_capacity {
@@ -2110,5 +2116,47 @@ void Step(Scratch s, Growable g, AutoMono a) {
         assert!(bundle.index_html.contains("badge-env\">Frame</span>"));
         assert!(bundle.index_html.contains(">Resizable(4096)</span>"));
         assert!(bundle.index_html.contains(">Monotonic (inferred)</span>"));
+    }
+
+    #[test]
+    fn surfaces_strict_epoch_badge_in_markdown_and_html_docs() {
+        let src = r#"
+namespace Docs.StrictEpochMode;
+
+/// Generation-safe strict-epoch region.
+[Static, StrictEpoch]
+region CriticalSlots[64] {
+    u32 Val;
+}
+
+void Step(CriticalSlots c) {
+    if (c.TrySpawnDefault() is some var id) {
+        if (c.TryGet(id, out var cur)) {
+            cur.Val = c.RetiredCount;
+        }
+        c.Destroy(id);
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("strict_epoch_doc.dk")
+        );
+
+        let bundle = generate_docs(
+            "strict_epoch_test",
+            &[DocSourceModule {
+                file_path: "strict_epoch.dk".to_string(),
+                source: src,
+                module: &module,
+                dir: &dir,
+            }],
+        );
+        assert!(bundle.markdown.contains("`[StrictEpoch]`"));
+        assert!(bundle.index_html.contains("badge-sec\">StrictEpoch</span>"));
     }
 }

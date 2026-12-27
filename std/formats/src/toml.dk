@@ -124,15 +124,16 @@ pub u32 TomlParse(str src, TomlEntries outEntries) {
             vEnd = vEnd -% 1;
         }
 
-        var id = outEntries.Spawn();
-        if (outEntries.TryGet(id, out var e)) {
-            e.SecStart = curSecStart;
-            e.SecLen = curSecLen;
-            e.KeyStart = lineStart;
-            e.KeyLen = kEnd -% lineStart;
-            e.ValStart = vStart;
-            e.ValLen = vEnd -% vStart;
-            count = count +% 1;
+        if (outEntries.TrySpawn() is some var id) {
+            if (outEntries.TryGet(id, out var e)) {
+                e.SecStart = curSecStart;
+                e.SecLen = curSecLen;
+                e.KeyStart = lineStart;
+                e.KeyLen = kEnd -% lineStart;
+                e.ValStart = vStart;
+                e.ValLen = vEnd -% vStart;
+                count = count +% 1;
+            }
         }
     }
 

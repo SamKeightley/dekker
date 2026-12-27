@@ -1685,6 +1685,12 @@ impl<'a> Monomorphizer<'a> {
                 if let Some(fields) = self.struct_fields_map.get(&bty.name) {
                     return fields.get(fname).cloned();
                 }
+                if matches!(fname, "LiveCount" | "Capacity" | "RetiredCount")
+                    && (self.region_cols_map.contains_key(&bty.name)
+                        || self.mangled_origins.contains_key(&bty.name))
+                {
+                    return Some(simple("u32"));
+                }
                 None
             }
             Expr::OptionalField { base, field } => {
@@ -1718,6 +1724,18 @@ impl<'a> Monomorphizer<'a> {
                                     name: "Id".to_string(),
                                     unit: Some(rty.name.clone()),
                                     optional: false,
+                                    refinement: None,
+                                    error_ty: None,
+                                    span,
+                                });
+                            }
+                        }
+                        if matches!(method, "TrySpawn" | "TrySpawnDefault") {
+                            if let Some(rty) = env.locals.get(bname) {
+                                return Some(TypeRef {
+                                    name: "Id".to_string(),
+                                    unit: Some(rty.name.clone()),
+                                    optional: true,
                                     refinement: None,
                                     error_ty: None,
                                     span,
@@ -2141,5 +2159,67 @@ void Main() {
             "{}",
             d3.to_human("cyclic.dk")
         );
+    }
+
+    #[test]
+    fn monomorphizes_generic_region_try_spawn_as_optional_id() {
+        let src = r#"namespace Test.MonoTrySpawn;
+
+[StrictEpoch]
+region Ring<T, const N>[N] {
+    T Value;
+}
+
+T Identity<T>(T v) {
+    return v;
+}
+
+u32 TryPush<T, const N>(Ring<T, N> r, T val) {
+    var maybe = r.TrySpawn();
+    var echoed = Identity(maybe);
+    if (echoed is some var id) {
+        if (r.TryGet(id, out var s)) {
+            s.Value = val;
+        }
+        r.Destroy(id);
+    }
+    return r.RetiredCount;
+}
+
+void Main() {
+    using var ring = Ring<u32, 8>.Init();
+    var opt = Identity(ring.TrySpawnDefault());
+    if (opt is some var id) {
+        ring.Destroy(id);
+    }
+    u32 retired = TryPush(ring, 42);
+    Print(retired);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("mono_try_spawn.dk")
+        );
+        let mono = dir
+            .mono_module
+            .as_ref()
+            .expect("expected monomorphized module");
+        assert!(mono
+            .regions
+            .iter()
+            .any(|r| r.name == "Ring__u32__8" && r.capacity == 8));
+        assert!(dir
+            .regions
+            .iter()
+            .any(|r| r.name == "Ring__u32__8" && r.is_strict_epoch));
+        assert!(mono.functions.iter().any(|f| f.name == "TryPush__u32__8"));
+        assert!(mono
+            .functions
+            .iter()
+            .any(|f| f.name == "Identity__Id_Ring__u32__8_Opt"));
     }
 }

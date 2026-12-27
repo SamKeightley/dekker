@@ -2847,4 +2847,43 @@ void Reset(Scratch s)
         let second = format_source(&first).expect("second frame/resizable format failed");
         assert_eq!(first, second);
     }
+
+    #[test]
+    fn formats_strict_epoch_try_spawn_and_retired_count_idempotently() {
+        let messy = r#"
+namespace Demo.StrictEpochFmt;
+
+[Static,StrictEpoch]
+region Slots[1024]
+{
+    u32 Value;
+}
+
+u32 Exercise(Slots r)
+{
+    if(r.TrySpawn() is some var id1)
+    {
+        if(r.TryGet(id1,out var cur))
+        {
+            cur.Value=r.RetiredCount;
+        }
+        r.Destroy(id1);
+    }
+    var opt=r.TrySpawnDefault();
+    if(opt is some var id2)
+    {
+        r.Destroy(id2);
+    }
+    return r.RetiredCount;
+}
+"#;
+        let first = format_source(messy).expect("strict epoch format failed");
+        assert!(first.contains("[Static, StrictEpoch]\nregion Slots[1_024] {\n"));
+        assert!(first.contains("    if (r.TrySpawn() is some var id1) {\n"));
+        assert!(first.contains("            cur.Value = r.RetiredCount;\n"));
+        assert!(first.contains("    var opt = r.TrySpawnDefault();\n"));
+        assert!(first.contains("    return r.RetiredCount;\n"));
+        let second = format_source(&first).expect("second strict epoch format failed");
+        assert_eq!(first, second);
+    }
 }
