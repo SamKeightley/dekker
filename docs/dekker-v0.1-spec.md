@@ -383,11 +383,12 @@ A `[GuardPaged]` Region reserves a contiguous virtual address window up front (`
 | `r.TryGet(id, out var e)` | `bool` | True iff `id` is live and the epoch matches; binds cursor `e` |
 | `r.TryGetAt(slot, out var e)` | `bool` | True iff `slot` is live; binds cursor `e` |
 | `r.Destroy(id)` | `void` | Ends the slot and increments its epoch (retiring the slot at epoch `1023`). Requires a mutable region |
+| `r.Compact(ref dep1, ...)` | `void` | Quiescently packs live slots densely, resets all live slot epochs to `1` (`r.RetiredCount == 0`), and remaps self-FK and dependent-region `Id<R>` / `Id<R>?` columns in place (nullifying dangling FKs). Requires static quiescence (`DK-E503`) and mutable non-`[Monotonic]` / non-`[Frame]` regions (`DK-E306` / `DK-E319`) |
 | `r.LiveCount` | `u32` | Number of live slots |
 | `r.RetiredCount` | `u32` | Number of permanently retired slots whose 10-bit epoch reached `1023` |
 | `r.Sum(Col)` | column type | Sum of `Col` over live slots; used by conservation contracts |
 
-A region parameter without `in` is mutable. An `in R` parameter is read-only: `Spawn`, `SpawnDefault`, `TrySpawn`, `TrySpawnDefault`, `Destroy`, and cursor writes are illegal (`DK-E306`). `foreach (var e in r)` walks live slots and binds a cursor. A cursor from an `in` region is read-only.
+A region parameter without `in` is mutable. An `in R` parameter is read-only: `Spawn`, `SpawnDefault`, `TrySpawn`, `TrySpawnDefault`, `Destroy`, `Compact`, and cursor writes are illegal (`DK-E306`). `foreach (var e in r)` walks live slots and binds a cursor. A cursor from an `in` region is read-only.
 
 `using var r = R.Init();` destroys the region on every exit from the declaring scope, including `return`, `break`, and `continue`. Cleanup runs in reverse declaration order.
 
