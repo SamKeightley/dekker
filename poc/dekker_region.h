@@ -1533,10 +1533,9 @@ static inline bool dk_region_compact_auto(DkRegion *p, const DkFkColRef *fk_cols
         uint32_t stack_remap[1024];
         return dk_region_compact(p, fk_cols, fk_count, stack_remap, 1024u);
     }
-    if ((size_t)p->capacity > SIZE_MAX / sizeof(uint32_t)) return false;
+    if (p->capacity > DK_MAX_SLOTS) return false;
     size_t raw_bytes = (size_t)p->capacity * sizeof(uint32_t);
     size_t gran = dk_os_page_granularity();
-    if (raw_bytes > SIZE_MAX - (gran - 1u)) return false;
     size_t bytes = dk_align_up(raw_bytes, gran);
     uint32_t *remap = (uint32_t *)dk_vm_reserve(bytes);
     if (!remap) return false;
