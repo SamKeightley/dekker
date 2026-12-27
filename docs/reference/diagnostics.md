@@ -122,10 +122,13 @@ if ((a && b) || c) {
 | `DK-E319` | Cross-frame `[Frame]` handle leak (using a `[Frame]` handle after `FlipFrame()`, returning it, or storing it in a `struct` field or `region` column) | Consume `[Frame]` handles strictly before `FlipFrame()`, or copy scalar values out instead of persisting `Id<R>` |
 | `DK-E320` | Non-exhaustive `switch` over an `enum` or `variant region` tag | Add the missing `case` arm(s) or an explicit `default: { ... }` |
 
-## Concurrency Errors (`DK-E501`)
+## Concurrency & Compaction Errors (`DK-E501`–`DK-E503`)
 
 ### `DK-E501` — Data Race in `parallel` Block
 Two branches of a `parallel { ... }` block have conflicting column effects (`W`/`W`, `W`/`R`, or `S`/`*`) on the same region column. Split writes onto disjoint columns or run the dependent step sequentially in a `pipeline`.
+
+### `DK-E503` — Quiescent Compaction Violation
+Triggered when `r.Compact(ref deps...)` violates static quiescence or relational foreign-key completeness: an `Id<R>` / `ProvenId<R>` handle or cursor survives `Compact()`, `Compact()` is invoked inside `foreach` / `parallel` / `parallel foreach`, a dependent region containing `Id<R>` / `Id<R>?` columns is omitted from the `ref` argument list, or a dependent region is passed more than once. Finish using all handles and cursors before compacting, move `Compact()` outside loops and `parallel` blocks, and pass every dependent region holding `Id<R>` columns uniquely by `ref`.
 
 ## Policy, Capability & Package Manifest Errors (`DK-E701`–`DK-E712`)
 
