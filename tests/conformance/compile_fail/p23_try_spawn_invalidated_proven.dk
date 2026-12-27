@@ -1,0 +1,16 @@
+// EXPECT_ERROR: DK-E318
+namespace Test.P23TrySpawnInvalidatedProven;
+
+region Items[64] {
+    u64 Val;
+}
+
+void Main() {
+    using var items = Items.Init();
+    var other = items.SpawnDefault();
+    var opt = items.TrySpawn();
+    items.Destroy(other);
+    if (opt is some var id) {
+        Print(items[id].Val);
+    }
+}

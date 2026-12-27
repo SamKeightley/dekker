@@ -285,18 +285,14 @@ fn has_top_level_comma(s: &str) -> bool {
     false
 }
 
-fn is_spawn_expr(module: &Module, mut expr: ExprId) -> bool {
-    loop {
-        match module.arena.expr(expr) {
-            Expr::Grouped(inner) | Expr::OkVal(Some(inner)) => expr = *inner,
-            Expr::Call { callee, .. } => {
-                if let Expr::Field { field, .. } = module.arena.expr(*callee) {
-                    return matches!(module.arena.text.resolve(*field), "Spawn" | "SpawnDefault");
-                }
-                return false;
-            }
-            _ => return false,
-        }
+fn proven_id_region_of_ty(ty: &Ty) -> Option<&str> {
+    match ty {
+        Ty::ProvenId { region } if !region.is_empty() => Some(region.as_str()),
+        Ty::Optional(inner) => match inner.as_ref() {
+            Ty::ProvenId { region } if !region.is_empty() => Some(region.as_str()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -416,6 +412,8 @@ struct RegionInfo {
     is_monotonic: bool,
     is_frame: bool,
     #[allow(dead_code)]
+    is_strict_epoch: bool,
+    #[allow(dead_code)]
     is_resizable: bool,
 }
 
@@ -453,6 +451,8 @@ struct FnCtx<'a> {
     reported_out_ref_escape: BTreeSet<String>,
     expr_frame_regions: BTreeMap<ExprId, BTreeSet<String>>,
     expr_stale_frame_regions: BTreeMap<ExprId, BTreeSet<String>>,
+    proven_exprs: BTreeMap<ExprId, String>,
+    proven_opt_exprs: BTreeMap<ExprId, String>,
     suppress_stale_ident: Option<ExprId>,
     loop_depth: u32,
     defer_base_loop_depth: Option<u32>,
@@ -479,6 +479,8 @@ impl<'a> FnCtx<'a> {
             reported_out_ref_escape: BTreeSet::new(),
             expr_frame_regions: BTreeMap::new(),
             expr_stale_frame_regions: BTreeMap::new(),
+            proven_exprs: BTreeMap::new(),
+            proven_opt_exprs: BTreeMap::new(),
             suppress_stale_ident: None,
             loop_depth: 0,
             defer_base_loop_depth: None,
@@ -538,6 +540,18 @@ impl<'a> FnCtx<'a> {
             .any(|frame| frame.contains(region))
     }
 
+    fn reset_current_scope_handle_state(&mut self, handle: &str) {
+        if let Some(top) = self.proven_handles.last_mut() {
+            top.remove(handle);
+        }
+        if let Some(top) = self.frame_handles.last_mut() {
+            top.remove(handle);
+        }
+        if let Some(top) = self.stale_frame_handles.last_mut() {
+            top.remove(handle);
+        }
+    }
+
     fn mark_proven_in_current_scope(&mut self, handle: String, region: String) {
         if let Some(top) = self.proven_handles.last_mut() {
             top.insert(handle, region);
@@ -571,6 +585,8 @@ impl<'a> FnCtx<'a> {
         for scope in &mut self.proven_handles {
             scope.retain(|_, r| r != region);
         }
+        self.proven_exprs.retain(|_, r| r != region);
+        self.proven_opt_exprs.retain(|_, r| r != region);
     }
 
     fn is_proven_handle(&self, handle: &str, region: &str) -> bool {
@@ -2063,7 +2079,21 @@ impl<'a> Checker<'a> {
             let is_monotonic = region.attrs.iter().any(|a| a.name == "Monotonic");
             let frame_attr = region.attrs.iter().find(|a| a.name == "Frame");
             let is_frame = frame_attr.is_some();
+            let strict_epoch_attr = region.attrs.iter().find(|a| a.name == "StrictEpoch");
+            let is_strict_epoch = strict_epoch_attr.is_some();
             let is_resizable = region.attrs.iter().any(|a| a.name == "Resizable");
+            for se_attr in region.attrs.iter().filter(|a| a.name == "StrictEpoch") {
+                if !se_attr.args.is_empty() {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`[StrictEpoch]` on region `{}` does not accept arguments",
+                            region.name
+                        ),
+                        se_attr.span,
+                    );
+                }
+            }
             if is_frame && is_monotonic {
                 self.err_fix(
                     "DK-E319",
@@ -2076,6 +2106,36 @@ impl<'a> Checker<'a> {
                     format!("remove either `[Frame]` or `[Monotonic]` from `region {}`", region.name),
                 );
             }
+            if is_strict_epoch && is_frame {
+                self.err_fix(
+                    "DK-E319",
+                    format!(
+                        "region `{}` cannot combine `[StrictEpoch]` and `[Frame]`",
+                        region.name
+                    ),
+                    strict_epoch_attr.map_or(region.span, |a| a.span),
+                    "`[Frame]` regions bulk-reset every frame via `FlipFrame()` and do not use per-slot epochs",
+                    format!(
+                        "remove either `[StrictEpoch]` or `[Frame]` from `region {}`",
+                        region.name
+                    ),
+                );
+            }
+            if is_strict_epoch && is_monotonic {
+                self.err_fix(
+                    "DK-E303",
+                    format!(
+                        "`[StrictEpoch]` cannot be combined with `[Monotonic]` on region `{}` because monotonic regions are epoch-free",
+                        region.name
+                    ),
+                    strict_epoch_attr.map_or(region.span, |a| a.span),
+                    "`[Monotonic]` regions never destroy or recycle slots and therefore have no epochs to retire",
+                    format!(
+                        "remove either `[StrictEpoch]` or `[Monotonic]` from `region {}`",
+                        region.name
+                    ),
+                );
+            }
             self.regions.insert(
                 region.name.clone(),
                 RegionInfo {
@@ -2083,6 +2143,7 @@ impl<'a> Checker<'a> {
                     is_variant: region.is_variant,
                     is_monotonic,
                     is_frame,
+                    is_strict_epoch,
                     is_resizable,
                 },
             );
@@ -2277,7 +2338,7 @@ impl<'a> Checker<'a> {
     fn lookup_var_region(var_regions: &[BTreeMap<String, String>], name: &str) -> Option<String> {
         for scope in var_regions.iter().rev() {
             if let Some(r) = scope.get(name) {
-                return Some(r.clone());
+                return (!r.is_empty()).then(|| r.clone());
             }
         }
         None
@@ -2294,8 +2355,12 @@ impl<'a> Checker<'a> {
         match self.module.arena.expr(expr) {
             Expr::Ident(sym) => {
                 let name = self.module.arena.text.resolve(*sym);
-                Self::lookup_var_region(var_regions, name)
-                    .or_else(|| self.regions.contains_key(name).then(|| name.to_string()))
+                for scope in var_regions.iter().rev() {
+                    if let Some(r) = scope.get(name) {
+                        return (!r.is_empty()).then(|| r.clone());
+                    }
+                }
+                self.regions.contains_key(name).then(|| name.to_string())
             }
             Expr::Call { callee, .. } => {
                 if let Expr::Field { base, field } = self.module.arena.expr(*callee) {
@@ -2494,10 +2559,11 @@ impl<'a> Checker<'a> {
                                     }
                                     for scope in var_regions.iter() {
                                         for reg in scope.values() {
-                                            if !self
-                                                .regions
-                                                .get(reg)
-                                                .is_some_and(|r| r.is_monotonic)
+                                            if !reg.is_empty()
+                                                && !self
+                                                    .regions
+                                                    .get(reg)
+                                                    .is_some_and(|r| r.is_monotonic)
                                             {
                                                 direct.insert(reg.clone());
                                             }
@@ -2510,7 +2576,7 @@ impl<'a> Checker<'a> {
                                     }
                                     for scope in var_regions.iter() {
                                         for reg in scope.values() {
-                                            if self.frame_regions.contains(reg) {
+                                            if !reg.is_empty() && self.frame_regions.contains(reg) {
                                                 direct.insert(reg.clone());
                                             }
                                         }
@@ -2636,6 +2702,8 @@ impl<'a> Checker<'a> {
                 for (name, local) in scope {
                     if let Ty::Region(reg) = &local.ty {
                         m.insert(name.clone(), reg.clone());
+                    } else {
+                        m.insert(name.clone(), String::new());
                     }
                 }
                 m
@@ -3277,10 +3345,17 @@ impl<'a> Checker<'a> {
                 .collect(),
         );
         if let Some(target) = implement_self {
+            let self_ty = if self.structs.contains_key(&target) {
+                Ty::Struct(target)
+            } else if self.enums.contains(&target) {
+                Ty::Enum(target)
+            } else {
+                Ty::Region(target)
+            };
             ctx.scopes[0].insert(
                 "self".into(),
                 Local {
-                    ty: Ty::Region(target),
+                    ty: self_ty,
                     mode: ParamMode::Default,
                     mutable_region: true,
                     is_constant: false,
@@ -3320,10 +3395,8 @@ impl<'a> Checker<'a> {
     fn bind_param(&mut self, ctx: &mut FnCtx<'_>, p: &dekker_front::ast::ParamDecl) {
         let ty = self.resolve_type(&p.ty);
         let mutable_region = !matches!(p.mode, ParamMode::In);
-        if let Ty::ProvenId { region } = &ty {
-            if !region.is_empty() {
-                ctx.proven_handles[0].insert(p.name.clone(), region.clone());
-            }
+        if let Some(region) = proven_id_region_of_ty(&ty) {
+            ctx.proven_handles[0].insert(p.name.clone(), region.to_string());
         }
         if matches!(p.mode, ParamMode::Out | ParamMode::Ref) {
             ctx.out_ref_params.push(p.name.clone());
@@ -3463,6 +3536,28 @@ impl<'a> Checker<'a> {
                             None
                         }
                     }
+                    Ty::Optional(inner) => match inner.as_ref() {
+                        Ty::ProvenId { region } if !region.is_empty() => {
+                            if !init_was_stale
+                                && (self.expr_opt_payload_is_proven_for_region(ctx, init, region)
+                                    || init_was_unknown)
+                            {
+                                Some(region.clone())
+                            } else {
+                                None
+                            }
+                        }
+                        Ty::Id { region } | Ty::OwnedProto { region, .. } if !region.is_empty() => {
+                            if !init_was_stale
+                                && self.expr_opt_payload_is_proven_for_region(ctx, init, region)
+                            {
+                                Some(region.clone())
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 };
                 ctx.scopes.last_mut().unwrap().insert(
@@ -3475,6 +3570,7 @@ impl<'a> Checker<'a> {
                         const_value: None,
                     },
                 );
+                ctx.reset_current_scope_handle_state(&vname);
                 if let Some(reg) = proven_region {
                     ctx.mark_proven_in_current_scope(vname.clone(), reg);
                 }
@@ -3624,6 +3720,20 @@ impl<'a> Checker<'a> {
                         {
                             Some(region.clone())
                         }
+                        Ty::Optional(inner) => match inner.as_ref() {
+                            Ty::Id { region }
+                            | Ty::ProvenId { region }
+                            | Ty::OwnedProto { region, .. }
+                                if !region.is_empty()
+                                    && !value_stale
+                                    && self.expr_opt_payload_is_proven_for_region(
+                                        ctx, value, region,
+                                    ) =>
+                            {
+                                Some(region.clone())
+                            }
+                            _ => None,
+                        },
                         _ => None,
                     };
                     ctx.clear_proven_handle(&tname);
@@ -4114,11 +4224,20 @@ impl<'a> Checker<'a> {
                 let before_with_frame = ctx.frame_handles.clone();
                 let before_with_stale = ctx.stale_frame_handles.clone();
 
-                ctx.push_scope();
-                if let Ty::ProvenId { region } = &inner_ty {
-                    if !region.is_empty() && !init_was_stale {
-                        ctx.mark_proven_in_current_scope(vname.clone(), region.clone());
+                let with_var_proven_region = match &inner_ty {
+                    Ty::Id { region } | Ty::ProvenId { region } | Ty::OwnedProto { region, .. }
+                        if !region.is_empty()
+                            && !init_was_stale
+                            && self.expr_opt_payload_is_proven_for_region(ctx, init, region) =>
+                    {
+                        Some(region.clone())
                     }
+                    _ => None,
+                };
+
+                ctx.push_scope();
+                if let Some(region) = with_var_proven_region {
+                    ctx.mark_proven_in_current_scope(vname.clone(), region);
                 }
                 if let Some((h_name, region)) = &with_proven_handle {
                     if ctx.stale_frame_region_of(h_name).is_none() {
@@ -4197,6 +4316,8 @@ impl<'a> Checker<'a> {
             Stmt::Switch { scrutinee, arms } => {
                 let sty = self.check_expr(ctx, scrutinee);
                 let scrutinee_stale = self.expr_uses_stale_frame_handle(ctx, scrutinee);
+                let scrutinee_opt_proven_region =
+                    self.scrutinee_opt_proven_region(ctx, scrutinee, &sty, scrutinee_stale);
                 let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
                 self.check_switch_exhaustiveness_typed(&sty, &patterns, false, span);
                 let guaranteed_exhaustive = self.switch_is_guaranteed_exhaustive(&sty, &patterns);
@@ -4211,7 +4332,14 @@ impl<'a> Checker<'a> {
                     ctx.frame_handles = before_switch_frame.clone();
                     ctx.stale_frame_handles = before_switch_stale.clone();
                     ctx.push_scope();
-                    self.check_switch_pattern(ctx, &sty, &arm.pattern, arm.span, scrutinee_stale);
+                    self.check_switch_pattern(
+                        ctx,
+                        &sty,
+                        &arm.pattern,
+                        arm.span,
+                        scrutinee_stale,
+                        scrutinee_opt_proven_region.as_deref(),
+                    );
                     for &s in &arm.body {
                         self.check_stmt(ctx, s);
                     }
@@ -5081,10 +5209,8 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .and_then(|tr| self.resolve_region_name_from_type_ref(tr))
                     .or_else(|| self.resolve_expr_region(*init, var_regions));
-                if let Some(r) = reg {
-                    if let Some(top) = var_regions.last_mut() {
-                        top.insert(vname.clone(), r);
-                    }
+                if let Some(top) = var_regions.last_mut() {
+                    top.insert(vname.clone(), reg.unwrap_or_default());
                 }
                 shadowed.insert(vname);
             }
@@ -5112,7 +5238,10 @@ impl<'a> Checker<'a> {
                         let name = self.module.arena.text.resolve(*sym).to_string();
                         if !shadowed.contains(&name) {
                             all_written.insert(name.clone());
-                            if !is_spawn_expr(self.module, *value) {
+                            if self
+                                .region_spawn_call_in_scopes(*value, var_regions)
+                                .is_none()
+                            {
                                 out.insert(name);
                             }
                         }
@@ -6024,10 +6153,14 @@ impl<'a> Checker<'a> {
                         );
                         Ty::Unknown
                     }
-                    Ty::Region(_) if fname == "LiveCount" => Ty::Int {
-                        signed: false,
-                        bits: 32,
-                    },
+                    Ty::Region(_)
+                        if matches!(fname.as_str(), "LiveCount" | "Capacity" | "RetiredCount") =>
+                    {
+                        Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        }
+                    }
                     Ty::Text if fname == "Count" => Ty::Int {
                         signed: false,
                         bits: 32,
@@ -6302,10 +6435,22 @@ impl<'a> Checker<'a> {
                     return if let Ty::Optional(inner) = lt {
                         if matches!(inner.as_ref(), Ty::Unknown) {
                             rt
+                        } else if matches!(rt, Ty::Optional(_)) {
+                            let opt_expected = Ty::Optional(inner.clone());
+                            if !self.compatible_expr_in_ctx(ctx, &opt_expected, &rt, rhs) {
+                                self.err(
+                                    self.mismatch_code_expr(ctx, &opt_expected, &rt, rhs),
+                                    format!(
+                                        "`??` fallback type `{}` does not match `{}`",
+                                        rt.display(),
+                                        opt_expected.display()
+                                    ),
+                                    span,
+                                );
+                            }
+                            opt_expected
                         } else {
-                            if !self.compatible_expr_in_ctx(ctx, &inner, &rt, rhs)
-                                && !matches!(rt, Ty::Optional(_))
-                            {
+                            if !self.compatible_expr_in_ctx(ctx, &inner, &rt, rhs) {
                                 self.err(
                                     self.mismatch_code_expr(ctx, &inner, &rt, rhs),
                                     format!(
@@ -6515,7 +6660,7 @@ impl<'a> Checker<'a> {
                 ty_name, fields, ..
             } => self.check_struct_lit(ctx, eid, ty_name, &fields, expected, span),
             Expr::Switch { scrutinee, arms } => {
-                self.check_switch_expr(ctx, scrutinee, &arms, expected, span)
+                self.check_switch_expr(ctx, eid, scrutinee, &arms, expected, span)
             }
             Expr::Try(inner) => {
                 if ctx.defer_base_loop_depth.is_some() {
@@ -6553,6 +6698,11 @@ impl<'a> Checker<'a> {
             } => {
                 let sty = self.check_expr(ctx, scrutinee);
                 let scrutinee_stale = self.expr_uses_stale_frame_handle(ctx, scrutinee);
+                let opt_proven_region = if matches!(kind, PatternKind::Some) {
+                    self.scrutinee_opt_proven_region(ctx, scrutinee, &sty, scrutinee_stale)
+                } else {
+                    None
+                };
                 if matches!(kind, PatternKind::Some)
                     && !matches!(sty, Ty::Optional(_) | Ty::Unknown)
                 {
@@ -6570,11 +6720,13 @@ impl<'a> Checker<'a> {
                         (PatternKind::Some, Ty::Optional(inner)) => *inner,
                         (_, other) => other,
                     };
-                    if let Ty::ProvenId { region } = &bty {
-                        if !region.is_empty() && !scrutinee_stale {
-                            ctx.mark_proven_in_current_scope(bname.clone(), region.clone());
-                        }
-                    }
+                    let proven_region = if matches!(kind, PatternKind::Some) {
+                        opt_proven_region
+                    } else if let Ty::ProvenId { region } = &bty {
+                        (!region.is_empty() && !scrutinee_stale).then(|| region.clone())
+                    } else {
+                        None
+                    };
                     let b_frame_regs = self.frame_handle_regions_of_ty(&bty);
                     ctx.scopes.last_mut().unwrap().insert(
                         bname.clone(),
@@ -6586,6 +6738,10 @@ impl<'a> Checker<'a> {
                             const_value: None,
                         },
                     );
+                    ctx.reset_current_scope_handle_state(&bname);
+                    if let Some(region) = proven_region {
+                        ctx.mark_proven_in_current_scope(bname.clone(), region);
+                    }
                     if !b_frame_regs.is_empty() {
                         if scrutinee_stale {
                             ctx.mark_frame_handles_stale_in_current_scope(bname, b_frame_regs);
@@ -6794,10 +6950,8 @@ impl<'a> Checker<'a> {
                 }
             };
             if pname != "_" {
-                if let Ty::ProvenId { region } = &pty {
-                    if !region.is_empty() {
-                        ctx.mark_proven_in_current_scope(pname.clone(), region.clone());
-                    }
+                if let Some(region) = proven_id_region_of_ty(&pty) {
+                    ctx.mark_proven_in_current_scope(pname.clone(), region.to_string());
                 }
                 let p_frame_regs = self.frame_handle_regions_of_ty(&pty);
                 ctx.scopes.last_mut().unwrap().insert(
@@ -7014,6 +7168,30 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn scrutinee_opt_proven_region(
+        &self,
+        ctx: &FnCtx<'_>,
+        scrutinee: ExprId,
+        sty: &Ty,
+        scrutinee_stale: bool,
+    ) -> Option<String> {
+        if scrutinee_stale {
+            return None;
+        }
+        let Ty::Optional(inner) = sty else {
+            return None;
+        };
+        match inner.as_ref() {
+            Ty::Id { region } | Ty::ProvenId { region } | Ty::OwnedProto { region, .. }
+                if !region.is_empty()
+                    && self.expr_opt_payload_is_proven_for_region(ctx, scrutinee, region) =>
+            {
+                Some(region.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn check_switch_pattern(
         &mut self,
         ctx: &mut FnCtx<'_>,
@@ -7021,6 +7199,7 @@ impl<'a> Checker<'a> {
         pattern: &SwitchPattern,
         span: Span,
         scrutinee_stale: bool,
+        scrutinee_opt_proven_region: Option<&str>,
     ) {
         match pattern {
             SwitchPattern::Default => {}
@@ -7054,10 +7233,8 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(sym) = binding {
                     let bname = self.module.arena.text.resolve(*sym).to_string();
-                    if let Ty::ProvenId { region } = &inner_ty {
-                        if !region.is_empty() && !scrutinee_stale {
-                            ctx.mark_proven_in_current_scope(bname.clone(), region.clone());
-                        }
+                    if let Some(region) = scrutinee_opt_proven_region {
+                        ctx.mark_proven_in_current_scope(bname.clone(), region.to_string());
                     }
                     let b_frame_regs = self.frame_handle_regions_of_ty(&inner_ty);
                     ctx.scopes.last_mut().unwrap().insert(
@@ -7367,6 +7544,19 @@ impl<'a> Checker<'a> {
                 })
             }
             (Ty::Optional(a), Ty::Optional(b)) => {
+                if let (Ty::ProvenId { region: ra }, Ty::Id { region: rb }) =
+                    (a.as_ref(), b.as_ref())
+                {
+                    if ra == rb {
+                        return if self.expr_opt_payload_is_proven_for_region(ctx, arm_expr, ra) {
+                            Some(acc.clone())
+                        } else if !has_expected {
+                            Some(Ty::Optional(Box::new(Ty::Id { region: ra.clone() })))
+                        } else {
+                            None
+                        };
+                    }
+                }
                 let inner = self.unify_arm_types(ctx, a, b, arm_expr, has_expected)?;
                 Some(Ty::Optional(Box::new(inner)))
             }
@@ -7393,13 +7583,23 @@ impl<'a> Checker<'a> {
     fn check_switch_expr(
         &mut self,
         ctx: &mut FnCtx<'_>,
+        eid: ExprId,
         scrutinee: ExprId,
         arms: &[dekker_front::ast::SwitchExprArm],
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
+        enum SwitchArmProven {
+            Unset,
+            AnyNone,
+            Region(String),
+            NotProven,
+        }
+
         let sty = self.check_expr(ctx, scrutinee);
         let scrutinee_stale = self.expr_uses_stale_frame_handle(ctx, scrutinee);
+        let scrutinee_opt_proven_region =
+            self.scrutinee_opt_proven_region(ctx, scrutinee, &sty, scrutinee_stale);
         let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
         self.check_switch_exhaustiveness_typed(&sty, &patterns, true, span);
 
@@ -7411,12 +7611,21 @@ impl<'a> Checker<'a> {
         let mut arm_stales: Vec<Vec<FrameScopeMap>> = Vec::with_capacity(arms.len());
         let mut unified = expected.cloned().unwrap_or(Ty::Unknown);
         let mut arm_results: Vec<(ExprId, Ty)> = Vec::with_capacity(arms.len());
+        let mut all_arms_proven = SwitchArmProven::Unset;
+        let mut all_arms_opt_proven = SwitchArmProven::Unset;
         for arm in arms {
             ctx.proven_handles = before_switch.clone();
             ctx.frame_handles = before_switch_frame.clone();
             ctx.stale_frame_handles = before_switch_stale.clone();
             ctx.push_scope();
-            self.check_switch_pattern(ctx, &sty, &arm.pattern, arm.span, scrutinee_stale);
+            self.check_switch_pattern(
+                ctx,
+                &sty,
+                &arm.pattern,
+                arm.span,
+                scrutinee_stale,
+                scrutinee_opt_proven_region.as_deref(),
+            );
             let hint = if matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit { .. }) {
                 expected
             } else {
@@ -7442,6 +7651,72 @@ impl<'a> Checker<'a> {
                     self.module.arena.expr_span(arm.value),
                 );
             }
+            let arm_stale = self.expr_uses_stale_frame_handle(ctx, arm.value);
+            let arm_non_opt = if arm_stale {
+                None
+            } else {
+                match &vty {
+                    Ty::Id { region } | Ty::ProvenId { region } | Ty::OwnedProto { region, .. }
+                        if !region.is_empty()
+                            && self.expr_is_proven_for_region(ctx, arm.value, region) =>
+                    {
+                        Some(region.clone())
+                    }
+                    _ => None,
+                }
+            };
+            all_arms_proven = match (all_arms_proven, arm_non_opt.clone()) {
+                (SwitchArmProven::Unset, Some(r)) => SwitchArmProven::Region(r),
+                (SwitchArmProven::Region(prev), Some(r)) if prev == r => {
+                    SwitchArmProven::Region(prev)
+                }
+                _ => SwitchArmProven::NotProven,
+            };
+            let arm_opt = if arm_stale {
+                SwitchArmProven::NotProven
+            } else if let Some(r) = arm_non_opt {
+                SwitchArmProven::Region(r)
+            } else {
+                match &vty {
+                    Ty::Optional(inner) => match inner.as_ref() {
+                        Ty::Unknown => {
+                            let mut unwrapped = arm.value;
+                            while let Expr::Grouped(g) = self.module.arena.expr(unwrapped) {
+                                unwrapped = *g;
+                            }
+                            if matches!(self.module.arena.expr(unwrapped), Expr::NoneLit) {
+                                SwitchArmProven::AnyNone
+                            } else {
+                                SwitchArmProven::NotProven
+                            }
+                        }
+                        Ty::Id { region }
+                        | Ty::ProvenId { region }
+                        | Ty::OwnedProto { region, .. }
+                            if !region.is_empty()
+                                && self.expr_opt_payload_is_proven_for_region(
+                                    ctx, arm.value, region,
+                                ) =>
+                        {
+                            SwitchArmProven::Region(region.clone())
+                        }
+                        _ => SwitchArmProven::NotProven,
+                    },
+                    _ => SwitchArmProven::NotProven,
+                }
+            };
+            all_arms_opt_proven = match (all_arms_opt_proven, arm_opt) {
+                (SwitchArmProven::Unset, next) => next,
+                (SwitchArmProven::AnyNone, SwitchArmProven::AnyNone) => SwitchArmProven::AnyNone,
+                (SwitchArmProven::AnyNone, SwitchArmProven::Region(r))
+                | (SwitchArmProven::Region(r), SwitchArmProven::AnyNone) => {
+                    SwitchArmProven::Region(r)
+                }
+                (SwitchArmProven::Region(a), SwitchArmProven::Region(b)) if a == b => {
+                    SwitchArmProven::Region(a)
+                }
+                _ => SwitchArmProven::NotProven,
+            };
             ctx.pop_scope();
             arm_states.push(ctx.proven_handles.clone());
             arm_frames.push(ctx.frame_handles.clone());
@@ -7456,6 +7731,27 @@ impl<'a> Checker<'a> {
         }
         if let Some(joined_stale) = union_frame_many(&arm_stales) {
             ctx.stale_frame_handles = joined_stale;
+        }
+        if let SwitchArmProven::Region(reg) = all_arms_proven {
+            ctx.proven_exprs.insert(eid, reg);
+        }
+        match all_arms_opt_proven {
+            SwitchArmProven::Region(reg) => {
+                ctx.proven_opt_exprs.insert(eid, reg);
+            }
+            SwitchArmProven::AnyNone => {
+                if let Ty::Optional(inner) = &unified {
+                    if let Ty::Id { region }
+                    | Ty::ProvenId { region }
+                    | Ty::OwnedProto { region, .. } = inner.as_ref()
+                    {
+                        if !region.is_empty() {
+                            ctx.proven_opt_exprs.insert(eid, region.clone());
+                        }
+                    }
+                }
+            }
+            SwitchArmProven::Unset | SwitchArmProven::NotProven => {}
         }
 
         if expected.is_none()
@@ -7893,10 +8189,8 @@ impl<'a> Checker<'a> {
                             if let Expr::Ident(asym) = self.module.arena.expr(unwrapped_arg) {
                                 let aname = self.module.arena.text.resolve(*asym).to_string();
                                 ctx.clear_proven_handle(&aname);
-                                if let Ty::ProvenId { region } = &sig.params[i].1 {
-                                    if !region.is_empty() {
-                                        ctx.mark_proven_at_decl_scope(&aname, region.clone());
-                                    }
+                                if let Some(region) = proven_id_region_of_ty(&sig.params[i].1) {
+                                    ctx.mark_proven_at_decl_scope(&aname, region.to_string());
                                 }
                                 if matches!(sig.params[i].2, ParamMode::Out) {
                                     let fregs = self.frame_handle_regions_of_ty(&sig.params[i].1);
@@ -8103,32 +8397,91 @@ impl<'a> Checker<'a> {
         match recv {
             Ty::Region(region) => match method {
                 "Init" => Ty::Region(region.clone()),
-                "Spawn" => Ty::Id {
-                    region: region.clone(),
-                },
-                "SpawnDefault" => {
+                "Spawn" | "TrySpawn" => {
+                    self.require_mutable_region(ctx, base, span);
+                    let is_variant = self.regions.get(region).is_some_and(|info| info.is_variant);
+                    if is_variant {
+                        let tag_name = format!("{region}Tag");
+                        if args.len() != 1 {
+                            self.err(
+                                "DK-E304",
+                                format!(
+                                    "variant region `{region}.{method}` expects 1 argument (`{tag_name}`), found {}",
+                                    args.len()
+                                ),
+                                span,
+                            );
+                        } else {
+                            let (arg_expr, arg_ty) = &args[0];
+                            let valid_tag = matches!(arg_ty, Ty::Enum(e) if e == &tag_name)
+                                || matches!(arg_ty, Ty::Unknown);
+                            if !valid_tag {
+                                self.err_fix(
+                                    "DK-E303",
+                                    format!(
+                                        "argument 1 of `{region}.{method}` expects `{tag_name}`, found `{}`",
+                                        arg_ty.display()
+                                    ),
+                                    self.module.arena.expr_span(*arg_expr),
+                                    format!(
+                                        "pass a `{tag_name}` variant tag to `{region}.{method}(...)`"
+                                    ),
+                                    format!("{region}.{method}({tag_name}.Case)"),
+                                );
+                            }
+                        }
+                    } else if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.{method}` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    let id_ty = Ty::Id {
+                        region: region.clone(),
+                    };
+                    if method == "TrySpawn" {
+                        Ty::Optional(Box::new(id_ty))
+                    } else {
+                        id_ty
+                    }
+                }
+                "SpawnDefault" | "TrySpawnDefault" => {
                     self.require_mutable_region(ctx, base, span);
                     if !args.is_empty() {
                         self.err(
                             "DK-E304",
                             format!(
-                                "`{region}.SpawnDefault` expects 0 arguments, found {}",
+                                "`{region}.{method}` expects 0 arguments, found {}",
                                 args.len()
                             ),
                             span,
                         );
                     }
                     if self.regions.get(region).is_some_and(|info| info.is_variant) {
+                        let alt = if method == "TrySpawnDefault" {
+                            "TrySpawn"
+                        } else {
+                            "Spawn"
+                        };
                         self.err(
                             "DK-E308",
                             format!(
-                                "variant region `{region}` does not support `SpawnDefault()`; use `Spawn(Case)`"
+                                "variant region `{region}` does not support `{method}()`; use `{alt}(Case)`"
                             ),
                             span,
                         );
                     }
-                    Ty::Id {
+                    let id_ty = Ty::Id {
                         region: region.clone(),
+                    };
+                    if method == "TrySpawnDefault" {
+                        Ty::Optional(Box::new(id_ty))
+                    } else {
+                        id_ty
                     }
                 }
                 "Destroy" => {
@@ -8367,6 +8720,37 @@ impl<'a> Checker<'a> {
                     Ty::Unknown
                 }
             },
+            Ty::Struct(target) => {
+                if let Some(sig) = self.implement_method_sig(target, method) {
+                    self.check_implement_method_args(ctx, target, method, &sig, args, span);
+                    if let Some(destroyed) = self
+                        .impl_destroys
+                        .get(&(target.clone(), method.to_string()))
+                        .cloned()
+                    {
+                        for dreg in destroyed {
+                            ctx.invalidate_region(&dreg);
+                        }
+                    }
+                    if let Some(flipped) = self
+                        .impl_flips
+                        .get(&(target.clone(), method.to_string()))
+                        .cloned()
+                    {
+                        for freg in flipped {
+                            ctx.flip_frame_region(&freg);
+                        }
+                    }
+                    sig.ret
+                } else {
+                    self.err(
+                        "DK-E308",
+                        format!("type `{target}` has no method `{method}`"),
+                        span,
+                    );
+                    Ty::Unknown
+                }
+            }
             Ty::Unknown => Ty::Unknown,
             other => {
                 let _ = (args, ctx);
@@ -8450,10 +8834,8 @@ impl<'a> Checker<'a> {
                 if let Expr::Ident(asym) = self.module.arena.expr(unwrapped_arg) {
                     let aname = self.module.arena.text.resolve(*asym).to_string();
                     ctx.clear_proven_handle(&aname);
-                    if let Ty::ProvenId { region } = &sig.params[i].1 {
-                        if !region.is_empty() {
-                            ctx.mark_proven_at_decl_scope(&aname, region.clone());
-                        }
+                    if let Some(region) = proven_id_region_of_ty(&sig.params[i].1) {
+                        ctx.mark_proven_at_decl_scope(&aname, region.to_string());
                     }
                     if matches!(sig.params[i].2, ParamMode::Out) {
                         let fregs = self.frame_handle_regions_of_ty(&sig.params[i].1);
@@ -8467,17 +8849,39 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn is_spawn_to_proto(&self, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
+    fn is_spawn_to_proto(&self, ctx: &FnCtx<'_>, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
         match (expected, found) {
             (Ty::OwnedProto { region: er, .. }, Ty::Id { region: fr }) => {
-                er == fr && is_spawn_expr(self.module, expr)
+                er == fr
+                    && matches!(
+                        self.region_spawn_call(ctx, expr),
+                        Some((false, ref r)) if r == er
+                    )
             }
             (Ty::Optional(inner), Ty::Id { region: fr }) => match inner.as_ref() {
-                Ty::OwnedProto { region: er, .. } => er == fr && is_spawn_expr(self.module, expr),
+                Ty::OwnedProto { region: er, .. } => {
+                    er == fr
+                        && matches!(
+                            self.region_spawn_call(ctx, expr),
+                            Some((false, ref r)) if r == er
+                        )
+                }
                 _ => false,
             },
+            (Ty::Optional(e_inner), Ty::Optional(f_inner)) => {
+                match (e_inner.as_ref(), f_inner.as_ref()) {
+                    (Ty::OwnedProto { region: er, .. }, Ty::Id { region: fr }) => {
+                        er == fr
+                            && matches!(
+                                self.region_spawn_call(ctx, expr),
+                                Some((true, ref r)) if r == er
+                            )
+                    }
+                    _ => false,
+                }
+            }
             (Ty::Result { ok: eok, err: eerr }, Ty::Result { ok: fok, err: ferr }) => {
-                self.compatible(eerr, ferr) && self.is_spawn_to_proto(eok, fok, expr)
+                self.compatible(eerr, ferr) && self.is_spawn_to_proto(ctx, eok, fok, expr)
             }
             _ => false,
         }
@@ -8542,14 +8946,138 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn expr_is_proven_for_region(&self, ctx: &FnCtx<'_>, mut expr: ExprId, region: &str) -> bool {
-        if self.regions.get(region).is_some_and(|r| r.is_monotonic) {
-            return true;
+    fn resolve_region_receiver_in_ctx(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> Option<String> {
+        while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
+            expr = *inner;
         }
+        match self.module.arena.expr(expr) {
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                let local = self.lookup(ctx, name)?;
+                if let Ty::Region(reg) = local.ty {
+                    if self.regions.contains_key(&reg) || ctx.schema_bounds.contains_key(&reg) {
+                        return Some(reg);
+                    }
+                }
+                None
+            }
+            Expr::Call { callee, .. } => {
+                if let Expr::Field { base, field } = self.module.arena.expr(*callee) {
+                    if self.module.arena.text.resolve(*field) == "Init" {
+                        if let Expr::Ident(sym) = self.module.arena.expr(*base) {
+                            let name = self.module.arena.text.resolve(*sym);
+                            if self.regions.contains_key(name) {
+                                return Some(name.to_string());
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn region_spawn_call(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> Option<(bool, String)> {
+        loop {
+            match self.module.arena.expr(expr) {
+                Expr::Grouped(inner) | Expr::OkVal(Some(inner)) => expr = *inner,
+                Expr::Call { callee, .. } => {
+                    if let Expr::Field { base, field } = self.module.arena.expr(*callee) {
+                        let method = self.module.arena.text.resolve(*field);
+                        let is_try = match method {
+                            "Spawn" | "SpawnDefault" => false,
+                            "TrySpawn" | "TrySpawnDefault" => true,
+                            _ => return None,
+                        };
+                        let region = self.resolve_region_receiver_in_ctx(ctx, *base)?;
+                        return Some((is_try, region));
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn region_spawn_call_in_scopes(
+        &self,
+        mut expr: ExprId,
+        var_regions: &[BTreeMap<String, String>],
+    ) -> Option<String> {
+        loop {
+            match self.module.arena.expr(expr) {
+                Expr::Grouped(inner) | Expr::OkVal(Some(inner)) => expr = *inner,
+                Expr::Call { callee, .. } => {
+                    if let Expr::Field { base, field } = self.module.arena.expr(*callee) {
+                        let method = self.module.arena.text.resolve(*field);
+                        if matches!(
+                            method,
+                            "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                        ) {
+                            let mut b = *base;
+                            while let Expr::Grouped(inner) = self.module.arena.expr(b) {
+                                b = *inner;
+                            }
+                            return match self.module.arena.expr(b) {
+                                Expr::Ident(sym) => {
+                                    let bname = self.module.arena.text.resolve(*sym);
+                                    Self::lookup_var_region(var_regions, bname)
+                                }
+                                Expr::Call { callee: c2, .. } => {
+                                    if let Expr::Field {
+                                        base: b2,
+                                        field: f2,
+                                    } = self.module.arena.expr(*c2)
+                                    {
+                                        if self.module.arena.text.resolve(*f2) == "Init" {
+                                            if let Expr::Ident(sym) = self.module.arena.expr(*b2) {
+                                                let rname = self.module.arena.text.resolve(*sym);
+                                                if self.regions.contains_key(rname) {
+                                                    return Some(rname.to_string());
+                                                }
+                                            }
+                                        }
+                                    }
+                                    None
+                                }
+                                _ => None,
+                            };
+                        }
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn expr_is_proven_for_region(&self, ctx: &FnCtx<'_>, mut expr: ExprId, region: &str) -> bool {
         while let Expr::Grouped(inner) | Expr::OkVal(Some(inner)) = self.module.arena.expr(expr) {
             expr = *inner;
         }
-        if is_spawn_expr(self.module, expr) {
+        if matches!(self.module.arena.expr(expr), Expr::NoneLit) {
+            return false;
+        }
+        if let Expr::Ident(sym) = self.module.arena.expr(expr) {
+            let name = self.module.arena.text.resolve(*sym);
+            if self
+                .lookup(ctx, name)
+                .is_some_and(|l| matches!(l.ty, Ty::Optional(_)))
+            {
+                return false;
+            }
+        }
+        if self.regions.get(region).is_some_and(|r| r.is_monotonic) {
+            return true;
+        }
+        if ctx.proven_exprs.get(&expr).map(String::as_str) == Some(region) {
+            return true;
+        }
+        if matches!(
+            self.region_spawn_call(ctx, expr),
+            Some((false, ref r)) if r == region
+        ) {
             return true;
         }
         match self.module.arena.expr(expr) {
@@ -8571,6 +9099,69 @@ impl<'a> Checker<'a> {
                 }
                 false
             }
+            Expr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+            } => {
+                self.expr_opt_payload_is_proven_for_region(ctx, *lhs, region)
+                    && self.expr_is_proven_for_region(ctx, *rhs, region)
+            }
+            _ => false,
+        }
+    }
+
+    fn expr_opt_payload_is_proven_for_region(
+        &self,
+        ctx: &FnCtx<'_>,
+        mut expr: ExprId,
+        region: &str,
+    ) -> bool {
+        if self.regions.get(region).is_some_and(|r| r.is_monotonic) {
+            return true;
+        }
+        while let Expr::Grouped(inner) | Expr::OkVal(Some(inner)) = self.module.arena.expr(expr) {
+            expr = *inner;
+        }
+        if ctx.proven_opt_exprs.get(&expr).map(String::as_str) == Some(region)
+            || ctx.proven_exprs.get(&expr).map(String::as_str) == Some(region)
+        {
+            return true;
+        }
+        if matches!(
+            self.region_spawn_call(ctx, expr),
+            Some((_, ref r)) if r == region
+        ) {
+            return true;
+        }
+        match self.module.arena.expr(expr) {
+            Expr::NoneLit => true,
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                ctx.is_proven_handle(name, region)
+            }
+            Expr::Call { .. } => {
+                if let Some(tr) = self.expr_types.get(&expr) {
+                    if tr.name == "ProvenId" && tr.error_ty.is_none() {
+                        if let Some(unit) = &tr.unit {
+                            let resolved = self
+                                .type_aliases
+                                .get(unit.trim())
+                                .map_or(unit.trim(), |a| a.base_ty.name.as_str());
+                            return resolved == region;
+                        }
+                    }
+                }
+                false
+            }
+            Expr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+            } => {
+                self.expr_opt_payload_is_proven_for_region(ctx, *lhs, region)
+                    && self.expr_opt_payload_is_proven_for_region(ctx, *rhs, region)
+            }
             _ => false,
         }
     }
@@ -8582,6 +9173,14 @@ impl<'a> Checker<'a> {
                     && (self.expr_is_proven_for_region(ctx, expr, er)
                         || self.expr_uses_stale_frame_handle(ctx, expr))
             }
+            (Ty::Optional(e), Ty::Optional(f)) => match (e.as_ref(), f.as_ref()) {
+                (Ty::ProvenId { region: er }, Ty::Id { region: fr }) => {
+                    (er.is_empty() || fr.is_empty() || er == fr)
+                        && (self.expr_opt_payload_is_proven_for_region(ctx, expr, er)
+                            || self.expr_uses_stale_frame_handle(ctx, expr))
+                }
+                _ => false,
+            },
             (Ty::Optional(e), f) if !matches!(f, Ty::Optional(_)) => {
                 self.is_proven_coercion(ctx, e, f, expr)
             }
@@ -8606,6 +9205,14 @@ impl<'a> Checker<'a> {
             (Ty::ProvenId { region: er }, Ty::ProvenId { region: fr }) => {
                 !er.is_empty() && er == fr && !self.expr_is_proven_for_region(ctx, expr, er)
             }
+            (Ty::Optional(e), Ty::Optional(f)) => match (e.as_ref(), f.as_ref()) {
+                (Ty::ProvenId { region: er }, Ty::ProvenId { region: fr }) => {
+                    !er.is_empty()
+                        && er == fr
+                        && !self.expr_opt_payload_is_proven_for_region(ctx, expr, er)
+                }
+                _ => false,
+            },
             (Ty::Optional(e), f) if !matches!(f, Ty::Optional(_)) => {
                 self.is_invalidated_proven_id(ctx, e, f, expr)
             }
@@ -8649,6 +9256,9 @@ impl<'a> Checker<'a> {
         if self.is_proven_coercion(ctx, expected, found, expr) {
             return true;
         }
+        if self.is_spawn_to_proto(ctx, expected, found, expr) {
+            return true;
+        }
         self.compatible_expr(expected, found, expr)
     }
 
@@ -8665,9 +9275,6 @@ impl<'a> Checker<'a> {
     }
 
     fn compatible_expr(&self, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
-        if self.is_spawn_to_proto(expected, found, expr) {
-            return true;
-        }
         if !self.compatible(expected, found) {
             return false;
         }
@@ -11485,6 +12092,550 @@ region ZeroConst[16] {
             3,
             "expected 3 DK-E303 diagnostics for invalid resizable bounds:\n{}",
             bad_diags.to_human("bad_p22_resizable_const.dk")
+        );
+    }
+
+    #[test]
+    fn try_spawn_strict_epoch_and_retired_count_valid() {
+        let ok_src = r#"namespace Ok.P23TrySpawn;
+
+protocol Door {
+    [Initial] state Open {
+        on Close -> Closed;
+    }
+    [Terminal] state Closed;
+}
+
+[StrictEpoch]
+region StrictNodes[16] {
+    u32 Val;
+}
+
+region Nodes[16] {
+    u32 Val;
+}
+
+variant region Exprs[16] {
+    case Lit {
+        u32 Num;
+    }
+    case Neg {
+        u32 Sub;
+    }
+}
+
+[Frame]
+region Scratch[16] {
+    u32 Val;
+}
+
+[Transition(Door.Close)]
+void CloseDoor(Nodes r, move OwnedId<Nodes, Door.Open> h) {
+    r.Destroy(h);
+}
+
+void ReadProven(in Nodes r, ProvenId<Nodes> p) {
+    Print(r[p].Val);
+}
+
+void Main() {
+    using var strict = StrictNodes.Init();
+    using var nodes = Nodes.Init();
+    using var exprs = Exprs.Init();
+    using var scratch = Scratch.Init();
+
+    if (strict.TrySpawn() is some var sid) {
+        strict[sid].Val = 11;
+        strict.Destroy(sid);
+    }
+    u32 retired = strict.RetiredCount;
+    u32 cap = strict.Capacity;
+    u32 live = strict.LiveCount;
+    Print(retired + cap + live);
+
+    if (nodes.TrySpawn() is some var id1) {
+        nodes[id1].Val = 1;
+        ReadProven(nodes, id1);
+    }
+    if (nodes.TrySpawnDefault() is some var id2) {
+        nodes[id2].Val = 2;
+    }
+
+    var opt = nodes.TrySpawn();
+    if (opt is some var id3) {
+        nodes[id3].Val = 3;
+        ReadProven(nodes, id3);
+    }
+
+    switch (nodes.TrySpawn()) {
+        case some var swId: {
+            nodes[swId].Val = 4;
+        }
+        case none: {
+        }
+    }
+
+    u32 swExprVal = switch (opt) {
+        case some var swOptId: nodes[swOptId].Val;
+        case none: 0;
+    };
+    Print(swExprVal);
+
+    Assert(nodes.TrySpawn() is some var assertId1);
+    nodes[assertId1].Val = 5;
+    var opt2 = nodes.TrySpawnDefault();
+    Assert(opt2 is some var assertId2);
+    nodes[assertId2].Val = 6;
+
+    if (exprs.TrySpawn(ExprsTag.Lit) is some var eid) {
+        exprs[eid].Num = 42;
+    }
+
+    OwnedId<Nodes, Door.Open>? protoOpt = nodes.TrySpawn();
+    if (protoOpt is some var ph) {
+        CloseDoor(nodes, ph);
+    }
+
+    if (scratch.TrySpawn() is some var fid1) {
+        scratch[fid1].Val = 7;
+        Print(scratch[fid1].Val);
+    }
+    scratch.FlipFrame();
+    var fopt = scratch.TrySpawnDefault();
+    if (fopt is some var fid2) {
+        scratch[fid2].Val = 8;
+        Print(scratch[fid2].Val);
+    }
+    scratch.FlipFrame();
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("ok_p23_try_spawn.dk")
+        );
+    }
+
+    #[test]
+    fn strict_epoch_and_try_spawn_reject_invalid_attrs_mutability_and_arity() {
+        let bad_src = r#"namespace Bad.P23AttrsAndCalls;
+
+[StrictEpoch(1)]
+region BadArg[16] {
+    u32 Val;
+}
+
+[StrictEpoch, Monotonic]
+region BadMono[16] {
+    u32 Val;
+}
+
+[StrictEpoch, Frame]
+region BadFrame[16] {
+    u32 Val;
+}
+
+region Plain[16] {
+    u32 Val;
+}
+
+variant region Kind[16] {
+    case A {
+        u32 X;
+    }
+}
+
+enum OtherTag : u8 {
+    Z = 1,
+}
+
+void ReadOnlySpawns(in Plain p, in Kind k) {
+    var a = p.Spawn();
+    var b = p.TrySpawn();
+    var c = p.TrySpawnDefault();
+    var d = k.TrySpawn(KindTag.A);
+    Print(a.Slot);
+    Print(b is some);
+    Print(c is some);
+    Print(d is some);
+}
+
+void BadArityAndTags(Plain p, Kind k) {
+    var a = p.Spawn(1);
+    var b = p.TrySpawn(1);
+    var c = p.TrySpawnDefault(1);
+    var d = k.Spawn();
+    var e = k.TrySpawn();
+    var f = k.TrySpawn(OtherTag.Z);
+    var g = k.Spawn(42);
+    var h = k.TrySpawnDefault();
+    Print(a.Slot + d.Slot + g.Slot);
+    Print(b is some);
+    Print(c is some);
+    Print(e is some);
+    Print(f is some);
+    Print(h is some);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e303 = diags.items().iter().filter(|d| d.code == "DK-E303").count();
+        let e304 = diags.items().iter().filter(|d| d.code == "DK-E304").count();
+        let e306 = diags.items().iter().filter(|d| d.code == "DK-E306").count();
+        let e308 = diags.items().iter().filter(|d| d.code == "DK-E308").count();
+        let e319 = diags.items().iter().filter(|d| d.code == "DK-E319").count();
+        assert_eq!(
+            e303,
+            4,
+            "expected 4 DK-E303 diagnostics:\n{}",
+            diags.to_human("bad_p23_attrs.dk")
+        );
+        assert_eq!(
+            e304,
+            5,
+            "expected 5 DK-E304 diagnostics:\n{}",
+            diags.to_human("bad_p23_attrs.dk")
+        );
+        assert_eq!(
+            e306,
+            4,
+            "expected 4 DK-E306 diagnostics:\n{}",
+            diags.to_human("bad_p23_attrs.dk")
+        );
+        assert_eq!(
+            e308,
+            1,
+            "expected 1 DK-E308 diagnostic:\n{}",
+            diags.to_human("bad_p23_attrs.dk")
+        );
+        assert_eq!(
+            e319,
+            1,
+            "expected 1 DK-E319 diagnostic:\n{}",
+            diags.to_human("bad_p23_attrs.dk")
+        );
+    }
+
+    #[test]
+    fn try_spawn_invalidates_proven_and_frame_handles_across_destroy_closure_and_flip() {
+        let bad_src = r#"namespace Bad.P23FlowInvalidation;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+[Frame]
+region Scratch[16] {
+    u32 Val;
+}
+
+void HelperDestroy(Nodes r, Id<Nodes> victim) {
+    r.Destroy(victim);
+}
+
+void DestroyBetweenTrySpawnAndIf(Nodes r, Id<Nodes> other) {
+    var opt = r.TrySpawn();
+    r.Destroy(other);
+    if (opt is some var id) {
+        u32 v = r[id].Val;
+        Print(v);
+    }
+}
+
+void HelperDestroyBetweenTrySpawnAndSwitch(Nodes r, Id<Nodes> other) {
+    var opt = r.TrySpawnDefault();
+    HelperDestroy(r, other);
+    switch (opt) {
+        case some var id: {
+            u32 v = r[id].Val;
+            Print(v);
+        }
+        case none: {
+        }
+    }
+}
+
+void DestroyBetweenTrySpawnAndSwitchExpr(Nodes r, Id<Nodes> other) {
+    var opt = r.TrySpawn();
+    r.Destroy(other);
+    u32 v = switch (opt) {
+        case some var id: r[id].Val;
+        case none: 0;
+    };
+    Print(v);
+}
+
+void DestroyBetweenTrySpawnAndAssert(Nodes r, Id<Nodes> other) {
+    var opt = r.TrySpawn();
+    r.Destroy(other);
+    Assert(opt is some var id);
+    u32 v = r[id].Val;
+    Print(v);
+}
+
+void ClosureInvalidatesOpt(Nodes r, fn() -> void cb) {
+    var opt = r.TrySpawn();
+    cb();
+    if (opt is some var id) {
+        u32 v = r[id].Val;
+        Print(v);
+    }
+}
+
+void FrameFlipInsideTrySpawnIf(Scratch s) {
+    if (s.TrySpawn() is some var id) {
+        s[id].Val = 1;
+        s.FlipFrame();
+        u32 v = s[id].Val;
+        Print(v);
+    }
+}
+
+void FrameFlipBetweenTrySpawnAndIf(Scratch s) {
+    var opt = s.TrySpawn();
+    s.FlipFrame();
+    if (opt is some var id) {
+        u32 v = s[id].Val;
+        Print(v);
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e318 = diags.items().iter().filter(|d| d.code == "DK-E318").count();
+        let e319 = diags.items().iter().filter(|d| d.code == "DK-E319").count();
+        assert_eq!(
+            e318,
+            5,
+            "expected 5 DK-E318 diagnostics:\n{}",
+            diags.to_human("bad_p23_flow.dk")
+        );
+        assert_eq!(
+            e319,
+            3,
+            "expected 3 DK-E319 diagnostics:\n{}",
+            diags.to_human("bad_p23_flow.dk")
+        );
+    }
+
+    #[test]
+    fn coalesce_optional_fallback_preserves_optional_and_blocks_proven_id_forgery() {
+        let src = r#"namespace Regress.P23F1;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+void ValidOptionalCoalesce(Nodes r) {
+    Id<Nodes>? optNone = none;
+    var stillOpt = r.TrySpawn() ?? optNone;
+    ProvenId<Nodes>? okProvenOpt = r.TrySpawn() ?? optNone;
+    if (stillOpt is some var id1) {
+        r[id1].Val = 1;
+    }
+    if (okProvenOpt is some var id2) {
+        r[id2].Val = 2;
+    }
+    var unwrapped = r.TrySpawn() ?? r.SpawnDefault();
+    r[unwrapped].Val = 3;
+}
+
+void BadOptionalCoalesce(Nodes r, Id<Nodes>? rawOpt) {
+    Id<Nodes>? optNone = none;
+    var forged = r.TrySpawn() ?? optNone;
+    u32 badIdx = r[forged].Val;
+    ProvenId<Nodes> badProven = r.TrySpawn() ?? optNone;
+    ProvenId<Nodes>? badProvenOpt = r.TrySpawn() ?? rawOpt;
+    u32? optU32 = none;
+    str? optStr = none;
+    var badMismatch = optU32 ?? optStr;
+    Print(badIdx + badProven.Slot);
+    Print(badProvenOpt is some);
+    Print(badMismatch is some);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e303 = diags.items().iter().filter(|d| d.code == "DK-E303").count();
+        let e318 = diags.items().iter().filter(|d| d.code == "DK-E318").count();
+        assert_eq!(
+            e303,
+            3,
+            "expected 3 DK-E303 diagnostics:\n{}",
+            diags.to_human("regress_p23_f1.dk")
+        );
+        assert_eq!(
+            e318,
+            1,
+            "expected 1 DK-E318 diagnostic:\n{}",
+            diags.to_human("regress_p23_f1.dk")
+        );
+    }
+
+    #[test]
+    fn non_region_try_spawn_method_cannot_forge_proto_or_bypass_loop_invalidation() {
+        let src = r#"namespace Regress.P23F4;
+
+protocol Door {
+    [Initial] state Open {
+        on Close -> Closed;
+    }
+    [Terminal] state Closed;
+}
+
+region Sockets[16] {
+    u32 Val;
+}
+
+interface FakeSpawner {
+    Id<Sockets>? TrySpawn();
+    Id<Sockets> Spawn();
+}
+
+struct Pool {
+    u32 Dummy;
+}
+
+implement FakeSpawner for Pool {
+    Id<Sockets>? TrySpawn() {
+        return none;
+    }
+    Id<Sockets> Spawn() {
+        return 0;
+    }
+}
+
+void ForgeProtoFromStruct(Pool pool) {
+    OwnedId<Sockets, Door.Open>? badOpt = pool.TrySpawn();
+    OwnedId<Sockets, Door.Open> badDirect = pool.Spawn();
+    Print(badOpt is some);
+    Print(badDirect.Slot);
+}
+
+void StructSpawnNotProvenAndInvalidatesLoop(Sockets s, Pool pool, bool run) {
+    var fakeH = pool.Spawn();
+    u32 v1 = s[fakeH].Val;
+    var opt = s.TrySpawn();
+    while (run) {
+        if (opt is some var id) {
+            u32 v2 = s[id].Val;
+            Print(v2);
+        }
+        opt = pool.TrySpawn();
+    }
+    Print(v1);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e317 = diags.items().iter().filter(|d| d.code == "DK-E317").count();
+        let e318 = diags.items().iter().filter(|d| d.code == "DK-E318").count();
+        let e308 = diags.items().iter().filter(|d| d.code == "DK-E308").count();
+        assert_eq!(
+            e317,
+            2,
+            "expected 2 DK-E317 diagnostics:\n{}",
+            diags.to_human("regress_p23_f4.dk")
+        );
+        assert_eq!(
+            e318,
+            2,
+            "expected 2 DK-E318 diagnostics:\n{}",
+            diags.to_human("regress_p23_f4.dk")
+        );
+        assert_eq!(
+            e308,
+            0,
+            "expected 0 DK-E308 diagnostics:\n{}",
+            diags.to_human("regress_p23_f4.dk")
+        );
+    }
+
+    #[test]
+    fn switch_expr_preserves_proven_id_and_rejects_invalidated_arm() {
+        let ok_src = r#"namespace Regress.P23F6Ok;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+void ValidSwitchProven(Nodes r, bool cond) {
+    ProvenId<Nodes>? p = switch (cond) {
+        case true: r.TrySpawn();
+        case false: none;
+    };
+    if (p is some var id) {
+        r[id].Val = 1;
+    }
+
+    var inferredOpt = switch (cond) {
+        case true: none;
+        case false: r.TrySpawnDefault();
+    };
+    if (inferredOpt is some var id2) {
+        r[id2].Val = 2;
+    }
+
+    ProvenId<Nodes> nonOpt = switch (r.TrySpawn()) {
+        case some var fresh: fresh;
+        case none: r.SpawnDefault();
+    };
+    r[nonOpt].Val = 3;
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("regress_p23_f6_ok.dk")
+        );
+
+        let bad_src = r#"namespace Regress.P23F6Bad;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+void InvalidSwitchProven(Nodes r, Id<Nodes> other, bool cond) {
+    var opt = r.TrySpawn();
+    r.Destroy(other);
+    ProvenId<Nodes>? badP = switch (cond) {
+        case true: opt;
+        case false: none;
+    };
+    var badInferred = switch (cond) {
+        case true: opt;
+        case false: none;
+    };
+    if (badInferred is some var id) {
+        u32 v = r[id].Val;
+        Print(v);
+    }
+    Print(badP is some);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e318 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E318")
+            .count();
+        assert_eq!(
+            e318,
+            3,
+            "expected 3 DK-E318 diagnostics:\n{}",
+            bad_diags.to_human("regress_p23_f6_bad.dk")
         );
     }
 }

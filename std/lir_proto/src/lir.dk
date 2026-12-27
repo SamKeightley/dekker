@@ -82,35 +82,41 @@ pub bool LirOpIsBinary(LirOp op) {
 
 /// Appends a new function record to `fns` and returns its slot index.
 pub u32 ! LirVerifyErr LirAddFn(LirFns fns, TextId name, u32 firstBlock, u32 paramCount) {
-    var id = fns.Spawn();
-    if (!fns.TryGet(id, out var f)) {
-        return err LirVerifyErr.SlabFull;
+    if (fns.TrySpawn() is some var id) {
+        if (!fns.TryGet(id, out var f)) {
+            return err LirVerifyErr.SlabFull;
+        }
+
+        f.Name = name;
+        f.FirstBlock = firstBlock;
+        f.BlockCount = 0;
+        f.ParamCount = paramCount;
+        f.Live = 1;
+        return ok id.Slot;
     }
 
-    f.Name = name;
-    f.FirstBlock = firstBlock;
-    f.BlockCount = 0;
-    f.ParamCount = paramCount;
-    f.Live = 1;
-    return ok id.Slot;
+    return err LirVerifyErr.SlabFull;
 }
 
 /// Appends a new basic block to `blocks` and links it into function `fnIdx`.
 pub u32 ! LirVerifyErr LirAddBlock(LirFns fns, LirBlocks blocks, u32 fnIdx, u32 firstInst) {
-    var id = blocks.Spawn();
-    if (!blocks.TryGet(id, out var b)) {
-        return err LirVerifyErr.SlabFull;
+    if (blocks.TrySpawn() is some var id) {
+        if (!blocks.TryGet(id, out var b)) {
+            return err LirVerifyErr.SlabFull;
+        }
+
+        b.FnIdx = fnIdx;
+        b.FirstInst = firstInst;
+        b.InstCount = 0;
+        b.Succ0 = u32.MaxValue;
+        b.Succ1 = u32.MaxValue;
+        if (fns.TryGetAt(fnIdx, out var f)) {
+            f.BlockCount = f.BlockCount +% 1;
+        }
+        return ok id.Slot;
     }
 
-    b.FnIdx = fnIdx;
-    b.FirstInst = firstInst;
-    b.InstCount = 0;
-    b.Succ0 = u32.MaxValue;
-    b.Succ1 = u32.MaxValue;
-    if (fns.TryGetAt(fnIdx, out var f)) {
-        f.BlockCount = f.BlockCount +% 1;
-    }
-    return ok id.Slot;
+    return err LirVerifyErr.SlabFull;
 }
 
 /// Emits an SSA instruction into `blockIdx` and returns its SSA value index.
@@ -123,21 +129,24 @@ pub u32 ! LirVerifyErr LirEmitInst(
     u32 src1,
     i64 imm,
 ) {
-    var id = insts.Spawn();
-    if (!insts.TryGet(id, out var ins)) {
-        return err LirVerifyErr.SlabFull;
+    if (insts.TrySpawn() is some var id) {
+        if (!insts.TryGet(id, out var ins)) {
+            return err LirVerifyErr.SlabFull;
+        }
+
+        ins.Op = op;
+        ins.BlockIdx = blockIdx;
+        ins.Src0 = src0;
+        ins.Src1 = src1;
+        ins.Imm = imm;
+        ins.Dead = 0;
+        if (blocks.TryGetAt(blockIdx, out var b)) {
+            b.InstCount = b.InstCount +% 1;
+        }
+        return ok id.Slot;
     }
 
-    ins.Op = op;
-    ins.BlockIdx = blockIdx;
-    ins.Src0 = src0;
-    ins.Src1 = src1;
-    ins.Imm = imm;
-    ins.Dead = 0;
-    if (blocks.TryGetAt(blockIdx, out var b)) {
-        b.InstCount = b.InstCount +% 1;
-    }
-    return ok id.Slot;
+    return err LirVerifyErr.SlabFull;
 }
 
 /// Verifies SSA invariants across all functions:

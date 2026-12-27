@@ -90,6 +90,7 @@ pub struct DirRegion {
     pub is_explicit_monotonic: bool,
     pub is_inferred_monotonic: bool,
     pub is_frame: bool,
+    pub is_strict_epoch: bool,
     pub is_resizable: bool,
     pub resizable_max_capacity: Option<u32>,
     pub is_tmr: bool,
@@ -314,6 +315,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         let is_resizable = has_resizable_attr
             || (policy.environment == "Std.Env.App" && !policy.no_dynamic_growth && !is_static);
         let is_tmr = has_attr(&p.attrs, "Tmr");
+        let is_strict_epoch = has_attr(&p.attrs, "StrictEpoch");
         let is_gpu = has_attr(&p.attrs, "Gpu");
         let is_scrambled = has_attr(&p.attrs, "Scrambled");
         let scrub_period = attr_first_value(&p.attrs, "Scrub");
@@ -559,6 +561,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             is_explicit_monotonic,
             is_inferred_monotonic: false,
             is_frame,
+            is_strict_epoch,
             is_resizable,
             resizable_max_capacity,
             is_tmr,
@@ -955,7 +958,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     }
     let has_unknown_destroy = destroyed_regions.contains("<unknown>");
     for r in &mut regions {
-        if !r.is_frame && !r.is_explicit_monotonic {
+        if !r.is_frame && !r.is_explicit_monotonic && !r.is_strict_epoch {
             let is_destroyed = has_unknown_destroy
                 || destroyed_regions.contains(&r.name)
                 || r.included_schemas
@@ -1125,6 +1128,9 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         }
         if p.is_frame {
             tags.push("Frame".to_string());
+        }
+        if p.is_strict_epoch {
+            tags.push("StrictEpoch".to_string());
         }
         if p.is_resizable {
             if let Some(max_cap) = p.resizable_max_capacity {
@@ -3449,7 +3455,10 @@ fn collect_expr_reads(
             }
             if let Expr::Field { base, field } = arena.expr(cu) {
                 let method = arena.text.resolve(*field);
-                if matches!(method, "Spawn" | "SpawnDefault") {
+                if matches!(
+                    method,
+                    "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                ) {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
                         region: pl,
@@ -4516,7 +4525,7 @@ fn inspect_expr_for_local_region(
                     return;
                 }
                 match arena.text.resolve(*field) {
-                    "LiveCount" => {}
+                    "LiveCount" | "RetiredCount" => {}
                     "Capacity" => summary.used_non_array_op = true,
                     _ => summary.escaped = true,
                 }
@@ -4540,7 +4549,8 @@ fn inspect_expr_for_local_region(
                     }
                     let method = arena.text.resolve(*field);
                     match method {
-                        "Spawn" | "SpawnDefault" | "FlipFrame" => {}
+                        "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault" | "FlipFrame" => {
+                        }
                         "Get" | "TryGet" | "Destroy" | "TryGetAt" | "Sum" => {
                             summary.used_non_array_op = true;
                         }
@@ -5433,7 +5443,7 @@ fn compute_canonical_ast_sha256(
     for p in regions {
         let _ = write!(
             canonical,
-            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:res={}:tmr={}:gpu={}:scr={}:",
+            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:res={}:tmr={}:gpu={}:scr={}:",
             u8::from(p.is_variant),
             p.capacity,
             u8::from(p.is_static),
@@ -5441,6 +5451,7 @@ fn compute_canonical_ast_sha256(
             u8::from(p.is_explicit_monotonic),
             u8::from(p.is_inferred_monotonic),
             u8::from(p.is_frame),
+            u8::from(p.is_strict_epoch),
             u8::from(p.is_resizable),
             u8::from(p.is_tmr),
             u8::from(p.is_gpu),

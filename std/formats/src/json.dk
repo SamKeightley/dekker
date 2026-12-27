@@ -70,15 +70,18 @@ pub bool JsonSliceEq(str src, u32 start, u32 len, str expected) {
 }
 
 pub bool JsonPushTok(JsonTokens outToks, JsonTokKind kind, u32 start, u32 len) {
-    var id = outToks.Spawn();
-    if (!outToks.TryGet(id, out var t)) {
-        return false;
+    if (outToks.TrySpawn() is some var id) {
+        if (!outToks.TryGet(id, out var t)) {
+            return false;
+        }
+
+        t.Kind = kind;
+        t.Start = start;
+        t.Len = len;
+        return true;
     }
 
-    t.Kind = kind;
-    t.Start = start;
-    t.Len = len;
-    return true;
+    return false;
 }
 
 /// Tokenizes `src` into `outToks` and validates balanced `{}`/`[]` nesting.

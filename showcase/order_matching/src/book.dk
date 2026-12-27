@@ -67,18 +67,21 @@ pub region TradeTape[1_024] {
 
 /// Registers a new trader with initial `cash` and `shares`.
 pub Id<TraderAccounts> ! MatchErr RegisterTrader(TraderAccounts accounts, u64 cash, u64 shares) {
-    var id = accounts.Spawn();
-    if (!accounts.TryGet(id, out var acct)) {
-        return err MatchErr.BookFull;
+    if (accounts.TrySpawn() is some var id) {
+        if (!accounts.TryGet(id, out var acct)) {
+            return err MatchErr.BookFull;
+        }
+
+        acct.CashAvailable = cash;
+        acct.CashReserved = 0;
+        acct.SharesAvailable = shares;
+        acct.SharesReserved = 0;
+        acct.TradeVolume = 0;
+        acct.RiskScore = 0;
+        return ok id;
     }
 
-    acct.CashAvailable = cash;
-    acct.CashReserved = 0;
-    acct.SharesAvailable = shares;
-    acct.SharesReserved = 0;
-    acct.TradeVolume = 0;
-    acct.RiskScore = 0;
-    return ok id;
+    return err MatchErr.BookFull;
 }
 
 /// Returns total system cash across all live accounts (available + reserved).
@@ -340,12 +343,13 @@ pub MatchReceipt ! MatchErr SubmitBid(
             }
         }
 
-        var tId = tape.Spawn();
-        if (tape.TryGet(tId, out var t)) {
-            t.Buyer = buyerId;
-            t.Seller = sellerId;
-            t.PriceTicks = execPrice;
-            t.Qty = fillQty;
+        if (tape.TrySpawn() is some var tId) {
+            if (tape.TryGet(tId, out var t)) {
+                t.Buyer = buyerId;
+                t.Seller = sellerId;
+                t.PriceTicks = execPrice;
+                t.Qty = fillQty;
+            }
         }
 
         remaining = remaining -% fillQty;
@@ -355,19 +359,23 @@ pub MatchReceipt ! MatchErr SubmitBid(
 
     Id<RestingOrders>? restingId = none;
     if (remaining > 0) {
-        var rId = orders.Spawn();
-        if (!orders.TryGet(rId, out var rest)) {
+        if (orders.TrySpawn() is some var rId) {
+            if (!orders.TryGet(rId, out var rest)) {
+                RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
+                return err MatchErr.BookFull;
+            }
+
+            rest.Owner = buyerId;
+            rest.OrderSide = Side.Bid;
+            rest.PriceTicks = limitPrice;
+            rest.RemainingQty = remaining;
+            rest.SeqNo = seqNo;
+            rest.Active = 1;
+            restingId = rId;
+        } else {
             RefundBidEscrow(accounts, buyerId, limitPrice *% remaining);
             return err MatchErr.BookFull;
         }
-
-        rest.Owner = buyerId;
-        rest.OrderSide = Side.Bid;
-        rest.PriceTicks = limitPrice;
-        rest.RemainingQty = remaining;
-        rest.SeqNo = seqNo;
-        rest.Active = 1;
-        restingId = rId;
     }
 
     return ok MatchReceipt {
@@ -483,12 +491,13 @@ pub MatchReceipt ! MatchErr SubmitAsk(
             }
         }
 
-        var tId = tape.Spawn();
-        if (tape.TryGet(tId, out var t)) {
-            t.Buyer = buyerId;
-            t.Seller = sellerId;
-            t.PriceTicks = execPrice;
-            t.Qty = fillQty;
+        if (tape.TrySpawn() is some var tId) {
+            if (tape.TryGet(tId, out var t)) {
+                t.Buyer = buyerId;
+                t.Seller = sellerId;
+                t.PriceTicks = execPrice;
+                t.Qty = fillQty;
+            }
         }
 
         remaining = remaining -% fillQty;
@@ -498,19 +507,23 @@ pub MatchReceipt ! MatchErr SubmitAsk(
 
     Id<RestingOrders>? restingId = none;
     if (remaining > 0) {
-        var rId = orders.Spawn();
-        if (!orders.TryGet(rId, out var rest)) {
+        if (orders.TrySpawn() is some var rId) {
+            if (!orders.TryGet(rId, out var rest)) {
+                RefundAskEscrow(accounts, sellerId, remaining);
+                return err MatchErr.BookFull;
+            }
+
+            rest.Owner = sellerId;
+            rest.OrderSide = Side.Ask;
+            rest.PriceTicks = limitPrice;
+            rest.RemainingQty = remaining;
+            rest.SeqNo = seqNo;
+            rest.Active = 1;
+            restingId = rId;
+        } else {
             RefundAskEscrow(accounts, sellerId, remaining);
             return err MatchErr.BookFull;
         }
-
-        rest.Owner = sellerId;
-        rest.OrderSide = Side.Ask;
-        rest.PriceTicks = limitPrice;
-        rest.RemainingQty = remaining;
-        rest.SeqNo = seqNo;
-        rest.Active = 1;
-        restingId = rId;
     }
 
     return ok MatchReceipt {

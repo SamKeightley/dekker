@@ -1,0 +1,174 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 42\n64\n0\n0\n1\n63\n0\n0\n64\n0\n0\n4\n0\n0\n77\n
+namespace Test.P23TrySpawnAndStrictEpoch;
+
+[StrictEpoch]
+region Slots[64] {
+    u64 Val;
+}
+
+[StrictEpoch]
+region Aging[64] {
+    u64 V;
+}
+
+variant region Evts[64] {
+    u64 Seq;
+    case Ping {
+        u64 Code;
+    }
+    case Pong {
+        u64 Delay;
+    }
+}
+
+region Tiny[4] {
+    u64 X;
+}
+
+[Frame]
+region Scratch[64] {
+    u64 Temp;
+}
+
+void Main() {
+    // a. TrySpawn() and TrySpawnDefault() on [StrictEpoch] region
+    using var slots = Slots.Init();
+    if (slots.TrySpawnDefault() is some var first) {
+        Assert(slots[first].Val == 0);
+        slots[first].Val = 42;
+        Print(slots[first].Val);
+    } else {
+        Assert(false);
+    }
+    for (var i in 1..64) {
+        if (slots.TrySpawn() is some var id) {
+            slots[id].Val = i;
+        } else {
+            Assert(false);
+        }
+    }
+    Assert(slots.LiveCount == 64);
+    Print(slots.LiveCount);
+    if (slots.TrySpawn() is some var _) {
+        Print(1);
+    } else {
+        Print(0);
+    }
+    if (slots.TrySpawnDefault() is some var _) {
+        Print(1);
+    } else {
+        Print(0);
+    }
+
+    // b. [StrictEpoch] 10-bit epoch retirement at epoch 1023 (1023 destroy cycles on slot 0)
+    using var aging = Aging.Init();
+    var staleEpoch1 = aging.Spawn();
+    aging[staleEpoch1].V = 0;
+    aging.Destroy(staleEpoch1);
+    for (var cycle in 1..1023) {
+        if (aging.TrySpawn() is some var cur) {
+            aging[cur].V = cycle;
+            aging.Destroy(cur);
+        } else {
+            Assert(false);
+        }
+    }
+    Assert(aging.RetiredCount == 1);
+    Assert(aging.LiveCount == 0);
+    Print(aging.RetiredCount);
+    for (var j in 0..63) {
+        if (aging.TrySpawn() is some var slotId) {
+            aging[slotId].V = j;
+        } else {
+            Assert(false);
+        }
+    }
+    Assert(aging.LiveCount == 63);
+    Print(aging.LiveCount);
+    if (aging.TrySpawn() is some var _) {
+        Print(1);
+    } else {
+        Print(0);
+    }
+    if (aging.TryGet(staleEpoch1, out var dead)) {
+        Assert(false);
+        Print(1);
+    } else {
+        Print(0);
+    }
+
+    // c. Variant region TrySpawn(Case) returning some and none when full
+    using var evts = Evts.Init();
+    for (var k in 0..64) {
+        if ((k % 2) == 0) {
+            if (evts.TrySpawn(EvtsTag.Ping) is some var eid) {
+                evts[eid].Seq = k;
+                evts[eid].Code = 100;
+            } else {
+                Assert(false);
+            }
+        } else {
+            if (evts.TrySpawn(EvtsTag.Pong) is some var eid) {
+                evts[eid].Seq = k;
+                evts[eid].Delay = 200;
+            } else {
+                Assert(false);
+            }
+        }
+    }
+    Assert(evts.LiveCount == 64);
+    Print(evts.LiveCount);
+    if (evts.TrySpawn(EvtsTag.Ping) is some var _) {
+        Print(1);
+    } else {
+        Print(0);
+    }
+
+    // d. M13 StackArrays micro-region TrySpawn() capacity 4 and id.Slot == 0
+    using var tiny = Tiny.Init();
+    u32 firstTinySlot = 99;
+    for (var m in 0..4) {
+        if (tiny.TrySpawn() is some var tid) {
+            tiny[tid].X = m +% 10;
+            if (m == 0) {
+                firstTinySlot = tid.Slot;
+            }
+        } else {
+            Assert(false);
+        }
+    }
+    Assert(tiny.LiveCount == 4);
+    Assert(firstTinySlot == 0);
+    Print(firstTinySlot);
+    Print(tiny.LiveCount);
+    if (tiny.TrySpawn() is some var _) {
+        Print(1);
+    } else {
+        Print(0);
+    }
+
+    // e. [Frame] region TrySpawn() returning none when full, FlipFrame(), then succeeding
+    using var scratch = Scratch.Init();
+    for (var n in 0..64) {
+        if (scratch.TrySpawn() is some var fid) {
+            scratch[fid].Temp = n;
+        } else {
+            Assert(false);
+        }
+    }
+    Assert(scratch.LiveCount == 64);
+    if (scratch.TrySpawn() is some var _) {
+        Print(1);
+    } else {
+        Print(0);
+    }
+    scratch.FlipFrame();
+    Assert(scratch.LiveCount == 0);
+    if (scratch.TrySpawn() is some var fresh) {
+        scratch[fresh].Temp = 77;
+        Print(scratch[fresh].Temp);
+    } else {
+        Assert(false);
+    }
+}

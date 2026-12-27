@@ -959,6 +959,11 @@ fn walk_expr(
                                 if let Some(&r_idx) = dir.region_index.get(&eff.region) {
                                     invalidate_region_facts(walk, dir, r_idx, None);
                                 }
+                            } else if eff.access == dekker_dir::ColumnAccess::Spawn {
+                                if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                    invalidate_region_spawn_metadata(walk, dir, r_idx, None);
+                                    taint_region_conservation(walk, dir, r_idx);
+                                }
                             }
                         }
                     } else if let Some(fn_ty) = walk.ref_env.var_fn_types.get(cname).cloned() {
@@ -993,6 +998,26 @@ fn walk_expr(
                             walk.guards.clear();
                         } else {
                             walk.guards.clear();
+                        }
+                    } else if matches!(
+                        mname,
+                        "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                    ) && region_index_of_expr(*base, arena, walk).is_some()
+                    {
+                        matched_known_fn = true;
+                        if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                            let base_root = smt_assign_root(*base, arena);
+                            invalidate_region_spawn_metadata(
+                                walk,
+                                dir,
+                                r_idx,
+                                base_root.as_deref(),
+                            );
+                            if matches!(mname, "Spawn" | "TrySpawn") {
+                                // Raw `Spawn` / `TrySpawn` may recycle slots with non-zero
+                                // previous column values; only `*Default` zeroes all banks.
+                                taint_region_conservation(walk, dir, r_idx);
+                            }
                         }
                     } else if let Some(recv_ty) = infer_expr_type_name(*base, arena, dir, walk) {
                         if let Some(method) = walk
@@ -1032,6 +1057,13 @@ fn walk_expr(
                                         if let Some(&r_idx) = dir.region_index.get(&eff.region) {
                                             invalidate_region_facts(walk, dir, r_idx, None);
                                         }
+                                    } else if eff.access == dekker_dir::ColumnAccess::Spawn {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            invalidate_region_spawn_metadata(
+                                                walk, dir, r_idx, None,
+                                            );
+                                            taint_region_conservation(walk, dir, r_idx);
+                                        }
                                     }
                                 }
                             }
@@ -1043,6 +1075,13 @@ fn walk_expr(
                                     if eff.access == dekker_dir::ColumnAccess::Destroy {
                                         if let Some(&r_idx) = dir.region_index.get(&eff.region) {
                                             invalidate_region_facts(walk, dir, r_idx, None);
+                                        }
+                                    } else if eff.access == dekker_dir::ColumnAccess::Spawn {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            invalidate_region_spawn_metadata(
+                                                walk, dir, r_idx, None,
+                                            );
+                                            taint_region_conservation(walk, dir, r_idx);
                                         }
                                     }
                                 }
@@ -1665,9 +1704,9 @@ fn infer_expr_type_name(
                     return None;
                 }
             }
-            // Region metadata properties (`LiveCount`, `Capacity` are `u32`).
+            // Region metadata properties (`LiveCount`, `Capacity`, `RetiredCount` are `u32`).
             if region_index_of_expr(*base, arena, walk).is_some()
-                && matches!(fname, "LiveCount" | "Capacity")
+                && matches!(fname, "LiveCount" | "Capacity" | "RetiredCount")
             {
                 return Some("u32".to_string());
             }
@@ -3045,6 +3084,51 @@ fn invalidate_region_facts(
     }
 }
 
+fn collect_region_spawn_metadata_keys(
+    walk: &FnWalk<'_>,
+    dir: &DirModule,
+    r_idx: usize,
+    base_root: Option<&str>,
+    out: &mut BTreeSet<String>,
+) {
+    let mut aliases = BTreeSet::new();
+    if let Some(root) = base_root {
+        aliases.insert(root.to_string());
+    }
+    for (name, &idx) in &walk.param_regions {
+        if idx == r_idx {
+            aliases.insert(name.clone());
+        }
+    }
+    let is_resizable = dir.regions.get(r_idx).is_some_and(|r| r.is_resizable);
+    for alias in aliases {
+        out.insert(format!("{alias}.LiveCount"));
+        out.insert(format!("{alias}.RetiredCount"));
+        if is_resizable {
+            out.insert(format!("{alias}.Capacity"));
+        }
+    }
+}
+
+fn invalidate_region_spawn_metadata(
+    walk: &mut FnWalk<'_>,
+    dir: &DirModule,
+    r_idx: usize,
+    base_root: Option<&str>,
+) {
+    let mut keys = BTreeSet::new();
+    collect_region_spawn_metadata_keys(walk, dir, r_idx, base_root, &mut keys);
+    invalidate_locations(walk, &keys);
+}
+
+fn taint_region_conservation(walk: &mut FnWalk<'_>, dir: &DirModule, r_idx: usize) {
+    if let Some(reg) = dir.regions.get(r_idx) {
+        for col in &reg.columns {
+            walk.conservation_tainted.insert(col.name.clone());
+        }
+    }
+}
+
 fn collect_written_expr_locations(
     expr_id: ExprId,
     arena: &AstArena,
@@ -3083,6 +3167,10 @@ fn collect_written_expr_locations(
                                 if let Some(&r_idx) = dir.region_index.get(&eff.region) {
                                     collect_region_aliases(walk, r_idx, out);
                                 }
+                            } else if eff.access == dekker_dir::ColumnAccess::Spawn {
+                                if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                    collect_region_spawn_metadata_keys(walk, dir, r_idx, None, out);
+                                }
                             }
                         }
                     } else if !is_known_smt_builtin(cname)
@@ -3101,6 +3189,22 @@ fn collect_written_expr_locations(
                         if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
                             collect_region_aliases(walk, r_idx, out);
                         }
+                    } else if matches!(
+                        mname,
+                        "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                    ) && region_index_of_expr(*base, arena, walk).is_some()
+                    {
+                        matched = true;
+                        if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                            let base_root = smt_assign_root(*base, arena);
+                            collect_region_spawn_metadata_keys(
+                                walk,
+                                dir,
+                                r_idx,
+                                base_root.as_deref(),
+                                out,
+                            );
+                        }
                     } else if let Some(recv_ty) = infer_expr_type_name(*base, arena, dir, walk) {
                         let label = format!("{recv_ty}.{mname}");
                         if let Some(effs) = dir.impl_method_effects.get(&label) {
@@ -3109,6 +3213,12 @@ fn collect_written_expr_locations(
                                 if eff.access == dekker_dir::ColumnAccess::Destroy {
                                     if let Some(&r_idx) = dir.region_index.get(&eff.region) {
                                         collect_region_aliases(walk, r_idx, out);
+                                    }
+                                } else if eff.access == dekker_dir::ColumnAccess::Spawn {
+                                    if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                        collect_region_spawn_metadata_keys(
+                                            walk, dir, r_idx, None, out,
+                                        );
                                     }
                                 }
                             }
@@ -3120,6 +3230,12 @@ fn collect_written_expr_locations(
                                     if eff.access == dekker_dir::ColumnAccess::Destroy {
                                         if let Some(&r_idx) = dir.region_index.get(&eff.region) {
                                             collect_region_aliases(walk, r_idx, out);
+                                        }
+                                    } else if eff.access == dekker_dir::ColumnAccess::Spawn {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            collect_region_spawn_metadata_keys(
+                                                walk, dir, r_idx, None, out,
+                                            );
                                         }
                                     }
                                 }
@@ -6091,5 +6207,270 @@ void ConditionalClosureInvalidatesGuard(Scratch s, ProvenId<Scratch> p, u64 amt,
                 "stale guard in {subject} must be invalidated"
             );
         }
+    }
+
+    #[test]
+    fn verifies_retired_count_typing_and_try_spawn_preserves_conservation() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.StrictEpochSmt;
+
+[Static, StrictEpoch]
+region Accounts[64] {
+    u64 Balance;
+}
+
+u64 RetiredCountParamWiden(in Accounts a) {
+    return a.RetiredCount.ProvenTo<u64>();
+}
+
+u64 LocalInitRetiredCountWiden() {
+    using var a = Accounts.Init();
+    var rc = a.RetiredCount;
+    return rc.ProvenTo<u64>();
+}
+
+u8 RetiredCountGuardedNarrow(in Accounts a) {
+    var rc = a.RetiredCount;
+    if (rc > 255) {
+        return 0;
+    }
+    return rc.ProvenTo<u8>();
+}
+
+u16 RetiredCountNarrowFail(in Accounts a) {
+    return a.RetiredCount.ProvenTo<u16>();
+}
+
+void TrySpawnDefaultPreservesConservationAndGuards(
+    Accounts a,
+    Id<Accounts> from,
+    Id<Accounts> to,
+    u64 amt,
+)
+    ensures(a.Sum(Balance) == old(a.Sum(Balance)))
+{
+    if (!a.TryGet(from, out var src)) {
+        return;
+    }
+    if (!a.TryGet(to, out var dst)) {
+        return;
+    }
+    if (src.Balance < amt) {
+        return;
+    }
+    if (dst.Balance > u64.MaxValue - amt) {
+        return;
+    }
+    var maybe = a.TrySpawnDefault();
+    src.Balance -= amt;
+    dst.Balance += amt;
+}
+
+void RawTrySpawnTaintsConservation(Accounts a)
+    ensures(a.Sum(Balance) == old(a.Sum(Balance)))
+{
+    var maybe = a.TrySpawn();
+}
+
+void RawSpawnTaintsConservation(Accounts a)
+    ensures(a.Sum(Balance) == old(a.Sum(Balance)))
+{
+    var id = a.Spawn();
+}
+
+void SpawnHelper(Accounts a) {
+    var maybe = a.TrySpawn();
+}
+
+void HelperSpawnTaintsConservation(Accounts a)
+    ensures(a.Sum(Balance) == old(a.Sum(Balance)))
+{
+    SpawnHelper(a);
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        for ok_fn in [
+            "RetiredCountParamWiden",
+            "LocalInitRetiredCountWiden",
+            "RetiredCountGuardedNarrow",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == ok_fn && o.kind == "numeric_conversion_range")
+                .collect();
+            assert!(!obs.is_empty(), "expected conversion VC for {ok_fn}");
+            for ob in obs {
+                assert_eq!(
+                    ob.status,
+                    ProofStatus::Proven,
+                    "{ok_fn} should prove: {} ({:?})",
+                    ob.description,
+                    ob.counterexample
+                );
+            }
+        }
+
+        let narrow_fail: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "RetiredCountNarrowFail" && o.kind == "numeric_conversion_range"
+            })
+            .collect();
+        assert_eq!(narrow_fail.len(), 1);
+        assert_eq!(narrow_fail[0].status, ProofStatus::Failed);
+
+        for kind in ["underflow_guard", "overflow_guard", "ensures_conservation"] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| {
+                    o.subject == "TrySpawnDefaultPreservesConservationAndGuards" && o.kind == kind
+                })
+                .collect();
+            assert_eq!(
+                obs.len(),
+                1,
+                "expected 1 {kind} VC for TrySpawnDefault conservation test"
+            );
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Proven,
+                "{kind} must remain proven across TrySpawnDefault(): {:?}",
+                obs[0].counterexample
+            );
+        }
+
+        for fail_fn in [
+            "RawTrySpawnTaintsConservation",
+            "RawSpawnTaintsConservation",
+            "HelperSpawnTaintsConservation",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == fail_fn && o.kind == "ensures_conservation")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected conservation VC for {fail_fn}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Failed,
+                "{fail_fn} must fail conservation closed because raw Spawn/TrySpawn does not zero recycled slots"
+            );
+        }
+    }
+
+    #[test]
+    fn resizable_spawn_invalidates_capacity_facts() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.ResizableCapacitySmt;
+
+[Resizable(1024)]
+region Growable[64] {
+    u32 Val;
+}
+
+[Static]
+region Fixed[64] {
+    u32 Val;
+}
+
+u8 ResizableCapacityProvenToFailsAfterTrySpawn(Growable g) {
+    if (g.Capacity > 255) {
+        return 0;
+    }
+    var maybe = g.TrySpawn();
+    return g.Capacity.ProvenTo<u8>();
+}
+
+void ResizableDirectTrySpawnInvalidatesCapacityGuard(Growable g, Id<Growable> id) {
+    if (!g.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Val < g.Capacity) {
+        return;
+    }
+    var maybe = g.TrySpawnDefault();
+    cur.Val -= g.Capacity;
+}
+
+void ResizableConditionalTrySpawnInvalidatesCapacityGuard(
+    Growable g,
+    Id<Growable> id,
+    bool grow,
+) {
+    if (!g.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Val < g.Capacity) {
+        return;
+    }
+    if (grow) {
+        var maybe = g.TrySpawnDefault();
+    }
+    cur.Val -= g.Capacity;
+}
+
+void StaticTrySpawnPreservesCapacityGuard(Fixed f, Id<Fixed> id) {
+    if (!f.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Val < f.Capacity) {
+        return;
+    }
+    var maybe = f.TrySpawnDefault();
+    cur.Val -= f.Capacity;
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        let conv_fail: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "ResizableCapacityProvenToFailsAfterTrySpawn"
+                    && o.kind == "numeric_conversion_range"
+            })
+            .collect();
+        assert_eq!(conv_fail.len(), 1);
+        assert_eq!(conv_fail[0].status, ProofStatus::Failed);
+
+        for fail_fn in [
+            "ResizableDirectTrySpawnInvalidatesCapacityGuard",
+            "ResizableConditionalTrySpawnInvalidatesCapacityGuard",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == fail_fn && o.kind == "underflow_guard")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected 1 underflow VC for {fail_fn}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Failed,
+                "stale Capacity guard across [Resizable] TrySpawn in {fail_fn} must be invalidated"
+            );
+        }
+
+        let static_ok: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "StaticTrySpawnPreservesCapacityGuard" && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(static_ok.len(), 1);
+        assert_eq!(
+            static_ok[0].status,
+            ProofStatus::Proven,
+            "immutable [Static] Capacity guard should remain proven across TrySpawnDefault(): {:?}",
+            static_ok[0].counterexample
+        );
     }
 }

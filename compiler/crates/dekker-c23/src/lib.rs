@@ -83,6 +83,11 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("    }\n");
     out.push_str("}\n\n");
 
+    out.push_str("DK_MAYBE_UNUSED static inline DkId dk_spawn_or_trap(DkId id) {\n");
+    out.push_str("    dk_assert(id != DK_ID_NONE, \"region capacity exhausted\");\n");
+    out.push_str("    return id;\n");
+    out.push_str("}\n\n");
+
     emit_arith_helpers(&mut out);
 
     emit_runtime_typedefs(&mut out);
@@ -104,8 +109,8 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("    return true;\n");
     out.push_str("}\n\n");
 
-    out.push_str("DK_MAYBE_UNUSED static inline DkId dk_region_spawn_default(DkRegion *p) {\n");
-    out.push_str("    DkId id = dk_region_spawn(p);\n");
+    out.push_str("DK_MAYBE_UNUSED static inline DkId dk_region_try_spawn_default(DkRegion *p) {\n");
+    out.push_str("    DkId id = dk_region_try_spawn(p);\n");
     out.push_str("    if (id == DK_ID_NONE) { return DK_ID_NONE; }\n");
     out.push_str("    uint32_t slot = (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);\n");
     out.push_str("    for (uint32_t c = 0u; c < p->col_count; c++) {\n");
@@ -118,6 +123,10 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("        }\n");
     out.push_str("    }\n");
     out.push_str("    return id;\n");
+    out.push_str("}\n\n");
+
+    out.push_str("DK_MAYBE_UNUSED static inline DkId dk_region_spawn_default(DkRegion *p) {\n");
+    out.push_str("    return dk_spawn_or_trap(dk_region_try_spawn_default(p));\n");
     out.push_str("}\n\n");
 
     emit_text_and_arena_helpers(&mut out);
@@ -509,6 +518,11 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
             plane.name
         );
         if plane.is_variant {
+            let _ = writeln!(
+                out,
+                "DkId dk_{}_try_spawn_case(DkRegion * restrict p, {}Tag tag);",
+                plane.name, plane.name
+            );
             let _ = writeln!(
                 out,
                 "DkId dk_{}_spawn_case(DkRegion * restrict p, {}Tag tag);",
@@ -2294,6 +2308,11 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
             let field_name = ctx.module.arena.text.resolve(*field);
             lookup_struct_field_ty(*base, field_name, ctx).is_some_and(|ty| ty.optional)
         }
+        Expr::Binary {
+            op: BinaryOp::Coalesce,
+            rhs,
+            ..
+        } => expr_is_optional(*rhs, ctx),
         Expr::Call { callee, .. } => {
             if let Expr::Ident(sym) = ctx.module.arena.expr(*callee) {
                 return ctx
@@ -2302,10 +2321,17 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
                     .is_some_and(|ty| ty.optional);
             }
             if let Expr::Field { base, field } = ctx.module.arena.expr(*callee) {
-                if let Expr::Ident(bsym) = ctx.module.arena.expr(*base) {
+                if let Expr::Ident(bsym) = ctx
+                    .module
+                    .arena
+                    .expr(unwrap_grouped_expr_arena(*base, &ctx.module.arena))
+                {
                     let bname = ctx.module.arena.text.resolve(*bsym);
                     let method = ctx.module.arena.text.resolve(*field);
                     if let Some((plane, _)) = ctx.region_vars.get(bname) {
+                        if matches!(method, "TrySpawn" | "TrySpawnDefault") {
+                            return true;
+                        }
                         if let Some(m) = lookup_implement_method(ctx.module, &plane.name, method) {
                             return m.ret_ty.optional;
                         }
@@ -2386,6 +2412,9 @@ fn region_is_pub(module: &Module, region_name: &str) -> bool {
 }
 
 fn is_linear_region(reg: &DirRegion, module: &Module, library_mode: bool) -> bool {
+    if reg.is_strict_epoch {
+        return false;
+    }
     reg.is_frame
         || reg.is_explicit_monotonic
         || (reg.is_inferred_monotonic && !(library_mode && region_is_pub(module, &reg.name)))
@@ -2416,7 +2445,8 @@ fn emit_region_defs(
 ) {
     let upper = plane.name.to_ascii_uppercase();
     let linear = is_linear_region(plane, module, library_mode);
-    let is_mono = linear && !plane.is_frame;
+    let is_frame = plane.is_frame && !plane.is_strict_epoch;
+    let is_mono = linear && !is_frame;
     let _ = writeln!(out, "/* Region {}[{}] */", plane.name, plane.capacity);
     out.push_str("enum {\n");
     for (i, col) in plane.columns.iter().enumerate() {
@@ -2467,9 +2497,9 @@ fn emit_region_defs(
             max_cap,
             upper,
             if is_mono { "true" } else { "false" },
-            if plane.is_frame { "true" } else { "false" },
+            if is_frame { "true" } else { "false" },
         );
-    } else if plane.is_frame {
+    } else if is_frame {
         let _ = writeln!(
             out,
             "    return dk_region_init_frame(p, {}u, specs, DK_{}_NCOLS, eager_commit);",
@@ -2542,7 +2572,7 @@ fn emit_region_defs(
                 "    return dk_region_init_stack_linear(p, {}u, specs, DK_{}_NCOLS, buf, buf_len, {});",
                 plane.capacity,
                 upper,
-                if plane.is_frame { "true" } else { "false" }
+                if is_frame { "true" } else { "false" }
             );
         } else {
             let _ = writeln!(
@@ -2580,6 +2610,20 @@ fn emit_region_defs(
 
         let _ = writeln!(
             out,
+            "DK_MAYBE_UNUSED static inline DkId dk_stack_{0}_try_spawn(DkStack_{0} *p) {{",
+            plane.name
+        );
+        let _ = writeln!(
+            out,
+            "    if (p->live_count >= {}u) {{ return DK_ID_NONE; }}",
+            plane.capacity
+        );
+        out.push_str("    uint32_t slot = p->live_count++;\n");
+        out.push_str("    return dk_id_pack_monotonic(slot);\n");
+        out.push_str("}\n\n");
+
+        let _ = writeln!(
+            out,
             "DK_MAYBE_UNUSED static inline DkId dk_stack_{0}_spawn(DkStack_{0} *p) {{",
             plane.name
         );
@@ -2589,6 +2633,33 @@ fn emit_region_defs(
             plane.capacity
         );
         out.push_str("    uint32_t slot = p->live_count++;\n");
+        out.push_str("    return dk_id_pack_monotonic(slot);\n");
+        out.push_str("}\n\n");
+
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline DkId dk_stack_{0}_try_spawn_default(DkStack_{0} *p) {{",
+            plane.name
+        );
+        let _ = writeln!(
+            out,
+            "    if (p->live_count >= {}u) {{ return DK_ID_NONE; }}",
+            plane.capacity
+        );
+        out.push_str("    uint32_t slot = p->live_count++;\n");
+        for col in &plane.columns {
+            if col.is_tmr {
+                for suffix in ["a", "b", "c"] {
+                    let _ = writeln!(out, "    p->col_{}_{}[slot] = 0u;", col.name, suffix);
+                }
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    memset(&p->col_{0}[slot], 0, sizeof(p->col_{0}[slot]));",
+                    col.name
+                );
+            }
+        }
         out.push_str("    return dk_id_pack_monotonic(slot);\n");
         out.push_str("}\n\n");
 
@@ -2620,6 +2691,18 @@ fn emit_region_defs(
         out.push_str("}\n\n");
 
         if plane.is_variant {
+            let _ = writeln!(
+                out,
+                "DK_MAYBE_UNUSED static inline DkId dk_stack_{0}_try_spawn_case(DkStack_{0} *p, {0}Tag tag) {{",
+                plane.name
+            );
+            let _ = writeln!(out, "    DkId id = dk_stack_{}_try_spawn(p);", plane.name);
+            out.push_str("    if (id != DK_ID_NONE) {\n");
+            out.push_str("        p->col_Tag[dk_id_slot_monotonic(id)] = tag;\n");
+            out.push_str("    }\n");
+            out.push_str("    return id;\n");
+            out.push_str("}\n\n");
+
             let _ = writeln!(
                 out,
                 "DK_MAYBE_UNUSED static inline DkId dk_stack_{0}_spawn_case(DkStack_{0} *p, {0}Tag tag) {{",
@@ -2772,24 +2855,24 @@ fn emit_region_defs(
         } else {
             "DK_MAYBE_UNUSED static inline DkId"
         };
-        let _ = writeln!(
-            out,
-            "{} dk_{}_spawn_case(DkRegion * restrict p, {}Tag tag) {{",
-            spawn_linkage, plane.name, plane.name
-        );
-        let spawn_fn = if plane.is_frame {
-            "dk_region_frame_spawn"
+        let try_spawn_fn = if is_frame {
+            "dk_region_try_spawn_frame"
         } else if linear {
-            "dk_region_spawn_monotonic"
+            "dk_region_try_spawn_monotonic"
         } else {
-            "dk_region_spawn"
+            "dk_region_try_spawn"
         };
         let slot_fn = if linear {
             "dk_id_slot_monotonic"
         } else {
             "dk_id_slot"
         };
-        let _ = writeln!(out, "    DkId id = {}(p);", spawn_fn);
+        let _ = writeln!(
+            out,
+            "{} dk_{}_try_spawn_case(DkRegion * restrict p, {}Tag tag) {{",
+            spawn_linkage, plane.name, plane.name
+        );
+        let _ = writeln!(out, "    DkId id = {}(p);", try_spawn_fn);
         out.push_str("    if (id != DK_ID_NONE) {\n");
         let _ = writeln!(
             out,
@@ -2798,6 +2881,18 @@ fn emit_region_defs(
         );
         out.push_str("    }\n");
         out.push_str("    return id;\n");
+        out.push_str("}\n\n");
+
+        let _ = writeln!(
+            out,
+            "{} dk_{}_spawn_case(DkRegion * restrict p, {}Tag tag) {{",
+            spawn_linkage, plane.name, plane.name
+        );
+        let _ = writeln!(
+            out,
+            "    return dk_spawn_or_trap(dk_{}_try_spawn_case(p, tag));",
+            plane.name
+        );
         out.push_str("}\n\n");
     }
 }
@@ -5494,6 +5589,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 let saved_opts = ctx.optional_vars.clone();
                 let saved_consts = ctx.const_env.clone();
                 let saved_const_types = ctx.const_types.clone();
+                let saved_handle_regions = ctx.handle_var_regions.clone();
                 if let Some(bind_sym) = binding {
                     let bname = arena.text.resolve(bind_sym).to_string();
                     emit_is_pattern_binding(
@@ -5505,6 +5601,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 ctx.optional_vars = saved_opts;
                 ctx.const_env = saved_consts;
                 ctx.const_types = saved_const_types;
+                ctx.handle_var_regions = saved_handle_regions;
                 if !else_body.is_empty() {
                     let _ = writeln!(out, "{}}} else {{", indent);
                     emit_scoped_stmts(&else_body, ctx, &inner, out);
@@ -5743,6 +5840,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             let saved_consts = ctx.const_env.clone();
             let saved_const_types = ctx.const_types.clone();
             let saved_refs = ctx.ref_vars.clone();
+            let saved_handle_regions = ctx.handle_var_regions.clone();
             ctx.ref_vars.remove(&vname);
             emit_is_pattern_binding(
                 init,
@@ -5760,6 +5858,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             ctx.const_env = saved_consts;
             ctx.const_types = saved_const_types;
             ctx.ref_vars = saved_refs;
+            ctx.handle_var_regions = saved_handle_regions;
             if !else_body.is_empty() {
                 let _ = writeln!(out, "{}}} else {{", blk);
                 emit_scoped_stmts(&else_body, ctx, &inner, out);
@@ -6384,6 +6483,7 @@ fn emit_switch_stmt(
             let saved_opts = ctx.optional_vars.clone();
             let saved_consts = ctx.const_env.clone();
             let saved_const_types = ctx.const_types.clone();
+            let saved_handle_regions = ctx.handle_var_regions.clone();
             emit_switch_pattern_binding(
                 scrutinee,
                 &scr_ty,
@@ -6398,6 +6498,7 @@ fn emit_switch_stmt(
             ctx.optional_vars = saved_opts;
             ctx.const_env = saved_consts;
             ctx.const_types = saved_const_types;
+            ctx.handle_var_regions = saved_handle_regions;
         }
         if !arms.is_empty() {
             if !has_else {
@@ -6503,6 +6604,7 @@ fn emit_switch_expr(
             let saved_opts = ctx.optional_vars.clone();
             let saved_consts = ctx.const_env.clone();
             let saved_const_types = ctx.const_types.clone();
+            let saved_handle_regions = ctx.handle_var_regions.clone();
             emit_switch_pattern_binding(
                 scrutinee,
                 &scr_ty,
@@ -6527,6 +6629,7 @@ fn emit_switch_expr(
             ctx.optional_vars = saved_opts;
             ctx.const_env = saved_consts;
             ctx.const_types = saved_const_types;
+            ctx.handle_var_regions = saved_handle_regions;
         }
         if !arms.is_empty() {
             if !has_else {
@@ -7805,6 +7908,11 @@ fn emit_is_pattern_binding(
             if res_ty == "DkId" {
                 ctx.var_c_types
                     .insert(bname.to_string(), "DkId".to_string());
+                if let Some(reg) = handle_expr_region_name(scrutinee, ctx) {
+                    ctx.handle_var_regions.insert(bname.to_string(), reg);
+                } else {
+                    ctx.handle_var_regions.remove(bname);
+                }
                 let _ = writeln!(out, "{}DK_MAYBE_UNUSED DkId {} = {};", indent, bname, tmp);
             } else {
                 let val_ty = res_ty
@@ -8982,14 +9090,25 @@ fn handle_expr_region_name(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> Option<String
                 .and_then(type_ref_handle_region)
                 .map(str::to_string)
         }
+        Expr::Binary {
+            op: BinaryOp::Coalesce,
+            lhs,
+            rhs,
+        } => handle_expr_region_name(*lhs, ctx).or_else(|| handle_expr_region_name(*rhs, ctx)),
         Expr::Call { callee, .. } => match arena.expr(*callee) {
             Expr::Field { base, field } => {
                 let method = arena.text.resolve(*field);
-                if matches!(method, "Spawn" | "SpawnDefault") {
-                    if let Expr::Ident(bsym) = arena.expr(unwrap_grouped_expr_arena(*base, arena)) {
-                        let bname = arena.text.resolve(*bsym);
-                        if let Some((plane, _)) = ctx.region_vars.get(bname) {
+                if let Expr::Ident(bsym) = arena.expr(unwrap_grouped_expr_arena(*base, arena)) {
+                    let bname = arena.text.resolve(*bsym);
+                    if let Some((plane, _)) = ctx.region_vars.get(bname) {
+                        if matches!(
+                            method,
+                            "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                        ) {
                             return Some(plane.name.clone());
+                        }
+                        if let Some(m) = lookup_implement_method(ctx.module, &plane.name, method) {
+                            return type_ref_handle_region(&m.ret_ty).map(str::to_string);
                         }
                     }
                 }
@@ -9135,12 +9254,32 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 }
 
                 // 4. Region / Text / Arena property access
-                if let Some(&(_, is_ptr)) = ctx.region_vars.get(base_name) {
+                if let Some(&(plane, is_ptr)) = ctx.region_vars.get(base_name) {
                     if field_name == "LiveCount" {
                         return if is_ptr {
                             format!("{}->live_count", base_name)
                         } else {
                             format!("{}.live_count", base_name)
+                        };
+                    }
+                    if field_name == "RetiredCount" {
+                        if ctx.stack_array_access(base_name).is_some() {
+                            return "0u".to_string();
+                        }
+                        return if is_ptr {
+                            format!("{}->retired_count", base_name)
+                        } else {
+                            format!("{}.retired_count", base_name)
+                        };
+                    }
+                    if field_name == "Capacity" {
+                        if ctx.stack_array_access(base_name).is_some() {
+                            return format!("{}u", plane.capacity);
+                        }
+                        return if is_ptr {
+                            format!("{}->capacity", base_name)
+                        } else {
+                            format!("{}.capacity", base_name)
                         };
                     }
                 }
@@ -9408,9 +9547,18 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             if method == "Spawn" && args.is_empty() {
                                 return format!("dk_stack_{}_spawn({})", plane.name, ptr_expr);
                             }
+                            if method == "TrySpawn" && args.is_empty() {
+                                return format!("dk_stack_{}_try_spawn({})", plane.name, ptr_expr);
+                            }
                             if method == "SpawnDefault" && args.is_empty() {
                                 return format!(
                                     "dk_stack_{}_spawn_default({})",
+                                    plane.name, ptr_expr
+                                );
+                            }
+                            if method == "TrySpawnDefault" && args.is_empty() {
+                                return format!(
+                                    "dk_stack_{}_try_spawn_default({})",
                                     plane.name, ptr_expr
                                 );
                             }
@@ -9422,28 +9570,69 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                     emit_expr(args[0], ctx)
                                 );
                             }
+                            if method == "TrySpawn" && args.len() == 1 && plane.is_variant {
+                                return format!(
+                                    "dk_stack_{}_try_spawn_case({}, {})",
+                                    plane.name,
+                                    ptr_expr,
+                                    emit_expr(args[0], ctx)
+                                );
+                            }
                             if method == "FlipFrame" && args.is_empty() {
                                 return format!("{}live_count = 0u", sa_prefix);
                             }
                             if method == "LiveCount" && args.is_empty() {
                                 return format!("{}live_count", sa_prefix);
                             }
+                            if method == "RetiredCount" && args.is_empty() {
+                                return "0u".to_string();
+                            }
+                            if method == "Capacity" && args.is_empty() {
+                                return format!("{}u", plane.capacity);
+                            }
                         }
+                        let is_frame = plane.is_frame && !plane.is_strict_epoch;
                         if method == "Spawn" && args.is_empty() {
-                            if plane.is_frame {
-                                return format!("dk_region_frame_spawn({})", ptr_expr);
+                            if is_frame {
+                                return format!(
+                                    "dk_spawn_or_trap(dk_region_frame_spawn({}))",
+                                    ptr_expr
+                                );
                             }
                             if is_linear_region(plane, ctx.module, ctx.library_mode) {
-                                return format!("dk_region_spawn_monotonic({})", ptr_expr);
+                                return format!(
+                                    "dk_spawn_or_trap(dk_region_spawn_monotonic({}))",
+                                    ptr_expr
+                                );
                             }
-                            return format!("dk_region_spawn({})", ptr_expr);
+                            return format!("dk_spawn_or_trap(dk_region_spawn({}))", ptr_expr);
+                        }
+                        if method == "TrySpawn" && args.is_empty() {
+                            if is_frame {
+                                return format!("dk_region_try_spawn_frame({})", ptr_expr);
+                            }
+                            if is_linear_region(plane, ctx.module, ctx.library_mode) {
+                                return format!("dk_region_try_spawn_monotonic({})", ptr_expr);
+                            }
+                            return format!("dk_region_try_spawn({})", ptr_expr);
                         }
                         if method == "SpawnDefault" && args.is_empty() {
                             return format!("dk_region_spawn_default({})", ptr_expr);
                         }
+                        if method == "TrySpawnDefault" && args.is_empty() {
+                            return format!("dk_region_try_spawn_default({})", ptr_expr);
+                        }
                         if method == "Spawn" && args.len() == 1 && plane.is_variant {
                             return format!(
                                 "dk_{}_spawn_case({}, {})",
+                                plane.name,
+                                ptr_expr,
+                                emit_expr(args[0], ctx)
+                            );
+                        }
+                        if method == "TrySpawn" && args.len() == 1 && plane.is_variant {
+                            return format!(
+                                "dk_{}_try_spawn_case({}, {})",
                                 plane.name,
                                 ptr_expr,
                                 emit_expr(args[0], ctx)
@@ -9454,6 +9643,12 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         }
                         if method == "LiveCount" && args.is_empty() {
                             return format!("dk_region_live_count({})", ptr_expr);
+                        }
+                        if method == "RetiredCount" && args.is_empty() {
+                            return format!("dk_region_retired_count({})", ptr_expr);
+                        }
+                        if method == "Capacity" && args.is_empty() {
+                            return format!("({})->capacity", ptr_expr);
                         }
                         if method == "Destroy" && args.len() == 1 {
                             return format!(
@@ -10174,7 +10369,9 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 if ctx.dir.wire_layouts.contains_key(bname) && field_name == "WireSize" {
                     return "uint32_t".to_string();
                 }
-                if ctx.region_vars.contains_key(bname) && field_name == "LiveCount" {
+                if ctx.region_vars.contains_key(bname)
+                    && matches!(field_name, "LiveCount" | "RetiredCount" | "Capacity")
+                {
                     return "uint32_t".to_string();
                 }
                 if ctx.text_vars.contains_key(bname) && field_name == "Count" {
@@ -10230,10 +10427,13 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         }
                     }
                 }
-                if method == "Spawn" || method == "SpawnDefault" {
+                if matches!(
+                    method,
+                    "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                ) {
                     return "DkId".to_string();
                 }
-                if method == "LiveCount" {
+                if matches!(method, "LiveCount" | "RetiredCount" | "Capacity") {
                     return "uint32_t".to_string();
                 }
                 if method == "FlipFrame" {
@@ -13213,5 +13413,260 @@ pub u32 UseLocalPub() {
             "h.Slot must use dk_id_slot(h) matching epoch-tracked dk_region_spawn(&s):\n{lib_c}"
         );
         assert_compiles_strict_c11(&lib_c);
+    }
+
+    #[test]
+    fn p2_3_try_spawn_strict_epoch_and_retired_count_compiles_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue7.TrySpawn;
+
+[StrictEpoch]
+region StrictPool[2048] {
+    u64 Value;
+}
+
+[Monotonic]
+region MonoPool[2048] {
+    u64 Value;
+}
+
+[Frame]
+region ScratchFrame[2048] {
+    u64 Value;
+}
+
+[Static]
+variant region Nodes[2048] {
+    case Lit {
+        u64 Val;
+    }
+    case Add {
+        u32 Lhs;
+        u32 Rhs;
+    }
+}
+
+u32 ReadCap(in StrictPool s) {
+    return s.Capacity;
+}
+
+void Main() {
+    using var strict = StrictPool.Init();
+    var s0 = strict.Spawn();
+    strict[s0].Value = 11;
+    if (strict.TrySpawn() is some var s1) {
+        strict[s1].Value = 22;
+        Assert(s1.Slot == 1);
+    }
+    if (strict.TrySpawnDefault() is some var s2) {
+        Assert(s2.Slot == 2);
+    }
+    u32 strictRetired = strict.RetiredCount;
+    Assert(strictRetired == 0);
+    u32 strictCap = strict.Capacity;
+    Assert(strictCap == 2048);
+    Assert(ReadCap(strict) == 2048);
+
+    using var mono = MonoPool.Init();
+    var m0 = mono.Spawn();
+    mono[m0].Value = 33;
+    var optMono = mono.TrySpawn();
+    if (optMono is some var m1) {
+        Assert(m1.Slot == 1);
+    }
+    var chosen = mono.TrySpawn() ?? m0;
+    Assert(chosen.Slot == 2);
+
+    using var fr = ScratchFrame.Init();
+    var f0 = fr.Spawn();
+    fr[f0].Value = 44;
+    with (var f1 = fr.TrySpawn()) {
+        Assert(f1.Slot == 1);
+    }
+    fr.FlipFrame();
+
+    using var nodes = Nodes.Init();
+    var n0 = nodes.Spawn(NodesTag.Lit);
+    nodes[n0].Val = 5;
+    if (nodes.TrySpawn(NodesTag.Add) is some var n1) {
+        nodes[n1].Lhs = n0.Slot;
+        nodes[n1].Rhs = n1.Slot;
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p2_3_try_spawn.dk")
+        );
+
+        let c23 = emit_c23(&module, &dir);
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_init(p, 2048u, specs, DK_STRICTPOOL_NCOLS"),
+            "[StrictEpoch] with 0 Destroy calls must emit dk_region_init (never monotonic):\n{c23}"
+        );
+        assert!(
+            !c23.contains("dk_region_init_monotonic(p, 2048u, specs, DK_STRICTPOOL_NCOLS"),
+            "[StrictEpoch] must never emit dk_region_init_monotonic:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_spawn_or_trap(dk_region_spawn(&strict))"),
+            "StrictPool.Spawn() must trap via dk_spawn_or_trap:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_try_spawn(&strict)"),
+            "StrictPool.TrySpawn() must emit dk_region_try_spawn:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_try_spawn_default(&strict)"),
+            "StrictPool.TrySpawnDefault() must emit dk_region_try_spawn_default:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_id_slot(s1)") && !c23.contains("dk_id_slot_monotonic(s1)"),
+            "StrictPool TrySpawn binding s1.Slot must use epoch dk_id_slot:\n{c23}"
+        );
+        assert!(
+            c23.contains("strict.retired_count"),
+            "strict.RetiredCount must lower to strict.retired_count:\n{c23}"
+        );
+        assert!(
+            c23.contains("strict.capacity") && c23.contains("s->capacity"),
+            "r.Capacity must lower to .capacity / ->capacity:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_spawn_or_trap(dk_region_spawn_monotonic(&mono))"),
+            "MonoPool.Spawn() must trap via dk_spawn_or_trap:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_try_spawn_monotonic(&mono)"),
+            "MonoPool.TrySpawn() must emit dk_region_try_spawn_monotonic:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_id_slot_monotonic(m1)")
+                && c23.contains("dk_id_slot_monotonic(chosen)"),
+            "Monotonic TrySpawn bindings must use dk_id_slot_monotonic:\n{c23}"
+        );
+        assert!(
+            c23.contains("!= DK_ID_NONE ? "),
+            "TrySpawn() ?? fallback must coalesce against DK_ID_NONE:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_spawn_or_trap(dk_region_frame_spawn(&fr))")
+                && c23.contains("dk_region_try_spawn_frame(&fr)")
+                && c23.contains("dk_id_slot_monotonic(f1)"),
+            "[Frame] Spawn/TrySpawn and with-binding .Slot must lower cleanly:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_Nodes_try_spawn_case(&nodes, NodesTag_Add)")
+                && c23.contains("dk_spawn_or_trap(dk_Nodes_try_spawn_case(p, tag))"),
+            "variant region must emit dk_Nodes_try_spawn_case and wrap spawn_case in dk_spawn_or_trap:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+
+        let hdr = emit_c_header(&module, &dir, "p2_3_try_spawn");
+        assert!(
+            hdr.contains("DkId dk_Nodes_try_spawn_case(DkRegion * restrict p, NodesTag tag);")
+                && hdr.contains("DkId dk_Nodes_spawn_case(DkRegion * restrict p, NodesTag tag);"),
+            "c-lib header must declare both dk_Nodes_try_spawn_case and dk_Nodes_spawn_case:\n{hdr}"
+        );
+    }
+
+    #[test]
+    fn p2_3_stack_arrays_try_spawn_and_linear_slot_compiles_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue7.StackArraysTrySpawn;
+
+region Micro[8] {
+    u64 Val;
+}
+
+variant region MicroVar[8] {
+    case A {
+        u64 X;
+    }
+    case B {
+        u64 Y;
+    }
+}
+
+[StrictEpoch]
+region StrictMicro[8] {
+    u64 Val;
+}
+
+void Main() {
+    using var m = Micro.Init();
+    if (m.TrySpawn() is some var a) {
+        m[a].Val = 10;
+        Assert(a.Slot == 0);
+    }
+    var opt = m.TrySpawnDefault();
+    switch (opt) {
+        case some var b: {
+            Assert(b.Slot == 1);
+        }
+        case none: {
+            Assert(false);
+        }
+    }
+    u32 mRetired = m.RetiredCount;
+    Assert(mRetired == 0);
+
+    using var mv = MicroVar.Init();
+    if (mv.TrySpawn(MicroVarTag.A) is some var va) {
+        mv[va].X = 7;
+        Assert(va.Slot == 0);
+    }
+
+    using var sm = StrictMicro.Init();
+    if (sm.TrySpawn() is some var sid) {
+        sm[sid].Val = 99;
+        Assert(sid.Slot == 0);
+    }
+    u32 smRetired = sm.RetiredCount;
+    Assert(smRetired == 0);
+}
+"#;
+        let c23 = emit_src(src, "p2_3_stack_arrays_try_spawn.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_stack_Micro_try_spawn(&m)")
+                && c23.contains("dk_stack_Micro_try_spawn_default(&m)")
+                && c23.contains("uint32_t mRetired = 0u;"),
+            "StackArrays must emit dk_stack_<Reg>_try_spawn / _try_spawn_default and 0u RetiredCount:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_init_stack_linear(p, 8u, specs, DK_MICROVAR_NCOLS")
+                && c23.contains("dk_MicroVar_try_spawn_case(&mv, MicroVarTag_A)"),
+            "small variant region must lower via linear stack DkRegion and dk_MicroVar_try_spawn_case:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_id_slot_monotonic(a)")
+                && c23.contains("dk_id_slot_monotonic(b)")
+                && c23.contains("dk_id_slot_monotonic(va)"),
+            "StackArrays / linear variant TrySpawn bindings must resolve .Slot via dk_id_slot_monotonic:\n{c23}"
+        );
+        assert!(
+            !c23.contains("DkStack_StrictMicro")
+                && c23.contains("dk_region_init_stack(p, 8u, specs, DK_STRICTMICRO_NCOLS")
+                && c23.contains("dk_region_try_spawn(&sm)")
+                && c23.contains("dk_id_slot(sid)")
+                && !c23.contains("dk_id_slot_monotonic(sid)")
+                && c23.contains("sm.retired_count"),
+            "[StrictEpoch] micro-region must downgrade to epoch-tracked stack DkRegion:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
     }
 }

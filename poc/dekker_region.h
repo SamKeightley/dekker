@@ -1291,6 +1291,10 @@ static inline DkId dk_region_frame_spawn(DkRegion *p) {
     return dk_region_try_spawn_monotonic(p);
 }
 
+static inline DkId dk_region_try_spawn_frame(DkRegion *p) {
+    return dk_region_try_spawn_monotonic(p);
+}
+
 /* M19: 1-instruction transient frame slab reset (caller enforces no cross-frame handle leaks). */
 static inline void dk_region_frame_flip(DkRegion *p) {
     if (!p) return;

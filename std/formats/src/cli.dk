@@ -74,22 +74,23 @@ pub u32 CliParseLine(str cmdLine, CliFlags outFlags) {
             eqPos = eqPos +% 1;
         }
 
-        var id = outFlags.Spawn();
-        if (outFlags.TryGet(id, out var f)) {
-            if (hasEq) {
-                f.KeyStart = keyStart;
-                f.KeyLen = eqPos -% keyStart;
-                f.ValStart = eqPos +% 1;
-                f.ValLen = tokEnd -% (eqPos +% 1);
-                f.HasVal = 1;
-            } else {
-                f.KeyStart = keyStart;
-                f.KeyLen = tokEnd -% keyStart;
-                f.ValStart = 0;
-                f.ValLen = 0;
-                f.HasVal = 0;
+        if (outFlags.TrySpawn() is some var id) {
+            if (outFlags.TryGet(id, out var f)) {
+                if (hasEq) {
+                    f.KeyStart = keyStart;
+                    f.KeyLen = eqPos -% keyStart;
+                    f.ValStart = eqPos +% 1;
+                    f.ValLen = tokEnd -% (eqPos +% 1);
+                    f.HasVal = 1;
+                } else {
+                    f.KeyStart = keyStart;
+                    f.KeyLen = tokEnd -% keyStart;
+                    f.ValStart = 0;
+                    f.ValLen = 0;
+                    f.HasVal = 0;
+                }
+                count = count +% 1;
             }
-            count = count +% 1;
         }
     }
 

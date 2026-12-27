@@ -7,7 +7,8 @@
 //! 1. Well-formed `protocol` state machines (non-empty states, unique initial state,
 //!    at least one terminal state, valid transition targets, no duplicate edges).
 //! 2. Legal state transitions (`[Transition(Proto.Event)]` must match declared protocol
-//!    edges; `Spawn`/`SpawnDefault` enters only the protocol's initial state).
+//!    edges; `Spawn`/`SpawnDefault`/`TrySpawn`/`TrySpawnDefault` enter only the protocol's
+//!    initial state).
 //! 3. Strict affine ownership over `OwnedId<R, Proto.State>` (including `?` and `! E`
 //!    wrappers): no use-after-move, no double-consume, no leaking non-terminal handles
 //!    on scope exit/return/overwrite/`?`/`break`/`continue`, branch-consistent consumption
@@ -2028,29 +2029,30 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
     ) -> Option<(ProtoHandleTy, WrapKind)> {
         let cu = unwrap_grouped_expr(callee, &self.env.module.arena);
 
-        // Method call: `r.Spawn(...)`, `r.SpawnDefault()`, `r.TryGet(h, out var c)`, `r.Destroy(h)`, or `implement` method
+        // Method call: `r.Spawn(...)`, `r.SpawnDefault()`, `r.TrySpawn(...)`, `r.TrySpawnDefault()`, `r.TryGet(h, out var c)`, `r.Destroy(h)`, or `implement` method
         if let Expr::Field { base, field } = self.env.module.arena.expr(cu).clone() {
             let method = self.env.module.arena.text.resolve(field).to_string();
             let reg_name = self.resolve_expr_region(base);
 
-            if matches!(method.as_str(), "Spawn" | "SpawnDefault") {
+            if let (Some(ref rname), "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault") =
+                (&reg_name, method.as_str())
+            {
+                let is_try_spawn = matches!(method.as_str(), "TrySpawn" | "TrySpawnDefault");
                 self.walk_expr(base);
                 for &a in args {
                     self.walk_expr(a);
                 }
                 if let Some((exp_h, exp_wrap)) = expected {
-                    if let Some(ref rname) = reg_name {
-                        if exp_h.region != *rname {
-                            self.diags.error(
-                                "DK-E317",
-                                "protocol",
-                                format!(
-                                    "`{rname}.{method}` produces a handle for region `{rname}`, not `{}`",
-                                    exp_h.region
-                                ),
-                                call_span,
-                            );
-                        }
+                    if exp_h.region != *rname {
+                        self.diags.error(
+                            "DK-E317",
+                            "protocol",
+                            format!(
+                                "`{rname}.{method}` produces a handle for region `{rname}`, not `{}`",
+                                exp_h.region
+                            ),
+                            call_span,
+                        );
                     }
                     if let Some(proto) = self.env.protocols.get(&exp_h.proto) {
                         if exp_h.state != proto.initial_state {
@@ -2065,7 +2067,24 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                             );
                         }
                     }
-                    return Some((exp_h.clone(), *exp_wrap));
+                    if is_try_spawn && *exp_wrap != WrapKind::Optional {
+                        self.diags.error(
+                            "DK-E317",
+                            "protocol",
+                            format!(
+                                "`{method}` returns an optional handle `{}?`, not `{}`",
+                                exp_h.display(),
+                                exp_wrap.display_with(exp_h)
+                            ),
+                            call_span,
+                        );
+                    }
+                    let produced_wrap = if is_try_spawn {
+                        WrapKind::Optional
+                    } else {
+                        *exp_wrap
+                    };
+                    return Some((exp_h.clone(), produced_wrap));
                 }
                 return None;
             }
@@ -2180,11 +2199,34 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                 {
                     let label = format!("{target_ty}.{method}");
                     self.check_call_args_against_params(&label, &meth_decl.params, args);
-                    return extract_proto_handle(&meth_decl.ret_ty, self.env.aliases);
+                    let ret = extract_proto_handle(&meth_decl.ret_ty, self.env.aliases);
+                    if let (None, Some((exp_h, exp_wrap))) = (&ret, expected) {
+                        self.diags.error(
+                            "DK-E317",
+                            "protocol",
+                            format!(
+                                "cannot initialize protocol handle `{}` from non-protocol method `{label}`",
+                                exp_wrap.display_with(exp_h)
+                            ),
+                            call_span,
+                        );
+                    }
+                    return ret;
                 }
             }
             for &a in args {
                 self.walk_expr(a);
+            }
+            if let Some((exp_h, exp_wrap)) = expected {
+                self.diags.error(
+                    "DK-E317",
+                    "protocol",
+                    format!(
+                        "cannot initialize protocol handle `{}` from non-region method `{method}`",
+                        exp_wrap.display_with(exp_h)
+                    ),
+                    call_span,
+                );
             }
             return None;
         }
@@ -3784,5 +3826,103 @@ pub protocol LinkProto {
         assert!(bundle.markdown.contains("#### `protocol LinkProto`"));
         assert!(bundle.markdown.contains("`on Start -> Active`"));
         assert!(bundle.index_html.contains("LinkProto"));
+    }
+
+    #[test]
+    fn enforces_affine_protocol_rules_on_try_spawn_and_try_spawn_default() {
+        let ok_direct = format!(
+            "{SOCKET_HEADER}\n\
+            void RunDirect(Sockets s) {{\n\
+                OwnedId<Sockets, SocketProto.Unbound>? opt = s.TrySpawn();\n\
+                if (opt is some var h) {{\n\
+                    var h1 = Bind(s, h, 8080);\n\
+                    var h2 = Connect(h1);\n\
+                    CloseConnected(s, h2);\n\
+                }}\n\
+            }}\n\
+            OwnedId<Sockets, SocketProto.Unbound>? TryOpenSocket(Sockets s) {{\n\
+                return s.TrySpawnDefault();\n\
+            }}\n\
+            void RunHelper(Sockets s) {{\n\
+                if (TryOpenSocket(s) is some var h) {{\n\
+                    CloseUnbound(s, h);\n\
+                }}\n\
+            }}\n"
+        );
+        assert_ok(&ok_direct);
+
+        let leak_unwrapped = format!(
+            "{SOCKET_HEADER}\n\
+            void LeakAfterUnwrap(Sockets s) {{\n\
+                OwnedId<Sockets, SocketProto.Unbound>? opt = s.TrySpawn();\n\
+                if (opt is some var h) {{\n\
+                    if (s.TryGet(h, out var cur)) {{ cur.Port = 80; }}\n\
+                }}\n\
+            }}\n"
+        );
+        assert_err_code(&leak_unwrapped, "DK-E317");
+
+        let leak_helper = format!(
+            "{SOCKET_HEADER}\n\
+            OwnedId<Sockets, SocketProto.Unbound>? TryOpenSocket(Sockets s) {{\n\
+                return s.TrySpawnDefault();\n\
+            }}\n\
+            void LeakHelper(Sockets s) {{\n\
+                if (TryOpenSocket(s) is some var h) {{\n\
+                    if (s.TryGet(h, out var cur)) {{ cur.Port = 80; }}\n\
+                }}\n\
+            }}\n"
+        );
+        assert_err_code(&leak_helper, "DK-E317");
+
+        let leak_opt = format!(
+            "{SOCKET_HEADER}\n\
+            void LeakOpt(Sockets s) {{\n\
+                OwnedId<Sockets, SocketProto.Unbound>? opt = s.TrySpawn();\n\
+            }}\n"
+        );
+        assert_err_code(&leak_opt, "DK-E317");
+
+        let non_initial = format!(
+            "{SOCKET_HEADER}\n\
+            void NonInitial(Sockets s) {{\n\
+                OwnedId<Sockets, SocketProto.Connected>? opt = s.TrySpawn();\n\
+                if (opt is some var h) {{\n\
+                    CloseConnected(s, h);\n\
+                }}\n\
+            }}\n"
+        );
+        assert_err_code(&non_initial, "DK-E317");
+
+        let non_optional = format!(
+            "{SOCKET_HEADER}\n\
+            void NonOptional(Sockets s) {{\n\
+                OwnedId<Sockets, SocketProto.Unbound> h = s.TrySpawn();\n\
+                CloseUnbound(s, h);\n\
+            }}\n"
+        );
+        assert_err_code(&non_optional, "DK-E317");
+
+        // Regression F4: a struct method named `TrySpawn` must NOT forge an affine protocol handle
+        let struct_forge = with_socket(
+            "struct FakePool {\n\
+                u32 Dummy;\n\
+            }\n\
+            interface FakePoolApi {\n\
+                Id<Sockets>? TrySpawn();\n\
+            }",
+            "implement FakePoolApi for FakePool {\n\
+                Id<Sockets>? TrySpawn() {\n\
+                    return none;\n\
+                }\n\
+            }\n\
+            void ForgeFromStruct(FakePool p, Sockets s) {\n\
+                OwnedId<Sockets, SocketProto.Unbound>? opt = p.TrySpawn();\n\
+                if (opt is some var h) {\n\
+                    CloseUnbound(s, h);\n\
+                }\n\
+            }",
+        );
+        assert_err_code(&struct_forge, "DK-E317");
     }
 }
