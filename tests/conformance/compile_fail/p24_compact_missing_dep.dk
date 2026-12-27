@@ -1,0 +1,18 @@
+// EXPECT_ERROR: DK-E503
+namespace Test.P24CompactMissingDep;
+
+[StrictEpoch]
+region Nodes[64] {
+    u64 Score;
+}
+
+region Edges[64] {
+    Id<Nodes> From;
+}
+
+void Main() {
+    using var nodes = Nodes.Init();
+    using var edges = Edges.Init();
+    nodes.Compact();
+    Print(edges.LiveCount);
+}

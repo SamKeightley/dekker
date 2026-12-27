@@ -2358,6 +2358,7 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                 self.walk_expr(base);
             }
             Expr::Grouped(inner)
+            | Expr::Ref(inner)
             | Expr::Unary { rhs: inner, .. }
             | Expr::OkVal(Some(inner))
             | Expr::ErrVal(inner) => {
@@ -2835,6 +2836,7 @@ fn collect_ident_refs_expr(
             collect_ident_refs_expr(*base, arena, bound, targets, out);
         }
         Expr::Grouped(e)
+        | Expr::Ref(e)
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::OkVal(Some(e))

@@ -771,6 +771,7 @@ pub enum Expr {
     },
     Try(ExprId),
     OutVar(SymId),
+    Ref(ExprId),
     IsPattern {
         scrutinee: ExprId,
         kind: PatternKind,
@@ -991,6 +992,7 @@ pub fn format_expr_canonical(arena: &AstArena, id: ExprId) -> String {
         }
         Expr::Try(inner) => format!("{}?", format_expr_canonical(arena, *inner)),
         Expr::OutVar(sym) => format!("out var {}", arena.text.resolve(*sym)),
+        Expr::Ref(inner) => format!("ref {}", format_expr_canonical(arena, *inner)),
         Expr::OkVal(Some(e)) => format!("ok {}", format_expr_canonical(arena, *e)),
         Expr::OkVal(None) => "ok".to_string(),
         Expr::ErrVal(e) => format!("err {}", format_expr_canonical(arena, *e)),

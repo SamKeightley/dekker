@@ -2159,4 +2159,55 @@ void Step(CriticalSlots c) {
         assert!(bundle.markdown.contains("`[StrictEpoch]`"));
         assert!(bundle.index_html.contains("badge-sec\">StrictEpoch</span>"));
     }
+
+    #[test]
+    fn surfaces_compact_layout_and_fk_write_effects_in_docs() {
+        let src = r#"
+namespace Docs.CompactEffects;
+
+region Nodes[64] {
+    u32 Val;
+}
+
+region Edges[64] {
+    Id<Nodes> From;
+    u32 Weight;
+}
+
+void Tidy(Nodes n, Edges e) {
+    n.Compact(ref e);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("compact_doc.dk"));
+
+        let bundle = generate_docs(
+            "compact_doc_test",
+            &[DocSourceModule {
+                file_path: "compact.dk".to_string(),
+                source: src,
+                module: &module,
+                dir: &dir,
+            }],
+        );
+        assert!(
+            bundle.markdown.contains("- **Mutates Layout:** `Nodes`"),
+            "expected Mutates Layout for Nodes in:\n{}",
+            bundle.markdown
+        );
+        assert!(
+            bundle.markdown.contains("- **Writes:** `Edges.From`"),
+            "expected FK write effect on Edges.From in:\n{}",
+            bundle.markdown
+        );
+        assert!(
+            bundle
+                .markdown
+                .contains("- **Zero-`S-(R)` Static Epoch Elision:** `Edges`"),
+            "expected Edges (not Nodes) to remain destroy-free in:\n{}",
+            bundle.markdown
+        );
+    }
 }

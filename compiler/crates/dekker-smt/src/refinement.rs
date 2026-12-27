@@ -290,7 +290,7 @@ fn collect_self_bounds(
     hi: &mut i128,
 ) {
     match arena.expr(id) {
-        Expr::Grouped(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) => {
             collect_self_bounds(*inner, arena, dir, type_lo, type_hi, lo, hi);
         }
         Expr::Binary {
@@ -391,9 +391,9 @@ fn const_int_value(id: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128
     }
 }
 
-/// Unwraps `Expr::Grouped` layers around an expression.
+/// Unwraps `Expr::Grouped` and `Expr::Ref` layers around an expression.
 pub(crate) fn unwrap_grouped(mut id: ExprId, arena: &AstArena) -> ExprId {
-    while let Expr::Grouped(inner) = arena.expr(id) {
+    while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(id) {
         id = *inner;
     }
     id
@@ -1009,7 +1009,7 @@ pub(crate) fn lower_bool_expr(
     vars_out: &mut BTreeSet<String>,
 ) -> Option<String> {
     match arena.expr(id) {
-        Expr::Grouped(inner) => lower_bool_expr(
+        Expr::Grouped(inner) | Expr::Ref(inner) => lower_bool_expr(
             *inner,
             arena,
             dir,
@@ -1159,7 +1159,7 @@ pub(crate) fn lower_int_expr(
         return Some(smt_integer(n));
     }
     match arena.expr(id) {
-        Expr::Grouped(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) => {
             lower_int_expr(*inner, arena, dir, subst, var_scalar_types, vars_out)
         }
         Expr::CharLit(b, _) => Some(smt_integer(i128::from(*b))),
@@ -1526,5 +1526,70 @@ u64 CallIt(fn(NonZeroU64) -> u64 cb, u64 y) {
                 report.to_human(name)
             );
         }
+    }
+
+    #[test]
+    fn proves_ref_arg_passing_to_refined_param() {
+        let ok_src = r#"
+namespace Smt.RefArgRefinedPass;
+
+type PosU32 = u32 where self > 0;
+
+void Bump(ref PosU32 v) {
+    v = 2;
+}
+
+void CallFromRefinedLocal() {
+    PosU32 n = 1;
+    Bump(ref n);
+}
+
+void CallFromGuardedParam(u32 x) {
+    if (x == 0) {
+        return;
+    }
+    Bump(ref x);
+}
+"#;
+        let report = prove_release(ok_src);
+        assert!(
+            !report.has_failures(),
+            "ref-arg call to refined param must prove cleanly:\n{}",
+            report.to_human("ref_arg_refined_pass.dk")
+        );
+        let call_obs: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.kind == "refinement_arg")
+            .collect();
+        assert_eq!(call_obs.len(), 2);
+        for ob in call_obs {
+            assert_eq!(
+                ob.status,
+                ProofStatus::Proven,
+                "expected Proven refinement_arg for `Bump(ref ...)`: {:?}",
+                ob.counterexample
+            );
+        }
+
+        let bad_src = r#"
+namespace Smt.RefArgRefinedFail;
+
+type PosU32 = u32 where self > 0;
+
+void Bump(ref PosU32 v) {
+    v = 2;
+}
+
+void CallUnguarded(u32 x) {
+    Bump(ref x);
+}
+"#;
+        let bad_report = prove_release(bad_src);
+        assert!(
+            bad_report.has_failures(),
+            "unguarded Bump(ref x) must fail closed:\n{}",
+            bad_report.to_human("ref_arg_refined_fail.dk")
+        );
     }
 }
