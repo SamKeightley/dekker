@@ -33,7 +33,8 @@ use std::fmt::Write;
 
 use dekker_front::ast::{
     AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, Module,
-    ParamMode, PipelineDecl, RegionMember, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
+    ParamMode, PipelineDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchPattern, TypeAliasDecl,
+    TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -111,6 +112,159 @@ impl DirRegion {
     }
 }
 
+/// Resolves a top-level foreign-key column type (`Id<R>`, `Id<R>?`, `ProvenId<R>`,
+/// `OwnedId<R, ...>`, or an alias thereof) to its concrete target region name `R`.
+/// Returns `None` for non-handle types and for `Result` (`T ! E`) types, whose
+/// runtime layout is not a bare 4-byte `DkId`.
+pub fn fk_target_region_of_type(ty: &TypeRef, type_aliases: &[TypeAliasDecl]) -> Option<String> {
+    let mut cur = ty.clone();
+    let mut visited = BTreeSet::new();
+    while cur.unit.is_none() && cur.error_ty.is_none() {
+        let Some(alias) = type_aliases.iter().find(|a| a.name == cur.name) else {
+            break;
+        };
+        if !visited.insert(cur.name.clone()) {
+            return None;
+        }
+        cur = alias.base_ty.clone();
+    }
+    if cur.error_ty.is_some() {
+        return None;
+    }
+    if !matches!(cur.name.as_str(), "Id" | "ProvenId" | "OwnedId") {
+        return None;
+    }
+    let raw_unit = cur.unit.as_deref()?.trim();
+    let region_part = if cur.name == "OwnedId" {
+        raw_unit.split_once(',').map_or(raw_unit, |(r, _)| r).trim()
+    } else {
+        raw_unit
+    };
+    if region_part.is_empty() {
+        return None;
+    }
+    let mut reg_name = region_part.to_string();
+    let mut reg_seen = BTreeSet::new();
+    while let Some(alias) = type_aliases.iter().find(|a| a.name == reg_name) {
+        if !reg_seen.insert(reg_name.clone()) {
+            break;
+        }
+        if alias.base_ty.unit.is_none() && alias.base_ty.error_ty.is_none() {
+            reg_name = alias.base_ty.name.clone();
+        } else {
+            break;
+        }
+    }
+    Some(reg_name)
+}
+
+/// Returns the deterministic list of column indices in `region.columns` whose type is
+/// a direct foreign-key handle (`Id<target>`, `Id<target>?`, etc.) targeting `target_region`.
+pub fn region_fk_col_indices(
+    region: &DirRegion,
+    target_region: &str,
+    type_aliases: &[TypeAliasDecl],
+) -> Vec<usize> {
+    region
+        .columns
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, col)| {
+            (fk_target_region_of_type(&col.ty, type_aliases).as_deref() == Some(target_region))
+                .then_some(idx)
+        })
+        .collect()
+}
+
+fn type_ref_mentions_fk(
+    ty: &TypeRef,
+    target_region: &str,
+    structs: &[StructDecl],
+    type_aliases: &[TypeAliasDecl],
+    visited_structs: &mut BTreeSet<String>,
+    visited_aliases: &mut BTreeSet<String>,
+) -> bool {
+    if let Some(err_ty) = &ty.error_ty {
+        let mut ok_part = ty.clone();
+        ok_part.error_ty = None;
+        return type_ref_mentions_fk(
+            &ok_part,
+            target_region,
+            structs,
+            type_aliases,
+            visited_structs,
+            visited_aliases,
+        ) || type_ref_mentions_fk(
+            err_ty,
+            target_region,
+            structs,
+            type_aliases,
+            visited_structs,
+            visited_aliases,
+        );
+    }
+    if fk_target_region_of_type(ty, type_aliases).as_deref() == Some(target_region) {
+        return true;
+    }
+    if ty.unit.is_none() {
+        if let Some(alias) = type_aliases.iter().find(|a| a.name == ty.name) {
+            if visited_aliases.insert(ty.name.clone()) {
+                let hit = type_ref_mentions_fk(
+                    &alias.base_ty,
+                    target_region,
+                    structs,
+                    type_aliases,
+                    visited_structs,
+                    visited_aliases,
+                );
+                visited_aliases.remove(&ty.name);
+                return hit;
+            }
+            return false;
+        }
+        if let Some(st) = structs.iter().find(|s| s.name == ty.name) {
+            if visited_structs.insert(st.name.clone()) {
+                let hit = st.fields.iter().any(|f| {
+                    type_ref_mentions_fk(
+                        &f.ty,
+                        target_region,
+                        structs,
+                        type_aliases,
+                        visited_structs,
+                        visited_aliases,
+                    )
+                });
+                visited_structs.remove(&st.name);
+                return hit;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `ty` embeds a handle to `target_region` inside a `struct` or `Result`
+/// (which cannot be remapped as a flat `DkFkColRef` column during quiescent compaction).
+pub fn type_contains_nested_fk(
+    ty: &TypeRef,
+    target_region: &str,
+    structs: &[StructDecl],
+    type_aliases: &[TypeAliasDecl],
+) -> bool {
+    if fk_target_region_of_type(ty, type_aliases).as_deref() == Some(target_region) {
+        return false;
+    }
+    let mut visited_structs = BTreeSet::new();
+    let mut visited_aliases = BTreeSet::new();
+    type_ref_mentions_fk(
+        ty,
+        target_region,
+        structs,
+        type_aliases,
+        &mut visited_structs,
+        &mut visited_aliases,
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ColumnAccess {
     Read,
@@ -141,7 +295,7 @@ impl ColumnEffect {
         if self.access.is_structural() || other.access.is_structural() {
             return true;
         }
-        if self.column != other.column {
+        if self.column != other.column && self.column != "*" && other.column != "*" {
             return false;
         }
         matches!(self.access, ColumnAccess::Write) || matches!(other.access, ColumnAccess::Write)
@@ -1878,6 +2032,7 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
             }
         }
         Expr::Grouped(inner)
+        | Expr::Ref(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -2357,6 +2512,7 @@ fn collect_expr_builtin_capabilities(
             collect_expr_builtin_capabilities(*lo, arena, caps);
         }
         Expr::Grouped(inner)
+        | Expr::Ref(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -2461,6 +2617,7 @@ fn check_expr_builtin_caps(
             check_expr_builtin_caps(*lo, arena, fn_name, declared_caps, diags);
         }
         Expr::Grouped(inner)
+        | Expr::Ref(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -2609,6 +2766,7 @@ fn check_expr_switch_exhaustiveness(
         | Expr::OptionalField { base, .. }
         | Expr::NumericConversion { receiver: base, .. }
         | Expr::Grouped(base)
+        | Expr::Ref(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -3441,7 +3599,7 @@ fn collect_expr_reads(
             collect_expr_reads(*hi, ctx, param_region, cursor_region, effects, calls);
             collect_expr_reads(*lo, ctx, param_region, cursor_region, effects, calls);
         }
-        Expr::Grouped(rhs) | Expr::Unary { rhs, .. } | Expr::Try(rhs) => {
+        Expr::Grouped(rhs) | Expr::Ref(rhs) | Expr::Unary { rhs, .. } | Expr::Try(rhs) => {
             collect_expr_reads(*rhs, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::Binary { lhs, rhs, .. } => {
@@ -3472,6 +3630,41 @@ fn collect_expr_reads(
                         column: "*".to_string(),
                         access: ColumnAccess::Destroy,
                     });
+                } else if method == "Compact" {
+                    let mut bu = *base;
+                    while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(bu) {
+                        bu = *inner;
+                    }
+                    let pl = resolve_region_name(bu, arena, param_region);
+                    effects.insert(ColumnEffect {
+                        region: pl.clone(),
+                        column: "*".to_string(),
+                        access: ColumnAccess::Destroy,
+                    });
+                    for &arg_id in args {
+                        let mut au = arg_id;
+                        while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(au) {
+                            au = *inner;
+                        }
+                        let dep_pl = resolve_region_name(au, arena, param_region);
+                        if let Some(dep_reg) = ctx.regions.iter().find(|r| r.name == dep_pl) {
+                            for col_idx in
+                                region_fk_col_indices(dep_reg, &pl, &ctx.module.type_aliases)
+                            {
+                                effects.insert(ColumnEffect {
+                                    region: dep_pl.clone(),
+                                    column: dep_reg.columns[col_idx].name.clone(),
+                                    access: ColumnAccess::Write,
+                                });
+                            }
+                        } else {
+                            effects.insert(ColumnEffect {
+                                region: dep_pl,
+                                column: "*".to_string(),
+                                access: ColumnAccess::Write,
+                            });
+                        }
+                    }
                 } else if !matches!(
                     method,
                     "Init" | "Get" | "TryGet" | "TryGetAt" | "Reserve" | "Sum"
@@ -4504,7 +4697,9 @@ fn inspect_expr_for_local_region(
     }
     let arena = &env.ctx.module.arena;
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) => inspect_expr_for_local_region(*inner, env, summary),
+        Expr::Grouped(inner) | Expr::Ref(inner) => {
+            inspect_expr_for_local_region(*inner, env, summary);
+        }
         Expr::Ident(sym) | Expr::OutVar(sym) => {
             if arena.text.resolve(*sym) == env.var_name {
                 summary.escaped = true;
@@ -4544,14 +4739,25 @@ fn inspect_expr_for_local_region(
                         summary.escaped = true;
                         return;
                     }
+                    let method = arena.text.resolve(*field);
                     for &arg in args {
+                        if method == "Compact" {
+                            let mut au = arg;
+                            while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(au) {
+                                au = *inner;
+                            }
+                            if matches!(arena.expr(au), Expr::Ident(sym) if arena.text.resolve(*sym) == env.var_name)
+                            {
+                                summary.used_non_array_op = true;
+                                continue;
+                            }
+                        }
                         inspect_expr_for_local_region(arg, env, summary);
                     }
-                    let method = arena.text.resolve(*field);
                     match method {
                         "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault" | "FlipFrame" => {
                         }
-                        "Get" | "TryGet" | "Destroy" | "TryGetAt" | "Sum" => {
+                        "Get" | "TryGet" | "Destroy" | "TryGetAt" | "Sum" | "Compact" => {
                             summary.used_non_array_op = true;
                         }
                         mname => {
@@ -4614,6 +4820,25 @@ fn inspect_expr_for_local_region(
                 Expr::Field { base, field } => {
                     inspect_expr_for_local_region(*base, env, summary);
                     let mname = arena.text.resolve(*field);
+                    if mname == "Compact" {
+                        for &arg_id in args {
+                            let mut au = arg_id;
+                            while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(au) {
+                                au = *inner;
+                            }
+                            if matches!(arena.expr(au), Expr::Ident(sym) if arena.text.resolve(*sym) == env.var_name)
+                            {
+                                if env.in_parallel || env.in_lambda {
+                                    summary.escaped = true;
+                                } else {
+                                    summary.used_non_array_op = true;
+                                }
+                            } else {
+                                inspect_expr_for_local_region(arg_id, env, summary);
+                            }
+                        }
+                        return;
+                    }
                     let matching: Vec<(&[Attr], &FnDecl)> = env
                         .ctx
                         .module
@@ -4990,6 +5215,10 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
         Expr::OutVar(sym) => {
             out.push_str("out:");
             push_len_str(out, arena.text.resolve(*sym));
+        }
+        Expr::Ref(inner) => {
+            out.push_str("ref:");
+            push_expr(out, arena, *inner);
         }
         Expr::IsPattern {
             scrutinee,
@@ -7043,5 +7272,187 @@ void ParallelRaceViaImpl(Scratch s) {
                 column: "*".to_string(),
                 access: ColumnAccess::Destroy,
             })));
+    }
+
+    #[test]
+    fn compact_effects_disable_auto_monotonic_conflict_in_parallel_and_demote_m13() {
+        let src = r#"
+namespace Effects.CompactSuite;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+region Edges[16] {
+    Id<Nodes> From;
+    Id<Nodes>? To;
+    u32 Weight;
+}
+
+void DoCompact(Nodes n, Edges e) {
+    n.Compact(ref e);
+}
+
+u32 ReadNodes(in Nodes n) {
+    u32 acc = 0;
+    foreach (var c in n) {
+        acc += c.Val;
+    }
+    return acc;
+}
+
+u32 ReadEdgeFrom(in Edges e) {
+    u32 acc = 0;
+    foreach (var c in e) {
+        if (c.To is some var _) {
+            acc += 1;
+        }
+        var fromId = c.From;
+        if (fromId == fromId) {
+            acc += 1;
+        }
+    }
+    return acc;
+}
+
+u32 ReadEdgeWeight(in Edges e) {
+    u32 acc = 0;
+    foreach (var c in e) {
+        acc += c.Weight;
+    }
+    return acc;
+}
+
+void LocalCompactStackPromo() {
+    using var localNodes = Nodes.Init();
+    using var localEdges = Edges.Init();
+    var nid = localNodes.SpawnDefault();
+    var eid = localEdges.SpawnDefault();
+    localEdges[eid].From = nid;
+    localNodes.Compact(ref localEdges);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("compact_ok.dk"));
+
+        // 1. Direct Compact effects: Destroy on receiver `Nodes.*` + Write on dep FK columns only.
+        let compact_fn = &dir.functions[dir.fn_index["DoCompact"]];
+        assert!(compact_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "*".to_string(),
+            access: ColumnAccess::Destroy,
+        }));
+        assert!(compact_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Edges".to_string(),
+            column: "From".to_string(),
+            access: ColumnAccess::Write,
+        }));
+        assert!(compact_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Edges".to_string(),
+            column: "To".to_string(),
+            access: ColumnAccess::Write,
+        }));
+        assert!(!compact_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Edges".to_string(),
+            column: "Weight".to_string(),
+            access: ColumnAccess::Write,
+        }));
+
+        // 2. Auto-[Monotonic] disabled on compacted receiver `Nodes`, preserved on destroy-free `Edges`.
+        let nodes_reg = &dir.regions[dir.region_index["Nodes"]];
+        let edges_reg = &dir.regions[dir.region_index["Edges"]];
+        assert!(
+            !nodes_reg.is_monotonic && !nodes_reg.is_inferred_monotonic,
+            "Compact() must disable auto-[Monotonic] on receiver region"
+        );
+        assert!(
+            edges_reg.is_monotonic && edges_reg.is_inferred_monotonic,
+            "dependent region passed by ref to Compact() stays auto-[Monotonic]"
+        );
+
+        // 3. M13 stack promotion: both receiver and dependent `ref localEdges` demote to
+        //    `StackDkRegion` (NEVER `StackArrays` and NOT escaped/`None`).
+        let FnBody::Block(stmts) = &module.functions[dir.fn_index["LocalCompactStackPromo"]].body
+        else {
+            panic!("expected block body");
+        };
+        let decl = |n: &str| {
+            stmts
+                .iter()
+                .copied()
+                .find(|&sid| {
+                    matches!(
+                        module.arena.stmt(sid),
+                        Stmt::VarDecl { name, .. } if module.arena.text.resolve(*name) == n
+                    )
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            dir.stack_promoted_locals.get(&decl("localNodes")),
+            Some(&StackPromotionKind::StackDkRegion)
+        );
+        assert_eq!(
+            dir.stack_promoted_locals.get(&decl("localEdges")),
+            Some(&StackPromotionKind::StackDkRegion)
+        );
+
+        // 4. `parallel` DK-E501 conflict on receiver `Nodes` and on dependent FK column `Edges.From`.
+        let recv_race_src = r#"
+namespace Effects.CompactRecvRace;
+region Nodes[16] { u32 Val; }
+region Edges[16] { Id<Nodes> From; }
+void DoCompact(Nodes n, Edges e) { n.Compact(ref e); }
+u32 ReadNodes(in Nodes n) {
+    u32 acc = 0;
+    foreach (var c in n) { acc += c.Val; }
+    return acc;
+}
+void Race(Nodes n, Edges e) {
+    parallel {
+        DoCompact(n, e);
+        ReadNodes(n);
+    }
+}
+"#;
+        let mut r_diags = DiagnosticBag::new();
+        let r_mod = parse_module(recv_race_src, &mut r_diags);
+        let _ = lower_to_dir(&r_mod, &mut r_diags);
+        assert!(
+            r_diags.items().iter().any(|d| d.code == "DK-E501"),
+            "expected DK-E501 receiver conflict with Compact(), got:\n{}",
+            r_diags.to_human("recv_race.dk")
+        );
+
+        let fk_race_src = r#"
+namespace Effects.CompactFkRace;
+region Nodes[16] { u32 Val; }
+region Edges[16] { Id<Nodes> From; }
+void DoCompact(Nodes n, Edges e) { n.Compact(ref e); }
+u32 ReadFk(in Edges e) {
+    u32 acc = 0;
+    foreach (var c in e) {
+        var f = c.From;
+        if (f == f) { acc += 1; }
+    }
+    return acc;
+}
+void Race(Nodes n, Edges e) {
+    parallel {
+        DoCompact(n, e);
+        ReadFk(e);
+    }
+}
+"#;
+        let mut fk_diags = DiagnosticBag::new();
+        let fk_mod = parse_module(fk_race_src, &mut fk_diags);
+        let _ = lower_to_dir(&fk_mod, &mut fk_diags);
+        assert!(
+            fk_diags.items().iter().any(|d| d.code == "DK-E501"),
+            "expected DK-E501 FK column conflict with Compact(ref dep), got:\n{}",
+            fk_diags.to_human("fk_race.dk")
+        );
     }
 }

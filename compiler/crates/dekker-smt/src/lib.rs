@@ -905,6 +905,7 @@ fn walk_expr(
         Expr::Field { base, .. }
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
+        | Expr::Ref(base)
         | Expr::Try(base)
         | Expr::Unary { rhs: base, .. } => walk_expr(*base, arena, dir, walk, obligations),
         Expr::BitIndex { base, bit } => {
@@ -993,6 +994,24 @@ fn walk_expr(
                         let base_root = smt_assign_root(*base, arena);
                         if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
                             invalidate_region_facts(walk, dir, r_idx, base_root.as_deref());
+                        } else if let Some(root) = base_root {
+                            invalidate_location(walk, &root);
+                            walk.guards.clear();
+                        } else {
+                            walk.guards.clear();
+                        }
+                    } else if mname == "Compact" {
+                        matched_known_fn = true;
+                        let base_root = smt_assign_root(*base, arena);
+                        if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                            invalidate_region_compact(
+                                walk,
+                                dir,
+                                r_idx,
+                                base_root.as_deref(),
+                                args,
+                                arena,
+                            );
                         } else if let Some(root) = base_root {
                             invalidate_location(walk, &root);
                             walk.guards.clear();
@@ -1320,7 +1339,8 @@ fn smt_assign_root(expr_id: ExprId, arena: &AstArena) -> Option<String> {
         Expr::Field { base, .. }
         | Expr::BitIndex { base, .. }
         | Expr::BitSlice { base, .. }
-        | Expr::Grouped(base) => smt_assign_root(*base, arena),
+        | Expr::Grouped(base)
+        | Expr::Ref(base) => smt_assign_root(*base, arena),
         _ => None,
     }
 }
@@ -1335,6 +1355,7 @@ fn collect_mutated_vars_expr(
         Expr::Field { base, .. }
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
+        | Expr::Ref(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -1539,6 +1560,7 @@ fn condition_bindings(
         | Expr::Field { base: receiver, .. }
         | Expr::OptionalField { base: receiver, .. }
         | Expr::Grouped(receiver)
+        | Expr::Ref(receiver)
         | Expr::Try(receiver)
         | Expr::Unary { rhs: receiver, .. }
         | Expr::ErrVal(receiver)
@@ -1588,6 +1610,7 @@ fn expr_has_call(id: ExprId, arena: &AstArena) -> bool {
         | Expr::Field { base: receiver, .. }
         | Expr::OptionalField { base: receiver, .. }
         | Expr::Grouped(receiver)
+        | Expr::Ref(receiver)
         | Expr::Try(receiver)
         | Expr::Unary { rhs: receiver, .. }
         | Expr::IsPattern {
@@ -1666,7 +1689,7 @@ fn infer_expr_type_name(
     walk: &FnWalk<'_>,
 ) -> Option<String> {
     match arena.expr(id) {
-        Expr::Grouped(inner) => infer_expr_type_name(*inner, arena, dir, walk),
+        Expr::Grouped(inner) | Expr::Ref(inner) => infer_expr_type_name(*inner, arena, dir, walk),
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
             if let Some(ty) = walk.var_types.get(name) {
@@ -1770,7 +1793,9 @@ fn conversion_source_range(
         return Some((value, value));
     }
     match arena.expr(id) {
-        Expr::Grouped(inner) => conversion_source_range(*inner, arena, dir, walk),
+        Expr::Grouped(inner) | Expr::Ref(inner) => {
+            conversion_source_range(*inner, arena, dir, walk)
+        }
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
             let (mut lo, mut hi) = integer_range(walk.var_types.get(name)?)?;
@@ -1859,7 +1884,9 @@ fn extract_conversion_bounds(
         return;
     }
     match arena.expr(id) {
-        Expr::Grouped(inner) => extract_conversion_bounds(*inner, truth, arena, types, bounds),
+        Expr::Grouped(inner) | Expr::Ref(inner) => {
+            extract_conversion_bounds(*inner, truth, arena, types, bounds)
+        }
         Expr::Unary {
             op: UnaryOp::Not,
             rhs,
@@ -2040,9 +2067,21 @@ fn walk_stmt(
             handle_assign(*target, *op, *value, arena, dir, walk, obligations);
         }
         Stmt::ExprStmt(expr) => {
+            let is_known_region_compact = matches!(
+                arena.expr(refinement::unwrap_grouped(*expr, arena)),
+                Expr::Call { callee, .. }
+                    if matches!(
+                        arena.expr(refinement::unwrap_grouped(*callee, arena)),
+                        Expr::Field { base, field }
+                            if arena.text.resolve(*field) == "Compact"
+                                && region_index_of_expr(*base, arena, walk).is_some()
+                    )
+            );
             walk_expr(*expr, arena, dir, walk, obligations);
-            // Calls may mutate tracked locations; drop guards fail-closed.
-            walk.guards.clear();
+            if !is_known_region_compact {
+                // Calls may mutate tracked locations; drop guards fail-closed.
+                walk.guards.clear();
+            }
         }
         Stmt::Return(Some(expr)) => {
             walk_expr(*expr, arena, dir, walk, obligations);
@@ -2592,7 +2631,7 @@ fn extract_region_get_index(
 
 fn region_index_of_expr(expr_id: ExprId, arena: &AstArena, walk: &FnWalk<'_>) -> Option<usize> {
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) => region_index_of_expr(*inner, arena, walk),
+        Expr::Grouped(inner) | Expr::Ref(inner) => region_index_of_expr(*inner, arena, walk),
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
             walk.param_regions.get(name).copied()
@@ -2972,6 +3011,27 @@ fn emit_overflow_obligation(
 }
 
 fn key_mentions_var(expr_k: &str, var: &str) -> bool {
+    if let Some((prefix, suffix)) = var.split_once("[]") {
+        if let Some(after_open) = expr_k
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('['))
+        {
+            if let Some(close) = after_open.find(']') {
+                let tail = &after_open[close + 1..];
+                if tail == suffix
+                    || tail
+                        .strip_prefix(suffix)
+                        .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if var.ends_with('[') {
+        return expr_k.starts_with(var);
+    }
     if expr_k == var {
         return true;
     }
@@ -2990,6 +3050,9 @@ fn key_mentions_var(expr_k: &str, var: &str) -> bool {
 fn invalidate_location(walk: &mut FnWalk<'_>, key: &str) {
     walk.conversion_bounds.remove(key);
     walk.ref_env.invalidate_var(key);
+    walk.ref_env
+        .premises
+        .retain(|p| !p.vars.iter().any(|v| key_mentions_var(v, key)));
     walk.guards.retain(|g| match g {
         GuardFact::Ge(lhs, rhs) | GuardFact::AddSafe(lhs, rhs) => {
             !key_mentions_var(lhs, key) && !key_mentions_var(rhs, key)
@@ -3129,6 +3192,127 @@ fn taint_region_conservation(walk: &mut FnWalk<'_>, dir: &DirModule, r_idx: usiz
     }
 }
 
+fn collect_region_compact_keys(
+    walk: &FnWalk<'_>,
+    dir: &DirModule,
+    r_idx: usize,
+    base_root: Option<&str>,
+    args: &[ExprId],
+    arena: &AstArena,
+    out: &mut BTreeSet<String>,
+) {
+    // Receiver `r_idx`: invalidate `{alias}.RetiredCount`, indexed slot accesses `{alias}[`,
+    // and all cursors on `r_idx`, while preserving `{alias}.LiveCount` and `{alias}.Capacity`.
+    let mut recv_aliases = BTreeSet::new();
+    if let Some(root) = base_root {
+        recv_aliases.insert(root.to_string());
+    }
+    for (name, &idx) in &walk.param_regions {
+        if idx == r_idx {
+            recv_aliases.insert(name.clone());
+        }
+    }
+    for alias in recv_aliases {
+        out.insert(format!("{alias}.RetiredCount"));
+        out.insert(format!("{alias}["));
+    }
+    for (cur_name, &idx) in &walk.cursors {
+        if idx == r_idx {
+            out.insert(cur_name.clone());
+        }
+    }
+
+    // Dependent args `ref dep`: invalidate only FK columns targeting `r_idx` on every
+    // alias/cursor of `dep_idx`, preserving `dep.LiveCount`, `dep.Capacity`, `dep.RetiredCount`,
+    // and all non-FK columns of `dep`.
+    let Some(target_reg) = dir.regions.get(r_idx) else {
+        return;
+    };
+    let target_name = target_reg.name.as_str();
+    for &arg_id in args {
+        let mut au = arg_id;
+        while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(au) {
+            au = *inner;
+        }
+        if let Some(dep_idx) = region_index_of_expr(au, arena, walk) {
+            if let Some(dep_reg) = dir.regions.get(dep_idx) {
+                let fk_cols = dekker_dir::region_fk_col_indices(
+                    dep_reg,
+                    target_name,
+                    &walk.module.type_aliases,
+                );
+                let mut dep_param_aliases = BTreeSet::new();
+                if let Some(root) = smt_assign_root(au, arena) {
+                    dep_param_aliases.insert(root);
+                }
+                for (name, &idx) in &walk.param_regions {
+                    if idx == dep_idx {
+                        dep_param_aliases.insert(name.clone());
+                    }
+                }
+                let dep_cursors: Vec<String> = walk
+                    .cursors
+                    .iter()
+                    .filter_map(|(name, &idx)| (idx == dep_idx).then_some(name.clone()))
+                    .collect();
+                for col_idx in fk_cols {
+                    let col_name = &dep_reg.columns[col_idx].name;
+                    for alias in &dep_param_aliases {
+                        out.insert(format!("{alias}[].{col_name}"));
+                    }
+                    for cur in &dep_cursors {
+                        out.insert(format!("{cur}.{col_name}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn invalidate_region_compact(
+    walk: &mut FnWalk<'_>,
+    dir: &DirModule,
+    r_idx: usize,
+    base_root: Option<&str>,
+    args: &[ExprId],
+    arena: &AstArena,
+) {
+    let mut keys = BTreeSet::new();
+    collect_region_compact_keys(walk, dir, r_idx, base_root, args, arena, &mut keys);
+    invalidate_locations(walk, &keys);
+    // Do NOT taint non-FK receiver columns in `conservation_tainted`: compaction packs live
+    // slots without modifying live row values or counts. Taint self-FK columns on the receiver
+    // and FK columns on dependent args since their handles are rewritten (and stale FKs may
+    // be zeroed to `DK_ID_NONE`).
+    if let Some(target_reg) = dir.regions.get(r_idx) {
+        let target_name = target_reg.name.as_str();
+        for col_idx in
+            dekker_dir::region_fk_col_indices(target_reg, target_name, &walk.module.type_aliases)
+        {
+            walk.conservation_tainted
+                .insert(target_reg.columns[col_idx].name.clone());
+        }
+        for &arg_id in args {
+            let mut au = arg_id;
+            while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(au) {
+                au = *inner;
+            }
+            if let Some(dep_idx) = region_index_of_expr(au, arena, walk) {
+                if let Some(dep_reg) = dir.regions.get(dep_idx) {
+                    for col_idx in dekker_dir::region_fk_col_indices(
+                        dep_reg,
+                        target_name,
+                        &walk.module.type_aliases,
+                    ) {
+                        walk.conservation_tainted
+                            .insert(dep_reg.columns[col_idx].name.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn collect_written_expr_locations(
     expr_id: ExprId,
     arena: &AstArena,
@@ -3188,6 +3372,22 @@ fn collect_written_expr_locations(
                         }
                         if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
                             collect_region_aliases(walk, r_idx, out);
+                        }
+                    } else if mname == "Compact" {
+                        matched = true;
+                        let base_root = smt_assign_root(*base, arena);
+                        if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                            collect_region_compact_keys(
+                                walk,
+                                dir,
+                                r_idx,
+                                base_root.as_deref(),
+                                args,
+                                arena,
+                                out,
+                            );
+                        } else if let Some(root) = base_root {
+                            out.insert(root);
                         }
                     } else if matches!(
                         mname,
@@ -3258,6 +3458,7 @@ fn collect_written_expr_locations(
         Expr::Field { base, .. }
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
+        | Expr::Ref(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -3423,7 +3624,7 @@ fn resolve_column_target(
     walk: &FnWalk<'_>,
 ) -> Option<(String, String, String)> {
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) => resolve_column_target(*inner, arena, dir, walk),
+        Expr::Grouped(inner) | Expr::Ref(inner) => resolve_column_target(*inner, arena, dir, walk),
         Expr::Field { base, field } => {
             let cname = arena.text.resolve(*field);
             let mut b = *base;
@@ -3864,6 +4065,7 @@ fn expr_calls_ok(
         | Expr::OptionalField { base, .. }
         | Expr::Unary { rhs: base, .. }
         | Expr::Grouped(base)
+        | Expr::Ref(base)
         | Expr::NumericConversion { receiver: base, .. }
         | Expr::Try(base) => expr_calls_ok(*base, module, callee, param_idx, saw_call),
         Expr::Binary { lhs, rhs, .. } => {
@@ -4394,7 +4596,7 @@ fn is_uint_literal_one(expr_id: ExprId, arena: &AstArena) -> bool {
 
 fn expr_key(expr_id: ExprId, arena: &AstArena) -> String {
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) => expr_key(*inner, arena),
+        Expr::Grouped(inner) | Expr::Ref(inner) => expr_key(*inner, arena),
         Expr::IntLit(s) | Expr::FloatLit(s) => s.replace('_', ""),
         Expr::Ident(sym) => arena.text.resolve(*sym).to_string(),
         Expr::Field { base, field } => {
@@ -6471,6 +6673,360 @@ void StaticTrySpawnPreservesCapacityGuard(Fixed f, Id<Fixed> id) {
             ProofStatus::Proven,
             "immutable [Static] Capacity guard should remain proven across TrySpawnDefault(): {:?}",
             static_ok[0].counterexample
+        );
+    }
+
+    #[test]
+    fn compact_preserves_conservation_and_live_count_and_invalidates_retired_count() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.CompactSmt;
+
+region Accounts[64] {
+    u64 Balance;
+}
+
+void CompactPreservesConservation(Accounts a)
+    ensures(a.Sum(Balance) == old(a.Sum(Balance)))
+{
+    a.Compact();
+}
+
+void CompactPreservesLiveCountGuard(Accounts a, u32 budget) {
+    if (budget < a.LiveCount) {
+        return;
+    }
+    a.Compact();
+    budget -= a.LiveCount;
+}
+
+void CompactPreservesCapacityGuard(Accounts a, u32 budget) {
+    if (budget < a.Capacity) {
+        return;
+    }
+    a.Compact();
+    budget -= a.Capacity;
+}
+
+void CompactInvalidatesRetiredCountGuard(Accounts a, u32 budget) {
+    if (budget < a.RetiredCount) {
+        return;
+    }
+    a.Compact();
+    budget -= a.RetiredCount;
+}
+
+void ConditionalCompactInvalidatesRetiredCountGuard(Accounts a, u32 budget, bool flag) {
+    if (budget < a.RetiredCount) {
+        return;
+    }
+    if (flag) {
+        a.Compact();
+    }
+    budget -= a.RetiredCount;
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        let cons: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "CompactPreservesConservation" && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(cons.len(), 1);
+        assert_eq!(
+            cons[0].status,
+            ProofStatus::Proven,
+            "Compact() must preserve receiver Sum(Balance) conservation: {:?}",
+            cons[0].counterexample
+        );
+
+        for ok_fn in [
+            "CompactPreservesLiveCountGuard",
+            "CompactPreservesCapacityGuard",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == ok_fn && o.kind == "underflow_guard")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected 1 underflow VC for {ok_fn}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Proven,
+                "{ok_fn} must remain proven across Compact(): {:?}",
+                obs[0].counterexample
+            );
+        }
+
+        for fail_fn in [
+            "CompactInvalidatesRetiredCountGuard",
+            "ConditionalCompactInvalidatesRetiredCountGuard",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == fail_fn && o.kind == "underflow_guard")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected 1 underflow VC for {fail_fn}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Failed,
+                "stale RetiredCount guard in {fail_fn} must be invalidated by Compact()"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_with_dependent_preserves_non_fk_and_invalidates_fk_guards() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.CompactDepSmt;
+
+region Nodes[64] {
+    u64 Balance;
+}
+
+region Edges[64] {
+    Id<Nodes> From;
+    u64 Weight;
+}
+
+void CompactDepPreservesReceiverConservation(Nodes n, Edges e)
+    ensures(n.Sum(Balance) == old(n.Sum(Balance)))
+{
+    n.Compact(ref e);
+}
+
+void CompactDepPreservesDepWeightConservation(Nodes n, Edges e)
+    ensures(e.Sum(Weight) == old(e.Sum(Weight)))
+{
+    n.Compact(ref e);
+}
+
+void CompactDepTaintsDepFkConservation(Nodes n, Edges e)
+    ensures(e.Sum(From) == old(e.Sum(From)))
+{
+    n.Compact(ref e);
+}
+
+void CompactDepPreservesDepLiveCountAndWeightGuards(
+    Nodes n,
+    Edges e,
+    Id<Edges> eid,
+    u32 budget,
+    u64 amt,
+) {
+    if (budget < e.LiveCount) {
+        return;
+    }
+    if (!e.TryGet(eid, out var cur)) {
+        return;
+    }
+    if (cur.Weight < amt) {
+        return;
+    }
+    n.Compact(ref e);
+    budget -= e.LiveCount;
+    cur.Weight -= amt;
+}
+
+void ConditionalCompactDepStmt(Nodes n, Edges e, bool flag) {
+    if (flag) {
+        n.Compact(ref e);
+    }
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        for ok_fn in [
+            "CompactDepPreservesReceiverConservation",
+            "CompactDepPreservesDepWeightConservation",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == ok_fn && o.kind == "ensures_conservation")
+                .collect();
+            assert_eq!(obs.len(), 1);
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Proven,
+                "{ok_fn} must preserve conservation across Compact(ref e): {:?}",
+                obs[0].counterexample
+            );
+        }
+
+        let fk_taint: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "CompactDepTaintsDepFkConservation" && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(fk_taint.len(), 1);
+        assert_eq!(
+            fk_taint[0].status,
+            ProofStatus::Failed,
+            "FK column `From` must be tainted in conservation_tainted by Compact(ref e)"
+        );
+
+        let dep_guards: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "CompactDepPreservesDepLiveCountAndWeightGuards"
+                    && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(dep_guards.len(), 2);
+        for ob in dep_guards {
+            assert_eq!(
+                ob.status,
+                ProofStatus::Proven,
+                "dependent LiveCount and non-FK column Weight guards must survive Compact(ref e): {:?}",
+                ob.counterexample
+            );
+        }
+
+        // Directly verify guard invalidation precision for conditional `if (flag) { n.Compact(ref e); }`:
+        // invalidates receiver RetiredCount, receiver cursor/indexed guards, and dep FK column guards,
+        // while preserving receiver LiveCount/Capacity and dep LiveCount/Capacity/RetiredCount/non-FK guards.
+        let cond_fn =
+            &module.functions[dir.functions[dir.fn_index["ConditionalCompactDepStmt"]].ast_index];
+        let dekker_front::ast::FnBody::Block(stmts) = &cond_fn.body else {
+            panic!("expected block body");
+        };
+        let mut param_regions = BTreeMap::new();
+        param_regions.insert("n".to_string(), dir.region_index["Nodes"]);
+        param_regions.insert("e".to_string(), dir.region_index["Edges"]);
+        let mut cursors = BTreeMap::new();
+        cursors.insert("ncur".to_string(), dir.region_index["Nodes"]);
+        cursors.insert("ecur".to_string(), dir.region_index["Edges"]);
+        let mut guards = BTreeSet::new();
+        for rhs in [
+            "n.RetiredCount",
+            "n.LiveCount",
+            "n.Capacity",
+            "ncur.Balance",
+            "n[nid].Balance",
+            "e.LiveCount",
+            "e.Capacity",
+            "e.RetiredCount",
+            "ecur.From",
+            "e[eid].From",
+            "ecur.Weight",
+            "e[eid].Weight",
+        ] {
+            guards.insert(GuardFact::Ge("x".to_string(), rhs.to_string()));
+        }
+        let mut walk = FnWalk {
+            subject: "ConditionalCompactDepStmt".to_string(),
+            module: &module,
+            ret_ty: &cond_fn.ret_ty,
+            param_regions,
+            var_types: BTreeMap::new(),
+            cursors,
+            guards,
+            conversion_bounds: BTreeMap::new(),
+            ref_env: refinement::RefinementEnv::default(),
+            col_deltas: BTreeMap::new(),
+            conservation_tainted: BTreeSet::new(),
+            nest_depth: 0,
+            parallel_depth: 0,
+            solver: SolverCtx::builtin(),
+            mode: VerifyMode::Release,
+        };
+        let mut written = BTreeSet::new();
+        collect_written_locations(stmts, &module.arena, &dir, &walk, &mut written);
+        invalidate_locations(&mut walk, &written);
+
+        for invalidated in [
+            "n.RetiredCount",
+            "ncur.Balance",
+            "n[nid].Balance",
+            "ecur.From",
+            "e[eid].From",
+        ] {
+            assert!(
+                !walk
+                    .guards
+                    .contains(&GuardFact::Ge("x".to_string(), invalidated.to_string())),
+                "guard on `{invalidated}` must be invalidated by conditional Compact(ref e)"
+            );
+        }
+        for preserved in [
+            "n.LiveCount",
+            "n.Capacity",
+            "e.LiveCount",
+            "e.Capacity",
+            "e.RetiredCount",
+            "ecur.Weight",
+            "e[eid].Weight",
+        ] {
+            assert!(
+                walk.guards
+                    .contains(&GuardFact::Ge("x".to_string(), preserved.to_string())),
+                "guard on `{preserved}` must be preserved across conditional Compact(ref e)"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_self_fk_taints_fk_conservation_while_preserving_value_conservation() {
+        let (module, dir) = parse_ok(
+            r#"namespace Test.CompactSelfFkSmt;
+
+region Nodes[64] {
+    u64 Balance;
+    Id<Nodes> Next;
+}
+
+void CompactSelfFkPreservesBalance(Nodes n)
+    ensures(n.Sum(Balance) == old(n.Sum(Balance)))
+{
+    n.Compact();
+}
+
+void CompactSelfFkTaintsNext(Nodes n)
+    ensures(n.Sum(Next) == old(n.Sum(Next)))
+{
+    n.Compact();
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        let balance_ok: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "CompactSelfFkPreservesBalance" && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(balance_ok.len(), 1);
+        assert_eq!(
+            balance_ok[0].status,
+            ProofStatus::Proven,
+            "non-FK Balance column must remain conserved across self-FK Compact(): {:?}",
+            balance_ok[0].counterexample
+        );
+
+        let next_fail: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "CompactSelfFkTaintsNext" && o.kind == "ensures_conservation")
+            .collect();
+        assert_eq!(next_fail.len(), 1);
+        assert_eq!(
+            next_fail[0].status,
+            ProofStatus::Failed,
+            "self-FK Next column must be tainted in conservation_tainted by Compact()"
         );
     }
 }

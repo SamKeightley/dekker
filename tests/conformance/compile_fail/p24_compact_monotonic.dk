@@ -1,0 +1,12 @@
+// EXPECT_ERROR: DK-E306
+namespace Test.P24CompactMonotonic;
+
+[Monotonic]
+region Log[64] {
+    u64 Val;
+}
+
+void Main() {
+    using var log = Log.Init();
+    log.Compact();
+}

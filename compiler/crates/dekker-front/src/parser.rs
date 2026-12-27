@@ -2320,7 +2320,21 @@ impl<'a> Parser<'a> {
                         let span = self.advance().span;
                         let mut args = Vec::new();
                         while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
-                            if let Some(arg) = self.parse_expr(0) {
+                            if matches!(self.peek(), TokenKind::KwRef) {
+                                let ref_span = self.advance().span;
+                                if let Some(inner) = self.parse_expr(0) {
+                                    let inner_span = self.module.arena.expr_span(inner);
+                                    let combined = Span::new(
+                                        ref_span.start,
+                                        inner_span.end,
+                                        ref_span.line,
+                                        ref_span.col,
+                                    );
+                                    args.push(
+                                        self.module.arena.alloc_expr(Expr::Ref(inner), combined),
+                                    );
+                                }
+                            } else if let Some(arg) = self.parse_expr(0) {
                                 args.push(arg);
                             }
                             if !self.eat(&TokenKind::Comma) {

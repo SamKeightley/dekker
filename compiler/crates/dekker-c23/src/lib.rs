@@ -88,6 +88,10 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("    return id;\n");
     out.push_str("}\n\n");
 
+    out.push_str("DK_MAYBE_UNUSED static inline void dk_compact_or_trap(DkRegion *p, const DkFkColRef *fk_cols, uint32_t fk_count) {\n");
+    out.push_str("    dk_assert(dk_region_compact_auto(p, fk_cols, fk_count), \"region compaction failed\");\n");
+    out.push_str("}\n\n");
+
     emit_arith_helpers(&mut out);
 
     emit_runtime_typedefs(&mut out);
@@ -2292,7 +2296,7 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
     match ctx.module.arena.expr(expr_id) {
         Expr::NoneLit | Expr::Query { .. } | Expr::OptionalField { .. } => true,
         Expr::NumericConversion { method, .. } => ctx.module.arena.text.resolve(*method) == "TryTo",
-        Expr::Grouped(inner) => expr_is_optional(*inner, ctx),
+        Expr::Grouped(inner) | Expr::Ref(inner) => expr_is_optional(*inner, ctx),
         Expr::Ident(sym) => ctx
             .optional_vars
             .contains(ctx.module.arena.text.resolve(*sym)),
@@ -2420,6 +2424,38 @@ fn is_linear_region(reg: &DirRegion, module: &Module, library_mode: bool) -> boo
         || (reg.is_inferred_monotonic && !(library_mode && region_is_pub(module, &reg.name)))
 }
 
+fn stmt_local_used_in_compact(stmt_id: StmtId, module: &Module) -> bool {
+    let Stmt::VarDecl { name, .. } = module.arena.stmt(stmt_id) else {
+        return false;
+    };
+    let var_name = module.arena.text.resolve(*name);
+    module.arena.exprs.iter().any(|expr| {
+        let Expr::Call { callee, args } = expr else {
+            return false;
+        };
+        let Expr::Field { base, field } = module.arena.expr(*callee) else {
+            return false;
+        };
+        if module.arena.text.resolve(*field) != "Compact" {
+            return false;
+        }
+        let base_inner = unwrap_grouped_expr_arena(*base, &module.arena);
+        if matches!(
+            module.arena.expr(base_inner),
+            Expr::Ident(sym) if module.arena.text.resolve(*sym) == var_name
+        ) {
+            return true;
+        }
+        args.iter().any(|&arg| {
+            let arg_inner = unwrap_grouped_expr_arena(arg, &module.arena);
+            matches!(
+                module.arena.expr(arg_inner),
+                Expr::Ident(sym) if module.arena.text.resolve(*sym) == var_name
+            )
+        })
+    })
+}
+
 fn effective_stack_promotion(
     stmt_id: StmtId,
     plane: &DirRegion,
@@ -2428,7 +2464,10 @@ fn effective_stack_promotion(
     library_mode: bool,
 ) -> Option<StackPromotionKind> {
     match dir.stack_promoted_locals.get(&stmt_id).copied()? {
-        StackPromotionKind::StackArrays if !is_linear_region(plane, module, library_mode) => {
+        StackPromotionKind::StackArrays
+            if !is_linear_region(plane, module, library_mode)
+                || stmt_local_used_in_compact(stmt_id, module) =>
+        {
             Some(StackPromotionKind::StackDkRegion)
         }
         kind => Some(kind),
@@ -3112,6 +3151,7 @@ fn collect_reassigned_vars_expr(
         Expr::Field { base, .. }
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
+        | Expr::Ref(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -3888,6 +3928,7 @@ fn collect_free_vars_expr(
             collect_free_vars_expr(*lo, arena, bound, free);
         }
         Expr::Grouped(inner)
+        | Expr::Ref(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -4524,7 +4565,9 @@ fn cursor_column_assign_target(target: ExprId, arena: &AstArena, cursor_var: &st
         Expr::BitIndex { base, .. } | Expr::BitSlice { base, .. } => {
             cursor_column_assign_target(*base, arena, cursor_var)
         }
-        Expr::Grouped(inner) => cursor_column_assign_target(*inner, arena, cursor_var),
+        Expr::Grouped(inner) | Expr::Ref(inner) => {
+            cursor_column_assign_target(*inner, arena, cursor_var)
+        }
         _ => false,
     }
 }
@@ -4549,7 +4592,9 @@ fn expr_parallel_foreach_safe(expr_id: ExprId, arena: &AstArena) -> bool {
                 && expr_parallel_foreach_safe(*hi, arena)
                 && expr_parallel_foreach_safe(*lo, arena)
         }
-        Expr::Grouped(rhs) | Expr::Unary { rhs, .. } => expr_parallel_foreach_safe(*rhs, arena),
+        Expr::Grouped(rhs) | Expr::Ref(rhs) | Expr::Unary { rhs, .. } => {
+            expr_parallel_foreach_safe(*rhs, arena)
+        }
         Expr::NumericConversion { receiver, .. } => expr_parallel_foreach_safe(*receiver, arena),
         Expr::Binary { lhs, rhs, .. } => {
             expr_parallel_foreach_safe(*lhs, arena) && expr_parallel_foreach_safe(*rhs, arena)
@@ -6697,6 +6742,7 @@ fn collect_out_vars_expr(expr_id: ExprId, arena: &AstArena, out: &mut BTreeSet<S
             out.insert(arena.text.resolve(*sym).to_string());
         }
         Expr::Grouped(e)
+        | Expr::Ref(e)
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
@@ -6738,6 +6784,7 @@ fn expr_has_wire_try_decode(expr_id: ExprId, arena: &AstArena, dir: &DirModule) 
                     .any(|&a| expr_has_wire_try_decode(a, arena, dir))
         }
         Expr::Grouped(e)
+        | Expr::Ref(e)
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
@@ -6778,6 +6825,7 @@ fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
         Expr::Switch { .. } | Expr::Lambda { .. } | Expr::OptionalField { .. } => true,
         Expr::Field { base, .. }
         | Expr::Grouped(base)
+        | Expr::Ref(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -6824,7 +6872,8 @@ fn root_assign_ident(expr_id: ExprId, arena: &AstArena) -> Option<String> {
         Expr::Field { base, .. }
         | Expr::BitIndex { base, .. }
         | Expr::BitSlice { base, .. }
-        | Expr::Grouped(base) => root_assign_ident(*base, arena),
+        | Expr::Grouped(base)
+        | Expr::Ref(base) => root_assign_ident(*base, arena),
         _ => None,
     }
 }
@@ -6839,6 +6888,7 @@ fn collect_mutated_root_vars_expr(
         Expr::Field { base, .. }
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
+        | Expr::Ref(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -7440,7 +7490,9 @@ fn hoist_switch_exprs(
             let tmp = emit_optional_field_hoist(expr_id, base, field, ctx, indent, out);
             ctx.hoisted_exprs.insert(expr_id, tmp);
         }
-        Expr::Grouped(inner) => hoist_switch_exprs(inner, expected_ty, ctx, indent, out),
+        Expr::Grouped(inner) | Expr::Ref(inner) => {
+            hoist_switch_exprs(inner, expected_ty, ctx, indent, out)
+        }
         Expr::Field { base, .. }
         | Expr::NumericConversion { receiver: base, .. }
         | Expr::Unary { rhs: base, .. }
@@ -8823,7 +8875,7 @@ fn collect_referenced_cols_expr(
             collect_referenced_cols_expr(*hi, arena, cursor_var, out_cols);
             collect_referenced_cols_expr(*lo, arena, cursor_var, out_cols);
         }
-        Expr::Grouped(rhs) | Expr::Unary { rhs, .. } | Expr::Try(rhs) => {
+        Expr::Grouped(rhs) | Expr::Ref(rhs) | Expr::Unary { rhs, .. } | Expr::Try(rhs) => {
             collect_referenced_cols_expr(*rhs, arena, cursor_var, out_cols);
         }
         Expr::NumericConversion { receiver, .. } => {
@@ -9359,6 +9411,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             )
         }
         Expr::Grouped(inner) => format!("({})", emit_expr(*inner, ctx)),
+        Expr::Ref(inner) => emit_expr(*inner, ctx),
         Expr::NumericConversion {
             receiver,
             method,
@@ -9388,7 +9441,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             // SliceRange constructor & Region methods: `SliceRange.New(off, len)`, `a.Spawn()`, `a.Destroy(id)`
             if let Expr::Field { base, field } = arena.expr(*callee) {
                 let method = arena.text.resolve(*field);
-                if let Expr::Ident(base_sym) = arena.expr(*base) {
+                if let Expr::Ident(base_sym) = arena.expr(unwrap_grouped_expr_arena(*base, arena)) {
                     let base_name = arena.text.resolve(*base_sym);
                     if base_name == "SliceRange" && method == "New" && args.len() == 2 {
                         return format!(
@@ -9657,6 +9710,48 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                 emit_expr(args[0], ctx)
                             );
                         }
+                        if method == "Compact" {
+                            let mut fk_entries: Vec<(String, usize)> = Vec::new();
+                            for col_idx in dekker_dir::region_fk_col_indices(
+                                plane,
+                                &plane.name,
+                                &ctx.module.type_aliases,
+                            ) {
+                                fk_entries.push((ptr_expr.clone(), col_idx));
+                            }
+                            for &arg in args {
+                                let inner_arg = unwrap_grouped_expr_arena(arg, arena);
+                                if let Expr::Ident(dep_sym) = arena.expr(inner_arg) {
+                                    let dep_name = arena.text.resolve(*dep_sym);
+                                    if let Some((dep_plane, dep_ptr_expr)) =
+                                        ctx.region_ptr_expr(dep_name)
+                                    {
+                                        for col_idx in dekker_dir::region_fk_col_indices(
+                                            dep_plane,
+                                            &plane.name,
+                                            &ctx.module.type_aliases,
+                                        ) {
+                                            fk_entries.push((dep_ptr_expr.clone(), col_idx));
+                                        }
+                                    }
+                                }
+                            }
+                            if fk_entries.is_empty() {
+                                return format!("dk_compact_or_trap({}, NULL, 0u)", ptr_expr);
+                            }
+                            let items: Vec<String> = fk_entries
+                                .iter()
+                                .map(|(dep_ptr, col_idx)| {
+                                    format!("{{ {}, {}u }}", dep_ptr, col_idx)
+                                })
+                                .collect();
+                            return format!(
+                                "dk_compact_or_trap({}, (const DkFkColRef[]){{ {} }}, {}u)",
+                                ptr_expr,
+                                items.join(", "),
+                                fk_entries.len()
+                            );
+                        }
                         // Static zero-vtable interface method dispatch (`implement I for Plane`)
                         if ctx.module.implements.iter().any(|imp| {
                             imp.target_ty == plane.name
@@ -9789,7 +9884,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         .unwrap_or_default();
                     let mut rendered = vec![format!("{}.env", fn_name)];
                     for (i, &a) in args.iter().enumerate() {
-                        if let Expr::Ident(arg_sym) = arena.expr(a) {
+                        if let Expr::Ident(arg_sym) =
+                            arena.expr(unwrap_grouped_expr_arena(a, arena))
+                        {
                             let arg_name = arena.text.resolve(*arg_sym);
                             if let Some((_, ptr_expr)) = ctx.region_ptr_expr(arg_name) {
                                 rendered.push(ptr_expr);
@@ -9824,7 +9921,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         .iter()
                         .enumerate()
                         .map(|(i, &a)| {
-                            if let Expr::Ident(arg_sym) = arena.expr(a) {
+                            if let Expr::Ident(arg_sym) =
+                                arena.expr(unwrap_grouped_expr_arena(a, arena))
+                            {
                                 let arg_name = arena.text.resolve(*arg_sym);
                                 if let Some((_, ptr_expr)) = ctx.region_ptr_expr(arg_name) {
                                     return ptr_expr;
@@ -9965,10 +10064,12 @@ fn bit_op_unsigned_c_type_and_width(base: ExprId, ctx: &FnGenCtx<'_>) -> (&'stat
 }
 
 fn unwrap_grouped_expr_arena(mut expr_id: ExprId, arena: &AstArena) -> ExprId {
-    while let Expr::Grouped(inner) = arena.expr(expr_id) {
-        expr_id = *inner;
+    loop {
+        match arena.expr(expr_id) {
+            Expr::Grouped(inner) | Expr::Ref(inner) => expr_id = *inner,
+            _ => return expr_id,
+        }
     }
-    expr_id
 }
 
 fn unwrap_grouped_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> ExprId {
@@ -10436,7 +10537,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 if matches!(method, "LiveCount" | "RetiredCount" | "Capacity") {
                     return "uint32_t".to_string();
                 }
-                if method == "FlipFrame" {
+                if method == "FlipFrame" || method == "Compact" {
                     return "void".to_string();
                 }
                 if method == "Destroy" {
@@ -10467,7 +10568,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             "uint64_t".to_string()
         }
         Expr::IsPattern { .. } => "bool".to_string(),
-        Expr::Grouped(inner) => infer_expr_c_type(*inner, ctx),
+        Expr::Grouped(inner) | Expr::Ref(inner) => infer_expr_c_type(*inner, ctx),
         Expr::BitIndex { .. } => "bool".to_string(),
         Expr::BitSlice { base, .. } => bit_op_unsigned_c_type_and_width(*base, ctx).0.to_string(),
         Expr::NumericConversion { method, target, .. } => {
@@ -13666,6 +13767,144 @@ void Main() {
                 && !c23.contains("dk_id_slot_monotonic(sid)")
                 && c23.contains("sm.retired_count"),
             "[StrictEpoch] micro-region must downgrade to epoch-tracked stack DkRegion:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_4_compact_zero_fk_and_self_fk_compiles_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue8.CompactSelf;
+
+region Items[256] {
+    u64 Val;
+}
+
+region Tree[128] {
+    u64 Val;
+    Id<Tree>? Parent;
+}
+
+void Main() {
+    using var items = Items.Init();
+    var a = items.Spawn();
+    var b = items.Spawn();
+    with (var eb = items.Get(b)) {
+        eb.Val = 42;
+    }
+    items.Destroy(a);
+    items.Compact();
+    Assert(items.LiveCount == 1);
+
+    using var tree = Tree.Init();
+    var root = tree.Spawn();
+    var child = tree.Spawn();
+    with (var er = tree.Get(root)) {
+        er.Val = 1;
+        er.Parent = none;
+    }
+    with (var ec = tree.Get(child)) {
+        ec.Val = 2;
+        ec.Parent = root;
+    }
+    tree.Destroy(root);
+    tree.Compact();
+    Assert(tree.LiveCount == 1);
+}
+"#;
+        let c23 = emit_src(src, "p2_4_compact_self.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("malloc("),
+            "compaction C23 emission must never use malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_compact_or_trap(&items, NULL, 0u)"),
+            "0-FK Compact must emit dk_compact_or_trap(&items, NULL, 0u):\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_compact_or_trap(&tree, (const DkFkColRef[]){ { &tree, 1u } }, 1u)"),
+            "self-FK Compact must emit compound literal with self FK column index:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_4_compact_cross_region_tmr_and_stack_dk_region_dep_compiles_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue8.CompactCrossFk;
+
+region Nodes[128] {
+    u64 Weight;
+    Id<Nodes>? Next;
+}
+
+region SmallEdges[16] {
+    Id<Nodes> Src;
+    Id<Nodes>? Dst;
+    [Tmr] Id<Nodes> Guarded;
+    u32 Cost;
+}
+
+void CompactViaParams(Nodes n, SmallEdges e) {
+    n.Compact(ref e);
+}
+
+void Main() {
+    using var nodes = Nodes.Init();
+    using var edges = SmallEdges.Init();
+    var n0 = nodes.Spawn();
+    var n1 = nodes.Spawn();
+    with (var c0 = nodes.Get(n0)) {
+        c0.Weight = 10;
+        c0.Next = n1;
+    }
+    with (var c1 = nodes.Get(n1)) {
+        c1.Weight = 20;
+        c1.Next = none;
+    }
+    var e0 = edges.Spawn();
+    with (var ce = edges.Get(e0)) {
+        ce.Src = n1;
+        ce.Dst = n0;
+        ce.Guarded = n1;
+        ce.Cost = 5;
+    }
+    nodes.Destroy(n0);
+    nodes.Compact(ref edges);
+    Assert(nodes.LiveCount == 1);
+    Assert(edges.LiveCount == 1);
+}
+"#;
+        let c23 = emit_src(src, "p2_4_compact_cross_fk.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("malloc("),
+            "compaction C23 emission must never use malloc:\n{c23}"
+        );
+        assert!(
+            !c23.contains("DkStack_SmallEdges") && c23.contains("dk_init_stack_SmallEdges(&edges,"),
+            "small Compact dependent region must lower as StackDkRegion, never StackArrays:\n{c23}"
+        );
+        assert!(
+            c23.contains(
+                "dk_compact_or_trap(&nodes, (const DkFkColRef[]){ { &nodes, 1u }, { &edges, 0u }, { &edges, 1u }, { &edges, 2u } }, 4u)"
+            ),
+            "local cross-region Compact must emit self-FK + Id<R>, Id<R>?, [Tmr] Id<R> DkFkColRef entries:\n{c23}"
+        );
+        assert!(
+            c23.contains(
+                "dk_compact_or_trap(n, (const DkFkColRef[]){ { n, 1u }, { e, 0u }, { e, 1u }, { e, 2u } }, 4u)"
+            ),
+            "param cross-region Compact must emit pointer DkFkColRef entries:\n{c23}"
         );
         assert_compiles_strict_c11(&c23);
     }

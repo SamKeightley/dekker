@@ -1322,6 +1322,7 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             Expr::Try(inner) => Expr::Try(self.rewrite_expr(inner, env)),
+            Expr::Ref(inner) => Expr::Ref(self.rewrite_expr(inner, env)),
             Expr::OutVar(sym) => {
                 env.shadowed
                     .insert(self.src.arena.text.resolve(sym).to_string());

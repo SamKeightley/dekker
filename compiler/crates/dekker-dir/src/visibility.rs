@@ -1710,6 +1710,10 @@ impl<'a> ModuleRewriter<'a> {
                 let ni = self.rewrite_standalone_pred_expr(*inner, src, dst, locals, span);
                 dst.alloc_expr(Expr::Try(ni), span)
             }
+            Expr::Ref(inner) => {
+                let ni = self.rewrite_standalone_pred_expr(*inner, src, dst, locals, span);
+                dst.alloc_expr(Expr::Ref(ni), span)
+            }
             Expr::OutVar(sym) => {
                 let ns = dst.text.intern(src.text.resolve(*sym));
                 dst.alloc_expr(Expr::OutVar(ns), span)
@@ -2595,6 +2599,7 @@ impl<'a> ModuleRewriter<'a> {
                 }
             }
             Expr::Try(inner) => Expr::Try(self.rewrite_expr(*inner, locals, tparams)),
+            Expr::Ref(inner) => Expr::Ref(self.rewrite_expr(*inner, locals, tparams)),
             Expr::OutVar(sym) => {
                 let name = self.src.arena.text.resolve(*sym).to_string();
                 locals.insert(name.clone());
@@ -2702,6 +2707,7 @@ fn collect_out_vars(expr_id: ExprId, arena: &AstArena, out: &mut Vec<String>) {
         Expr::Grouped(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
+        | Expr::Ref(inner)
         | Expr::OkVal(Some(inner))
         | Expr::ErrVal(inner)
         | Expr::IsPattern {

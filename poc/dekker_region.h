@@ -1517,10 +1517,36 @@ static inline bool dk_region_compact(DkRegion *p, const DkFkColRef *fk_cols,
     for (uint32_t w = 0u; w < p->summary_l1_words; w++) {
         if (p->summary_l1[w]) p->summary_l2[w >> 6] |= 1ULL << (w & 63u);
     }
+    p->live_count = count;
     p->retired_count = 0u;
     p->high_water_word = (count + 63u) / 64u;
     dk_region_persist_counts(p);
     return true;
+}
+
+/* Zero-malloc quiescent compaction helper: uses a 4 KiB stack remap table for
+ * capacities <= 1024 slots, and a transient OS VM reservation for larger slabs. */
+static inline bool dk_region_compact_auto(DkRegion *p, const DkFkColRef *fk_cols,
+                                          uint32_t fk_count) {
+    if (!p || !p->vm_base || p->capacity == 0u) return false;
+    if (p->capacity <= 1024u) {
+        uint32_t stack_remap[1024];
+        return dk_region_compact(p, fk_cols, fk_count, stack_remap, 1024u);
+    }
+    if ((size_t)p->capacity > SIZE_MAX / sizeof(uint32_t)) return false;
+    size_t raw_bytes = (size_t)p->capacity * sizeof(uint32_t);
+    size_t gran = dk_os_page_granularity();
+    if (raw_bytes > SIZE_MAX - (gran - 1u)) return false;
+    size_t bytes = dk_align_up(raw_bytes, gran);
+    uint32_t *remap = (uint32_t *)dk_vm_reserve(bytes);
+    if (!remap) return false;
+    if (!dk_vm_commit(remap, bytes)) {
+        dk_vm_release(remap, bytes);
+        return false;
+    }
+    bool ok = dk_region_compact(p, fk_cols, fk_count, remap, p->capacity);
+    dk_vm_release(remap, bytes);
+    return ok;
 }
 
 /* -------------------------------------------------------------------------

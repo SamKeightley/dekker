@@ -1,0 +1,14 @@
+// EXPECT_ERROR: DK-E503
+namespace Test.P24CompactInForeach;
+
+[StrictEpoch]
+region Nodes[64] {
+    u64 Score;
+}
+
+void Main() {
+    using var nodes = Nodes.Init();
+    foreach (var n in nodes) {
+        nodes.Compact();
+    }
+}

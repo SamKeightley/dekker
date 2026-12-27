@@ -1349,6 +1349,7 @@ fn expr_end_offset(expr_id: ExprId, arena: &AstArena) -> u32 {
                 .max(expr_end_offset(*lo, arena));
         }
         Expr::Grouped(inner)
+        | Expr::Ref(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -1652,6 +1653,10 @@ fn format_expr_wrapped(
             "err {}",
             format_expr_wrapped(*inner, arena, indent, col_offset + 4, trailing_len)
         ),
+        Expr::Ref(inner) => format!(
+            "ref {}",
+            format_expr_wrapped(*inner, arena, indent, col_offset + 4, trailing_len)
+        ),
         Expr::Unary { op, rhs } => {
             let op_s = match op {
                 UnaryOp::Neg => "-",
@@ -1907,6 +1912,7 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
         }
         Expr::Try(inner) => format!("{}?", format_expr(*inner, arena)),
         Expr::OutVar(sym) => format!("out var {}", arena.text.resolve(*sym)),
+        Expr::Ref(inner) => format!("ref {}", format_expr(*inner, arena)),
         Expr::IsPattern {
             scrutinee,
             kind,
@@ -2884,6 +2890,40 @@ u32 Exercise(Slots r)
         assert!(first.contains("    var opt = r.TrySpawnDefault();\n"));
         assert!(first.contains("    return r.RetiredCount;\n"));
         let second = format_source(&first).expect("second strict epoch format failed");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn formats_compact_and_ref_args_idempotently() {
+        let messy = r#"
+namespace Demo.CompactFmt;
+
+region Nodes[64]
+{
+    u32 Val;
+}
+
+region Edges[64]
+{
+    Id<Nodes> From;
+    Id<Nodes>? To;
+}
+
+region Items[64]
+{
+    Id<Nodes> Owner;
+}
+
+void Tidy(Nodes r,Edges edges,Items items)
+{
+    r.Compact();
+    r.Compact(ref edges,ref items);
+}
+"#;
+        let first = format_source(messy).expect("compact format failed");
+        assert!(first.contains("    r.Compact();\n"));
+        assert!(first.contains("    r.Compact(ref edges, ref items);\n"));
+        let second = format_source(&first).expect("second compact format failed");
         assert_eq!(first, second);
     }
 }

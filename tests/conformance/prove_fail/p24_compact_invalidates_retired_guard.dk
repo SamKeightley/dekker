@@ -1,0 +1,16 @@
+namespace Conformance.P24CompactInvalidatesRetiredGuard;
+
+[Static, StrictEpoch]
+region Accounts[64] {
+    u64 Balance;
+}
+
+u32 CompactInvalidatesRetiredGuard(Accounts a, u32 budget) {
+    u32 rem = budget;
+    if (rem < a.RetiredCount) {
+        return 0;
+    }
+    a.Compact();
+    rem -= a.RetiredCount;
+    return rem;
+}

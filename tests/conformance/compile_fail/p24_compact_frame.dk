@@ -1,0 +1,12 @@
+// EXPECT_ERROR: DK-E319
+namespace Test.P24CompactFrame;
+
+[Frame]
+region Scratch[64] {
+    u64 Val;
+}
+
+void Main() {
+    using var scratch = Scratch.Init();
+    scratch.Compact();
+}

@@ -1,0 +1,26 @@
+// EXPECT_ERROR: DK-E503
+namespace Test.P24CompactInParallel;
+
+[StrictEpoch]
+region Nodes[64] {
+    u64 Score;
+}
+
+region Other[64] {
+    u64 Val;
+}
+
+void TouchOther(Other other) {
+    foreach (var e in other) {
+        e.Val = e.Val +% 1;
+    }
+}
+
+void Main() {
+    using var nodes = Nodes.Init();
+    using var other = Other.Init();
+    parallel {
+        nodes.Compact();
+        TouchOther(other);
+    }
+}

@@ -390,12 +390,15 @@ struct Checker<'a> {
     impl_destroys: BTreeMap<(String, String), BTreeSet<String>>,
     fn_flips: BTreeMap<String, BTreeSet<String>>,
     impl_flips: BTreeMap<(String, String), BTreeSet<String>>,
+    fn_compacts: BTreeMap<String, BTreeSet<String>>,
+    impl_compacts: BTreeMap<(String, String), BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanEffectKind {
     Destroy,
     Flip,
+    Compact,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -408,6 +411,7 @@ type DestroyEdge = (DestroyFnKey, BTreeMap<String, String>);
 
 struct RegionInfo {
     columns: BTreeMap<String, Ty>,
+    column_type_refs: Vec<(String, TypeRef)>,
     is_variant: bool,
     is_monotonic: bool,
     is_frame: bool,
@@ -432,9 +436,51 @@ struct LoopExitState {
     scope_depth: usize,
     break_proven: Option<Vec<BTreeMap<String, String>>>,
     break_stale: Option<Vec<FrameScopeMap>>,
+    break_compact_stale: Option<Vec<FrameScopeMap>>,
     continue_proven: Option<Vec<BTreeMap<String, String>>>,
     continue_frame: Option<Vec<FrameScopeMap>>,
     continue_stale: Option<Vec<FrameScopeMap>>,
+    continue_compact: Option<Vec<FrameScopeMap>>,
+    continue_compact_stale: Option<Vec<FrameScopeMap>>,
+}
+
+#[derive(Clone)]
+struct FlowSnapshot {
+    proven: Vec<BTreeMap<String, String>>,
+    frame: Vec<FrameScopeMap>,
+    stale: Vec<FrameScopeMap>,
+    compact: Vec<FrameScopeMap>,
+    compact_stale: Vec<FrameScopeMap>,
+}
+
+impl FlowSnapshot {
+    fn capture(ctx: &FnCtx<'_>) -> Self {
+        Self {
+            proven: ctx.proven_handles.clone(),
+            frame: ctx.frame_handles.clone(),
+            stale: ctx.stale_frame_handles.clone(),
+            compact: ctx.compact_handles.clone(),
+            compact_stale: ctx.stale_compact_handles.clone(),
+        }
+    }
+
+    fn capture_prefix(ctx: &FnCtx<'_>, len: usize) -> Self {
+        Self {
+            proven: ctx.proven_handles[..len].to_vec(),
+            frame: ctx.frame_handles[..len].to_vec(),
+            stale: ctx.stale_frame_handles[..len].to_vec(),
+            compact: ctx.compact_handles[..len].to_vec(),
+            compact_stale: ctx.stale_compact_handles[..len].to_vec(),
+        }
+    }
+
+    fn restore(&self, ctx: &mut FnCtx<'_>) {
+        ctx.proven_handles = self.proven.clone();
+        ctx.frame_handles = self.frame.clone();
+        ctx.stale_frame_handles = self.stale.clone();
+        ctx.compact_handles = self.compact.clone();
+        ctx.stale_compact_handles = self.compact_stale.clone();
+    }
 }
 
 struct FnCtx<'a> {
@@ -446,11 +492,21 @@ struct FnCtx<'a> {
     stale_frame_handles: Vec<FrameScopeMap>,
     deferred_flips: Vec<BTreeSet<String>>,
     local_frame_regions: Vec<BTreeSet<String>>,
+    compact_handles: Vec<FrameScopeMap>,
+    stale_compact_handles: Vec<FrameScopeMap>,
+    deferred_compacts: Vec<BTreeSet<String>>,
+    deferred_compact_uses: Vec<BTreeMap<String, Vec<Span>>>,
+    active_foreach_regions: Vec<String>,
     loop_exits: Vec<LoopExitState>,
     out_ref_params: Vec<String>,
     reported_out_ref_escape: BTreeSet<String>,
+    reported_out_ref_compact_escape: BTreeSet<String>,
     expr_frame_regions: BTreeMap<ExprId, BTreeSet<String>>,
     expr_stale_frame_regions: BTreeMap<ExprId, BTreeSet<String>>,
+    expr_compact_regions: BTreeMap<ExprId, BTreeSet<String>>,
+    expr_stale_compact_regions: BTreeMap<ExprId, BTreeSet<String>>,
+    expr_lambda_compacts: BTreeMap<ExprId, BTreeSet<String>>,
+    var_lambda_compacts: Vec<BTreeMap<String, BTreeSet<String>>>,
     proven_exprs: BTreeMap<ExprId, String>,
     proven_opt_exprs: BTreeMap<ExprId, String>,
     suppress_stale_ident: Option<ExprId>,
@@ -474,11 +530,21 @@ impl<'a> FnCtx<'a> {
             stale_frame_handles: vec![BTreeMap::new()],
             deferred_flips: vec![BTreeSet::new()],
             local_frame_regions: vec![BTreeSet::new()],
+            compact_handles: vec![BTreeMap::new()],
+            stale_compact_handles: vec![BTreeMap::new()],
+            deferred_compacts: vec![BTreeSet::new()],
+            deferred_compact_uses: vec![BTreeMap::new()],
+            active_foreach_regions: Vec::new(),
             loop_exits: Vec::new(),
             out_ref_params: Vec::new(),
             reported_out_ref_escape: BTreeSet::new(),
+            reported_out_ref_compact_escape: BTreeSet::new(),
             expr_frame_regions: BTreeMap::new(),
             expr_stale_frame_regions: BTreeMap::new(),
+            expr_compact_regions: BTreeMap::new(),
+            expr_stale_compact_regions: BTreeMap::new(),
+            expr_lambda_compacts: BTreeMap::new(),
+            var_lambda_compacts: vec![BTreeMap::new()],
             proven_exprs: BTreeMap::new(),
             proven_opt_exprs: BTreeMap::new(),
             suppress_stale_ident: None,
@@ -500,16 +566,26 @@ impl<'a> FnCtx<'a> {
         self.stale_frame_handles.push(BTreeMap::new());
         self.deferred_flips.push(BTreeSet::new());
         self.local_frame_regions.push(BTreeSet::new());
+        self.compact_handles.push(BTreeMap::new());
+        self.stale_compact_handles.push(BTreeMap::new());
+        self.deferred_compacts.push(BTreeSet::new());
+        self.deferred_compact_uses.push(BTreeMap::new());
+        self.var_lambda_compacts.push(BTreeMap::new());
     }
 
-    fn pop_scope(&mut self) -> (BTreeSet<String>, BTreeSet<String>) {
+    fn pop_scope(&mut self) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
         self.scopes.pop();
         self.proven_handles.pop();
         self.frame_handles.pop();
         self.stale_frame_handles.pop();
+        self.compact_handles.pop();
+        self.stale_compact_handles.pop();
+        self.deferred_compact_uses.pop();
+        self.var_lambda_compacts.pop();
         let defers = self.deferred_destroys.pop().unwrap_or_default();
         let mut defer_flips = self.deferred_flips.pop().unwrap_or_default();
         let ended_local_frames = self.local_frame_regions.pop().unwrap_or_default();
+        let defer_compacts = self.deferred_compacts.pop().unwrap_or_default();
         for region in &defers {
             self.invalidate_region(region);
         }
@@ -519,7 +595,10 @@ impl<'a> FnCtx<'a> {
         for region in &defer_flips {
             self.flip_frame_region(region);
         }
-        (defers, defer_flips)
+        for region in &defer_compacts {
+            self.compact_region(region);
+        }
+        (defers, defer_flips, defer_compacts)
     }
 
     fn has_deferred_destroy(&self, region: &str) -> bool {
@@ -530,6 +609,12 @@ impl<'a> FnCtx<'a> {
 
     fn has_deferred_flip(&self, region: &str) -> bool {
         self.deferred_flips
+            .iter()
+            .any(|frame| frame.contains(region))
+    }
+
+    fn has_deferred_compact(&self, region: &str) -> bool {
+        self.deferred_compacts
             .iter()
             .any(|frame| frame.contains(region))
     }
@@ -548,6 +633,15 @@ impl<'a> FnCtx<'a> {
             top.remove(handle);
         }
         if let Some(top) = self.stale_frame_handles.last_mut() {
+            top.remove(handle);
+        }
+        if let Some(top) = self.compact_handles.last_mut() {
+            top.remove(handle);
+        }
+        if let Some(top) = self.stale_compact_handles.last_mut() {
+            top.remove(handle);
+        }
+        if let Some(top) = self.var_lambda_compacts.last_mut() {
             top.remove(handle);
         }
     }
@@ -731,6 +825,200 @@ impl<'a> FnCtx<'a> {
             }
         }
         BTreeSet::new()
+    }
+
+    fn mark_compact_handles_in_current_scope(&mut self, handle: String, regions: BTreeSet<String>) {
+        if regions.is_empty() {
+            return;
+        }
+        if let Some(top) = self.compact_handles.last_mut() {
+            top.insert(handle.clone(), regions);
+        }
+        if let Some(top_stale) = self.stale_compact_handles.last_mut() {
+            top_stale.remove(&handle);
+        }
+    }
+
+    fn mark_compact_handles_stale_in_current_scope(
+        &mut self,
+        handle: String,
+        regions: BTreeSet<String>,
+    ) {
+        if regions.is_empty() {
+            return;
+        }
+        if let Some(top) = self.compact_handles.last_mut() {
+            top.insert(handle.clone(), regions.clone());
+        }
+        if let Some(top_stale) = self.stale_compact_handles.last_mut() {
+            top_stale.insert(handle, regions);
+        }
+    }
+
+    fn mark_compact_handles_fresh_at_decl_scope(
+        &mut self,
+        handle: &str,
+        regions: BTreeSet<String>,
+    ) {
+        if regions.is_empty() {
+            self.clear_compact_handle_at_decl_scope(handle);
+            return;
+        }
+        let decl_idx = self
+            .scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, scope)| scope.contains_key(handle).then_some(idx));
+        if let Some(idx) = decl_idx {
+            self.compact_handles[idx].insert(handle.to_string(), regions);
+            for stale_scope in self.stale_compact_handles.iter_mut().skip(idx) {
+                stale_scope.remove(handle);
+            }
+        } else {
+            self.mark_compact_handles_in_current_scope(handle.to_string(), regions);
+        }
+    }
+
+    fn mark_compact_handles_stale_at_decl_scope(
+        &mut self,
+        handle: &str,
+        regions: BTreeSet<String>,
+    ) {
+        if regions.is_empty() {
+            return;
+        }
+        let decl_idx = self
+            .scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, scope)| scope.contains_key(handle).then_some(idx));
+        if let Some(idx) = decl_idx {
+            self.compact_handles[idx].insert(handle.to_string(), regions.clone());
+            self.stale_compact_handles[idx].insert(handle.to_string(), regions);
+        } else {
+            self.mark_compact_handles_stale_in_current_scope(handle.to_string(), regions);
+        }
+    }
+
+    fn clear_compact_handle_at_decl_scope(&mut self, handle: &str) {
+        let decl_idx = self
+            .scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, scope)| scope.contains_key(handle).then_some(idx))
+            .unwrap_or(0);
+        for scope in self.compact_handles.iter_mut().skip(decl_idx) {
+            scope.remove(handle);
+        }
+        for scope in self.stale_compact_handles.iter_mut().skip(decl_idx) {
+            scope.remove(handle);
+        }
+    }
+
+    fn compact_region(&mut self, region: &str) {
+        self.invalidate_region(region);
+        for (active, stale) in self
+            .compact_handles
+            .iter()
+            .zip(self.stale_compact_handles.iter_mut())
+        {
+            for (handle, regs) in active {
+                if regs.contains(region) {
+                    stale
+                        .entry(handle.clone())
+                        .or_default()
+                        .insert(region.to_string());
+                }
+            }
+        }
+    }
+
+    fn stale_compact_region_of(&self, handle: &str) -> Option<&str> {
+        for (scope, stale) in self
+            .scopes
+            .iter()
+            .zip(self.stale_compact_handles.iter())
+            .rev()
+        {
+            if let Some(regs) = stale.get(handle) {
+                if let Some(reg) = regs.iter().next() {
+                    return Some(reg.as_str());
+                }
+            }
+            if scope.contains_key(handle) {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn stale_compact_regions_of(&self, handle: &str) -> BTreeSet<String> {
+        for (scope, stale) in self
+            .scopes
+            .iter()
+            .zip(self.stale_compact_handles.iter())
+            .rev()
+        {
+            if let Some(regs) = stale.get(handle) {
+                return regs.clone();
+            }
+            if scope.contains_key(handle) {
+                return BTreeSet::new();
+            }
+        }
+        BTreeSet::new()
+    }
+
+    fn active_compact_regions_of(&self, handle: &str) -> BTreeSet<String> {
+        for (scope, active) in self.scopes.iter().zip(self.compact_handles.iter()).rev() {
+            if let Some(regs) = active.get(handle) {
+                return regs.clone();
+            }
+            if scope.contains_key(handle) {
+                return BTreeSet::new();
+            }
+        }
+        BTreeSet::new()
+    }
+
+    fn lambda_compacts_of(&self, handle: &str) -> BTreeSet<String> {
+        for (scope, lambdas) in self
+            .scopes
+            .iter()
+            .zip(self.var_lambda_compacts.iter())
+            .rev()
+        {
+            if let Some(regs) = lambdas.get(handle) {
+                return regs.clone();
+            }
+            if scope.contains_key(handle) {
+                return BTreeSet::new();
+            }
+        }
+        BTreeSet::new()
+    }
+
+    fn set_lambda_compacts_at_decl_scope(&mut self, handle: &str, regions: BTreeSet<String>) {
+        let decl_idx = self
+            .scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, scope)| scope.contains_key(handle).then_some(idx));
+        if let Some(idx) = decl_idx {
+            if regions.is_empty() {
+                self.var_lambda_compacts[idx].remove(handle);
+            } else {
+                self.var_lambda_compacts[idx].insert(handle.to_string(), regions);
+            }
+        } else if !regions.is_empty() {
+            if let Some(top) = self.var_lambda_compacts.last_mut() {
+                top.insert(handle.to_string(), regions);
+            }
+        }
     }
 }
 
@@ -938,6 +1226,8 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         impl_destroys: BTreeMap::new(),
         fn_flips: BTreeMap::new(),
         impl_flips: BTreeMap::new(),
+        fn_compacts: BTreeMap::new(),
+        impl_compacts: BTreeMap::new(),
     };
     cx.collect_decls();
     cx.check_type_aliases();
@@ -1267,10 +1557,61 @@ impl<'a> Checker<'a> {
         self.frame_regions.contains(region)
     }
 
+    fn is_compactable_region(&self, region: &str) -> bool {
+        !region.is_empty()
+            && !self
+                .regions
+                .get(region)
+                .is_some_and(|info| info.is_monotonic || info.is_frame)
+    }
+
     fn frame_handle_regions_of_ty(&self, ty: &Ty) -> BTreeSet<String> {
         let mut regs = BTreeSet::new();
         collect_frame_handle_regions(ty, &self.frame_regions, &mut regs);
         regs
+    }
+
+    fn compact_handle_regions_of_ty(&self, ty: &Ty) -> BTreeSet<String> {
+        let mut regs = BTreeSet::new();
+        let mut visited_structs = BTreeSet::new();
+        self.collect_compact_handle_regions(ty, &mut visited_structs, &mut regs);
+        regs
+    }
+
+    fn collect_compact_handle_regions(
+        &self,
+        ty: &Ty,
+        visited_structs: &mut BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        match ty {
+            Ty::Id { region }
+            | Ty::ProvenId { region }
+            | Ty::OwnedProto { region, .. }
+            | Ty::Cursor { region } => {
+                if self.is_compactable_region(region) {
+                    out.insert(region.clone());
+                }
+            }
+            Ty::Struct(sname) => {
+                if visited_structs.insert(sname.clone()) {
+                    if let Some(fields) = self.structs.get(sname) {
+                        for fty in fields.values() {
+                            self.collect_compact_handle_regions(fty, visited_structs, out);
+                        }
+                    }
+                    visited_structs.remove(sname);
+                }
+            }
+            Ty::Optional(inner) => {
+                self.collect_compact_handle_regions(inner, visited_structs, out);
+            }
+            Ty::Result { ok, err } => {
+                self.collect_compact_handle_regions(ok, visited_structs, out);
+                self.collect_compact_handle_regions(err, visited_structs, out);
+            }
+            _ => {}
+        }
     }
 
     fn check_no_stored_frame_handle(&mut self, ty: &Ty, location: &str, span: Span) {
@@ -1297,7 +1638,7 @@ impl<'a> Checker<'a> {
         mut expr: ExprId,
         ty: &Ty,
     ) -> BTreeSet<String> {
-        while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(expr) {
             expr = *inner;
         }
         if let Some(captured) = ctx.expr_frame_regions.get(&expr) {
@@ -1362,7 +1703,10 @@ impl<'a> Checker<'a> {
                 return true;
             }
             match self.module.arena.expr(expr) {
-                Expr::Grouped(inner) | Expr::OkVal(Some(inner)) | Expr::ErrVal(inner) => {
+                Expr::Grouped(inner)
+                | Expr::Ref(inner)
+                | Expr::OkVal(Some(inner))
+                | Expr::ErrVal(inner) => {
                     expr = *inner;
                 }
                 Expr::Ident(sym) => {
@@ -1624,6 +1968,7 @@ impl<'a> Checker<'a> {
             Expr::Field { base, .. }
             | Expr::OptionalField { base, .. }
             | Expr::Grouped(base)
+            | Expr::Ref(base)
             | Expr::Unary { rhs: base, .. }
             | Expr::Try(base)
             | Expr::OkVal(Some(base))
@@ -1735,6 +2080,510 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn expr_carried_compact_regions(
+        &self,
+        ctx: &FnCtx<'_>,
+        mut expr: ExprId,
+        ty: &Ty,
+    ) -> BTreeSet<String> {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(expr) {
+            expr = *inner;
+        }
+        if let Some(captured) = ctx.expr_compact_regions.get(&expr) {
+            let mut out = captured.clone();
+            out.extend(self.compact_handle_regions_of_ty(ty));
+            return out;
+        }
+        match self.module.arena.expr(expr) {
+            Expr::NoneLit | Expr::OkVal(None) => BTreeSet::new(),
+            Expr::OkVal(Some(inner)) => {
+                if let Ty::Result { ok, .. } = ty {
+                    self.expr_carried_compact_regions(ctx, *inner, ok)
+                } else {
+                    self.expr_carried_compact_regions(ctx, *inner, ty)
+                }
+            }
+            Expr::ErrVal(inner) => {
+                if let Ty::Result { err, .. } = ty {
+                    self.expr_carried_compact_regions(ctx, *inner, err)
+                } else {
+                    BTreeSet::new()
+                }
+            }
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                let mut out = ctx.active_compact_regions_of(name);
+                if matches!(
+                    ty,
+                    Ty::Id { .. }
+                        | Ty::ProvenId { .. }
+                        | Ty::OwnedProto { .. }
+                        | Ty::Cursor { .. }
+                        | Ty::Struct(_)
+                ) {
+                    out.extend(self.compact_handle_regions_of_ty(ty));
+                }
+                out
+            }
+            Expr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+            } => {
+                let mut out = self.expr_carried_compact_regions(ctx, *lhs, ty);
+                out.extend(self.expr_carried_compact_regions(ctx, *rhs, ty));
+                out
+            }
+            Expr::Switch { arms, .. } => {
+                let mut out = BTreeSet::new();
+                for arm in arms {
+                    out.extend(self.expr_carried_compact_regions(ctx, arm.value, ty));
+                }
+                out
+            }
+            _ => self.compact_handle_regions_of_ty(ty),
+        }
+    }
+
+    fn expr_uses_stale_compact_handle(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> bool {
+        loop {
+            if ctx
+                .expr_stale_compact_regions
+                .get(&expr)
+                .is_some_and(|s| !s.is_empty())
+            {
+                return true;
+            }
+            match self.module.arena.expr(expr) {
+                Expr::Grouped(inner)
+                | Expr::Ref(inner)
+                | Expr::OkVal(Some(inner))
+                | Expr::ErrVal(inner)
+                | Expr::Field { base: inner, .. }
+                | Expr::OptionalField { base: inner, .. } => {
+                    expr = *inner;
+                }
+                Expr::Ident(sym) => {
+                    let name = self.module.arena.text.resolve(*sym);
+                    return ctx.stale_compact_region_of(name).is_some();
+                }
+                Expr::StructLit { fields, .. } => {
+                    return fields
+                        .iter()
+                        .any(|&(_, v)| self.expr_uses_stale_compact_handle(ctx, v));
+                }
+                Expr::Binary {
+                    op: BinaryOp::Coalesce,
+                    lhs,
+                    rhs,
+                } => {
+                    return self.expr_uses_stale_compact_handle(ctx, *lhs)
+                        || self.expr_uses_stale_compact_handle(ctx, *rhs);
+                }
+                Expr::Switch { arms, .. } => {
+                    return arms
+                        .iter()
+                        .any(|a| self.expr_uses_stale_compact_handle(ctx, a.value));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn collect_lambda_captured_compact_regions(
+        &self,
+        ctx: &FnCtx<'_>,
+        params: &[LambdaParam],
+        body: &LambdaBody,
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut shadowed = BTreeSet::new();
+        for lp in params {
+            shadowed.insert(self.module.arena.text.resolve(lp.name).to_string());
+        }
+        let mut active = BTreeSet::new();
+        let mut stale = BTreeSet::new();
+        match body {
+            LambdaBody::Expr(e) => {
+                self.collect_expr_captured_compact_regions(
+                    ctx,
+                    *e,
+                    &mut shadowed,
+                    &mut active,
+                    &mut stale,
+                );
+            }
+            LambdaBody::Block(stmts) => {
+                self.collect_stmts_captured_compact_regions(
+                    ctx,
+                    stmts,
+                    &shadowed,
+                    &mut active,
+                    &mut stale,
+                );
+            }
+        }
+        (active, stale)
+    }
+
+    fn collect_stmts_captured_compact_regions(
+        &self,
+        ctx: &FnCtx<'_>,
+        stmts: &[StmtId],
+        shadowed: &BTreeSet<String>,
+        active: &mut BTreeSet<String>,
+        stale: &mut BTreeSet<String>,
+    ) {
+        let mut inner = shadowed.clone();
+        for &sid in stmts {
+            self.collect_stmt_captured_compact_regions(ctx, sid, &mut inner, active, stale);
+        }
+    }
+
+    fn collect_stmt_captured_compact_regions(
+        &self,
+        ctx: &FnCtx<'_>,
+        sid: StmtId,
+        shadowed: &mut BTreeSet<String>,
+        active: &mut BTreeSet<String>,
+        stale: &mut BTreeSet<String>,
+    ) {
+        match self.module.arena.stmt(sid) {
+            Stmt::VarDecl { name, init, .. } => {
+                self.collect_expr_captured_compact_regions(ctx, *init, shadowed, active, stale);
+                shadowed.insert(self.module.arena.text.resolve(*name).to_string());
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.collect_expr_captured_compact_regions(ctx, *target, shadowed, active, stale);
+                self.collect_expr_captured_compact_regions(ctx, *value, shadowed, active, stale);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                self.collect_expr_captured_compact_regions(ctx, *e, shadowed, active, stale);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let mut cond_shadowed = shadowed.clone();
+                self.collect_expr_captured_compact_regions(
+                    ctx,
+                    *cond,
+                    &mut cond_shadowed,
+                    active,
+                    stale,
+                );
+                self.collect_stmts_captured_compact_regions(
+                    ctx,
+                    then_body,
+                    &cond_shadowed,
+                    active,
+                    stale,
+                );
+                self.collect_stmts_captured_compact_regions(
+                    ctx,
+                    else_body,
+                    &cond_shadowed,
+                    active,
+                    stale,
+                );
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                self.collect_expr_captured_compact_regions(ctx, *init, shadowed, active, stale);
+                let mut body_shadowed = shadowed.clone();
+                body_shadowed.insert(self.module.arena.text.resolve(*var).to_string());
+                self.collect_stmts_captured_compact_regions(
+                    ctx,
+                    body,
+                    &body_shadowed,
+                    active,
+                    stale,
+                );
+                self.collect_stmts_captured_compact_regions(
+                    ctx, else_body, shadowed, active, stale,
+                );
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.collect_expr_captured_compact_regions(
+                    ctx, *scrutinee, shadowed, active, stale,
+                );
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = &arm.pattern {
+                        self.collect_expr_captured_compact_regions(
+                            ctx, *pe, shadowed, active, stale,
+                        );
+                    }
+                    let mut arm_shadowed = shadowed.clone();
+                    if let Some(sym) = arm.pattern.binding() {
+                        arm_shadowed.insert(self.module.arena.text.resolve(sym).to_string());
+                    }
+                    self.collect_stmts_captured_compact_regions(
+                        ctx,
+                        &arm.body,
+                        &arm_shadowed,
+                        active,
+                        stale,
+                    );
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.collect_expr_captured_compact_regions(ctx, *cond, shadowed, active, stale);
+                self.collect_stmts_captured_compact_regions(ctx, body, shadowed, active, stale);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let mut loop_shadowed = shadowed.clone();
+                if let Some(i) = init {
+                    self.collect_stmt_captured_compact_regions(
+                        ctx,
+                        *i,
+                        &mut loop_shadowed,
+                        active,
+                        stale,
+                    );
+                }
+                if let Some(c) = cond {
+                    self.collect_expr_captured_compact_regions(
+                        ctx,
+                        *c,
+                        &mut loop_shadowed,
+                        active,
+                        stale,
+                    );
+                }
+                if let Some(s) = step {
+                    self.collect_stmt_captured_compact_regions(
+                        ctx,
+                        *s,
+                        &mut loop_shadowed,
+                        active,
+                        stale,
+                    );
+                }
+                self.collect_stmts_captured_compact_regions(
+                    ctx,
+                    body,
+                    &loop_shadowed,
+                    active,
+                    stale,
+                );
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                self.collect_expr_captured_compact_regions(ctx, *start, shadowed, active, stale);
+                self.collect_expr_captured_compact_regions(ctx, *end, shadowed, active, stale);
+                let mut loop_shadowed = shadowed.clone();
+                loop_shadowed.insert(self.module.arena.text.resolve(*var).to_string());
+                self.collect_stmts_captured_compact_regions(
+                    ctx,
+                    body,
+                    &loop_shadowed,
+                    active,
+                    stale,
+                );
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                self.collect_expr_captured_compact_regions(
+                    ctx,
+                    *region_expr,
+                    shadowed,
+                    active,
+                    stale,
+                );
+                let mut loop_shadowed = shadowed.clone();
+                loop_shadowed.insert(self.module.arena.text.resolve(*var).to_string());
+                self.collect_stmts_captured_compact_regions(
+                    ctx,
+                    body,
+                    &loop_shadowed,
+                    active,
+                    stale,
+                );
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                self.collect_stmts_captured_compact_regions(ctx, body, shadowed, active, stale);
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+        }
+    }
+
+    fn collect_expr_captured_compact_regions(
+        &self,
+        ctx: &FnCtx<'_>,
+        eid: ExprId,
+        shadowed: &mut BTreeSet<String>,
+        active: &mut BTreeSet<String>,
+        stale: &mut BTreeSet<String>,
+    ) {
+        match self.module.arena.expr(eid) {
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                if !shadowed.contains(name) {
+                    active.extend(ctx.active_compact_regions_of(name));
+                    stale.extend(ctx.stale_compact_regions_of(name));
+                    if let Some(local) = self.lookup(ctx, name) {
+                        if matches!(
+                            local.ty,
+                            Ty::Id { .. }
+                                | Ty::ProvenId { .. }
+                                | Ty::OwnedProto { .. }
+                                | Ty::Cursor { .. }
+                                | Ty::Struct(_)
+                        ) {
+                            active.extend(self.compact_handle_regions_of_ty(&local.ty));
+                        }
+                    }
+                }
+            }
+            Expr::OutVar(sym) => {
+                shadowed.insert(self.module.arena.text.resolve(*sym).to_string());
+            }
+            Expr::Call { callee, args } => {
+                self.collect_expr_captured_compact_regions(ctx, *callee, shadowed, active, stale);
+                for &a in args {
+                    self.collect_expr_captured_compact_regions(ctx, a, shadowed, active, stale);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::Grouped(base)
+            | Expr::Ref(base)
+            | Expr::Unary { rhs: base, .. }
+            | Expr::Try(base)
+            | Expr::OkVal(Some(base))
+            | Expr::ErrVal(base)
+            | Expr::NumericConversion { receiver: base, .. } => {
+                self.collect_expr_captured_compact_regions(ctx, *base, shadowed, active, stale);
+            }
+            Expr::IsPattern {
+                scrutinee, binding, ..
+            } => {
+                self.collect_expr_captured_compact_regions(
+                    ctx, *scrutinee, shadowed, active, stale,
+                );
+                if let Some(b) = binding {
+                    shadowed.insert(self.module.arena.text.resolve(*b).to_string());
+                }
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::BitIndex {
+                base: lhs,
+                bit: rhs,
+            } => {
+                self.collect_expr_captured_compact_regions(ctx, *lhs, shadowed, active, stale);
+                self.collect_expr_captured_compact_regions(ctx, *rhs, shadowed, active, stale);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.collect_expr_captured_compact_regions(ctx, *base, shadowed, active, stale);
+                self.collect_expr_captured_compact_regions(ctx, *hi, shadowed, active, stale);
+                self.collect_expr_captured_compact_regions(ctx, *lo, shadowed, active, stale);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, v) in fields {
+                    self.collect_expr_captured_compact_regions(ctx, v, shadowed, active, stale);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.collect_expr_captured_compact_regions(
+                    ctx, *scrutinee, shadowed, active, stale,
+                );
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = &arm.pattern {
+                        self.collect_expr_captured_compact_regions(
+                            ctx, *pe, shadowed, active, stale,
+                        );
+                    }
+                    let mut arm_shadowed = shadowed.clone();
+                    if let Some(sym) = arm.pattern.binding() {
+                        arm_shadowed.insert(self.module.arena.text.resolve(sym).to_string());
+                    }
+                    self.collect_expr_captured_compact_regions(
+                        ctx,
+                        arm.value,
+                        &mut arm_shadowed,
+                        active,
+                        stale,
+                    );
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(e) = p {
+                        self.collect_expr_captured_compact_regions(
+                            ctx, *e, shadowed, active, stale,
+                        );
+                    }
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.collect_expr_captured_compact_regions(ctx, *source, shadowed, active, stale);
+                for s in stages {
+                    let mut stage_shadowed = shadowed.clone();
+                    stage_shadowed
+                        .insert(self.module.arena.text.resolve(s.lambda_param).to_string());
+                    self.collect_expr_captured_compact_regions(
+                        ctx,
+                        s.lambda_body,
+                        &mut stage_shadowed,
+                        active,
+                        stale,
+                    );
+                }
+            }
+            Expr::Lambda { params, body } => {
+                let mut inner_shadowed = shadowed.clone();
+                for lp in params {
+                    inner_shadowed.insert(self.module.arena.text.resolve(lp.name).to_string());
+                }
+                match body {
+                    LambdaBody::Expr(e) => {
+                        self.collect_expr_captured_compact_regions(
+                            ctx,
+                            *e,
+                            &mut inner_shadowed,
+                            active,
+                            stale,
+                        );
+                    }
+                    LambdaBody::Block(stmts) => {
+                        self.collect_stmts_captured_compact_regions(
+                            ctx,
+                            stmts,
+                            &inner_shadowed,
+                            active,
+                            stale,
+                        );
+                    }
+                }
+            }
+            Expr::IntLit(_)
+            | Expr::FloatLit(_)
+            | Expr::StrLit(_)
+            | Expr::CharLit(_, _)
+            | Expr::BoolLit(_)
+            | Expr::NoneLit
+            | Expr::GenericInst { .. }
+            | Expr::OkVal(None) => {}
+        }
+    }
+
     fn check_out_ref_params_on_exit(&mut self, ctx: &FnCtx<'_>, span: Span) {
         let params = ctx.out_ref_params.clone();
         for pname in params {
@@ -1783,6 +2632,40 @@ impl<'a> Checker<'a> {
                         ),
                         "remove `defer { r.FlipFrame(); }` or write copied data instead of a `[Frame]` handle",
                     );
+                }
+            }
+            if !ctx.reported_out_ref_compact_escape.contains(&pname) {
+                if let Some(reg) = ctx.stale_compact_region_of(&pname) {
+                    let reg = reg.to_string();
+                    self.err_fix(
+                        "DK-E503",
+                        format!(
+                            "`out`/`ref` parameter `{pname}` holds a stale handle to `{reg}` invalidated by `Compact()` on function exit"
+                        ),
+                        span,
+                        format!(
+                            "`{reg}` was compacted before returning, invalidating the handle stored in `{pname}`"
+                        ),
+                        format!(
+                            "assign a fresh handle to `{pname}` after `{reg}.Compact()` or avoid compacting `{reg}` before returning"
+                        ),
+                    );
+                } else {
+                    for reg in ctx.active_compact_regions_of(&pname) {
+                        if ctx.has_deferred_compact(&reg) {
+                            self.err_fix(
+                                "DK-E503",
+                                format!(
+                                    "`out`/`ref` parameter `{pname}` escapes a handle to `{reg}` while an active `defer` block calls `Compact()` on `{reg}`"
+                                ),
+                                span,
+                                format!(
+                                    "the deferred `{reg}.Compact()` invalidates `{pname}` on function exit"
+                                ),
+                                "remove `defer { r.Compact(...); }` or write copied data instead of a handle",
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -2004,6 +2887,7 @@ impl<'a> Checker<'a> {
                 );
             }
             let mut columns = BTreeMap::new();
+            let mut column_type_refs = Vec::new();
             if region.is_variant {
                 columns.insert("Tag".into(), Ty::Enum(format!("{}Tag", region.name)));
                 self.enums.insert(format!("{}Tag", region.name));
@@ -2039,7 +2923,12 @@ impl<'a> Checker<'a> {
                         col.span,
                     );
                 }
-                self.collect_region_member(member, &mut columns, region.span);
+                self.collect_region_member(
+                    member,
+                    &mut columns,
+                    &mut column_type_refs,
+                    region.span,
+                );
             }
             for case in &region.cases {
                 for member in &case.members {
@@ -2073,7 +2962,12 @@ impl<'a> Checker<'a> {
                             col.span,
                         );
                     }
-                    self.collect_region_member(member, &mut columns, case.span);
+                    self.collect_region_member(
+                        member,
+                        &mut columns,
+                        &mut column_type_refs,
+                        case.span,
+                    );
                 }
             }
             let is_monotonic = region.attrs.iter().any(|a| a.name == "Monotonic");
@@ -2140,6 +3034,7 @@ impl<'a> Checker<'a> {
                 region.name.clone(),
                 RegionInfo {
                     columns,
+                    column_type_refs,
                     is_variant: region.is_variant,
                     is_monotonic,
                     is_frame,
@@ -2204,6 +3099,7 @@ impl<'a> Checker<'a> {
 
         self.compute_fn_effects(ScanEffectKind::Destroy);
         self.compute_fn_effects(ScanEffectKind::Flip);
+        self.compute_fn_effects(ScanEffectKind::Compact);
     }
 
     fn compute_fn_effects(&mut self, kind: ScanEffectKind) {
@@ -2221,7 +3117,14 @@ impl<'a> Checker<'a> {
             let mut direct = BTreeSet::new();
             let mut edges = Vec::new();
             if let FnBody::Block(stmts) = &func.body {
-                self.scan_stmts_effects(kind, stmts, &mut var_regions, &mut direct, &mut edges);
+                self.scan_stmts_effects(
+                    kind,
+                    stmts,
+                    &mut var_regions,
+                    None,
+                    &mut direct,
+                    &mut edges,
+                );
             }
             if !direct.is_empty() {
                 effects.insert(key.clone(), direct);
@@ -2241,7 +3144,14 @@ impl<'a> Checker<'a> {
             }
             let mut direct = BTreeSet::new();
             let mut edges = Vec::new();
-            self.scan_stmts_effects(kind, &pipe.steps, &mut var_regions, &mut direct, &mut edges);
+            self.scan_stmts_effects(
+                kind,
+                &pipe.steps,
+                &mut var_regions,
+                None,
+                &mut direct,
+                &mut edges,
+            );
             if !direct.is_empty() {
                 effects.insert(key.clone(), direct);
             }
@@ -2263,7 +3173,14 @@ impl<'a> Checker<'a> {
                 let mut direct = BTreeSet::new();
                 let mut edges = Vec::new();
                 if let FnBody::Block(stmts) = &method.body {
-                    self.scan_stmts_effects(kind, stmts, &mut var_regions, &mut direct, &mut edges);
+                    self.scan_stmts_effects(
+                        kind,
+                        stmts,
+                        &mut var_regions,
+                        None,
+                        &mut direct,
+                        &mut edges,
+                    );
                 }
                 if !direct.is_empty() {
                     effects.insert(key.clone(), direct);
@@ -2309,6 +3226,12 @@ impl<'a> Checker<'a> {
                 (ScanEffectKind::Flip, DestroyFnKey::Impl(target, method)) => {
                     self.impl_flips.insert((target, method), set);
                 }
+                (ScanEffectKind::Compact, DestroyFnKey::Free(name)) => {
+                    self.fn_compacts.insert(name, set);
+                }
+                (ScanEffectKind::Compact, DestroyFnKey::Impl(target, method)) => {
+                    self.impl_compacts.insert((target, method), set);
+                }
             }
         }
     }
@@ -2349,7 +3272,7 @@ impl<'a> Checker<'a> {
         mut expr: ExprId,
         var_regions: &[BTreeMap<String, String>],
     ) -> Option<String> {
-        while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(expr) {
             expr = *inner;
         }
         match self.module.arena.expr(expr) {
@@ -2384,12 +3307,13 @@ impl<'a> Checker<'a> {
         kind: ScanEffectKind,
         stmts: &[StmtId],
         var_regions: &mut Vec<BTreeMap<String, String>>,
+        lambda_compacts: Option<&[BTreeMap<String, BTreeSet<String>>]>,
         direct: &mut BTreeSet<String>,
         edges: &mut Vec<DestroyEdge>,
     ) {
         var_regions.push(BTreeMap::new());
         for &sid in stmts {
-            self.scan_stmt_effects(kind, sid, var_regions, direct, edges);
+            self.scan_stmt_effects(kind, sid, var_regions, lambda_compacts, direct, edges);
         }
         var_regions.pop();
     }
@@ -2399,12 +3323,13 @@ impl<'a> Checker<'a> {
         kind: ScanEffectKind,
         sid: StmtId,
         var_regions: &mut Vec<BTreeMap<String, String>>,
+        lambda_compacts: Option<&[BTreeMap<String, BTreeSet<String>>]>,
         direct: &mut BTreeSet<String>,
         edges: &mut Vec<DestroyEdge>,
     ) {
         match self.module.arena.stmt(sid) {
             Stmt::VarDecl { ty, name, init, .. } => {
-                self.scan_expr_effects(kind, *init, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *init, var_regions, lambda_compacts, direct, edges);
                 let vname = self.module.arena.text.resolve(*name).to_string();
                 let reg = ty
                     .as_ref()
@@ -2417,20 +3342,34 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Assign { target, value, .. } => {
-                self.scan_expr_effects(kind, *target, var_regions, direct, edges);
-                self.scan_expr_effects(kind, *value, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *target, var_regions, lambda_compacts, direct, edges);
+                self.scan_expr_effects(kind, *value, var_regions, lambda_compacts, direct, edges);
             }
             Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
-                self.scan_expr_effects(kind, *e, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *e, var_regions, lambda_compacts, direct, edges);
             }
             Stmt::If {
                 cond,
                 then_body,
                 else_body,
             } => {
-                self.scan_expr_effects(kind, *cond, var_regions, direct, edges);
-                self.scan_stmts_effects(kind, then_body, var_regions, direct, edges);
-                self.scan_stmts_effects(kind, else_body, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *cond, var_regions, lambda_compacts, direct, edges);
+                self.scan_stmts_effects(
+                    kind,
+                    then_body,
+                    var_regions,
+                    lambda_compacts,
+                    direct,
+                    edges,
+                );
+                self.scan_stmts_effects(
+                    kind,
+                    else_body,
+                    var_regions,
+                    lambda_compacts,
+                    direct,
+                    edges,
+                );
             }
             Stmt::With {
                 init,
@@ -2438,22 +3377,50 @@ impl<'a> Checker<'a> {
                 else_body,
                 ..
             } => {
-                self.scan_expr_effects(kind, *init, var_regions, direct, edges);
-                self.scan_stmts_effects(kind, body, var_regions, direct, edges);
-                self.scan_stmts_effects(kind, else_body, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *init, var_regions, lambda_compacts, direct, edges);
+                self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
+                self.scan_stmts_effects(
+                    kind,
+                    else_body,
+                    var_regions,
+                    lambda_compacts,
+                    direct,
+                    edges,
+                );
             }
             Stmt::Switch { scrutinee, arms } => {
-                self.scan_expr_effects(kind, *scrutinee, var_regions, direct, edges);
+                self.scan_expr_effects(
+                    kind,
+                    *scrutinee,
+                    var_regions,
+                    lambda_compacts,
+                    direct,
+                    edges,
+                );
                 for arm in arms {
                     if let SwitchPattern::Expr(pe) = &arm.pattern {
-                        self.scan_expr_effects(kind, *pe, var_regions, direct, edges);
+                        self.scan_expr_effects(
+                            kind,
+                            *pe,
+                            var_regions,
+                            lambda_compacts,
+                            direct,
+                            edges,
+                        );
                     }
-                    self.scan_stmts_effects(kind, &arm.body, var_regions, direct, edges);
+                    self.scan_stmts_effects(
+                        kind,
+                        &arm.body,
+                        var_regions,
+                        lambda_compacts,
+                        direct,
+                        edges,
+                    );
                 }
             }
             Stmt::While { cond, body } => {
-                self.scan_expr_effects(kind, *cond, var_regions, direct, edges);
-                self.scan_stmts_effects(kind, body, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *cond, var_regions, lambda_compacts, direct, edges);
+                self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
             }
             Stmt::For {
                 init,
@@ -2463,32 +3430,39 @@ impl<'a> Checker<'a> {
             } => {
                 var_regions.push(BTreeMap::new());
                 if let Some(i) = init {
-                    self.scan_stmt_effects(kind, *i, var_regions, direct, edges);
+                    self.scan_stmt_effects(kind, *i, var_regions, lambda_compacts, direct, edges);
                 }
                 if let Some(c) = cond {
-                    self.scan_expr_effects(kind, *c, var_regions, direct, edges);
+                    self.scan_expr_effects(kind, *c, var_regions, lambda_compacts, direct, edges);
                 }
                 if let Some(s) = step {
-                    self.scan_stmt_effects(kind, *s, var_regions, direct, edges);
+                    self.scan_stmt_effects(kind, *s, var_regions, lambda_compacts, direct, edges);
                 }
-                self.scan_stmts_effects(kind, body, var_regions, direct, edges);
+                self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
                 var_regions.pop();
             }
             Stmt::ForRange {
                 start, end, body, ..
             } => {
-                self.scan_expr_effects(kind, *start, var_regions, direct, edges);
-                self.scan_expr_effects(kind, *end, var_regions, direct, edges);
-                self.scan_stmts_effects(kind, body, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *start, var_regions, lambda_compacts, direct, edges);
+                self.scan_expr_effects(kind, *end, var_regions, lambda_compacts, direct, edges);
+                self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
             }
             Stmt::Defer { body } | Stmt::Parallel(body) => {
-                self.scan_stmts_effects(kind, body, var_regions, direct, edges);
+                self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
             }
             Stmt::Foreach {
                 region_expr, body, ..
             } => {
-                self.scan_expr_effects(kind, *region_expr, var_regions, direct, edges);
-                self.scan_stmts_effects(kind, body, var_regions, direct, edges);
+                self.scan_expr_effects(
+                    kind,
+                    *region_expr,
+                    var_regions,
+                    lambda_compacts,
+                    direct,
+                    edges,
+                );
+                self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
             }
             Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
@@ -2499,13 +3473,14 @@ impl<'a> Checker<'a> {
         kind: ScanEffectKind,
         eid: ExprId,
         var_regions: &mut Vec<BTreeMap<String, String>>,
+        lambda_compacts: Option<&[BTreeMap<String, BTreeSet<String>>]>,
         direct: &mut BTreeSet<String>,
         edges: &mut Vec<DestroyEdge>,
     ) {
         match self.module.arena.expr(eid) {
             Expr::Call { callee, args } => {
                 for &a in args {
-                    self.scan_expr_effects(kind, a, var_regions, direct, edges);
+                    self.scan_expr_effects(kind, a, var_regions, lambda_compacts, direct, edges);
                 }
                 let mut callee_expr = *callee;
                 while let Expr::Grouped(inner) = self.module.arena.expr(callee_expr) {
@@ -2513,15 +3488,27 @@ impl<'a> Checker<'a> {
                 }
                 match self.module.arena.expr(callee_expr) {
                     Expr::Field { base, field } => {
-                        self.scan_expr_effects(kind, *base, var_regions, direct, edges);
+                        self.scan_expr_effects(
+                            kind,
+                            *base,
+                            var_regions,
+                            lambda_compacts,
+                            direct,
+                            edges,
+                        );
                         let method = self.module.arena.text.resolve(*field);
                         let direct_match = match kind {
-                            ScanEffectKind::Destroy => method == "Destroy",
+                            ScanEffectKind::Destroy => method == "Destroy" || method == "Compact",
                             ScanEffectKind::Flip => method == "FlipFrame",
+                            ScanEffectKind::Compact => method == "Compact",
                         };
                         if let Some(reg) = self.resolve_expr_region(*base, var_regions) {
                             if direct_match {
-                                direct.insert(reg);
+                                if kind != ScanEffectKind::Compact
+                                    || self.is_compactable_region(&reg)
+                                {
+                                    direct.insert(reg);
+                                }
                             } else {
                                 edges.push((
                                     DestroyFnKey::Impl(reg, method.to_string()),
@@ -2549,7 +3536,8 @@ impl<'a> Checker<'a> {
                             }
                             edges.push((DestroyFnKey::Free(fname.to_string()), remap));
                         } else if !is_builtin_fn_name(fname) {
-                            // Opaque closure variable call: fail closed.
+                            // Opaque closure variable call: fail closed for Destroy/Flip,
+                            // and propagate known local-lambda Compact effects.
                             match kind {
                                 ScanEffectKind::Destroy => {
                                     for (rname, info) in &self.regions {
@@ -2582,6 +3570,16 @@ impl<'a> Checker<'a> {
                                         }
                                     }
                                 }
+                                ScanEffectKind::Compact => {
+                                    if let Some(lscopes) = lambda_compacts {
+                                        for lscope in lscopes.iter().rev() {
+                                            if let Some(regs) = lscope.get(fname) {
+                                                direct.extend(regs.iter().cloned());
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2605,12 +3603,20 @@ impl<'a> Checker<'a> {
                             edges.push((DestroyFnKey::Free(fname.to_string()), remap));
                         }
                     }
-                    _ => self.scan_expr_effects(kind, callee_expr, var_regions, direct, edges),
+                    _ => self.scan_expr_effects(
+                        kind,
+                        callee_expr,
+                        var_regions,
+                        lambda_compacts,
+                        direct,
+                        edges,
+                    ),
                 }
             }
             Expr::Field { base, .. }
             | Expr::OptionalField { base, .. }
             | Expr::Grouped(base)
+            | Expr::Ref(base)
             | Expr::Unary { rhs: base, .. }
             | Expr::Try(base)
             | Expr::OkVal(Some(base))
@@ -2619,46 +3625,81 @@ impl<'a> Checker<'a> {
                 scrutinee: base, ..
             }
             | Expr::NumericConversion { receiver: base, .. } => {
-                self.scan_expr_effects(kind, *base, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *base, var_regions, lambda_compacts, direct, edges);
             }
             Expr::Binary { lhs, rhs, .. }
             | Expr::BitIndex {
                 base: lhs,
                 bit: rhs,
             } => {
-                self.scan_expr_effects(kind, *lhs, var_regions, direct, edges);
-                self.scan_expr_effects(kind, *rhs, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *lhs, var_regions, lambda_compacts, direct, edges);
+                self.scan_expr_effects(kind, *rhs, var_regions, lambda_compacts, direct, edges);
             }
             Expr::BitSlice { base, hi, lo } => {
-                self.scan_expr_effects(kind, *base, var_regions, direct, edges);
-                self.scan_expr_effects(kind, *hi, var_regions, direct, edges);
-                self.scan_expr_effects(kind, *lo, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *base, var_regions, lambda_compacts, direct, edges);
+                self.scan_expr_effects(kind, *hi, var_regions, lambda_compacts, direct, edges);
+                self.scan_expr_effects(kind, *lo, var_regions, lambda_compacts, direct, edges);
             }
             Expr::StructLit { fields, .. } => {
                 for &(_, v) in fields {
-                    self.scan_expr_effects(kind, v, var_regions, direct, edges);
+                    self.scan_expr_effects(kind, v, var_regions, lambda_compacts, direct, edges);
                 }
             }
             Expr::Switch { scrutinee, arms } => {
-                self.scan_expr_effects(kind, *scrutinee, var_regions, direct, edges);
+                self.scan_expr_effects(
+                    kind,
+                    *scrutinee,
+                    var_regions,
+                    lambda_compacts,
+                    direct,
+                    edges,
+                );
                 for arm in arms {
                     if let SwitchPattern::Expr(pe) = &arm.pattern {
-                        self.scan_expr_effects(kind, *pe, var_regions, direct, edges);
+                        self.scan_expr_effects(
+                            kind,
+                            *pe,
+                            var_regions,
+                            lambda_compacts,
+                            direct,
+                            edges,
+                        );
                     }
-                    self.scan_expr_effects(kind, arm.value, var_regions, direct, edges);
+                    self.scan_expr_effects(
+                        kind,
+                        arm.value,
+                        var_regions,
+                        lambda_compacts,
+                        direct,
+                        edges,
+                    );
                 }
             }
             Expr::InterpStr(parts) => {
                 for p in parts {
                     if let InterpPart::Expr(e) = p {
-                        self.scan_expr_effects(kind, *e, var_regions, direct, edges);
+                        self.scan_expr_effects(
+                            kind,
+                            *e,
+                            var_regions,
+                            lambda_compacts,
+                            direct,
+                            edges,
+                        );
                     }
                 }
             }
             Expr::Query { source, stages } => {
-                self.scan_expr_effects(kind, *source, var_regions, direct, edges);
+                self.scan_expr_effects(kind, *source, var_regions, lambda_compacts, direct, edges);
                 for s in stages {
-                    self.scan_expr_effects(kind, s.lambda_body, var_regions, direct, edges);
+                    self.scan_expr_effects(
+                        kind,
+                        s.lambda_body,
+                        var_regions,
+                        lambda_compacts,
+                        direct,
+                        edges,
+                    );
                 }
             }
             Expr::Lambda { params, body } => {
@@ -2673,10 +3714,24 @@ impl<'a> Checker<'a> {
                 }
                 match body {
                     LambdaBody::Expr(e) => {
-                        self.scan_expr_effects(kind, *e, var_regions, direct, edges);
+                        self.scan_expr_effects(
+                            kind,
+                            *e,
+                            var_regions,
+                            lambda_compacts,
+                            direct,
+                            edges,
+                        );
                     }
                     LambdaBody::Block(stmts) => {
-                        self.scan_stmts_effects(kind, stmts, var_regions, direct, edges);
+                        self.scan_stmts_effects(
+                            kind,
+                            stmts,
+                            var_regions,
+                            lambda_compacts,
+                            direct,
+                            edges,
+                        );
                     }
                 }
                 var_regions.pop();
@@ -2727,6 +3782,10 @@ impl<'a> Checker<'a> {
                 (ScanEffectKind::Flip, DestroyFnKey::Impl(target, method)) => {
                     self.impl_flips.get(&(target.clone(), method.clone()))
                 }
+                (ScanEffectKind::Compact, DestroyFnKey::Free(name)) => self.fn_compacts.get(name),
+                (ScanEffectKind::Compact, DestroyFnKey::Impl(target, method)) => {
+                    self.impl_compacts.get(&(target.clone(), method.clone()))
+                }
             };
             if let Some(set) = set_opt {
                 for reg in set {
@@ -2746,6 +3805,7 @@ impl<'a> Checker<'a> {
             ScanEffectKind::Destroy,
             stmts,
             &mut var_regions,
+            None,
             &mut direct,
             &mut edges,
         );
@@ -2760,6 +3820,7 @@ impl<'a> Checker<'a> {
             ScanEffectKind::Destroy,
             expr,
             &mut var_regions,
+            None,
             &mut direct,
             &mut edges,
         );
@@ -2774,6 +3835,7 @@ impl<'a> Checker<'a> {
             ScanEffectKind::Destroy,
             stmt,
             &mut var_regions,
+            None,
             &mut direct,
             &mut edges,
         );
@@ -2788,6 +3850,7 @@ impl<'a> Checker<'a> {
             ScanEffectKind::Flip,
             stmts,
             &mut var_regions,
+            None,
             &mut direct,
             &mut edges,
         );
@@ -2802,6 +3865,7 @@ impl<'a> Checker<'a> {
             ScanEffectKind::Flip,
             expr,
             &mut var_regions,
+            None,
             &mut direct,
             &mut edges,
         );
@@ -2816,16 +3880,72 @@ impl<'a> Checker<'a> {
             ScanEffectKind::Flip,
             stmt,
             &mut var_regions,
+            None,
             &mut direct,
             &mut edges,
         );
         self.expand_effect_edges(ScanEffectKind::Flip, direct, &edges)
     }
 
+    fn stmts_compacted_regions(&self, ctx: &FnCtx<'_>, stmts: &[StmtId]) -> BTreeSet<String> {
+        let mut var_regions = Self::var_regions_from_ctx(ctx);
+        let mut direct = BTreeSet::new();
+        let mut edges = Vec::new();
+        self.scan_stmts_effects(
+            ScanEffectKind::Compact,
+            stmts,
+            &mut var_regions,
+            Some(&ctx.var_lambda_compacts),
+            &mut direct,
+            &mut edges,
+        );
+        self.expand_effect_edges(ScanEffectKind::Compact, direct, &edges)
+    }
+
+    fn expr_compacted_regions(&self, ctx: &FnCtx<'_>, expr: ExprId) -> BTreeSet<String> {
+        let mut var_regions = Self::var_regions_from_ctx(ctx);
+        let mut direct = BTreeSet::new();
+        let mut edges = Vec::new();
+        self.scan_expr_effects(
+            ScanEffectKind::Compact,
+            expr,
+            &mut var_regions,
+            Some(&ctx.var_lambda_compacts),
+            &mut direct,
+            &mut edges,
+        );
+        self.expand_effect_edges(ScanEffectKind::Compact, direct, &edges)
+    }
+
+    fn stmt_compacted_regions(&self, ctx: &FnCtx<'_>, stmt: StmtId) -> BTreeSet<String> {
+        let mut var_regions = Self::var_regions_from_ctx(ctx);
+        let mut direct = BTreeSet::new();
+        let mut edges = Vec::new();
+        self.scan_stmt_effects(
+            ScanEffectKind::Compact,
+            stmt,
+            &mut var_regions,
+            Some(&ctx.var_lambda_compacts),
+            &mut direct,
+            &mut edges,
+        );
+        self.expand_effect_edges(ScanEffectKind::Compact, direct, &edges)
+    }
+
+    fn region_has_direct_fk_to(&self, dep_region: &str, target_region: &str) -> bool {
+        self.regions.get(dep_region).is_some_and(|info| {
+            info.column_type_refs.iter().any(|(_, col_ty)| {
+                crate::fk_target_region_of_type(col_ty, &self.module.type_aliases).as_deref()
+                    == Some(target_region)
+            })
+        })
+    }
+
     fn collect_region_member(
         &mut self,
         member: &dekker_front::ast::RegionMember,
         columns: &mut BTreeMap<String, Ty>,
+        column_type_refs: &mut Vec<(String, TypeRef)>,
         span: Span,
     ) {
         match member {
@@ -2833,6 +3953,13 @@ impl<'a> Checker<'a> {
                 if let Some(cols) = self.schemas.get(schema).cloned() {
                     for (n, t) in cols {
                         columns.insert(n, t);
+                    }
+                    if let Some(schema_decl) =
+                        self.module.columns.iter().find(|s| s.name == *schema)
+                    {
+                        for c in &schema_decl.columns {
+                            column_type_refs.push((c.name.clone(), c.ty.clone()));
+                        }
                     }
                 } else if !schema.contains('.') {
                     self.err(
@@ -2844,6 +3971,7 @@ impl<'a> Checker<'a> {
             }
             dekker_front::ast::RegionMember::Column(col) => {
                 columns.insert(col.name.clone(), self.resolve_type(&col.ty));
+                column_type_refs.push((col.name.clone(), col.ty.clone()));
             }
         }
         let _ = span;
@@ -3352,6 +4480,14 @@ impl<'a> Checker<'a> {
             } else {
                 Ty::Region(target)
             };
+            let self_frame_regs = self.frame_handle_regions_of_ty(&self_ty);
+            if !self_frame_regs.is_empty() {
+                ctx.frame_handles[0].insert("self".into(), self_frame_regs);
+            }
+            let self_compact_regs = self.compact_handle_regions_of_ty(&self_ty);
+            if !self_compact_regs.is_empty() {
+                ctx.compact_handles[0].insert("self".into(), self_compact_regs);
+            }
             ctx.scopes[0].insert(
                 "self".into(),
                 Local {
@@ -3405,6 +4541,10 @@ impl<'a> Checker<'a> {
             let fregs = self.frame_handle_regions_of_ty(&ty);
             if !fregs.is_empty() {
                 ctx.frame_handles[0].insert(p.name.clone(), fregs);
+            }
+            let cregs = self.compact_handle_regions_of_ty(&ty);
+            if !cregs.is_empty() {
+                ctx.compact_handles[0].insert(p.name.clone(), cregs);
             }
         }
         ctx.scopes[0].insert(
@@ -3499,6 +4639,8 @@ impl<'a> Checker<'a> {
                 }
                 let init_was_unknown = matches!(init_ty, Ty::Unknown);
                 let init_was_stale = self.expr_uses_stale_frame_handle(ctx, init);
+                let init_was_compact_stale = self.expr_uses_stale_compact_handle(ctx, init);
+                let init_any_stale = init_was_stale || init_was_compact_stale;
                 let bind_ty = declared.unwrap_or(init_ty);
                 if !matches!(bind_ty, Ty::Fn { .. }) && contains_fn_ty(&bind_ty) {
                     self.err(
@@ -3518,9 +4660,28 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let frame_handle_regs = self.expr_carried_frame_regions(ctx, init, &bind_ty);
+                let compact_handle_regs = self.expr_carried_compact_regions(ctx, init, &bind_ty);
+                let mut unwrapped_init_for_lambda = init;
+                while let Expr::Grouped(inner) = self.module.arena.expr(unwrapped_init_for_lambda) {
+                    unwrapped_init_for_lambda = *inner;
+                }
+                let init_lambda_compacts = ctx
+                    .expr_lambda_compacts
+                    .get(&unwrapped_init_for_lambda)
+                    .cloned()
+                    .or_else(|| {
+                        if let Expr::Ident(isym) = self.module.arena.expr(unwrapped_init_for_lambda)
+                        {
+                            let iname = self.module.arena.text.resolve(*isym);
+                            let regs = ctx.lambda_compacts_of(iname);
+                            (!regs.is_empty()).then_some(regs)
+                        } else {
+                            None
+                        }
+                    });
                 let proven_region = match &bind_ty {
                     Ty::ProvenId { region } if !region.is_empty() => {
-                        if !init_was_stale
+                        if !init_any_stale
                             && (self.expr_is_proven_for_region(ctx, init, region)
                                 || init_was_unknown)
                         {
@@ -3530,7 +4691,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                     Ty::Id { region } | Ty::OwnedProto { region, .. } if !region.is_empty() => {
-                        if !init_was_stale && self.expr_is_proven_for_region(ctx, init, region) {
+                        if !init_any_stale && self.expr_is_proven_for_region(ctx, init, region) {
                             Some(region.clone())
                         } else {
                             None
@@ -3538,7 +4699,7 @@ impl<'a> Checker<'a> {
                     }
                     Ty::Optional(inner) => match inner.as_ref() {
                         Ty::ProvenId { region } if !region.is_empty() => {
-                            if !init_was_stale
+                            if !init_any_stale
                                 && (self.expr_opt_payload_is_proven_for_region(ctx, init, region)
                                     || init_was_unknown)
                             {
@@ -3548,7 +4709,7 @@ impl<'a> Checker<'a> {
                             }
                         }
                         Ty::Id { region } | Ty::OwnedProto { region, .. } if !region.is_empty() => {
-                            if !init_was_stale
+                            if !init_any_stale
                                 && self.expr_opt_payload_is_proven_for_region(ctx, init, region)
                             {
                                 Some(region.clone())
@@ -3576,9 +4737,30 @@ impl<'a> Checker<'a> {
                 }
                 if !frame_handle_regs.is_empty() {
                     if init_was_stale {
-                        ctx.mark_frame_handles_stale_in_current_scope(vname, frame_handle_regs);
+                        ctx.mark_frame_handles_stale_in_current_scope(
+                            vname.clone(),
+                            frame_handle_regs,
+                        );
                     } else {
-                        ctx.mark_frame_handles_in_current_scope(vname, frame_handle_regs);
+                        ctx.mark_frame_handles_in_current_scope(vname.clone(), frame_handle_regs);
+                    }
+                }
+                if !compact_handle_regs.is_empty() {
+                    if init_was_compact_stale {
+                        ctx.mark_compact_handles_stale_in_current_scope(
+                            vname.clone(),
+                            compact_handle_regs,
+                        );
+                    } else {
+                        ctx.mark_compact_handles_in_current_scope(
+                            vname.clone(),
+                            compact_handle_regs,
+                        );
+                    }
+                }
+                if let Some(lcompacts) = init_lambda_compacts {
+                    if let Some(top) = ctx.var_lambda_compacts.last_mut() {
+                        top.insert(vname, lcompacts);
                     }
                 }
             }
@@ -3619,6 +4801,7 @@ impl<'a> Checker<'a> {
                 };
                 if let Some((base, bit, idx_span, region, true)) = lvalue_region_proven {
                     let value_flips = self.expr_flipped_regions(ctx, value);
+                    let value_compacts = self.expr_compacted_regions(ctx, value);
                     let value_destroys = self.expr_destroyed_regions(ctx, value);
                     let region_monotonic = self
                         .regions
@@ -3641,6 +4824,25 @@ impl<'a> Checker<'a> {
                             ),
                             format!(
                                 "evaluate the value before flipping `{region}`, or spawn a fresh handle after `FlipFrame()`"
+                            ),
+                        );
+                    } else if self.is_compactable_region(&region)
+                        && (value_compacts.contains(&region)
+                            || self.expr_uses_stale_compact_handle(ctx, bit))
+                    {
+                        let hlabel = expr_label(self.module, bit);
+                        let rlabel = expr_label(self.module, base);
+                        self.err_fix(
+                            "DK-E503",
+                            format!(
+                                "assignment value compacts region `{region}` and invalidates handle `{hlabel}` before write to `{rlabel}[{hlabel}]`"
+                            ),
+                            idx_span,
+                            format!(
+                                "finish writing to `{rlabel}[{hlabel}]` before calling `Compact()` on `{region}`"
+                            ),
+                            format!(
+                                "evaluate the value before compacting `{region}`, or spawn a fresh handle after `Compact()`"
                             ),
                         );
                     } else if (!region_monotonic && value_destroys.contains(&region))
@@ -3710,12 +4912,14 @@ impl<'a> Checker<'a> {
                 }
                 if let Some((_, tname)) = plain_ident_target {
                     let value_stale = self.expr_uses_stale_frame_handle(ctx, value);
+                    let value_compact_stale = self.expr_uses_stale_compact_handle(ctx, value);
+                    let value_any_stale = value_stale || value_compact_stale;
                     let new_proven = match &lty {
                         Ty::Id { region }
                         | Ty::ProvenId { region }
                         | Ty::OwnedProto { region, .. }
                             if !region.is_empty()
-                                && !value_stale
+                                && !value_any_stale
                                 && self.expr_is_proven_for_region(ctx, value, region) =>
                         {
                             Some(region.clone())
@@ -3725,7 +4929,7 @@ impl<'a> Checker<'a> {
                             | Ty::ProvenId { region }
                             | Ty::OwnedProto { region, .. }
                                 if !region.is_empty()
-                                    && !value_stale
+                                    && !value_any_stale
                                     && self.expr_opt_payload_is_proven_for_region(
                                         ctx, value, region,
                                     ) =>
@@ -3741,6 +4945,7 @@ impl<'a> Checker<'a> {
                         ctx.mark_proven_at_decl_scope(&tname, reg);
                     }
                     let assigned_regs = self.expr_carried_frame_regions(ctx, value, &lty);
+                    let assigned_compact_regs = self.expr_carried_compact_regions(ctx, value, &lty);
                     let target_is_out_ref = self
                         .lookup(ctx, &tname)
                         .is_some_and(|l| matches!(l.mode, ParamMode::Out | ParamMode::Ref));
@@ -3779,6 +4984,27 @@ impl<'a> Checker<'a> {
                                 }
                             }
                         }
+                        ctx.reported_out_ref_compact_escape.remove(&tname);
+                        if value_compact_stale {
+                            ctx.reported_out_ref_compact_escape.insert(tname.clone());
+                        } else {
+                            for reg in &assigned_compact_regs {
+                                if ctx.has_deferred_compact(reg) {
+                                    self.err_fix(
+                                        "DK-E503",
+                                        format!(
+                                            "cannot assign handle to `{reg}` to `out`/`ref` parameter `{tname}` while an active `defer` block calls `Compact()` on `{reg}`"
+                                        ),
+                                        value_span,
+                                        format!(
+                                            "remove the deferred `Compact()` on `{reg}` before escaping a handle via `{tname}`, or write copied data instead"
+                                        ),
+                                        "remove `defer { r.Compact(...); }` or write copied data instead of a handle",
+                                    );
+                                    ctx.reported_out_ref_compact_escape.insert(tname.clone());
+                                }
+                            }
+                        }
                     }
                     if !self.frame_handle_regions_of_ty(&lty).is_empty()
                         || !assigned_regs.is_empty()
@@ -3795,6 +5021,29 @@ impl<'a> Checker<'a> {
                         } else {
                             ctx.mark_frame_handles_fresh_at_decl_scope(&tname, assigned_regs);
                         }
+                    }
+                    if !self.compact_handle_regions_of_ty(&lty).is_empty()
+                        || !assigned_compact_regs.is_empty()
+                    {
+                        if value_compact_stale {
+                            let stale_regs = if assigned_compact_regs.is_empty() {
+                                self.compact_handle_regions_of_ty(&lty)
+                            } else {
+                                assigned_compact_regs
+                            };
+                            ctx.mark_compact_handles_stale_at_decl_scope(&tname, stale_regs);
+                        } else if assigned_compact_regs.is_empty() {
+                            ctx.clear_compact_handle_at_decl_scope(&tname);
+                        } else {
+                            ctx.mark_compact_handles_fresh_at_decl_scope(
+                                &tname,
+                                assigned_compact_regs,
+                            );
+                        }
+                    }
+                    let assigned_lambda_compacts = self.arg_lambda_compacts(ctx, value);
+                    if !assigned_lambda_compacts.is_empty() {
+                        ctx.set_lambda_compacts_at_decl_scope(&tname, assigned_lambda_compacts);
                     }
                 }
                 if !matches!(op, AssignOp::Assign) {
@@ -3920,17 +5169,13 @@ impl<'a> Checker<'a> {
                             "if (value != 0) { ... }",
                         );
                     }
-                    let before_if = ctx.proven_handles.clone();
-                    let before_if_frame = ctx.frame_handles.clone();
-                    let before_if_stale = ctx.stale_frame_handles.clone();
+                    let before_if = FlowSnapshot::capture(ctx);
                     ctx.push_scope();
                     for &sid in &then_body {
                         self.check_stmt(ctx, sid);
                     }
                     ctx.pop_scope();
-                    let after_then = ctx.proven_handles.clone();
-                    let after_then_frame = ctx.frame_handles.clone();
-                    let after_then_stale = ctx.stale_frame_handles.clone();
+                    let after_then = FlowSnapshot::capture(ctx);
                     let then_exits =
                         block_returns(&then_body, self.module, &self.comptime_branches);
                     let wire_local = Local {
@@ -3946,18 +5191,14 @@ impl<'a> Checker<'a> {
                             .unwrap()
                             .insert(out_var.clone(), wire_local.clone());
                     }
-                    ctx.proven_handles = before_if.clone();
-                    ctx.frame_handles = before_if_frame.clone();
-                    ctx.stale_frame_handles = before_if_stale.clone();
+                    before_if.restore(ctx);
                     ctx.push_scope();
                     ctx.scopes.last_mut().unwrap().insert(out_var, wire_local);
                     for &sid in &else_body {
                         self.check_stmt(ctx, sid);
                     }
                     ctx.pop_scope();
-                    let after_else = ctx.proven_handles.clone();
-                    let after_else_frame = ctx.frame_handles.clone();
-                    let after_else_stale = ctx.stale_frame_handles.clone();
+                    let after_else = FlowSnapshot::capture(ctx);
                     let else_exits = !else_body.is_empty()
                         && block_returns(&else_body, self.module, &self.comptime_branches);
                     Self::join_if_states(
@@ -3965,12 +5206,6 @@ impl<'a> Checker<'a> {
                         &before_if,
                         &after_then,
                         &after_else,
-                        &before_if_frame,
-                        &after_then_frame,
-                        &after_else_frame,
-                        &before_if_stale,
-                        &after_then_stale,
-                        &after_else_stale,
                         then_exits,
                         else_exits,
                         &[],
@@ -3983,12 +5218,12 @@ impl<'a> Checker<'a> {
                     let cty = self.check_expr(ctx, cond);
                     let mut cond_destroys = self.expr_destroyed_regions(ctx, cond);
                     let cond_flips = self.expr_flipped_regions(ctx, cond);
+                    let cond_compacts = self.expr_compacted_regions(ctx, cond);
                     cond_destroys.extend(cond_flips.iter().cloned());
+                    cond_destroys.extend(cond_compacts.iter().cloned());
                     let cond_mutated = self.expr_reassigned_handles(ctx, cond);
                     let outer_len = ctx.proven_handles.len() - 1;
-                    let before_if = ctx.proven_handles[..outer_len].to_vec();
-                    let before_if_frame = ctx.frame_handles[..outer_len].to_vec();
-                    let before_if_stale = ctx.stale_frame_handles[..outer_len].to_vec();
+                    let before_if = FlowSnapshot::capture_prefix(ctx, outer_len);
                     if !matches!(cty, Ty::Bool | Ty::Unknown) {
                         self.err_fix(
                             "DK-E303",
@@ -3998,7 +5233,7 @@ impl<'a> Checker<'a> {
                             "if (value != 0) { ... }",
                         );
                     }
-                    self.bind_try_get_cursors(ctx, cond, true, &cond_flips);
+                    self.bind_try_get_cursors(ctx, cond, true, &cond_flips, &cond_compacts);
                     self.mark_try_get_proven_handles(
                         ctx,
                         &try_get_then,
@@ -4009,20 +5244,18 @@ impl<'a> Checker<'a> {
                         self.check_stmt(ctx, sid);
                     }
                     let mut survived_then = self.collect_survived_proven(ctx, &try_get_then);
-                    let (then_defers, then_defer_flips) = ctx.pop_scope();
+                    let (then_defers, then_defer_flips, then_defer_compacts) = ctx.pop_scope();
                     survived_then.retain(|(_, reg)| {
-                        !then_defers.contains(reg) && !then_defer_flips.contains(reg)
+                        !then_defers.contains(reg)
+                            && !then_defer_flips.contains(reg)
+                            && !then_defer_compacts.contains(reg)
                     });
-                    let after_then = ctx.proven_handles.clone();
-                    let after_then_frame = ctx.frame_handles.clone();
-                    let after_then_stale = ctx.stale_frame_handles.clone();
+                    let after_then = FlowSnapshot::capture(ctx);
                     let then_exits =
                         block_returns(&then_body, self.module, &self.comptime_branches);
-                    ctx.proven_handles = before_if.clone();
-                    ctx.frame_handles = before_if_frame.clone();
-                    ctx.stale_frame_handles = before_if_stale.clone();
+                    before_if.restore(ctx);
                     ctx.push_scope();
-                    self.bind_try_get_cursors(ctx, cond, false, &cond_flips);
+                    self.bind_try_get_cursors(ctx, cond, false, &cond_flips, &cond_compacts);
                     self.mark_try_get_proven_handles(
                         ctx,
                         &try_get_else,
@@ -4033,13 +5266,13 @@ impl<'a> Checker<'a> {
                         self.check_stmt(ctx, sid);
                     }
                     let mut survived_else = self.collect_survived_proven(ctx, &try_get_else);
-                    let (else_defers, else_defer_flips) = ctx.pop_scope();
+                    let (else_defers, else_defer_flips, else_defer_compacts) = ctx.pop_scope();
                     survived_else.retain(|(_, reg)| {
-                        !else_defers.contains(reg) && !else_defer_flips.contains(reg)
+                        !else_defers.contains(reg)
+                            && !else_defer_flips.contains(reg)
+                            && !else_defer_compacts.contains(reg)
                     });
-                    let after_else = ctx.proven_handles.clone();
-                    let after_else_frame = ctx.frame_handles.clone();
-                    let after_else_stale = ctx.stale_frame_handles.clone();
+                    let after_else = FlowSnapshot::capture(ctx);
                     let else_exits = !else_body.is_empty()
                         && block_returns(&else_body, self.module, &self.comptime_branches);
                     Self::join_if_states(
@@ -4047,12 +5280,6 @@ impl<'a> Checker<'a> {
                         &before_if,
                         &after_then,
                         &after_else,
-                        &before_if_frame,
-                        &after_then_frame,
-                        &after_else_frame,
-                        &before_if_stale,
-                        &after_then_stale,
-                        &after_else_stale,
                         then_exits,
                         else_exits,
                         &survived_then,
@@ -4071,16 +5298,16 @@ impl<'a> Checker<'a> {
                     }
                     let mut cond_destroys = self.expr_destroyed_regions(ctx, cond);
                     let cond_flips = self.expr_flipped_regions(ctx, cond);
+                    let cond_compacts = self.expr_compacted_regions(ctx, cond);
                     cond_destroys.extend(cond_flips.iter().cloned());
+                    cond_destroys.extend(cond_compacts.iter().cloned());
                     let cond_mutated = self.expr_reassigned_handles(ctx, cond);
-                    let before_if = ctx.proven_handles.clone();
-                    let before_if_frame = ctx.frame_handles.clone();
-                    let before_if_stale = ctx.stale_frame_handles.clone();
+                    let before_if = FlowSnapshot::capture(ctx);
                     let try_get_then = extract_try_get_handles(self.module, cond, true);
                     let try_get_else = extract_try_get_handles(self.module, cond, false);
 
                     ctx.push_scope();
-                    self.bind_try_get_cursors(ctx, cond, true, &cond_flips);
+                    self.bind_try_get_cursors(ctx, cond, true, &cond_flips, &cond_compacts);
                     self.mark_try_get_proven_handles(
                         ctx,
                         &try_get_then,
@@ -4091,13 +5318,13 @@ impl<'a> Checker<'a> {
                         self.check_stmt(ctx, sid);
                     }
                     let mut survived_then = self.collect_survived_proven(ctx, &try_get_then);
-                    let (then_defers, then_defer_flips) = ctx.pop_scope();
+                    let (then_defers, then_defer_flips, then_defer_compacts) = ctx.pop_scope();
                     survived_then.retain(|(_, reg)| {
-                        !then_defers.contains(reg) && !then_defer_flips.contains(reg)
+                        !then_defers.contains(reg)
+                            && !then_defer_flips.contains(reg)
+                            && !then_defer_compacts.contains(reg)
                     });
-                    let after_then = ctx.proven_handles.clone();
-                    let after_then_frame = ctx.frame_handles.clone();
-                    let after_then_stale = ctx.stale_frame_handles.clone();
+                    let after_then = FlowSnapshot::capture(ctx);
                     let then_exits =
                         block_returns(&then_body, self.module, &self.comptime_branches);
                     let mut hoisted_try_get_cursor: Option<(String, String)> = None;
@@ -4105,10 +5332,8 @@ impl<'a> Checker<'a> {
                         if then_exits {
                             if let Some(local) = self.lookup(ctx, &region_var) {
                                 if let Ty::Region(region) = local.ty {
-                                    if self.is_frame_region(&region) {
-                                        hoisted_try_get_cursor =
-                                            Some((out_var.clone(), region.clone()));
-                                    }
+                                    hoisted_try_get_cursor =
+                                        Some((out_var.clone(), region.clone()));
                                     ctx.scopes.last_mut().unwrap().insert(
                                         out_var,
                                         Local {
@@ -4124,11 +5349,9 @@ impl<'a> Checker<'a> {
                         }
                     }
 
-                    ctx.proven_handles = before_if.clone();
-                    ctx.frame_handles = before_if_frame.clone();
-                    ctx.stale_frame_handles = before_if_stale.clone();
+                    before_if.restore(ctx);
                     ctx.push_scope();
-                    self.bind_try_get_cursors(ctx, cond, false, &cond_flips);
+                    self.bind_try_get_cursors(ctx, cond, false, &cond_flips, &cond_compacts);
                     self.mark_try_get_proven_handles(
                         ctx,
                         &try_get_else,
@@ -4139,13 +5362,13 @@ impl<'a> Checker<'a> {
                         self.check_stmt(ctx, sid);
                     }
                     let mut survived_else = self.collect_survived_proven(ctx, &try_get_else);
-                    let (else_defers, else_defer_flips) = ctx.pop_scope();
+                    let (else_defers, else_defer_flips, else_defer_compacts) = ctx.pop_scope();
                     survived_else.retain(|(_, reg)| {
-                        !else_defers.contains(reg) && !else_defer_flips.contains(reg)
+                        !else_defers.contains(reg)
+                            && !else_defer_flips.contains(reg)
+                            && !else_defer_compacts.contains(reg)
                     });
-                    let after_else = ctx.proven_handles.clone();
-                    let after_else_frame = ctx.frame_handles.clone();
-                    let after_else_stale = ctx.stale_frame_handles.clone();
+                    let after_else = FlowSnapshot::capture(ctx);
                     let else_exits = !else_body.is_empty()
                         && block_returns(&else_body, self.module, &self.comptime_branches);
                     Self::join_if_states(
@@ -4153,12 +5376,6 @@ impl<'a> Checker<'a> {
                         &before_if,
                         &after_then,
                         &after_else,
-                        &before_if_frame,
-                        &after_then_frame,
-                        &after_else_frame,
-                        &before_if_stale,
-                        &after_then_stale,
-                        &after_else_stale,
                         then_exits,
                         else_exits,
                         &survived_then,
@@ -4166,10 +5383,25 @@ impl<'a> Checker<'a> {
                     );
                     if let Some((out_var, region)) = hoisted_try_get_cursor {
                         let regs = BTreeSet::from([region.clone()]);
-                        if cond_flips.contains(&region) {
-                            ctx.mark_frame_handles_stale_in_current_scope(out_var, regs);
-                        } else {
-                            ctx.mark_frame_handles_in_current_scope(out_var, regs);
+                        if self.is_frame_region(&region) {
+                            if cond_flips.contains(&region) {
+                                ctx.mark_frame_handles_stale_in_current_scope(
+                                    out_var.clone(),
+                                    regs.clone(),
+                                );
+                            } else {
+                                ctx.mark_frame_handles_in_current_scope(
+                                    out_var.clone(),
+                                    regs.clone(),
+                                );
+                            }
+                        }
+                        if self.is_compactable_region(&region) {
+                            if cond_compacts.contains(&region) {
+                                ctx.mark_compact_handles_stale_in_current_scope(out_var, regs);
+                            } else {
+                                ctx.mark_compact_handles_in_current_scope(out_var, regs);
+                            }
                         }
                     }
                 }
@@ -4182,6 +5414,8 @@ impl<'a> Checker<'a> {
             } => {
                 let init_ty = self.check_expr(ctx, init);
                 let init_was_stale = self.expr_uses_stale_frame_handle(ctx, init);
+                let init_was_compact_stale = self.expr_uses_stale_compact_handle(ctx, init);
+                let init_any_stale = init_was_stale || init_was_compact_stale;
                 let inner_ty = match init_ty {
                     Ty::Optional(inner) => *inner,
                     Ty::Unknown => Ty::Unknown,
@@ -4220,14 +5454,12 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let vname = self.module.arena.text.resolve(var).to_string();
-                let before_with = ctx.proven_handles.clone();
-                let before_with_frame = ctx.frame_handles.clone();
-                let before_with_stale = ctx.stale_frame_handles.clone();
+                let before_with = FlowSnapshot::capture(ctx);
 
                 let with_var_proven_region = match &inner_ty {
                     Ty::Id { region } | Ty::ProvenId { region } | Ty::OwnedProto { region, .. }
                         if !region.is_empty()
-                            && !init_was_stale
+                            && !init_any_stale
                             && self.expr_opt_payload_is_proven_for_region(ctx, init, region) =>
                     {
                         Some(region.clone())
@@ -4240,11 +5472,14 @@ impl<'a> Checker<'a> {
                     ctx.mark_proven_in_current_scope(vname.clone(), region);
                 }
                 if let Some((h_name, region)) = &with_proven_handle {
-                    if ctx.stale_frame_region_of(h_name).is_none() {
+                    if ctx.stale_frame_region_of(h_name).is_none()
+                        && ctx.stale_compact_region_of(h_name).is_none()
+                    {
                         ctx.mark_proven_in_current_scope(h_name.clone(), region.clone());
                     }
                 }
                 let with_frame_regs = self.frame_handle_regions_of_ty(&inner_ty);
+                let with_compact_regs = self.compact_handle_regions_of_ty(&inner_ty);
                 ctx.scopes.last_mut().unwrap().insert(
                     vname.clone(),
                     Local {
@@ -4260,9 +5495,22 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .is_some_and(|(h, _)| ctx.stale_frame_region_of(h).is_some());
                     if init_was_stale || arg_stale {
-                        ctx.mark_frame_handles_stale_in_current_scope(vname, with_frame_regs);
+                        ctx.mark_frame_handles_stale_in_current_scope(
+                            vname.clone(),
+                            with_frame_regs,
+                        );
                     } else {
-                        ctx.mark_frame_handles_in_current_scope(vname, with_frame_regs);
+                        ctx.mark_frame_handles_in_current_scope(vname.clone(), with_frame_regs);
+                    }
+                }
+                if !with_compact_regs.is_empty() {
+                    let arg_compact_stale = with_proven_handle
+                        .as_ref()
+                        .is_some_and(|(h, _)| ctx.stale_compact_region_of(h).is_some());
+                    if init_was_compact_stale || arg_compact_stale {
+                        ctx.mark_compact_handles_stale_in_current_scope(vname, with_compact_regs);
+                    } else {
+                        ctx.mark_compact_handles_in_current_scope(vname, with_compact_regs);
                     }
                 }
                 for &s in &body {
@@ -4274,26 +5522,22 @@ impl<'a> Checker<'a> {
                     }
                     _ => Vec::new(),
                 };
-                let (body_defers, body_defer_flips) = ctx.pop_scope();
+                let (body_defers, body_defer_flips, body_defer_compacts) = ctx.pop_scope();
                 survived_body.retain(|(_, reg)| {
-                    !body_defers.contains(reg) && !body_defer_flips.contains(reg)
+                    !body_defers.contains(reg)
+                        && !body_defer_flips.contains(reg)
+                        && !body_defer_compacts.contains(reg)
                 });
-                let after_body = ctx.proven_handles.clone();
-                let after_body_frame = ctx.frame_handles.clone();
-                let after_body_stale = ctx.stale_frame_handles.clone();
+                let after_body = FlowSnapshot::capture(ctx);
                 let body_exits = block_returns(&body, self.module, &self.comptime_branches);
 
-                ctx.proven_handles = before_with.clone();
-                ctx.frame_handles = before_with_frame.clone();
-                ctx.stale_frame_handles = before_with_stale.clone();
+                before_with.restore(ctx);
                 ctx.push_scope();
                 for &s in &else_body {
                     self.check_stmt(ctx, s);
                 }
                 ctx.pop_scope();
-                let after_else = ctx.proven_handles.clone();
-                let after_else_frame = ctx.frame_handles.clone();
-                let after_else_stale = ctx.stale_frame_handles.clone();
+                let after_else = FlowSnapshot::capture(ctx);
                 let else_exits = !else_body.is_empty()
                     && block_returns(&else_body, self.module, &self.comptime_branches);
                 Self::join_if_states(
@@ -4301,12 +5545,6 @@ impl<'a> Checker<'a> {
                     &before_with,
                     &after_body,
                     &after_else,
-                    &before_with_frame,
-                    &after_body_frame,
-                    &after_else_frame,
-                    &before_with_stale,
-                    &after_body_stale,
-                    &after_else_stale,
                     body_exits,
                     else_exits,
                     &survived_body,
@@ -4316,21 +5554,24 @@ impl<'a> Checker<'a> {
             Stmt::Switch { scrutinee, arms } => {
                 let sty = self.check_expr(ctx, scrutinee);
                 let scrutinee_stale = self.expr_uses_stale_frame_handle(ctx, scrutinee);
-                let scrutinee_opt_proven_region =
-                    self.scrutinee_opt_proven_region(ctx, scrutinee, &sty, scrutinee_stale);
+                let scrutinee_compact_stale = self.expr_uses_stale_compact_handle(ctx, scrutinee);
+                let scrutinee_opt_proven_region = self.scrutinee_opt_proven_region(
+                    ctx,
+                    scrutinee,
+                    &sty,
+                    scrutinee_stale || scrutinee_compact_stale,
+                );
                 let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
                 self.check_switch_exhaustiveness_typed(&sty, &patterns, false, span);
                 let guaranteed_exhaustive = self.switch_is_guaranteed_exhaustive(&sty, &patterns);
-                let before_switch = ctx.proven_handles.clone();
-                let before_switch_frame = ctx.frame_handles.clone();
-                let before_switch_stale = ctx.stale_frame_handles.clone();
+                let before_switch = FlowSnapshot::capture(ctx);
                 let mut branch_states: Vec<Vec<BTreeMap<String, String>>> = Vec::new();
                 let mut branch_frames: Vec<Vec<FrameScopeMap>> = Vec::new();
                 let mut branch_stales: Vec<Vec<FrameScopeMap>> = Vec::new();
+                let mut branch_compacts: Vec<Vec<FrameScopeMap>> = Vec::new();
+                let mut branch_compact_stales: Vec<Vec<FrameScopeMap>> = Vec::new();
                 for arm in arms {
-                    ctx.proven_handles = before_switch.clone();
-                    ctx.frame_handles = before_switch_frame.clone();
-                    ctx.stale_frame_handles = before_switch_stale.clone();
+                    before_switch.restore(ctx);
                     ctx.push_scope();
                     self.check_switch_pattern(
                         ctx,
@@ -4338,6 +5579,7 @@ impl<'a> Checker<'a> {
                         &arm.pattern,
                         arm.span,
                         scrutinee_stale,
+                        scrutinee_compact_stale,
                         scrutinee_opt_proven_region.as_deref(),
                     );
                     for &s in &arm.body {
@@ -4348,47 +5590,56 @@ impl<'a> Checker<'a> {
                         branch_states.push(ctx.proven_handles.clone());
                         branch_frames.push(ctx.frame_handles.clone());
                         branch_stales.push(ctx.stale_frame_handles.clone());
+                        branch_compacts.push(ctx.compact_handles.clone());
+                        branch_compact_stales.push(ctx.stale_compact_handles.clone());
                     }
                 }
                 if !guaranteed_exhaustive {
-                    branch_states.push(before_switch.clone());
-                    branch_frames.push(before_switch_frame.clone());
-                    branch_stales.push(before_switch_stale.clone());
+                    branch_states.push(before_switch.proven.clone());
+                    branch_frames.push(before_switch.frame.clone());
+                    branch_stales.push(before_switch.stale.clone());
+                    branch_compacts.push(before_switch.compact.clone());
+                    branch_compact_stales.push(before_switch.compact_stale.clone());
                 }
                 if let Some(joined) = intersect_proven_many(&branch_states) {
                     ctx.proven_handles = joined;
                 } else {
-                    ctx.proven_handles = before_switch;
+                    ctx.proven_handles = before_switch.proven;
                 }
                 if let Some(joined_frame) = union_frame_many(&branch_frames) {
                     ctx.frame_handles = joined_frame;
                 } else {
-                    ctx.frame_handles = before_switch_frame;
+                    ctx.frame_handles = before_switch.frame;
                 }
                 if let Some(joined_stale) = union_frame_many(&branch_stales) {
                     ctx.stale_frame_handles = joined_stale;
                 } else {
-                    ctx.stale_frame_handles = before_switch_stale;
+                    ctx.stale_frame_handles = before_switch.stale;
+                }
+                if let Some(joined_compact) = union_frame_many(&branch_compacts) {
+                    ctx.compact_handles = joined_compact;
+                } else {
+                    ctx.compact_handles = before_switch.compact;
+                }
+                if let Some(joined_compact_stale) = union_frame_many(&branch_compact_stales) {
+                    ctx.stale_compact_handles = joined_compact_stale;
+                } else {
+                    ctx.stale_compact_handles = before_switch.compact_stale;
                 }
             }
             Stmt::While { cond, body } => {
-                let mut before_loop_proven = ctx.proven_handles.clone();
-                let before_loop_frame = ctx.frame_handles.clone();
-                let mut before_loop_stale = ctx.stale_frame_handles.clone();
-                self.apply_cond_exit_effects(
-                    ctx,
-                    cond,
-                    &mut before_loop_proven,
-                    &before_loop_frame,
-                    &mut before_loop_stale,
-                );
+                let mut before_loop = FlowSnapshot::capture(ctx);
+                self.apply_cond_exit_effects(ctx, cond, &mut before_loop);
                 ctx.loop_exits.push(LoopExitState {
                     scope_depth: ctx.scopes.len(),
                     break_proven: None,
                     break_stale: None,
+                    break_compact_stale: None,
                     continue_proven: None,
                     continue_frame: None,
                     continue_stale: None,
+                    continue_compact: None,
+                    continue_compact_stale: None,
                 });
                 self.pre_invalidate_loop(ctx, Some(cond), None, &body);
                 ctx.push_scope();
@@ -4410,31 +5661,33 @@ impl<'a> Checker<'a> {
                 ctx.loop_depth -= 1;
                 ctx.pop_scope();
                 let loop_exit = ctx.loop_exits.pop();
-                let mut after_body_proven = ctx.proven_handles.clone();
-                let mut after_body_frame = ctx.frame_handles.clone();
-                let mut after_body_stale = ctx.stale_frame_handles.clone();
+                let mut after_body = FlowSnapshot::capture(ctx);
                 if let Some(ref le) = loop_exit {
                     if let Some(ref cp) = le.continue_proven {
-                        after_body_proven = intersect_proven_scopes(&after_body_proven, cp);
+                        after_body.proven = intersect_proven_scopes(&after_body.proven, cp);
                     }
                     if let Some(ref cf) = le.continue_frame {
-                        after_body_frame = union_frame_scopes(&after_body_frame, cf);
+                        after_body.frame = union_frame_scopes(&after_body.frame, cf);
                     }
                     if let Some(ref cs) = le.continue_stale {
-                        after_body_stale = union_frame_scopes(&after_body_stale, cs);
+                        after_body.stale = union_frame_scopes(&after_body.stale, cs);
+                    }
+                    if let Some(ref cc) = le.continue_compact {
+                        after_body.compact = union_frame_scopes(&after_body.compact, cc);
+                    }
+                    if let Some(ref ccs) = le.continue_compact_stale {
+                        after_body.compact_stale =
+                            union_frame_scopes(&after_body.compact_stale, ccs);
                     }
                 }
-                self.apply_cond_exit_effects(
-                    ctx,
-                    cond,
-                    &mut after_body_proven,
-                    &after_body_frame,
-                    &mut after_body_stale,
-                );
+                self.apply_cond_exit_effects(ctx, cond, &mut after_body);
                 ctx.proven_handles =
-                    intersect_proven_scopes(&before_loop_proven, &after_body_proven);
-                ctx.frame_handles = union_frame_scopes(&before_loop_frame, &after_body_frame);
-                ctx.stale_frame_handles = union_frame_scopes(&before_loop_stale, &after_body_stale);
+                    intersect_proven_scopes(&before_loop.proven, &after_body.proven);
+                ctx.frame_handles = union_frame_scopes(&before_loop.frame, &after_body.frame);
+                ctx.stale_frame_handles = union_frame_scopes(&before_loop.stale, &after_body.stale);
+                ctx.compact_handles = union_frame_scopes(&before_loop.compact, &after_body.compact);
+                ctx.stale_compact_handles =
+                    union_frame_scopes(&before_loop.compact_stale, &after_body.compact_stale);
                 if let Some(le) = loop_exit {
                     if let Some(bp) = le.break_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &bp);
@@ -4442,6 +5695,10 @@ impl<'a> Checker<'a> {
                     if let Some(bst) = le.break_stale {
                         ctx.stale_frame_handles =
                             union_frame_scopes(&ctx.stale_frame_handles, &bst);
+                    }
+                    if let Some(bcst) = le.break_compact_stale {
+                        ctx.stale_compact_handles =
+                            union_frame_scopes(&ctx.stale_compact_handles, &bcst);
                     }
                 }
             }
@@ -4456,25 +5713,20 @@ impl<'a> Checker<'a> {
                 if let Some(i) = init {
                     self.check_stmt(ctx, i);
                 }
-                let mut before_loop_proven = ctx.proven_handles.clone();
-                let before_loop_frame = ctx.frame_handles.clone();
-                let mut before_loop_stale = ctx.stale_frame_handles.clone();
+                let mut before_loop = FlowSnapshot::capture(ctx);
                 if let Some(c) = cond {
-                    self.apply_cond_exit_effects(
-                        ctx,
-                        c,
-                        &mut before_loop_proven,
-                        &before_loop_frame,
-                        &mut before_loop_stale,
-                    );
+                    self.apply_cond_exit_effects(ctx, c, &mut before_loop);
                 }
                 ctx.loop_exits.push(LoopExitState {
                     scope_depth: ctx.scopes.len(),
                     break_proven: None,
                     break_stale: None,
+                    break_compact_stale: None,
                     continue_proven: None,
                     continue_frame: None,
                     continue_stale: None,
+                    continue_compact: None,
+                    continue_compact_stale: None,
                 });
                 self.pre_invalidate_loop(ctx, cond, step, &body);
                 if let Some(c) = cond {
@@ -4491,27 +5743,29 @@ impl<'a> Checker<'a> {
                     if let Some(ref cs) = le.continue_stale {
                         ctx.stale_frame_handles = union_frame_scopes(&ctx.stale_frame_handles, cs);
                     }
+                    if let Some(ref cc) = le.continue_compact {
+                        ctx.compact_handles = union_frame_scopes(&ctx.compact_handles, cc);
+                    }
+                    if let Some(ref ccs) = le.continue_compact_stale {
+                        ctx.stale_compact_handles =
+                            union_frame_scopes(&ctx.stale_compact_handles, ccs);
+                    }
                 }
                 if let Some(s) = step {
                     self.check_stmt(ctx, s);
                 }
-                let mut after_body_proven = ctx.proven_handles.clone();
-                let after_body_frame = ctx.frame_handles.clone();
-                let mut after_body_stale = ctx.stale_frame_handles.clone();
+                let mut after_body = FlowSnapshot::capture(ctx);
                 if let Some(c) = cond {
-                    self.apply_cond_exit_effects(
-                        ctx,
-                        c,
-                        &mut after_body_proven,
-                        &after_body_frame,
-                        &mut after_body_stale,
-                    );
+                    self.apply_cond_exit_effects(ctx, c, &mut after_body);
                 }
                 let loop_exit = ctx.loop_exits.pop();
                 ctx.proven_handles =
-                    intersect_proven_scopes(&before_loop_proven, &after_body_proven);
-                ctx.frame_handles = union_frame_scopes(&before_loop_frame, &after_body_frame);
-                ctx.stale_frame_handles = union_frame_scopes(&before_loop_stale, &after_body_stale);
+                    intersect_proven_scopes(&before_loop.proven, &after_body.proven);
+                ctx.frame_handles = union_frame_scopes(&before_loop.frame, &after_body.frame);
+                ctx.stale_frame_handles = union_frame_scopes(&before_loop.stale, &after_body.stale);
+                ctx.compact_handles = union_frame_scopes(&before_loop.compact, &after_body.compact);
+                ctx.stale_compact_handles =
+                    union_frame_scopes(&before_loop.compact_stale, &after_body.compact_stale);
                 if let Some(le) = loop_exit {
                     if let Some(bp) = le.break_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &bp);
@@ -4519,6 +5773,10 @@ impl<'a> Checker<'a> {
                     if let Some(bst) = le.break_stale {
                         ctx.stale_frame_handles =
                             union_frame_scopes(&ctx.stale_frame_handles, &bst);
+                    }
+                    if let Some(bcst) = le.break_compact_stale {
+                        ctx.stale_compact_handles =
+                            union_frame_scopes(&ctx.stale_compact_handles, &bcst);
                     }
                 }
                 ctx.pop_scope();
@@ -4533,16 +5791,17 @@ impl<'a> Checker<'a> {
                 let sty = self.check_expr(ctx, start);
                 let ety = self.check_expr(ctx, end);
                 let elem_ty = self.resolve_range_for_type(&sty, start, &ety, end, span);
-                let before_loop_proven = ctx.proven_handles.clone();
-                let before_loop_frame = ctx.frame_handles.clone();
-                let before_loop_stale = ctx.stale_frame_handles.clone();
+                let before_loop = FlowSnapshot::capture(ctx);
                 ctx.loop_exits.push(LoopExitState {
                     scope_depth: ctx.scopes.len(),
                     break_proven: None,
                     break_stale: None,
+                    break_compact_stale: None,
                     continue_proven: None,
                     continue_frame: None,
                     continue_stale: None,
+                    continue_compact: None,
+                    continue_compact_stale: None,
                 });
                 self.pre_invalidate_loop(ctx, None, None, &body);
                 ctx.loop_depth += 1;
@@ -4563,10 +5822,14 @@ impl<'a> Checker<'a> {
                 ctx.loop_depth -= 1;
                 let loop_exit = ctx.loop_exits.pop();
                 ctx.proven_handles =
-                    intersect_proven_scopes(&before_loop_proven, &ctx.proven_handles);
-                ctx.frame_handles = union_frame_scopes(&before_loop_frame, &ctx.frame_handles);
+                    intersect_proven_scopes(&before_loop.proven, &ctx.proven_handles);
+                ctx.frame_handles = union_frame_scopes(&before_loop.frame, &ctx.frame_handles);
                 ctx.stale_frame_handles =
-                    union_frame_scopes(&before_loop_stale, &ctx.stale_frame_handles);
+                    union_frame_scopes(&before_loop.stale, &ctx.stale_frame_handles);
+                ctx.compact_handles =
+                    union_frame_scopes(&before_loop.compact, &ctx.compact_handles);
+                ctx.stale_compact_handles =
+                    union_frame_scopes(&before_loop.compact_stale, &ctx.stale_compact_handles);
                 if let Some(le) = loop_exit {
                     if let Some(cp) = le.continue_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &cp);
@@ -4577,6 +5840,13 @@ impl<'a> Checker<'a> {
                     if let Some(cs) = le.continue_stale {
                         ctx.stale_frame_handles = union_frame_scopes(&ctx.stale_frame_handles, &cs);
                     }
+                    if let Some(cc) = le.continue_compact {
+                        ctx.compact_handles = union_frame_scopes(&ctx.compact_handles, &cc);
+                    }
+                    if let Some(ccs) = le.continue_compact_stale {
+                        ctx.stale_compact_handles =
+                            union_frame_scopes(&ctx.stale_compact_handles, &ccs);
+                    }
                     if let Some(bp) = le.break_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &bp);
                     }
@@ -4584,28 +5854,48 @@ impl<'a> Checker<'a> {
                         ctx.stale_frame_handles =
                             union_frame_scopes(&ctx.stale_frame_handles, &bst);
                     }
+                    if let Some(bcst) = le.break_compact_stale {
+                        ctx.stale_compact_handles =
+                            union_frame_scopes(&ctx.stale_compact_handles, &bcst);
+                    }
                 }
             }
             Stmt::Defer { body } => {
                 let defer_destroys = self.stmts_destroyed_regions(ctx, &body);
                 let defer_flips = self.stmts_flipped_regions(ctx, &body);
-                let saved_proven = ctx.proven_handles.clone();
-                let saved_frame = ctx.frame_handles.clone();
-                let saved_stale = ctx.stale_frame_handles.clone();
+                let defer_compacts = self.stmts_compacted_regions(ctx, &body);
+                let mut defer_used_compact = BTreeSet::new();
+                let mut defer_stale_compact = BTreeSet::new();
+                self.collect_stmts_captured_compact_regions(
+                    ctx,
+                    &body,
+                    &BTreeSet::new(),
+                    &mut defer_used_compact,
+                    &mut defer_stale_compact,
+                );
+                let saved = FlowSnapshot::capture(ctx);
                 let prev_defer = ctx.defer_base_loop_depth;
                 ctx.defer_base_loop_depth = Some(ctx.loop_depth);
                 ctx.push_scope();
                 self.check_stmts(ctx, &body);
                 ctx.pop_scope();
                 ctx.defer_base_loop_depth = prev_defer;
-                ctx.proven_handles = saved_proven;
-                ctx.frame_handles = saved_frame;
-                ctx.stale_frame_handles = saved_stale;
+                saved.restore(ctx);
                 if let Some(top_defers) = ctx.deferred_destroys.last_mut() {
                     top_defers.extend(defer_destroys);
                 }
                 if let Some(top_flips) = ctx.deferred_flips.last_mut() {
                     top_flips.extend(defer_flips);
+                }
+                if let Some(top_compacts) = ctx.deferred_compacts.last_mut() {
+                    top_compacts.extend(defer_compacts);
+                }
+                if let Some(top_uses) = ctx.deferred_compact_uses.last_mut() {
+                    for reg in defer_used_compact {
+                        if !defer_stale_compact.contains(&reg) {
+                            top_uses.entry(reg).or_default().push(span);
+                        }
+                    }
                 }
             }
             Stmt::Break | Stmt::Continue => {
@@ -4632,6 +5922,8 @@ impl<'a> Checker<'a> {
                     let mut jump_proven = ctx.proven_handles.clone();
                     let mut jump_frame = ctx.frame_handles.clone();
                     let mut jump_stale = ctx.stale_frame_handles.clone();
+                    let mut jump_compact = ctx.compact_handles.clone();
+                    let mut jump_compact_stale = ctx.stale_compact_handles.clone();
                     for idx in depth..ctx.scopes.len() {
                         for reg in &ctx.deferred_destroys[idx] {
                             for scope in &mut jump_proven {
@@ -4657,10 +5949,31 @@ impl<'a> Checker<'a> {
                                 }
                             }
                         }
+                        for reg in &ctx.deferred_compacts[idx] {
+                            for scope in &mut jump_proven {
+                                scope.retain(|_, r| r != reg);
+                            }
+                            for (active, stale) in ctx
+                                .compact_handles
+                                .iter()
+                                .zip(jump_compact_stale.iter_mut())
+                            {
+                                for (handle, hregs) in active {
+                                    if hregs.contains(reg) {
+                                        stale
+                                            .entry(handle.clone())
+                                            .or_default()
+                                            .insert(reg.clone());
+                                    }
+                                }
+                            }
+                        }
                     }
                     jump_proven.truncate(depth);
                     jump_frame.truncate(depth);
                     jump_stale.truncate(depth);
+                    jump_compact.truncate(depth);
+                    jump_compact_stale.truncate(depth);
                     if is_break {
                         loop_state.break_proven = Some(match loop_state.break_proven.take() {
                             Some(prev) => intersect_proven_scopes(&prev, &jump_proven),
@@ -4670,6 +5983,11 @@ impl<'a> Checker<'a> {
                             Some(prev) => union_frame_scopes(&prev, &jump_stale),
                             None => jump_stale,
                         });
+                        loop_state.break_compact_stale =
+                            Some(match loop_state.break_compact_stale.take() {
+                                Some(prev) => union_frame_scopes(&prev, &jump_compact_stale),
+                                None => jump_compact_stale,
+                            });
                     } else {
                         loop_state.continue_proven =
                             Some(match loop_state.continue_proven.take() {
@@ -4684,6 +6002,16 @@ impl<'a> Checker<'a> {
                             Some(prev) => union_frame_scopes(&prev, &jump_stale),
                             None => jump_stale,
                         });
+                        loop_state.continue_compact =
+                            Some(match loop_state.continue_compact.take() {
+                                Some(prev) => union_frame_scopes(&prev, &jump_compact),
+                                None => jump_compact,
+                            });
+                        loop_state.continue_compact_stale =
+                            Some(match loop_state.continue_compact_stale.take() {
+                                Some(prev) => union_frame_scopes(&prev, &jump_compact_stale),
+                                None => jump_compact_stale,
+                            });
                     }
                 }
             }
@@ -4714,19 +6042,24 @@ impl<'a> Checker<'a> {
                     }
                 };
                 let body_flips = self.stmts_flipped_regions(ctx, &body);
-                let before_loop_proven = ctx.proven_handles.clone();
-                let before_loop_frame = ctx.frame_handles.clone();
-                let before_loop_stale = ctx.stale_frame_handles.clone();
+                let body_compacts = self.stmts_compacted_regions(ctx, &body);
+                let before_loop = FlowSnapshot::capture(ctx);
                 ctx.loop_exits.push(LoopExitState {
                     scope_depth: ctx.scopes.len(),
                     break_proven: None,
                     break_stale: None,
+                    break_compact_stale: None,
                     continue_proven: None,
                     continue_frame: None,
                     continue_stale: None,
+                    continue_compact: None,
+                    continue_compact_stale: None,
                 });
                 self.pre_invalidate_loop(ctx, None, None, &body);
                 ctx.loop_depth += 1;
+                if !region.is_empty() {
+                    ctx.active_foreach_regions.push(region.clone());
+                }
                 ctx.push_scope();
                 let vname = self.module.arena.text.resolve(var).to_string();
                 let mutable_region = self.region_expr_mutable(ctx, region_expr);
@@ -4745,20 +6078,35 @@ impl<'a> Checker<'a> {
                 if self.is_frame_region(&region) {
                     let regs = BTreeSet::from([region.clone()]);
                     if body_flips.contains(&region) {
-                        ctx.mark_frame_handles_stale_in_current_scope(vname, regs);
+                        ctx.mark_frame_handles_stale_in_current_scope(vname.clone(), regs);
                     } else {
-                        ctx.mark_frame_handles_in_current_scope(vname, regs);
+                        ctx.mark_frame_handles_in_current_scope(vname.clone(), regs);
+                    }
+                }
+                if self.is_compactable_region(&region) {
+                    let regs = BTreeSet::from([region.clone()]);
+                    if body_compacts.contains(&region) {
+                        ctx.mark_compact_handles_stale_in_current_scope(vname, regs);
+                    } else {
+                        ctx.mark_compact_handles_in_current_scope(vname, regs);
                     }
                 }
                 self.check_stmts(ctx, &body);
                 ctx.pop_scope();
+                if !region.is_empty() {
+                    ctx.active_foreach_regions.pop();
+                }
                 ctx.loop_depth -= 1;
                 let loop_exit = ctx.loop_exits.pop();
                 ctx.proven_handles =
-                    intersect_proven_scopes(&before_loop_proven, &ctx.proven_handles);
-                ctx.frame_handles = union_frame_scopes(&before_loop_frame, &ctx.frame_handles);
+                    intersect_proven_scopes(&before_loop.proven, &ctx.proven_handles);
+                ctx.frame_handles = union_frame_scopes(&before_loop.frame, &ctx.frame_handles);
                 ctx.stale_frame_handles =
-                    union_frame_scopes(&before_loop_stale, &ctx.stale_frame_handles);
+                    union_frame_scopes(&before_loop.stale, &ctx.stale_frame_handles);
+                ctx.compact_handles =
+                    union_frame_scopes(&before_loop.compact, &ctx.compact_handles);
+                ctx.stale_compact_handles =
+                    union_frame_scopes(&before_loop.compact_stale, &ctx.stale_compact_handles);
                 if let Some(le) = loop_exit {
                     if let Some(cp) = le.continue_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &cp);
@@ -4769,12 +6117,23 @@ impl<'a> Checker<'a> {
                     if let Some(cs) = le.continue_stale {
                         ctx.stale_frame_handles = union_frame_scopes(&ctx.stale_frame_handles, &cs);
                     }
+                    if let Some(cc) = le.continue_compact {
+                        ctx.compact_handles = union_frame_scopes(&ctx.compact_handles, &cc);
+                    }
+                    if let Some(ccs) = le.continue_compact_stale {
+                        ctx.stale_compact_handles =
+                            union_frame_scopes(&ctx.stale_compact_handles, &ccs);
+                    }
                     if let Some(bp) = le.break_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &bp);
                     }
                     if let Some(bst) = le.break_stale {
                         ctx.stale_frame_handles =
                             union_frame_scopes(&ctx.stale_frame_handles, &bst);
+                    }
+                    if let Some(bcst) = le.break_compact_stale {
+                        ctx.stale_compact_handles =
+                            union_frame_scopes(&ctx.stale_compact_handles, &bcst);
                     }
                 }
             }
@@ -4832,7 +6191,10 @@ impl<'a> Checker<'a> {
                     let mut ret_proven_regions = BTreeSet::new();
                     collect_proven_id_regions(&ctx.ret, &mut ret_proven_regions);
                     for reg in ret_proven_regions {
-                        if ctx.has_deferred_destroy(&reg) {
+                        if ctx.has_deferred_destroy(&reg)
+                            && !ctx.has_deferred_flip(&reg)
+                            && !ctx.has_deferred_compact(&reg)
+                        {
                             self.err_fix(
                                 "DK-E318",
                                 format!(
@@ -4924,6 +6286,45 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
+                let mut ret_compact_regions = BTreeSet::new();
+                match self.module.arena.expr(unwrapped_ret_e) {
+                    Expr::NoneLit | Expr::OkVal(None) => {}
+                    Expr::ErrVal(_) => {
+                        if let Ty::Result { err, .. } = &ety {
+                            ret_compact_regions.extend(self.compact_handle_regions_of_ty(err));
+                        }
+                        if let Ty::Result { err, .. } = &ctx.ret {
+                            ret_compact_regions.extend(self.compact_handle_regions_of_ty(err));
+                        }
+                    }
+                    Expr::OkVal(Some(_)) => {
+                        if let Ty::Result { ok, .. } = &ety {
+                            ret_compact_regions.extend(self.compact_handle_regions_of_ty(ok));
+                        }
+                        if let Ty::Result { ok, .. } = &ctx.ret {
+                            ret_compact_regions.extend(self.compact_handle_regions_of_ty(ok));
+                        }
+                    }
+                    _ => {
+                        ret_compact_regions.extend(self.compact_handle_regions_of_ty(&ety));
+                        ret_compact_regions.extend(self.compact_handle_regions_of_ty(&ctx.ret));
+                    }
+                }
+                for reg in ret_compact_regions {
+                    if ctx.has_deferred_compact(&reg) {
+                        self.err_fix(
+                            "DK-E503",
+                            format!(
+                                "cannot return handle to `{reg}` while an active `defer` block calls `Compact()` on `{reg}`"
+                            ),
+                            self.module.arena.expr_span(e),
+                            format!(
+                                "remove the deferred `Compact()` on `{reg}` before returning a handle to `{reg}`, or return copied data instead"
+                            ),
+                            "remove `defer { r.Compact(...); }` or return copied data instead of a handle",
+                        );
+                    }
+                }
                 if !self.compatible_expr_in_ctx(ctx, &ctx.ret, &ety, e)
                     && !self.return_ok_err_ok(ctx, e, &ety)
                     && !(ctx.in_transition && is_same_proto_region(&ctx.ret, &ety))
@@ -4957,42 +6358,33 @@ impl<'a> Checker<'a> {
     #[allow(clippy::too_many_arguments)]
     fn join_if_states(
         ctx: &mut FnCtx<'_>,
-        before_if: &[BTreeMap<String, String>],
-        after_then: &[BTreeMap<String, String>],
-        after_else: &[BTreeMap<String, String>],
-        before_if_frame: &[FrameScopeMap],
-        after_then_frame: &[FrameScopeMap],
-        after_else_frame: &[FrameScopeMap],
-        before_if_stale: &[FrameScopeMap],
-        after_then_stale: &[FrameScopeMap],
-        after_else_stale: &[FrameScopeMap],
+        before_if: &FlowSnapshot,
+        after_then: &FlowSnapshot,
+        after_else: &FlowSnapshot,
         then_exits: bool,
         else_exits: bool,
         survived_then: &[(String, String)],
         survived_else: &[(String, String)],
     ) {
         if then_exits && !else_exits {
-            ctx.proven_handles = after_else.to_vec();
-            ctx.frame_handles = after_else_frame.to_vec();
-            ctx.stale_frame_handles = after_else_stale.to_vec();
+            after_else.restore(ctx);
             for (hvar, region) in survived_else {
                 ctx.mark_proven_in_current_scope(hvar.clone(), region.clone());
             }
         } else if !then_exits && else_exits {
-            ctx.proven_handles = after_then.to_vec();
-            ctx.frame_handles = after_then_frame.to_vec();
-            ctx.stale_frame_handles = after_then_stale.to_vec();
+            after_then.restore(ctx);
             for (hvar, region) in survived_then {
                 ctx.mark_proven_in_current_scope(hvar.clone(), region.clone());
             }
         } else if then_exits && else_exits {
-            ctx.proven_handles = before_if.to_vec();
-            ctx.frame_handles = before_if_frame.to_vec();
-            ctx.stale_frame_handles = before_if_stale.to_vec();
+            before_if.restore(ctx);
         } else {
-            ctx.proven_handles = intersect_proven_scopes(after_then, after_else);
-            ctx.frame_handles = union_frame_scopes(after_then_frame, after_else_frame);
-            ctx.stale_frame_handles = union_frame_scopes(after_then_stale, after_else_stale);
+            ctx.proven_handles = intersect_proven_scopes(&after_then.proven, &after_else.proven);
+            ctx.frame_handles = union_frame_scopes(&after_then.frame, &after_else.frame);
+            ctx.stale_frame_handles = union_frame_scopes(&after_then.stale, &after_else.stale);
+            ctx.compact_handles = union_frame_scopes(&after_then.compact, &after_else.compact);
+            ctx.stale_compact_handles =
+                union_frame_scopes(&after_then.compact_stale, &after_else.compact_stale);
         }
     }
 
@@ -5027,26 +6419,32 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn apply_cond_exit_effects(
-        &self,
-        ctx: &FnCtx<'_>,
-        cond: ExprId,
-        proven: &mut [BTreeMap<String, String>],
-        frame: &[FrameScopeMap],
-        stale: &mut [FrameScopeMap],
-    ) {
+    fn apply_cond_exit_effects(&self, ctx: &FnCtx<'_>, cond: ExprId, snap: &mut FlowSnapshot) {
         let cond_destroys = self.expr_destroyed_regions(ctx, cond);
         for reg in &cond_destroys {
-            for scope in proven.iter_mut() {
+            for scope in snap.proven.iter_mut() {
                 scope.retain(|_, r| r != reg);
             }
         }
         let cond_flips = self.expr_flipped_regions(ctx, cond);
         for reg in &cond_flips {
-            for scope in proven.iter_mut() {
+            for scope in snap.proven.iter_mut() {
                 scope.retain(|_, r| r != reg);
             }
-            for (active, st) in frame.iter().zip(stale.iter_mut()) {
+            for (active, st) in snap.frame.iter().zip(snap.stale.iter_mut()) {
+                for (handle, hregs) in active {
+                    if hregs.contains(reg) {
+                        st.entry(handle.clone()).or_default().insert(reg.clone());
+                    }
+                }
+            }
+        }
+        let cond_compacts = self.expr_compacted_regions(ctx, cond);
+        for reg in &cond_compacts {
+            for scope in snap.proven.iter_mut() {
+                scope.retain(|_, r| r != reg);
+            }
+            for (active, st) in snap.compact.iter().zip(snap.compact_stale.iter_mut()) {
                 for (handle, hregs) in active {
                     if hregs.contains(reg) {
                         st.entry(handle.clone()).or_default().insert(reg.clone());
@@ -5063,7 +6461,7 @@ impl<'a> Checker<'a> {
                 .rev()
                 .find_map(|(idx, scope)| scope.contains_key(handle).then_some(idx))
                 .unwrap_or(0);
-            for scope in proven.iter_mut().skip(decl_idx) {
+            for scope in snap.proven.iter_mut().skip(decl_idx) {
                 scope.remove(handle);
             }
         }
@@ -5095,6 +6493,16 @@ impl<'a> Checker<'a> {
         }
         for reg in &flipped {
             ctx.flip_frame_region(reg);
+        }
+        let mut compacted = self.stmts_compacted_regions(ctx, body);
+        if let Some(c) = cond {
+            compacted.extend(self.expr_compacted_regions(ctx, c));
+        }
+        if let Some(s) = step {
+            compacted.extend(self.stmt_compacted_regions(ctx, s));
+        }
+        for reg in &compacted {
+            ctx.compact_region(reg);
         }
         let mut var_regions = Self::var_regions_from_ctx(ctx);
         let mut reassigned = BTreeSet::new();
@@ -5142,6 +6550,26 @@ impl<'a> Checker<'a> {
                                     .entry(vname.clone())
                                     .or_default()
                                     .insert(freg);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !compacted.is_empty() {
+            for (scope_idx, scope) in ctx.scopes.iter().enumerate() {
+                for (vname, local) in scope {
+                    if all_written.contains(vname) {
+                        for creg in self.compact_handle_regions_of_ty(&local.ty) {
+                            if compacted.contains(&creg) {
+                                ctx.compact_handles[scope_idx]
+                                    .entry(vname.clone())
+                                    .or_default()
+                                    .insert(creg.clone());
+                                ctx.stale_compact_handles[scope_idx]
+                                    .entry(vname.clone())
+                                    .or_default()
+                                    .insert(creg);
                             }
                         }
                     }
@@ -5491,7 +6919,9 @@ impl<'a> Checker<'a> {
                                     matches!(mode, ParamMode::Ref | ParamMode::Out)
                                 }) {
                                     let mut a = arg;
-                                    while let Expr::Grouped(inner) = self.module.arena.expr(a) {
+                                    while let Expr::Grouped(inner) | Expr::Ref(inner) =
+                                        self.module.arena.expr(a)
+                                    {
                                         a = *inner;
                                     }
                                     if let Expr::Ident(asym) = self.module.arena.expr(a) {
@@ -5527,7 +6957,9 @@ impl<'a> Checker<'a> {
                                         matches!(p.mode, ParamMode::Ref | ParamMode::Out)
                                     }) {
                                         let mut a = arg;
-                                        while let Expr::Grouped(inner) = self.module.arena.expr(a) {
+                                        while let Expr::Grouped(inner) | Expr::Ref(inner) =
+                                            self.module.arena.expr(a)
+                                        {
                                             a = *inner;
                                         }
                                         if let Expr::Ident(asym) = self.module.arena.expr(a) {
@@ -5554,6 +6986,7 @@ impl<'a> Checker<'a> {
             Expr::Field { base, .. }
             | Expr::OptionalField { base, .. }
             | Expr::Grouped(base)
+            | Expr::Ref(base)
             | Expr::Unary { rhs: base, .. }
             | Expr::Try(base)
             | Expr::OkVal(Some(base))
@@ -5720,7 +7153,9 @@ impl<'a> Checker<'a> {
         cond_mutated: &BTreeSet<String>,
     ) {
         for (region_var, handle_var) in pairs {
-            if cond_mutated.contains(handle_var) || ctx.stale_frame_region_of(handle_var).is_some()
+            if cond_mutated.contains(handle_var)
+                || ctx.stale_frame_region_of(handle_var).is_some()
+                || ctx.stale_compact_region_of(handle_var).is_some()
             {
                 continue;
             }
@@ -5874,6 +7309,7 @@ impl<'a> Checker<'a> {
         cond: ExprId,
         in_then: bool,
         cond_flips: &BTreeSet<String>,
+        cond_compacts: &BTreeSet<String>,
     ) {
         if let Some((region_var, out_var, negated)) = extract_try_get(self.module, cond) {
             let bind = if in_then { !negated } else { negated };
@@ -5881,6 +7317,7 @@ impl<'a> Checker<'a> {
                 if let Some(local) = self.lookup(ctx, &region_var) {
                     if let Ty::Region(region) = local.ty {
                         let is_frame = self.is_frame_region(&region);
+                        let is_compactable = self.is_compactable_region(&region);
                         ctx.scopes.last_mut().unwrap().insert(
                             out_var.clone(),
                             Local {
@@ -5894,11 +7331,22 @@ impl<'a> Checker<'a> {
                             },
                         );
                         if is_frame {
-                            let regs = BTreeSet::from([region]);
-                            if cond_flips.contains(regs.iter().next().unwrap()) {
-                                ctx.mark_frame_handles_stale_in_current_scope(out_var, regs);
+                            let regs = BTreeSet::from([region.clone()]);
+                            if cond_flips.contains(&region) {
+                                ctx.mark_frame_handles_stale_in_current_scope(
+                                    out_var.clone(),
+                                    regs,
+                                );
                             } else {
-                                ctx.mark_frame_handles_in_current_scope(out_var, regs);
+                                ctx.mark_frame_handles_in_current_scope(out_var.clone(), regs);
+                            }
+                        }
+                        if is_compactable {
+                            let regs = BTreeSet::from([region.clone()]);
+                            if cond_compacts.contains(&region) {
+                                ctx.mark_compact_handles_stale_in_current_scope(out_var, regs);
+                            } else {
+                                ctx.mark_compact_handles_in_current_scope(out_var, regs);
                             }
                         }
                     }
@@ -6020,6 +7468,21 @@ impl<'a> Checker<'a> {
                                 ),
                                 format!(
                                     "spawn a fresh handle after `FlipFrame()` or finish using `{name}` before calling `FlipFrame()`"
+                                ),
+                            );
+                        } else if let Some(reg) = ctx.stale_compact_region_of(&name) {
+                            let reg = reg.to_string();
+                            self.err_fix(
+                                "DK-E503",
+                                format!(
+                                    "cannot use handle `{name}` to region `{reg}` after `{reg}.Compact()`"
+                                ),
+                                span,
+                                format!(
+                                    "`{name}` holds a handle or cursor to `{reg}` that was invalidated by quiescent compaction (`Compact()`)"
+                                ),
+                                format!(
+                                    "finish using `{name}` before calling `{reg}.Compact(...)`, or spawn/assign a fresh handle after compaction"
                                 ),
                             );
                         }
@@ -6358,6 +7821,7 @@ impl<'a> Checker<'a> {
                             );
                         } else if !self.expr_is_proven_for_region(ctx, bit, &region)
                             && !self.expr_uses_stale_frame_handle(ctx, bit)
+                            && !self.expr_uses_stale_compact_handle(ctx, bit)
                         {
                             let hlabel = expr_label(self.module, bit);
                             let rlabel = expr_label(self.module, base);
@@ -6691,6 +8155,18 @@ impl<'a> Checker<'a> {
                 let _ = name;
                 Ty::Unknown
             }
+            Expr::Ref(inner) => {
+                let inner_ty = self.check_expr_expected(ctx, inner, expected);
+                self.err_fix(
+                    "DK-E303",
+                    "`ref` modifier is only allowed for `ref` parameters or `Compact(ref ...)` arguments"
+                        .into(),
+                    span,
+                    "remove `ref` unless the callee parameter is declared `ref` or you are calling `r.Compact(ref dep)`",
+                    format!("pass `{}` without `ref`", expr_label(self.module, inner)),
+                );
+                inner_ty
+            }
             Expr::IsPattern {
                 scrutinee,
                 kind,
@@ -6698,8 +8174,10 @@ impl<'a> Checker<'a> {
             } => {
                 let sty = self.check_expr(ctx, scrutinee);
                 let scrutinee_stale = self.expr_uses_stale_frame_handle(ctx, scrutinee);
+                let scrutinee_compact_stale = self.expr_uses_stale_compact_handle(ctx, scrutinee);
+                let scrutinee_any_stale = scrutinee_stale || scrutinee_compact_stale;
                 let opt_proven_region = if matches!(kind, PatternKind::Some) {
-                    self.scrutinee_opt_proven_region(ctx, scrutinee, &sty, scrutinee_stale)
+                    self.scrutinee_opt_proven_region(ctx, scrutinee, &sty, scrutinee_any_stale)
                 } else {
                     None
                 };
@@ -6723,11 +8201,12 @@ impl<'a> Checker<'a> {
                     let proven_region = if matches!(kind, PatternKind::Some) {
                         opt_proven_region
                     } else if let Ty::ProvenId { region } = &bty {
-                        (!region.is_empty() && !scrutinee_stale).then(|| region.clone())
+                        (!region.is_empty() && !scrutinee_any_stale).then(|| region.clone())
                     } else {
                         None
                     };
                     let b_frame_regs = self.frame_handle_regions_of_ty(&bty);
+                    let b_compact_regs = self.compact_handle_regions_of_ty(&bty);
                     ctx.scopes.last_mut().unwrap().insert(
                         bname.clone(),
                         Local {
@@ -6744,9 +8223,19 @@ impl<'a> Checker<'a> {
                     }
                     if !b_frame_regs.is_empty() {
                         if scrutinee_stale {
-                            ctx.mark_frame_handles_stale_in_current_scope(bname, b_frame_regs);
+                            ctx.mark_frame_handles_stale_in_current_scope(
+                                bname.clone(),
+                                b_frame_regs,
+                            );
                         } else {
-                            ctx.mark_frame_handles_in_current_scope(bname, b_frame_regs);
+                            ctx.mark_frame_handles_in_current_scope(bname.clone(), b_frame_regs);
+                        }
+                    }
+                    if !b_compact_regs.is_empty() {
+                        if scrutinee_compact_stale {
+                            ctx.mark_compact_handles_stale_in_current_scope(bname, b_compact_regs);
+                        } else {
+                            ctx.mark_compact_handles_in_current_scope(bname, b_compact_regs);
                         }
                     }
                 }
@@ -6781,6 +8270,12 @@ impl<'a> Checker<'a> {
                     );
                     if self.is_frame_region(&region) {
                         ctx.mark_frame_handles_in_current_scope(
+                            pname.clone(),
+                            BTreeSet::from([region.clone()]),
+                        );
+                    }
+                    if self.is_compactable_region(&region) {
+                        ctx.mark_compact_handles_in_current_scope(
                             pname,
                             BTreeSet::from([region.clone()]),
                         );
@@ -6904,10 +8399,24 @@ impl<'a> Checker<'a> {
         if !captured_stale.is_empty() {
             ctx.expr_stale_frame_regions.insert(eid, captured_stale);
         }
+        let (captured_compact_active, captured_compact_stale) =
+            self.collect_lambda_captured_compact_regions(ctx, params, body);
+        if !captured_compact_active.is_empty() {
+            ctx.expr_compact_regions
+                .insert(eid, captured_compact_active);
+        }
+        if !captured_compact_stale.is_empty() {
+            ctx.expr_stale_compact_regions
+                .insert(eid, captured_compact_stale);
+        }
         let mut resolved_params = Vec::with_capacity(params.len());
         let mut seen_params = BTreeSet::new();
         let saved_outer_frame = ctx.frame_handles.clone();
         let saved_outer_stale = ctx.stale_frame_handles.clone();
+        let saved_outer_compact = ctx.compact_handles.clone();
+        let saved_outer_compact_stale = ctx.stale_compact_handles.clone();
+        let saved_deferred_compact_uses = std::mem::take(&mut ctx.deferred_compact_uses);
+        ctx.deferred_compact_uses.push(BTreeMap::new());
         let saved_loop_exits = std::mem::take(&mut ctx.loop_exits);
         let saved_out_ref_params = std::mem::take(&mut ctx.out_ref_params);
         ctx.push_scope();
@@ -6954,6 +8463,7 @@ impl<'a> Checker<'a> {
                     ctx.mark_proven_in_current_scope(pname.clone(), region.to_string());
                 }
                 let p_frame_regs = self.frame_handle_regions_of_ty(&pty);
+                let p_compact_regs = self.compact_handle_regions_of_ty(&pty);
                 ctx.scopes.last_mut().unwrap().insert(
                     pname.clone(),
                     Local {
@@ -6965,7 +8475,10 @@ impl<'a> Checker<'a> {
                     },
                 );
                 if !p_frame_regs.is_empty() {
-                    ctx.mark_frame_handles_in_current_scope(pname, p_frame_regs);
+                    ctx.mark_frame_handles_in_current_scope(pname.clone(), p_frame_regs);
+                }
+                if !p_compact_regs.is_empty() {
+                    ctx.mark_compact_handles_in_current_scope(pname, p_compact_regs);
                 }
             }
             resolved_params.push(pty);
@@ -6984,6 +8497,17 @@ impl<'a> Checker<'a> {
         };
         for reg in lambda_flips {
             ctx.flip_frame_region(&reg);
+        }
+        let lambda_compacts = match body {
+            LambdaBody::Expr(expr_id) => self.expr_compacted_regions(ctx, *expr_id),
+            LambdaBody::Block(stmts) => self.stmts_compacted_regions(ctx, stmts),
+        };
+        if !lambda_compacts.is_empty() {
+            ctx.expr_lambda_compacts
+                .insert(eid, lambda_compacts.clone());
+        }
+        for reg in lambda_compacts {
+            ctx.compact_region(&reg);
         }
 
         let prev_ret = ctx.ret.clone();
@@ -7064,6 +8588,9 @@ impl<'a> Checker<'a> {
         ctx.pop_scope();
         ctx.frame_handles = saved_outer_frame;
         ctx.stale_frame_handles = saved_outer_stale;
+        ctx.compact_handles = saved_outer_compact;
+        ctx.stale_compact_handles = saved_outer_compact_stale;
+        ctx.deferred_compact_uses = saved_deferred_compact_uses;
         ctx.loop_exits = saved_loop_exits;
         ctx.out_ref_params = saved_out_ref_params;
 
@@ -7192,6 +8719,7 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_switch_pattern(
         &mut self,
         ctx: &mut FnCtx<'_>,
@@ -7199,8 +8727,10 @@ impl<'a> Checker<'a> {
         pattern: &SwitchPattern,
         span: Span,
         scrutinee_stale: bool,
+        scrutinee_compact_stale: bool,
         scrutinee_opt_proven_region: Option<&str>,
     ) {
+        let scrutinee_any_stale = scrutinee_stale || scrutinee_compact_stale;
         match pattern {
             SwitchPattern::Default => {}
             SwitchPattern::None => {
@@ -7237,6 +8767,7 @@ impl<'a> Checker<'a> {
                         ctx.mark_proven_in_current_scope(bname.clone(), region.to_string());
                     }
                     let b_frame_regs = self.frame_handle_regions_of_ty(&inner_ty);
+                    let b_compact_regs = self.compact_handle_regions_of_ty(&inner_ty);
                     ctx.scopes.last_mut().unwrap().insert(
                         bname.clone(),
                         Local {
@@ -7249,9 +8780,19 @@ impl<'a> Checker<'a> {
                     );
                     if !b_frame_regs.is_empty() {
                         if scrutinee_stale {
-                            ctx.mark_frame_handles_stale_in_current_scope(bname, b_frame_regs);
+                            ctx.mark_frame_handles_stale_in_current_scope(
+                                bname.clone(),
+                                b_frame_regs,
+                            );
                         } else {
-                            ctx.mark_frame_handles_in_current_scope(bname, b_frame_regs);
+                            ctx.mark_frame_handles_in_current_scope(bname.clone(), b_frame_regs);
+                        }
+                    }
+                    if !b_compact_regs.is_empty() {
+                        if scrutinee_compact_stale {
+                            ctx.mark_compact_handles_stale_in_current_scope(bname, b_compact_regs);
+                        } else {
+                            ctx.mark_compact_handles_in_current_scope(bname, b_compact_regs);
                         }
                     }
                 }
@@ -7283,11 +8824,12 @@ impl<'a> Checker<'a> {
                     }
                     let bname = self.module.arena.text.resolve(*sym).to_string();
                     if let Ty::ProvenId { region } = &ok_ty {
-                        if !region.is_empty() && !scrutinee_stale {
+                        if !region.is_empty() && !scrutinee_any_stale {
                             ctx.mark_proven_in_current_scope(bname.clone(), region.clone());
                         }
                     }
                     let b_frame_regs = self.frame_handle_regions_of_ty(&ok_ty);
+                    let b_compact_regs = self.compact_handle_regions_of_ty(&ok_ty);
                     ctx.scopes.last_mut().unwrap().insert(
                         bname.clone(),
                         Local {
@@ -7300,9 +8842,19 @@ impl<'a> Checker<'a> {
                     );
                     if !b_frame_regs.is_empty() {
                         if scrutinee_stale {
-                            ctx.mark_frame_handles_stale_in_current_scope(bname, b_frame_regs);
+                            ctx.mark_frame_handles_stale_in_current_scope(
+                                bname.clone(),
+                                b_frame_regs,
+                            );
                         } else {
-                            ctx.mark_frame_handles_in_current_scope(bname, b_frame_regs);
+                            ctx.mark_frame_handles_in_current_scope(bname.clone(), b_frame_regs);
+                        }
+                    }
+                    if !b_compact_regs.is_empty() {
+                        if scrutinee_compact_stale {
+                            ctx.mark_compact_handles_stale_in_current_scope(bname, b_compact_regs);
+                        } else {
+                            ctx.mark_compact_handles_in_current_scope(bname, b_compact_regs);
                         }
                     }
                 }
@@ -7326,11 +8878,12 @@ impl<'a> Checker<'a> {
                 if let Some(sym) = binding {
                     let bname = self.module.arena.text.resolve(*sym).to_string();
                     if let Ty::ProvenId { region } = &err_ty {
-                        if !region.is_empty() && !scrutinee_stale {
+                        if !region.is_empty() && !scrutinee_any_stale {
                             ctx.mark_proven_in_current_scope(bname.clone(), region.clone());
                         }
                     }
                     let b_frame_regs = self.frame_handle_regions_of_ty(&err_ty);
+                    let b_compact_regs = self.compact_handle_regions_of_ty(&err_ty);
                     ctx.scopes.last_mut().unwrap().insert(
                         bname.clone(),
                         Local {
@@ -7343,9 +8896,19 @@ impl<'a> Checker<'a> {
                     );
                     if !b_frame_regs.is_empty() {
                         if scrutinee_stale {
-                            ctx.mark_frame_handles_stale_in_current_scope(bname, b_frame_regs);
+                            ctx.mark_frame_handles_stale_in_current_scope(
+                                bname.clone(),
+                                b_frame_regs,
+                            );
                         } else {
-                            ctx.mark_frame_handles_in_current_scope(bname, b_frame_regs);
+                            ctx.mark_frame_handles_in_current_scope(bname.clone(), b_frame_regs);
+                        }
+                    }
+                    if !b_compact_regs.is_empty() {
+                        if scrutinee_compact_stale {
+                            ctx.mark_compact_handles_stale_in_current_scope(bname, b_compact_regs);
+                        } else {
+                            ctx.mark_compact_handles_in_current_scope(bname, b_compact_regs);
                         }
                     }
                 }
@@ -7598,25 +9161,28 @@ impl<'a> Checker<'a> {
 
         let sty = self.check_expr(ctx, scrutinee);
         let scrutinee_stale = self.expr_uses_stale_frame_handle(ctx, scrutinee);
-        let scrutinee_opt_proven_region =
-            self.scrutinee_opt_proven_region(ctx, scrutinee, &sty, scrutinee_stale);
+        let scrutinee_compact_stale = self.expr_uses_stale_compact_handle(ctx, scrutinee);
+        let scrutinee_opt_proven_region = self.scrutinee_opt_proven_region(
+            ctx,
+            scrutinee,
+            &sty,
+            scrutinee_stale || scrutinee_compact_stale,
+        );
         let patterns: Vec<&SwitchPattern> = arms.iter().map(|a| &a.pattern).collect();
         self.check_switch_exhaustiveness_typed(&sty, &patterns, true, span);
 
-        let before_switch = ctx.proven_handles.clone();
-        let before_switch_frame = ctx.frame_handles.clone();
-        let before_switch_stale = ctx.stale_frame_handles.clone();
+        let before_switch = FlowSnapshot::capture(ctx);
         let mut arm_states: Vec<Vec<BTreeMap<String, String>>> = Vec::with_capacity(arms.len());
         let mut arm_frames: Vec<Vec<FrameScopeMap>> = Vec::with_capacity(arms.len());
         let mut arm_stales: Vec<Vec<FrameScopeMap>> = Vec::with_capacity(arms.len());
+        let mut arm_compacts: Vec<Vec<FrameScopeMap>> = Vec::with_capacity(arms.len());
+        let mut arm_compact_stales: Vec<Vec<FrameScopeMap>> = Vec::with_capacity(arms.len());
         let mut unified = expected.cloned().unwrap_or(Ty::Unknown);
         let mut arm_results: Vec<(ExprId, Ty)> = Vec::with_capacity(arms.len());
         let mut all_arms_proven = SwitchArmProven::Unset;
         let mut all_arms_opt_proven = SwitchArmProven::Unset;
         for arm in arms {
-            ctx.proven_handles = before_switch.clone();
-            ctx.frame_handles = before_switch_frame.clone();
-            ctx.stale_frame_handles = before_switch_stale.clone();
+            before_switch.restore(ctx);
             ctx.push_scope();
             self.check_switch_pattern(
                 ctx,
@@ -7624,6 +9190,7 @@ impl<'a> Checker<'a> {
                 &arm.pattern,
                 arm.span,
                 scrutinee_stale,
+                scrutinee_compact_stale,
                 scrutinee_opt_proven_region.as_deref(),
             );
             let hint = if matches!(unified, Ty::Unknown | Ty::IntLit | Ty::FloatLit { .. }) {
@@ -7651,7 +9218,8 @@ impl<'a> Checker<'a> {
                     self.module.arena.expr_span(arm.value),
                 );
             }
-            let arm_stale = self.expr_uses_stale_frame_handle(ctx, arm.value);
+            let arm_stale = self.expr_uses_stale_frame_handle(ctx, arm.value)
+                || self.expr_uses_stale_compact_handle(ctx, arm.value);
             let arm_non_opt = if arm_stale {
                 None
             } else {
@@ -7721,6 +9289,8 @@ impl<'a> Checker<'a> {
             arm_states.push(ctx.proven_handles.clone());
             arm_frames.push(ctx.frame_handles.clone());
             arm_stales.push(ctx.stale_frame_handles.clone());
+            arm_compacts.push(ctx.compact_handles.clone());
+            arm_compact_stales.push(ctx.stale_compact_handles.clone());
             arm_results.push((arm.value, vty));
         }
         if let Some(joined) = intersect_proven_many(&arm_states) {
@@ -7731,6 +9301,12 @@ impl<'a> Checker<'a> {
         }
         if let Some(joined_stale) = union_frame_many(&arm_stales) {
             ctx.stale_frame_handles = joined_stale;
+        }
+        if let Some(joined_compact) = union_frame_many(&arm_compacts) {
+            ctx.compact_handles = joined_compact;
+        }
+        if let Some(joined_compact_stale) = union_frame_many(&arm_compact_stales) {
+            ctx.stale_compact_handles = joined_compact_stale;
         }
         if let SwitchArmProven::Region(reg) = all_arms_proven {
             ctx.proven_exprs.insert(eid, reg);
@@ -7980,19 +9556,92 @@ impl<'a> Checker<'a> {
             let allow_interp_arg0 = matches!(bty, Ty::Arena)
                 && matches!(method.as_str(), "Append" | "AppendStr" | "Format")
                 && args.len() == 1;
+            let is_region_compact = matches!(bty, Ty::Region(_)) && method == "Compact";
+            let impl_sig = match &bty {
+                Ty::Region(target)
+                    if !matches!(
+                        method.as_str(),
+                        "Init"
+                            | "Spawn"
+                            | "TrySpawn"
+                            | "SpawnDefault"
+                            | "TrySpawnDefault"
+                            | "Destroy"
+                            | "FlipFrame"
+                            | "Compact"
+                            | "Get"
+                            | "TryGet"
+                            | "TryGetAt"
+                    ) =>
+                {
+                    self.implement_method_sig(target, &method)
+                }
+                Ty::Struct(target) => self.implement_method_sig(target, &method),
+                _ => None,
+            };
             let checked_args: Vec<(ExprId, Ty)> = args
                 .iter()
                 .enumerate()
                 .map(|(idx, &a)| {
                     // out var is not a value
                     let ty = if !matches!(self.module.arena.expr(a), Expr::OutVar(_)) {
-                        let prev = ctx.allow_interp_expr;
-                        if allow_interp_arg0 && idx == 0 {
-                            ctx.allow_interp_expr = Some(a);
+                        let param_mode = impl_sig
+                            .as_ref()
+                            .and_then(|s| s.params.get(idx))
+                            .map(|(_, _, m)| *m);
+                        if is_region_compact {
+                            let ref_inner = match self.module.arena.expr(a) {
+                                Expr::Ref(inner) => Some(*inner),
+                                _ => None,
+                            };
+                            if let Some(inner) = ref_inner {
+                                let t = self.check_expr(ctx, inner);
+                                self.record_expr_type(a, &t);
+                                t
+                            } else {
+                                self.check_expr(ctx, a)
+                            }
+                        } else if matches!(param_mode, Some(ParamMode::Ref)) {
+                            let ref_inner = match self.module.arena.expr(a) {
+                                Expr::Ref(inner) => Some(*inner),
+                                _ => None,
+                            };
+                            if let Some(inner) = ref_inner {
+                                if !is_lvalue_expr(self.module, inner) {
+                                    self.err_fix(
+                                        "DK-E303",
+                                        "`ref` argument must be a mutable variable or place".into(),
+                                        self.module.arena.expr_span(inner),
+                                        "pass a mutable variable, field, or indexed column by `ref`",
+                                        "bind the value to a local variable first",
+                                    );
+                                }
+                                let t = self.check_expr(ctx, inner);
+                                self.record_expr_type(a, &t);
+                                t
+                            } else {
+                                self.check_expr(ctx, a)
+                            }
+                        } else {
+                            let prev = ctx.allow_interp_expr;
+                            let prev_suppress = ctx.suppress_stale_ident;
+                            if allow_interp_arg0 && idx == 0 {
+                                ctx.allow_interp_expr = Some(a);
+                            }
+                            if matches!(param_mode, Some(ParamMode::Out)) {
+                                let mut u = a;
+                                while let Expr::Grouped(inner) = self.module.arena.expr(u) {
+                                    u = *inner;
+                                }
+                                if matches!(self.module.arena.expr(u), Expr::Ident(_)) {
+                                    ctx.suppress_stale_ident = Some(u);
+                                }
+                            }
+                            let t = self.check_expr(ctx, a);
+                            ctx.allow_interp_expr = prev;
+                            ctx.suppress_stale_ident = prev_suppress;
+                            t
                         }
-                        let t = self.check_expr(ctx, a);
-                        ctx.allow_interp_expr = prev;
-                        t
                     } else {
                         Ty::Unknown
                     };
@@ -8021,6 +9670,21 @@ impl<'a> Checker<'a> {
                                 "invoke `{name}` before calling `{reg}.FlipFrame()`, or create a fresh closure after `FlipFrame()`"
                             ),
                         );
+                    } else if let Some(reg) = ctx.stale_compact_region_of(&name) {
+                        let reg = reg.to_string();
+                        self.err_fix(
+                            "DK-E503",
+                            format!(
+                                "cannot invoke closure `{name}` capturing handle to `{reg}` after `{reg}.Compact()`"
+                            ),
+                            self.module.arena.expr_span(callee),
+                            format!(
+                                "`{name}` captured a handle, cursor, or struct containing a handle to `{reg}` that was invalidated by `Compact()`"
+                            ),
+                            format!(
+                                "invoke `{name}` before calling `{reg}.Compact(...)`, or create a fresh closure after `Compact()`"
+                            ),
+                        );
                     }
                     if ctx.in_parallel {
                         self.err(
@@ -8045,6 +9709,7 @@ impl<'a> Checker<'a> {
                     for (i, &a) in args.iter().enumerate() {
                         let expected_arg = params.get(i);
                         let at = self.check_expr_expected(ctx, a, expected_arg);
+                        self.check_no_compacting_closure_arg(ctx, a, &name);
                         if let Some(exp) = expected_arg {
                             if matches!(exp, Ty::Region(_)) {
                                 self.require_mutable_region(ctx, a, self.module.arena.expr_span(a));
@@ -8086,6 +9751,9 @@ impl<'a> Checker<'a> {
                     for reg in frame_regions_to_flip {
                         ctx.flip_frame_region(&reg);
                     }
+                    for creg in ctx.lambda_compacts_of(&name) {
+                        self.apply_compacted_region(ctx, &creg, &name, span);
+                    }
                     return *ret;
                 }
             }
@@ -8104,11 +9772,29 @@ impl<'a> Checker<'a> {
                         } else {
                             None
                         };
+                        let param_mode = sig.params.get(i).map(|(_, _, mode)| *mode);
+                        if matches!(param_mode, Some(ParamMode::Ref)) {
+                            let ref_inner = match self.module.arena.expr(a) {
+                                Expr::Ref(inner) => Some(*inner),
+                                _ => None,
+                            };
+                            if let Some(inner) = ref_inner {
+                                if !is_lvalue_expr(self.module, inner) {
+                                    self.err_fix(
+                                        "DK-E303",
+                                        "`ref` argument must be a mutable variable or place".into(),
+                                        self.module.arena.expr_span(inner),
+                                        "pass a mutable variable, field, or indexed column by `ref`",
+                                        "bind the value to a local variable first",
+                                    );
+                                }
+                                let t = self.check_expr_expected(ctx, inner, expected_arg);
+                                self.record_expr_type(a, &t);
+                                return t;
+                            }
+                        }
                         let is_out_param = sig.type_params.is_empty()
-                            && sig
-                                .params
-                                .get(i)
-                                .is_some_and(|(_, _, mode)| matches!(mode, ParamMode::Out));
+                            && matches!(param_mode, Some(ParamMode::Out));
                         let prev_suppress = ctx.suppress_stale_ident;
                         if is_out_param {
                             let mut u = a;
@@ -8125,6 +9811,10 @@ impl<'a> Checker<'a> {
                     })
                     .collect();
                 let mut out_frame_refreshes: Vec<(String, BTreeSet<String>)> = Vec::new();
+                let mut out_compact_refreshes: Vec<(String, BTreeSet<String>)> = Vec::new();
+                for &a in args {
+                    self.check_no_compacting_closure_arg(ctx, a, &name);
+                }
                 if sig.type_params.is_empty() && args.len() != sig.params.len() {
                     let expected_args = sig
                         .params
@@ -8183,7 +9873,9 @@ impl<'a> Checker<'a> {
                         }
                         if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
                             let mut unwrapped_arg = a;
-                            while let Expr::Grouped(inner) = self.module.arena.expr(unwrapped_arg) {
+                            while let Expr::Grouped(inner) | Expr::Ref(inner) =
+                                self.module.arena.expr(unwrapped_arg)
+                            {
                                 unwrapped_arg = *inner;
                             }
                             if let Expr::Ident(asym) = self.module.arena.expr(unwrapped_arg) {
@@ -8195,7 +9887,11 @@ impl<'a> Checker<'a> {
                                 if matches!(sig.params[i].2, ParamMode::Out) {
                                     let fregs = self.frame_handle_regions_of_ty(&sig.params[i].1);
                                     if !fregs.is_empty() {
-                                        out_frame_refreshes.push((aname, fregs));
+                                        out_frame_refreshes.push((aname.clone(), fregs));
+                                    }
+                                    let cregs = self.compact_handle_regions_of_ty(&sig.params[i].1);
+                                    if !cregs.is_empty() {
+                                        out_compact_refreshes.push((aname, cregs));
                                     }
                                 }
                             }
@@ -8224,9 +9920,19 @@ impl<'a> Checker<'a> {
                         ctx.flip_frame_region(mapped);
                     }
                 }
+                if let Some(compacted) = self.fn_compacts.get(&name).cloned() {
+                    for creg in compacted {
+                        let mapped = remap.get(&creg).unwrap_or(&creg);
+                        self.apply_compacted_region(ctx, mapped, &name, span);
+                    }
+                }
                 for (aname, fregs) in out_frame_refreshes {
                     ctx.reported_out_ref_escape.remove(&aname);
                     ctx.mark_frame_handles_fresh_at_decl_scope(&aname, fregs);
+                }
+                for (aname, cregs) in out_compact_refreshes {
+                    ctx.reported_out_ref_compact_escape.remove(&aname);
+                    ctx.mark_compact_handles_fresh_at_decl_scope(&aname, cregs);
                 }
                 return sig.ret;
             }
@@ -8293,6 +9999,7 @@ impl<'a> Checker<'a> {
         self.check_expr(ctx, callee);
         for &a in args {
             self.check_expr(ctx, a);
+            self.check_no_compacting_closure_arg(ctx, a, "callee");
         }
         Ty::Unknown
     }
@@ -8543,6 +10250,10 @@ impl<'a> Checker<'a> {
                     ctx.flip_frame_region(region);
                     Ty::Void
                 }
+                "Compact" => {
+                    self.check_region_compact(ctx, region, args, span, base);
+                    Ty::Void
+                }
                 "Get" => {
                     if args.len() != 1 {
                         self.err(
@@ -8581,7 +10292,8 @@ impl<'a> Checker<'a> {
                 "TryGet" | "TryGetAt" => Ty::Bool,
                 other => {
                     if let Some(sig) = self.implement_method_sig(region, other) {
-                        self.check_implement_method_args(ctx, region, other, &sig, args, span);
+                        let (out_frame_refreshes, out_compact_refreshes) =
+                            self.check_implement_method_args(ctx, region, other, &sig, args, span);
                         if let Some(destroyed) = self
                             .impl_destroys
                             .get(&(region.clone(), other.to_string()))
@@ -8599,6 +10311,24 @@ impl<'a> Checker<'a> {
                             for freg in flipped {
                                 ctx.flip_frame_region(&freg);
                             }
+                        }
+                        if let Some(compacted) = self
+                            .impl_compacts
+                            .get(&(region.clone(), other.to_string()))
+                            .cloned()
+                        {
+                            let callee_label = format!("{region}.{other}");
+                            for creg in compacted {
+                                self.apply_compacted_region(ctx, &creg, &callee_label, span);
+                            }
+                        }
+                        for (aname, fregs) in out_frame_refreshes {
+                            ctx.reported_out_ref_escape.remove(&aname);
+                            ctx.mark_frame_handles_fresh_at_decl_scope(&aname, fregs);
+                        }
+                        for (aname, cregs) in out_compact_refreshes {
+                            ctx.reported_out_ref_compact_escape.remove(&aname);
+                            ctx.mark_compact_handles_fresh_at_decl_scope(&aname, cregs);
                         }
                         sig.ret
                     } else {
@@ -8722,7 +10452,8 @@ impl<'a> Checker<'a> {
             },
             Ty::Struct(target) => {
                 if let Some(sig) = self.implement_method_sig(target, method) {
-                    self.check_implement_method_args(ctx, target, method, &sig, args, span);
+                    let (out_frame_refreshes, out_compact_refreshes) =
+                        self.check_implement_method_args(ctx, target, method, &sig, args, span);
                     if let Some(destroyed) = self
                         .impl_destroys
                         .get(&(target.clone(), method.to_string()))
@@ -8740,6 +10471,24 @@ impl<'a> Checker<'a> {
                         for freg in flipped {
                             ctx.flip_frame_region(&freg);
                         }
+                    }
+                    if let Some(compacted) = self
+                        .impl_compacts
+                        .get(&(target.clone(), method.to_string()))
+                        .cloned()
+                    {
+                        let callee_label = format!("{target}.{method}");
+                        for creg in compacted {
+                            self.apply_compacted_region(ctx, &creg, &callee_label, span);
+                        }
+                    }
+                    for (aname, fregs) in out_frame_refreshes {
+                        ctx.reported_out_ref_escape.remove(&aname);
+                        ctx.mark_frame_handles_fresh_at_decl_scope(&aname, fregs);
+                    }
+                    for (aname, cregs) in out_compact_refreshes {
+                        ctx.reported_out_ref_compact_escape.remove(&aname);
+                        ctx.mark_compact_handles_fresh_at_decl_scope(&aname, cregs);
                     }
                     sig.ret
                 } else {
@@ -8775,6 +10524,408 @@ impl<'a> Checker<'a> {
         Some(self.sig_of(&m))
     }
 
+    fn arg_lambda_compacts(&self, ctx: &FnCtx<'_>, mut arg: ExprId) -> BTreeSet<String> {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(arg) {
+            arg = *inner;
+        }
+        if let Some(regs) = ctx.expr_lambda_compacts.get(&arg) {
+            return regs.clone();
+        }
+        if let Expr::Ident(sym) = self.module.arena.expr(arg) {
+            let name = self.module.arena.text.resolve(*sym);
+            return ctx.lambda_compacts_of(name);
+        }
+        BTreeSet::new()
+    }
+
+    fn check_no_compacting_closure_arg(&mut self, ctx: &FnCtx<'_>, arg: ExprId, callee_desc: &str) {
+        let compacted = self.arg_lambda_compacts(ctx, arg);
+        if !compacted.is_empty() {
+            let regions_list = compacted.into_iter().collect::<Vec<_>>().join(", ");
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "closures that invoke `Compact()` (on `{regions_list}`) cannot be passed as opaque `fn(...)` callbacks to `{callee_desc}`"
+                ),
+                self.module.arena.expr_span(arg),
+                "`Compact()` requires static quiescence and cannot be hidden behind an opaque `fn(...)` parameter",
+                "call `Compact()` directly in a concrete function instead of passing a compacting closure as a callback",
+            );
+        }
+    }
+
+    fn check_deferred_compact_uses(&mut self, ctx: &FnCtx<'_>, region: &str, compact_span: Span) {
+        let spans: Vec<Span> = ctx
+            .deferred_compact_uses
+            .iter()
+            .filter_map(|scope| scope.get(region))
+            .flatten()
+            .copied()
+            .collect();
+        for defer_span in spans {
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "cannot compact region `{region}` while an active `defer` block captures a handle to `{region}` (the `defer` will run after compaction)"
+                ),
+                compact_span,
+                format!(
+                    "a `defer` block registered at line {} uses a handle or cursor to `{region}` and will execute after `Compact()`",
+                    defer_span.line.max(1)
+                ),
+                format!(
+                    "finish or remove the `defer` using `{region}` handles before calling `Compact()`, or move `Compact()` into a `defer` registered earlier"
+                ),
+            );
+        }
+    }
+
+    fn apply_compacted_region(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        region: &str,
+        callee_label: &str,
+        span: Span,
+    ) {
+        if ctx.in_parallel {
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "cannot call `{callee_label}` which compacts region `{region}` inside a `parallel` block"
+                ),
+                span,
+                "`Compact()` requires exclusive quiescent access and cannot run inside `parallel`",
+                format!("move `{callee_label}` outside the `parallel` block"),
+            );
+        }
+        if ctx
+            .active_foreach_regions
+            .iter()
+            .any(|r| r.as_str() == region)
+        {
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "cannot call `{callee_label}` which compacts region `{region}` while iterating `{region}` in an enclosing `foreach`"
+                ),
+                span,
+                format!("finish iterating `{region}` before calling `{callee_label}`"),
+                format!("move `{callee_label}` after the `foreach` loop over `{region}`"),
+            );
+        }
+        self.check_deferred_compact_uses(ctx, region, span);
+        ctx.compact_region(region);
+    }
+
+    fn check_region_compact(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        region: &str,
+        args: &[(ExprId, Ty)],
+        span: Span,
+        base: ExprId,
+    ) {
+        if ctx.schema_bounds.contains_key(region) || !self.regions.contains_key(region) {
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "`Compact()` requires a concrete `region` type, not schema-bounded generic `{region}`"
+                ),
+                span,
+                "`Compact()` must statically verify region attributes (`[Monotonic]`/`[Frame]`) and module-wide foreign-key completeness across all concrete dependent regions",
+                format!("call `Compact(...)` on a concrete `region` instead of generic `{region}`"),
+            );
+            return;
+        }
+        if self
+            .regions
+            .get(region)
+            .is_some_and(|info| info.is_monotonic)
+        {
+            self.err_fix(
+                "DK-E306",
+                format!("cannot call `Compact` on `[Monotonic]` region `{region}`"),
+                span,
+                format!(
+                    "`{region}` is marked `[Monotonic]` (append-only) and has no holes or epochs to compact"
+                ),
+                format!(
+                    "remove `Compact(...)` or remove `[Monotonic]` from `region {region}`"
+                ),
+            );
+            return;
+        }
+        if self.regions.get(region).is_some_and(|info| info.is_frame) {
+            self.err_fix(
+                "DK-E319",
+                format!("cannot call `Compact` on `[Frame]` region `{region}`"),
+                span,
+                format!(
+                    "`{region}` is a `[Frame]` region; reset all slots together with `FlipFrame()` instead of `Compact()`"
+                ),
+                "replace `Compact(...)` with `FlipFrame()` at the frame boundary",
+            );
+            return;
+        }
+        self.require_mutable_region(ctx, base, span);
+
+        let mut base_unwrapped = base;
+        while let Expr::Grouped(inner) = self.module.arena.expr(base_unwrapped) {
+            base_unwrapped = *inner;
+        }
+        let recv_var_name = match self.module.arena.expr(base_unwrapped) {
+            Expr::Ident(sym) => Some(self.module.arena.text.resolve(*sym).to_string()),
+            _ => None,
+        };
+        let recv_label = expr_label(self.module, base_unwrapped);
+
+        if ctx.in_parallel {
+            self.err_fix(
+                "DK-E503",
+                format!("cannot call `Compact` on region `{region}` inside a `parallel` block"),
+                span,
+                "`Compact()` requires exclusive quiescent access to the region and all dependent regions",
+                format!("move `{recv_label}.Compact(...)` outside the `parallel` block"),
+            );
+        }
+        if ctx
+            .active_foreach_regions
+            .iter()
+            .any(|r| r.as_str() == region)
+        {
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "cannot call `Compact` on region `{region}` while iterating `{region}` in an enclosing `foreach`"
+                ),
+                span,
+                format!("finish iterating `{region}` before calling `{recv_label}.Compact(...)`"),
+                format!("move `{recv_label}.Compact(...)` after the `foreach` loop"),
+            );
+        }
+
+        let mut passed_dep_regions: BTreeSet<String> = BTreeSet::new();
+        let mut passed_dep_vars: BTreeSet<String> = BTreeSet::new();
+
+        for &(arg_id, ref arg_ty) in args {
+            let arg_span = self.module.arena.expr_span(arg_id);
+            let ref_inner = match self.module.arena.expr(arg_id) {
+                Expr::Ref(inner) => Some(*inner),
+                _ => None,
+            };
+            let inner_id = if let Some(inner) = ref_inner {
+                inner
+            } else {
+                let arg_label = expr_label(self.module, arg_id);
+                self.err_fix(
+                    "DK-E503",
+                    format!(
+                        "dependent region argument `{arg_label}` in `{recv_label}.Compact(...)` must be passed with `ref`"
+                    ),
+                    arg_span,
+                    "`Compact()` mutates foreign-key columns in place and requires explicit `ref` on every dependent region argument",
+                    format!("{recv_label}.Compact(ref {arg_label})"),
+                );
+                arg_id
+            };
+            let mut inner_unwrapped = inner_id;
+            while let Expr::Grouped(inner) = self.module.arena.expr(inner_unwrapped) {
+                inner_unwrapped = *inner;
+            }
+            match arg_ty {
+                Ty::Region(dep_region) => {
+                    let dep_sym = match self.module.arena.expr(inner_unwrapped) {
+                        Expr::Ident(sym) => Some(*sym),
+                        _ => None,
+                    };
+                    let Some(dep_sym) = dep_sym else {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "argument of `{region}.Compact(...)` must be a mutable region variable passed by `ref`"
+                            ),
+                            arg_span,
+                            "pass a local or parameter region variable by `ref`",
+                            format!("{recv_label}.Compact(ref dep)"),
+                        );
+                        continue;
+                    };
+                    let dep_var = self.module.arena.text.resolve(dep_sym).to_string();
+                    self.require_mutable_region(ctx, inner_unwrapped, arg_span);
+                    if recv_var_name.as_deref() == Some(dep_var.as_str()) {
+                        self.err_fix(
+                            "DK-E503",
+                            format!(
+                                "cannot pass receiver `{dep_var}` to `{recv_label}.Compact(...)`; self-referential `Id<{region}>` columns on `{region}` are remapped automatically"
+                            ),
+                            arg_span,
+                            format!(
+                                "remove `ref {dep_var}` from `{recv_label}.Compact(...)` — self-FK columns are remapped without passing `{dep_var}`"
+                            ),
+                            format!("{recv_label}.Compact()"),
+                        );
+                        continue;
+                    }
+                    if !passed_dep_vars.insert(dep_var.clone()) {
+                        self.err_fix(
+                            "DK-E503",
+                            format!(
+                                "duplicate dependent region argument `ref {dep_var}` in `{recv_label}.Compact(...)`"
+                            ),
+                            arg_span,
+                            "each dependent region variable must be passed at most once",
+                            format!("remove the duplicate `ref {dep_var}` argument"),
+                        );
+                        continue;
+                    }
+                    passed_dep_regions.insert(dep_region.clone());
+                    if !self.region_has_direct_fk_to(dep_region, region) {
+                        self.err_fix(
+                            "DK-E503",
+                            format!(
+                                "region `{dep_region}` has no `Id<{region}>` foreign-key columns targeting `{region}` and cannot be passed to `{recv_label}.Compact(...)`"
+                            ),
+                            arg_span,
+                            format!(
+                                "only pass dependent regions that declare at least one `Id<{region}>` or `Id<{region}>?` column"
+                            ),
+                            format!("remove `ref {dep_var}` from `{recv_label}.Compact(...)`"),
+                        );
+                    }
+                    if ctx
+                        .active_foreach_regions
+                        .iter()
+                        .any(|r| r.as_str() == dep_region.as_str())
+                    {
+                        self.err_fix(
+                            "DK-E503",
+                            format!(
+                                "cannot pass dependent region `{dep_region}` (`{dep_var}`) to `{recv_label}.Compact(...)` while iterating `{dep_region}` in an enclosing `foreach`"
+                            ),
+                            arg_span,
+                            format!(
+                                "finish iterating `{dep_region}` before compacting `{region}`"
+                            ),
+                            format!("move `{recv_label}.Compact(...)` after the `foreach` loop"),
+                        );
+                    }
+                }
+                Ty::Unknown => {}
+                other => {
+                    self.err_fix(
+                        "DK-E303",
+                        format!(
+                            "argument of `{region}.Compact(...)` must be a dependent region passed by `ref`, found `{}`",
+                            other.display()
+                        ),
+                        arg_span,
+                        format!(
+                            "pass only mutable dependent regions with `Id<{region}>` columns to `{recv_label}.Compact(ref ...)`"
+                        ),
+                        format!("{recv_label}.Compact()"),
+                    );
+                }
+            }
+        }
+
+        // Module-wide nested FK check (including `R` itself, included schemas, and variant cases).
+        let nested_fk_hits: Vec<(String, String, String)> = self
+            .regions
+            .iter()
+            .flat_map(|(rname, rinfo)| {
+                rinfo
+                    .column_type_refs
+                    .iter()
+                    .filter(|(_, cty)| {
+                        crate::type_contains_nested_fk(
+                            cty,
+                            region,
+                            &self.module.structs,
+                            &self.module.type_aliases,
+                        )
+                    })
+                    .map(|(cname, cty)| (rname.clone(), cname.clone(), cty.format_dekker()))
+            })
+            .collect();
+        for (rname, cname, ty_str) in nested_fk_hits {
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "cannot compact region `{region}` because column `{rname}.{cname}` embeds a handle to `{region}` inside `{ty_str}`"
+                ),
+                span,
+                format!(
+                    "handles to `{region}` must be top-level `Id<{region}>` or `Id<{region}>?` columns so `Compact()` can remap them"
+                ),
+                format!(
+                    "flatten `{rname}.{cname}` into a top-level `Id<{region}>` or `Id<{region}>?` column"
+                ),
+            );
+        }
+
+        // Module-wide and in-scope FK completeness check for every other region schema `Dep != R`.
+        let dep_schemas_with_fk: Vec<String> = self
+            .regions
+            .keys()
+            .filter(|dep_name| {
+                dep_name.as_str() != region && self.region_has_direct_fk_to(dep_name, region)
+            })
+            .cloned()
+            .collect();
+
+        let dep_schema_set: BTreeSet<&str> =
+            dep_schemas_with_fk.iter().map(String::as_str).collect();
+        let mut in_scope_dep_vars: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for scope in &ctx.scopes {
+            for (vname, local) in scope {
+                if let Ty::Region(dep_name) = &local.ty {
+                    if dep_schema_set.contains(dep_name.as_str()) {
+                        in_scope_dep_vars
+                            .entry(dep_name.clone())
+                            .or_default()
+                            .insert(vname.clone());
+                    }
+                }
+            }
+        }
+
+        for dep_schema in &dep_schemas_with_fk {
+            if let Some(vars) = in_scope_dep_vars.get(dep_schema) {
+                for vname in vars {
+                    if !passed_dep_vars.contains(vname) {
+                        self.err_fix(
+                            "DK-E503",
+                            format!(
+                                "in-scope dependent region `{vname}` of type `{dep_schema}` holds `Id<{region}>` foreign-key columns and must be passed to `{recv_label}.Compact(...)`"
+                            ),
+                            span,
+                            format!(
+                                "pass every live `{dep_schema}` instance by `ref` so its `Id<{region}>` columns are remapped atomically"
+                            ),
+                            format!("pass `ref {vname}` to `{recv_label}.Compact(...)`"),
+                        );
+                    }
+                }
+            } else if !passed_dep_regions.contains(dep_schema) {
+                self.err_fix(
+                    "DK-E503",
+                    format!(
+                        "dependent region schema `{dep_schema}` declares `Id<{region}>` foreign-key columns and must be passed by `ref` to `{recv_label}.Compact(...)`"
+                    ),
+                    span,
+                    format!(
+                        "`{dep_schema}` holds foreign keys into `{region}`; pass a mutable `{dep_schema}` by `ref` to `{recv_label}.Compact(...)`"
+                    ),
+                    format!("pass a mutable `{dep_schema}` via `{recv_label}.Compact(ref ...)`"),
+                );
+            }
+        }
+
+        self.check_deferred_compact_uses(ctx, region, span);
+        ctx.compact_region(region);
+    }
+
+    #[allow(clippy::type_complexity)]
     fn check_implement_method_args(
         &mut self,
         ctx: &mut FnCtx<'_>,
@@ -8783,7 +10934,16 @@ impl<'a> Checker<'a> {
         sig: &FnSig,
         args: &[(ExprId, Ty)],
         span: Span,
+    ) -> (
+        Vec<(String, BTreeSet<String>)>,
+        Vec<(String, BTreeSet<String>)>,
     ) {
+        let mut out_frame_refreshes = Vec::new();
+        let mut out_compact_refreshes = Vec::new();
+        let method_desc = format!("{target}.{method}");
+        for &(arg_id, _) in args {
+            self.check_no_compacting_closure_arg(ctx, arg_id, &method_desc);
+        }
         if args.len() != sig.params.len() {
             self.err(
                 "DK-E304",
@@ -8794,7 +10954,7 @@ impl<'a> Checker<'a> {
                 ),
                 span,
             );
-            return;
+            return (out_frame_refreshes, out_compact_refreshes);
         }
         for (i, &(arg_id, ref arg_ty)) in args.iter().enumerate() {
             if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
@@ -8828,7 +10988,9 @@ impl<'a> Checker<'a> {
             }
             if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
                 let mut unwrapped_arg = arg_id;
-                while let Expr::Grouped(inner) = self.module.arena.expr(unwrapped_arg) {
+                while let Expr::Grouped(inner) | Expr::Ref(inner) =
+                    self.module.arena.expr(unwrapped_arg)
+                {
                     unwrapped_arg = *inner;
                 }
                 if let Expr::Ident(asym) = self.module.arena.expr(unwrapped_arg) {
@@ -8840,13 +11002,17 @@ impl<'a> Checker<'a> {
                     if matches!(sig.params[i].2, ParamMode::Out) {
                         let fregs = self.frame_handle_regions_of_ty(&sig.params[i].1);
                         if !fregs.is_empty() {
-                            ctx.reported_out_ref_escape.remove(&aname);
-                            ctx.mark_frame_handles_fresh_at_decl_scope(&aname, fregs);
+                            out_frame_refreshes.push((aname.clone(), fregs));
+                        }
+                        let cregs = self.compact_handle_regions_of_ty(&sig.params[i].1);
+                        if !cregs.is_empty() {
+                            out_compact_refreshes.push((aname, cregs));
                         }
                     }
                 }
             }
         }
+        (out_frame_refreshes, out_compact_refreshes)
     }
 
     fn is_spawn_to_proto(&self, ctx: &FnCtx<'_>, expected: &Ty, found: &Ty, expr: ExprId) -> bool {
@@ -9053,7 +11219,9 @@ impl<'a> Checker<'a> {
     }
 
     fn expr_is_proven_for_region(&self, ctx: &FnCtx<'_>, mut expr: ExprId, region: &str) -> bool {
-        while let Expr::Grouped(inner) | Expr::OkVal(Some(inner)) = self.module.arena.expr(expr) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::OkVal(Some(inner)) =
+            self.module.arena.expr(expr)
+        {
             expr = *inner;
         }
         if matches!(self.module.arena.expr(expr), Expr::NoneLit) {
@@ -9120,7 +11288,9 @@ impl<'a> Checker<'a> {
         if self.regions.get(region).is_some_and(|r| r.is_monotonic) {
             return true;
         }
-        while let Expr::Grouped(inner) | Expr::OkVal(Some(inner)) = self.module.arena.expr(expr) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::OkVal(Some(inner)) =
+            self.module.arena.expr(expr)
+        {
             expr = *inner;
         }
         if ctx.proven_opt_exprs.get(&expr).map(String::as_str) == Some(region)
@@ -9171,13 +11341,15 @@ impl<'a> Checker<'a> {
             (Ty::ProvenId { region: er }, Ty::Id { region: fr }) => {
                 (er.is_empty() || fr.is_empty() || er == fr)
                     && (self.expr_is_proven_for_region(ctx, expr, er)
-                        || self.expr_uses_stale_frame_handle(ctx, expr))
+                        || self.expr_uses_stale_frame_handle(ctx, expr)
+                        || self.expr_uses_stale_compact_handle(ctx, expr))
             }
             (Ty::Optional(e), Ty::Optional(f)) => match (e.as_ref(), f.as_ref()) {
                 (Ty::ProvenId { region: er }, Ty::Id { region: fr }) => {
                     (er.is_empty() || fr.is_empty() || er == fr)
                         && (self.expr_opt_payload_is_proven_for_region(ctx, expr, er)
-                            || self.expr_uses_stale_frame_handle(ctx, expr))
+                            || self.expr_uses_stale_frame_handle(ctx, expr)
+                            || self.expr_uses_stale_compact_handle(ctx, expr))
                 }
                 _ => false,
             },
@@ -9198,7 +11370,9 @@ impl<'a> Checker<'a> {
         found: &Ty,
         expr: ExprId,
     ) -> bool {
-        if self.expr_uses_stale_frame_handle(ctx, expr) {
+        if self.expr_uses_stale_frame_handle(ctx, expr)
+            || self.expr_uses_stale_compact_handle(ctx, expr)
+        {
             return false;
         }
         match (expected, found) {
@@ -9393,7 +11567,7 @@ impl<'a> Checker<'a> {
             Expr::Field { base, .. } | Expr::BitIndex { base, .. } => {
                 self.check_writable(ctx, *base, span);
             }
-            Expr::Grouped(inner) => {
+            Expr::Grouped(inner) | Expr::Ref(inner) => {
                 self.check_writable(ctx, *inner, span);
             }
             _ => {}
@@ -9402,7 +11576,7 @@ impl<'a> Checker<'a> {
 
     fn require_mutable_region(&mut self, ctx: &FnCtx<'_>, base: ExprId, span: Span) {
         let mut cur = base;
-        while let Expr::Grouped(inner) = self.module.arena.expr(cur) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(cur) {
             cur = *inner;
         }
         if let Expr::Ident(sym) = self.module.arena.expr(cur) {
@@ -9613,6 +11787,7 @@ fn type_help(code: &str) -> &'static str {
         "DK-E317" => "follow declared protocol transitions and consume affine handles exactly once",
         "DK-E318" => "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`",
         "DK-E319" => "consume `[Frame]` handles before calling `FlipFrame()`, and do not store them in structs, columns, constants, or escaping returns",
+        "DK-E503" => "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`",
         "DK-E707" => "remove `[Resizable]` for fixed-capacity regions, or allow dynamic growth (`NoDynamicGrowth = false`) and drop `[Static]`",
         _ => "fix the type error at the caret",
     }
@@ -9664,6 +11839,7 @@ fn type_repair(code: &str, message: &str) -> String {
         "DK-E317" => "use a valid `[Transition(Proto.Event)]` and drive every `OwnedId<R, Proto.State>` to a terminal state".into(),
         "DK-E318" => "validate with `if (r.TryGet(id, out var e))` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`".into(),
         "DK-E319" => "spawn a fresh handle after `FlipFrame()` or finish using the handle before calling `FlipFrame()`".into(),
+        "DK-E503" => "finish using all `Id<R>`/`Cursor<R>` handles before calling `r.Compact(ref dep, ...)` and pass every dependent region holding `Id<R>` columns uniquely by `ref`".into(),
         "DK-E707" => "remove `[Resizable]` from the region declaration".into(),
         _ => "repair the construct highlighted by the caret".into(),
     }
@@ -9683,9 +11859,21 @@ fn format_params(params: &[(String, Ty, ParamMode)]) -> String {
         .join(", ")
 }
 
+fn is_lvalue_expr(module: &Module, mut eid: ExprId) -> bool {
+    while let Expr::Grouped(inner) = module.arena.expr(eid) {
+        eid = *inner;
+    }
+    matches!(
+        module.arena.expr(eid),
+        Expr::Ident(_) | Expr::Field { .. } | Expr::BitIndex { .. }
+    )
+}
+
 fn expr_label(module: &Module, eid: ExprId) -> String {
     match module.arena.expr(eid) {
         Expr::Ident(sym) => module.arena.text.resolve(*sym).to_string(),
+        Expr::Ref(inner) => format!("ref {}", expr_label(module, *inner)),
+        Expr::Grouped(inner) => expr_label(module, *inner),
         Expr::Field { base, field } => format!(
             "{}.{}",
             expr_label(module, *base),
@@ -9970,6 +12158,7 @@ fn expr_contains_wire_try_decode(
                     .any(|&a| expr_contains_wire_try_decode(module, wire_structs, a))
         }
         Expr::Grouped(e)
+        | Expr::Ref(e)
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
@@ -12636,6 +14825,570 @@ void InvalidSwitchProven(Nodes r, Id<Nodes> other, bool cond) {
             3,
             "expected 3 DK-E318 diagnostics:\n{}",
             bad_diags.to_human("regress_p23_f6_bad.dk")
+        );
+    }
+
+    #[test]
+    fn compact_valid_quiescent_self_fk_cross_region_respawn_and_ref_params() {
+        let ok_src = r#"namespace Ok.P24Compact;
+
+region Solo[16] {
+    u32 X;
+}
+
+region Nodes[16] {
+    u32 Val;
+    Id<Nodes>? Parent;
+}
+
+region Edges[16] {
+    Id<Nodes> Src;
+    Id<Nodes>? Dst;
+    u32 Weight;
+}
+
+void Inc(ref u32 v) {
+    v += 1;
+}
+
+void SpawnInto(Solo s, out Id<Solo> dst) {
+    dst = s.Spawn();
+}
+
+void Main() {
+    using var solo = Solo.Init();
+    using var nodes = Nodes.Init();
+    using var edges = Edges.Init();
+
+    var sid = solo.Spawn();
+    solo[sid].X = 10;
+    Print(solo[sid].X);
+    Id<Solo>? optNone = none;
+    Id<Solo>? optCleared = solo.Spawn();
+    optCleared = none;
+    solo.Compact();
+    Print(optNone is some);
+    Print(optCleared is some);
+
+    sid = solo.Spawn();
+    solo[sid].X = 20;
+    Print(solo[sid].X);
+    solo.Compact();
+    SpawnInto(solo, sid);
+    with (var cur = solo.Get(sid)) {
+        Print(cur.X);
+    }
+
+    var n1 = nodes.Spawn();
+    var n2 = nodes.Spawn();
+    nodes[n1].Val = 1;
+    nodes[n1].Parent = none;
+    nodes[n2].Val = 2;
+    nodes[n2].Parent = n1;
+    var e1 = edges.Spawn();
+    edges[e1].Src = n2;
+    edges[e1].Dst = n1;
+    edges[e1].Weight = 5;
+    nodes.Destroy(n1);
+    nodes.Compact(ref edges);
+
+    var n3 = nodes.Spawn();
+    nodes[n3].Val = 3;
+    Print(nodes[n3].Val);
+    foreach (var edge in edges) {
+        Print(edge.Weight);
+    }
+    edges.Compact();
+
+    u32 count = 0;
+    Inc(ref count);
+    Inc(count);
+    Print(count);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(ok_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("ok_p24_compact.dk")
+        );
+    }
+
+    #[test]
+    fn compact_rejects_stale_handles_cursors_structs_closures_and_control_flow() {
+        let bad_src = r#"namespace Bad.P24CompactQuiescence;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+struct Holder {
+    Id<Nodes> Target;
+    u32 Tag;
+}
+
+void HelperCompact(Nodes r) {
+    r.Compact();
+}
+
+void StaleId(Nodes r) {
+    var id = r.Spawn();
+    r.Compact();
+    Print(r[id].Val);
+}
+
+void StaleOptId(Nodes r) {
+    Id<Nodes>? opt = r.TrySpawn();
+    r.Compact();
+    Print(opt is some);
+}
+
+void StaleCursorWith(Nodes r, Id<Nodes> id) {
+    with (var e = r.Get(id)) {
+        r.Compact();
+        Print(e.Val);
+    }
+}
+
+void StaleCursorTryGet(Nodes r, Id<Nodes> id) {
+    if (r.TryGet(id, out var e)) {
+        r.Compact();
+        Print(e.Val);
+    }
+}
+
+void StaleProvenId(Nodes r, ProvenId<Nodes> p) {
+    r.Compact();
+    Print(r[p].Val);
+}
+
+void StaleStruct(Nodes r) {
+    var id = r.Spawn();
+    var h = Holder { Target = id, Tag = 7 };
+    r.Compact();
+    Print(h.Tag);
+}
+
+void StaleClosure(Nodes r) {
+    var id = r.Spawn();
+    var cb = () => {
+        Print(r[id].Val);
+    };
+    r.Compact();
+    cb();
+}
+
+void LoopBackEdgeContinue(Nodes r) {
+    var id = r.Spawn();
+    for (var i in 0..2) {
+        if (i == 0) {
+            r.Compact();
+            continue;
+        }
+        id = r.Spawn();
+    }
+    Print(id.Slot);
+}
+
+void LoopBreak(Nodes r) {
+    var id = r.Spawn();
+    for (var i in 0..2) {
+        if (i == 0) {
+            r.Compact();
+            break;
+        }
+    }
+    Print(id.Slot);
+}
+
+void IfBranch(Nodes r, bool cond) {
+    var id = r.Spawn();
+    if (cond) {
+        r.Compact();
+    }
+    Print(id.Slot);
+}
+
+Id<Nodes> DeferReturn(Nodes r) {
+    defer {
+        r.Compact();
+    }
+    var id = r.Spawn();
+    return id;
+}
+
+void InterproceduralHelper(Nodes r) {
+    var id = r.Spawn();
+    HelperCompact(r);
+    Print(r[id].Val);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e503 = diags.items().iter().filter(|d| d.code == "DK-E503").count();
+        let e318 = diags.items().iter().filter(|d| d.code == "DK-E318").count();
+        assert_eq!(
+            e503,
+            12,
+            "expected 12 DK-E503 diagnostics:\n{}",
+            diags.to_human("bad_p24_quiescence.dk")
+        );
+        assert_eq!(
+            e318,
+            0,
+            "expected 0 duplicate DK-E318 diagnostics:\n{}",
+            diags.to_human("bad_p24_quiescence.dk")
+        );
+    }
+
+    #[test]
+    fn compact_rejects_fk_completeness_arguments_and_nesting_violations() {
+        let bad_src = r#"namespace Bad.P24CompactFk;
+
+region Nodes[16] {
+    u32 Val;
+    Id<Nodes>? Parent;
+}
+
+region Edges[16] {
+    Id<Nodes> Src;
+}
+
+region Other[16] {
+    u32 Data;
+}
+
+void MissingRef(Nodes n, Edges e) {
+    n.Compact(e);
+}
+
+void MissingDepSchema(Nodes n) {
+    n.Compact();
+}
+
+void MissingSecondInstance(Nodes n, Edges edgesA, Edges edgesB) {
+    n.Compact(ref edgesA);
+}
+
+void DuplicateDep(Nodes n, Edges e) {
+    n.Compact(ref e, ref e);
+}
+
+void SelfArg(Nodes n, Edges e) {
+    n.Compact(ref n, ref e);
+}
+
+void UnrelatedDep(Nodes n, Edges e, Other o) {
+    n.Compact(ref e, ref o);
+}
+
+void InsideForeachRecv(Nodes n, Edges e) {
+    foreach (var x in n) {
+        n.Compact(ref e);
+    }
+}
+
+void InsideForeachDep(Nodes n, Edges e) {
+    foreach (var x in e) {
+        n.Compact(ref e);
+    }
+}
+
+void InsideParallel(Nodes n, Edges e) {
+    parallel {
+        n.Compact(ref e);
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e503 = diags.items().iter().filter(|d| d.code == "DK-E503").count();
+        assert_eq!(
+            e503,
+            9,
+            "expected 9 DK-E503 diagnostics:\n{}",
+            diags.to_human("bad_p24_fk.dk")
+        );
+
+        let nested_src = r#"namespace Bad.P24NestedFk;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+struct EdgeRef {
+    Id<Nodes> Target;
+}
+
+region BadEdges[16] {
+    EdgeRef Ref;
+}
+
+void CompactWithNestedFk(Nodes n) {
+    n.Compact();
+}
+"#;
+        let mut nested_diags = DiagnosticBag::new();
+        let nested_mod = parse_module(nested_src, &mut nested_diags);
+        typecheck_module(&nested_mod, &mut nested_diags);
+        let nested_e503 = nested_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E503")
+            .count();
+        assert_eq!(
+            nested_e503,
+            1,
+            "expected 1 DK-E503 diagnostic for nested struct FK:\n{}",
+            nested_diags.to_human("bad_p24_nested_fk.dk")
+        );
+    }
+
+    #[test]
+    fn compact_rejects_mutability_monotonic_frame_and_bad_ref_positions() {
+        let bad_src = r#"namespace Bad.P24CompactModes;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+region Edges[16] {
+    Id<Nodes> Src;
+}
+
+[Monotonic]
+region Mono[16] {
+    u32 Val;
+}
+
+[Frame]
+region Fr[16] {
+    u32 Val;
+}
+
+void TakesVal(u32 x) {
+    Print(x);
+}
+
+void TakesRef(ref u32 x) {
+    x += 1;
+}
+
+void BadInRecv(in Nodes n, Edges e) {
+    n.Compact(ref e);
+}
+
+void BadInDep(Nodes n, in Edges e) {
+    n.Compact(ref e);
+}
+
+void BadMono(Mono m) {
+    m.Compact();
+}
+
+void BadFrame(Fr f) {
+    f.Compact();
+}
+
+void BadRefUsage(in u32 ro) {
+    u32 v = 1;
+    TakesVal(ref v);
+    TakesRef(ref 42);
+    TakesRef(ref ro);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bad_src, &mut diags);
+        typecheck_module(&module, &mut diags);
+        let e306 = diags.items().iter().filter(|d| d.code == "DK-E306").count();
+        let e319 = diags.items().iter().filter(|d| d.code == "DK-E319").count();
+        let e303 = diags.items().iter().filter(|d| d.code == "DK-E303").count();
+        let e503 = diags.items().iter().filter(|d| d.code == "DK-E503").count();
+        assert_eq!(
+            e306,
+            4,
+            "expected 4 DK-E306 diagnostics:\n{}",
+            diags.to_human("bad_p24_modes.dk")
+        );
+        assert_eq!(
+            e319,
+            1,
+            "expected 1 DK-E319 diagnostic:\n{}",
+            diags.to_human("bad_p24_modes.dk")
+        );
+        assert_eq!(
+            e303,
+            2,
+            "expected 2 DK-E303 diagnostics:\n{}",
+            diags.to_human("bad_p24_modes.dk")
+        );
+        assert_eq!(
+            e503,
+            0,
+            "expected 0 DK-E503 diagnostics:\n{}",
+            diags.to_human("bad_p24_modes.dk")
+        );
+    }
+
+    #[test]
+    fn compact_verifier_soundness_regressions() {
+        // Valid LIFO defer order: Print runs BEFORE Compact.
+        let ok_src = r#"namespace Ok.P24Verifier;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+void ValidLifoDefer(Nodes r) {
+    var id = r.Spawn();
+    defer {
+        r.Compact();
+    }
+    defer {
+        Print(r[id].Val);
+    }
+}
+
+void ValidInnerScopeDeferBeforeCompact(Nodes r, bool cond) {
+    var id = r.Spawn();
+    if (cond) {
+        defer {
+            Print(r[id].Val);
+        }
+    }
+    r.Compact();
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("ok_p24_verifier.dk")
+        );
+
+        // All 4 verifier soundness regressions must fail closed with DK-E503.
+        let bad_src = r#"namespace Bad.P24Verifier;
+
+columns Pos {
+    u32 Val;
+}
+
+region Nodes[16] {
+    include Pos;
+}
+
+struct NodeRef {
+    Id<Nodes> Handle;
+}
+
+interface RefOps {
+    u32 CompactAndRead(Nodes n);
+    void RunCb(fn() -> void cb);
+}
+
+implement RefOps for NodeRef {
+    u32 CompactAndRead(Nodes n) {
+        n.Compact();
+        return n[self.Handle].Val;
+    }
+
+    void RunCb(fn() -> void cb) {
+        cb();
+    }
+}
+
+void HelperCompact(Nodes r) {
+    r.Compact();
+}
+
+void Invoke(fn() -> void cb) {
+    cb();
+}
+
+void DeferBeforeCompactDirect(Nodes r) {
+    var id = r.Spawn();
+    defer {
+        Print(r[id].Val);
+    }
+    r.Compact();
+}
+
+void DeferBeforeCompactHelper(Nodes r) {
+    var id = r.Spawn();
+    defer {
+        Print(r[id].Val);
+    }
+    HelperCompact(r);
+}
+
+void DeferBeforeLifoCompactDefer(Nodes r) {
+    var id = r.Spawn();
+    defer {
+        Print(r[id].Val);
+    }
+    defer {
+        r.Compact();
+    }
+}
+
+void PassInlineCompactingLambda(Nodes r) {
+    var id = r.Spawn();
+    Invoke(() => {
+        r.Compact();
+    });
+    Print(id.Slot);
+}
+
+void PassLocalCompactingLambdaInForeach(Nodes r) {
+    var doCompact = () => {
+        r.Compact();
+    };
+    foreach (var e in r) {
+        Invoke(doCompact);
+        Print(e.Val);
+    }
+}
+
+void PassCompactingLambdaToImplMethod(Nodes r, NodeRef nr) {
+    nr.RunCb(() => {
+        r.Compact();
+    });
+}
+
+void GenericSchemaCompact<R>(R r) where R : has Pos {
+    r.Compact();
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e503 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E503")
+            .count();
+        let e318 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E318")
+            .count();
+        assert_eq!(
+            e503,
+            8,
+            "expected 8 DK-E503 diagnostics (1 implement self + 3 defer-before-compact + 3 compacting closure args + 1 generic schema):\n{}",
+            bad_diags.to_human("bad_p24_verifier.dk")
+        );
+        assert_eq!(
+            e318,
+            0,
+            "expected 0 duplicate DK-E318 diagnostics:\n{}",
+            bad_diags.to_human("bad_p24_verifier.dk")
         );
     }
 }

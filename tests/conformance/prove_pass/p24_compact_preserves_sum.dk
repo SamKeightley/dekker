@@ -1,0 +1,24 @@
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.P24CompactPreservesSum;
+
+[Static, StrictEpoch]
+region Accounts[64] {
+    u64 Balance;
+}
+
+u32 CompactPreservesSumAndLiveCount(Accounts a, u32 budget)
+    ensures(a.Sum(Balance) == old(a.Sum(Balance)))
+{
+    u32 rem = budget;
+    if (rem < a.LiveCount) {
+        return 0;
+    }
+    a.Compact();
+    rem -= a.LiveCount;
+    return rem;
+}
+
+claim "quiescent compaction preserves balance sum and live count guard" {
+    verify static_proof(CompactPreservesSumAndLiveCount);
+    verify policy(Conformance.P24CompactPreservesSum, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,21 @@
+// EXPECT_ERROR: DK-E306
+namespace Test.P24CompactReadonlyDep;
+
+[StrictEpoch]
+region Nodes[64] {
+    u64 Score;
+}
+
+region Edges[64] {
+    Id<Nodes> From;
+}
+
+void CompactWithReadonlyDep(Nodes nodes, in Edges edges) {
+    nodes.Compact(ref edges);
+}
+
+void Main() {
+    using var nodes = Nodes.Init();
+    using var edges = Edges.Init();
+    CompactWithReadonlyDep(nodes, edges);
+}
