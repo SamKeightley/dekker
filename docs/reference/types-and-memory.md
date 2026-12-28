@@ -17,6 +17,8 @@
 | `Id<R>`, `OwnedId<R>` | 32-bit | `[31:22]` 10-bit epoch, `[21:0]` 22-bit slot (`0` reserved as empty handle) | `DkId` (`uint32_t`) |
 | `ProvenId<R>` | 32-bit | Zero-check proven-live handle (`S-`-free scope or `[Monotonic]` region) | `DkId` (`uint32_t`) |
 | `SliceRange<R>` | 64-bit | `{ uint32_t Offset; uint32_t Len; }` | `DkSliceRange` |
+| `Span<T>`, `ReadOnlySpan<T>` | 128-bit | Lexical non-escaping `{ T *ptr; uint32_t len; }` / `{ const T *ptr; uint32_t len; }` view | `DkSpan_<T>`, `DkRoSpan_<T>` |
+| `OwnedRegion<Schema, Cap>` | Region handle | Affine move-only SoA cyclic sub-graph island (`M11`) | `DkRegion` + typed column struct |
 
 Physical units (`f32<m>`, `f32<s>`, `f32<mps>`, `f32<m/s^2>`) are zero-cost compile-time dimensional refinements checked via integer exponent algebra (`*`, `/`, `^`, dimensionless cancellation; mismatches and cyclic unit definitions fail closed with `DK-E312`) and erased to their underlying scalar type in codegen.
 
@@ -108,3 +110,21 @@ Because every persistent handle in Dekker carries static region identity (`Id<R>
   - **`DK-E306`:** Rejects calling `Compact()` on a read-only `in R` region, passing a read-only `in Dep` dependent region by `ref`, or compacting a `[Monotonic]` region.
   - **`DK-E319`:** Rejects calling `Compact()` on a `[Frame]` region (which resets in $O(1)$ via `FlipFrame()`).
 - **SMT verification semantics:** `dekker0 prove` preserves `r.Sum(Col)` conservation contracts and `r.LiveCount` guards across `r.Compact(...)`, while invalidating pre-compaction `r.RetiredCount` guards (and cursor/column guards) fail-closed.
+
+## 12. Affine `OwnedId<R>`, `Span<T>` Non-Escape, `OwnedRegion` Islands (`M11`) & `[PageFlip]` (`M17`)
+
+- **Affine `OwnedId<R>` (`R006`):** Single-argument `OwnedId<R>` (distinct from protocol-tagged `OwnedId<R, Proto.State>`) enforces move-once slot ownership at transfer boundaries while erasing to the same 32-bit `DkId` representation:
+  - Acquire with `r.AcquireOwned() -> OwnedId<R>` (trapping when full) or `r.TryAcquireOwned() -> OwnedId<R>?` (returning `none` via `DK_ID_NONE` niche when full).
+  - Owned handles support direct column indexing `r[id].Col`, explicit transfer via `move id` (bindings, `move OwnedId<R>` parameters, and returns), and explicit reclamation via `r.Release(move id)`.
+  - Using an `OwnedId<R>` after `move` or `Release` fails closed with **`DK-E315`**; exiting scope without moving or releasing an acquired `OwnedId<R>` fails closed with **`DK-E316`**.
+- **First-class `Span<T>` / `ReadOnlySpan<T>` (`R008`, Law 4):** Non-escaping contiguous slice views with `.Len` (`u32`), bounds-checked element indexing `sp[i]`, sub-slicing `sp.Slice(offset, len)`, and implicit `Span<T>` → `ReadOnlySpan<T>` coercion:
+  - Created via `arena.AsBytes() -> Span<u8>`, `str.AsBytes() -> ReadOnlySpan<u8>`, and `r.ColumnSpan(Col) -> Span<ColType>` (or `ReadOnlySpan<ColType>` on `in R`).
+  - Writing through `ReadOnlySpan<T>` (`sp[i] = v`) fails closed with **`DK-E306`**.
+  - Static lexical scope-depth tracking enforces Law 4 fail-closed with **`DK-E311`**: `Span<T>` / `ReadOnlySpan<T>` cannot be returned from a function, stored in `struct` fields, `region` columns, or `const`s, captured by a closure, assigned to an outer-scope variable from a deeper owner, or used after owner invalidation (`Reset`, `Restore`, `FlipFrame`, `Compact`, `move`, `Drop`, `PageFlip`).
+- **Affine `OwnedRegion<Schema, Cap>` cyclic sub-graph islands (`M11`):** An affine, move-only SoA micro-region instantiated from a `columns` schema (`columns NodeCols { u64 Label; Id<Self>? Next; }`) via `OwnedRegion<NodeCols, 64>.Init()`:
+  - Supports arbitrary internal cyclic graphs via compact `Id<Self>` / `Id<Self>?` handles (`Spawn`, `TrySpawn`, `Destroy`, `r[id].Col`, `foreach`, `LiveCount`) with zero borrow-checker annotations.
+  - Ownership transfers as a single move-only token (`move island`, `return move island;`, `move OwnedRegion<Schema, Cap>` parameters) and tears down in $O(1)$ via explicit `island.Drop()` or lexical `using var island = ...;` scope exit.
+  - Using an `OwnedRegion` after `move` or `Drop()` fails closed with **`DK-E315`**; letting a plain `var` `OwnedRegion` go out of scope without `using`, `Drop()`, or `move` fails closed with **`DK-E316`**.
+- **`[PageFlip]` zero-copy ownership transfer (`M17`):** Annotating `[PageFlip] region DmaSlab[Cap] { ... }` enables $O(1)$ zero-copy backing ownership transfers between compatible slabs without `memcpy`:
+  - `dst.PageFlip(move src)` releases `dst`'s prior backing, transfers `src`'s backing pages and metadata into `dst` in $O(1)$, and marks `src` moved (any subsequent use of `src` fails closed with **`DK-E315`**; scope-exit cleanup of a moved `using var src` is a safe no-op).
+  - `a.PageFlipSwap(ref b)` exchanges the backing allocations and metadata of `a` and `b` in $O(1)$ while keeping both slabs live.

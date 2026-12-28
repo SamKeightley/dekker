@@ -28,7 +28,7 @@ Dekker replaces the 1970s assumption of a flat, untyped global heap with one uni
 1. **No Global Heap:** Ad-hoc `malloc`/`free` does not exist. All dynamic data resides in typed `region` slabs (including domain-named `std` regions) or lexically scoped `Arena` buffers.
 2. **Column Disjointness (`noalias`):** Distinct columns of a Region—including flattened `include`d schemas—occupy physically separate arrays and are statically guaranteed never to alias.
 3. **Type-Stable Memory:** Virtual pages backing a Region column can never be reinterpreted as another type until the entire Region is destroyed.
-4. **Lexical Scope Non-Escape:** `Arena` allocations, and any future view types (`Span<T>`, `ReadOnlySpan<T>`), carry static scope depths and cannot outlive their defining scope. `Span<T>` is reserved; Core currently exposes `str` and `Arena` rather than a general span type.
+4. **Lexical Scope Non-Escape:** `Arena` allocations and contiguous view types (`Span<T>`, `ReadOnlySpan<T>`) carry static lexical scope depths and cannot outlive their defining owner or survive owner invalidation (`DK-E311`).
 5. **Affine Ownership Only at Transfer Boundaries:** Copyable 32-bit `Id<P>` handles allow unrestricted cyclic graphs within a Region; move-once `OwnedId<P>` enforces single ownership across threads, channels, and nonces.
 6. **Zero Null & Zero Exceptions:** Null pointers and stack-unwinding exceptions do not exist. Absence uses niche-packed `T?`; failure uses register-packed `T ! E`.
 7. **Zero Ambient Authority:** Code has no implicit access to I/O, networking, clocks, FFI, MMIO, or inline assembly without explicit capability tokens permitted by `[ModulePolicy]` and `dekker.toml`.
@@ -364,7 +364,7 @@ A `[GuardPaged]` Region reserves a contiguous virtual address window up front (`
   * Custom 8/16-bit Environments (`Target.HandleBits = 8 | 16`) pack indices directly into `u8`/`u16` with static SMT safety.
 * **Liveness Verification (`TryGet`):** `p.TryGet(id, out var cursor)` validates index bounds, liveness bit, and epoch tag once (~1–2 cycles) and exposes a register-resident verified cursor inside the block with zero subsequent checks.
 * **Zero-`S(R)` Static Epoch Elision:** Whenever the interprocedural column-effect analyzer proves a function or scope performs no structural mutations (`S(R)` — no `Spawn`/`Destroy`) on Region `R`, redundant `TryGet` bounds/epoch checks on already-validated handles are elided automatically at compile time.
-* **Affine `OwnedId<P>`:** Acquired via `pool.AcquireOwned()`. Can be transferred via `move slot` across a `channel<OwnedId<P>>` or returned via `pool.Release(move slot)`. Any post-move use is a compile error.
+* **Affine `OwnedId<P>`:** Acquired via `pool.AcquireOwned()` or `pool.TryAcquireOwned() -> OwnedId<P>?`. Can be transferred via `move slot` across functions, bindings, or `channel<OwnedId<P>>`, or returned via `pool.Release(move slot)`. Post-move use fails closed (`DK-E315`) and dropping without `Release` or `move` fails closed (`DK-E316`).
 * **Epoch wrap (`[StrictEpoch]`):** a 10-bit epoch has 1,023 live generations (`1..=1023`) after reserving `0`. Core requires `TryGet` to reject a handle whose epoch does not match the slot; destroying a slot at epoch `1023` permanently retires that slot (incrementing `r.RetiredCount`) rather than wrapping back to `1`, so stale handles can never silently alias a recycled slot until quiescent compaction (`Compact`) resets epochs.
 
 ### 4.5 Core Region, Text, Arena & SliceRange APIs
@@ -383,6 +383,12 @@ A `[GuardPaged]` Region reserves a contiguous virtual address window up front (`
 | `r.TryGet(id, out var e)` | `bool` | True iff `id` is live and the epoch matches; binds cursor `e` |
 | `r.TryGetAt(slot, out var e)` | `bool` | True iff `slot` is live; binds cursor `e` |
 | `r.Destroy(id)` | `void` | Ends the slot and increments its epoch (retiring the slot at epoch `1023`). Requires a mutable region |
+| `r.AcquireOwned()` | `OwnedId<R>` | Allocates a uniquely owned affine handle. Traps deterministically if full or exhausted |
+| `r.TryAcquireOwned()` | `OwnedId<R>?` | Fallible affine allocation; returns `none` (`DK_ID_NONE` niche) if full or exhausted |
+| `r.Release(move id)` | `void` | Consumes and destroys an affine `OwnedId<R>`. Post-release use fails with `DK-E315` |
+| `r.ColumnSpan(Col)` | `Span<T>` / `ReadOnlySpan<T>` | Non-escaping lexical view over live contiguous column `Col` (`ReadOnlySpan<T>` on `in R`) |
+| `dst.PageFlip(move src)` | `void` | `[PageFlip]` regions only; transfers `src`'s backing slab into `dst` in $O(1)$ without copying (`DK-E315` on post-move use of `src`) |
+| `a.PageFlipSwap(ref b)` | `void` | `[PageFlip]` regions only; swaps backing slabs of `a` and `b` in $O(1)$ without copying |
 | `r.Compact(ref dep1, ...)` | `void` | Quiescently packs live slots densely, resets all live slot epochs to `1` (`r.RetiredCount == 0`), and remaps self-FK and dependent-region `Id<R>` / `Id<R>?` columns in place (nullifying dangling FKs). Requires static quiescence (`DK-E503`) and mutable non-`[Monotonic]` / non-`[Frame]` regions (`DK-E306` / `DK-E319`) |
 | `r.LiveCount` | `u32` | Number of live slots |
 | `r.RetiredCount` | `u32` | Number of permanently retired slots whose 10-bit epoch reached `1023` |
@@ -413,12 +419,41 @@ A region parameter without `in` is mutable. An `in R` parameter is read-only: `S
 | `a.ByteAt(off)` | `u8` |
 | `a.SetByte(off, b)` / `a.AppendByte(b)` / `a.AppendStr(s)` / `a.AppendU64(v)` | `void` |
 | `a.AsStr()` | `str` |
+| `a.AsBytes()` | `Span<u8>` |
 | `a.Reset()` | `void` |
 | `a.UsedBytes` | `u32` |
 
 Arena operations trap on capacity or bounds failure. `using var a = Arena.Scratch(n);` releases the arena on scope exit.
 
 **`SliceRange<R>`:** `SliceRange.New(offset, len)` returns `{ Offset, Len }`. `TryGetAt` walks `Offset .. Offset+Len`.
+
+### 4.6 `Span<T>` Views, Affine `OwnedRegion` Islands (`M11`) & `[PageFlip]` Transfer (`M17`)
+
+**`Span<T>` / `ReadOnlySpan<T>` (Law 4):**
+
+| Operation | Result | Rule |
+|---|---|---|
+| `arena.AsBytes()` | `Span<u8>` | Mutable lexical byte view over `arena`'s active bytes |
+| `s.AsBytes()` (`str`) | `ReadOnlySpan<u8>` | Read-only lexical UTF-8 byte view over `s` |
+| `r.ColumnSpan(Col)` | `Span<T>` / `ReadOnlySpan<T>` | Non-escaping lexical view over column `Col` (`ReadOnlySpan<T>` for `in R`) |
+| `sp.Len` | `u32` | Element count |
+| `sp[i]` / `sp[i] = v` | `T` / `void` | Bounds-checked element read/write (`sp[i] = v` rejected on `ReadOnlySpan<T>` with `DK-E306`) |
+| `sp.Slice(off, len)` | `Span<T>` / `ReadOnlySpan<T>` | Bounds-checked sub-span inheriting the parent span's lexical scope depth |
+
+`Span<T>` implicitly coerces to `ReadOnlySpan<T>`. Returning a span, storing it in a `struct` field / `region` column / `const`, assigning a deeper-scoped span into an outer variable, capturing it in a closure, or using it after owner invalidation (`Reset`, `Restore`, `FlipFrame`, `Compact`, `move`, `Drop`, `PageFlip`) fails closed with **`DK-E311`**.
+
+**`OwnedRegion<Schema, Cap>` (`M11` Cyclic Sub-Graph Islands):**
+
+| Operation | Result | Rule |
+|---|---|---|
+| `OwnedRegion<Schema, Cap>.Init()` | `OwnedRegion<Schema, Cap>` | Initializes a move-only SoA island backed by `columns Schema` (supporting cyclic `Id<Self>` / `Id<Self>?` links) |
+| `island.Spawn()` / `island.TrySpawn()` | `Id<Self>` / `Id<Self>?` | Allocates a slot inside the island; supports `island[id].Col`, `foreach`, and `island.LiveCount` |
+| `move island` | `OwnedRegion<Schema, Cap>` | Transfers whole-island ownership across bindings, `move` parameters, and return values (`DK-E315` on post-move use) |
+| `island.Drop()` / `using var island = ...;` | `void` | Reclaims the entire island in $O(1)$ (`DK-E316` if dropped without `Drop()`, `move`, or `using var`) |
+
+**`[PageFlip]` (`M17` Zero-Copy Ownership Transfer):**
+
+Regions annotated with `[PageFlip]` support $O(1)$ zero-copy backing handoff without `memcpy`: `dst.PageFlip(move src)` transfers `src`'s backing slab into `dst` and invalidates `src` (`DK-E315` on any post-move use), while `a.PageFlipSwap(ref b)` exchanges the backing allocations of `a` and `b` in place.
 
 ### 4.4 O(1) Allocation & Dual-Path SIMD Iteration
 * **Allocation:** Locates the lowest non-full 64-slot block via hardware `TZCNT` (x86-64) or `RBIT + CLZ` (ARM64) on the 2-level Summary Mask, then claims the lowest zero bit in the Liveness Bitset—naturally compacting active data toward index `0`.
@@ -801,10 +836,8 @@ ExternDecl    ::= AttrList? "extern" StringLit ReturnType Ident "(" ParamList? "
 
 Core is now specified tightly enough to implement against. The following remain open and must not be treated as finished:
 
-* `OwnedId<R>` acquire/release/move checking
 * `const`, `comptime`, `ghost`, and `async`
 * `.ClampTo<T>()` / `.TryTo<T>()` / `.ProvenTo<T>()` method semantics
-* `Span<T>` views
 * C ABI layout for `--emit=c-lib`
 * Package visibility and cross-module name resolution beyond `using`
 * Every Domain Extension Profile in Sections 6–8, 11, and 12
