@@ -116,6 +116,94 @@ static bool test_deterministic_parallel_reductions(void) {
 }
 
 enum {
+    DK_LARGE_SPARSE_CAP = 65536u
+};
+
+static DkId s_large_sparse_ids[DK_LARGE_SPARSE_CAP];
+
+static bool large_sparse_is_candidate(uint32_t i) {
+    if (i == 65530u) return true; /* Anchor word 1023 so high_water_word == 1024 */
+    if (((i >> 6) % 23u) == 5u) return false; /* Leave scattered empty liveness words */
+    return (((i * 2654435761u) ^ (i >> 9)) & 0xFFFFu) < 6291u;
+}
+
+static bool test_large_sparse_deterministic_reduction_parity(void) {
+    const DkColSpec specs[2] = {
+        { sizeof(uint64_t), DK_COL_NORMAL },
+        { sizeof(double),   DK_COL_TMR    }
+    };
+    DkRegion r = {0};
+    CHECK_PAR(dk_region_init(&r, DK_LARGE_SPARSE_CAP, specs, 2u, true));
+
+    uint64_t *ucol = (uint64_t *)dk_region_col_ptr(&r, 0u);
+    uint64_t *f0   = (uint64_t *)dk_region_tmr_bank(&r, 1u, 0u);
+    uint64_t *f1   = (uint64_t *)dk_region_tmr_bank(&r, 1u, 1u);
+    uint64_t *f2   = (uint64_t *)dk_region_tmr_bank(&r, 1u, 2u);
+
+    for (uint32_t i = 0u; i < DK_LARGE_SPARSE_CAP; i++) {
+        s_large_sparse_ids[i] = dk_region_spawn(&r);
+        CHECK_PAR(s_large_sparse_ids[i] != DK_ID_NONE);
+        uint32_t s = dk_id_slot(s_large_sparse_ids[i]);
+        ucol[s] = ((uint64_t)i * UINT64_C(1315423911)) ^ UINT64_C(0x5A5AA5A5);
+
+        /* Strongly non-associative IEEE-754 double magnitudes across 1,024 words */
+        uint32_t m = (i * 40503u) & 7u;
+        double dv = (m == 0u) ?  1e14 :
+                    (m == 1u) ? -1e14 :
+                    (m == 2u) ?  1e7  :
+                    (m == 3u) ? -1e7  :
+                    (m == 4u) ?  0.3333333333333333 :
+                    (m == 5u) ? -0.2500000000000001 :
+                    (m == 6u) ? ((double)(i & 1023u) * 1e-3) :
+                                (-(double)((i >> 3) & 511u) * 1e-4);
+        uint64_t bits = 0u;
+        memcpy(&bits, &dv, sizeof(bits));
+        f0[s] = bits;
+        f1[s] = ((i % 13u) == 0u) ? (bits ^ (UINT64_C(1) << (i & 63u))) : bits;
+        f2[s] = bits;
+    }
+    CHECK_PAR(r.high_water_word == 1024u);
+
+    /* Keep ~6,000 pseudo-randomly scattered slots, then destroy every 3rd (~4,000 live) */
+    uint32_t cand_rank = 0u;
+    uint64_t expected_u64 = 0u;
+    for (uint32_t i = 0u; i < DK_LARGE_SPARSE_CAP; i++) {
+        bool keep = false;
+        if (large_sparse_is_candidate(i)) {
+            keep = (i == 65530u) || ((cand_rank % 3u) != 0u);
+            cand_rank++;
+        }
+        if (!keep) {
+            CHECK_PAR(dk_region_destroy(&r, s_large_sparse_ids[i]));
+            s_large_sparse_ids[i] = DK_ID_NONE;
+        } else {
+            expected_u64 += ((uint64_t)i * UINT64_C(1315423911)) ^ UINT64_C(0x5A5AA5A5);
+        }
+    }
+    CHECK_PAR(r.high_water_word == 1024u);
+    CHECK_PAR(r.live_count >= 3500u && r.live_count <= 4500u);
+
+    /* Default multi-worker reduction */
+    uint64_t u_multi   = dk_region_reduce_u64(&r, 0u, DK_REDUCE_ADD, 0u);
+    double   sum_multi = dk_region_reduce_f64(&r, 1u, DK_REDUCE_ADD, 0.0);
+
+    /* Single-thread deterministic reduction */
+    dk_par_set_deterministic(true);
+    uint64_t u_det   = dk_region_reduce_u64(&r, 0u, DK_REDUCE_ADD, 0u);
+    double   sum_det = dk_region_reduce_f64(&r, 1u, DK_REDUCE_ADD, 0.0);
+#ifndef DK_SINGLE_THREAD_DETERMINISTIC
+    dk_par_set_deterministic(false);
+#endif
+
+    CHECK_PAR(u_multi == expected_u64 && u_det == expected_u64);
+    CHECK_PAR(memcmp(&sum_multi, &sum_det, sizeof(double)) == 0);
+
+    dk_region_free(&r);
+    printf("  [PASS] 65,536-slot (1,024-word, ~4,000 sparse live) bit-exact IEEE-754 reduction parity\n");
+    return true;
+}
+
+enum {
     DK_CH_PRODUCERS = 4u,
     DK_CH_CONSUMERS = 4u,
     DK_CH_PER_PROD  = 256u,
@@ -229,8 +317,11 @@ static bool test_lockfree_id_channel(void) {
 }
 
 int main(void) {
+    int rc = 0;
     printf("=== Dekker Region Parallel Reduction & Lock-Free Channel Verification ===\n");
-    if (!test_deterministic_parallel_reductions()) return 1;
-    if (!test_lockfree_id_channel()) return 1;
-    return 0;
+    if (!test_deterministic_parallel_reductions()) rc = 1;
+    else if (!test_large_sparse_deterministic_reduction_parity()) rc = 1;
+    else if (!test_lockfree_id_channel()) rc = 1;
+    dk_par_pool_shutdown();
+    return rc;
 }

@@ -33,6 +33,9 @@ pub struct C23EmitOptions {
     /// When `true` (`--emit=c-lib`), exports public `dk_*` symbols with external C ABI linkage
     /// and omits `int main(void)` so the object links cleanly into C/C++/Rust/C# hosts.
     pub library_mode: bool,
+    /// When `true` (`--single-thread-deterministic`), defines `DK_SINGLE_THREAD_DETERMINISTIC 1`
+    /// before `#include "dekker_region.h"` so parallel dispatches execute deterministically on one thread.
+    pub single_thread_deterministic: bool,
 }
 
 /// Emits standalone, warning-free C23 targeting `poc/dekker_region.h`.
@@ -63,6 +66,11 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("#ifndef _CRT_SECURE_NO_WARNINGS\n");
     out.push_str("#define _CRT_SECURE_NO_WARNINGS\n");
     out.push_str("#endif\n");
+    if options.single_thread_deterministic {
+        out.push_str("#ifndef DK_SINGLE_THREAD_DETERMINISTIC\n");
+        out.push_str("#define DK_SINGLE_THREAD_DETERMINISTIC 1\n");
+        out.push_str("#endif\n");
+    }
     out.push_str("#include \"dekker_region.h\"\n");
     if dir
         .regions
@@ -93,6 +101,9 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
 
     out.push_str("DK_MAYBE_UNUSED static inline void dk_assert(bool cond, const char *expr) {\n");
     out.push_str("    if (!cond) {\n");
+    out.push_str("#ifdef DK_PAR_HAVE_TRAP_CAPTURE\n");
+    out.push_str("        if (dk_par_in_checked_dispatch()) { dk_par_raise_trap(1u, expr); }\n");
+    out.push_str("#endif\n");
     out.push_str("        fprintf(stderr, \"DEKKER ASSERT FAILED: %s\\n\", expr);\n");
     out.push_str("        exit(1);\n");
     out.push_str("    }\n");
@@ -5622,6 +5633,184 @@ fn parallel_foreach_is_safe(body: &[StmtId], arena: &AstArena, cursor_var: &str)
         .all(|&s| stmt_parallel_foreach_safe(s, arena, cursor_var))
 }
 
+fn estimate_expr_work_weight(expr_id: ExprId, arena: &AstArena) -> u32 {
+    match arena.expr(expr_id) {
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::Ident(_)
+        | Expr::GenericInst { .. }
+        | Expr::OutVar(_)
+        | Expr::OkVal(None) => 0,
+        Expr::InterpStr(parts) => {
+            let mut cost = 0u32;
+            for part in parts {
+                if let InterpPart::Expr(sub) = part {
+                    cost = cost.saturating_add(estimate_expr_work_weight(*sub, arena));
+                }
+            }
+            cost
+        }
+        Expr::Field { base, .. } | Expr::OptionalField { base, .. } => {
+            2u32.saturating_add(estimate_expr_work_weight(*base, arena))
+        }
+        Expr::BitIndex { base, bit } => 2u32
+            .saturating_add(estimate_expr_work_weight(*base, arena))
+            .saturating_add(estimate_expr_work_weight(*bit, arena)),
+        Expr::BitSlice { base, hi, lo } => 2u32
+            .saturating_add(estimate_expr_work_weight(*base, arena))
+            .saturating_add(estimate_expr_work_weight(*hi, arena))
+            .saturating_add(estimate_expr_work_weight(*lo, arena)),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) | Expr::OkVal(Some(inner)) => {
+            estimate_expr_work_weight(*inner, arena)
+        }
+        Expr::NumericConversion {
+            receiver: inner, ..
+        }
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::Try(inner)
+        | Expr::ErrVal(inner)
+        | Expr::IsPattern {
+            scrutinee: inner, ..
+        } => 1u32.saturating_add(estimate_expr_work_weight(*inner, arena)),
+        Expr::Binary { op, lhs, rhs } => {
+            let op_cost = match op {
+                BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 3u32,
+                _ => 1u32,
+            };
+            op_cost
+                .saturating_add(estimate_expr_work_weight(*lhs, arena))
+                .saturating_add(estimate_expr_work_weight(*rhs, arena))
+        }
+        Expr::Call { callee, args } => {
+            let mut cost = 8u32.saturating_add(estimate_expr_work_weight(*callee, arena));
+            for &arg in args {
+                cost = cost.saturating_add(estimate_expr_work_weight(arg, arena));
+            }
+            cost
+        }
+        Expr::StructLit { fields, .. } => {
+            let mut cost = 0u32;
+            for &(_, val) in fields {
+                cost = cost.saturating_add(estimate_expr_work_weight(val, arena));
+            }
+            cost
+        }
+        Expr::Switch { scrutinee, arms } => {
+            let mut cost = 4u32.saturating_add(estimate_expr_work_weight(*scrutinee, arena));
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = &arm.pattern {
+                    cost = cost.saturating_add(estimate_expr_work_weight(*pat, arena));
+                }
+                cost = cost.saturating_add(estimate_expr_work_weight(arm.value, arena));
+            }
+            cost
+        }
+        Expr::Query { source, stages } => {
+            let mut cost = estimate_expr_work_weight(*source, arena);
+            for stage in stages {
+                cost = cost
+                    .saturating_add(4u32)
+                    .saturating_add(estimate_expr_work_weight(stage.lambda_body, arena));
+            }
+            cost
+        }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(sub) => estimate_expr_work_weight(*sub, arena),
+            LambdaBody::Block(stmts) => estimate_stmts_work_weight(stmts, arena),
+        },
+    }
+}
+
+fn estimate_stmt_work_weight(stmt_id: StmtId, arena: &AstArena) -> u32 {
+    match arena.stmt(stmt_id) {
+        Stmt::Break | Stmt::Continue | Stmt::Return(None) => 0,
+        Stmt::VarDecl { init: expr, .. } | Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
+            estimate_expr_work_weight(*expr, arena)
+        }
+        Stmt::Assign { target, value, .. } => 2u32
+            .saturating_add(estimate_expr_work_weight(*target, arena))
+            .saturating_add(estimate_expr_work_weight(*value, arena)),
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+        }
+        | Stmt::With {
+            init: cond,
+            body: then_body,
+            else_body,
+            ..
+        } => 4u32
+            .saturating_add(estimate_expr_work_weight(*cond, arena))
+            .saturating_add(estimate_stmts_work_weight(then_body, arena))
+            .saturating_add(estimate_stmts_work_weight(else_body, arena)),
+        Stmt::Switch { scrutinee, arms } => {
+            let mut cost = 4u32.saturating_add(estimate_expr_work_weight(*scrutinee, arena));
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = &arm.pattern {
+                    cost = cost.saturating_add(estimate_expr_work_weight(*pat, arena));
+                }
+                cost = cost.saturating_add(estimate_stmts_work_weight(&arm.body, arena));
+            }
+            cost
+        }
+        Stmt::While {
+            cond: head_expr,
+            body,
+        }
+        | Stmt::Foreach {
+            region_expr: head_expr,
+            body,
+            ..
+        } => 4u32
+            .saturating_add(estimate_expr_work_weight(*head_expr, arena))
+            .saturating_add(estimate_stmts_work_weight(body, arena)),
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            let mut cost = 4u32;
+            if let Some(init_stmt) = init {
+                cost = cost.saturating_add(estimate_stmt_work_weight(*init_stmt, arena));
+            }
+            if let Some(cond_expr) = cond {
+                cost = cost.saturating_add(estimate_expr_work_weight(*cond_expr, arena));
+            }
+            if let Some(step_stmt) = step {
+                cost = cost.saturating_add(estimate_stmt_work_weight(*step_stmt, arena));
+            }
+            cost.saturating_add(estimate_stmts_work_weight(body, arena))
+        }
+        Stmt::ForRange {
+            start, end, body, ..
+        } => 4u32
+            .saturating_add(estimate_expr_work_weight(*start, arena))
+            .saturating_add(estimate_expr_work_weight(*end, arena))
+            .saturating_add(estimate_stmts_work_weight(body, arena)),
+        Stmt::Defer { body } | Stmt::Parallel(body) => estimate_stmts_work_weight(body, arena),
+        Stmt::Snapshot { region_expr, body } => estimate_expr_work_weight(*region_expr, arena)
+            .saturating_add(estimate_stmts_work_weight(body, arena)),
+    }
+}
+
+fn estimate_stmts_work_weight(stmts: &[StmtId], arena: &AstArena) -> u32 {
+    let mut cost = 0u32;
+    for &stmt_id in stmts {
+        cost = cost.saturating_add(estimate_stmt_work_weight(stmt_id, arena));
+    }
+    cost
+}
+
+fn estimate_parallel_foreach_work_weight(body: &[StmtId], arena: &AstArena) -> u32 {
+    estimate_stmts_work_weight(body, arena).clamp(1, 256)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_parallel_foreach(
     var_name: &str,
@@ -5806,11 +5995,20 @@ fn emit_parallel_foreach(
         "{}uint32_t dk_pfor_words = dk_pfor_slots / 64u + (dk_pfor_slots % 64u != 0u);",
         inner
     );
+    let work_weight = estimate_parallel_foreach_work_weight(body, &ctx.module.arena);
+    out.push_str("#ifdef DK_PAR_HAVE_OPTIMAL_WORKERS\n");
     let _ = writeln!(
         out,
-        "{}uint32_t dk_pfor_count = {}->live_count > 64u ? dk_par_worker_count() : 1u;",
+        "{}uint32_t dk_pfor_count = dk_par_optimal_workers((uint32_t){}->live_count, {}u);",
+        inner, region_ptr_expr, work_weight
+    );
+    out.push_str("#else\n");
+    let _ = writeln!(
+        out,
+        "{}uint32_t dk_pfor_count = ({}->live_count > 64u) ? dk_par_worker_count() : 1u;",
         inner, region_ptr_expr
     );
+    out.push_str("#endif\n");
     let _ = writeln!(
         out,
         "{}if (dk_pfor_count > DK_PAR_MAX_WORKERS) {{ dk_pfor_count = DK_PAR_MAX_WORKERS; }}",
@@ -13292,10 +13490,11 @@ i32 Main() { return 0; }
 "#,
             "parallel_foreach.dk",
         );
-        assert!(c23.contains("dk_par_worker_count()"));
+        assert!(c23.contains("#ifdef DK_PAR_HAVE_OPTIMAL_WORKERS"));
+        assert!(c23.contains("dk_par_optimal_workers((uint32_t)d->live_count, 4u)"));
+        assert!(c23.contains("(d->live_count > 64u) ? dk_par_worker_count() : 1u"));
         assert!(c23.contains("dk_par_dispatch(dk_pfor_jobs, dk_pfor_count);"));
         assert!(c23.contains("dk_pfor_count > dk_pfor_words"));
-        assert!(c23.contains("d->live_count > 64u ? dk_par_worker_count() : 1u"));
         assert!(c23.contains("dk_pfor_count <= 1u"));
         assert!(c23.contains("dk_pfor_jobs[DK_PAR_MAX_WORKERS]"));
         assert!(c23.contains("(uint64_t)dk_pfor_word * 64u"));
@@ -13347,6 +13546,7 @@ i32 Main() {
         let opts = C23EmitOptions {
             source_file: Some("examples\\ast_arena.dk".to_string()),
             library_mode: true,
+            single_thread_deterministic: false,
         };
         let lib_c = emit_c23_with_options(&module, &dir, &opts);
         assert!(lib_c.contains("#line "));
@@ -15186,6 +15386,7 @@ void Main() {
             &C23EmitOptions {
                 source_file: None,
                 library_mode: true,
+                single_thread_deterministic: false,
             },
         );
         assert!(
@@ -15644,6 +15845,7 @@ pub u32 UseLocalPub() {
             &C23EmitOptions {
                 source_file: None,
                 library_mode: true,
+                single_thread_deterministic: false,
             },
         );
         assert!(
@@ -17999,5 +18201,219 @@ void Main() {
             "M6 frozen ColumnSpan lowering mismatch:\n{c23}"
         );
         assert_compiles_and_runs_strict_c11(&c23, "p2_7_wave1_frozen_span");
+    }
+
+    #[test]
+    fn p2_8_single_thread_deterministic_option_emits_macro_and_compiles_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Perf.P28SingleThreadDet;
+
+region Drones[257] {
+    u32 Pos;
+    u32 Vel;
+}
+
+void StepPos(Drones d) {
+    parallel foreach (var e in d) {
+        e.Pos += 1;
+    }
+}
+
+void StepVel(Drones d) {
+    foreach (var e in d) {
+        e.Vel += 2;
+    }
+}
+
+i32 Main() {
+    using var d = Drones.Init();
+    var h = d.Spawn();
+    d[h].Pos = 10;
+    d[h].Vel = 20;
+    parallel {
+        StepPos(d);
+        StepVel(d);
+    }
+    Assert(d[h].Pos == 11 && d[h].Vel == 22);
+    return 0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p2_8_single_thread_det.dk")
+        );
+
+        let default_c23 = emit_c23(&module, &dir);
+        assert!(
+            !default_c23.contains("#define DK_SINGLE_THREAD_DETERMINISTIC 1"),
+            "default C23EmitOptions must not force DK_SINGLE_THREAD_DETERMINISTIC:\n{default_c23}"
+        );
+        assert!(
+            default_c23.contains("#ifdef DK_PAR_HAVE_TRAP_CAPTURE")
+                && default_c23
+                    .contains("if (dk_par_in_checked_dispatch()) { dk_par_raise_trap(1u, expr); }"),
+            "dk_assert must include P2.8 trap capture hook:\n{default_c23}"
+        );
+
+        let det_c23 = emit_c23_with_options(
+            &module,
+            &dir,
+            &C23EmitOptions {
+                source_file: None,
+                library_mode: false,
+                single_thread_deterministic: true,
+            },
+        );
+        let guard_pos = det_c23
+            .find("#ifndef DK_SINGLE_THREAD_DETERMINISTIC")
+            .expect("expected DK_SINGLE_THREAD_DETERMINISTIC #ifndef guard");
+        let define_pos = det_c23
+            .find("#define DK_SINGLE_THREAD_DETERMINISTIC 1")
+            .expect("expected DK_SINGLE_THREAD_DETERMINISTIC 1 define");
+        let include_pos = det_c23
+            .find("#include \"dekker_region.h\"")
+            .expect("expected dekker_region.h include");
+        assert!(
+            guard_pos < define_pos && define_pos < include_pos,
+            "DK_SINGLE_THREAD_DETERMINISTIC macro must appear before #include \"dekker_region.h\":\n{det_c23}"
+        );
+        assert_compiles_strict_c11(&det_c23);
+    }
+
+    #[test]
+    fn p2_8_parallel_foreach_work_weight_scales_with_body_complexity() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Perf.P28WorkWeight;
+
+region WorkItems[512] {
+    u32 Value;
+    u32 Factor;
+    u32 RemOut;
+}
+
+u32 MixHelper(u32 x, u32 y) {
+    return (x * 13) + (y / 3);
+}
+
+u32 CallAndLoopSample(u32 n) {
+    u32 acc = 1;
+    for (u32 i = 0; i < n; i += 1) {
+        acc = MixHelper(acc, i);
+    }
+    return acc;
+}
+
+void LightStep(WorkItems items) {
+    parallel foreach (var e in items) {
+        e.Value += 1;
+    }
+}
+
+void HeavyStep(WorkItems items) {
+    parallel foreach (var e in items) {
+        if (e.Factor > 1) {
+            u32 prod = (e.Value * e.Factor) + ((e.Value / e.Factor) * 7);
+            e.Value = prod % 65521;
+            e.RemOut = (prod * 31) / e.Factor;
+        } else {
+            e.Value = (e.Value * 3) + 1;
+            e.RemOut = e.Value % 97;
+        }
+    }
+}
+
+i32 Main() {
+    using var items = WorkItems.Init();
+    var h = items.Spawn();
+    items[h].Value = 10;
+    items[h].Factor = 3;
+    items[h].RemOut = 0;
+    LightStep(items);
+    HeavyStep(items);
+    Assert(CallAndLoopSample(1) == 13);
+    return 0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p2_8_work_weight.dk")
+        );
+
+        let c23 = emit_c23(&module, &dir);
+        let extract_weight = |fn_sig: &str| -> u32 {
+            let fn_body = c23
+                .split(fn_sig)
+                .nth(1)
+                .expect("expected emitted function body")
+                .split("\n}\n")
+                .next()
+                .expect("expected function closing brace");
+            let needle = "dk_par_optimal_workers((uint32_t)items->live_count, ";
+            let after = fn_body
+                .split(needle)
+                .nth(1)
+                .expect("expected dk_par_optimal_workers call in function");
+            let digits = after
+                .split("u)")
+                .next()
+                .expect("expected unsigned work_weight literal");
+            digits.parse::<u32>().expect("expected integer work_weight")
+        };
+
+        let light_weight = extract_weight("void dk_LightStep(DkRegion * restrict items) {");
+        let heavy_weight = extract_weight("void dk_HeavyStep(DkRegion * restrict items) {");
+        assert!(
+            (1..=256).contains(&light_weight)
+                && (1..=256).contains(&heavy_weight)
+                && light_weight < heavy_weight,
+            "expected 1 <= light_weight ({light_weight}) < heavy_weight ({heavy_weight}) <= 256:\n{c23}"
+        );
+
+        assert_eq!(
+            estimate_parallel_foreach_work_weight(&[], &module.arena),
+            1,
+            "empty body must clamp to 1"
+        );
+        let mix_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "MixHelper")
+            .expect("MixHelper fn");
+        let call_loop_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "CallAndLoopSample")
+            .expect("CallAndLoopSample fn");
+        let FnBody::Block(ref mix_stmts) = mix_fn.body else {
+            panic!("expected block body");
+        };
+        let FnBody::Block(ref call_loop_stmts) = call_loop_fn.body else {
+            panic!("expected block body");
+        };
+        let mix_weight = estimate_parallel_foreach_work_weight(mix_stmts, &module.arena);
+        let call_loop_weight =
+            estimate_parallel_foreach_work_weight(call_loop_stmts, &module.arena);
+        assert!(
+            call_loop_weight > mix_weight,
+            "loop + function call weight ({call_loop_weight}) must exceed simple expr ({mix_weight})"
+        );
+        let saturated: Vec<StmtId> = vec![call_loop_stmts[1]; 64];
+        assert_eq!(
+            estimate_parallel_foreach_work_weight(&saturated, &module.arena),
+            256,
+            "heavy repeated statements must saturate/clamp at 256"
+        );
+
+        assert_compiles_strict_c11(&c23);
     }
 }

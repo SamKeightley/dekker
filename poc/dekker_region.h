@@ -37,6 +37,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#include <setjmp.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -44,6 +45,9 @@
 
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
+#endif
+#if !defined(_WIN32) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
 #endif
 
 #ifdef __cplusplus
@@ -83,8 +87,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <pthread.h>
-#if defined(__linux__) && defined(__x86_64__) && \
-    (defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE) || defined(__USE_MISC))
+#if defined(__linux__) && (!defined(__GLIBC__) || defined(__USE_MISC))
+#include <errno.h>
+#include <linux/futex.h>
 #include <sys/syscall.h>
 #endif
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
@@ -512,6 +517,10 @@ static inline size_t dk_col_color_offset(uint32_t col_idx, uint32_t stride_lines
     return line * DK_COL_ALIGN;
 }
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable: 4324)
+#endif
 typedef struct DkRegion {
     DK_ALIGNAS(64) uint8_t *vm_base;
     size_t       vm_total_bytes;
@@ -572,6 +581,9 @@ typedef struct DkRegion {
     uint64_t     cap_orig_frozen_mask; /* Source frozen_col_mask snapshot at attach (M22) */
     uint64_t     overlaid_col_mask; /* Columns rebound to external DkScratchOverlay (M8) */
 } DkRegion;
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 
 static inline bool dk_region_set_col_frozen(DkRegion *p, uint32_t c, bool frozen) {
     if (!p || !p->vm_base || c >= p->col_count || (frozen && p->is_stack_backed)) return false;
@@ -2759,20 +2771,37 @@ static inline uint32_t dk_tmr_scrub_col_u32(DkRegion *p, uint32_t col_idx) {
     } while (0)
 
 /* -------------------------------------------------------------------------
- * Fixed-storage worker pool for `parallel` / Kahn pipeline waves.
+ * Fixed-storage work-stealing worker pool for `parallel` / Kahn pipeline waves.
  *
  * A dispatch is synchronous: `jobs` and each argument may be stack-owned and
- * remain valid until dk_par_dispatch returns. Worker records and synchronization
- * state are static; the pool itself performs no heap allocation. OS thread
- * implementations may allocate internal bookkeeping during thread creation.
+ * remain valid until `dk_par_dispatch` / `dk_par_dispatch_checked` returns.
+ * Worker records, bounded Chase-Lev deques, and synchronization state are
+ * static; the pool itself performs zero heap allocation (`malloc`-free).
  * Since this is a header-only static pool, every translation unit owns a
  * distinct pool; place pool calls in one implementation translation unit when
- * process-wide sharing is required. Worker slots self-touch on their worker
- * threads, but plane banks are not touched or NUMA-affinitized by this runtime.
+ * process-wide sharing is required. `dk_par_touch_numa_region` provides opt-in
+ * parallel first-touch page commitment across active pool workers.
  * ------------------------------------------------------------------------- */
 
 typedef void (*DkParFn)(void *arg);
 typedef struct DkParJob { DkParFn fn; void *arg; } DkParJob;
+
+#define DK_PAR_HAVE_WORK_STEALING   1
+#define DK_PAR_HAVE_OPTIMAL_WORKERS 1
+#define DK_PAR_HAVE_TRAP_CAPTURE    1
+#ifndef DK_PAR_DEQUE_CAP
+#define DK_PAR_DEQUE_CAP 256u
+#endif
+#define DK_PAR_DEQUE_MASK ((DK_PAR_DEQUE_CAP) - 1u)
+#ifndef DK_PAR_SPIN_ITERS
+#define DK_PAR_SPIN_ITERS 256u
+#endif
+#ifndef DK_PAR_MIN_WORK_PER_WORKER
+#define DK_PAR_MIN_WORK_PER_WORKER 1024u
+#endif
+#if (DK_PAR_DEQUE_CAP < 16u) || (((DK_PAR_DEQUE_CAP) & ((DK_PAR_DEQUE_CAP) - 1u)) != 0u)
+#error "DK_PAR_DEQUE_CAP must be a power of two >= 16"
+#endif
 
 #ifndef DK_PAR_MAX_WORKERS
 #define DK_PAR_MAX_WORKERS 64u
@@ -2781,19 +2810,36 @@ typedef struct DkParJob { DkParFn fn; void *arg; } DkParJob;
 #error "DK_PAR_MAX_WORKERS must include the dispatching thread"
 #endif
 #define DK_PAR_POOL_THREAD_CAP ((DK_PAR_MAX_WORKERS) > 1 ? (DK_PAR_MAX_WORKERS) - 1 : 0)
+
+static inline void dk_cpu_pause(void) {
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    _mm_pause();
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+    __yield();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield" : : : "memory");
+#else
+    (void)0;
+#endif
+}
+
 #if defined(__cplusplus)
 #define DK_PAR_ATOMIC_U32 std::atomic<uint32_t>
+#define DK_PAR_ATOMIC_I64 std::atomic<int64_t>
 #define DK_PAR_ATOMIC_INIT(v) { v }
 #elif defined(_WIN32)
 #define DK_PAR_ATOMIC_U32 volatile LONG
+#define DK_PAR_ATOMIC_I64 volatile LONG64
 #define DK_PAR_ATOMIC_INIT(v) (v)
 #else
 #define DK_PAR_ATOMIC_U32 _Atomic(uint32_t)
+#define DK_PAR_ATOMIC_I64 _Atomic(int64_t)
 #define DK_PAR_ATOMIC_INIT(v) (v)
 #endif
 
 static inline void dk_par_trap(void) { abort(); }
 static inline void dk_par_shutdown(void);
+static inline void dk_par_pool_shutdown(void);
 
 #ifdef __cplusplus
 static inline uint32_t dk_par_atomic_load(DK_PAR_ATOMIC_U32 *p) {
@@ -2808,9 +2854,110 @@ static inline uint32_t dk_par_atomic_fetch_add(DK_PAR_ATOMIC_U32 *p, uint32_t v)
 static inline bool dk_par_atomic_is_lock_free(DK_PAR_ATOMIC_U32 *p) {
     return p->is_lock_free();
 }
+static inline bool dk_par_atomic_i64_is_lock_free(DK_PAR_ATOMIC_I64 *p) {
+    return p->is_lock_free();
+}
 static inline bool dk_par_atomic_cas(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
     return p->compare_exchange_weak(*expected, desired,
                                     std::memory_order_relaxed, std::memory_order_relaxed);
+}
+
+static inline uint32_t dk_par_u32_load_rlx(DK_PAR_ATOMIC_U32 *p) {
+    return p->load(std::memory_order_relaxed);
+}
+static inline uint32_t dk_par_u32_load_acq(DK_PAR_ATOMIC_U32 *p) {
+    return p->load(std::memory_order_acquire);
+}
+static inline uint32_t dk_par_u32_load_seq(DK_PAR_ATOMIC_U32 *p) {
+    return p->load(std::memory_order_seq_cst);
+}
+static inline void dk_par_u32_store_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    p->store(v, std::memory_order_relaxed);
+}
+static inline void dk_par_u32_store_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    p->store(v, std::memory_order_release);
+}
+static inline void dk_par_u32_store_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    p->store(v, std::memory_order_seq_cst);
+}
+static inline bool dk_par_u32_cas_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return p->compare_exchange_strong(*expected, desired,
+                                      std::memory_order_relaxed, std::memory_order_relaxed);
+}
+static inline bool dk_par_u32_cas_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return p->compare_exchange_strong(*expected, desired,
+                                      std::memory_order_acq_rel, std::memory_order_acquire);
+}
+static inline bool dk_par_u32_cas_seq(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return p->compare_exchange_strong(*expected, desired,
+                                      std::memory_order_seq_cst, std::memory_order_seq_cst);
+}
+static inline uint32_t dk_par_u32_fetch_add_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return p->fetch_add(v, std::memory_order_relaxed);
+}
+static inline uint32_t dk_par_u32_fetch_add_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return p->fetch_add(v, std::memory_order_acq_rel);
+}
+static inline uint32_t dk_par_u32_fetch_add_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return p->fetch_add(v, std::memory_order_seq_cst);
+}
+static inline uint32_t dk_par_u32_fetch_sub_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return p->fetch_sub(v, std::memory_order_relaxed);
+}
+static inline uint32_t dk_par_u32_fetch_sub_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return p->fetch_sub(v, std::memory_order_acq_rel);
+}
+static inline uint32_t dk_par_u32_fetch_sub_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return p->fetch_sub(v, std::memory_order_seq_cst);
+}
+
+static inline int64_t dk_par_i64_load_rlx(DK_PAR_ATOMIC_I64 *p) {
+    return p->load(std::memory_order_relaxed);
+}
+static inline int64_t dk_par_i64_load_acq(DK_PAR_ATOMIC_I64 *p) {
+    return p->load(std::memory_order_acquire);
+}
+static inline int64_t dk_par_i64_load_seq(DK_PAR_ATOMIC_I64 *p) {
+    return p->load(std::memory_order_seq_cst);
+}
+static inline void dk_par_i64_store_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    p->store(v, std::memory_order_relaxed);
+}
+static inline void dk_par_i64_store_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    p->store(v, std::memory_order_release);
+}
+static inline void dk_par_i64_store_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    p->store(v, std::memory_order_seq_cst);
+}
+static inline bool dk_par_i64_cas_rlx(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    return p->compare_exchange_strong(*expected, desired,
+                                      std::memory_order_relaxed, std::memory_order_relaxed);
+}
+static inline bool dk_par_i64_cas_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    return p->compare_exchange_strong(*expected, desired,
+                                      std::memory_order_acq_rel, std::memory_order_acquire);
+}
+static inline bool dk_par_i64_cas_seq(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    return p->compare_exchange_strong(*expected, desired,
+                                      std::memory_order_seq_cst, std::memory_order_seq_cst);
+}
+static inline int64_t dk_par_i64_fetch_add_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return p->fetch_add(v, std::memory_order_relaxed);
+}
+static inline int64_t dk_par_i64_fetch_add_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return p->fetch_add(v, std::memory_order_acq_rel);
+}
+static inline int64_t dk_par_i64_fetch_add_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return p->fetch_add(v, std::memory_order_seq_cst);
+}
+static inline int64_t dk_par_i64_fetch_sub_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return p->fetch_sub(v, std::memory_order_relaxed);
+}
+static inline int64_t dk_par_i64_fetch_sub_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return p->fetch_sub(v, std::memory_order_acq_rel);
+}
+static inline int64_t dk_par_i64_fetch_sub_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return p->fetch_sub(v, std::memory_order_seq_cst);
 }
 #elif defined(_WIN32)
 static inline uint32_t dk_par_atomic_load(DK_PAR_ATOMIC_U32 *p) {
@@ -2826,11 +2973,137 @@ static inline bool dk_par_atomic_is_lock_free(DK_PAR_ATOMIC_U32 *p) {
     (void)p;
     return true;
 }
+static inline bool dk_par_atomic_i64_is_lock_free(DK_PAR_ATOMIC_I64 *p) {
+    (void)p;
+    return true;
+}
 static inline bool dk_par_atomic_cas(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
     LONG previous = InterlockedCompareExchange(p, (LONG)desired, (LONG)*expected);
     if ((uint32_t)previous == *expected) return true;
     *expected = (uint32_t)previous;
     return false;
+}
+
+static inline uint32_t dk_par_u32_load_rlx(DK_PAR_ATOMIC_U32 *p) {
+    return (uint32_t)InterlockedCompareExchange(p, 0, 0);
+}
+static inline uint32_t dk_par_u32_load_acq(DK_PAR_ATOMIC_U32 *p) {
+    return (uint32_t)InterlockedCompareExchange(p, 0, 0);
+}
+static inline uint32_t dk_par_u32_load_seq(DK_PAR_ATOMIC_U32 *p) {
+    return (uint32_t)InterlockedCompareExchange(p, 0, 0);
+}
+static inline void dk_par_u32_store_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    (void)InterlockedExchange(p, (LONG)v);
+}
+static inline void dk_par_u32_store_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    (void)InterlockedExchange(p, (LONG)v);
+}
+static inline void dk_par_u32_store_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    (void)InterlockedExchange(p, (LONG)v);
+}
+static inline bool dk_par_u32_cas_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return dk_par_atomic_cas(p, expected, desired);
+}
+static inline bool dk_par_u32_cas_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return dk_par_atomic_cas(p, expected, desired);
+}
+static inline bool dk_par_u32_cas_seq(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return dk_par_atomic_cas(p, expected, desired);
+}
+static inline uint32_t dk_par_u32_fetch_add_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return (uint32_t)InterlockedExchangeAdd(p, (LONG)v);
+}
+static inline uint32_t dk_par_u32_fetch_add_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return (uint32_t)InterlockedExchangeAdd(p, (LONG)v);
+}
+static inline uint32_t dk_par_u32_fetch_add_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return (uint32_t)InterlockedExchangeAdd(p, (LONG)v);
+}
+static inline uint32_t dk_par_u32_fetch_sub_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    uint32_t neg_u = 0u - v;
+    LONG neg_l = 0;
+    memcpy(&neg_l, &neg_u, sizeof(neg_l));
+    return (uint32_t)InterlockedExchangeAdd(p, neg_l);
+}
+static inline uint32_t dk_par_u32_fetch_sub_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return dk_par_u32_fetch_sub_seq(p, v);
+}
+static inline uint32_t dk_par_u32_fetch_sub_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return dk_par_u32_fetch_sub_seq(p, v);
+}
+
+static inline int64_t dk_par_i64_load_seq(DK_PAR_ATOMIC_I64 *p) {
+    return (int64_t)InterlockedCompareExchange64(p, 0, 0);
+}
+static inline int64_t dk_par_i64_load_rlx(DK_PAR_ATOMIC_I64 *p) {
+    return dk_par_i64_load_seq(p);
+}
+static inline int64_t dk_par_i64_load_acq(DK_PAR_ATOMIC_I64 *p) {
+    return dk_par_i64_load_seq(p);
+}
+static inline void dk_par_i64_store_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+#if defined(_M_X64) || defined(_M_ARM64)
+    (void)InterlockedExchange64(p, (LONG64)v);
+#else
+    LONG64 cur = *p;
+    for (;;) {
+        LONG64 prev = InterlockedCompareExchange64(p, (LONG64)v, cur);
+        if (prev == cur) break;
+        cur = prev;
+    }
+#endif
+}
+static inline void dk_par_i64_store_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    dk_par_i64_store_seq(p, v);
+}
+static inline void dk_par_i64_store_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    dk_par_i64_store_seq(p, v);
+}
+static inline bool dk_par_i64_cas_seq(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    LONG64 previous = InterlockedCompareExchange64(p, (LONG64)desired, (LONG64)*expected);
+    if ((int64_t)previous == *expected) return true;
+    *expected = (int64_t)previous;
+    return false;
+}
+static inline bool dk_par_i64_cas_rlx(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    return dk_par_i64_cas_seq(p, expected, desired);
+}
+static inline bool dk_par_i64_cas_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    return dk_par_i64_cas_seq(p, expected, desired);
+}
+static inline int64_t dk_par_i64_fetch_add_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+#if defined(_M_X64) || defined(_M_ARM64)
+    return (int64_t)InterlockedExchangeAdd64(p, (LONG64)v);
+#else
+    LONG64 cur = *p;
+    for (;;) {
+        uint64_t sum_u = (uint64_t)cur + (uint64_t)v;
+        LONG64 next = 0;
+        memcpy(&next, &sum_u, sizeof(next));
+        LONG64 prev = InterlockedCompareExchange64(p, next, cur);
+        if (prev == cur) return (int64_t)prev;
+        cur = prev;
+    }
+#endif
+}
+static inline int64_t dk_par_i64_fetch_add_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return dk_par_i64_fetch_add_seq(p, v);
+}
+static inline int64_t dk_par_i64_fetch_add_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return dk_par_i64_fetch_add_seq(p, v);
+}
+static inline int64_t dk_par_i64_fetch_sub_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    uint64_t neg_u = 0ULL - (uint64_t)v;
+    int64_t neg_i = 0;
+    memcpy(&neg_i, &neg_u, sizeof(neg_i));
+    return dk_par_i64_fetch_add_seq(p, neg_i);
+}
+static inline int64_t dk_par_i64_fetch_sub_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return dk_par_i64_fetch_sub_seq(p, v);
+}
+static inline int64_t dk_par_i64_fetch_sub_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return dk_par_i64_fetch_sub_seq(p, v);
 }
 #else
 static inline uint32_t dk_par_atomic_load(DK_PAR_ATOMIC_U32 *p) {
@@ -2845,37 +3118,189 @@ static inline uint32_t dk_par_atomic_fetch_add(DK_PAR_ATOMIC_U32 *p, uint32_t v)
 static inline bool dk_par_atomic_is_lock_free(DK_PAR_ATOMIC_U32 *p) {
     return atomic_is_lock_free(p);
 }
+static inline bool dk_par_atomic_i64_is_lock_free(DK_PAR_ATOMIC_I64 *p) {
+    return atomic_is_lock_free(p);
+}
 static inline bool dk_par_atomic_cas(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
     return atomic_compare_exchange_weak_explicit(p, expected, desired,
                                                  memory_order_relaxed, memory_order_relaxed);
 }
+
+static inline uint32_t dk_par_u32_load_rlx(DK_PAR_ATOMIC_U32 *p) {
+    return atomic_load_explicit(p, memory_order_relaxed);
+}
+static inline uint32_t dk_par_u32_load_acq(DK_PAR_ATOMIC_U32 *p) {
+    return atomic_load_explicit(p, memory_order_acquire);
+}
+static inline uint32_t dk_par_u32_load_seq(DK_PAR_ATOMIC_U32 *p) {
+    return atomic_load_explicit(p, memory_order_seq_cst);
+}
+static inline void dk_par_u32_store_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    atomic_store_explicit(p, v, memory_order_relaxed);
+}
+static inline void dk_par_u32_store_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    atomic_store_explicit(p, v, memory_order_release);
+}
+static inline void dk_par_u32_store_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    atomic_store_explicit(p, v, memory_order_seq_cst);
+}
+static inline bool dk_par_u32_cas_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return atomic_compare_exchange_strong_explicit(p, expected, desired,
+                                                   memory_order_relaxed, memory_order_relaxed);
+}
+static inline bool dk_par_u32_cas_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return atomic_compare_exchange_strong_explicit(p, expected, desired,
+                                                   memory_order_acq_rel, memory_order_acquire);
+}
+static inline bool dk_par_u32_cas_seq(DK_PAR_ATOMIC_U32 *p, uint32_t *expected, uint32_t desired) {
+    return atomic_compare_exchange_strong_explicit(p, expected, desired,
+                                                   memory_order_seq_cst, memory_order_seq_cst);
+}
+static inline uint32_t dk_par_u32_fetch_add_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return atomic_fetch_add_explicit(p, v, memory_order_relaxed);
+}
+static inline uint32_t dk_par_u32_fetch_add_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return atomic_fetch_add_explicit(p, v, memory_order_acq_rel);
+}
+static inline uint32_t dk_par_u32_fetch_add_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return atomic_fetch_add_explicit(p, v, memory_order_seq_cst);
+}
+static inline uint32_t dk_par_u32_fetch_sub_rlx(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return atomic_fetch_sub_explicit(p, v, memory_order_relaxed);
+}
+static inline uint32_t dk_par_u32_fetch_sub_acq_rel(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return atomic_fetch_sub_explicit(p, v, memory_order_acq_rel);
+}
+static inline uint32_t dk_par_u32_fetch_sub_seq(DK_PAR_ATOMIC_U32 *p, uint32_t v) {
+    return atomic_fetch_sub_explicit(p, v, memory_order_seq_cst);
+}
+
+static inline int64_t dk_par_i64_load_rlx(DK_PAR_ATOMIC_I64 *p) {
+    return atomic_load_explicit(p, memory_order_relaxed);
+}
+static inline int64_t dk_par_i64_load_acq(DK_PAR_ATOMIC_I64 *p) {
+    return atomic_load_explicit(p, memory_order_acquire);
+}
+static inline int64_t dk_par_i64_load_seq(DK_PAR_ATOMIC_I64 *p) {
+    return atomic_load_explicit(p, memory_order_seq_cst);
+}
+static inline void dk_par_i64_store_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    atomic_store_explicit(p, v, memory_order_relaxed);
+}
+static inline void dk_par_i64_store_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    atomic_store_explicit(p, v, memory_order_release);
+}
+static inline void dk_par_i64_store_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    atomic_store_explicit(p, v, memory_order_seq_cst);
+}
+static inline bool dk_par_i64_cas_rlx(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    return atomic_compare_exchange_strong_explicit(p, expected, desired,
+                                                   memory_order_relaxed, memory_order_relaxed);
+}
+static inline bool dk_par_i64_cas_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    return atomic_compare_exchange_strong_explicit(p, expected, desired,
+                                                   memory_order_acq_rel, memory_order_acquire);
+}
+static inline bool dk_par_i64_cas_seq(DK_PAR_ATOMIC_I64 *p, int64_t *expected, int64_t desired) {
+    return atomic_compare_exchange_strong_explicit(p, expected, desired,
+                                                   memory_order_seq_cst, memory_order_seq_cst);
+}
+static inline int64_t dk_par_i64_fetch_add_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return atomic_fetch_add_explicit(p, v, memory_order_relaxed);
+}
+static inline int64_t dk_par_i64_fetch_add_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return atomic_fetch_add_explicit(p, v, memory_order_acq_rel);
+}
+static inline int64_t dk_par_i64_fetch_add_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return atomic_fetch_add_explicit(p, v, memory_order_seq_cst);
+}
+static inline int64_t dk_par_i64_fetch_sub_rlx(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return atomic_fetch_sub_explicit(p, v, memory_order_relaxed);
+}
+static inline int64_t dk_par_i64_fetch_sub_acq_rel(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return atomic_fetch_sub_explicit(p, v, memory_order_acq_rel);
+}
+static inline int64_t dk_par_i64_fetch_sub_seq(DK_PAR_ATOMIC_I64 *p, int64_t v) {
+    return atomic_fetch_sub_explicit(p, v, memory_order_seq_cst);
+}
+#endif
+
+#if !defined(_WIN32) && defined(__linux__) && \
+    (!defined(__GLIBC__) || defined(__USE_MISC)) && \
+    defined(SYS_futex) && defined(FUTEX_WAIT_PRIVATE) && defined(FUTEX_WAKE_PRIVATE)
+#define DK_PAR_USE_LINUX_FUTEX 1
+#else
+#define DK_PAR_USE_LINUX_FUTEX 0
 #endif
 
 #ifdef _WIN32
 typedef HANDLE DkThread;
-static SRWLOCK dk_par_gate = SRWLOCK_INIT;
-static SRWLOCK dk_par_dispatch_lock = SRWLOCK_INIT;
-static CONDITION_VARIABLE dk_par_work_cv = CONDITION_VARIABLE_INIT;
-static CONDITION_VARIABLE dk_par_done_cv = CONDITION_VARIABLE_INIT;
-static HANDLE dk_par_threads[DK_PAR_POOL_THREAD_CAP ? DK_PAR_POOL_THREAD_CAP : 1];
+typedef BOOL (WINAPI *DkWaitOnAddressFn)(volatile VOID *, PVOID, SIZE_T, DWORD);
+typedef VOID (WINAPI *DkWakeByAddressSingleFn)(PVOID);
+typedef VOID (WINAPI *DkWakeByAddressAllFn)(PVOID);
+
+static SRWLOCK                 dk_par_gate = SRWLOCK_INIT;
+static SRWLOCK                 dk_par_dispatch_lock = SRWLOCK_INIT;
+static SRWLOCK                 dk_par_futex_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE      dk_par_futex_cv = CONDITION_VARIABLE_INIT;
+static HMODULE                 dk_par_win_synch_mod;
+static DkWaitOnAddressFn       dk_par_fn_wait_on_addr;
+static DkWakeByAddressSingleFn dk_par_fn_wake_single;
+static DkWakeByAddressAllFn    dk_par_fn_wake_all;
+static bool                    dk_par_win_synch_probed;
+static bool                    dk_par_win_have_woa;
+static HANDLE                  dk_par_threads[DK_PAR_POOL_THREAD_CAP ? DK_PAR_POOL_THREAD_CAP : 1];
 #define DK_PAR_TLS DK_TLS
 #else
 typedef pthread_t DkThread;
 static pthread_mutex_t dk_par_gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t dk_par_dispatch_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t dk_par_work_cv = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t dk_par_done_cv = PTHREAD_COND_INITIALIZER;
+#if !DK_PAR_USE_LINUX_FUTEX
+static pthread_mutex_t dk_par_futex_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  dk_par_futex_cv = PTHREAD_COND_INITIALIZER;
+#endif
 static pthread_t dk_par_threads[DK_PAR_POOL_THREAD_CAP ? DK_PAR_POOL_THREAD_CAP : 1];
 #define DK_PAR_TLS DK_TLS
 #endif
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable: 4324)
+#endif
 typedef struct DkParWorkerSlot {
-    DK_ALIGNAS(64) uint32_t observed_generation;
+    DK_ALIGNAS(64) DK_PAR_ATOMIC_U32 wake_epoch;
+    DK_PAR_ATOMIC_U32 sleeping;
+    uint32_t          worker_id;            /* 1..DK_PAR_POOL_THREAD_CAP (0 = caller) */
+    uint32_t          observed_generation;  /* preserves existing diagnostic field */
 } DkParWorkerSlot;
+
+typedef struct DkParDeque {
+    DK_ALIGNAS(64) DK_PAR_ATOMIC_I64 top;
+    DK_ALIGNAS(64) DK_PAR_ATOMIC_I64 bottom;
+    DK_ALIGNAS(64) DK_PAR_ATOMIC_U32 ring[DK_PAR_DEQUE_CAP];
+} DkParDeque;
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
+
+typedef struct DkParTrapState {
+    bool        trapped;
+    uint32_t    job_index;
+    uint32_t    trap_code;
+    const char *message;
+} DkParTrapState;
+
+typedef struct DkParCatchFrame {
+    jmp_buf              env;
+    volatile uint32_t    trap_code;
+    const char *volatile trap_message;
+} DkParCatchFrame;
+
 static DkParWorkerSlot dk_par_worker_slots[DK_PAR_POOL_THREAD_CAP ? DK_PAR_POOL_THREAD_CAP : 1];
+static DkParDeque      dk_par_deques[DK_PAR_MAX_WORKERS];
 static DK_PAR_TLS bool dk_par_in_callback;
+static DK_PAR_TLS DkParCatchFrame *dk_par_tls_catch_frame;
 static bool dk_par_started;
-static bool dk_par_stopping;
 #if (defined(DK_SINGLE_THREAD_DETERMINISTIC) && DK_SINGLE_THREAD_DETERMINISTIC) || \
     (defined(DK_PAR_DETERMINISTIC) && DK_PAR_DETERMINISTIC)
 #define DK_PAR_FORCE_DETERMINISTIC 1
@@ -2888,11 +3313,20 @@ static bool dk_par_config_loaded;
 static bool dk_par_exit_registered;
 static uint32_t dk_par_thread_count;
 static uint32_t dk_par_worker_limit = DK_PAR_MAX_WORKERS;
-DK_STATIC_ALIGNAS(64) DK_PAR_ATOMIC_U32 dk_par_generation = DK_PAR_ATOMIC_INIT(0);
-DK_STATIC_ALIGNAS(64) uint32_t dk_par_pending;
+
+DK_STATIC_ALIGNAS(64) DK_PAR_ATOMIC_U32 dk_par_stopping_flag = DK_PAR_ATOMIC_INIT(0);
+DK_STATIC_ALIGNAS(64) DK_PAR_ATOMIC_U32 dk_par_pending       = DK_PAR_ATOMIC_INIT(0);
+DK_STATIC_ALIGNAS(64) DK_PAR_ATOMIC_U32 dk_par_done_sleeping = DK_PAR_ATOMIC_INIT(0);
+DK_STATIC_ALIGNAS(64) DK_PAR_ATOMIC_U32 dk_par_overflow_next = DK_PAR_ATOMIC_INIT(0);
+DK_STATIC_ALIGNAS(64) DK_PAR_ATOMIC_U32 dk_par_trap_min_index = DK_PAR_ATOMIC_INIT(UINT32_MAX);
+
 DK_STATIC_ALIGNAS(64) DkParJob *dk_par_jobs;
-DK_STATIC_ALIGNAS(64) uint32_t dk_par_job_count;
-DK_STATIC_ALIGNAS(64) DK_PAR_ATOMIC_U32 dk_par_next_index = DK_PAR_ATOMIC_INIT(0);
+static uint32_t    dk_par_job_count;
+static uint32_t    dk_par_active_workers;
+static bool        dk_par_capture_traps;
+static uint32_t    dk_par_trap_code;
+static const char *dk_par_trap_message;
+
 #if DK_HAVE_LINUX_MPK
 static bool dk_par_mpk_enabled;
 DK_STATIC_ALIGNAS(64) uint32_t dk_par_dispatch_pkru;
@@ -2903,14 +3337,66 @@ static inline void dk_par_gate_lock(void) { AcquireSRWLockExclusive(&dk_par_gate
 static inline void dk_par_gate_unlock(void) { ReleaseSRWLockExclusive(&dk_par_gate); }
 static inline void dk_par_dispatch_lock_acquire(void) { AcquireSRWLockExclusive(&dk_par_dispatch_lock); }
 static inline void dk_par_dispatch_lock_release(void) { ReleaseSRWLockExclusive(&dk_par_dispatch_lock); }
-static inline void dk_par_wait_work(void) {
-    if (!SleepConditionVariableSRW(&dk_par_work_cv, &dk_par_gate, INFINITE, 0)) dk_par_trap();
+
+static inline void dk_par_init_win_synch(void) {
+    if (dk_par_win_synch_probed) return;
+    dk_par_win_synch_probed = true;
+    HMODULE mod = LoadLibraryA("api-ms-win-core-synch-l1-2-0.dll");
+    if (!mod) return;
+    FARPROC p_wait = GetProcAddress(mod, "WaitOnAddress");
+    FARPROC p_one  = GetProcAddress(mod, "WakeByAddressSingle");
+    FARPROC p_all  = GetProcAddress(mod, "WakeByAddressAll");
+    if (p_wait && p_one && p_all &&
+        sizeof(p_wait) == sizeof(dk_par_fn_wait_on_addr) &&
+        sizeof(p_one) == sizeof(dk_par_fn_wake_single) &&
+        sizeof(p_all) == sizeof(dk_par_fn_wake_all)) {
+        if (!dk_par_win_synch_mod) {
+            dk_par_win_synch_mod = mod;
+        }
+        memcpy(&dk_par_fn_wait_on_addr, &p_wait, sizeof(dk_par_fn_wait_on_addr));
+        memcpy(&dk_par_fn_wake_single, &p_one, sizeof(dk_par_fn_wake_single));
+        memcpy(&dk_par_fn_wake_all, &p_all, sizeof(dk_par_fn_wake_all));
+        dk_par_win_have_woa = true;
+    } else {
+        (void)FreeLibrary(mod);
+    }
 }
-static inline void dk_par_wait_done(void) {
-    if (!SleepConditionVariableSRW(&dk_par_done_cv, &dk_par_gate, INFINITE, 0)) dk_par_trap();
+
+static inline void dk_par_futex_wait(DK_PAR_ATOMIC_U32 *addr, uint32_t expected) {
+    if (dk_par_win_have_woa) {
+        uint32_t cmp = expected;
+        (void)dk_par_fn_wait_on_addr((volatile VOID *)addr, (PVOID)&cmp, sizeof(uint32_t), INFINITE);
+        return;
+    }
+    AcquireSRWLockExclusive(&dk_par_futex_lock);
+    if (dk_par_u32_load_seq(addr) == expected) {
+        if (!SleepConditionVariableSRW(&dk_par_futex_cv, &dk_par_futex_lock, INFINITE, 0)) {
+            ReleaseSRWLockExclusive(&dk_par_futex_lock);
+            dk_par_trap();
+        }
+    }
+    ReleaseSRWLockExclusive(&dk_par_futex_lock);
 }
-static inline void dk_par_signal_work(void) { WakeAllConditionVariable(&dk_par_work_cv); }
-static inline void dk_par_signal_done(void) { WakeAllConditionVariable(&dk_par_done_cv); }
+
+static inline void dk_par_futex_wake_one(DK_PAR_ATOMIC_U32 *addr) {
+    if (dk_par_win_have_woa) {
+        dk_par_fn_wake_single((PVOID)(void *)(uintptr_t)addr);
+        return;
+    }
+    AcquireSRWLockExclusive(&dk_par_futex_lock);
+    ReleaseSRWLockExclusive(&dk_par_futex_lock);
+    WakeAllConditionVariable(&dk_par_futex_cv);
+}
+
+static inline void dk_par_futex_wake_all(DK_PAR_ATOMIC_U32 *addr) {
+    if (dk_par_win_have_woa) {
+        dk_par_fn_wake_all((PVOID)(void *)(uintptr_t)addr);
+        return;
+    }
+    AcquireSRWLockExclusive(&dk_par_futex_lock);
+    ReleaseSRWLockExclusive(&dk_par_futex_lock);
+    WakeAllConditionVariable(&dk_par_futex_cv);
+}
 #else
 static inline void dk_par_gate_lock(void) {
     if (pthread_mutex_lock(&dk_par_gate) != 0) dk_par_trap();
@@ -2924,19 +3410,65 @@ static inline void dk_par_dispatch_lock_acquire(void) {
 static inline void dk_par_dispatch_lock_release(void) {
     if (pthread_mutex_unlock(&dk_par_dispatch_lock) != 0) dk_par_trap();
 }
-static inline void dk_par_wait_work(void) {
-    if (pthread_cond_wait(&dk_par_work_cv, &dk_par_gate) != 0) dk_par_trap();
+
+static inline void dk_par_futex_wait(DK_PAR_ATOMIC_U32 *addr, uint32_t expected) {
+#if DK_PAR_USE_LINUX_FUTEX
+    (void)syscall(SYS_futex, (uint32_t *)(void *)(uintptr_t)addr,
+                  (int)FUTEX_WAIT_PRIVATE, (uint32_t)expected,
+                  (const void *)NULL, (uint32_t *)NULL, 0);
+#else
+    if (pthread_mutex_lock(&dk_par_futex_lock) != 0) dk_par_trap();
+    if (dk_par_u32_load_seq(addr) == expected) {
+        if (pthread_cond_wait(&dk_par_futex_cv, &dk_par_futex_lock) != 0) {
+            (void)pthread_mutex_unlock(&dk_par_futex_lock);
+            dk_par_trap();
+        }
+    }
+    if (pthread_mutex_unlock(&dk_par_futex_lock) != 0) dk_par_trap();
+#endif
 }
-static inline void dk_par_wait_done(void) {
-    if (pthread_cond_wait(&dk_par_done_cv, &dk_par_gate) != 0) dk_par_trap();
+
+static inline void dk_par_futex_wake_one(DK_PAR_ATOMIC_U32 *addr) {
+#if DK_PAR_USE_LINUX_FUTEX
+    (void)syscall(SYS_futex, (uint32_t *)(void *)(uintptr_t)addr,
+                  (int)FUTEX_WAKE_PRIVATE, 1,
+                  (const void *)NULL, (uint32_t *)NULL, 0);
+#else
+    (void)addr;
+    if (pthread_mutex_lock(&dk_par_futex_lock) != 0) dk_par_trap();
+    if (pthread_cond_broadcast(&dk_par_futex_cv) != 0) dk_par_trap();
+    if (pthread_mutex_unlock(&dk_par_futex_lock) != 0) dk_par_trap();
+#endif
 }
-static inline void dk_par_signal_work(void) {
-    if (pthread_cond_broadcast(&dk_par_work_cv) != 0) dk_par_trap();
-}
-static inline void dk_par_signal_done(void) {
-    if (pthread_cond_broadcast(&dk_par_done_cv) != 0) dk_par_trap();
+
+static inline void dk_par_futex_wake_all(DK_PAR_ATOMIC_U32 *addr) {
+#if DK_PAR_USE_LINUX_FUTEX
+    (void)syscall(SYS_futex, (uint32_t *)(void *)(uintptr_t)addr,
+                  (int)FUTEX_WAKE_PRIVATE, (int)INT32_MAX,
+                  (const void *)NULL, (uint32_t *)NULL, 0);
+#else
+    (void)addr;
+    if (pthread_mutex_lock(&dk_par_futex_lock) != 0) dk_par_trap();
+    if (pthread_cond_broadcast(&dk_par_futex_cv) != 0) dk_par_trap();
+    if (pthread_mutex_unlock(&dk_par_futex_lock) != 0) dk_par_trap();
+#endif
 }
 #endif
+
+static inline bool dk_par_in_checked_dispatch(void) {
+    return dk_par_tls_catch_frame != NULL;
+}
+
+static inline void dk_par_raise_trap(uint32_t code, const char *message) {
+    uint32_t norm_code = (code == 0u) ? 1u : code;
+    DkParCatchFrame *frame = dk_par_tls_catch_frame;
+    if (frame != NULL) {
+        frame->trap_code = norm_code;
+        frame->trap_message = message;
+        longjmp(frame->env, 1);
+    }
+    dk_par_trap();
+}
 
 static inline void dk_par_invoke(DkParJob *job) {
     bool was_inside = dk_par_in_callback;
@@ -2945,20 +3477,206 @@ static inline void dk_par_invoke(DkParJob *job) {
     dk_par_in_callback = was_inside;
 }
 
-static inline bool dk_par_take_job(DkParJob **out) {
-    uint32_t index = dk_par_atomic_load(&dk_par_next_index);
-    while (index < dk_par_job_count) {
-        if (dk_par_atomic_cas(&dk_par_next_index, &index, index + 1u)) {
-            *out = &dk_par_jobs[index];
-            return true;
-        }
+static inline bool dk_par_invoke_checked_one(
+    const DkParJob *job,
+    uint32_t *out_code,
+    const char **out_msg
+) {
+    DkParCatchFrame frame;
+    DkParCatchFrame *volatile prev_frame = dk_par_tls_catch_frame;
+    volatile bool prev_in_cb = dk_par_in_callback;
+    const DkParJob *volatile vjob = job;
+    uint32_t *volatile v_out_code = out_code;
+    const char **volatile v_out_msg = out_msg;
+#if DK_HAVE_LINUX_MPK
+    volatile uint32_t saved_job_pkru = dk_par_mpk_enabled ? dk_x86_rdpkru() : 0u;
+#endif
+
+    frame.trap_code = 0u;
+    frame.trap_message = NULL;
+    dk_par_tls_catch_frame = &frame;
+    dk_par_in_callback = true;
+
+    if (setjmp(frame.env) == 0) {
+        vjob->fn(vjob->arg);
+        dk_par_tls_catch_frame = prev_frame;
+        dk_par_in_callback = prev_in_cb;
+        return true;
+    }
+
+#if DK_HAVE_LINUX_MPK
+    if (dk_par_mpk_enabled) {
+        dk_x86_wrpkru(saved_job_pkru);
+    }
+#endif
+    dk_par_tls_catch_frame = prev_frame;
+    dk_par_in_callback = prev_in_cb;
+    if (v_out_code != NULL) {
+        *v_out_code = (frame.trap_code == 0u) ? 1u : frame.trap_code;
+    }
+    if (v_out_msg != NULL) {
+        *v_out_msg = frame.trap_message;
     }
     return false;
 }
 
-static inline void dk_par_run_available(void) {
-    DkParJob *job;
-    while (dk_par_take_job(&job)) dk_par_invoke(job);
+/* -------------------------------------------------------------------------
+ * Chase-Lev Bounded Static Work-Stealing Deque Operations (R025)
+ * ------------------------------------------------------------------------- */
+
+typedef enum DkParStealResult {
+    DK_PAR_STEAL_EMPTY = 0,
+    DK_PAR_STEAL_OK    = 1,
+    DK_PAR_STEAL_ABORT = 2
+} DkParStealResult;
+
+static inline bool dk_par_deque_push_bottom(DkParDeque *dq, uint32_t job_idx) {
+    int64_t b = dk_par_i64_load_rlx(&dq->bottom);
+    int64_t t = dk_par_i64_load_acq(&dq->top);
+    if (b - t >= (int64_t)DK_PAR_DEQUE_CAP) {
+        return false;
+    }
+    dk_par_u32_store_rlx(&dq->ring[(uint64_t)b & (uint64_t)DK_PAR_DEQUE_MASK], job_idx);
+    dk_par_i64_store_seq(&dq->bottom, b + 1);
+    return true;
+}
+
+static inline bool dk_par_deque_pop_bottom(DkParDeque *dq, uint32_t *out_idx) {
+    int64_t b = dk_par_i64_load_rlx(&dq->bottom) - 1;
+    dk_par_i64_store_seq(&dq->bottom, b);
+    int64_t t = dk_par_i64_load_seq(&dq->top);
+    if (t < b) {
+        *out_idx = dk_par_u32_load_rlx(&dq->ring[(uint64_t)b & (uint64_t)DK_PAR_DEQUE_MASK]);
+        return true;
+    }
+    if (t == b) {
+        uint32_t item = dk_par_u32_load_rlx(&dq->ring[(uint64_t)b & (uint64_t)DK_PAR_DEQUE_MASK]);
+        int64_t expected_t = t;
+        bool won = dk_par_i64_cas_seq(&dq->top, &expected_t, t + 1);
+        dk_par_i64_store_seq(&dq->bottom, t + 1);
+        if (won) {
+            *out_idx = item;
+            return true;
+        }
+        return false;
+    }
+    dk_par_i64_store_seq(&dq->bottom, t);
+    return false;
+}
+
+static inline DkParStealResult dk_par_deque_steal(DkParDeque *dq, uint32_t *out_idx) {
+    int64_t t = dk_par_i64_load_seq(&dq->top);
+    int64_t b = dk_par_i64_load_seq(&dq->bottom);
+    if (t >= b) {
+        return DK_PAR_STEAL_EMPTY;
+    }
+    uint32_t item = dk_par_u32_load_rlx(&dq->ring[(uint64_t)t & (uint64_t)DK_PAR_DEQUE_MASK]);
+    int64_t expected_t = t;
+    if (!dk_par_i64_cas_seq(&dq->top, &expected_t, t + 1)) {
+        return DK_PAR_STEAL_ABORT;
+    }
+    *out_idx = item;
+    return DK_PAR_STEAL_OK;
+}
+
+static inline void dk_par_execute_wave_job(uint32_t job_idx) {
+    if (!dk_par_capture_traps) {
+        dk_par_invoke(&dk_par_jobs[job_idx]);
+        return;
+    }
+    uint32_t cur_min = dk_par_u32_load_acq(&dk_par_trap_min_index);
+    if (job_idx >= cur_min) {
+        return;
+    }
+    uint32_t code = 0u;
+    const char *msg = NULL;
+    if (!dk_par_invoke_checked_one(&dk_par_jobs[job_idx], &code, &msg)) {
+        dk_par_gate_lock();
+        uint32_t locked_min = dk_par_u32_load_rlx(&dk_par_trap_min_index);
+        if (job_idx < locked_min) {
+            dk_par_trap_code = (code == 0u) ? 1u : code;
+            dk_par_trap_message = msg;
+            dk_par_u32_store_rel(&dk_par_trap_min_index, job_idx);
+        }
+        dk_par_gate_unlock();
+    }
+}
+
+static inline void dk_par_run_worker(uint32_t worker_id) {
+    DkParDeque *my_dq = &dk_par_deques[worker_id];
+    const uint32_t total_jobs = dk_par_job_count;
+    const uint32_t n_active = dk_par_active_workers;
+    const bool capture = dk_par_capture_traps;
+
+    for (;;) {
+        uint32_t job_idx = 0u;
+
+        /* 1. LIFO owner pop from local Chase-Lev deque */
+        if (dk_par_deque_pop_bottom(my_dq, &job_idx)) {
+            dk_par_execute_wave_job(job_idx);
+            continue;
+        }
+
+        /* 2. Claim overflow batch (up to 16) when wave exceeds seeded deques */
+        uint32_t ov = dk_par_u32_load_acq(&dk_par_overflow_next);
+        if (ov < total_jobs) {
+            bool claimed = false;
+            while (ov < total_jobs) {
+                if (capture) {
+                    uint32_t cur_min = dk_par_u32_load_acq(&dk_par_trap_min_index);
+                    if (ov >= cur_min) {
+                        if (dk_par_u32_cas_seq(&dk_par_overflow_next, &ov, total_jobs)) {
+                            ov = total_jobs;
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                uint32_t rem = total_jobs - ov;
+                uint32_t batch = (rem > 16u) ? 16u : rem;
+                if (dk_par_u32_cas_seq(&dk_par_overflow_next, &ov, ov + batch)) {
+                    for (uint32_t j = ov + 1u; j < ov + batch; j++) {
+                        if (!dk_par_deque_push_bottom(my_dq, j)) {
+                            dk_par_execute_wave_job(j);
+                        }
+                    }
+                    job_idx = ov;
+                    claimed = true;
+                    break;
+                }
+            }
+            if (claimed) {
+                dk_par_execute_wave_job(job_idx);
+                continue;
+            }
+        }
+
+        /* 3. FIFO steal from victims (worker_id + 1 + step) % active_workers */
+        bool stole = false;
+        if (n_active > 1u) {
+            for (uint32_t step = 0u; step < n_active - 1u; ) {
+                uint32_t victim = (worker_id + 1u + step) % n_active;
+                DkParStealResult sr = dk_par_deque_steal(&dk_par_deques[victim], &job_idx);
+                if (sr == DK_PAR_STEAL_OK) {
+                    stole = true;
+                    break;
+                }
+                if (sr == DK_PAR_STEAL_ABORT) {
+                    dk_cpu_pause();
+                    continue;
+                }
+                step++;
+            }
+        }
+        if (stole) {
+            dk_par_execute_wave_job(job_idx);
+            continue;
+        }
+
+        if (dk_par_u32_load_seq(&dk_par_overflow_next) >= total_jobs) {
+            break;
+        }
+    }
 }
 
 static inline uint32_t dk_par_cpu_count(void) {
@@ -2976,6 +3694,9 @@ static inline void dk_par_load_config(void) {
     dk_par_gate_lock();
     if (!dk_par_config_loaded) {
         dk_par_config_loaded = true;
+#ifdef _WIN32
+        dk_par_init_win_synch();
+#endif
 #if !DK_PAR_FORCE_DETERMINISTIC
         const char *single = getenv("DEKKER_SINGLE_THREAD");
         if (single && single[0] != '\0') {
@@ -3014,41 +3735,60 @@ static void *dk_par_pool_entry(void *raw) {
     DkParWorkerSlot *slot = (DkParWorkerSlot *)raw;
     uint32_t seen = 0u;
     slot->observed_generation = seen;
+
     for (;;) {
-        dk_par_gate_lock();
-        while (!dk_par_stopping && seen == dk_par_atomic_load(&dk_par_generation))
-            dk_par_wait_work();
-        if (dk_par_stopping) {
-            dk_par_gate_unlock();
+        uint32_t cur_epoch = dk_par_u32_load_acq(&slot->wake_epoch);
+        if (cur_epoch == seen && dk_par_u32_load_acq(&dk_par_stopping_flag) == 0u) {
+            uint32_t spin_budget = (uint32_t)(DK_PAR_SPIN_ITERS);
+            for (uint32_t spin = 0u; spin < spin_budget; spin++) {
+                dk_cpu_pause();
+                cur_epoch = dk_par_u32_load_acq(&slot->wake_epoch);
+                if (cur_epoch != seen || dk_par_u32_load_acq(&dk_par_stopping_flag) != 0u) {
+                    break;
+                }
+            }
+            while (cur_epoch == seen && dk_par_u32_load_acq(&dk_par_stopping_flag) == 0u) {
+                dk_par_u32_store_seq(&slot->sleeping, 1u);
+                cur_epoch = dk_par_u32_load_seq(&slot->wake_epoch);
+                if (cur_epoch == seen && dk_par_u32_load_seq(&dk_par_stopping_flag) == 0u) {
+                    dk_par_futex_wait(&slot->wake_epoch, seen);
+                }
+                dk_par_u32_store_rlx(&slot->sleeping, 0u);
+                cur_epoch = dk_par_u32_load_acq(&slot->wake_epoch);
+            }
+        }
+
+        if (dk_par_u32_load_acq(&dk_par_stopping_flag) != 0u) {
 #ifdef _WIN32
             return 0;
 #else
             return NULL;
 #endif
         }
-        seen = dk_par_atomic_load(&dk_par_generation);
-#if DK_HAVE_LINUX_MPK
-        uint32_t batch_pkru = dk_par_dispatch_pkru;
-        bool use_mpk = dk_par_mpk_enabled;
-#endif
-        dk_par_gate_unlock();
+
+        seen = cur_epoch;
         slot->observed_generation = seen;
+
 #if DK_HAVE_LINUX_MPK
         uint32_t saved_worker_pkru = 0u;
+        bool use_mpk = dk_par_mpk_enabled;
         if (use_mpk) {
             saved_worker_pkru = dk_x86_rdpkru();
-            dk_x86_wrpkru(batch_pkru);
+            dk_x86_wrpkru(dk_par_dispatch_pkru);
         }
 #endif
-        dk_par_run_available();
+        dk_par_run_worker(slot->worker_id);
 #if DK_HAVE_LINUX_MPK
         if (use_mpk) {
             dk_x86_wrpkru(saved_worker_pkru);
         }
 #endif
-        dk_par_gate_lock();
-        if (--dk_par_pending == 0u) dk_par_signal_done();
-        dk_par_gate_unlock();
+
+        if (dk_par_u32_fetch_sub_seq(&dk_par_pending, 1u) == 1u) {
+            if (dk_par_u32_load_seq(&dk_par_done_sleeping) != 0u) {
+                dk_par_futex_wake_one(&dk_par_pending);
+            }
+        }
     }
 }
 
@@ -3058,20 +3798,33 @@ static inline void dk_par_atexit_shutdown(void) {
 
 static inline void dk_par_ensure_started(void) {
     if (dk_par_started) return;
-    if (!dk_par_atomic_is_lock_free(&dk_par_generation) ||
-        !dk_par_atomic_is_lock_free(&dk_par_next_index)) dk_par_trap();
+    if (!dk_par_atomic_is_lock_free(&dk_par_pending) ||
+        !dk_par_atomic_is_lock_free(&dk_par_overflow_next) ||
+        !dk_par_atomic_i64_is_lock_free(&dk_par_deques[0].top)) {
+        dk_par_trap();
+    }
     uint32_t cpus = dk_par_cpu_count();
     uint32_t n = cpus > 1u ? cpus - 1u : 0u;
-    if (n > DK_PAR_POOL_THREAD_CAP) n = DK_PAR_POOL_THREAD_CAP;
+    uint32_t pool_cap = (uint32_t)(DK_PAR_POOL_THREAD_CAP);
+    if (n > pool_cap) n = pool_cap;
     if (n >= dk_par_worker_limit) n = dk_par_worker_limit - 1u;
-    dk_par_stopping = false;
-    dk_par_atomic_store(&dk_par_generation, 0u);
-    dk_par_thread_count = 0u;
+
+    dk_par_u32_store_seq(&dk_par_stopping_flag, 0u);
+    dk_par_u32_store_rlx(&dk_par_pending, 0u);
+    dk_par_u32_store_rlx(&dk_par_done_sleeping, 0u);
+    dk_par_u32_store_rlx(&dk_par_overflow_next, 0u);
+
     if (!dk_par_exit_registered) {
         if (atexit(dk_par_atexit_shutdown) != 0) dk_par_trap();
         dk_par_exit_registered = true;
     }
+
+    uint32_t spawned = 0u;
     for (uint32_t i = 0u; i < n; i++) {
+        dk_par_u32_store_rlx(&dk_par_worker_slots[i].wake_epoch, 0u);
+        dk_par_u32_store_rlx(&dk_par_worker_slots[i].sleeping, 0u);
+        dk_par_worker_slots[i].worker_id = i + 1u;
+        dk_par_worker_slots[i].observed_generation = 0u;
 #ifdef _WIN32
         dk_par_threads[i] = CreateThread(NULL, 0, dk_par_pool_entry,
                                          &dk_par_worker_slots[i], 0, NULL);
@@ -3081,9 +3834,227 @@ static inline void dk_par_ensure_started(void) {
                            &dk_par_worker_slots[i]) != 0)
             dk_par_trap();
 #endif
-        dk_par_thread_count++;
+        spawned++;
     }
+    dk_par_gate_lock();
+    dk_par_thread_count = spawned;
     dk_par_started = true;
+    dk_par_gate_unlock();
+}
+
+static inline bool dk_par_run_inline_checked(
+    DkParJob *jobs,
+    uint32_t count,
+    DkParTrapState *out_trap
+) {
+    for (uint32_t i = 0u; i < count; i++) {
+        uint32_t code = 0u;
+        const char *msg = NULL;
+        if (!dk_par_invoke_checked_one(&jobs[i], &code, &msg)) {
+            if (out_trap != NULL) {
+                out_trap->trapped   = true;
+                out_trap->job_index = i;
+                out_trap->trap_code = code;
+                out_trap->message   = msg;
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline void dk_par_run_inline_unchecked(DkParJob *jobs, uint32_t count) {
+    for (uint32_t i = 0u; i < count; i++) {
+        dk_par_invoke(&jobs[i]);
+    }
+}
+
+static inline bool dk_par_dispatch_impl(
+    DkParJob *jobs,
+    uint32_t count,
+    bool capture_traps,
+    DkParTrapState *out_trap
+) {
+    if (out_trap != NULL) {
+        out_trap->trapped   = false;
+        out_trap->job_index = 0u;
+        out_trap->trap_code = 0u;
+        out_trap->message   = NULL;
+    }
+
+    dk_par_load_config();
+    if (count == 0u) return true;
+    if (jobs == NULL) {
+        if (!capture_traps) {
+            dk_par_trap();
+        }
+        if (out_trap != NULL) {
+            out_trap->trapped   = true;
+            out_trap->job_index = 0u;
+            out_trap->trap_code = 1u;
+            out_trap->message   = "dk_par_dispatch_checked: NULL jobs array";
+        }
+        return false;
+    }
+    for (uint32_t i = 0u; i < count; i++) {
+        if (!jobs[i].fn) {
+            if (!capture_traps) {
+                dk_par_trap();
+            }
+            if (out_trap != NULL) {
+                out_trap->trapped   = true;
+                out_trap->job_index = i;
+                out_trap->trap_code = 1u;
+                out_trap->message   = "dk_par_dispatch_checked: NULL job function";
+            }
+            return false;
+        }
+    }
+
+    if (dk_par_in_callback) {
+        if (!capture_traps) {
+            dk_par_run_inline_unchecked(jobs, count);
+            return true;
+        }
+        return dk_par_run_inline_checked(jobs, count, out_trap);
+    }
+
+    dk_par_dispatch_lock_acquire();
+    dk_par_gate_lock();
+    bool deterministic = dk_par_deterministic;
+    dk_par_gate_unlock();
+
+    if (deterministic) {
+        bool ok = true;
+        if (capture_traps) {
+            ok = dk_par_run_inline_checked(jobs, count, out_trap);
+        } else {
+            dk_par_run_inline_unchecked(jobs, count);
+        }
+        dk_par_dispatch_lock_release();
+        return ok;
+    }
+
+    dk_par_ensure_started();
+    uint32_t total_workers = dk_par_thread_count + 1u;
+    uint32_t active_workers = (count < total_workers) ? count : total_workers;
+
+    if (active_workers <= 1u) {
+        bool ok = true;
+        if (capture_traps) {
+            ok = dk_par_run_inline_checked(jobs, count, out_trap);
+        } else {
+            dk_par_run_inline_unchecked(jobs, count);
+        }
+        dk_par_dispatch_lock_release();
+        return ok;
+    }
+
+    dk_par_jobs = jobs;
+    dk_par_job_count = count;
+    dk_par_active_workers = active_workers;
+    dk_par_capture_traps = capture_traps;
+    dk_par_u32_store_rlx(&dk_par_trap_min_index, UINT32_MAX);
+    dk_par_trap_code = 0u;
+    dk_par_trap_message = NULL;
+
+    uint64_t max_seeded = (uint64_t)active_workers * (uint64_t)(DK_PAR_DEQUE_CAP);
+    uint32_t seeded = ((uint64_t)count < max_seeded) ? count : (uint32_t)max_seeded;
+    for (uint32_t w = 0u; w < active_workers; w++) {
+        uint32_t lo = (uint32_t)(((uint64_t)seeded * (uint64_t)w) / (uint64_t)active_workers);
+        uint32_t hi = (uint32_t)(((uint64_t)seeded * (uint64_t)(w + 1u)) / (uint64_t)active_workers);
+        DkParDeque *dq = &dk_par_deques[w];
+        uint32_t len = hi - lo;
+        for (uint32_t k = 0u; k < len; k++) {
+            dk_par_u32_store_rlx(&dq->ring[k], lo + k);
+        }
+        dk_par_i64_store_rlx(&dq->top, 0);
+        dk_par_i64_store_seq(&dq->bottom, (int64_t)len);
+    }
+    dk_par_u32_store_seq(&dk_par_overflow_next, seeded);
+
+#if DK_HAVE_LINUX_MPK
+    if (dk_par_mpk_enabled) {
+        dk_par_dispatch_pkru = dk_x86_rdpkru();
+    }
+#endif
+
+    uint32_t active_pool_threads = active_workers - 1u;
+    dk_par_u32_store_rlx(&dk_par_done_sleeping, 0u);
+    dk_par_u32_store_seq(&dk_par_pending, active_pool_threads);
+
+    for (uint32_t i = 0u; i < active_pool_threads; i++) {
+        DkParWorkerSlot *slot = &dk_par_worker_slots[i];
+        (void)dk_par_u32_fetch_add_seq(&slot->wake_epoch, 1u);
+        if (dk_par_u32_load_seq(&slot->sleeping) != 0u) {
+            dk_par_futex_wake_one(&slot->wake_epoch);
+        }
+    }
+
+    dk_par_run_worker(0u);
+
+    uint32_t rem = dk_par_u32_load_seq(&dk_par_pending);
+    if (rem != 0u) {
+        uint32_t spin_budget = (uint32_t)(DK_PAR_SPIN_ITERS);
+        for (uint32_t spin = 0u; spin < spin_budget; spin++) {
+            dk_cpu_pause();
+            rem = dk_par_u32_load_seq(&dk_par_pending);
+            if (rem == 0u) break;
+        }
+        while (rem != 0u) {
+            dk_par_u32_store_seq(&dk_par_done_sleeping, 1u);
+            rem = dk_par_u32_load_seq(&dk_par_pending);
+            if (rem != 0u) {
+                dk_par_futex_wait(&dk_par_pending, rem);
+            }
+            dk_par_u32_store_rlx(&dk_par_done_sleeping, 0u);
+            rem = dk_par_u32_load_seq(&dk_par_pending);
+        }
+    }
+
+    dk_par_jobs = NULL;
+    dk_par_job_count = 0u;
+    dk_par_active_workers = 0u;
+    dk_par_capture_traps = false;
+
+    if (!capture_traps) {
+        dk_par_dispatch_lock_release();
+        return true;
+    }
+
+    dk_par_gate_lock();
+    uint32_t trapped_idx = dk_par_u32_load_acq(&dk_par_trap_min_index);
+    uint32_t trapped_code = dk_par_trap_code;
+    const char *trapped_msg = dk_par_trap_message;
+    dk_par_gate_unlock();
+
+    dk_par_dispatch_lock_release();
+
+    if (trapped_idx != UINT32_MAX) {
+        if (out_trap != NULL) {
+            out_trap->trapped   = true;
+            out_trap->job_index = trapped_idx;
+            out_trap->trap_code = trapped_code;
+            out_trap->message   = trapped_msg;
+        }
+        return false;
+    }
+    return true;
+}
+
+/*
+ * Checked synchronous parallel wave dispatch with deterministic minimum-`job_index`
+ * trap capture (`R032`). Returns `true` when all jobs complete cleanly, or `false`
+ * when one or more jobs call `dk_par_raise_trap(...)` (or input validation fails),
+ * populating `*out_trap` with the lowest trapping `job_index` regardless of OS
+ * thread scheduling.
+ */
+static inline bool dk_par_dispatch_checked(
+    DkParJob *jobs,
+    uint32_t count,
+    DkParTrapState *out_trap
+) {
+    return dk_par_dispatch_impl(jobs, count, true, out_trap);
 }
 
 /*
@@ -3091,48 +4062,7 @@ static inline void dk_par_ensure_started(void) {
  * recursive dispatch from a job runs inline, preventing pool starvation.
  */
 static inline void dk_par_dispatch(DkParJob *jobs, uint32_t count) {
-    dk_par_load_config();
-    if (count == 0u) return;
-    if (!jobs) dk_par_trap();
-    for (uint32_t i = 0u; i < count; i++) if (!jobs[i].fn) dk_par_trap();
-    if (dk_par_in_callback) {
-        for (uint32_t i = 0u; i < count; i++) dk_par_invoke(&jobs[i]);
-        return;
-    }
-
-    dk_par_dispatch_lock_acquire();
-    dk_par_gate_lock();
-    bool deterministic = dk_par_deterministic;
-    dk_par_gate_unlock();
-    if (deterministic) {
-        for (uint32_t i = 0u; i < count; i++) dk_par_invoke(&jobs[i]);
-        dk_par_dispatch_lock_release();
-        return;
-    }
-
-    dk_par_ensure_started();
-    dk_par_gate_lock();
-    dk_par_jobs = jobs;
-    dk_par_job_count = count;
-    dk_par_atomic_store(&dk_par_next_index, 0u);
-    dk_par_pending = dk_par_thread_count;
-#if DK_HAVE_LINUX_MPK
-    if (dk_par_mpk_enabled) {
-        dk_par_dispatch_pkru = dk_x86_rdpkru();
-    }
-#endif
-    (void)dk_par_atomic_fetch_add(&dk_par_generation, 1u);
-    dk_par_signal_work();
-    dk_par_gate_unlock();
-
-    dk_par_run_available();
-    dk_par_gate_lock();
-    while (dk_par_pending != 0u) dk_par_wait_done();
-    dk_par_jobs = NULL;
-    dk_par_job_count = 0u;
-    dk_par_atomic_store(&dk_par_next_index, 0u);
-    dk_par_gate_unlock();
-    dk_par_dispatch_lock_release();
+    (void)dk_par_dispatch_impl(jobs, count, false, NULL);
 }
 
 /* Effective parallelism includes the calling thread. */
@@ -3154,6 +4084,108 @@ static inline uint32_t dk_par_worker_count(void) {
     dk_par_gate_unlock();
     dk_par_dispatch_lock_release();
     return n;
+}
+
+/* Dynamic core-count cost model (`R029`, `P04`). */
+static inline uint32_t dk_par_optimal_workers(uint32_t item_count, uint32_t work_weight) {
+    uint32_t avail = dk_par_worker_count();
+    if (avail <= 1u || item_count <= 64u) {
+        return 1u;
+    }
+    uint64_t w = (work_weight == 0u) ? 1ULL : (uint64_t)work_weight;
+    uint64_t min_per_worker = (uint64_t)(DK_PAR_MIN_WORK_PER_WORKER);
+    if (min_per_worker == 0ULL) {
+        min_per_worker = 1ULL;
+    }
+    uint64_t total_work = (uint64_t)item_count * w;
+    if (min_per_worker <= (UINT64_MAX / 2ULL) && total_work < (min_per_worker * 2ULL)) {
+        return 1u;
+    }
+    uint64_t desired = total_work / min_per_worker;
+    if (desired == 0ULL) {
+        return 1u;
+    }
+    if (desired > (uint64_t)avail) {
+        return avail;
+    }
+    return (uint32_t)desired;
+}
+
+/* NUMA first-touch parallel page commitment across active pool workers (`R028`). */
+typedef struct DkParNumaTouchArg {
+    DkRegion *region;
+    uint32_t  worker_idx;
+    uint32_t  worker_total;
+    size_t    page_size;
+} DkParNumaTouchArg;
+
+static inline void dk_par_numa_touch_job(void *raw) {
+    const DkParNumaTouchArg *arg = (const DkParNumaTouchArg *)raw;
+    DkRegion *p = arg->region;
+    const uint32_t w = arg->worker_idx;
+    const uint32_t workers = arg->worker_total;
+    const size_t page_size = arg->page_size;
+
+    for (uint32_t c = 0u; c < p->col_count; c++) {
+        if ((p->frozen_col_mask & (UINT64_C(1) << c)) != 0ULL) continue;
+        DkColMapping *col = &p->cols[c];
+        if ((col->flags & (uint32_t)DK_COL_COLD) != 0u) continue;
+        if (col->bank_committed_bytes == 0u) continue;
+
+        const size_t total_pages = col->bank_committed_bytes / page_size;
+        const uint32_t n_banks = (col->flags & (uint32_t)DK_COL_TMR) ? 3u : 1u;
+        if (total_pages == 0u) {
+            if (w == 0u) {
+                for (uint32_t b = 0u; b < n_banks; b++) {
+                    uint8_t *base = dk_col_vm_base(col, b);
+                    if (!base) continue;
+                    volatile uint8_t *addr = (volatile uint8_t *)base;
+                    *addr = *addr;
+                }
+            }
+            continue;
+        }
+
+        const size_t page_lo = (total_pages * (size_t)w) / (size_t)workers;
+        const size_t page_hi = (total_pages * (size_t)(w + 1u)) / (size_t)workers;
+        for (uint32_t b = 0u; b < n_banks; b++) {
+            uint8_t *base = dk_col_vm_base(col, b);
+            if (!base) continue;
+            for (size_t pg = page_lo; pg < page_hi; pg++) {
+                volatile uint8_t *addr = (volatile uint8_t *)(base + pg * page_size);
+                *addr = *addr;
+            }
+        }
+    }
+}
+
+static inline bool dk_par_touch_numa_region(DkRegion *p) {
+    if (!p || !p->vm_base || p->col_count == 0u || p->col_count > DK_MAX_COLUMNS) {
+        return false;
+    }
+    if (p->is_stack_backed || p->is_persistent || p->is_shared_mem ||
+        p->is_shared_cap || p->phase_state != 0u || p->committed_slots == 0u) {
+        return true;
+    }
+    size_t page_size = dk_os_page_size();
+    if (page_size == 0u) page_size = 4096u;
+    uint32_t workers = dk_par_worker_count();
+    uint32_t max_w = (uint32_t)(DK_PAR_MAX_WORKERS);
+    if (workers == 0u) workers = 1u;
+    if (workers > max_w) workers = max_w;
+
+    DkParNumaTouchArg args[DK_PAR_MAX_WORKERS];
+    DkParJob jobs[DK_PAR_MAX_WORKERS];
+    for (uint32_t w = 0u; w < workers; w++) {
+        args[w].region = p;
+        args[w].worker_idx = w;
+        args[w].worker_total = workers;
+        args[w].page_size = page_size;
+        jobs[w].fn = dk_par_numa_touch_job;
+        jobs[w].arg = &args[w];
+    }
+    dk_par_dispatch(jobs, workers);
+    return true;
 }
 
 /* Changes affect subsequently started batches; active batches are unaffected. */
@@ -3182,11 +4214,16 @@ static inline void dk_par_shutdown(void) {
     if (dk_par_in_callback) dk_par_trap();
     dk_par_dispatch_lock_acquire();
     if (dk_par_started) {
-        dk_par_gate_lock();
-        dk_par_stopping = true;
-        dk_par_signal_work();
-        dk_par_gate_unlock();
-        for (uint32_t i = 0u; i < dk_par_thread_count; i++) {
+        uint32_t spawned = dk_par_thread_count;
+        dk_par_u32_store_seq(&dk_par_stopping_flag, 1u);
+        for (uint32_t i = 0u; i < spawned; i++) {
+            DkParWorkerSlot *slot = &dk_par_worker_slots[i];
+            (void)dk_par_u32_fetch_add_seq(&slot->wake_epoch, 1u);
+            if (dk_par_u32_load_seq(&slot->sleeping) != 0u) {
+                dk_par_futex_wake_all(&slot->wake_epoch);
+            }
+        }
+        for (uint32_t i = 0u; i < spawned; i++) {
 #ifdef _WIN32
             if (WaitForSingleObject(dk_par_threads[i], INFINITE) != WAIT_OBJECT_0)
                 dk_par_trap();
@@ -3195,14 +4232,33 @@ static inline void dk_par_shutdown(void) {
             if (pthread_join(dk_par_threads[i], NULL) != 0) dk_par_trap();
 #endif
         }
+        for (uint32_t i = 0u; i < spawned; i++) {
+            dk_par_u32_store_rlx(&dk_par_worker_slots[i].wake_epoch, 0u);
+            dk_par_u32_store_rlx(&dk_par_worker_slots[i].sleeping, 0u);
+            dk_par_worker_slots[i].worker_id = 0u;
+            dk_par_worker_slots[i].observed_generation = 0u;
+        }
+        dk_par_u32_store_seq(&dk_par_stopping_flag, 0u);
+        dk_par_u32_store_rlx(&dk_par_pending, 0u);
+        dk_par_u32_store_rlx(&dk_par_done_sleeping, 0u);
+        dk_par_u32_store_rlx(&dk_par_overflow_next, 0u);
+        dk_par_u32_store_rlx(&dk_par_trap_min_index, UINT32_MAX);
+        dk_par_trap_code = 0u;
+        dk_par_trap_message = NULL;
+        dk_par_jobs = NULL;
+        dk_par_job_count = 0u;
+        dk_par_active_workers = 0u;
+
         dk_par_gate_lock();
-        dk_par_stopping = false;
         dk_par_started = false;
         dk_par_thread_count = 0u;
-        dk_par_atomic_store(&dk_par_generation, 0u);
         dk_par_gate_unlock();
     }
     dk_par_dispatch_lock_release();
+}
+
+static inline void dk_par_pool_shutdown(void) {
+    dk_par_shutdown();
 }
 
 /* Legacy one-shot thread API retained for callers managing their own jobs. */
