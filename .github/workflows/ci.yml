@@ -88,6 +88,8 @@ jobs:
             "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror "${THREAD_FLAGS[@]}" -I poc "$src" -o "build/poc_ci/${name}" "${EXTRA_LIBS[@]}"
             "./build/poc_ci/${name}"
           done
+          "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Wtype-limits -Werror -DDK_SINGLE_THREAD_DETERMINISTIC=1 "${THREAD_FLAGS[@]}" -I poc poc/test_par_pool.c -o "build/poc_ci/test_par_pool_det" "${EXTRA_LIBS[@]}"
+          "./build/poc_ci/test_par_pool_det"
           rm -rf build/poc_ci
 
       - name: Verify zero-config canonical formatting (dekker0 fmt --check)
@@ -124,6 +126,7 @@ jobs:
           rm -rf build_docs
           cargo run --bin dekker0 -- run examples/ledger.dk
           cargo run --bin dekker0 -- run examples/pipeline_sim.dk
+          cargo run --bin dekker0 -- run examples/pipeline_sim.dk --single-thread-deterministic
           cargo run --bin dekker0 -- run examples/ast_arena.dk
           cargo run --bin dekker0 -- run examples/compiler_core.dk
           cargo run --bin dekker0 -- run examples/pkg_demo/dekker.toml
@@ -309,6 +312,19 @@ jobs:
               ./build/arithmetic
             fi
           done
+          echo "Sanitizing runtime harness: poc/test_par_pool.c (default)"
+          clang -std=c2x -O1 -g -Wall -Wextra -Wpedantic -Wtype-limits -Werror -pthread -I poc \
+            "-fsanitize=$SANITIZER" -fno-sanitize-recover=all poc/test_par_pool.c -o build/test_par_pool -lm
+          ./build/test_par_pool
+          echo "Sanitizing runtime harness: poc/test_par_pool.c (DK_SINGLE_THREAD_DETERMINISTIC=1)"
+          clang -std=c2x -O1 -g -Wall -Wextra -Wpedantic -Wtype-limits -Werror -pthread -I poc \
+            -DDK_SINGLE_THREAD_DETERMINISTIC=1 \
+            "-fsanitize=$SANITIZER" -fno-sanitize-recover=all poc/test_par_pool.c -o build/test_par_pool_det -lm
+          ./build/test_par_pool_det
+          echo "Sanitizing runtime harness: poc/test_region_par.c"
+          clang -std=c2x -O1 -g -Wall -Wextra -Wpedantic -Wtype-limits -Werror -pthread -I poc \
+            "-fsanitize=$SANITIZER" -fno-sanitize-recover=all poc/test_region_par.c -o build/test_region_par -lm
+          ./build/test_region_par
 
   windows-msvc:
     name: Windows MSVC emitted C bootstrap
@@ -336,4 +352,16 @@ jobs:
           build\dekker2.exe build-pkg dekker1\dekker.toml build\dekker3.c
           if errorlevel 1 exit /b 1
           fc /b build\dekker2.c build\dekker3.c
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c11 /O2 /W4 /Ipoc poc\test_par_pool.c /Fo:build\test_par_pool.obj /Fe:build\test_par_pool.exe
+          if errorlevel 1 exit /b 1
+          build\test_par_pool.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c11 /O2 /W4 /DDK_SINGLE_THREAD_DETERMINISTIC=1 /Ipoc poc\test_par_pool.c /Fo:build\test_par_pool_det.obj /Fe:build\test_par_pool_det.exe
+          if errorlevel 1 exit /b 1
+          build\test_par_pool_det.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c11 /O2 /W4 /Ipoc poc\test_silicon.c /Fo:build\test_silicon.obj /Fe:build\test_silicon.exe
+          if errorlevel 1 exit /b 1
+          build\test_silicon.exe
           if errorlevel 1 exit /b 1
