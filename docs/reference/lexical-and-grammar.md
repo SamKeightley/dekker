@@ -1,6 +1,6 @@
 # Lexical Structure, Grammar & Canonical Formatting
 
-> **Status:** Core. The normative grammar lives in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2. This page summarizes lexical rules and points at that grammar.
+> **Status:** Core (`dekker0` dual `.dk` + `.bck` frontend per [ADR 0002](../decisions/0002-unify-binchkn-into-dekker.md)). Classic `.dk` grammar is normative in [`docs/dekker-v0.1-spec.md`](../dekker-v0.1-spec.md) Section 2.2; Clean C-Brace (`.bck`) `k=1` `LL(1)` rules are summarized in Section 6 below.
 
 ## 1. Source Encoding & Comments
 
@@ -73,9 +73,59 @@ The complete Core grammar, including types, statements, and expressions, is norm
 
 Optional trailing commas are accepted in `[ModulePolicy]`, `enum`, parameter lists, call argument lists, and struct literals.
 
-## 6. Canonical Formatting Specification (`dekker fmt`)
+## 6. Clean C-Brace (`.bck`) `k=1` `LL(1)` Dialect & Cross-Dialect Interop
 
-`dekker fmt` is strictly **zero-configuration** (Law 10: One Canonical Form) and guarantees strict idempotency (`fmt(fmt(s)) == fmt(s)`). It adopts `rustfmt` whitespace defaults:
+Stage 0 (`dekker0`) compiles two surface dialects into the same SoA `Module` AST and `DIR`: Classic C-family `.dk` (`SyntaxStyle::Classic`) and Clean C-Brace `.bck` (`SyntaxStyle::Clean`). `.bck` parses with one token of lookahead (`k=1` `LL(1)`) and zero symbol-table feedback.
+
+### Lexical, Bracket & Operator Partitioning
+
+| Rule | Classic `.dk` | Clean C-Brace `.bck` | Diagnostic on Violation |
+|---|---|---|---|
+| Statement termination | Explicit `;` | Significant `NEWLINE` (suppressed inside `(...)`/`[...]` and after continuation tokens; optional `#!...` shebang on line 1) | `DK-E151` (`E_SEMICOLON`) |
+| Bind / mutate / compare | `var x = e;` / `x = e;` / `a == b` | `let x := e` (`let x : mut T := e`) / `x <- e` (`+=`, `-=`, `*=`) / `a == b` | `DK-E150` (`E_BARE_EQ`), `DK-E157` (`E_SHADOW`) |
+| Boolean & comparisons | `&&`, `\|\|`, `!` (parenthesize mixed `&&`/`\|\|`) | `and`, `or`, `not` (parenthesize mixed `and`/`or`; non-associative comparisons) | `DK-E145` (`E_MIXED_BOOL`), `DK-E153` (`E_CHAINED_CMP`) |
+| Disjoint 3-bracket roles | `<T>` generics/units, `[Attr]` attributes, `{...}` blocks, `(...)` calls | `{...}` scopes/bodies/arms; `[...]` generics, units, capabilities, `exports`, `pick`; `(...)` runtime values/params/grouping | `DK-E152` (`E_ANGLE_GENERIC`) |
+| Type & unit placement | Prefix (`f32<m/s> Speed(f32<m> d)`) | Postfix colon (`fn speed(d : f32[m]) -> f32[m / s]`, literal `0.0[s]`) | `DK-E154` (`E_PREFIX_TYPE`), `DK-E312` (`E_UNIT_MISMATCH`) |
+
+### Ownership Modes, Attributes, Brands, Links & Control Flow
+
+- **Ownership & secrecy modes:** `iso T` (unique movable owner; `DK-E315` / `E_USE_AFTER_MOVE`), `mut T` (second-class exclusive borrow; `DK-E502` / `E_MUT_ALIAS`), `val T` (deeply immutable value; `DK-E306` / `E_IMMUTABLE`), unannotated `T` (copy or call-scoped shared read; non-escape `DK-E311` / `E_REF_ESCAPE`), and `secret T` (constant-time taint + volatile zeroize on scope exit or `fail`/`?`; `DK-E920`–`DK-E922`).
+- **Unified `@` sigil:**
+  - **Attributes & `@profile(...)` placement (`DK-E156` / `E_UNKNOWN_ATTR`):** `@profile(freestanding|systems|app|script)` (`DK-E338`) appears at the top of a `.bck` file immediately preceding the `module <name> exports [...]` header (or preceding a headerless `@profile(script)` `fn main(...)` entry point / script body); declaration attributes include `@hot`, `@isr(@vector N, @max_stack B)` (`DK-E339`–`DK-E340`), `@max_scratch B` (`DK-E341`), `@since(N)`, and `@tail`.
+  - **Pool brands & `~>` link dereference:** `topology[T] @Brand` (or fixed-capacity `topology[T, Cap] @Brand`) pairs with unforgeable `Link[T @Brand]` over branded `schema Node[@Brand]` and `fn splice[@Brand](pool : mut topology[Node] @Brand, id : Link[Node @Brand])` (`DK-E328` / `E_LINK_FORGE`, `DK-E330` / `E_BRAND`); `link ~> field` masks the slot coordinate and verifies generation liveness (`DK-E331` / `E_STALE_LINK`, or recoverable `pool.get(link)`). Ordinary `schema` value cycles are rejected (`DK-E329` / `E_CYCLE_SCHEMA`).
+  - **Nominal typestates & morphing:** `state EscrowState { Created | Funded | Released }` tags types (`iso Escrow@Created`) and transitions in place via `e@Funded(@balance deposit - fee, @fee)` (`DK-E317` / `E_TYPESTATE`).
+  - **Argument punning & `@profile(script)` CLI flags:** `@fee` puns local `fee`; `@min_bytes : usize := 4096` on `fn main` synthesizes `--min-bytes` and `--help` alongside attenuated OCap handles (`ReadFile`, `WriteDir`; `DK-E715` / `E_AMBIENT_IO`).
+- **Guards, branching, pipelines & holes:**
+  - `must cond else fail Err(...)` (or `else return ...` / `else { ... }`, `DK-E155` / `E_MUST_ELSE`) promotes `cond` as a block fact; `when cond => stmt` is a one-armed conditional.
+  - `match expr { Variant(x) => ... | _ => ... }` checks exhaustiveness across value `variant` ADTs, `T?` (`some(v)` / `none`), and `bool` (`DK-E320` / `E_NONEXHAUSTIVE`).
+  - `xs |> f(...)` passes `xs` as the first call argument; `xs ?> f(...)` unwraps `T ! E` and propagates `E` like postfix `expr?` and `fail Err(...)` (`DK-E335`–`DK-E337`).
+  - `??` marks a typed synthesis hole reported by `dekker0 check --hole-json` and rejected at compile time with `DK-E334` (`E_HOLE`).
+  - `schema View := Base pick [f1, f2]` exports cross-module field projection lenses (`DK-E333` / `E_OPAQUE_FIELD`); `using [Cap]` declares required effects (`DK-E708` / `E_MISSING_CAP`); `handle expr with H { ... }` and `verify name { check cond }` structure effect handlers and inline verification tests.
+
+```dekker
+@profile(systems)
+module ledger.escrow exports [EscrowState, Escrow, fund]
+
+state EscrowState { Created | Funded | Released }
+
+schema Escrow {
+    balance : i64[aud_cents]
+    fee : i64[aud_cents]
+}
+
+fn fund(e : iso Escrow@Created, deposit : i64[aud_cents], fee : i64[aud_cents]) -> iso Escrow@Funded ! str {
+    must deposit >= fee else fail "insufficient deposit"
+    return e@Funded(@balance deposit - fee, @fee)
+}
+```
+
+### Cross-Dialect Package Interoperability
+
+A `dekker.toml` package can list `.dk` and `.bck` files together in `modules = [...]` (or discover both inside `src/`). `.bck` `module pkg.mod exports [...]` (`DK-E332` / `E_EXPORT_MISSING`) and `import pkg.mod` link directly with `.dk` `namespace Pkg.Mod;`, `pub` declarations, and `using Pkg.Mod;` inside one merged `Module` / `DirModule`, sharing dimensional units, capability ceilings (`DK-E702`–`DK-E705`), and SMT verification. Use [`dekker0 view --style=classic|clean`](../toolchain/cli-reference.md) or `dekker0 fmt --convert=classic|clean` to project or convert between dialects.
+
+## 7. Canonical Formatting & Dialect Conversion (`dekker fmt` & `dekker view`)
+
+`dekker fmt` is strictly **zero-configuration** (Law 10: One Canonical Form) across both `.dk` and `.bck` files and guarantees strict idempotency (`fmt(fmt(s)) == fmt(s)`). Passing `--heal` repairs common C/Rust/TypeScript muscle-memory slips in `.bck` files (`;`, `let x =`, `&&`/`||`, `T<U>`) before formatting, and `--convert=classic|clean` converts a single file into canonical `.dk` or `.bck` syntax (`stdout` by default, or in place with `--write`). For `.dk` files, `dekker fmt` adopts `rustfmt` whitespace defaults:
 
 1. **Encoding & line endings:** UTF-8 without BOM. CRLF input is rewritten to LF (`\n`). The file ends with exactly one trailing newline.
 2. **Indentation:** 4 spaces. Hard tabs are rewritten to spaces. Formatted output contains no tab characters.

@@ -4,18 +4,40 @@
 
 | Command | Purpose |
 |---|---|
-| `dekker0 check <target> [--perf] [--json]` | Parse, lower to `DIR`, enforce naming/capabilities/effects/races, optionally emit non-blocking `U8` performance warnings (`--perf`: `DK-W801`–`DK-W804`), and print AST SHA-256 (or JSON diagnostics) |
-| `dekker0 fmt <targets>... [--check] [--stdout]` | Format `.dk` files or whole `dekker.toml` packages to canonical 100-column style; `--check` exits non-zero if changes are needed |
+| `dekker0 check <target> [--perf] [--json] [--agent-diag] [--hole-json]` | Parse `.dk`/`.bck`, lower to `DIR`, enforce Freeze 0.2 + column-effect/capability/race laws, optionally emit `U8` performance warnings (`--perf`), JSON/JSONL agent diagnostics (`--json`, `--agent-diag`), or typed `??` hole metadata (`--hole-json`) |
+| `dekker0 outline <target>` | Emit body-free `.bcki` contract outline expanding exports, schemas/`pick` lenses, units, typestates, `T ! E` errors, inferred `using [...]` capabilities/effects, contracts, and `@profile(script)` CLI contracts |
+| `dekker0 view <target> --style=classic\|clean` *(or `--c-style`\|`--bck-style`)* | Project any `.dk`, `.bck`, or `dekker.toml` package target into Classic `.dk` (`--style=classic` / `--c-style`) or Clean C-Brace `.bck` (`--style=clean` / `--bck-style`) syntax on `stdout` |
+| `dekker0 fmt <targets>... [--check] [--stdout] [--heal] [--convert=classic\|clean [--write]]` | Format `.dk`/`.bck` files, directories, or `dekker.toml` packages to canonical 100-column style, optionally auto-healing `.bck` muscle-memory syntax (`--heal`) or converting a single file between dialects (`--convert=classic\|clean`, printing to `stdout` by default or rewriting in place with `--write`) |
 | `dekker0 inspect <target> [--layout] [--effects] [--json]` | Inspect SoA region physical layouts (`--layout`), interprocedural column effects / pipeline waves (`--effects`), or both (default); `--json` emits machine-readable layout and effect metadata |
 | `dekker0 doc <target> [--format=html\|md] [-o <out>]` | Generate searchable HTML (`index.html` + `search-index.json`) or Markdown API docs from `//!`/`///` comments and live `DIR` effects |
 | `dekker0 prove <target> [--mode=dev\|release] [--solver=auto\|builtin\|z3] [--emit-smt <dir>] [--json]` | Run SMT formal verification on arithmetic guards, contracts, and `claim` blocks |
 | `dekker0 context <target>` | Emit token-compressed Semantic Skeleton (eliding bodies while retaining layouts, inferred effects, and contracts) |
 | `dekker0 build <target> [--emit=c23\|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <file.json>] [--no-line] [--single-thread-deterministic]` | Emit Tier 2 C23 executable source or linkable C ABI library + `.h` header + `dekker.proofs.json` |
-| `dekker0 run <target> [--cc <clang\|gcc\|cl>] [--runtime-dir <poc>] [--single-thread-deterministic] [-- <args...>]` | Build via Tier 2 C23, compile with C compiler under `-Werror`, and execute |
+| `dekker0 run <target> [--cc <clang\|gcc\|cl>] [--runtime-dir <poc>] [--build-dir <dir>] [--no-line] [--single-thread-deterministic] [-- <args...>]` | Build via Tier 2 C23, compile with C compiler, and execute Classic `Main()` or Clean `.bck` `fn main` / `verify` / script entry points |
 | `dekker0 spec --agent` | Print the compact AI-agent language law banner |
-| `dekker0 explain <CODE>` *(or `--explain <CODE>`)* | Print summary, rationale, guidance, and failing/fixed examples for a diagnostic code (for example `dekker0 explain DK-E326`) |
+| `dekker0 explain <CODE>` *(or `--explain <CODE>`)* | Print summary, rationale, guidance, and failing/fixed examples for a `DK-*` diagnostic code or Binchkn `E_*` alias (for example `dekker0 explain DK-E326` or `dekker0 explain E_BARE_EQ`) |
 
-`<target>` accepts a single `.dk` file, a `dekker.toml` manifest path, or a package directory containing `dekker.toml`.
+`<target>` accepts a single `.dk` or `.bck` file, a `dekker.toml` manifest path, or a package directory containing `dekker.toml`.
+
+### Agent Diagnostics & Typed Synthesis Holes (`dekker0 check --agent-diag --hole-json`)
+
+- **`--agent-diag`:** Prints one compact JSONL object per diagnostic (`{"sev":"error","code":"DK-E150","bck_code":"E_BARE_EQ","file":"...","line":4,"col":9,"msg":"..."}`), attaching the matching Binchkn Freeze 0.1 `E_*` alias from `BCK_DIAG_ALIASES` whenever defined (see [Diagnostic Code Index](../reference/diagnostics.md)).
+- **`--hole-json`:** Serializes every typed synthesis hole (`??`) discovered during typechecking as deterministic JSON (`fn_name`, `expected_ty`, active `caps`, in-scope `locals` with types, and `span`). Compilation still fails closed with `DK-E334` (`E_HOLE`) until all `??` holes are replaced.
+
+### Contract Outlines (`dekker0 outline`)
+
+`dekker0 outline <target>` emits a deterministic, body-free `.bcki` contract outline for `.dk`, `.bck`, or multi-module `dekker.toml` packages. Outlines preserve and expand:
+
+- Module profile (`@profile(...)`) and `exports [...]` / `pub` symbol surface
+- `state` typestate sets, value `variant` ADTs, `schema` definitions, `schema ... pick [...]` projection lenses, and dimensional `unit` annotations
+- Function signatures with `T ! E` error types, inferred `using [...]` capability sets and column effects, and `require`/`ensure` contracts
+- Synthesized `@profile(script)` `fn main` CLI flag contracts (`@flag` -> `--flag`, `--help`) and attenuated object-capability handle requirements (`ReadFile`, `WriteDir`)
+
+### Dialect Projection & Source Healing (`dekker0 view` & `dekker0 fmt --convert --heal`)
+
+- **`dekker0 view <target> --style=classic|clean` *(or `--c-style` / `--bck-style`)*:** Renders a `.dk` file, `.bck` file, or `dekker.toml` / package directory AST in Classic `.dk` (`--style=classic` / `--c-style`) or Clean C-Brace `.bck` (`--style=clean` / `--bck-style`) syntax to `stdout` without modifying source files (see [Lexical Structure & Grammar](../reference/lexical-and-grammar.md)).
+- **`dekker0 fmt <file.dk|file.bck> --convert=classic|clean [--write | --stdout]`:** Converts a single `.dk` or `.bck` file into canonical formatted source of the target dialect. Prints to `stdout` by default (or when `--stdout` is passed), or rewrites the input file in place when `--write` is passed (`--convert` cannot be combined with `--check`).
+- **`dekker0 fmt <targets>... --heal [--check | --stdout]`:** Mechanically repairs common C/Rust/TypeScript muscle-memory mistakes in `.bck` code (trailing `;`, `let x =` instead of `:=`, `&&`/`||` instead of `and`/`or`, and `T<U>` generics instead of `T[U]`) before running canonical formatting (rewriting in place by default, printing to `stdout` with `--stdout`, or verifying formatting without modifying files under `--check`).
 
 ### Layout Inspection (`dekker0 inspect --layout`)
 
@@ -36,7 +58,7 @@ Passing `--perf` to `dekker0 check` runs static `U8` performance lints (`DK-W801
 
 ## Stage 1 Native Self-Hosting Compiler (`dekker1`)
 
-Compiled from 9 native `.dk` modules with zero `malloc`:
+Compiled from native `.dk` modules with zero `malloc` (`.dk` Classic frontend; `.bck` frontend and `.bcki`-from-`.dmeta` parity in `dekker1` are scheduled for Phase 4 / `Binchkn U3`):
 
 | Command | Purpose |
 |---|---|

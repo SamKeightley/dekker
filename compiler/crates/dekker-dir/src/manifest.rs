@@ -10,10 +10,13 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use dekker_front::ast::{
-    AstArena, Attr, AttrArg, ContractClause, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
-    LambdaParam, Module, Stmt, StmtId, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
+    AstArena, Attr, AttrArg, BckFieldMeta, BckParamMeta, BckSchemaMeta, ContractClause, EffectDecl,
+    Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, LambdaParam, Module, Stmt, StmtId,
+    SwitchArm, SwitchExprArm, SwitchPattern, SymId, SyntaxStyle, VerifyBlockDecl,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
+use dekker_front::parse_module_for_path;
+#[cfg(test)]
 use dekker_front::parser::parse_module;
 
 use crate::sha256::sha256_hex;
@@ -334,7 +337,7 @@ pub fn load_package_with_loader<L: PackageSourceLoader + ?Sized>(
             "DK-E714",
             "manifest",
             format!(
-                "package `{}` declares no `.dk` modules in `{}`",
+                "package `{}` declares no `.dk` or `.bck` modules in `{}`",
                 manifest.package.name,
                 manifest_path.display()
             ),
@@ -358,7 +361,7 @@ pub fn load_package_with_loader<L: PackageSourceLoader + ?Sized>(
                 continue;
             }
         };
-        let m = parse_module(&src, diags);
+        let m = parse_module_for_path(mpath, &src, diags);
         enforce_package_policy_non_weakening(&m, &manifest.policy, diags);
         parsed_modules.push((mpath.clone(), m, false));
     }
@@ -525,11 +528,13 @@ fn load_local_dependency<L: PackageSourceLoader + ?Sized>(
             .replace('\\', "/");
         push_len_prefixed(&mut dep_digest_input, rel_norm.as_bytes());
         push_len_prefixed(&mut dep_digest_input, dsrc.as_bytes());
-        let dm = parse_module(&dsrc, diags);
+        let dm = parse_module_for_path(df, &dsrc, diags);
         enforce_package_policy_non_weakening(&dm, &dep_manifest.policy, diags);
 
-        // Library dependencies must not define `Main()`
-        if dm.functions.iter().any(|f| f.name == "Main") {
+        // Library dependencies must not define `Main()` (or `.bck` `main()`)
+        if dm.functions.iter().any(|f| {
+            f.name == "Main" || (dm.syntax_style == SyntaxStyle::Clean && f.name == "main")
+        }) {
             diags.error(
                 "DK-E713",
                 "dependency",
@@ -723,7 +728,11 @@ fn collect_package_module_paths<L: PackageSourceLoader + ?Sized>(
     if let Ok(entries) = loader.list_dir(&src_dir) {
         let mut found: Vec<PathBuf> = entries
             .into_iter()
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("dk"))
+            .filter(|p| {
+                p.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("dk") || ext.eq_ignore_ascii_case("bck")
+                })
+            })
             .collect();
         found.sort();
         return found;
@@ -746,6 +755,17 @@ fn collect_module_capabilities(module: &Module) -> BTreeSet<String> {
         }
     }
     let mut caps = BTreeSet::new();
+    for meta in module.arena.bck_fn_meta.values() {
+        for raw_cap in &meta.using_caps {
+            let cap = raw_cap
+                .trim()
+                .strip_prefix("Capability.")
+                .unwrap_or(raw_cap.trim());
+            if !cap.is_empty() {
+                caps.insert(cap.to_string());
+            }
+        }
+    }
     for f in &module.functions {
         scan_attrs(&f.attrs, &mut caps);
         if let FnBody::Block(stmts) = &f.body {
@@ -881,6 +901,12 @@ fn resolve_using_order(
                     adj[dep_idx].push(idx);
                     in_deg[idx] += 1;
                 }
+            } else if path == "bck"
+                || path.starts_with("bck.")
+                || path == "std"
+                || path.starts_with("std.")
+            {
+                continue;
             } else {
                 diags.error(
                     "DK-E230",
@@ -929,19 +955,1079 @@ fn resolve_using_order(
     order
 }
 
+fn synchronize_bck_exports_to_pub(module: &mut Module) {
+    if module.exports.is_empty() {
+        return;
+    }
+    let exported: BTreeSet<String> = module.exports.iter().map(|(n, _)| n.clone()).collect();
+    for u in &mut module.units {
+        if exported.contains(&u.name) {
+            u.is_pub = true;
+        }
+    }
+    for ta in &mut module.type_aliases {
+        if exported.contains(&ta.name) {
+            ta.is_pub = true;
+        }
+    }
+    for c in &mut module.consts {
+        if exported.contains(&c.name) {
+            c.is_pub = true;
+        }
+    }
+    for v in &mut module.variants {
+        if exported.contains(&v.name) {
+            v.is_pub = true;
+        }
+    }
+    for eff in &mut module.effects {
+        if exported.contains(&eff.name) {
+            eff.is_pub = true;
+        }
+    }
+    for e in &mut module.enums {
+        if exported.contains(&e.name) {
+            e.is_pub = true;
+        }
+    }
+    for s in &mut module.structs {
+        if exported.contains(&s.name) {
+            s.is_pub = true;
+        }
+    }
+    for cols in &mut module.columns {
+        if exported.contains(&cols.name) {
+            cols.is_pub = true;
+        }
+    }
+    for iface in &mut module.interfaces {
+        if exported.contains(&iface.name) {
+            iface.is_pub = true;
+        }
+    }
+    for proto in &mut module.protocols {
+        if exported.contains(&proto.name) {
+            proto.is_pub = true;
+        }
+    }
+    for ph in &mut module.phases {
+        if exported.contains(&ph.name) {
+            ph.is_pub = true;
+        }
+    }
+    for r in &mut module.regions {
+        if exported.contains(&r.name) {
+            r.is_pub = true;
+        }
+    }
+    for f in &mut module.functions {
+        if exported.contains(&f.name) {
+            f.is_pub = true;
+        }
+    }
+    for f in &mut module.lattices {
+        if exported.contains(&f.name) {
+            f.is_pub = true;
+        }
+    }
+    for p in &mut module.pipelines {
+        if exported.contains(&p.name) {
+            p.is_pub = true;
+        }
+    }
+}
+
+#[derive(Default)]
+struct RemapTables {
+    stmt_map: BTreeMap<StmtId, StmtId>,
+    expr_map: BTreeMap<ExprId, ExprId>,
+}
+
+fn pair_exprs(
+    orig_id: ExprId,
+    res_id: ExprId,
+    orig_arena: &AstArena,
+    res_arena: &AstArena,
+    tables: &mut RemapTables,
+) {
+    tables.expr_map.insert(orig_id, res_id);
+    match (orig_arena.expr(orig_id), res_arena.expr(res_id)) {
+        (Expr::InterpStr(o_parts), Expr::InterpStr(r_parts)) if o_parts.len() == r_parts.len() => {
+            for (op, rp) in o_parts.iter().zip(r_parts.iter()) {
+                if let (InterpPart::Expr(oe), InterpPart::Expr(re)) = (op, rp) {
+                    pair_exprs(*oe, *re, orig_arena, res_arena, tables);
+                }
+            }
+        }
+        (Expr::Field { base: ob, .. }, Expr::Field { base: rb, .. })
+        | (Expr::OptionalField { base: ob, .. }, Expr::OptionalField { base: rb, .. }) => {
+            pair_exprs(*ob, *rb, orig_arena, res_arena, tables);
+        }
+        (
+            Expr::NumericConversion { receiver: or, .. },
+            Expr::NumericConversion { receiver: rr, .. },
+        ) => {
+            pair_exprs(*or, *rr, orig_arena, res_arena, tables);
+        }
+        (
+            Expr::BitIndex {
+                base: ob,
+                bit: obit,
+            },
+            Expr::BitIndex {
+                base: rb,
+                bit: rbit,
+            },
+        ) => {
+            pair_exprs(*ob, *rb, orig_arena, res_arena, tables);
+            pair_exprs(*obit, *rbit, orig_arena, res_arena, tables);
+        }
+        (
+            Expr::BitSlice {
+                base: ob,
+                hi: ohi,
+                lo: olo,
+            },
+            Expr::BitSlice {
+                base: rb,
+                hi: rhi,
+                lo: rlo,
+            },
+        ) => {
+            pair_exprs(*ob, *rb, orig_arena, res_arena, tables);
+            pair_exprs(*ohi, *rhi, orig_arena, res_arena, tables);
+            pair_exprs(*olo, *rlo, orig_arena, res_arena, tables);
+        }
+        (Expr::Grouped(oi), Expr::Grouped(ri))
+        | (Expr::Unary { rhs: oi, .. }, Expr::Unary { rhs: ri, .. })
+        | (Expr::Try(oi), Expr::Try(ri))
+        | (Expr::Ref(oi), Expr::Ref(ri))
+        | (Expr::Move(oi), Expr::Move(ri))
+        | (Expr::OkVal(Some(oi)), Expr::OkVal(Some(ri)))
+        | (Expr::ErrVal(oi), Expr::ErrVal(ri))
+        | (Expr::IsPattern { scrutinee: oi, .. }, Expr::IsPattern { scrutinee: ri, .. }) => {
+            pair_exprs(*oi, *ri, orig_arena, res_arena, tables);
+        }
+        (
+            Expr::Binary {
+                lhs: ol, rhs: or, ..
+            },
+            Expr::Binary {
+                lhs: rl, rhs: rr, ..
+            },
+        ) => {
+            pair_exprs(*ol, *rl, orig_arena, res_arena, tables);
+            pair_exprs(*or, *rr, orig_arena, res_arena, tables);
+        }
+        (
+            Expr::Call {
+                callee: oc,
+                args: oa,
+            },
+            Expr::Call {
+                callee: rc,
+                args: ra,
+            },
+        ) if oa.len() == ra.len() => {
+            pair_exprs(*oc, *rc, orig_arena, res_arena, tables);
+            for (&o_arg, &r_arg) in oa.iter().zip(ra.iter()) {
+                pair_exprs(o_arg, r_arg, orig_arena, res_arena, tables);
+            }
+        }
+        (Expr::StructLit { fields: of, .. }, Expr::StructLit { fields: rf, .. })
+            if of.len() == rf.len() =>
+        {
+            for (&(_, ov), &(_, rv)) in of.iter().zip(rf.iter()) {
+                pair_exprs(ov, rv, orig_arena, res_arena, tables);
+            }
+        }
+        (
+            Expr::Switch {
+                scrutinee: os,
+                arms: oa,
+            },
+            Expr::Switch {
+                scrutinee: rs,
+                arms: ra,
+            },
+        ) if oa.len() == ra.len() => {
+            pair_exprs(*os, *rs, orig_arena, res_arena, tables);
+            for (o_arm, r_arm) in oa.iter().zip(ra.iter()) {
+                if let (SwitchPattern::Expr(oe), SwitchPattern::Expr(re)) =
+                    (&o_arm.pattern, &r_arm.pattern)
+                {
+                    pair_exprs(*oe, *re, orig_arena, res_arena, tables);
+                }
+                pair_exprs(o_arm.value, r_arm.value, orig_arena, res_arena, tables);
+            }
+        }
+        (
+            Expr::Query {
+                source: os,
+                stages: ost,
+            },
+            Expr::Query {
+                source: rs,
+                stages: rst,
+            },
+        ) if ost.len() == rst.len() => {
+            pair_exprs(*os, *rs, orig_arena, res_arena, tables);
+            for (o_stage, r_stage) in ost.iter().zip(rst.iter()) {
+                if let (Some(orhs), Some(rrhs)) = (o_stage.rhs_region, r_stage.rhs_region) {
+                    pair_exprs(orhs, rrhs, orig_arena, res_arena, tables);
+                }
+                pair_exprs(
+                    o_stage.lambda_body,
+                    r_stage.lambda_body,
+                    orig_arena,
+                    res_arena,
+                    tables,
+                );
+            }
+        }
+        (Expr::Lambda { body: ob, .. }, Expr::Lambda { body: rb, .. }) => match (ob, rb) {
+            (LambdaBody::Expr(oe), LambdaBody::Expr(re)) => {
+                pair_exprs(*oe, *re, orig_arena, res_arena, tables);
+            }
+            (LambdaBody::Block(os), LambdaBody::Block(rs)) => {
+                pair_stmt_slices(os, rs, orig_arena, res_arena, tables);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn pair_stmt_slices(
+    orig_stmts: &[StmtId],
+    res_stmts: &[StmtId],
+    orig_arena: &AstArena,
+    res_arena: &AstArena,
+    tables: &mut RemapTables,
+) {
+    for (&os, &rs) in orig_stmts.iter().zip(res_stmts.iter()) {
+        pair_stmts(os, rs, orig_arena, res_arena, tables);
+    }
+}
+
+fn pair_stmts(
+    orig_id: StmtId,
+    res_id: StmtId,
+    orig_arena: &AstArena,
+    res_arena: &AstArena,
+    tables: &mut RemapTables,
+) {
+    tables.stmt_map.insert(orig_id, res_id);
+    if let (Some(ocs), Some(rcs)) = (
+        orig_arena.loop_contracts.get(&orig_id),
+        res_arena.loop_contracts.get(&res_id),
+    ) {
+        pair_contract_slices(ocs, rcs, orig_arena, res_arena, tables);
+    }
+    match (orig_arena.stmt(orig_id), res_arena.stmt(res_id)) {
+        (Stmt::VarDecl { init: oi, .. }, Stmt::VarDecl { init: ri, .. }) => {
+            pair_exprs(*oi, *ri, orig_arena, res_arena, tables);
+        }
+        (
+            Stmt::Assign {
+                target: ot,
+                value: ov,
+                ..
+            },
+            Stmt::Assign {
+                target: rt,
+                value: rv,
+                ..
+            },
+        ) => {
+            pair_exprs(*ot, *rt, orig_arena, res_arena, tables);
+            pair_exprs(*ov, *rv, orig_arena, res_arena, tables);
+        }
+        (Stmt::ExprStmt(oe), Stmt::ExprStmt(re))
+        | (Stmt::Return(Some(oe)), Stmt::Return(Some(re))) => {
+            pair_exprs(*oe, *re, orig_arena, res_arena, tables);
+        }
+        (
+            Stmt::If {
+                cond: oc,
+                then_body: ot,
+                else_body: oe,
+            },
+            Stmt::If {
+                cond: rc,
+                then_body: rt,
+                else_body: re,
+            },
+        ) => {
+            pair_exprs(*oc, *rc, orig_arena, res_arena, tables);
+            pair_stmt_slices(ot, rt, orig_arena, res_arena, tables);
+            pair_stmt_slices(oe, re, orig_arena, res_arena, tables);
+        }
+        (
+            Stmt::With {
+                init: oi,
+                body: ob,
+                else_body: oe,
+                ..
+            },
+            Stmt::With {
+                init: ri,
+                body: rb,
+                else_body: re,
+                ..
+            },
+        ) => {
+            pair_exprs(*oi, *ri, orig_arena, res_arena, tables);
+            pair_stmt_slices(ob, rb, orig_arena, res_arena, tables);
+            pair_stmt_slices(oe, re, orig_arena, res_arena, tables);
+        }
+        (
+            Stmt::Switch {
+                scrutinee: os,
+                arms: oa,
+            },
+            Stmt::Switch {
+                scrutinee: rs,
+                arms: ra,
+            },
+        ) => {
+            pair_exprs(*os, *rs, orig_arena, res_arena, tables);
+            for (o_arm, r_arm) in oa.iter().zip(ra.iter()) {
+                if let (SwitchPattern::Expr(oe), SwitchPattern::Expr(re)) =
+                    (&o_arm.pattern, &r_arm.pattern)
+                {
+                    pair_exprs(*oe, *re, orig_arena, res_arena, tables);
+                }
+                pair_stmt_slices(&o_arm.body, &r_arm.body, orig_arena, res_arena, tables);
+            }
+        }
+        (
+            Stmt::While {
+                cond: oc, body: ob, ..
+            },
+            Stmt::While {
+                cond: rc, body: rb, ..
+            },
+        ) => {
+            pair_exprs(*oc, *rc, orig_arena, res_arena, tables);
+            pair_stmt_slices(ob, rb, orig_arena, res_arena, tables);
+        }
+        (
+            Stmt::For {
+                init: oi,
+                cond: oc,
+                step: ost,
+                body: ob,
+            },
+            Stmt::For {
+                init: ri,
+                cond: rc,
+                step: rst,
+                body: rb,
+            },
+        ) => {
+            if let (Some(o_init), Some(r_init)) = (oi, ri) {
+                pair_stmts(*o_init, *r_init, orig_arena, res_arena, tables);
+            }
+            if let (Some(o_cond), Some(r_cond)) = (oc, rc) {
+                pair_exprs(*o_cond, *r_cond, orig_arena, res_arena, tables);
+            }
+            if let (Some(o_step), Some(r_step)) = (ost, rst) {
+                pair_stmts(*o_step, *r_step, orig_arena, res_arena, tables);
+            }
+            pair_stmt_slices(ob, rb, orig_arena, res_arena, tables);
+        }
+        (
+            Stmt::ForRange {
+                start: os,
+                end: oe,
+                body: ob,
+                ..
+            },
+            Stmt::ForRange {
+                start: rs,
+                end: re,
+                body: rb,
+                ..
+            },
+        ) => {
+            pair_exprs(*os, *rs, orig_arena, res_arena, tables);
+            pair_exprs(*oe, *re, orig_arena, res_arena, tables);
+            pair_stmt_slices(ob, rb, orig_arena, res_arena, tables);
+        }
+        (Stmt::Defer { body: ob }, Stmt::Defer { body: rb })
+        | (Stmt::Parallel(ob), Stmt::Parallel(rb))
+        | (Stmt::GhostBlock(ob), Stmt::GhostBlock(rb)) => {
+            pair_stmt_slices(ob, rb, orig_arena, res_arena, tables);
+        }
+        (
+            Stmt::Foreach {
+                region_expr: or,
+                body: ob,
+                ..
+            },
+            Stmt::Foreach {
+                region_expr: rr,
+                body: rb,
+                ..
+            },
+        )
+        | (
+            Stmt::Snapshot {
+                region_expr: or,
+                body: ob,
+            },
+            Stmt::Snapshot {
+                region_expr: rr,
+                body: rb,
+            },
+        ) => {
+            pair_exprs(*or, *rr, orig_arena, res_arena, tables);
+            pair_stmt_slices(ob, rb, orig_arena, res_arena, tables);
+        }
+        _ => {}
+    }
+}
+
+fn pair_contract_slices(
+    orig_cs: &[ContractClause],
+    res_cs: &[ContractClause],
+    orig_arena: &AstArena,
+    res_arena: &AstArena,
+    tables: &mut RemapTables,
+) {
+    for (oc, rc) in orig_cs.iter().zip(res_cs.iter()) {
+        if let (Some(oe), Some(re)) = (oc.expr, rc.expr) {
+            pair_exprs(oe, re, orig_arena, res_arena, tables);
+        }
+        for (&oe, &re) in oc.extra_exprs.iter().zip(rc.extra_exprs.iter()) {
+            pair_exprs(oe, re, orig_arena, res_arena, tables);
+        }
+    }
+}
+
+/// Restores `.bck` top-level items (`states`, `variants`, `effects`, `verifies`, `top_stmts`,
+/// `syntax_style`, `profile`, `exports`) and all `.bck` `AstArena` side-tables onto a module
+/// returned by `crate::visibility::resolve_package_visibility`.
+fn reattach_bck_metadata(orig: &Module, resolved: &mut Module) {
+    resolved.syntax_style = orig.syntax_style;
+    resolved.profile = orig.profile;
+    resolved.exports = orig.exports.clone();
+    resolved.states = orig.states.clone();
+    if resolved.variants.is_empty() && !orig.variants.is_empty() {
+        resolved.variants = orig.variants.clone();
+    }
+
+    let mut type_renames: BTreeMap<String, String> = BTreeMap::new();
+    for (os, rs) in orig.structs.iter().zip(resolved.structs.iter()) {
+        if os.name != rs.name {
+            type_renames.insert(os.name.clone(), rs.name.clone());
+        }
+    }
+    for (ov, rv) in orig.variants.iter().zip(resolved.variants.iter()) {
+        if ov.name != rv.name {
+            type_renames.insert(ov.name.clone(), rv.name.clone());
+        }
+    }
+    for (ota, rta) in orig.type_aliases.iter().zip(resolved.type_aliases.iter()) {
+        if ota.name != rta.name {
+            type_renames.insert(ota.name.clone(), rta.name.clone());
+        }
+    }
+
+    let mut effect_renames: BTreeMap<String, String> = BTreeMap::new();
+    for (oe, re) in orig.effects.iter().zip(resolved.effects.iter()) {
+        if oe.name != re.name {
+            effect_renames.insert(oe.name.clone(), re.name.clone());
+        }
+    }
+
+    for (&k, v) in &orig.arena.bck_type_meta_by_span {
+        resolved
+            .arena
+            .bck_type_meta_by_span
+            .entry(k)
+            .or_insert_with(|| rewrite_bck_type_meta_names(v, &type_renames));
+    }
+
+    let mut tables = RemapTables::default();
+
+    // Pair rewritten declarations to map `orig` `ExprId`/`StmtId`s onto `resolved.arena`
+    for (oc, rc) in orig.consts.iter().zip(resolved.consts.iter()) {
+        pair_exprs(oc.init, rc.init, &orig.arena, &resolved.arena, &mut tables);
+    }
+    for (ocols, rcols) in orig.columns.iter().zip(resolved.columns.iter()) {
+        for (oc, rc) in ocols.columns.iter().zip(rcols.columns.iter()) {
+            if let (Some(oe), Some(re)) = (oc.derived_expr, rc.derived_expr) {
+                pair_exprs(oe, re, &orig.arena, &resolved.arena, &mut tables);
+            }
+        }
+    }
+    for (oreg, rreg) in orig.regions.iter().zip(resolved.regions.iter()) {
+        for (om, rm) in oreg.members.iter().zip(rreg.members.iter()) {
+            if let (
+                dekker_front::ast::RegionMember::Column(oc),
+                dekker_front::ast::RegionMember::Column(rc),
+            ) = (om, rm)
+            {
+                if let (Some(oe), Some(re)) = (oc.derived_expr, rc.derived_expr) {
+                    pair_exprs(oe, re, &orig.arena, &resolved.arena, &mut tables);
+                }
+            }
+        }
+        for (ocase, rcase) in oreg.cases.iter().zip(rreg.cases.iter()) {
+            for (om, rm) in ocase.members.iter().zip(rcase.members.iter()) {
+                if let (
+                    dekker_front::ast::RegionMember::Column(oc),
+                    dekker_front::ast::RegionMember::Column(rc),
+                ) = (om, rm)
+                {
+                    if let (Some(oe), Some(re)) = (oc.derived_expr, rc.derived_expr) {
+                        pair_exprs(oe, re, &orig.arena, &resolved.arena, &mut tables);
+                    }
+                }
+            }
+        }
+    }
+    for (oeff, reff) in orig.effects.iter().zip(resolved.effects.iter()) {
+        for (om, rm) in oeff.methods.iter().zip(reff.methods.iter()) {
+            pair_contract_slices(
+                &om.contracts,
+                &rm.contracts,
+                &orig.arena,
+                &resolved.arena,
+                &mut tables,
+            );
+        }
+    }
+    for (oif, rif) in orig.interfaces.iter().zip(resolved.interfaces.iter()) {
+        for (om, rm) in oif.methods.iter().zip(rif.methods.iter()) {
+            pair_contract_slices(
+                &om.contracts,
+                &rm.contracts,
+                &orig.arena,
+                &resolved.arena,
+                &mut tables,
+            );
+        }
+    }
+    for (oimp, rimp) in orig.implements.iter().zip(resolved.implements.iter()) {
+        for (om, rm) in oimp.methods.iter().zip(rimp.methods.iter()) {
+            pair_contract_slices(
+                &om.contracts,
+                &rm.contracts,
+                &orig.arena,
+                &resolved.arena,
+                &mut tables,
+            );
+            if let (FnBody::Block(os), FnBody::Block(rs)) = (&om.body, &rm.body) {
+                pair_stmt_slices(os, rs, &orig.arena, &resolved.arena, &mut tables);
+            }
+        }
+    }
+    for (of, rf) in orig.functions.iter().zip(resolved.functions.iter()) {
+        pair_contract_slices(
+            &of.contracts,
+            &rf.contracts,
+            &orig.arena,
+            &resolved.arena,
+            &mut tables,
+        );
+        if let (FnBody::Block(os), FnBody::Block(rs)) = (&of.body, &rf.body) {
+            pair_stmt_slices(os, rs, &orig.arena, &resolved.arena, &mut tables);
+        }
+    }
+    for (of, rf) in orig.lattices.iter().zip(resolved.lattices.iter()) {
+        pair_contract_slices(
+            &of.contracts,
+            &rf.contracts,
+            &orig.arena,
+            &resolved.arena,
+            &mut tables,
+        );
+        if let (FnBody::Block(os), FnBody::Block(rs)) = (&of.body, &rf.body) {
+            pair_stmt_slices(os, rs, &orig.arena, &resolved.arena, &mut tables);
+        }
+    }
+    for (op, rp) in orig.pipelines.iter().zip(resolved.pipelines.iter()) {
+        pair_stmt_slices(
+            &op.steps,
+            &rp.steps,
+            &orig.arena,
+            &resolved.arena,
+            &mut tables,
+        );
+    }
+    for (over, rver) in orig.verifies.iter().zip(resolved.verifies.iter()) {
+        pair_stmt_slices(
+            &over.body,
+            &rver.body,
+            &orig.arena,
+            &resolved.arena,
+            &mut tables,
+        );
+    }
+    pair_stmt_slices(
+        &orig.top_stmts,
+        &resolved.top_stmts,
+        &orig.arena,
+        &resolved.arena,
+        &mut tables,
+    );
+
+    // Fallback only if `resolved` was not produced by `visibility::resolve_package_visibility`
+    if resolved.effects.is_empty() && !orig.effects.is_empty() {
+        for eff in &orig.effects {
+            let mut eff_cloned: EffectDecl = eff.clone();
+            for meth in &mut eff_cloned.methods {
+                meth.contracts = remap_contracts_with_tables(
+                    &meth.contracts,
+                    &orig.arena,
+                    &mut resolved.arena,
+                    &mut tables,
+                );
+            }
+            resolved.effects.push(eff_cloned);
+        }
+    }
+    if resolved.verifies.is_empty() && !orig.verifies.is_empty() {
+        for ver in &orig.verifies {
+            let body = ver
+                .body
+                .iter()
+                .map(|&sid| {
+                    remap_stmt_with_tables(sid, &orig.arena, &mut resolved.arena, &mut tables)
+                })
+                .collect();
+            resolved.verifies.push(VerifyBlockDecl {
+                name: ver.name.clone(),
+                body,
+                span: ver.span,
+            });
+        }
+    }
+    if resolved.top_stmts.is_empty() && !orig.top_stmts.is_empty() {
+        for &tsid in &orig.top_stmts {
+            let mapped_sid =
+                remap_stmt_with_tables(tsid, &orig.arena, &mut resolved.arena, &mut tables);
+            resolved.top_stmts.push(mapped_sid);
+        }
+    }
+
+    // Transfer name-keyed `.bck` schema & function metadata (honoring any private-symbol mangling)
+    let mut struct_renames: BTreeMap<String, String> = BTreeMap::new();
+    for (os, rs) in orig.structs.iter().zip(resolved.structs.iter()) {
+        struct_renames.insert(os.name.clone(), rs.name.clone());
+    }
+    for (orig_name, schema_meta) in &orig.arena.bck_schema_meta {
+        let target_name = struct_renames
+            .get(orig_name)
+            .cloned()
+            .unwrap_or_else(|| orig_name.clone());
+        let mut remapped_meta = remap_bck_schema_meta(
+            schema_meta,
+            &struct_renames,
+            &orig.arena,
+            &mut resolved.arena,
+            &mut tables,
+        );
+        for fm in remapped_meta.field_meta.values_mut() {
+            fm.type_meta = rewrite_bck_type_meta_names(&fm.type_meta, &type_renames);
+        }
+        resolved
+            .arena
+            .bck_schema_meta
+            .insert(target_name, remapped_meta);
+    }
+
+    let mut fn_renames: BTreeMap<String, String> = BTreeMap::new();
+    for (of, rf) in orig.functions.iter().zip(resolved.functions.iter()) {
+        fn_renames.insert(of.name.clone(), rf.name.clone());
+    }
+    for (of, rf) in orig.lattices.iter().zip(resolved.lattices.iter()) {
+        fn_renames.insert(of.name.clone(), rf.name.clone());
+    }
+    for (orig_eff, merged_eff) in &effect_renames {
+        if let Some(eff_decl) = orig.effects.iter().find(|e| &e.name == orig_eff) {
+            for meth in &eff_decl.methods {
+                fn_renames.insert(
+                    format!("{orig_eff}.{}", meth.name),
+                    format!("{merged_eff}.{}", meth.name),
+                );
+            }
+        }
+    }
+    for (orig_fn, fmeta) in &orig.arena.bck_fn_meta {
+        let target_fn = fn_renames
+            .get(orig_fn)
+            .cloned()
+            .unwrap_or_else(|| orig_fn.clone());
+        let mut cloned_meta = fmeta.clone();
+        for cap in &mut cloned_meta.using_caps {
+            if let Some(renamed_eff) = effect_renames.get(cap.as_str()) {
+                *cap = renamed_eff.clone();
+            }
+        }
+        resolved.arena.bck_fn_meta.insert(target_fn, cloned_meta);
+    }
+    for (orig_fn, rmeta) in &orig.arena.bck_ret_meta {
+        let target_fn = fn_renames
+            .get(orig_fn)
+            .cloned()
+            .unwrap_or_else(|| orig_fn.clone());
+        resolved
+            .arena
+            .bck_ret_meta
+            .insert(target_fn, rewrite_bck_type_meta_names(rmeta, &type_renames));
+    }
+    for ((orig_fn, idx), pmeta) in &orig.arena.bck_param_meta {
+        let target_fn = fn_renames
+            .get(orig_fn)
+            .cloned()
+            .unwrap_or_else(|| orig_fn.clone());
+        let remapped_pmeta = BckParamMeta {
+            type_meta: rewrite_bck_type_meta_names(&pmeta.type_meta, &type_renames),
+            is_named_flag: pmeta.is_named_flag,
+            default_init: pmeta.default_init.map(|eid| {
+                remap_expr_with_tables(eid, &orig.arena, &mut resolved.arena, &mut tables)
+            }),
+        };
+        resolved
+            .arena
+            .bck_param_meta
+            .insert((target_fn, *idx), remapped_pmeta);
+    }
+
+    // Transfer `StmtId`- and `ExprId`-keyed `.bck` side-tables for paired declarations
+    transfer_arena_bck_id_side_tables(&orig.arena, &mut resolved.arena, &mut tables);
+    if !type_renames.is_empty() {
+        for lmeta in resolved.arena.bck_local_meta.values_mut() {
+            *lmeta = rewrite_bck_type_meta_names(lmeta, &type_renames);
+        }
+    }
+}
+
+fn rewrite_bck_type_meta_names(
+    meta: &dekker_front::ast::BckTypeMeta,
+    renames: &BTreeMap<String, String>,
+) -> dekker_front::ast::BckTypeMeta {
+    if renames.is_empty() || meta.type_args.is_empty() {
+        return meta.clone();
+    }
+    let mut out = meta.clone();
+    out.type_args = out
+        .type_args
+        .iter()
+        .map(|arg| replace_identifiers_in_type_text(arg, renames))
+        .collect();
+    out
+}
+
+fn replace_identifiers_in_type_text(text: &str, renames: &BTreeMap<String, String>) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &text[start..i];
+            let preceded_by_at_or_dot = start > 0 && matches!(bytes[start - 1], b'@' | b'.');
+            if !preceded_by_at_or_dot {
+                if let Some(rep) = renames.get(ident) {
+                    out.push_str(rep);
+                    continue;
+                }
+            }
+            out.push_str(ident);
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn remap_bck_schema_meta(
+    meta: &BckSchemaMeta,
+    struct_renames: &BTreeMap<String, String>,
+    src: &AstArena,
+    dst: &mut AstArena,
+    tables: &mut RemapTables,
+) -> BckSchemaMeta {
+    let pick_source = meta.pick_source.as_ref().map(|(base, picked)| {
+        let target_base = struct_renames
+            .get(base)
+            .cloned()
+            .unwrap_or_else(|| base.clone());
+        (target_base, picked.clone())
+    });
+    let invariants = remap_contracts_with_tables(&meta.invariants, src, dst, tables);
+    let mut field_meta = BTreeMap::new();
+    for (fname, fm) in &meta.field_meta {
+        field_meta.insert(
+            fname.clone(),
+            BckFieldMeta {
+                type_meta: fm.type_meta.clone(),
+                default_init: fm
+                    .default_init
+                    .map(|eid| remap_expr_with_tables(eid, src, dst, tables)),
+                since_version: fm.since_version,
+            },
+        );
+    }
+    BckSchemaMeta {
+        is_schema: meta.is_schema,
+        invariants,
+        pick_source,
+        field_meta,
+    }
+}
+
+fn transfer_arena_bck_id_side_tables(src: &AstArena, dst: &mut AstArena, tables: &mut RemapTables) {
+    for &eid in &src.hole_exprs {
+        if let Some(&mapped) = tables.expr_map.get(&eid) {
+            dst.hole_exprs.insert(mapped);
+        }
+    }
+    for &eid in &src.some_exprs {
+        if let Some(&mapped) = tables.expr_map.get(&eid) {
+            dst.some_exprs.insert(mapped);
+        }
+    }
+    for (&eid, unit) in &src.expr_unit_tags {
+        if let Some(&mapped) = tables.expr_map.get(&eid) {
+            dst.expr_unit_tags.insert(mapped, unit.clone());
+        }
+    }
+    for &eid in &src.link_deref_exprs {
+        if let Some(&mapped) = tables.expr_map.get(&eid) {
+            dst.link_deref_exprs.insert(mapped);
+        }
+    }
+    let morph_entries: Vec<(ExprId, ExprId, String)> = src
+        .morph_exprs
+        .iter()
+        .map(|(&eid, (se, st))| (eid, *se, st.clone()))
+        .collect();
+    for (eid, src_expr, state) in morph_entries {
+        if let Some(&mapped_eid) = tables.expr_map.get(&eid) {
+            let mapped_src = remap_expr_with_tables(src_expr, src, dst, tables);
+            dst.morph_exprs.insert(mapped_eid, (mapped_src, state));
+        }
+    }
+    for (&eid, labels) in &src.call_arg_labels {
+        if let Some(&mapped) = tables.expr_map.get(&eid) {
+            dst.call_arg_labels.insert(mapped, labels.clone());
+        }
+    }
+    for &eid in &src.pipe_exprs {
+        if let Some(&mapped) = tables.expr_map.get(&eid) {
+            dst.pipe_exprs.insert(mapped);
+        }
+    }
+    for &eid in &src.pipe_try_exprs {
+        if let Some(&mapped) = tables.expr_map.get(&eid) {
+            dst.pipe_try_exprs.insert(mapped);
+        }
+    }
+
+    for &sid in &src.must_stmts {
+        if let Some(&mapped) = tables.stmt_map.get(&sid) {
+            dst.must_stmts.insert(mapped);
+        }
+    }
+    for &sid in &src.when_stmts {
+        if let Some(&mapped) = tables.stmt_map.get(&sid) {
+            dst.when_stmts.insert(mapped);
+        }
+    }
+    for &sid in &src.fail_stmts {
+        if let Some(&mapped) = tables.stmt_map.get(&sid) {
+            dst.fail_stmts.insert(mapped);
+        }
+    }
+    for &sid in &src.check_stmts {
+        if let Some(&mapped) = tables.stmt_map.get(&sid) {
+            dst.check_stmts.insert(mapped);
+        }
+    }
+    let handle_entries: Vec<(StmtId, ExprId, String)> = src
+        .handle_stmts
+        .iter()
+        .map(|(&sid, (he, h))| (sid, *he, h.clone()))
+        .collect();
+    for (sid, h_expr, handler) in handle_entries {
+        if let Some(&mapped_sid) = tables.stmt_map.get(&sid) {
+            let mapped_hexpr = remap_expr_with_tables(h_expr, src, dst, tables);
+            dst.handle_stmts.insert(mapped_sid, (mapped_hexpr, handler));
+        }
+    }
+    for &sid in &src.explicit_mut_locals {
+        if let Some(&mapped) = tables.stmt_map.get(&sid) {
+            dst.explicit_mut_locals.insert(mapped);
+        }
+    }
+    for (&(sid, arm_idx), vb) in &src.switch_variant_bindings {
+        if let Some(&mapped_sid) = tables.stmt_map.get(&sid) {
+            dst.switch_variant_bindings
+                .insert((mapped_sid, arm_idx), vb.clone());
+        }
+    }
+    for (&sid, lmeta) in &src.bck_local_meta {
+        if let Some(&mapped_sid) = tables.stmt_map.get(&sid) {
+            dst.bck_local_meta.insert(mapped_sid, lmeta.clone());
+        }
+    }
+}
+
 fn merge_modules(
     ordered: &[(&Module, bool)],
     entry_namespace: &str,
     manifest: &DekkerManifest,
     diags: &mut DiagnosticBag,
 ) -> Module {
-    let resolved_modules = crate::visibility::resolve_package_visibility(ordered, diags);
+    let mut prepared: Vec<Module> = ordered
+        .iter()
+        .map(|&(m, _)| {
+            let mut cloned = m.clone();
+            synchronize_bck_exports_to_pub(&mut cloned);
+            cloned
+        })
+        .collect();
+
+    // Shift byte-offset spans across multi-module packages monotonically (`0` for module 0,
+    // `prev_max_end + 1024` for subsequent modules) so `bck_type_meta_by_span` keys and
+    // declaration spans from separate files never collide at offset 0.
+    if prepared.len() > 1 {
+        let mut next_span_offset: u32 = 0;
+        for (idx, m) in prepared.iter_mut().enumerate() {
+            let offset = if idx == 0 { 0 } else { next_span_offset };
+            let max_end = shift_module_spans(m, offset);
+            next_span_offset = max_end.saturating_add(1024);
+        }
+    }
+
+    let mut clean_const_names: BTreeSet<String> = BTreeSet::new();
+    for m in &prepared {
+        if m.syntax_style == SyntaxStyle::Clean {
+            for c in &m.consts {
+                clean_const_names.insert(c.name.clone());
+            }
+        }
+    }
+
+    let prepared_refs: Vec<(&Module, bool)> = prepared
+        .iter()
+        .zip(ordered.iter().map(|&(_, is_dep)| is_dep))
+        .collect();
+    let mut vis_diags = DiagnosticBag::new();
+    let mut resolved_modules =
+        crate::visibility::resolve_package_visibility(&prepared_refs, &mut vis_diags);
+    for d in vis_diags.items() {
+        let is_clean_screaming_const = d.code == "DK-E012"
+            && d.message.starts_with("module constant `")
+            && clean_const_names
+                .iter()
+                .any(|cname| d.message.contains(&format!("`{cname}`")));
+        if !is_clean_screaming_const {
+            diags.push(d.clone());
+        }
+    }
+
+    for (orig, resolved) in prepared.iter_mut().zip(resolved_modules.iter_mut()) {
+        reattach_bck_metadata(orig, resolved);
+    }
+
+    // Stamp `.bck` `StructDecl` and `FnDecl` items with `__bck_origin_ns` in multi-module
+    // packages so `bck_check` enforces cross-module `schema` opacity (`DK-E333`) while
+    // permitting a module's own functions to construct/access its own `pub schema`.
+    if resolved_modules.len() > 1 {
+        for m in &mut resolved_modules {
+            if m.syntax_style == SyntaxStyle::Clean {
+                let ns = m.namespace.clone();
+                for st in &mut m.structs {
+                    stamp_bck_origin_ns(&mut st.attrs, &ns);
+                }
+                for f in &mut m.functions {
+                    stamp_bck_origin_ns(&mut f.attrs, &ns);
+                }
+                for f in &mut m.lattices {
+                    stamp_bck_origin_ns(&mut f.attrs, &ns);
+                }
+            }
+        }
+    }
+
+    let entry_style = resolved_modules
+        .iter()
+        .zip(ordered.iter().map(|&(_, is_dep)| is_dep))
+        .rev()
+        .find(|&(m, is_dep)| !is_dep && m.namespace == entry_namespace)
+        .or_else(|| {
+            resolved_modules
+                .iter()
+                .zip(ordered.iter().map(|&(_, is_dep)| is_dep))
+                .rev()
+                .find(|&(_, is_dep)| !is_dep)
+        })
+        .map_or(SyntaxStyle::Classic, |(m, _)| m.syntax_style);
+
+    if entry_style == SyntaxStyle::Clean {
+        for m in &resolved_modules {
+            if let Some(offending_span) = first_classic_only_decl_span(m) {
+                diags.error(
+                    "DK-E215",
+                    "dialect",
+                    format!(
+                        "cannot link Classic `.dk` `region`/`pipeline`/`migrate`/`lattice` declarations from module `{}` into `.bck`-entry binary `{entry_namespace}`; cross-dialect SoA region/pipeline linking requires the `BCAST` RVSDG unifier (Phase 5)",
+                        m.namespace
+                    ),
+                    offending_span,
+                );
+            }
+        }
+    } else {
+        for m in &mut resolved_modules {
+            if m.syntax_style == SyntaxStyle::Clean {
+                validate_and_normalize_bck_helper_for_classic_entry(m, entry_namespace, diags);
+            }
+        }
+    }
+
     let ordered_resolved: Vec<(&Module, bool)> = resolved_modules
         .iter()
         .zip(ordered.iter().map(|&(_, is_dep)| is_dep))
         .collect();
+
+    let merged_profile = ordered_resolved
+        .iter()
+        .rev()
+        .find(|&(m, is_dep)| !is_dep && m.namespace == entry_namespace && m.profile.is_some())
+        .or_else(|| {
+            ordered_resolved
+                .iter()
+                .rev()
+                .find(|&(m, is_dep)| !is_dep && m.profile.is_some())
+        })
+        .and_then(|&(m, _)| m.profile);
+    let merged_exports = ordered_resolved
+        .iter()
+        .rev()
+        .find(|&(m, is_dep)| !is_dep && m.namespace == entry_namespace && !m.exports.is_empty())
+        .map(|&(m, _)| m.exports.clone())
+        .unwrap_or_default();
+
     let mut merged = Module {
+        syntax_style: entry_style,
+        profile: merged_profile,
         namespace: entry_namespace.to_string(),
+        exports: merged_exports,
         visibility_resolved: true,
         ..Module::default()
     };
@@ -1054,9 +2140,12 @@ fn merge_modules(
         }
     }
 
-    // Merge all declarations in topological order, remapping AST arena IDs cleanly
+    // Merge all declarations in topological order, remapping AST arena IDs & `.bck` side-tables cleanly
     let mut seen_units: BTreeSet<String> = BTreeSet::new();
+    let mut seen_states: BTreeSet<String> = BTreeSet::new();
     for &(m, is_dep) in &ordered_resolved {
+        let mut tables = RemapTables::default();
+
         for u in &m.units {
             if seen_units.insert(u.name.clone()) {
                 merged.units.push(u.clone());
@@ -1065,8 +2154,27 @@ fn merge_modules(
         merged.type_aliases.extend(m.type_aliases.iter().cloned());
         for c in &m.consts {
             let mut remapped = c.clone();
-            remapped.init = remap_expr(c.init, &m.arena, &mut merged.arena);
+            remapped.init =
+                remap_expr_with_tables(c.init, &m.arena, &mut merged.arena, &mut tables);
             merged.consts.push(remapped);
+        }
+        for st in &m.states {
+            if seen_states.insert(st.name.clone()) {
+                merged.states.push(st.clone());
+            }
+        }
+        merged.variants.extend(m.variants.iter().cloned());
+        for eff in &m.effects {
+            let mut eff_cloned = eff.clone();
+            for meth in &mut eff_cloned.methods {
+                meth.contracts = remap_contracts_with_tables(
+                    &meth.contracts,
+                    &m.arena,
+                    &mut merged.arena,
+                    &mut tables,
+                );
+            }
+            merged.effects.push(eff_cloned);
         }
         merged.enums.extend(m.enums.iter().cloned());
         merged.structs.extend(m.structs.iter().cloned());
@@ -1075,14 +2183,19 @@ fn merge_modules(
             for col in &mut c_cloned.columns {
                 col.derived_expr = col
                     .derived_expr
-                    .map(|e| remap_expr(e, &m.arena, &mut merged.arena));
+                    .map(|e| remap_expr_with_tables(e, &m.arena, &mut merged.arena, &mut tables));
             }
             merged.columns.push(c_cloned);
         }
         for iface in &m.interfaces {
             let mut iface_cloned = iface.clone();
             for meth in &mut iface_cloned.methods {
-                meth.contracts = remap_contracts(&meth.contracts, &m.arena, &mut merged.arena);
+                meth.contracts = remap_contracts_with_tables(
+                    &meth.contracts,
+                    &m.arena,
+                    &mut merged.arena,
+                    &mut tables,
+                );
             }
             merged.interfaces.push(iface_cloned);
         }
@@ -1092,17 +2205,17 @@ fn merge_modules(
             let mut r_cloned = reg.clone();
             for member in &mut r_cloned.members {
                 if let dekker_front::ast::RegionMember::Column(col) = member {
-                    col.derived_expr = col
-                        .derived_expr
-                        .map(|e| remap_expr(e, &m.arena, &mut merged.arena));
+                    col.derived_expr = col.derived_expr.map(|e| {
+                        remap_expr_with_tables(e, &m.arena, &mut merged.arena, &mut tables)
+                    });
                 }
             }
             for case_decl in &mut r_cloned.cases {
                 for member in &mut case_decl.members {
                     if let dekker_front::ast::RegionMember::Column(col) = member {
-                        col.derived_expr = col
-                            .derived_expr
-                            .map(|e| remap_expr(e, &m.arena, &mut merged.arena));
+                        col.derived_expr = col.derived_expr.map(|e| {
+                            remap_expr_with_tables(e, &m.arena, &mut merged.arena, &mut tables)
+                        });
                     }
                 }
             }
@@ -1114,18 +2227,18 @@ fn merge_modules(
             imp_cloned.methods = imp
                 .methods
                 .iter()
-                .map(|meth| remap_fn(meth, &m.arena, &mut merged.arena))
+                .map(|meth| remap_fn_with_tables(meth, &m.arena, &mut merged.arena, &mut tables))
                 .collect();
             merged.implements.push(imp_cloned);
         }
 
         for f in &m.functions {
-            let remapped = remap_fn(f, &m.arena, &mut merged.arena);
+            let remapped = remap_fn_with_tables(f, &m.arena, &mut merged.arena, &mut tables);
             merged.functions.push(remapped);
         }
 
         for f in &m.lattices {
-            let remapped = remap_fn(f, &m.arena, &mut merged.arena);
+            let remapped = remap_fn_with_tables(f, &m.arena, &mut merged.arena, &mut tables);
             merged.lattices.push(remapped);
         }
 
@@ -1134,7 +2247,7 @@ fn merge_modules(
             p_cloned.steps = p
                 .steps
                 .iter()
-                .map(|&sid| remap_stmt(sid, &m.arena, &mut merged.arena))
+                .map(|&sid| remap_stmt_with_tables(sid, &m.arena, &mut merged.arena, &mut tables))
                 .collect();
             merged.pipelines.push(p_cloned);
         }
@@ -1145,67 +2258,758 @@ fn merge_modules(
                 match clause {
                     dekker_front::ast::MigrateClause::Add { expr, .. }
                     | dekker_front::ast::MigrateClause::Transform { expr, .. } => {
-                        *expr = remap_expr(*expr, &m.arena, &mut merged.arena);
+                        *expr =
+                            remap_expr_with_tables(*expr, &m.arena, &mut merged.arena, &mut tables);
                     }
                     dekker_front::ast::MigrateClause::Keep { .. }
                     | dekker_front::ast::MigrateClause::Rename { .. }
                     | dekker_front::ast::MigrateClause::Drop { .. } => {}
                 }
             }
-            mig_cloned.contracts = remap_contracts(&mig.contracts, &m.arena, &mut merged.arena);
+            mig_cloned.contracts = remap_contracts_with_tables(
+                &mig.contracts,
+                &m.arena,
+                &mut merged.arena,
+                &mut tables,
+            );
             merged.migrations.push(mig_cloned);
         }
 
         if !is_dep {
             merged.claims.extend(m.claims.iter().cloned());
+            for ver in &m.verifies {
+                let body = ver
+                    .body
+                    .iter()
+                    .map(|&sid| {
+                        remap_stmt_with_tables(sid, &m.arena, &mut merged.arena, &mut tables)
+                    })
+                    .collect();
+                merged.verifies.push(VerifyBlockDecl {
+                    name: ver.name.clone(),
+                    body,
+                    span: ver.span,
+                });
+            }
+            for &tsid in &m.top_stmts {
+                let mapped_sid =
+                    remap_stmt_with_tables(tsid, &m.arena, &mut merged.arena, &mut tables);
+                merged.top_stmts.push(mapped_sid);
+            }
+        }
+
+        // Merge name-keyed & span-keyed `.bck` `AstArena` metadata
+        let empty_renames = BTreeMap::new();
+        for (sname, smeta) in &m.arena.bck_schema_meta {
+            let remapped_meta = remap_bck_schema_meta(
+                smeta,
+                &empty_renames,
+                &m.arena,
+                &mut merged.arena,
+                &mut tables,
+            );
+            merged
+                .arena
+                .bck_schema_meta
+                .insert(sname.clone(), remapped_meta);
+        }
+        for (fname, fmeta) in &m.arena.bck_fn_meta {
+            merged
+                .arena
+                .bck_fn_meta
+                .insert(fname.clone(), fmeta.clone());
+        }
+        for (fname, rmeta) in &m.arena.bck_ret_meta {
+            merged
+                .arena
+                .bck_ret_meta
+                .insert(fname.clone(), rmeta.clone());
+        }
+        for ((fname, idx), pmeta) in &m.arena.bck_param_meta {
+            let remapped_pmeta = BckParamMeta {
+                type_meta: pmeta.type_meta.clone(),
+                is_named_flag: pmeta.is_named_flag,
+                default_init: pmeta.default_init.map(|eid| {
+                    remap_expr_with_tables(eid, &m.arena, &mut merged.arena, &mut tables)
+                }),
+            };
+            merged
+                .arena
+                .bck_param_meta
+                .insert((fname.clone(), *idx), remapped_pmeta);
+        }
+        for (&span_key, tmeta) in &m.arena.bck_type_meta_by_span {
+            merged
+                .arena
+                .bck_type_meta_by_span
+                .insert(span_key, tmeta.clone());
         }
     }
 
     merged
 }
 
+const BCK_ORIGIN_NS_ATTR: &str = "__bck_origin_ns";
+
+fn stamp_bck_origin_ns(attrs: &mut Vec<dekker_front::ast::Attr>, ns: &str) {
+    if !attrs.iter().any(|a| a.name == BCK_ORIGIN_NS_ATTR) {
+        attrs.push(dekker_front::ast::Attr {
+            name: BCK_ORIGIN_NS_ATTR.to_string(),
+            args: vec![AttrArg {
+                key: None,
+                value: ns.to_string(),
+            }],
+            span: Span::default(),
+        });
+    }
+}
+
+fn first_classic_only_decl_span(m: &Module) -> Option<Span> {
+    m.regions
+        .first()
+        .map(|r| r.span)
+        .or_else(|| m.pipelines.first().map(|p| p.span))
+        .or_else(|| m.migrations.first().map(|mig| mig.span))
+        .or_else(|| m.lattices.first().map(|l| l.span))
+}
+
+fn is_bck_only_codegen_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "topology"
+            | "Topology"
+            | "Columnar"
+            | "Link"
+            | "Link32"
+            | "Coord32"
+            | "SealedPool"
+            | "Pool"
+            | "Slice"
+            | "Mmio"
+            | "SpscRing"
+            | "Conserved"
+            | "ReadFile"
+            | "WriteFile"
+            | "ReadDir"
+            | "WriteDir"
+            | "NetEndpoint"
+            | "MonoClock"
+            | "UtcClock"
+            | "TaiClock"
+    )
+}
+
+fn has_bck_only_type_meta(meta: Option<&dekker_front::ast::BckTypeMeta>) -> bool {
+    meta.is_some_and(|m| m.is_secret || m.brand.is_some() || m.state_tag.is_some())
+}
+
+fn type_ref_uses_bck_only_codegen(
+    ty: &dekker_front::ast::TypeRef,
+    explicit_meta: Option<&dekker_front::ast::BckTypeMeta>,
+    arena: &AstArena,
+) -> bool {
+    if is_bck_only_codegen_type_name(&ty.name) {
+        return true;
+    }
+    let span_meta = (ty.span.start != 0 || ty.span.end != 0)
+        .then(|| {
+            arena
+                .bck_type_meta_by_span
+                .get(&(ty.span.start, ty.span.end))
+        })
+        .flatten();
+    if has_bck_only_type_meta(explicit_meta) || has_bck_only_type_meta(span_meta) {
+        return true;
+    }
+    if let Some(err) = &ty.error_ty {
+        if type_ref_uses_bck_only_codegen(err, None, arena) {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_bck_scalar_type_ref_for_classic(ty: &mut dekker_front::ast::TypeRef) {
+    match ty.name.as_str() {
+        "unit" => ty.name = "void".to_string(),
+        "usize" => ty.name = "u64".to_string(),
+        "isize" => ty.name = "i64".to_string(),
+        _ => {}
+    }
+    if let Some(err) = &mut ty.error_ty {
+        normalize_bck_scalar_type_ref_for_classic(err);
+    }
+}
+
+fn validate_and_normalize_bck_helper_for_classic_entry(
+    m: &mut Module,
+    entry_namespace: &str,
+    diags: &mut DiagnosticBag,
+) {
+    let mut bad_span: Option<(Span, &'static str)> = None;
+    if let Some(v) = m.variants.first() {
+        bad_span = Some((v.span, "`variant` ADT"));
+    } else if let Some(eff) = m.effects.first() {
+        bad_span = Some((eff.span, "`effect` declaration"));
+    }
+
+    if bad_span.is_none() {
+        for ta in &m.type_aliases {
+            if type_ref_uses_bck_only_codegen(&ta.base_ty, None, &m.arena) {
+                bad_span = Some((ta.span, "`.bck`-only container/brand/secret type alias"));
+                break;
+            }
+        }
+    }
+    if bad_span.is_none() {
+        for c in &m.consts {
+            if type_ref_uses_bck_only_codegen(&c.ty, None, &m.arena) {
+                bad_span = Some((c.span, "`.bck`-only container/brand/secret constant"));
+                break;
+            }
+        }
+    }
+    if bad_span.is_none() {
+        for st in &m.structs {
+            let smeta = m.arena.bck_schema_meta.get(&st.name);
+            if smeta.is_some_and(|sm| sm.pick_source.is_some()) {
+                bad_span = Some((st.span, "`schema ... pick [...]` projection"));
+                break;
+            }
+            for f in &st.fields {
+                let fmeta = smeta
+                    .and_then(|sm| sm.field_meta.get(&f.name))
+                    .map(|fm| &fm.type_meta);
+                if type_ref_uses_bck_only_codegen(&f.ty, fmeta, &m.arena) {
+                    bad_span = Some((
+                        f.span,
+                        "`.bck`-only `topology`/`Columnar`/`Link`/`Slice`/`secret` schema field",
+                    ));
+                    break;
+                }
+            }
+            if bad_span.is_some() {
+                break;
+            }
+        }
+    }
+    if bad_span.is_none() {
+        for f in &m.functions {
+            if m.arena
+                .bck_fn_meta
+                .get(&f.name)
+                .is_some_and(|fm| !fm.brands.is_empty())
+            {
+                bad_span = Some((f.span, "`@Brand`-polymorphic `.bck` function"));
+                break;
+            }
+            let rmeta = m.arena.bck_ret_meta.get(&f.name);
+            if type_ref_uses_bck_only_codegen(&f.ret_ty, rmeta, &m.arena) {
+                bad_span = Some((
+                    f.span,
+                    "`.bck`-only `topology`/`Columnar`/`Link`/`Slice`/`secret`/typestate return type",
+                ));
+                break;
+            }
+            for (idx, p) in f.params.iter().enumerate() {
+                let pmeta = m
+                    .arena
+                    .bck_param_meta
+                    .get(&(f.name.clone(), idx))
+                    .map(|pm| &pm.type_meta);
+                if type_ref_uses_bck_only_codegen(&p.ty, pmeta, &m.arena) {
+                    bad_span = Some((
+                        p.span,
+                        "`.bck`-only `topology`/`Columnar`/`Link`/`Slice`/`secret`/typestate parameter",
+                    ));
+                    break;
+                }
+            }
+            if bad_span.is_some() {
+                break;
+            }
+        }
+    }
+    if bad_span.is_none() {
+        if let Some(&eid) = m
+            .arena
+            .link_deref_exprs
+            .iter()
+            .next()
+            .or_else(|| m.arena.morph_exprs.keys().next())
+        {
+            bad_span = Some((
+                m.arena.expr_span(eid),
+                "`.bck`-only `~>` / `@State` expression",
+            ));
+        } else if let Some(&sid) = m.arena.handle_stmts.keys().next() {
+            bad_span = Some((
+                m.arena.stmt_span(sid),
+                "`.bck`-only `handle ... with` statement",
+            ));
+        }
+    }
+
+    if let Some((span, what)) = bad_span {
+        diags.error(
+            "DK-E215",
+            "dialect",
+            format!(
+                "cannot link {what} from `.bck` module `{}` into Classic `.dk`-entry binary `{entry_namespace}`; cross-dialect codegen requires the `BCAST` RVSDG unifier (Phase 5)",
+                m.namespace
+            ),
+            span,
+        );
+        return;
+    }
+
+    for ta in &mut m.type_aliases {
+        normalize_bck_scalar_type_ref_for_classic(&mut ta.base_ty);
+    }
+    for c in &mut m.consts {
+        normalize_bck_scalar_type_ref_for_classic(&mut c.ty);
+    }
+    for st in &mut m.structs {
+        for gp in &mut st.generic_params {
+            if let dekker_front::ast::GenericParam::Const {
+                ty: Some(ref mut t),
+                ..
+            } = gp
+            {
+                normalize_bck_scalar_type_ref_for_classic(t);
+            }
+        }
+        for f in &mut st.fields {
+            normalize_bck_scalar_type_ref_for_classic(&mut f.ty);
+        }
+    }
+    for f in &mut m.functions {
+        normalize_bck_scalar_type_ref_for_classic(&mut f.ret_ty);
+        for gp in &mut f.generic_params {
+            if let dekker_front::ast::GenericParam::Const {
+                ty: Some(ref mut t),
+                ..
+            } = gp
+            {
+                normalize_bck_scalar_type_ref_for_classic(t);
+            }
+        }
+        for p in &mut f.params {
+            normalize_bck_scalar_type_ref_for_classic(&mut p.ty);
+        }
+    }
+    for stmt in &mut m.arena.stmts {
+        if let Stmt::VarDecl {
+            ty: Some(ref mut t),
+            ..
+        } = stmt
+        {
+            normalize_bck_scalar_type_ref_for_classic(t);
+        }
+    }
+    for expr in &mut m.arena.exprs {
+        if let Expr::Lambda { params, .. } = expr {
+            for lp in params {
+                if let Some(ref mut t) = lp.ty {
+                    normalize_bck_scalar_type_ref_for_classic(t);
+                }
+            }
+        }
+    }
+}
+
+fn shift_span_in_place(sp: &mut Span, offset: u32, max_end: &mut u32) {
+    if sp.start != 0 || sp.end != 0 {
+        sp.start = sp.start.saturating_add(offset);
+        sp.end = sp.end.saturating_add(offset);
+    }
+    if sp.end > *max_end {
+        *max_end = sp.end;
+    }
+}
+
+fn shift_attrs_in_place(attrs: &mut [dekker_front::ast::Attr], offset: u32, max_end: &mut u32) {
+    for a in attrs {
+        shift_span_in_place(&mut a.span, offset, max_end);
+    }
+}
+
+fn shift_type_ref_in_place(ty: &mut dekker_front::ast::TypeRef, offset: u32, max_end: &mut u32) {
+    shift_span_in_place(&mut ty.span, offset, max_end);
+    if let Some(err) = &mut ty.error_ty {
+        shift_type_ref_in_place(err, offset, max_end);
+    }
+}
+
+fn shift_generic_params_in_place(
+    params: &mut [dekker_front::ast::GenericParam],
+    offset: u32,
+    max_end: &mut u32,
+) {
+    for gp in params {
+        match gp {
+            dekker_front::ast::GenericParam::Type { span, .. } => {
+                shift_span_in_place(span, offset, max_end);
+            }
+            dekker_front::ast::GenericParam::Const { ty, span, .. } => {
+                if let Some(t) = ty {
+                    shift_type_ref_in_place(t, offset, max_end);
+                }
+                shift_span_in_place(span, offset, max_end);
+            }
+        }
+    }
+}
+
+fn shift_contracts_in_place(contracts: &mut [ContractClause], offset: u32, max_end: &mut u32) {
+    for c in contracts {
+        shift_span_in_place(&mut c.span, offset, max_end);
+    }
+}
+
+fn shift_interface_methods_in_place(
+    methods: &mut [dekker_front::ast::InterfaceMethodSig],
+    offset: u32,
+    max_end: &mut u32,
+) {
+    for m in methods {
+        shift_attrs_in_place(&mut m.attrs, offset, max_end);
+        shift_type_ref_in_place(&mut m.ret_ty, offset, max_end);
+        for p in &mut m.params {
+            shift_type_ref_in_place(&mut p.ty, offset, max_end);
+            shift_span_in_place(&mut p.span, offset, max_end);
+        }
+        for eff in &mut m.effects {
+            shift_span_in_place(&mut eff.span, offset, max_end);
+        }
+        shift_contracts_in_place(&mut m.contracts, offset, max_end);
+        shift_span_in_place(&mut m.span, offset, max_end);
+    }
+}
+
+fn shift_column_in_place(col: &mut dekker_front::ast::ColumnDecl, offset: u32, max_end: &mut u32) {
+    shift_attrs_in_place(&mut col.attrs, offset, max_end);
+    if let Some(ls) = &mut col.lattice_spec {
+        shift_span_in_place(&mut ls.span, offset, max_end);
+    }
+    shift_type_ref_in_place(&mut col.ty, offset, max_end);
+    shift_span_in_place(&mut col.span, offset, max_end);
+}
+
+fn shift_fn_in_place(f: &mut FnDecl, offset: u32, max_end: &mut u32) {
+    shift_attrs_in_place(&mut f.attrs, offset, max_end);
+    shift_type_ref_in_place(&mut f.ret_ty, offset, max_end);
+    shift_generic_params_in_place(&mut f.generic_params, offset, max_end);
+    for p in &mut f.params {
+        shift_type_ref_in_place(&mut p.ty, offset, max_end);
+        shift_span_in_place(&mut p.span, offset, max_end);
+    }
+    for w in &mut f.where_preds {
+        shift_span_in_place(&mut w.span, offset, max_end);
+    }
+    for eff in &mut f.effects {
+        shift_span_in_place(&mut eff.span, offset, max_end);
+    }
+    shift_contracts_in_place(&mut f.contracts, offset, max_end);
+    shift_span_in_place(&mut f.span, offset, max_end);
+}
+
+fn shift_module_spans(m: &mut Module, offset: u32) -> u32 {
+    let mut max_end = offset;
+    if let Some(sp) = &mut m.policy_span {
+        shift_span_in_place(sp, offset, &mut max_end);
+    }
+    if let Some(sp) = &mut m.namespace_span {
+        shift_span_in_place(sp, offset, &mut max_end);
+    }
+    for (_, sp) in &mut m.exports {
+        shift_span_in_place(sp, offset, &mut max_end);
+    }
+    for (_, _, sp) in &mut m.usings {
+        shift_span_in_place(sp, offset, &mut max_end);
+    }
+    for u in &mut m.units {
+        shift_span_in_place(&mut u.span, offset, &mut max_end);
+    }
+    for ta in &mut m.type_aliases {
+        shift_attrs_in_place(&mut ta.attrs, offset, &mut max_end);
+        shift_type_ref_in_place(&mut ta.base_ty, offset, &mut max_end);
+        shift_span_in_place(&mut ta.span, offset, &mut max_end);
+    }
+    for c in &mut m.consts {
+        shift_type_ref_in_place(&mut c.ty, offset, &mut max_end);
+        shift_span_in_place(&mut c.span, offset, &mut max_end);
+    }
+    for st in &mut m.states {
+        shift_span_in_place(&mut st.span, offset, &mut max_end);
+    }
+    for v in &mut m.variants {
+        shift_attrs_in_place(&mut v.attrs, offset, &mut max_end);
+        for arm in &mut v.arms {
+            for (_, fty) in &mut arm.fields {
+                shift_type_ref_in_place(fty, offset, &mut max_end);
+            }
+            shift_span_in_place(&mut arm.span, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut v.span, offset, &mut max_end);
+    }
+    for eff in &mut m.effects {
+        shift_attrs_in_place(&mut eff.attrs, offset, &mut max_end);
+        shift_interface_methods_in_place(&mut eff.methods, offset, &mut max_end);
+        shift_span_in_place(&mut eff.span, offset, &mut max_end);
+    }
+    for en in &mut m.enums {
+        shift_attrs_in_place(&mut en.attrs, offset, &mut max_end);
+        for v in &mut en.variants {
+            shift_span_in_place(&mut v.span, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut en.span, offset, &mut max_end);
+    }
+    for s in &mut m.structs {
+        shift_attrs_in_place(&mut s.attrs, offset, &mut max_end);
+        shift_generic_params_in_place(&mut s.generic_params, offset, &mut max_end);
+        for f in &mut s.fields {
+            shift_attrs_in_place(&mut f.attrs, offset, &mut max_end);
+            shift_type_ref_in_place(&mut f.ty, offset, &mut max_end);
+            shift_span_in_place(&mut f.span, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut s.span, offset, &mut max_end);
+    }
+    for cols in &mut m.columns {
+        shift_attrs_in_place(&mut cols.attrs, offset, &mut max_end);
+        for col in &mut cols.columns {
+            shift_column_in_place(col, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut cols.span, offset, &mut max_end);
+    }
+    for iface in &mut m.interfaces {
+        shift_attrs_in_place(&mut iface.attrs, offset, &mut max_end);
+        shift_interface_methods_in_place(&mut iface.methods, offset, &mut max_end);
+        shift_span_in_place(&mut iface.span, offset, &mut max_end);
+    }
+    for proto in &mut m.protocols {
+        shift_attrs_in_place(&mut proto.attrs, offset, &mut max_end);
+        for st in &mut proto.states {
+            shift_span_in_place(&mut st.span, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut proto.span, offset, &mut max_end);
+    }
+    for ph in &mut m.phases {
+        shift_attrs_in_place(&mut ph.attrs, offset, &mut max_end);
+        shift_span_in_place(&mut ph.span, offset, &mut max_end);
+    }
+    for r in &mut m.regions {
+        shift_attrs_in_place(&mut r.attrs, offset, &mut max_end);
+        shift_generic_params_in_place(&mut r.generic_params, offset, &mut max_end);
+        for mem in &mut r.members {
+            match mem {
+                dekker_front::ast::RegionMember::Include { span, .. } => {
+                    shift_span_in_place(span, offset, &mut max_end);
+                }
+                dekker_front::ast::RegionMember::Column(col) => {
+                    shift_column_in_place(col, offset, &mut max_end);
+                }
+            }
+        }
+        for case_decl in &mut r.cases {
+            for mem in &mut case_decl.members {
+                match mem {
+                    dekker_front::ast::RegionMember::Include { span, .. } => {
+                        shift_span_in_place(span, offset, &mut max_end);
+                    }
+                    dekker_front::ast::RegionMember::Column(col) => {
+                        shift_column_in_place(col, offset, &mut max_end);
+                    }
+                }
+            }
+            shift_span_in_place(&mut case_decl.span, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut r.span, offset, &mut max_end);
+    }
+    for imp in &mut m.implements {
+        shift_attrs_in_place(&mut imp.attrs, offset, &mut max_end);
+        for meth in &mut imp.methods {
+            shift_fn_in_place(meth, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut imp.span, offset, &mut max_end);
+    }
+    for f in &mut m.functions {
+        shift_fn_in_place(f, offset, &mut max_end);
+    }
+    for f in &mut m.lattices {
+        shift_fn_in_place(f, offset, &mut max_end);
+    }
+    for p in &mut m.pipelines {
+        shift_attrs_in_place(&mut p.attrs, offset, &mut max_end);
+        for pa in &mut p.params {
+            shift_type_ref_in_place(&mut pa.ty, offset, &mut max_end);
+            shift_span_in_place(&mut pa.span, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut p.span, offset, &mut max_end);
+    }
+    for mig in &mut m.migrations {
+        shift_attrs_in_place(&mut mig.attrs, offset, &mut max_end);
+        for cl in &mut mig.clauses {
+            match cl {
+                dekker_front::ast::MigrateClause::Keep { span, .. }
+                | dekker_front::ast::MigrateClause::Rename { span, .. }
+                | dekker_front::ast::MigrateClause::Drop { span, .. }
+                | dekker_front::ast::MigrateClause::Add { span, .. }
+                | dekker_front::ast::MigrateClause::Transform { span, .. } => {
+                    shift_span_in_place(span, offset, &mut max_end);
+                }
+            }
+        }
+        shift_contracts_in_place(&mut mig.contracts, offset, &mut max_end);
+        shift_span_in_place(&mut mig.span, offset, &mut max_end);
+    }
+    for cl in &mut m.claims {
+        for v in &mut cl.verifies {
+            shift_span_in_place(&mut v.span, offset, &mut max_end);
+        }
+        shift_span_in_place(&mut cl.span, offset, &mut max_end);
+    }
+    for ver in &mut m.verifies {
+        shift_span_in_place(&mut ver.span, offset, &mut max_end);
+    }
+
+    for sp in &mut m.arena.expr_spans {
+        shift_span_in_place(sp, offset, &mut max_end);
+    }
+    for sp in &mut m.arena.stmt_spans {
+        shift_span_in_place(sp, offset, &mut max_end);
+    }
+    for stmt in &mut m.arena.stmts {
+        match stmt {
+            Stmt::VarDecl {
+                ty: Some(ref mut t),
+                ..
+            } => shift_type_ref_in_place(t, offset, &mut max_end),
+            Stmt::Switch { arms, .. } => {
+                for a in arms {
+                    shift_span_in_place(&mut a.span, offset, &mut max_end);
+                }
+            }
+            Stmt::Foreach { reductions, .. } => {
+                for r in reductions {
+                    shift_span_in_place(&mut r.span, offset, &mut max_end);
+                }
+            }
+            _ => {}
+        }
+    }
+    for expr in &mut m.arena.exprs {
+        match expr {
+            Expr::Switch { arms, .. } => {
+                for a in arms {
+                    shift_span_in_place(&mut a.span, offset, &mut max_end);
+                }
+            }
+            Expr::Query { stages, .. } => {
+                for st in stages {
+                    shift_span_in_place(&mut st.span, offset, &mut max_end);
+                }
+            }
+            Expr::Lambda { params, .. } => {
+                for lp in params {
+                    if let Some(t) = &mut lp.ty {
+                        shift_type_ref_in_place(t, offset, &mut max_end);
+                    }
+                    shift_span_in_place(&mut lp.span, offset, &mut max_end);
+                }
+            }
+            _ => {}
+        }
+    }
+    for cs in m.arena.loop_contracts.values_mut() {
+        shift_contracts_in_place(cs, offset, &mut max_end);
+    }
+    for sm in m.arena.bck_schema_meta.values_mut() {
+        shift_contracts_in_place(&mut sm.invariants, offset, &mut max_end);
+    }
+
+    let old_type_meta = std::mem::take(&mut m.arena.bck_type_meta_by_span);
+    for ((s, e), meta) in old_type_meta {
+        let key = if s != 0 || e != 0 {
+            let ns = s.saturating_add(offset);
+            let ne = e.saturating_add(offset);
+            if ne > max_end {
+                max_end = ne;
+            }
+            (ns, ne)
+        } else {
+            (0, 0)
+        };
+        m.arena.bck_type_meta_by_span.insert(key, meta);
+    }
+
+    max_end
+}
+
 fn remap_sym(sym: SymId, src: &AstArena, dst: &mut AstArena) -> SymId {
     dst.text.intern(src.text.resolve(sym))
 }
 
-fn remap_contract(c: &ContractClause, src: &AstArena, dst: &mut AstArena) -> ContractClause {
+fn remap_contract_with_tables(
+    c: &ContractClause,
+    src: &AstArena,
+    dst: &mut AstArena,
+    tables: &mut RemapTables,
+) -> ContractClause {
     ContractClause {
         kind: c.kind,
-        expr: c.expr.map(|e| remap_expr(e, src, dst)),
+        expr: c.expr.map(|e| remap_expr_with_tables(e, src, dst, tables)),
         extra_exprs: c
             .extra_exprs
             .iter()
-            .map(|&e| remap_expr(e, src, dst))
+            .map(|&e| remap_expr_with_tables(e, src, dst, tables))
             .collect(),
         expr_text: c.expr_text.clone(),
         span: c.span,
     }
 }
 
-fn remap_contracts(
+fn remap_contracts_with_tables(
     contracts: &[ContractClause],
     src: &AstArena,
     dst: &mut AstArena,
+    tables: &mut RemapTables,
 ) -> Vec<ContractClause> {
     contracts
         .iter()
-        .map(|c| remap_contract(c, src, dst))
+        .map(|c| remap_contract_with_tables(c, src, dst, tables))
         .collect()
 }
 
-fn remap_fn(f: &FnDecl, src: &AstArena, dst: &mut AstArena) -> FnDecl {
+fn remap_fn_with_tables(
+    f: &FnDecl,
+    src: &AstArena,
+    dst: &mut AstArena,
+    tables: &mut RemapTables,
+) -> FnDecl {
     let mut out = f.clone();
-    out.contracts = remap_contracts(&f.contracts, src, dst);
+    out.contracts = remap_contracts_with_tables(&f.contracts, src, dst, tables);
     out.body = match &f.body {
         FnBody::Todo => FnBody::Todo,
-        FnBody::Block(stmts) => {
-            FnBody::Block(stmts.iter().map(|&sid| remap_stmt(sid, src, dst)).collect())
-        }
+        FnBody::Block(stmts) => FnBody::Block(
+            stmts
+                .iter()
+                .map(|&sid| remap_stmt_with_tables(sid, src, dst, tables))
+                .collect(),
+        ),
     };
     out
 }
 
-fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
+fn remap_stmt_with_tables(
+    stmt_id: StmtId,
+    src: &AstArena,
+    dst: &mut AstArena,
+    tables: &mut RemapTables,
+) -> StmtId {
+    if let Some(&existing) = tables.stmt_map.get(&stmt_id) {
+        return existing;
+    }
     let span = src.stmt_span(stmt_id);
     let is_const = src.const_stmts.contains(&stmt_id);
     let is_comptime_if = src.comptime_if_stmts.contains(&stmt_id);
@@ -1213,7 +3017,8 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
     let remapped_loop_contracts = src
         .loop_contracts
         .get(&stmt_id)
-        .map(|cs| remap_contracts(cs, src, dst));
+        .map(|cs| remap_contracts_with_tables(cs, src, dst, tables));
+    let mut arm_count = 0usize;
     let mapped = match src.stmt(stmt_id) {
         Stmt::VarDecl {
             is_using,
@@ -1224,22 +3029,28 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             is_using: *is_using,
             ty: ty.clone(),
             name: remap_sym(*name, src, dst),
-            init: remap_expr(*init, src, dst),
+            init: remap_expr_with_tables(*init, src, dst, tables),
         },
         Stmt::Assign { target, op, value } => Stmt::Assign {
-            target: remap_expr(*target, src, dst),
+            target: remap_expr_with_tables(*target, src, dst, tables),
             op: *op,
-            value: remap_expr(*value, src, dst),
+            value: remap_expr_with_tables(*value, src, dst, tables),
         },
-        Stmt::ExprStmt(e) => Stmt::ExprStmt(remap_expr(*e, src, dst)),
+        Stmt::ExprStmt(e) => Stmt::ExprStmt(remap_expr_with_tables(*e, src, dst, tables)),
         Stmt::If {
             cond,
             then_body,
             else_body,
         } => Stmt::If {
-            cond: remap_expr(*cond, src, dst),
-            then_body: then_body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
-            else_body: else_body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+            cond: remap_expr_with_tables(*cond, src, dst, tables),
+            then_body: then_body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
+            else_body: else_body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
         },
         Stmt::With {
             var,
@@ -1248,24 +3059,40 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             else_body,
         } => Stmt::With {
             var: remap_sym(*var, src, dst),
-            init: remap_expr(*init, src, dst),
-            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
-            else_body: else_body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
-        },
-        Stmt::Switch { scrutinee, arms } => Stmt::Switch {
-            scrutinee: remap_expr(*scrutinee, src, dst),
-            arms: arms
+            init: remap_expr_with_tables(*init, src, dst, tables),
+            body: body
                 .iter()
-                .map(|a| SwitchArm {
-                    pattern: remap_switch_pattern(&a.pattern, src, dst),
-                    body: a.body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
-                    span: a.span,
-                })
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
+            else_body: else_body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
                 .collect(),
         },
+        Stmt::Switch { scrutinee, arms } => {
+            arm_count = arms.len();
+            Stmt::Switch {
+                scrutinee: remap_expr_with_tables(*scrutinee, src, dst, tables),
+                arms: arms
+                    .iter()
+                    .map(|a| SwitchArm {
+                        pattern: remap_switch_pattern_with_tables(&a.pattern, src, dst, tables),
+                        body: a
+                            .body
+                            .iter()
+                            .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                            .collect(),
+                        span: a.span,
+                    })
+                    .collect(),
+            }
+        }
         Stmt::While { cond, body } => Stmt::While {
-            cond: remap_expr(*cond, src, dst),
-            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+            cond: remap_expr_with_tables(*cond, src, dst, tables),
+            body: body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
         },
         Stmt::For {
             init,
@@ -1273,10 +3100,13 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             step,
             body,
         } => Stmt::For {
-            init: init.map(|s| remap_stmt(s, src, dst)),
-            cond: cond.map(|e| remap_expr(e, src, dst)),
-            step: step.map(|s| remap_stmt(s, src, dst)),
-            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+            init: init.map(|s| remap_stmt_with_tables(s, src, dst, tables)),
+            cond: cond.map(|e| remap_expr_with_tables(e, src, dst, tables)),
+            step: step.map(|s| remap_stmt_with_tables(s, src, dst, tables)),
+            body: body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
         },
         Stmt::ForRange {
             var,
@@ -1285,18 +3115,26 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             body,
         } => Stmt::ForRange {
             var: remap_sym(*var, src, dst),
-            start: remap_expr(*start, src, dst),
-            end: remap_expr(*end, src, dst),
-            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+            start: remap_expr_with_tables(*start, src, dst, tables),
+            end: remap_expr_with_tables(*end, src, dst, tables),
+            body: body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
         },
         Stmt::Defer { body } => Stmt::Defer {
-            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+            body: body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
         },
         Stmt::Break => Stmt::Break,
         Stmt::Continue => Stmt::Continue,
-        Stmt::Parallel(body) => {
-            Stmt::Parallel(body.iter().map(|&s| remap_stmt(s, src, dst)).collect())
-        }
+        Stmt::Parallel(body) => Stmt::Parallel(
+            body.iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
+        ),
         Stmt::Foreach {
             parallel,
             var,
@@ -1306,7 +3144,7 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
         } => Stmt::Foreach {
             parallel: *parallel,
             var: remap_sym(*var, src, dst),
-            region_expr: remap_expr(*region_expr, src, dst),
+            region_expr: remap_expr_with_tables(*region_expr, src, dst, tables),
             reductions: reductions
                 .iter()
                 .map(|r| dekker_front::ast::ReduceClause {
@@ -1315,18 +3153,27 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
                     span: r.span,
                 })
                 .collect(),
-            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+            body: body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
         },
         Stmt::Snapshot { region_expr, body } => Stmt::Snapshot {
-            region_expr: remap_expr(*region_expr, src, dst),
-            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+            region_expr: remap_expr_with_tables(*region_expr, src, dst, tables),
+            body: body
+                .iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
         },
-        Stmt::GhostBlock(body) => {
-            Stmt::GhostBlock(body.iter().map(|&s| remap_stmt(s, src, dst)).collect())
-        }
-        Stmt::Return(opt) => Stmt::Return(opt.map(|e| remap_expr(e, src, dst))),
+        Stmt::GhostBlock(body) => Stmt::GhostBlock(
+            body.iter()
+                .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                .collect(),
+        ),
+        Stmt::Return(opt) => Stmt::Return(opt.map(|e| remap_expr_with_tables(e, src, dst, tables))),
     };
     let remapped_id = dst.alloc_stmt(mapped, span);
+    tables.stmt_map.insert(stmt_id, remapped_id);
     if is_const {
         dst.const_stmts.insert(remapped_id);
     }
@@ -1339,12 +3186,46 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
     if let Some(cs) = remapped_loop_contracts {
         dst.loop_contracts.insert(remapped_id, cs);
     }
+    if src.must_stmts.contains(&stmt_id) {
+        dst.must_stmts.insert(remapped_id);
+    }
+    if src.when_stmts.contains(&stmt_id) {
+        dst.when_stmts.insert(remapped_id);
+    }
+    if src.fail_stmts.contains(&stmt_id) {
+        dst.fail_stmts.insert(remapped_id);
+    }
+    if src.check_stmts.contains(&stmt_id) {
+        dst.check_stmts.insert(remapped_id);
+    }
+    if src.explicit_mut_locals.contains(&stmt_id) {
+        dst.explicit_mut_locals.insert(remapped_id);
+    }
+    if let Some((h_expr, handler)) = src.handle_stmts.get(&stmt_id) {
+        let mapped_hexpr = remap_expr_with_tables(*h_expr, src, dst, tables);
+        dst.handle_stmts
+            .insert(remapped_id, (mapped_hexpr, handler.clone()));
+    }
+    if let Some(lmeta) = src.bck_local_meta.get(&stmt_id) {
+        dst.bck_local_meta.insert(remapped_id, lmeta.clone());
+    }
+    for arm_idx in 0..arm_count {
+        if let Some(vb) = src.switch_variant_bindings.get(&(stmt_id, arm_idx)) {
+            dst.switch_variant_bindings
+                .insert((remapped_id, arm_idx), vb.clone());
+        }
+    }
     remapped_id
 }
 
-fn remap_switch_pattern(pat: &SwitchPattern, src: &AstArena, dst: &mut AstArena) -> SwitchPattern {
+fn remap_switch_pattern_with_tables(
+    pat: &SwitchPattern,
+    src: &AstArena,
+    dst: &mut AstArena,
+    tables: &mut RemapTables,
+) -> SwitchPattern {
     match pat {
-        SwitchPattern::Expr(e) => SwitchPattern::Expr(remap_expr(*e, src, dst)),
+        SwitchPattern::Expr(e) => SwitchPattern::Expr(remap_expr_with_tables(*e, src, dst, tables)),
         SwitchPattern::Ok(b) => SwitchPattern::Ok(b.map(|s| remap_sym(s, src, dst))),
         SwitchPattern::Err(b) => SwitchPattern::Err(b.map(|s| remap_sym(s, src, dst))),
         SwitchPattern::Some(b) => SwitchPattern::Some(b.map(|s| remap_sym(s, src, dst))),
@@ -1353,7 +3234,15 @@ fn remap_switch_pattern(pat: &SwitchPattern, src: &AstArena, dst: &mut AstArena)
     }
 }
 
-fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
+fn remap_expr_with_tables(
+    expr_id: ExprId,
+    src: &AstArena,
+    dst: &mut AstArena,
+    tables: &mut RemapTables,
+) -> ExprId {
+    if let Some(&existing) = tables.expr_map.get(&expr_id) {
+        return existing;
+    }
     let span = src.expr_span(expr_id);
     let mapped = match src.expr(expr_id) {
         Expr::IntLit(s) => Expr::IntLit(s.clone()),
@@ -1364,7 +3253,9 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
                 .iter()
                 .map(|p| match p {
                     InterpPart::Literal(s) => InterpPart::Literal(s.clone()),
-                    InterpPart::Expr(e) => InterpPart::Expr(remap_expr(*e, src, dst)),
+                    InterpPart::Expr(e) => {
+                        InterpPart::Expr(remap_expr_with_tables(*e, src, dst, tables))
+                    }
                 })
                 .collect(),
         ),
@@ -1377,11 +3268,11 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
             type_args: type_args.clone(),
         },
         Expr::Field { base, field } => Expr::Field {
-            base: remap_expr(*base, src, dst),
+            base: remap_expr_with_tables(*base, src, dst, tables),
             field: remap_sym(*field, src, dst),
         },
         Expr::OptionalField { base, field } => Expr::OptionalField {
-            base: remap_expr(*base, src, dst),
+            base: remap_expr_with_tables(*base, src, dst, tables),
             field: remap_sym(*field, src, dst),
         },
         Expr::NumericConversion {
@@ -1389,32 +3280,35 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
             method,
             target,
         } => Expr::NumericConversion {
-            receiver: remap_expr(*receiver, src, dst),
+            receiver: remap_expr_with_tables(*receiver, src, dst, tables),
             method: remap_sym(*method, src, dst),
             target: remap_sym(*target, src, dst),
         },
         Expr::BitIndex { base, bit } => Expr::BitIndex {
-            base: remap_expr(*base, src, dst),
-            bit: remap_expr(*bit, src, dst),
+            base: remap_expr_with_tables(*base, src, dst, tables),
+            bit: remap_expr_with_tables(*bit, src, dst, tables),
         },
         Expr::BitSlice { base, hi, lo } => Expr::BitSlice {
-            base: remap_expr(*base, src, dst),
-            hi: remap_expr(*hi, src, dst),
-            lo: remap_expr(*lo, src, dst),
+            base: remap_expr_with_tables(*base, src, dst, tables),
+            hi: remap_expr_with_tables(*hi, src, dst, tables),
+            lo: remap_expr_with_tables(*lo, src, dst, tables),
         },
-        Expr::Grouped(inner) => Expr::Grouped(remap_expr(*inner, src, dst)),
+        Expr::Grouped(inner) => Expr::Grouped(remap_expr_with_tables(*inner, src, dst, tables)),
         Expr::Unary { op, rhs } => Expr::Unary {
             op: *op,
-            rhs: remap_expr(*rhs, src, dst),
+            rhs: remap_expr_with_tables(*rhs, src, dst, tables),
         },
         Expr::Binary { op, lhs, rhs } => Expr::Binary {
             op: *op,
-            lhs: remap_expr(*lhs, src, dst),
-            rhs: remap_expr(*rhs, src, dst),
+            lhs: remap_expr_with_tables(*lhs, src, dst, tables),
+            rhs: remap_expr_with_tables(*rhs, src, dst, tables),
         },
         Expr::Call { callee, args } => Expr::Call {
-            callee: remap_expr(*callee, src, dst),
-            args: args.iter().map(|&a| remap_expr(a, src, dst)).collect(),
+            callee: remap_expr_with_tables(*callee, src, dst, tables),
+            args: args
+                .iter()
+                .map(|&a| remap_expr_with_tables(a, src, dst, tables))
+                .collect(),
         },
         Expr::StructLit {
             ty_name,
@@ -1426,44 +3320,51 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
             type_args: type_args.clone(),
             fields: fields
                 .iter()
-                .map(|&(f, v)| (remap_sym(f, src, dst), remap_expr(v, src, dst)))
+                .map(|&(f, v)| {
+                    (
+                        remap_sym(f, src, dst),
+                        remap_expr_with_tables(v, src, dst, tables),
+                    )
+                })
                 .collect(),
             has_default_rest: *has_default_rest,
         },
         Expr::Switch { scrutinee, arms } => Expr::Switch {
-            scrutinee: remap_expr(*scrutinee, src, dst),
+            scrutinee: remap_expr_with_tables(*scrutinee, src, dst, tables),
             arms: arms
                 .iter()
                 .map(|a| SwitchExprArm {
-                    pattern: remap_switch_pattern(&a.pattern, src, dst),
-                    value: remap_expr(a.value, src, dst),
+                    pattern: remap_switch_pattern_with_tables(&a.pattern, src, dst, tables),
+                    value: remap_expr_with_tables(a.value, src, dst, tables),
                     span: a.span,
                 })
                 .collect(),
         },
-        Expr::Try(inner) => Expr::Try(remap_expr(*inner, src, dst)),
+        Expr::Try(inner) => Expr::Try(remap_expr_with_tables(*inner, src, dst, tables)),
         Expr::OutVar(sym) => Expr::OutVar(remap_sym(*sym, src, dst)),
-        Expr::Ref(inner) => Expr::Ref(remap_expr(*inner, src, dst)),
-        Expr::Move(inner) => Expr::Move(remap_expr(*inner, src, dst)),
+        Expr::Ref(inner) => Expr::Ref(remap_expr_with_tables(*inner, src, dst, tables)),
+        Expr::Move(inner) => Expr::Move(remap_expr_with_tables(*inner, src, dst, tables)),
         Expr::IsPattern {
             scrutinee,
             kind,
             binding,
         } => Expr::IsPattern {
-            scrutinee: remap_expr(*scrutinee, src, dst),
+            scrutinee: remap_expr_with_tables(*scrutinee, src, dst, tables),
             kind: *kind,
             binding: binding.map(|s| remap_sym(s, src, dst)),
         },
         Expr::Query { source, stages } => Expr::Query {
-            source: remap_expr(*source, src, dst),
+            source: remap_expr_with_tables(*source, src, dst, tables),
             stages: stages
                 .iter()
                 .map(|st| dekker_front::ast::QueryStage {
                     op: st.op.clone(),
-                    rhs_region: st.rhs_region.map(|e| remap_expr(e, src, dst)),
+                    rhs_region: st
+                        .rhs_region
+                        .map(|e| remap_expr_with_tables(e, src, dst, tables)),
                     lambda_param: remap_sym(st.lambda_param, src, dst),
                     second_param: st.second_param.map(|s| remap_sym(s, src, dst)),
-                    lambda_body: remap_expr(st.lambda_body, src, dst),
+                    lambda_body: remap_expr_with_tables(st.lambda_body, src, dst, tables),
                     is_zero_arg: st.is_zero_arg,
                     span: st.span,
                 })
@@ -1479,16 +3380,49 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
                 })
                 .collect(),
             body: match body {
-                LambdaBody::Expr(e) => LambdaBody::Expr(remap_expr(*e, src, dst)),
-                LambdaBody::Block(stmts) => {
-                    LambdaBody::Block(stmts.iter().map(|&s| remap_stmt(s, src, dst)).collect())
+                LambdaBody::Expr(e) => {
+                    LambdaBody::Expr(remap_expr_with_tables(*e, src, dst, tables))
                 }
+                LambdaBody::Block(stmts) => LambdaBody::Block(
+                    stmts
+                        .iter()
+                        .map(|&s| remap_stmt_with_tables(s, src, dst, tables))
+                        .collect(),
+                ),
             },
         },
-        Expr::OkVal(opt) => Expr::OkVal(opt.map(|e| remap_expr(e, src, dst))),
-        Expr::ErrVal(e) => Expr::ErrVal(remap_expr(*e, src, dst)),
+        Expr::OkVal(opt) => Expr::OkVal(opt.map(|e| remap_expr_with_tables(e, src, dst, tables))),
+        Expr::ErrVal(e) => Expr::ErrVal(remap_expr_with_tables(*e, src, dst, tables)),
     };
-    dst.alloc_expr(mapped, span)
+    let remapped_id = dst.alloc_expr(mapped, span);
+    tables.expr_map.insert(expr_id, remapped_id);
+    if src.hole_exprs.contains(&expr_id) {
+        dst.hole_exprs.insert(remapped_id);
+    }
+    if src.some_exprs.contains(&expr_id) {
+        dst.some_exprs.insert(remapped_id);
+    }
+    if let Some(unit) = src.expr_unit_tags.get(&expr_id) {
+        dst.expr_unit_tags.insert(remapped_id, unit.clone());
+    }
+    if src.link_deref_exprs.contains(&expr_id) {
+        dst.link_deref_exprs.insert(remapped_id);
+    }
+    if let Some((src_expr, state)) = src.morph_exprs.get(&expr_id) {
+        let mapped_src = remap_expr_with_tables(*src_expr, src, dst, tables);
+        dst.morph_exprs
+            .insert(remapped_id, (mapped_src, state.clone()));
+    }
+    if let Some(labels) = src.call_arg_labels.get(&expr_id) {
+        dst.call_arg_labels.insert(remapped_id, labels.clone());
+    }
+    if src.pipe_exprs.contains(&expr_id) {
+        dst.pipe_exprs.insert(remapped_id);
+    }
+    if src.pipe_try_exprs.contains(&expr_id) {
+        dst.pipe_try_exprs.insert(remapped_id);
+    }
+    remapped_id
 }
 
 fn strip_toml_comment(line: &str) -> &str {
@@ -3102,5 +5036,786 @@ pub u64 Walk(u64 n)
             panic!("expected While");
         };
         assert!(matches!(merged.arena.stmt(body[0]), Stmt::GhostBlock(_)));
+    }
+
+    #[test]
+    fn discovers_mixed_dk_and_bck_modules_in_src_deterministically() {
+        let mut loader = InMemoryPackageLoader::from_entries([
+            (
+                "mix/dekker.toml",
+                "[package]\nname = \"mix.pkg\"\nversion = \"0.2.0\"\n",
+            ),
+            (
+                "mix/src/b_clean.bck",
+                "@profile(systems)\nmodule mix.clean exports [answer]\n\nfn answer() -> u64 {\n    return 42\n}\n",
+            ),
+            (
+                "mix/src/a_classic.dk",
+                "namespace Mix.Classic;\npub u64 Base() {\n    return 10;\n}\n",
+            ),
+            ("mix/src/notes.md", "# Ignored non-source file\n"),
+        ]);
+
+        let mut diags = DiagnosticBag::new();
+        let manifest = parse_manifest(
+            &loader.read_file(Path::new("mix/dekker.toml")).unwrap(),
+            &mut diags,
+        );
+        assert!(!diags.has_errors());
+
+        let discovered = collect_package_module_paths(Path::new("mix"), &manifest, &mut loader);
+        let rels: Vec<String> = discovered
+            .iter()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(rels, vec!["mix/src/a_classic.dk", "mix/src/b_clean.bck"]);
+
+        let loaded =
+            load_package_with_loader(Path::new("mix/dekker.toml"), &mut loader, &mut diags)
+                .unwrap_or_else(|| panic!("{}", diags.to_human("mix/dekker.toml")));
+        assert_eq!(loaded.module_files.len(), 2);
+    }
+
+    #[test]
+    fn merges_multi_module_bck_declarations_and_remaps_all_arena_side_tables() {
+        use dekker_front::ast::{
+            BckFnMeta, BckTypeMeta, BinaryOp, ConstDecl, ContractKind, ExecProfile, FieldDecl,
+            InterfaceMethodSig, OwnershipCap, ParamDecl, ParamMode, StateSetDecl, StructDecl,
+            TypeRef, UnaryOp, ValueVariantArm, ValueVariantDecl,
+        };
+
+        // Module 1 (`wire.types`): populates its own local `ExprId(0..)` and `StmtId(0..)`
+        let mut m1 = Module {
+            syntax_style: SyntaxStyle::Clean,
+            profile: Some(ExecProfile::Systems),
+            namespace: "wire.types".to_string(),
+            exports: vec![
+                ("MAGIC_V1".to_string(), Span::default()),
+                ("ConnState".to_string(), Span::default()),
+                ("ParseErr".to_string(), Span::default()),
+                ("Clock".to_string(), Span::default()),
+                ("Frame".to_string(), Span::default()),
+            ],
+            ..Module::default()
+        };
+        let magic_init = m1
+            .arena
+            .alloc_expr(Expr::IntLit("0x4E4B".to_string()), Span::default());
+        m1.consts.push(ConstDecl {
+            is_pub: false,
+            ty: TypeRef {
+                name: "u32".to_string(),
+                unit: None,
+                optional: false,
+                refinement: None,
+                error_ty: None,
+                span: Span::default(),
+            },
+            name: "MAGIC_V1".to_string(),
+            init: magic_init,
+            span: Span::default(),
+        });
+        m1.states.push(StateSetDecl {
+            name: "ConnState".to_string(),
+            states: vec!["Raw".to_string(), "Verified".to_string()],
+            span: Span::default(),
+        });
+        m1.variants.push(ValueVariantDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            name: "ParseErr".to_string(),
+            type_params: Vec::new(),
+            arms: vec![ValueVariantArm {
+                name: "BadMagic".to_string(),
+                fields: Vec::new(),
+                span: Span::default(),
+            }],
+            span: Span::default(),
+        });
+        m1.effects.push(EffectDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            name: "Clock".to_string(),
+            type_params: Vec::new(),
+            methods: vec![InterfaceMethodSig {
+                attrs: Vec::new(),
+                ret_ty: TypeRef {
+                    name: "i64".to_string(),
+                    unit: Some("ms".to_string()),
+                    optional: false,
+                    refinement: None,
+                    error_ty: None,
+                    span: Span::default(),
+                },
+                name: "now_mono".to_string(),
+                params: Vec::new(),
+                effects: Vec::new(),
+                contracts: Vec::new(),
+                span: Span::default(),
+            }],
+            span: Span::default(),
+        });
+        let zero_inv = m1
+            .arena
+            .alloc_expr(Expr::IntLit("0".to_string()), Span::default());
+        let len_sym = m1.arena.text.intern("len");
+        let len_id = m1.arena.alloc_expr(Expr::Ident(len_sym), Span::default());
+        let inv_cmp = m1.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Ge,
+                lhs: len_id,
+                rhs: zero_inv,
+            },
+            Span::default(),
+        );
+        let def_ten = m1
+            .arena
+            .alloc_expr(Expr::IntLit("10".to_string()), Span::default());
+        let mut fmeta = BTreeMap::new();
+        fmeta.insert(
+            "len".to_string(),
+            BckFieldMeta {
+                type_meta: BckTypeMeta::default(),
+                default_init: Some(def_ten),
+                since_version: Some(2),
+            },
+        );
+        m1.structs.push(StructDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            is_wire: false,
+            name: "Frame".to_string(),
+            generic_params: Vec::new(),
+            fields: vec![FieldDecl {
+                attrs: Vec::new(),
+                ty: TypeRef {
+                    name: "u32".to_string(),
+                    unit: None,
+                    optional: false,
+                    refinement: None,
+                    error_ty: None,
+                    span: Span::default(),
+                },
+                name: "len".to_string(),
+                span: Span::default(),
+            }],
+            span: Span::default(),
+        });
+        m1.arena.bck_schema_meta.insert(
+            "Frame".to_string(),
+            BckSchemaMeta {
+                is_schema: true,
+                invariants: vec![ContractClause {
+                    kind: ContractKind::Invariant,
+                    expr: Some(inv_cmp),
+                    extra_exprs: Vec::new(),
+                    expr_text: "len >= 0".to_string(),
+                    span: Span::default(),
+                }],
+                pick_source: None,
+                field_meta: fmeta,
+            },
+        );
+
+        // Module 2 (`wire.app`): imports `wire.types` and ALSO allocates starting from `ExprId(0)` / `StmtId(0)`!
+        let mut m2 = Module {
+            syntax_style: SyntaxStyle::Clean,
+            profile: Some(ExecProfile::Systems),
+            namespace: "wire.app".to_string(),
+            usings: vec![("wire.types".to_string(), None, Span::default())],
+            exports: vec![("validate".to_string(), Span::default())],
+            ..Module::default()
+        };
+        let f_sym = m2.arena.text.intern("f");
+        let f_expr = m2.arena.alloc_expr(Expr::Ident(f_sym), Span::default());
+        let len_sym2 = m2.arena.text.intern("len");
+        let deref_expr = m2.arena.alloc_expr(
+            Expr::Field {
+                base: f_expr,
+                field: len_sym2,
+            },
+            Span::default(),
+        );
+        m2.arena.link_deref_exprs.insert(deref_expr);
+        let zero_ms = m2
+            .arena
+            .alloc_expr(Expr::IntLit("0".to_string()), Span::default());
+        m2.arena.expr_unit_tags.insert(zero_ms, "ms".to_string());
+        let pos_cond = m2.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Gt,
+                lhs: deref_expr,
+                rhs: zero_ms,
+            },
+            Span::default(),
+        );
+        let neg_cond = m2.arena.alloc_expr(
+            Expr::Unary {
+                op: UnaryOp::Not,
+                rhs: pos_cond,
+            },
+            Span::default(),
+        );
+        let bad_sym = m2.arena.text.intern("BadMagic");
+        let bad_expr = m2.arena.alloc_expr(Expr::Ident(bad_sym), Span::default());
+        let err_expr = m2.arena.alloc_expr(Expr::ErrVal(bad_expr), Span::default());
+        let fail_sid = m2
+            .arena
+            .alloc_stmt(Stmt::Return(Some(err_expr)), Span::default());
+        m2.arena.fail_stmts.insert(fail_sid);
+        let must_sid = m2.arena.alloc_stmt(
+            Stmt::If {
+                cond: neg_cond,
+                then_body: vec![fail_sid],
+                else_body: Vec::new(),
+            },
+            Span::default(),
+        );
+        m2.arena.must_stmts.insert(must_sid);
+
+        let f_expr2 = m2.arena.alloc_expr(Expr::Ident(f_sym), Span::default());
+        let f_expr3 = m2.arena.alloc_expr(Expr::Ident(f_sym), Span::default());
+        let deref_expr2 = m2.arena.alloc_expr(
+            Expr::Field {
+                base: f_expr2,
+                field: len_sym2,
+            },
+            Span::default(),
+        );
+        m2.arena.link_deref_exprs.insert(deref_expr2);
+        let morph_expr = m2.arena.alloc_expr(
+            Expr::Call {
+                callee: f_expr3,
+                args: vec![deref_expr2],
+            },
+            Span::default(),
+        );
+        m2.arena
+            .morph_exprs
+            .insert(morph_expr, (f_expr3, "Verified".to_string()));
+        m2.arena
+            .call_arg_labels
+            .insert(morph_expr, vec![Some("len".to_string())]);
+        let ret_sid = m2
+            .arena
+            .alloc_stmt(Stmt::Return(Some(morph_expr)), Span::default());
+
+        let def_flag = m2
+            .arena
+            .alloc_expr(Expr::IntLit("64".to_string()), Span::default());
+        m2.arena.bck_param_meta.insert(
+            ("validate".to_string(), 0),
+            BckParamMeta {
+                type_meta: BckTypeMeta {
+                    cap: Some(OwnershipCap::Iso),
+                    is_secret: false,
+                    brand: None,
+                    state_tag: Some("Raw".to_string()),
+                    type_args: Vec::new(),
+                },
+                is_named_flag: false,
+                default_init: None,
+            },
+        );
+        m2.arena.bck_param_meta.insert(
+            ("validate".to_string(), 1),
+            BckParamMeta {
+                type_meta: BckTypeMeta::default(),
+                is_named_flag: true,
+                default_init: Some(def_flag),
+            },
+        );
+        m2.arena.bck_ret_meta.insert(
+            "validate".to_string(),
+            BckTypeMeta {
+                cap: Some(OwnershipCap::Iso),
+                is_secret: false,
+                brand: None,
+                state_tag: Some("Verified".to_string()),
+                type_args: Vec::new(),
+            },
+        );
+        m2.arena.bck_fn_meta.insert(
+            "validate".to_string(),
+            BckFnMeta {
+                using_caps: vec!["Clock".to_string()],
+                ..BckFnMeta::default()
+            },
+        );
+        m2.functions.push(FnDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            is_ghost: false,
+            ret_ty: TypeRef {
+                name: "Frame".to_string(),
+                unit: None,
+                optional: false,
+                refinement: None,
+                error_ty: Some(Box::new(TypeRef {
+                    name: "ParseErr".to_string(),
+                    unit: None,
+                    optional: false,
+                    refinement: None,
+                    error_ty: None,
+                    span: Span::default(),
+                })),
+                span: Span::default(),
+            },
+            name: "validate".to_string(),
+            type_params: Vec::new(),
+            generic_params: Vec::new(),
+            params: vec![
+                ParamDecl {
+                    mode: ParamMode::Default,
+                    ty: TypeRef {
+                        name: "Frame".to_string(),
+                        unit: None,
+                        optional: false,
+                        refinement: None,
+                        error_ty: None,
+                        span: Span::default(),
+                    },
+                    name: "f".to_string(),
+                    span: Span::default(),
+                },
+                ParamDecl {
+                    mode: ParamMode::Default,
+                    ty: TypeRef {
+                        name: "usize".to_string(),
+                        unit: None,
+                        optional: false,
+                        refinement: None,
+                        error_ty: None,
+                        span: Span::default(),
+                    },
+                    name: "limit".to_string(),
+                    span: Span::default(),
+                },
+            ],
+            where_preds: Vec::new(),
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            body: FnBody::Block(vec![must_sid, ret_sid]),
+            span: Span::default(),
+        });
+
+        let ok_lit = m2.arena.alloc_expr(Expr::BoolLit(true), Span::default());
+        let chk_sid = m2.arena.alloc_stmt(Stmt::ExprStmt(ok_lit), Span::default());
+        m2.arena.check_stmts.insert(chk_sid);
+        m2.verifies.push(VerifyBlockDecl {
+            name: "smoke_check".to_string(),
+            body: vec![chk_sid],
+            span: Span::default(),
+        });
+
+        let mut diags = DiagnosticBag::new();
+        let merged = merge_modules(
+            &[(&m1, false), (&m2, false)],
+            "wire.app",
+            &DekkerManifest::default(),
+            &mut diags,
+        );
+        assert!(!diags.has_errors(), "{}", diags.to_human("merged.bck"));
+
+        assert_eq!(merged.syntax_style, SyntaxStyle::Clean);
+        assert_eq!(merged.profile, Some(ExecProfile::Systems));
+        assert_eq!(merged.states.len(), 1);
+        assert_eq!(merged.variants.len(), 1);
+        assert_eq!(merged.effects.len(), 1);
+        assert_eq!(merged.verifies.len(), 1);
+        assert_eq!(merged.consts.len(), 1);
+        assert_eq!(merged.consts[0].name, "MAGIC_V1");
+
+        // Verify all offset-remapped `.bck` side-tables in `merged.arena` render back cleanly!
+        let rendered = crate::view::render_module_style(&merged, SyntaxStyle::Clean);
+        assert!(
+            rendered.contains("state ConnState { Raw | Verified }"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("variant ParseErr {\n    BadMagic\n}"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("effect Clock {\n    fn now_mono() -> i64[ms]\n}"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("@since(2)\n    len : u32 := 10"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("invariant len >= 0"), "{rendered}");
+        assert!(
+            rendered.contains("fn validate(f : iso Frame@Raw, @limit : usize := 64) -> iso Frame@Verified ! ParseErr using [Clock]"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("must f ~> len > 0[ms] else fail BadMagic"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("return f@Verified(@len f ~> len)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("verify smoke_check {\n    check true\n}"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn multi_module_bck_package_shifts_offset_zero_spans_preserves_main_verifies_and_stamps_origin_ns(
+    ) {
+        // Both files place `const` with `secret` / `val` metadata at exact byte offset `89..99`
+        // so unshifted `(start, end)` spans in `bck_type_meta_by_span` genuinely collide!
+        let mod_a_src = concat!(
+            "@profile(app)\n",
+            "module vault.token exports [Token, Node, make_token, token_id, hop]\n",
+            "const KEY : secret u64 := 7\n",
+            "schema Node[@G1] {\n",
+            "    id : u64\n",
+            "    next : Link[Node @G1]?\n",
+            "}\n",
+            "schema Token {\n",
+            "    id : u64\n",
+            "    raw_key : secret u64\n",
+            "}\n",
+            "fn make_token(id : u64) -> Token {\n",
+            "    return Token(@id id, @raw_key KEY)\n",
+            "}\n",
+            "fn token_id(t : Token) -> u64 {\n",
+            "    return t.id\n",
+            "}\n",
+            "fn hop[@G1](pool : topology[Node] @G1, cur : Link[Node @G1]) -> Link[Node @G1]? {\n",
+            "    return cur ~> next\n",
+            "}\n",
+        );
+        let mod_b_src = concat!(
+            "@profile(app)\n",
+            "module vault.app exports []\n",
+            "import vault.token\n",
+            "// pad_20_bytes_here!\n",
+            "const TAG : u64        := 9\n",
+            "fn hop_wrapper[@G2](pool : topology[Node] @G2, cur : Link[Node @G2]) -> Link[Node @G2]? {\n",
+            "    return hop(pool, cur)\n",
+            "}\n",
+            "fn main() -> i32 {\n",
+            "    let tok := make_token(TAG)\n",
+            "    let got := token_id(tok)\n",
+            "    check got == 9\n",
+            "    return 0\n",
+            "}\n",
+            "verify cross_module_token {\n",
+            "    let t := make_token(42)\n",
+            "    check token_id(t) == 42\n",
+            "}\n",
+        );
+
+        let mut parse_diags = DiagnosticBag::new();
+        let m_a = dekker_front::bck_parser::parse_bck_module(mod_a_src, &mut parse_diags);
+        let m_b = dekker_front::bck_parser::parse_bck_module(mod_b_src, &mut parse_diags);
+        assert!(
+            !parse_diags.has_errors(),
+            "{}",
+            parse_diags.to_human("parse.bck")
+        );
+        assert!(
+            m_a.arena
+                .bck_type_meta_by_span
+                .values()
+                .any(|tm| tm.is_secret),
+            "expected `secret` span metadata in module A"
+        );
+        assert!(
+            m_b.arena
+                .bck_type_meta_by_span
+                .values()
+                .any(|tm| tm.brand.as_deref() == Some("G2")),
+            "expected `@G2` brand span metadata in module B"
+        );
+
+        let expected_span_meta_count =
+            m_a.arena.bck_type_meta_by_span.len() + m_b.arena.bck_type_meta_by_span.len();
+
+        let mut merge_diags = DiagnosticBag::new();
+        let merged = merge_modules(
+            &[(&m_a, false), (&m_b, false)],
+            "vault.app",
+            &DekkerManifest::default(),
+            &mut merge_diags,
+        );
+        assert!(
+            !merge_diags.has_errors(),
+            "{}",
+            merge_diags.to_human("merged.bck")
+        );
+
+        // 1. Disjoint span offsets: ZERO `(start, end)` entries lost on merge!
+        assert_eq!(
+            merged.arena.bck_type_meta_by_span.len(),
+            expected_span_meta_count,
+            "merged `bck_type_meta_by_span` lost entries due to span collision!"
+        );
+        assert!(merged
+            .arena
+            .bck_type_meta_by_span
+            .values()
+            .any(|tm| tm.is_secret));
+        assert!(merged
+            .arena
+            .bck_type_meta_by_span
+            .values()
+            .any(|tm| tm.brand.as_deref() == Some("G1")));
+        assert!(merged
+            .arena
+            .bck_type_meta_by_span
+            .values()
+            .any(|tm| tm.brand.as_deref() == Some("G2")));
+
+        // 2. Private `fn main` in `vault.app` is NOT mangled to `DkMod1__main`!
+        assert!(
+            merged.functions.iter().any(|f| f.name == "main"),
+            "private `.bck` `fn main` must not be mangled: {:?}",
+            merged
+                .functions
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(merged.verifies.len(), 1);
+
+        // 3. `__bck_origin_ns` stamped accurately on `StructDecl` and `FnDecl`!
+        let token_struct = merged
+            .structs
+            .iter()
+            .find(|s| s.name == "Token")
+            .expect("Token struct");
+        assert!(
+            token_struct.attrs.iter().any(|a| {
+                a.name == "__bck_origin_ns"
+                    && a.args.first().map(|arg| arg.value.as_str()) == Some("vault.token")
+            }),
+            "Token must carry `__bck_origin_ns(vault.token)`: {:?}",
+            token_struct.attrs
+        );
+        let main_fn = merged
+            .functions
+            .iter()
+            .find(|f| f.name == "main")
+            .expect("main fn");
+        assert!(
+            main_fn.attrs.iter().any(|a| {
+                a.name == "__bck_origin_ns"
+                    && a.args.first().map(|arg| arg.value.as_str()) == Some("vault.app")
+            }),
+            "main must carry `__bck_origin_ns(vault.app)`: {:?}",
+            main_fn.attrs
+        );
+
+        // 4. Exporter's own `make_token`/`token_id` + importer's `main`/`hop`/`verify` pass `bck_check`!
+        let mut chk_diags = DiagnosticBag::new();
+        let _ = crate::bck_check::check_bck_module(&merged, &mut chk_diags);
+        assert!(
+            !chk_diags.has_errors(),
+            "valid multi-module `.bck` package failed `bck_check`:\n{}",
+            chk_diags.to_human("merged.bck")
+        );
+
+        // 5. Internal `__bck_origin_ns` attributes must never leak into rendered views!
+        let clean_view = crate::view::render_module_style(&merged, SyntaxStyle::Clean);
+        assert!(!clean_view.contains("__bck_origin_ns"), "{clean_view}");
+
+        // 6. Cross-module `pub schema` opacity (`DK-E333`): importer `vault.bad` directly
+        // reading `tok.id` or constructing `Token(...)` outside `vault.token` fails closed!
+        let bad_importer_src = concat!(
+            "@profile(app)\n",
+            "module vault.bad exports []\n",
+            "import vault.token\n",
+            "fn peek(t : Token) -> u64 {\n",
+            "    return t.id\n",
+            "}\n",
+        );
+        let mut bad_diags = DiagnosticBag::new();
+        let m_bad = dekker_front::bck_parser::parse_bck_module(bad_importer_src, &mut bad_diags);
+        assert!(
+            !bad_diags.has_errors(),
+            "{}",
+            bad_diags.to_human("parse_bad.bck")
+        );
+        let merged_bad = merge_modules(
+            &[(&m_a, false), (&m_bad, false)],
+            "vault.bad",
+            &DekkerManifest::default(),
+            &mut bad_diags,
+        );
+        let _ = crate::bck_check::check_bck_module(&merged_bad, &mut bad_diags);
+        assert!(
+            bad_diags.items().iter().any(|d| d.code == "DK-E333"),
+            "expected `DK-E333` for cross-module `pub schema` field access:\n{}",
+            bad_diags.to_human("vault.bad")
+        );
+    }
+
+    #[test]
+    fn mixed_dk_and_bck_package_linking_and_classic_slice_struct_work_end_to_end() {
+        // 1. `.bck` entry (`app.bck`) importing Classic `.dk` helper (`lib.dk`)
+        let dk_lib_src = r#"
+namespace Math.Lib;
+
+pub u64 Double(u64 x) {
+    return x * 2;
+}
+"#;
+        let bck_app_src = r#"@profile(app)
+module math.app exports []
+import Math.Lib
+
+fn main() -> i32 {
+    let doubled := Double(21)
+    check doubled == 42
+    return 0
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let m_dk_lib = dekker_front::parser::parse_module(dk_lib_src, &mut diags);
+        let m_bck_app = dekker_front::bck_parser::parse_bck_module(bck_app_src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("parse"));
+
+        let merged_clean_entry = merge_modules(
+            &[(&m_dk_lib, false), (&m_bck_app, false)],
+            "math.app",
+            &DekkerManifest::default(),
+            &mut diags,
+        );
+        assert!(
+            !diags.has_errors(),
+            "mixed `.dk` helper + `.bck` entry merge failed:\n{}",
+            diags.to_human("math.app")
+        );
+        assert_eq!(merged_clean_entry.syntax_style, SyntaxStyle::Clean);
+        let _ = crate::lower_to_dir(&merged_clean_entry, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "mixed `.dk` helper + `.bck` entry failed `lower_to_dir`:\n{}",
+            diags.to_human("math.app")
+        );
+
+        // 2. Classic `region` in `.dk` helper imported into `.bck`-entry fails closed with `DK-E215`
+        let dk_reg_src = r#"
+namespace Math.RegLib;
+
+pub region Counters[16] {
+    u64 Val;
+}
+"#;
+        let mut reg_diags = DiagnosticBag::new();
+        let m_dk_reg = dekker_front::parser::parse_module(dk_reg_src, &mut reg_diags);
+        let _ = merge_modules(
+            &[(&m_dk_reg, false), (&m_bck_app, false)],
+            "math.app",
+            &DekkerManifest::default(),
+            &mut reg_diags,
+        );
+        assert!(
+            reg_diags.items().iter().any(|d| d.code == "DK-E215"),
+            "expected `DK-E215` when linking Classic `region` into `.bck` entry:\n{}",
+            reg_diags.to_human("reg")
+        );
+
+        // 3. Classic `.dk` entry importing pure scalar `.bck` helper normalizes `usize`/`unit`
+        let bck_helper_src = r#"module math.helper exports [triple_idx]
+
+fn triple_idx(n : usize) -> usize {
+    return n * 3
+}
+"#;
+        let dk_app_src = r#"
+namespace Math.ClassicApp;
+
+using math.helper;
+
+i32 Main() {
+    u64 v = triple_idx(14);
+    if (v == 42) {
+        return 0;
+    }
+    return 1;
+}
+"#;
+        let mut classic_entry_diags = DiagnosticBag::new();
+        let m_bck_helper =
+            dekker_front::bck_parser::parse_bck_module(bck_helper_src, &mut classic_entry_diags);
+        let m_dk_app = dekker_front::parser::parse_module(dk_app_src, &mut classic_entry_diags);
+        assert!(
+            !classic_entry_diags.has_errors(),
+            "{}",
+            classic_entry_diags.to_human("parse_classic_entry")
+        );
+        let merged_classic_entry = merge_modules(
+            &[(&m_bck_helper, false), (&m_dk_app, false)],
+            "Math.ClassicApp",
+            &DekkerManifest::default(),
+            &mut classic_entry_diags,
+        );
+        assert!(
+            !classic_entry_diags.has_errors(),
+            "{}",
+            classic_entry_diags.to_human("merge_classic_entry")
+        );
+        assert_eq!(merged_classic_entry.syntax_style, SyntaxStyle::Classic);
+        let triple_fn = merged_classic_entry
+            .functions
+            .iter()
+            .find(|f| f.name == "triple_idx")
+            .expect("triple_idx");
+        assert_eq!(triple_fn.ret_ty.name, "u64");
+        assert_eq!(triple_fn.params[0].ty.name, "u64");
+        let _ = crate::lower_to_dir(&merged_classic_entry, &mut classic_entry_diags);
+        assert!(
+            !classic_entry_diags.has_errors(),
+            "Classic `.dk` entry + scalar `.bck` helper failed `lower_to_dir`:\n{}",
+            classic_entry_diags.to_human("Math.ClassicApp")
+        );
+
+        // 4. Classic `.dk` multi-module package defining `pub struct Slice` in `lib.dk` and importing it in `app.dk`
+        let slice_lib_dk = r#"
+namespace Buf.Lib;
+
+pub struct Slice {
+    u64 Len;
+}
+
+pub Slice NewSlice(u64 n) {
+    return Slice { Len = n };
+}
+"#;
+        let slice_app_dk = r#"
+namespace Buf.App;
+
+using Buf.Lib;
+
+i32 Main() {
+    Slice s = NewSlice(8);
+    if (s.Len == 8) {
+        return 0;
+    }
+    return 1;
+}
+"#;
+        let mut slice_diags = DiagnosticBag::new();
+        let m_slib = dekker_front::parser::parse_module(slice_lib_dk, &mut slice_diags);
+        let m_sapp = dekker_front::parser::parse_module(slice_app_dk, &mut slice_diags);
+        let merged_slice = merge_modules(
+            &[(&m_slib, false), (&m_sapp, false)],
+            "Buf.App",
+            &DekkerManifest::default(),
+            &mut slice_diags,
+        );
+        let _ = crate::lower_to_dir(&merged_slice, &mut slice_diags);
+        assert!(
+            !slice_diags.has_errors(),
+            "Classic `.dk` multi-module `pub struct Slice` failed:\n{}",
+            slice_diags.to_human("Buf.App")
+        );
     }
 }

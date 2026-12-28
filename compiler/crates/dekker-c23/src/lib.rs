@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 mod autodiff_einsum_emit;
+mod bck_emit;
 mod crdt_emit;
 mod par_fusion_emit;
 mod par_reduce_chan_emit;
@@ -25,7 +26,7 @@ use dekker_dir::{DirColumn, DirFn, DirModule, DirPipeline, DirRegion, StackPromo
 use dekker_front::ast::{
     AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
     LambdaParam, MigrateClause, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl,
-    SwitchExprArm, SwitchPattern, TypeRef, UnaryOp,
+    SwitchExprArm, SwitchPattern, SyntaxStyle, TypeRef, UnaryOp,
 };
 use dekker_front::diag::json_escape;
 
@@ -49,6 +50,9 @@ pub fn emit_c23(module: &Module, dir: &DirModule) -> String {
 
 /// Emits standalone or library-mode C23 with optional `#line` source-debugging directives.
 pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23EmitOptions) -> String {
+    if module.syntax_style == SyntaxStyle::Clean {
+        return bck_emit::emit_bck_c23(module, dir, options);
+    }
     let base_module = dir.mono_module.as_ref().unwrap_or(module);
     let erased = erase_type_aliases_for_c23(base_module, dir);
     let (module, dir) = match &erased {
@@ -549,6 +553,9 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
 
 /// Emits a clean, C/C++/Rust/C#-compatible public ABI header (`.h`) for `--emit=c-lib`.
 pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> String {
+    if module.syntax_style == SyntaxStyle::Clean {
+        return bck_emit::emit_bck_c_header(module, dir, guard_name);
+    }
     let guard: String = guard_name
         .chars()
         .map(|c| {
@@ -840,7 +847,7 @@ fn result_struct_name(ok_name: &str, err_name: &str) -> String {
     format!("DkRes_{}_{}", ok_name, err_name)
 }
 
-fn emit_arith_helpers(out: &mut String) {
+pub(crate) fn emit_arith_helpers(out: &mut String) {
     out.push_str(
         r#"DK_MAYBE_UNUSED static inline uint64_t dk_width_mask_u(uint32_t bits) {
     return bits >= 64u ? UINT64_MAX : ((1ULL << bits) - 1ULL);

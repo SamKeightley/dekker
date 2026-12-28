@@ -60,6 +60,126 @@ impl TextInterner {
     }
 }
 
+/// Surface syntax dialect of a parsed Dekker compilation unit.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SyntaxStyle {
+    /// Classic C-family Dekker syntax (`.dk`: `;`, `=`, `<T>`, prefix types, `[Attr]`).
+    #[default]
+    Classic,
+    /// Clean C-Brace `k=1` `LL(1)` syntax (`.bck`: newlines, `:=`/`<-`, `[T]`, postfix types, `@Attr`).
+    Clean,
+}
+
+/// Execution profile tier (`@profile(freestanding | systems | app | script)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecProfile {
+    Freestanding,
+    Systems,
+    App,
+    Script,
+}
+
+/// Binchkn ownership / mutability qualifier (`iso`, `mut`, `val`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnershipCap {
+    Iso,
+    Mut,
+    Val,
+}
+
+/// Extended Binchkn type metadata stored cleanly in `AstArena` side-tables.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BckTypeMeta {
+    pub cap: Option<OwnershipCap>,
+    pub is_secret: bool,
+    pub brand: Option<String>,
+    pub state_tag: Option<String>,
+    pub type_args: Vec<String>,
+}
+
+/// Extended parameter metadata for `.bck` functions (`iso`/`mut`/`val`, `@flag`, defaults).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BckParamMeta {
+    pub type_meta: BckTypeMeta,
+    pub is_named_flag: bool,
+    pub default_init: Option<ExprId>,
+}
+
+/// Extended schema field metadata (`@since(N)`, defaults, type meta).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BckFieldMeta {
+    pub type_meta: BckTypeMeta,
+    pub default_init: Option<ExprId>,
+    pub since_version: Option<u32>,
+}
+
+/// Extended schema declaration metadata (`schema ... pick [...]`, `invariant ...`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BckSchemaMeta {
+    pub is_schema: bool,
+    pub invariants: Vec<ContractClause>,
+    pub pick_source: Option<(String, Vec<String>)>,
+    pub field_meta: BTreeMap<String, BckFieldMeta>,
+}
+
+/// Extended function metadata (`using [...]`, `@G` brands, `@isr`, `@max_scratch`, `@tail`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BckFnMeta {
+    pub type_params_raw: Vec<String>,
+    pub brands: Vec<String>,
+    pub using_caps: Vec<String>,
+    pub is_tail: bool,
+    pub isr_vector: Option<u32>,
+    pub isr_max_stack: Option<u64>,
+    pub max_scratch: Option<u64>,
+}
+
+/// Nominal typestate set (`state EscrowState { Created | Funded | Released }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateSetDecl {
+    pub name: String,
+    pub states: Vec<String>,
+    pub span: Span,
+}
+
+/// Tagged arm of a value-level `variant` ADT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueVariantArm {
+    pub name: String,
+    pub fields: Vec<(String, TypeRef)>,
+    pub span: Span,
+}
+
+/// Value-level tagged sum type (`variant ParseErr { Truncated(needed : usize, actual : usize) }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueVariantDecl {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub arms: Vec<ValueVariantArm>,
+    pub span: Span,
+}
+
+/// Algebraic effect / capability interface (`effect Name { fn ... }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectDecl {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub methods: Vec<InterfaceMethodSig>,
+    pub span: Span,
+}
+
+/// Test/specification verification block (`verify name { ... check expr ... }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyBlockDecl {
+    pub name: String,
+    pub body: Vec<StmtId>,
+    pub span: Span,
+}
+
 /// SoA arena storing AST expressions and statements in flat columns with separate span arrays.
 #[derive(Debug, Default, Clone)]
 pub struct AstArena {
@@ -74,6 +194,48 @@ pub struct AstArena {
     pub loop_contracts: BTreeMap<StmtId, Vec<ContractClause>>,
     /// Statement IDs marked `ghost` (zero-runtime-cost verification declarations/mutations).
     pub ghost_stmts: BTreeSet<StmtId>,
+    /// `.bck` typed synthesis hole expressions (`??`).
+    pub hole_exprs: BTreeSet<ExprId>,
+    /// `.bck` explicit `some(x)` / `Some(x)` wrapper expressions.
+    pub some_exprs: BTreeSet<ExprId>,
+    /// `.bck` literal unit suffixes (`0.0[s]`, `0[aud_cents]`, `0[ms]`).
+    pub expr_unit_tags: BTreeMap<ExprId, String>,
+    /// `.bck` generational link dereference expressions (`anchor ~> next`).
+    pub link_deref_exprs: BTreeSet<ExprId>,
+    /// `.bck` typestate morph expressions (`e@Funded(@balance ..., @fee)` -> `(source_expr, state)`).
+    pub morph_exprs: BTreeMap<ExprId, (ExprId, String)>,
+    /// `.bck` named/punned call argument labels (`@max_bytes 65536`, `@fee`).
+    pub call_arg_labels: BTreeMap<ExprId, Vec<Option<String>>>,
+    /// `.bck` subject-first pipe expressions (`|>`).
+    pub pipe_exprs: BTreeSet<ExprId>,
+    /// `.bck` try-pipe expressions (`?>`).
+    pub pipe_try_exprs: BTreeSet<ExprId>,
+    /// `.bck` `must cond else ...` guard statements.
+    pub must_stmts: BTreeSet<StmtId>,
+    /// `.bck` `when cond => ...` conditional statements.
+    pub when_stmts: BTreeSet<StmtId>,
+    /// `.bck` `fail expr` error-return statements.
+    pub fail_stmts: BTreeSet<StmtId>,
+    /// `.bck` `check expr` assertion statements inside `verify` blocks.
+    pub check_stmts: BTreeSet<StmtId>,
+    /// `.bck` `handle expr with Handler { ... }` statements.
+    pub handle_stmts: BTreeMap<StmtId, (ExprId, String)>,
+    /// `.bck` explicitly mutable local bindings (`let x : mut T := ...`).
+    pub explicit_mut_locals: BTreeSet<StmtId>,
+    /// `.bck` `match` variant payload destructuring: `(switch_stmt, arm_idx) -> (variant_name, bindings)`.
+    pub switch_variant_bindings: BTreeMap<(StmtId, usize), (String, Vec<String>)>,
+    /// `.bck` parameter metadata keyed by `(fn_name, param_index)`.
+    pub bck_param_meta: BTreeMap<(String, usize), BckParamMeta>,
+    /// `.bck` return type metadata keyed by `fn_name`.
+    pub bck_ret_meta: BTreeMap<String, BckTypeMeta>,
+    /// `.bck` local variable type metadata keyed by `StmtId`.
+    pub bck_local_meta: BTreeMap<StmtId, BckTypeMeta>,
+    /// `.bck` schema metadata keyed by schema/struct name.
+    pub bck_schema_meta: BTreeMap<String, BckSchemaMeta>,
+    /// `.bck` function metadata keyed by function name.
+    pub bck_fn_meta: BTreeMap<String, BckFnMeta>,
+    /// `.bck` type metadata keyed by `(span.start, span.end)` for lossless view/outline.
+    pub bck_type_meta_by_span: BTreeMap<(u32, u32), BckTypeMeta>,
 }
 
 impl AstArena {
@@ -1094,17 +1256,23 @@ pub enum Stmt {
     Return(Option<ExprId>),
 }
 
-/// Parsed Dekker module (`.dk` compilation unit).
+/// Parsed Dekker module (`.dk` or `.bck` compilation unit).
 #[derive(Debug, Default, Clone)]
 pub struct Module {
+    pub syntax_style: SyntaxStyle,
+    pub profile: Option<ExecProfile>,
     pub policy: Vec<AttrArg>,
     pub policy_span: Option<Span>,
     pub namespace: String,
     pub namespace_span: Option<Span>,
+    pub exports: Vec<(String, Span)>,
     pub usings: Vec<(String, Option<String>, Span)>,
     pub units: Vec<UnitDecl>,
     pub type_aliases: Vec<TypeAliasDecl>,
     pub consts: Vec<ConstDecl>,
+    pub states: Vec<StateSetDecl>,
+    pub variants: Vec<ValueVariantDecl>,
+    pub effects: Vec<EffectDecl>,
     pub enums: Vec<EnumDecl>,
     pub structs: Vec<StructDecl>,
     pub columns: Vec<ColumnsDecl>,
@@ -1118,6 +1286,8 @@ pub struct Module {
     pub pipelines: Vec<PipelineDecl>,
     pub migrations: Vec<MigrateDecl>,
     pub claims: Vec<ClaimDecl>,
+    pub verifies: Vec<VerifyBlockDecl>,
+    pub top_stmts: Vec<StmtId>,
     pub arena: AstArena,
     pub visibility_resolved: bool,
 }

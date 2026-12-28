@@ -651,7 +651,10 @@ fn select_source<'a>(
     if let Some((path, text, _)) = best {
         return (path, Some(text));
     }
-    if let Some((path, text)) = sources.iter().find(|(p, _)| p.ends_with(".dk")) {
+    if let Some((path, text)) = sources
+        .iter()
+        .find(|(p, _)| p.ends_with(".dk") || p.ends_with(".bck"))
+    {
         return (*path, Some(*text));
     }
     (sources[0].0, Some(sources[0].1))
@@ -756,7 +759,122 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-W802", "remove cross-slot lookups or split phases so consecutive pipeline waves can fuse via `F2`"),
     ("DK-W803", "keep `[PackedBits]` / `[Compressed]` / `[Tmr]` columns out of inner SIMD loops or stage them into flat columns"),
     ("DK-W804", "prefer `DirectForeignKey` (`o.Fk == rhs`) or indexed lookups over `NestedLiveScan` joins in `query |>`"),
+    ("DK-E150", "use `:=` to bind, `<-` to assign, and `==` to compare; bare `=` is forbidden in Clean C-Brace (`.bck`) syntax"),
+    ("DK-E151", "omit semicolons `;` in Clean C-Brace (`.bck`) syntax; statements are newline-terminated"),
+    ("DK-E152", "use square brackets `T[Arg]` instead of angle brackets `T<Arg>` in Clean C-Brace (`.bck`) syntax"),
+    ("DK-E153", "split chained comparisons such as `a < b < c` into `(a < b) and (b < c)`"),
+    ("DK-E154", "use postfix type syntax (`let x : T := ...`, `fn f(x : T) -> R`) in Clean C-Brace (`.bck`) syntax"),
+    ("DK-E155", "every `must <cond>` guard requires an `else fail ...`, `else return ...`, or `else { ... }` diverging branch"),
+    ("DK-E156", "use a recognized attribute (`@profile`, `@hot`, `@isr`, `@max_scratch`, `@since`, `@tail`)"),
+    ("DK-E157", "rename the local binding to avoid shadowing an outer local or parameter in the same function"),
+    ("DK-E329", "break recursive direct value cycles in `schema` declarations using a `topology` pool and `Link[T @G]?`"),
+    ("DK-E330", "match generational `Link[T @G]` and `topology[T] @G` brand parameters `@G` on the same pool instance"),
+    ("DK-E331", "check liveness with `pool.get(link)` or guard before `link ~> field` dereference"),
+    ("DK-E332", "declare every symbol listed in `module ... exports [...]` inside the module"),
+    ("DK-E333", "project cross-module schema fields through an exported `schema View := Base pick [...]` lens"),
+    ("DK-E334", "replace the typed synthesis hole `??` with a concrete expression of the expected type"),
+    ("DK-E335", "handle or propagate (`?`, `?>`, `match`) every `T ! E` fallible result"),
+    ("DK-E336", "bind or explicitly discard non-unit expression values"),
+    ("DK-E337", "ensure `fail`, `?`, and `?>` error types match the enclosing function's `! E` error type"),
+    ("DK-E338", "use only features permitted by the active `@profile(...)` execution profile"),
+    ("DK-E339", "forbid growable allocation inside `@isr(...)` interrupt handlers; use fixed caller-provided slabs"),
+    ("DK-E340", "keep `@isr` call-tree stack usage within the declared `@max_stack` byte budget"),
+    ("DK-E341", "keep scoped scratch usage within the declared `@max_scratch` byte budget"),
+    ("DK-E708", "declare every required capability in the enclosing function's `using [...]` clause"),
+    ("DK-E715", "pass attenuated capability handles (such as `ReadFile` or `WriteDir`) instead of ambient `Fs`/`Net`/`Clock`"),
+    ("DK-E920", "never branch on `secret` data; use constant-time selection or `secret_eq`"),
+    ("DK-E921", "never index memory or arrays with `secret` data; scan linearly in constant time"),
+    ("DK-E922", "never implicitly convert or leak `secret` data to a public sink without explicit declassification"),
 ];
+
+/// Complete mapping between Dekker `DK-E*` codes and Binchkn Freeze 0.1 `E_*` diagnostic aliases.
+pub const BCK_DIAG_ALIASES: &[(&str, &str)] = &[
+    ("DK-E100", "E_PARSE"),
+    ("DK-E145", "E_MIXED_BOOL"),
+    ("DK-E150", "E_BARE_EQ"),
+    ("DK-E151", "E_SEMICOLON"),
+    ("DK-E152", "E_ANGLE_GENERIC"),
+    ("DK-E153", "E_CHAINED_CMP"),
+    ("DK-E154", "E_PREFIX_TYPE"),
+    ("DK-E155", "E_MUST_ELSE"),
+    ("DK-E156", "E_UNKNOWN_ATTR"),
+    ("DK-E157", "E_SHADOW"),
+    ("DK-E231", "E_IMPORT_CYCLE"),
+    ("DK-E302", "E_NAME"),
+    ("DK-E303", "E_TYPE"),
+    ("DK-E306", "E_IMMUTABLE"),
+    ("DK-E311", "E_REF_ESCAPE"),
+    ("DK-E312", "E_UNIT_MISMATCH"),
+    ("DK-E313", "E_PRIVATE"),
+    ("DK-E315", "E_USE_AFTER_MOVE"),
+    ("DK-E317", "E_TYPESTATE"),
+    ("DK-E320", "E_NONEXHAUSTIVE"),
+    ("DK-E328", "E_LINK_FORGE"),
+    ("DK-E329", "E_CYCLE_SCHEMA"),
+    ("DK-E330", "E_BRAND"),
+    ("DK-E331", "E_STALE_LINK"),
+    ("DK-E332", "E_EXPORT_MISSING"),
+    ("DK-E333", "E_OPAQUE_FIELD"),
+    ("DK-E334", "E_HOLE"),
+    ("DK-E335", "E_UNUSED_RESULT"),
+    ("DK-E336", "E_UNUSED_VALUE"),
+    ("DK-E337", "E_ERROR_MISMATCH"),
+    ("DK-E338", "E_PROFILE"),
+    ("DK-E339", "E_ISR_ALLOC"),
+    ("DK-E340", "E_ISR_STACK"),
+    ("DK-E341", "E_SCRATCH_BUDGET"),
+    ("DK-E502", "E_MUT_ALIAS"),
+    ("DK-E708", "E_MISSING_CAP"),
+    ("DK-E715", "E_AMBIENT_IO"),
+    ("DK-E920", "E_SECRET_BRANCH"),
+    ("DK-E921", "E_SECRET_INDEX"),
+    ("DK-E922", "E_SECRET_LEAK"),
+];
+
+pub fn bck_alias_for_code(code: &str) -> Option<&'static str> {
+    BCK_DIAG_ALIASES
+        .iter()
+        .find_map(|(dk, bck)| (*dk == code).then_some(*bck))
+}
+
+pub fn dk_code_for_bck_alias(alias: &str) -> Option<&'static str> {
+    BCK_DIAG_ALIASES
+        .iter()
+        .find_map(|(dk, bck)| (*bck == alias).then_some(*dk))
+}
+
+impl DiagnosticBag {
+    /// Compact token-minimal JSONL diagnostics for coding agents (`--agent-diag`),
+    /// emitting both Dekker `code` (`DK-E*`) and Binchkn `bck_code` (`E_*`) when applicable.
+    pub fn to_agent_diag(&self, filename: &str) -> String {
+        let mut out = String::new();
+        for d in &self.items {
+            let sev = match d.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            let bck = bck_alias_for_code(&d.code);
+            let _ = write!(
+                out,
+                "{{\"sev\":\"{}\",\"code\":\"{}\"",
+                sev,
+                json_escape(&d.code)
+            );
+            if let Some(alias) = bck {
+                let _ = write!(out, ",\"bck_code\":\"{}\"", json_escape(alias));
+            }
+            let _ = writeln!(
+                out,
+                ",\"file\":\"{}\",\"line\":{},\"col\":{},\"msg\":\"{}\"}}",
+                json_escape(filename),
+                d.span.line,
+                d.span.col,
+                json_escape(&d.message),
+            );
+        }
+        out
+    }
+}
 
 pub fn agent_diagnostic_help(code: &str) -> Option<&'static str> {
     AGENT_DIAGNOSTIC_HELP
@@ -1054,7 +1172,7 @@ fn repair_for_exhaustiveness(message: &str) -> Option<String> {
     Some(format!("case {}.{}: {{ }}", enum_name, first))
 }
 
-/// Canonical list of built-in scalar, text, arena, and region-handle type names.
+/// Canonical list of built-in Classic `.dk` scalar, text, arena, and region-handle type names.
 pub const BUILTIN_TYPE_NAMES: &[&str] = &[
     "void",
     "bool",
@@ -1085,9 +1203,38 @@ pub const BUILTIN_TYPE_NAMES: &[&str] = &[
     "SliceBuilder",
 ];
 
-/// Returns `true` if `name` is a built-in Dekker scalar, text, arena, or handle type name.
+/// Additional Clean C-Brace (`.bck`) Freeze 0.2 prelude scalar, handle, and capability type names.
+///
+/// Kept separate from [`BUILTIN_TYPE_NAMES`] so Classic `.dk` continues to reject `.bck`-only
+/// prelude identifiers (such as `ReadFile` or `usize`) with `DK-E301` and allows user-defined
+/// `.dk` types named `Slice` or `Lines` across modules.
+pub const BCK_BUILTIN_TYPE_NAMES: &[&str] = &[
+    "usize",
+    "isize",
+    "unit",
+    "Link",
+    "Columnar",
+    "SealedPool",
+    "Slice",
+    "Mmio",
+    "SpscRing",
+    "ReadFile",
+    "WriteDir",
+    "Lines",
+    "IoErr",
+    "Option",
+    "topology",
+];
+
+/// Returns `true` if `name` is a built-in Classic `.dk` scalar, text, arena, or handle type name.
 pub fn is_builtin_type_name(name: &str) -> bool {
     BUILTIN_TYPE_NAMES.contains(&name)
+}
+
+/// Returns `true` if `name` is a built-in type in Clean C-Brace (`.bck`) syntax
+/// (including both shared Dekker primitives and `.bck`-specific Freeze 0.2 prelude types).
+pub fn is_bck_builtin_type_name(name: &str) -> bool {
+    is_builtin_type_name(name) || BCK_BUILTIN_TYPE_NAMES.contains(&name)
 }
 
 fn looks_like_type(name: &str) -> bool {
@@ -1386,6 +1533,14 @@ fn Demo() {
         assert!(looks_like_type("u64?"));
         assert!(looks_like_type("u64 ! Err"));
         assert!(!is_builtin_type_name("Users"));
+        assert!(!is_builtin_type_name("ReadFile"));
+        assert!(!is_builtin_type_name("Slice"));
+        assert!(!is_builtin_type_name("usize"));
+        assert!(is_bck_builtin_type_name("ReadFile"));
+        assert!(is_bck_builtin_type_name("Slice"));
+        assert!(is_bck_builtin_type_name("usize"));
+        assert!(is_bck_builtin_type_name("u64"));
+        assert!(!is_bck_builtin_type_name("Users"));
         assert!(!looks_like_type("count"));
     }
 }
