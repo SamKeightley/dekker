@@ -4,7 +4,7 @@
 
 | Command | Purpose |
 |---|---|
-| `dekker0 check <target> [--json]` | Parse, lower to `DIR`, enforce naming/capabilities/races, and print AST SHA-256 (or JSON diagnostics) |
+| `dekker0 check <target> [--perf] [--json]` | Parse, lower to `DIR`, enforce naming/capabilities/effects/races, optionally emit non-blocking `U8` performance warnings (`--perf`: `DK-W801`–`DK-W804`), and print AST SHA-256 (or JSON diagnostics) |
 | `dekker0 fmt <targets>... [--check] [--stdout]` | Format `.dk` files or whole `dekker.toml` packages to canonical 100-column style; `--check` exits non-zero if changes are needed |
 | `dekker0 doc <target> [--format=html\|md] [-o <out>]` | Generate searchable HTML (`index.html` + `search-index.json`) or Markdown API docs from `//!`/`///` comments and live `DIR` effects |
 | `dekker0 prove <target> [--mode=dev\|release] [--solver=auto\|builtin\|z3] [--emit-smt <dir>] [--json]` | Run SMT formal verification on arithmetic guards, contracts, and `claim` blocks |
@@ -14,6 +14,13 @@
 | `dekker0 spec --agent` | Print the compact AI-agent language law banner |
 
 `<target>` accepts a single `.dk` file, a `dekker.toml` manifest path, or a package directory containing `dekker.toml`.
+
+### Performance Lints (`dekker0 check --perf`)
+
+Passing `--perf` to `dekker0 check` runs static `U8` performance lints (`DK-W801`–`DK-W804`; see [Diagnostic Code Index](../reference/diagnostics.md)) after error-free `DIR` lowering:
+
+- **Non-blocking exit code:** Performance diagnostics carry `"severity": "warning"` (`category: "perf"`). Warnings print to `stderr` alongside the normal `OK:` line on `stdout` (or appear in `diagnostics` with `"status": "OK"` under `--json`) and exit **`0`**. Exit code **`1`** occurs only when compilation errors exist.
+- **Short-circuit on errors:** If lexing, parsing, typechecking, or `DIR` lowering reports errors, `--perf` does not run.
 
 ## Stage 1 Native Self-Hosting Compiler (`dekker1`)
 

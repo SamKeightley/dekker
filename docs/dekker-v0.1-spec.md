@@ -72,7 +72,7 @@ UsingDecl        ::= "using" QualIdent ("as" Ident)? ";" ;
 
 TopDecl          ::= UnitDecl | EnumDecl | StructDecl | WireStructDecl
                    | ColumnsDecl | InterfaceDecl | PhaseDecl | RegionDecl | VariantRegionDecl
-                   | ImplementDecl | FnDecl | PipelineDecl | MigrateDecl | ClaimDecl ;
+                   | LatticeFnDecl | ImplementDecl | FnDecl | PipelineDecl | MigrateDecl | ClaimDecl ;
 
 UnitDecl         ::= "unit" Ident ("=" UnitExpr)? ";" ;
 EnumDecl         ::= AttrList? "enum" Ident (":" PrimInt)? "{" EnumVar ("," EnumVar)* ","? "}" ;
@@ -93,7 +93,10 @@ VariantRegionDecl ::= AttrList? "variant" "region" Ident TypeParams? "[" Expr "]
                      "{" RegionMember* CaseDecl+ "}" ;
 RegionMember      ::= IncludeDecl | ColumnDecl ;
 IncludeDecl       ::= "include" QualIdent TypeArgs? ";" ;
-ColumnDecl        ::= AttrList? "derived"? Type Ident ("=" Expr)? ";" ;
+ColumnDecl        ::= AttrList? ("derived" | LatticeColSpec)? Type Ident ("=" Expr)? ";" ;
+LatticeColSpec    ::= "lattice" "(" QualIdent ("," LatticeArg)* ")" ;
+LatticeArg        ::= (Ident "=")? Expr ;
+LatticeFnDecl     ::= AttrList? "pub"? "lattice" ReturnType Ident "(" ParamList? ")" Block ;
 CaseDecl          ::= "case" Ident "{" RegionMember+ "}" ;
 
 FnDecl           ::= AttrList? ReturnType Ident TypeParams?
@@ -123,7 +126,7 @@ Type             ::= BaseType TypeArgs? UnitSuffix? "?"? ("!" Type)? ;
 BaseType         ::= PrimType | "str" | "Text" | "Arena" | "TextId"
                    | "Id" | "OwnedId" | "ProvenId" | "SliceRange"
                    | "ChunkPool" | "ChunkRange" | "SliceBuilder"
-                   | "Span" | "ReadOnlySpan" | "OwnedRegion" | QualIdent ;
+                   | "Span" | "ReadOnlySpan" | "OwnedRegion" | "Channel" | QualIdent ;
 PrimType         ::= "void" | "bool" | "byte"
                    | "u8" | "u16" | "u32" | "u64"
                    | "i8" | "i16" | "i32" | "i64"
@@ -154,13 +157,18 @@ ForInit          ::= VarDecl | AssignStmt ;
 ForStep          ::= AssignStmt | Expr ;
 ForeachStmt      ::= "foreach" "(" "var" Ident "in" Expr ")" Block ;
 ParallelStmt     ::= "parallel" Block
-                   | "parallel" "foreach" "(" "var" Ident "in" Expr ")" Block ;
+                   | "parallel" "foreach" "(" "var" Ident "in" Expr ")" ReduceClause? Block ;
+ReduceClause     ::= "reduce" "(" ReduceItem ("," ReduceItem)* ","? ")" ;
+ReduceItem       ::= Ident ":" ("+" | "*" | "min" | "max" | "&" | "|") ;
 SnapshotStmt     ::= "snapshot" "(" Expr ")" Block ;
 
 Expr             ::= CoalesceExpr ;
 CoalesceExpr     ::= QueryExpr ("??" CoalesceExpr)? ;
 QueryExpr        ::= OrExpr | "query" "(" Expr ")" ("|>" QueryStage)+ ;
-QueryStage       ::= ("where" | "map" | "sum" | "min" | "max") "(" Ident "=>" Expr ")" ;
+QueryStage       ::= ("join" | "semi_join") "(" Expr "," "(" Ident "," Ident ")" "=>" Expr ")"
+                   | ("where" | "map" | "group_by" | "sum" | "min" | "max")
+                     "(" (Ident | "(" Ident "," Ident ")") "=>" Expr ")"
+                   | "count" "(" ")" ;
 OrExpr           ::= AndExpr ("||" AndExpr)* ;
 AndExpr          ::= BitOrExpr ("&&" BitOrExpr)* ;
 BitOrExpr        ::= BitXorExpr ("|" BitXorExpr)* ;
@@ -209,7 +217,7 @@ Dekker uses plain, self-describing engineering terminology across the entire too
 
 ### 2.4 Core Keywords
 
-`namespace`, `using`, `as`, `unit`, `enum`, `struct`, `wire`, `columns`, `interface`, `implement`, `for`, `region`, `variant`, `case`, `include`, `where`, `has`, `reads`, `writes`, `mutates_layout`, `requires`, `ensures`, `invariant`, `pipeline`, `parallel`, `foreach`, `in`, `ref`, `out`, `move`, `var`, `if`, `else`, `switch`, `default`, `while`, `break`, `continue`, `is`, `some`, `return`, `ok`, `err`, `todo`, `query`, `claim`, `verify`, `true`, `false`, `none`.
+`namespace`, `using`, `as`, `unit`, `lattice`, `enum`, `struct`, `wire`, `columns`, `interface`, `implement`, `for`, `region`, `variant`, `case`, `include`, `where`, `has`, `reads`, `writes`, `mutates_layout`, `requires`, `ensures`, `invariant`, `pipeline`, `parallel`, `foreach`, `in`, `ref`, `out`, `move`, `var`, `if`, `else`, `switch`, `default`, `while`, `break`, `continue`, `is`, `some`, `return`, `ok`, `err`, `todo`, `query`, `claim`, `verify`, `true`, `false`, `none`.
 
 `const`, `ghost`, `comptime`, `async`, and `extern` are reserved. Core does not yet specify their semantics.
 
@@ -337,7 +345,7 @@ Every persistent container in Dekker is declared with the single `region` (or `v
 | `[Gpu]` / `[Shared]` | Maps columns 1:1 to GPU SSBOs (SPIR-V/PTX/Metal/DXIL) with warp-coalesced alignment |
 | `[Npu]` | Places quantized tile columns into accelerator/NPU SRAM |
 | `[Dma(Mode)]` | Pointer-free, secret-free, IOMMU-mapped (`DeviceReadOnly`, `DeviceWriteOnly`, `Bidirectional`) |
-| `[Ring]` | Circular power-of-two addressing lowering to DSP circular hardware or 1-cycle bitmasking |
+| `[Ring]` | Core (`R030`): zero-arg attribute valid only on `Channel<OwnedId<R>, Cap>` declarations (`DK-E504` on non-`Channel` targets); Domain Profile: circular power-of-two DSP addressing |
 | `[Tiled(N)]` | Hardware `N x N` block tiling for 2D/3D spatial locality |
 | `[Tmr]` & `[Scrub(T)]` | 3 spatially separated copies per column with branchless majority voting & periodic SEU scrub |
 | `[Scrambled]` | Per-build and per-boot randomized column base addresses and guard-gap strides |
@@ -355,6 +363,9 @@ Every persistent container in Dekker is declared with the single `region` (or `v
 | `[SharedMem]` / `[SharedCap]` | Pointer-free cross-process shared-memory regions and column-mask capability delegation (`M10`/`M22`) |
 | `[HardenedGuard]` / `[DeterministicAddr]` | Randomized inter-column VA guard gaps vs deterministic fixed offsets (`M23`) |
 | `[HugePages]` / `[StreamWrite]` *(Region/Fn)* | 2 MiB transparent huge pages (`U7`) and non-temporal `MOVNT`/`STNP` write-only loops (`U1`) |
+| `[Diff]` *(Column/Fn)* | Synthesizes zero-`malloc` physical shadow adjoint columns (`Grad<Col>`, `r.ZeroGrads()`) and forward/reverse AutoDiff helpers (`Grad`, `GradBackward`, `F14`, `DK-E325`) |
+| `[Shape(D0, ...)]` *(Region)* | Binds static rank-1..4 tensor dimensions whose product equals `Cap` for unit-checked `einsum` contractions (`F19`, `DK-E325`, `DK-E312`) |
+| `[Replicated]` *(Region)* | Pointer-free CRDT region requiring `lattice(...)` merge specs on every non-companion physical column and exposing `dst.Merge(src)` (`F22`, `DK-E325`) |
 | `[Legacy]` | Quarantined flat byte slab (`LegacyRam`) for proof-carrying binary lifting |
 
 #### Axis B — Standard Library Domain Building Blocks (Authored as `region` in `Std`)
@@ -501,6 +512,8 @@ Regions annotated with `[PageFlip]` support $O(1)$ zero-copy backing handoff wit
 | **Packing, Tiling, Compression & Bit-Fusion (`M9`, `M16`, `M24`)** | `[BitPacked]` `bool` bitsets, SMT-checked `[PackedBits(1..64)]` integer widths, `[AoSoA(16)]` tiles, `[Compressed]`/`[Compressed(FoR\|Delta)]` 64-element blocks, and `[FuseBits(Group)]` 64-bit word fusion. Layout violations fail closed with **`DK-E322`**; unguarded out-of-range `[PackedBits(W)]` writes fail `dekker0 prove`. |
 | **Persistent / Shared Regions & Schema Migration (`M10`, `M22`, `F17`)** | Pointer-free `[Persistent]` (`R.OpenPersistent(path)`, `r.Sync()`, `r.Commit()`), `[SharedMem]` (`R.OpenShared(name)`), and `[SharedCap]` slabs carry a deterministic 64-bit `schema_hash_u64` (`DK-E324` on pointer columns or policy conflict). `migrate region Old -> New { keep; rename; drop; add; transform; ensures(...); }` runs via `oldR.MigrateTo(newR)` with exact column-coverage verification (**`DK-E323`**) and SMT conservation proofs. |
 | **Cache Geometry, Cold Tiering & Streaming (`M20`, `M21`, `U1`, `U7`)** | `[CacheColor]` prime cache-line staggering, `[PinL2]` / `[Tcm]` (requires `[Static]`, **`DK-E324`**), `[Cold]` + `r.AdviseCold(Col)`, `[HugePages]` (2 MiB pages), and `[StreamWrite]` non-temporal streaming stores (`MOVNT`/`STNP`) on write-only (`WriteMask \ ReadMask`) dense `foreach` loops. |
+| **Columnar AutoDiff & Static Tensor `einsum` (`F14`, `F19`)** | `[Diff]` physical `f32`/`f64` columns synthesize zero-`malloc` shadow adjoint columns (`Grad<Col>`, `r.ZeroGrads()`); `[Diff]` scalar functions differentiate via forward-mode `Grad(Fn, x, ...)`, and `[Diff]` `void` region kernels differentiate via zero-tape reverse-mode `GradBackward(Kernel, r, ...)`. `[Shape(D0, D1, ...)]` single-column numeric tensor regions contract via `einsum("ik,kj->ij", a, b, out)` (or scalar `einsum("i,i->", u, v)`) with compile-time rank/dimension checks (**`DK-E325`**) and physical `unit` exponent verification (**`DK-E312`**). |
+| **Conflict-Free Replicated Regions (`F22`)** | `[Replicated] region R[Cap]` requires pointer-free columns and requires every non-companion physical column to carry `lattice(Max\|Min\|GCounter\|BitOr\|BitAnd\|ORSet\|LWW, ...)` (with `clock = Col` and optional `replica = Col` on `LWW`) or a pure custom `lattice T Join(T a, T b)` join function (**`DK-E325`**). `dst.Merge(src)` / `dst.MergeFrom(src)` / `Merge(dst, src)` converges deterministically, while `dekker0 prove` discharges idempotence, commutativity, and associativity SMT obligations fail-closed (**`DK-P001`**). |
 
 ### 4.4 O(1) Allocation & Dual-Path SIMD Iteration
 * **Allocation:** Locates the lowest non-full 64-slot block via hardware `TZCNT` (x86-64) or `RBIT + CLZ` (ARM64) on the 2-level Summary Mask, then claims the lowest zero bit in the Liveness Bitset—naturally compacting active data toward index `0`.
@@ -519,23 +532,23 @@ The compiler performs interprocedural call-graph analysis to infer every functio
 * `W(P.col)` — Exclusive write access (or proven disjoint 64-slot chunks).
 * `S(P)` — Structural spawn/destroy access mutating `P`'s liveness bitset (mutually exclusive with all other accesses to `P`).
 
-Explicit `reads(...) writes(...)` annotations are required **only** at opaque boundaries (`delegate`, `extern "C"`, `asm`, `todo;` work packets, and public `.dmeta` interfaces).
+Explicit `reads(...)`, `writes(...)`, and `mutates_layout(...)` (`Spawn`/`Destroy` only) clauses may be attached to functions, `implement` methods, and `interface` method signatures (`R033`). Whenever declared effect clauses are present, the compiler verifies that transitive inferred effects never exceed the declared ceiling and that every `implement Interface for Target` method conforms to its `interface`'s effect contract (**`DK-E504`** on violation), propagating `interface` method contracts across polymorphic `where T : Interface` call sites into `parallel` race checking (**`DK-E501`**) and rejecting mutating contracts on `in` receivers (**`DK-E306`**).
 
 ### 5.2 Task Parallelism (`parallel` & `pipeline`)
 * **`parallel { A(); B(); }`:** The language rule is concurrent execution joined by a memory fence at `}`. Compilation succeeds if and only if no column has a `W/W`, `R/W`, or `S/*` conflict (`DK-E501`). Passing the same region variable more than once to any function or method call (including `r.Method(r)`) when any aliased parameter is mutable is rejected statically with **`DK-E502`** (multiple `in` aliases remain legal). Nested `parallel` blocks are checked recursively. Until a thread runtime ships, a compiler may lower a race-free `parallel` block sequentially; that lowering must preserve the sequential meaning of each branch and must not weaken the race check.
-* **`pipeline Name(...) { S1; S2; S3; }`:** Authors write systems in logical sequential order; the compiler computes a static dependency DAG via **Kahn's topological sort** over inferred column footprints. Independent steps in one wave may run concurrently once a runtime exists; sequential lowering must preserve the original step order. When a wave destroys rows in a parent region `P`, the compiler automatically runs topological post-wave orphan sweeps for any `[CascadeFrom(P)]` child regions passed to the pipeline (`M3`).
+* **`pipeline Name(...) { S1; S2; S3; }`:** Authors write systems in logical sequential order; the compiler computes a static dependency DAG via **Kahn's topological sort** over inferred column footprints. Independent steps in one wave run concurrently on the static zero-`malloc` worker pool (`P2.8`), while adjacent single-region waves of fusible `foreach` stages automatically collapse into a single L1-resident pass with hoisted `restrict` column pointers (`F2`/`U3`). When a wave destroys rows in a parent region `P`, the compiler automatically runs topological post-wave orphan sweeps for any `[CascadeFrom(P)]` child regions passed to the pipeline (`M3`).
 
 ### 5.3 Data Parallelism (`parallel foreach`)
-Splits a Region across cores along **64-slot cache-line-aligned bitset boundaries**, eliminating false sharing by construction:
+Splits a Region across cores along **64-slot cache-line-aligned bitset boundaries**, eliminating false sharing by construction (and emitting portable compiler vectorization pragmas on proven alias-free loops, `R031`):
 * Self-slot writes (`e.Pos = ...`) are always legal.
 * Cross-slot reads (`p.TryGet(e.Target, out var o)`) are legal on read-only columns.
 * Cross-slot writes are compile errors, resolved via three lock-free primitives:
   1. **`[Buffered]` Columns:** Maintains a shadow buffer exposing read-only `.Prev`; `p.Col.Swap()` flips pointers in O(1) after the parallel sweep for deterministic all-to-all updates.
-  2. **`reduce(var : op)`:** Per-core SIMD register accumulators folded once at the barrier.
+  2. **`reduce(acc : op)` (`R026`):** Deterministic fixed-arity binary-tree parallel reductions over `+`, `*`, `min`, `max`, `&`, and `|` yielding bit-identical results across thread counts (including IEEE-754 floats). Using `reduce(...)` on a non-`parallel` `foreach` or reading a reduction accumulator mid-loop outside canonical updates is rejected statically.
   3. **`p.CommandBuffer()`:** Thread-local scratch arenas recording `Destroy`/`Spawn`/cross-writes with zero atomics, replayed deterministically in slot order upon scope exit.
 
 ### 5.4 Lock-Free Streaming, Colorless Async & ISRs
-* **`channel<OwnedId<P>>`:** Fixed-capacity, cache-line-padded SPSC/MPSC ring buffers transferring zero-copy ownership between long-running threads.
+* **`[Ring]` `Channel<OwnedId<R>, Cap>` (`R030`):** Bounded, compile-time power-of-two capacity (`Cap >= 2`), cache-line-padded lock-free Vyukov ring buffers transferring affine `OwnedId<R>` slot ownership with zero heap allocation (`Init()`/`Create()`, `Send(move id) -> void`, `TrySend(move id) -> OwnedId<R>?` returning `none` on success or `some(id)` on full/closed, `TryRecv() -> OwnedId<R>?`, `TryRecv(out var id) -> bool`, `Close()`, `Drop()`, `Len`, `Capacity`, `IsClosed`). Invalid capacities, `[Frame]` regions, missing `move`, and misapplied `[Ring]` attributes fail closed with **`DK-E504`**.
 * **Colorless Compute:** Pure computation, parsing, and Region transforms are never `async`. Only top-level edge loops holding `IoCap` suspend into a pre-allocated `Tasks<N>` region.
 * **`[Interrupt]` Handlers:** Verified by the column-effect analyzer—must be non-blocking, zero-allocation, WCET-bounded, and touch only lock-free channels or disjoint `[Buffered]` columns.
 
@@ -571,7 +584,7 @@ Because subsystems own explicit, guard-paged Regions with zero hidden global hea
 * **SMT-Proven Neural Safety Shields:** All neural inference engines return `untrusted<Action>`. Hardware `mmio` actuators reject `untrusted` types until passed through a deterministic, SMT-proven Control Barrier / limit-clamp filter.
 
 ### 6.5 Declarative Queries & Sandboxed `comptime`
-* **Relational Region Queries:** `query(region) |> where(pred) |> map(proj) |> sum/max/min` fuses into a single zero-allocation SIMD reduction loop (abstracted over any Region implementing `Std.Queryable`).
+* **Relational Region Queries (`F7`):** Single- and multi-region `query(lhs) |> join(rhs, (a, b) => ...) |> semi_join(...) |> where(...) |> map(...) |> group_by(...) |> sum/max/min/count()` plans compile into zero-allocation direct foreign-key lookups, stack/VM-backed hash equi-joins, or 64-slot liveness-word scans with full static column-effect inference (**`DK-E325`** on invalid stages or predicates).
 * **Zero-Capability `comptime`:** Pure, sandboxed compile-time execution (zero filesystem, network, process, or clock access) replacing C macros, C++ templates, and Rust proc-macros.
 
 ---
@@ -875,7 +888,7 @@ ExternDecl    ::= AttrList? "extern" StringLit ReturnType Ident "(" ParamList? "
 * `for` init declarations are scoped to the loop. `continue` in `for` executes the step, then the condition.
 * Integer `/` and `%` truncate toward zero. Division by zero traps.
 * Comparisons are non-associative: `a < b < c` is illegal.
-* `query(r) |> ...` yields `T?`, where `T` is the aggregate type of the final `sum` / `min` / `max` stage. An empty match is `none`. `where` keeps cursors whose predicate is true. `map` projects each remaining cursor.
+* `query(r) |> ...` yields `u32` for terminal `count()` and `T?` (`none` on empty match) for terminal `sum` / `min` / `max`. `where` keeps rows whose predicate is true, `map` projects each row, `join` / `semi_join` correlate against a second region, and `group_by` aggregates per distinct key group before the terminal aggregate.
 
 ---
 
