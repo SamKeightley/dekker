@@ -1,0 +1,23 @@
+@profile(freestanding)
+module Kernel.Runqueue exports [TaskNode, SpliceAfter, UartRxIsr]
+
+schema TaskNode[@G] {
+    Id         : u32
+    Deadline   : u64[cyc]
+    Prev, Next : Option[Link[TaskNode @G]]
+}
+
+// Generational Branded Topology: cyclic mutation with trapping '~>' & zero leaks
+fn SpliceAfter[@G](pool : inout topology[TaskNode] @G, anchor : Link[TaskNode @G], node : Link[TaskNode @G]) {
+    let oldNext := anchor ~> Next
+    node ~> Prev <- Some(anchor)
+    node ~> Next <- oldNext
+    anchor ~> Next <- Some(node)
+}
+
+// Bare-metal ISR: statically verified O(1) stack, zero heap, tail-resumptive MMIO & lock-free SPSC ring
+@isr(@vector 36, @maxStack 256)
+fn UartRxIsr(regs : inout Mmio[Uart16550], rxRing : inout SpscRing[u8, 256]) using [UnsafeHw] {
+    let status := regs.ReadVolatile(@offset 0x14)
+    when (status % 2) == 1 => rxRing.TryPush(regs.ReadVolatile(@offset 0x00))
+}

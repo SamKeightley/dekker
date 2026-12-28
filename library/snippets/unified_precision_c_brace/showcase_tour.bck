@@ -1,0 +1,273 @@
+// ============================================================================
+//  showcase.bck — Binchkn (/bin/chkn) Complete Feature, Operator & Syntax Tour
+//  Tags: [F0.1] Freeze 0.1 Live  |  [F0.2] Freeze 0.2 Law  |  [PROP] Research Goal
+// ============================================================================
+
+@profile(systems)                                             // [F0.1] Profile tier (freestanding | systems | app | script)
+module telemetry.clearing exports [                           // [F0.1] Line-1 export contract (all else module-private)
+    MAGIC_BCKN, MAX_PAYLOAD,
+    Particle, EscrowState, Escrow, EscrowCard, OpsErr,
+    ClearingPort, UnsafeHw,
+    step_particles, decode_frame, fund_escrow, auth_tag_ct,
+    run_scheduler_pool, dma_irq_handler,
+    // Proposed frontier exports:
+    spring_potential, spring_force, migrate_v1_to_v2, settle_atomic
+]
+
+// ── 1. CONSTANTS, TYPESTATES, UNITS, BRANDS & SCHEMAS ───────────────────────
+
+const MAGIC_BCKN  : u32   := 0x4E4B_4342                      // [F0.1] ':=' value binding, '_' numeric separators
+const MAX_PAYLOAD : usize := 16_384
+
+state EscrowState { Created | Funded | Settled | Aborted }    // [F0.1] First-class compile-time typestate
+
+// [F0.1] Declarative schema with Abelian dimensional units (erased at codegen)
+schema Particle {
+    px, py : f32[m]
+    vx, vy : f32[m / s]
+    ax, ay : f32[m / (s * s)]
+}
+
+// [F0.1/F0.2] Branded schema + invariants + additive @since(N) evolution
+schema Escrow[@Tenant] {
+    id              : u64
+    principal, fee  : i64[aud_cents]
+    updated_at      : Instant[@Tai]                           // [PROP] Branded monotonic/TAI clock
+    @since(2) tax   : u16 := 10                               // [F0.1] Dual-hash additive field (preserves abi_hash)
+    invariant (principal >= 0[aud_cents]) and (fee >= 0[aud_cents])
+}
+
+// [F0.1] Structural 'pick' projection lens (zero-boilerplate DTO)
+schema EscrowCard[@Tenant] := Escrow[@Tenant] pick [id, principal, fee]
+
+schema WireFrame {
+    version, flags : u8
+    seq            : u64
+    body           : Slice[u8]
+    invariant body.len <= 16_384
+}
+
+schema TaskNode {
+    prio : u8
+    next : Option[Link[TaskNode @G]]                          // [F0.2] Generational branded handle (never raw pointer)
+}
+
+// [F0.1] Tagged sum type for carry-flag / value error unions ('T ! E')
+variant OpsErr {
+    Truncated(needed : usize, actual : usize)
+    BadMagic(found : u32)
+    Oversized(declared : usize)
+    BadMac
+    PoolFull
+    InsufficientFunds(have : i64[aud_cents], need : i64[aud_cents])
+    LinkFault(code : u16)
+}
+
+// ── 2. OBJECT-CAPABILITY ALGEBRAIC EFFECTS ──────────────────────────────────
+
+effect ClearingPort {                                         // [F0.1] Explicit authority; functions without 'using' are pure
+    @tail fn post_entry(id : u64, amount : i64[aud_cents], timeout : i64[ms]) -> u64 ! OpsErr
+    @tail fn void_entry(receipt : u64) -> Unit ! OpsErr
+}
+
+effect UnsafeHw {                                             // [F0.2] Freestanding MMIO / hardware capability gate
+    @tail fn read_reg(reg : Mmio[u32]) -> u32
+    @tail fn write_reg(reg : Mmio[u32], val : u32) -> Unit
+}
+
+// ── 3. SIMD SoA KERNEL, SECOND-CLASS BORROWS & STRUCTURED LOOP CONTROL ──────
+
+// [F0.1/F0.2] Pure function (zero 'using') + 64B-aligned SoA + second-class 'in'/'inout'
+fn step_particles[N : usize](
+    swarm : inout Columnar[Particle, N],                      // [F0.2] Exclusive non-escaping borrow (cannot store/return)
+    dt    : in f32[s],                                        // [F0.2] Immutable non-escaping read borrow
+    limit : usize
+)
+    require (dt > 0.0[s]) and (limit <= N)                    // [F0.1] Modular QF_LIA precondition
+{
+    let half_dt2 := 0.5 * dt * dt                             // [F0.1] Unit algebra: f32[s * s]
+    let mut active : usize := 0                               // [F0.1] Mutable local binding
+
+    for p in swarm {
+        when active >= limit => break                         // [F0.1/F0.2] 1-line guard + structured 'break'
+        when (p.vx == 0.0[m / s]) and (p.vy == 0.0[m / s]) => continue
+
+        p.px += p.vx * dt + p.ax * half_dt2                   // [F0.1] Compound '+=' + unit check: [m/s]*[s] == [m]
+        p.py += p.vy * dt + p.ay * half_dt2
+        p.vx += p.ax * dt                                     // [m/(s*s)]*[s] == [m/s]
+        p.vy += p.ay * dt
+        active <- active + 1                                  // [F0.1] Explicit '<-' in-place mutation (bare '=' banned)
+    }
+}
+
+// Helper showing disjoint syntactic access-path checking:
+// swap_axes(inout p.px, inout p.py) is legal; swap_axes(inout p, inout p.px) is rejected statically.
+fn swap_axes(a : inout f32[m], b : inout f32[m]) {
+    let tmp := a
+    a <- b
+    b <- tmp
+}
+
+// ── 4. BINARY WIRE PARSING, OPERATORS, PIPELINES & GRADUATED 'narrow' ───────
+
+fn decode_frame(buf : in Slice[u8], rows : usize, cols : usize) -> WireFrame ! OpsErr {
+    // [F0.1] 'must ... else fail' checks bounds and injects proven facts into scope
+    must buf.len >= 16 else fail Truncated(@needed 16, @actual buf.len)
+
+    let magic := buf.u32_le(0)
+    must magic == MAGIC_BCKN else fail BadMagic(@found magic)
+
+    let version := buf.u8(4)
+    let flags   := buf.u8(5)
+    let body_n  := buf.u16_le(6) as usize                     // Explicit widening (no silent lossy casts)
+
+    // [F0.1] Explicit parenthesization when combining 'and' / 'or' and range bounds
+    must ((version >= 1) and (version <= 3)) or (flags == 0xFF) else fail Oversized(@declared body_n)
+    must (body_n <= MAX_PAYLOAD) and (16 + body_n <= buf.len) else fail Truncated(@needed 16 + body_n, @actual buf.len)
+
+    // [F0.1] Graduated non-linear promotion: 1 checked branch injects (rows * cols <= body_n) into static proof env
+    narrow((rows * cols) <= body_n) else fail Oversized(@declared rows * cols)
+
+    let seq  := buf.u64_le(8)
+    let body := buf.slice(16, body_n)
+    // [F0.1] Named '@label' arguments + '@field' punning (parses strictly at k=1)
+    return WireFrame(@version, @flags, @seq, @body)
+}
+
+// Pure left-to-right value pipe '|>' and fallible short-circuit pipe '?>'
+fn sanitize_and_score(raw : in Slice[u8], rows : usize, cols : usize) -> u64 ! OpsErr {
+    let frame := raw ?> decode_frame(@rows, @cols)?           // [F0.1] Short-circuit pipe '?>' + '?' propagation
+    let score := frame.body.checksum_u64()
+        |> mix_crc(@seed frame.seq)                           // [F0.1] Pure value pipe '|>' (subject-first)
+        |> clamp_u64(@lo 1, @hi 999_999)
+    return score
+}
+
+// ── 5. LINEAR 'iso' TYPESTATE TRANSITIONS & CONSTANT-TIME 'secret' ──────────
+
+fn fund_escrow[@Tenant](
+    acct    : iso Escrow[@Tenant]@Created,                    // [F0.1/F0.2] Linear ownership transfer in @Created state
+    deposit : i64[aud_cents],
+    fee     : i64[aud_cents]
+) -> iso Escrow[@Tenant]@Funded ! OpsErr
+    require (deposit > 0[aud_cents]) and (fee >= 0[aud_cents])
+    ensure  result.principal == deposit - fee
+{
+    must deposit > fee else fail InsufficientFunds(@have deposit, @need fee)
+    // [F0.1] Consumes @Created linearly and morphs slot in-place (Perceus S2) into @Funded
+    return acct@Funded(@principal deposit - fee, @fee)
+}
+
+// [F0.1/F0.2] Secret taint non-interference: branching ('when'/'if') on 'secret' is E_SECRET_BRANCH
+fn auth_tag_ct(expected : secret Slice[u8], actual : secret Slice[u8]) -> u8 {
+    let mut diff : secret u8 := 0
+    for i in 0..expected.len {                                // [F0.1] Range operator '..'
+        diff <- diff | (expected.at(i) ^ actual.at(i))        // Bitwise OR / XOR without secret-dependent branch
+    }
+    let is_zero : secret bool := (diff == 0)
+    return select(is_zero, 1, 0)                              // [F0.2] Branchless CMOV/CSEL; secret zeroized on scope exit
+}
+
+// ── 6. GENERATIONAL BRANDED TOPOLOGY POOLS ('Link[T @G]', '~>', 'pool.get') ─
+
+fn run_scheduler_pool() -> u8 ! OpsErr {
+    // [F0.2] Lexical arena + rank-2 branded pool @G (Link[T @G] structurally cannot escape this block)
+    arena {
+        topology[TaskNode, 64] @G as pool {
+            let h1 : Link[TaskNode @G] := pool.mint(TaskNode(@prio 1, @next None))?
+            let h2 : Link[TaskNode @G] := pool.mint(TaskNode(@prio 2, @next Some(h1)))?
+
+            // [F0.2] '~>' trapping dereference (bounds + generation check -> deterministic trap on stale handle)
+            let p_top := h2 ~> prio
+
+            // [F0.2] Saturating generation bump on destroy (ABA-safe)
+            pool.destroy(h1)
+
+            // [F0.2] Recoverable lookup returns Option[in TaskNode] (NEVER silent default!)
+            match pool.get(h1) {
+                Some(node) => return node.prio
+                None       => return p_top                    // Only plain scalar u8 escapes @G
+            }
+        }
+    }
+}
+
+// ── 7. FREESTANDING BARE-METAL ISR & TYPED SYNTHESIS HOLE ───────────────────
+
+@isr(@max_stack 512)                                          // [F0.1/F0.2] Rejects 'arena' (E_ISR_ALLOC) & async/par
+fn dma_irq_handler(status_reg : Mmio[u32], ack_reg : Mmio[u32]) using [UnsafeHw] {
+    let flags := UnsafeHw.read_reg(status_reg)
+    when (flags & 0x01) != 0 => UnsafeHw.write_reg(ack_reg, 0x01)
+}
+
+fn pending_retry_backoff(attempt : u32) -> i64[ms]
+    require (attempt >= 1) and (attempt <= 8)
+{
+    return ??                                                 // [F0.1] Typed synthesis hole ('bck check --hole-json')
+}
+
+// ── 8. INLINE VERIFICATION & DETERMINISTIC EFFECT SIMULATION ────────────────
+
+verify "escrow funding conservation and mocked clearing" {    // [F0.1] Stripped from release binaries
+    let e0 := Escrow[@Acme](@id 42, @principal 0[aud_cents], @fee 0[aud_cents])@Created
+    let e1 := fund_escrow(iso e0, 1000[aud_cents], 25[aud_cents])?
+    check (e1.principal == 975[aud_cents]) and (not (e1.fee == 0[aud_cents]))
+
+    handle {
+        let receipt := ClearingPort.post_entry(e1.id, e1.principal, @timeout 50[ms])?
+        check receipt == 9001
+    } with {
+        ClearingPort.post_entry(id, amt, t) => resume(9001)
+        ClearingPort.void_entry(rcpt)       => resume(Unit)
+    }
+}
+
+// ============================================================================
+//  [PROPOSED / RESEARCH GOALS] — Post-Freeze 0.2 Frontier Mechanisms
+//  (Unimplemented in current checker; tracked in docs/13, 15, 17, 19, 20)
+// ============================================================================
+
+// [PROP] Pure zero-sigma function eligible for reverse-mode symbolic 'grad' & GPU warp schedule
+@schedule(CpuSimd | GpuWarp64)
+@wcet(cycles <= 128)
+fn spring_potential(x : f32[m], target : f32[m], k : f32) -> f32 {
+    let d := x - target
+    return 0.5 * k * d * d
+}
+
+// [PROP] Symbolic reverse-mode differentiation lowers in BCAST before codegen (0 runtime tape)
+fn spring_force(x : f32[m], target : f32[m], k : f32) -> f32 {
+    return -grad(spring_potential, @wrt x)(x, target, k)
+}
+
+// [PROP] Diachronic schema evolution with explicit residual preservation (no silent field loss)
+@version(1) schema AccountV1 { id : u64, balance : i64[aud_cents], legacy_branch : u16 }
+@version(2) schema AccountV2 { id : u64, balance : i64[aud_cents], currency : u16 }
+
+fn migrate_v1_to_v2(old : AccountV1) -> Pair[AccountV2, u16] {
+    // Compiles to register/SIMD byte shuffle + carries dropped field out as explicit residual
+    return morph old -> AccountV2(@currency 36) keeping [legacy_branch]
+}
+
+// [PROP] Structured 'par' nursery + linear Saga 'compensate' rollback + durability typestate
+@homeostatic(max_inflight <= 64)
+fn settle_atomic[@Tenant](
+    acct : iso Escrow[@Tenant]@Funded,
+    wal  : iso DiskPage@Dirty
+) -> Pair[iso Escrow[@Tenant]@Settled, iso DiskPage@Synced] ! OpsErr using [ClearingPort, Storage] {
+    let receipt := ClearingPort.post_entry(acct.id, acct.principal, @timeout 100[ms])?
+    compensate {                                              // [PROP] Linear rollback runs automatically on downstream fail
+        let _ := ClearingPort.void_entry(receipt)
+    }
+
+    let synced_wal := Storage.fsync(iso wal)?                 // [PROP] Real fsync barrier mints @Synced typestate
+    let settled    := acct@Settled(@principal 0[aud_cents])
+    return Pair(settled, synced_wal)
+}
+
+// [PROP] External CEGIS synthesis hole with 1-bit counterfactual fork pin (outside fast typechecker)
+fn fee_rounding_policy(gross : i64[aud_cents], bps : u16) -> i64[aud_cents]
+    fork witness(@gross 101[aud_cents], @bps 50) => [ceil_cent] // Pinned 1-bit disambiguation
+{
+    return synthesize ??
+}

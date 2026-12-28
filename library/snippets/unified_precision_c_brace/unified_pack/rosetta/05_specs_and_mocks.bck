@@ -1,0 +1,39 @@
+module Wire.PacketSpecs exports []
+
+import Wire.Packet
+import Escrow.Ledger
+import Telemetry.Ingest
+
+verify "wire codec round-trip, truncation safety, conservation, and deterministic mock replay" {
+    law CodecRoundtrip forall (hdr : PacketHeader) {
+        let bytes   := hdr |> EncodePacket
+        let decoded := bytes |> DecodePacket
+        check decoded == Ok(hdr)
+    }
+
+    law PrefixTruncationNeverPanics forall (hdr : PacketHeader, cut : usize) {
+        let bytes := hdr |> EncodePacket
+        when cut < bytes.Len {
+            let res := bytes.Slice(0, cut) |> DecodePacket
+            check res.IsErr()
+        }
+    }
+
+    law EscrowConservation forall (id : u64, dep : i64[AudCents], fee : i64[AudCents]) {
+        when (dep > 100[AudCents]) and (fee >= 0[AudCents]) and (fee < dep) {
+            let e0 := Escrow.New(@Id)
+            let e1 := e0 |> Fund(@deposit dep, @fee)
+            let (closed, payout) := e1 |> Release
+            check ((payout + closed.Fee) == dep) and (closed.Balance == 0[AudCents])
+        }
+    }
+
+    handle {
+        let committed := IngestBatch(@primaryKey "shard_a", @backupKey "shard_b", @deadline 50[ms])?
+        check committed == 2
+    } with {
+        Clock.NowMono()            => resume(10[ms])
+        Net.RecvBounded(maxB, t)   => resume(FixtureValidFrame())
+        Store.AppendBatch(k, p)    => resume(1)
+    }
+}
