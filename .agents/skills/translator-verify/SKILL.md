@@ -1,6 +1,6 @@
 ---
 name: translator-verify
-description: Use after changing parsers, codecs, compilers, formatters, or provers to verify fail-closed errors, round-trip laws, and fuzz safety.
+description: Use after changing parsers, codecs, compilers, or provers to verify fail-closed and round-trip laws. Skip for UI work.
 ---
 
 # Translator, Parser & Prover Verification Suite

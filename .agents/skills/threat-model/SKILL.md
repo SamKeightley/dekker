@@ -1,6 +1,6 @@
 ---
 name: threat-model
-description: Use before coding Tier 3 features, auth/crypto/API edges, or MCP tools to map STRIDE/LINDDUN threats to tests and fitness gates.
+description: Use before coding Tier 3 auth, crypto, API, or MCP edges to map threats to tests. Skip for Tier 1 fixes with no trust-boundary change.
 ---
 
 # Shift-Left Threat Model

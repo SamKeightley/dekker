@@ -1,6 +1,6 @@
 ---
 name: convergent-audit
-description: Use for bounded security and fault audits with deterministic gates, quote-first reachability, retractions, and ledger sign-off.
+description: Use for bounded security and fault audits with gates, reachability, and ledger sign-off. Skip for routine feature implementation.
 ---
 
 # Convergent Security & Fault Audit
@@ -23,7 +23,7 @@ Run every deterministic analyzer available for the repo's stack (check `AGENTS.m
 
 Record exact commands and pass/fail results. Explicitly list any unavailable or intentionally skipped tools (with a 1-line rationale) and classify any sandbox/OS-blocked tests separately from code regressions in `docs/assurance-ledger.md`. Fix deterministic tool failures before starting semantic review.
 
-## Phase 2: Enumerate the Finite Attack Surface
+## Phase 2: Enumerate the Finite Attack Surface & `(Source, Sanitizer, Sink)` Graph
 
 In `docs/assurance-ledger.md`, ensure every in-scope surface is listed (or focus on surfaces changed since the last verified commit) and explicitly distinguish **production / TCB surfaces** from **examples, demos, or showcases** so release-gate severity floors stay calibrated:
 - External entry points (HTTP/RPC/IPC endpoints, CLI args, file/format parsers, webhooks).
@@ -31,23 +31,24 @@ In `docs/assurance-ledger.md`, ensure every in-scope surface is listed (or focus
 - Data sinks (SQL/DB queries, filesystem paths, shell/process spawns, outbound HTTP/SSRF, deserialization, HTML rendering).
 - Concurrency, state machines, control loops (checking **STAMP/STPA** boundary hazards: unsafe control actions, stale/missing feedback, blast-radius bulkheads, degraded safe-mode fallback, and RPO/RTO targets), and `unsafe`/FFI blocks.
 - Core domain invariants (funds, quotas, tenant isolation, cryptographic guarantees).
+- **Neuro-Symbolic `(Source, Sanitizer, Sink)` Taint Mode:** Before reading files ad-hoc, deterministically enumerate repo `Sources`, `Sanitizers`/typed boundary parsers, and `Sinks` (`ripgrep`/LSP/AST rules), then trace connected `Source -> Sink` call/dataflow paths lacking a dominating `Sanitizer`.
 
-## Phase 3: Quote-First Semantic Audit
+## Phase 3: Quote-First Semantic Audit (O'Hearn Incorrectness Witness, `cs.LO`)
 
 Audit each unverified surface against **OWASP ASVS 5.0 / CWE Top 25** (Lane A) or **panics, error paths, races, resource bounds, state invariants** (Lane B). On multi-package or large scopes (`>5` packages/crates or `>10k` LOC), partition Phase 2/3 across disjoint read-only audit subagents by subsystem/lane rather than dumping large source files into the main orchestrator context.
 
-Every **Candidate Finding** MUST include all four fields or be discarded immediately:
-1. **Exact Evidence:** File path, line range, and verbatim quoted code.
-2. **Concrete Reachability:** Explicit input or execution path from an untrusted source (or caller) to the fault/sink.
+Model every **Candidate Finding** as an **O'Hearn Incorrectness Logic under-approximate witness** $[P]\ C\ [\text{err}: Q]$—proving existential reachability of error/exploit state $Q$ from valid entry state $P$ along concrete path $C$ (include all four fields or discard immediately):
+1. **Exact Evidence:** File path, line range, and verbatim quoted code for $C$.
+2. **Concrete Reachability Witness:** Explicit input and call/dataflow trace from untrusted `Source` (satisfying $P$) to fault/`Sink` ($Q$).
 3. **Impact & Class:** Concrete failure mode + CWE/invariant violated.
 4. **Severity:** `Blocker` (exploitable RCE/Auth bypass/data loss/crash), `High`, `Medium`, or `Low`.
 
-## Phase 4: Symmetric Adversarial Retraction Pass ("Defense Attorney")
+## Phase 4: Symmetric Adversarial Retraction Pass (Hoare Disproof, `cs.LO`)
 
 Before reporting any candidate to the user, run a **fresh-context retraction pass**—ideally delegating to an isolated read-only verifier subagent (so the reviewer has zero builder/auditor confirmation bias), or explicitly switching roles to act as a defense attorney trying to **disprove** every candidate finding:
-- **Symmetric Quote-First Retraction (Mandatory):** Retracting a finding requires the exact same rigor as raising one—cite verbatim `file:line` evidence (upstream callers via LSP/references, middleware, validation layers, type invariants, or existing tests) proving the path is unreachable or mitigated. Never retract by assuming upstream validation exists without quoting it.
-- Confirm whether the attacker model in `docs/assurance-ledger.md` actually permits the claimed input.
-- **Retract** any candidate proven unreachable, already mitigated upstream, or purely theoretical (*"could fail if..."* with no concrete path).
+- **Dual Hoare Over-Approximation ($\text{post}(\text{Entry}, \text{Valid}) \cap \text{Fault} = \emptyset$):** Retracting a candidate requires proving that the over-approximated reachable post-state from valid entry excludes the fault set—cite verbatim `file:line` evidence (upstream callers via LSP/references, middleware, dominating `Sanitizer`, type invariants, or existing tests). Never retract by assuming upstream validation exists without quoting it.
+- Confirm whether the attacker model in `docs/assurance-ledger.md` actually permits the claimed input $P$.
+- **Retract** any candidate where $\text{post}(\text{Entry}, \text{Valid}) \cap \text{Fault} = \emptyset$ holds or no concrete existential witness $[P]\ C\ [\text{err}: Q]$ exists.
 
 ## Phase 5: Remediate, Update Ledger & Issue Verdict
 
