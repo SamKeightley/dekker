@@ -1,0 +1,21 @@
+@profile(systems)
+module physics.verlet exports [Particle, integrate_verlet]
+
+schema Particle {
+    px, py : f32[m]
+    vx, vy : f32[m / s]
+    ax, ay : f32[m / s * s]
+}
+
+@hot
+fn integrate_verlet[N : usize](swarm : mut Columnar[Particle, N], dt : f32[s])
+require dt > 0.0[s]
+{
+    let half_dt2 := 0.5 * dt * dt
+    for p in swarm {
+        p.px += p.vx * dt + p.ax * half_dt2
+        p.py += p.vy * dt + p.ay * half_dt2
+        p.vx += p.ax * dt
+        p.vy += p.ay * dt
+    }
+}

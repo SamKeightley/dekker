@@ -1,0 +1,7 @@
+@profile(systems)
+module neg.ref_escape exports [bad]
+
+fn bad() -> Slice[u8] {
+    let local := columnar_new[u8]()
+    return local.as_slice()
+}

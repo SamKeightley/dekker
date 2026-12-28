@@ -94,7 +94,7 @@ if ((a && b) || c) {
 }
 ```
 
-## Type, Schema, Phase, Silicon-Layout, Tensor, CRDT, Contract & Ghost Errors (`DK-E211`–`DK-E326`)
+## Type, Schema, Phase, Silicon-Layout, Tensor, CRDT, Contract, Ghost & Handle Errors (`DK-E211`–`DK-E328`)
 
 | Code | Meaning | Fix |
 |---|---|---|
@@ -130,6 +130,7 @@ if ((a && b) || c) {
 | `DK-E324` | Silicon, storage, or isolation policy conflict (`[HardenedGuard]` with `Deterministic = true` or `[DeterministicAddr]`, pointer-bearing columns like `str` in `[Persistent]`/`[SharedMem]`/`[SharedCap]`, missing `[Capability(Fs)]`, or `[Tcm]` without `[Static]`) (`M7`/`M10`/`M20`/`M22`/`M23`) | Use `[DeterministicAddr]` under `Deterministic = true`, keep `[Persistent]`/`[SharedMem]`/`[SharedCap]` columns strictly pointer-free, grant required capabilities, and pair `[Tcm]` with `[Static]` |
 | `DK-E325` | Invalid `[Diff]` AutoDiff column/function/call, `[Shape]` / `einsum` tensor rank, dimension, or aliasing violation, multi-region `query |>` stage/predicate error, or `[Replicated]` CRDT / `lattice` contract violation (`lattice(...)` outside `[Replicated]`, unmerged or pointer-bearing column inside `[Replicated]`, impure or non-scalar `lattice` join function, or `Merge` on a non-`[Replicated]` region) (`F7`/`F14`/`F19`/`F22`) | Restrict `lattice(...)` to `[Replicated]` pointer-free regions, match `[Shape]` product capacity and `einsum` dimensions, use valid `query |>` stages (`where`, `map`, `join`, `semi_join`, `group_by`, `count`, `sum`, `min`, `max`), and keep `[Diff]` on physical `f32`/`f64` columns and differentiable kernels |
 | `DK-E326` | Typed contract (`requires`/`ensures`/`invariant`/`decreases`) type, scoping, or purity violation, or `ghost` bidirectional non-interference violation (`R038`/`R039`/`R046`) | Keep `requires`/`ensures`/`invariant` boolean and pure, `decreases` integer-valued, restrict `result`/`old(...)`/`ok` to `ensures`, and obey `ghost` non-interference (never observe `ghost` from runtime code or mutate/escape into runtime state from `ghost` code) |
+| `DK-E328` | Unforgeable handle violation (`E_LINK_FORGE`): `Id<R>`, `ProvenId<R>`, and `OwnedId<R>` are unforgeable and cannot be forged from or coerced to integers or used in integer arithmetic | Obtain handles exclusively from region operations (`Spawn`, `TrySpawn`, `SpawnOwned`, `foreach`, `Get`/`TryGet`) and keep them strictly typed as `Id<R>`, `ProvenId<R>`, or `OwnedId<R>` without integer casts or arithmetic |
 
 ## Concurrency, Effect Contracts & Compaction Errors (`DK-E501`–`DK-E504`)
 

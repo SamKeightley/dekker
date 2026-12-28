@@ -1,0 +1,173 @@
+(* Binchkn core grammar, freeze 0.1
+ *
+ * Parsing model:
+ *   - UTF-8 source
+ *   - Stateless lexer
+ *   - k = 1 LL(1) recursive descent
+ *   - NEWLINE is a token
+ *   - NEWLINE is suppressed while paren/bracket/brace depth from '(', '[',
+ *     or a non-block '{' is open, and after a continuation token listed in
+ *     spec/01-lexicon.md
+ *   - Block braces used by fn/schema/variant/effect/when/match/for/while/must
+ *     do not suppress the NEWLINE that follows '{'
+ *
+ * Terminals are quoted. NEWLINE, IDENT, INT, FLOAT, STR, and EOF are lexer
+ * tokens.
+ *)
+
+File            ::= Attr* ModuleDecl? TopItem* EOF ;
+ModuleDecl      ::= "module" Path ExportClause? NEWLINE ;
+ExportClause    ::= "exports" "[" IdentList? "]" ;
+TopItem         ::= Attr* ( TopDecl | Stmt ) ;
+TopDecl         ::= ImportDecl
+                  | ConstDecl
+                  | StateDecl
+                  | SchemaDecl
+                  | VariantDecl
+                  | EffectDecl
+                  | FnDecl
+                  | VerifyDecl ;
+
+ImportDecl      ::= "import" Path NEWLINE ;
+ConstDecl       ::= "const" IDENT ":" Type ":=" Expr NEWLINE ;
+StateDecl       ::= "state" IDENT "{" IDENT ( "|" IDENT )* "}" NEWLINE ;
+SchemaDecl      ::= "schema" IDENT TypeParams? SchemaTail ;
+SchemaTail      ::= ":=" IDENT "pick" "[" IdentList "]" NEWLINE
+                  | "{" NEWLINE SchemaMember* "}" NEWLINE ;
+SchemaMember    ::= "invariant" Expr NEWLINE
+                  | Attr* IdentList ":" Type DefaultValue? NEWLINE ;
+DefaultValue    ::= ":=" Expr ;
+VariantDecl     ::= "variant" IDENT TypeParams? "{" NEWLINE VariantArm* "}" NEWLINE ;
+VariantArm      ::= IDENT ParamList? NEWLINE ;
+EffectDecl      ::= "effect" IDENT TypeParams? "{" NEWLINE EffectMember* "}" NEWLINE ;
+EffectMember    ::= Attr* "fn" IDENT ParamList ReturnSpec? NEWLINE ;
+FnDecl          ::= "fn" IDENT TypeParams? ParamList ReturnSpec? UsingClause?
+                    Contract* Block ;
+VerifyDecl      ::= "verify" ( IDENT | STR ) Block ;
+Contract        ::= NEWLINE ( "require" | "ensure" ) Expr ;
+UsingClause     ::= "using" "[" TypeList? "]" ;
+ReturnSpec      ::= "->" Type ( "!" Type )? ;
+Block           ::= "{" NEWLINE Stmt* "}" NEWLINE ;
+
+TypeParams      ::= "[" TypeParam ( "," TypeParam )* "]" ;
+TypeParam       ::= BrandParam | ValueParam ;
+BrandParam      ::= "@" IDENT ;
+ValueParam      ::= IDENT ( ":" TypeOrUnit )? ;
+
+ParamList       ::= "(" ParamSeq? ")" ;
+ParamSeq        ::= Param ( "," Param )* ;
+Param           ::= Attr* IDENT ":" Type DefaultValue? ;
+
+Type            ::= Cap? BaseType OptMark? ;
+Cap             ::= "iso" | "mut" | "val" | "secret" ;
+OptMark         ::= "?" ;
+BaseType        ::= TopologyType | NamedType ;
+TopologyType    ::= "topology" "[" Type ( "," TypeOrUnit )? "]" Brand? ;
+NamedType       ::= Path Brand? TypeArgs? ;
+TypeArgs        ::= "[" TypeArg ( "," TypeArg )* "]" ;
+TypeArg         ::= TypeArgAtom ( UnitOp TypeArgAtom )* ;
+TypeArgAtom     ::= INT | Type ;
+UnitOp          ::= "*" | "/" ;
+TypeList        ::= Type ( "," Type )* ;
+IdentList       ::= IDENT ( "," IDENT )* ;
+
+Stmt            ::= LetStmt
+                  | MustStmt
+                  | WhenStmt
+                  | MatchStmt
+                  | ForStmt
+                  | WhileStmt
+                  | ReturnStmt
+                  | FailStmt
+                  | HandleStmt
+                  | CheckStmt
+                  | PipeOrAssignStmt
+                  | ExprStmt ;
+
+LetStmt         ::= "let" IDENT TypeAnnot? ":=" Expr NEWLINE ;
+TypeAnnot       ::= ":" Type ;
+MustStmt        ::= "must" Expr "else" MustElse ;
+MustElse        ::= FailTail NEWLINE
+                  | ReturnTail NEWLINE
+                  | Block ;
+FailTail        ::= "fail" Expr ;
+ReturnTail      ::= "return" Expr? ;
+WhenStmt        ::= "when" Expr "=>" WhenBody ;
+WhenBody        ::= Block | Stmt ;
+MatchStmt       ::= "match" Expr "{" NEWLINE MatchArm* "}" NEWLINE ;
+MatchArm        ::= Pattern "=>" WhenBody ;
+Pattern         ::= "_"
+                  | IDENT PatternArgs?
+                  | "some" "(" Pattern ")"
+                  | "none"
+                  | INT
+                  | "true"
+                  | "false" ;
+PatternArgs     ::= "(" PatternList? ")" ;
+PatternList     ::= Pattern ( "," Pattern )* ;
+ForStmt         ::= "for" IDENT "in" Expr Block ;
+WhileStmt       ::= "while" Expr Block ;
+ReturnStmt      ::= "return" Expr? NEWLINE ;
+FailStmt        ::= "fail" Expr NEWLINE ;
+HandleStmt      ::= "handle" Expr "with" IDENT Block ;
+CheckStmt       ::= "check" Expr NEWLINE ;
+PipeOrAssignStmt::= PostfixExpr PipeOrAssignTail NEWLINE ;
+PipeOrAssignTail::= AssignOp Expr
+                  | PipeOp Expr ( PipeOp Expr )*
+                  | (* empty: expression statement *) ;
+AssignOp        ::= "<-" | "+=" | "-=" | "*=" ;
+PipeOp          ::= "|>" | "?>" ;
+ExprStmt        ::= Expr NEWLINE ;
+
+Expr            ::= OrExpr ;
+OrExpr          ::= AndExpr ( "or" AndExpr )* ;
+AndExpr         ::= NotExpr ( "and" NotExpr )* ;
+NotExpr         ::= "not" NotExpr | CmpExpr ;
+CmpExpr         ::= AddExpr ( CmpOp AddExpr )? ;
+CmpOp           ::= "==" | "!=" | "<" | ">" | "<=" | ">=" ;
+AddExpr         ::= MulExpr ( AddOp MulExpr )* ;
+AddOp           ::= "+" | "-" ;
+MulExpr         ::= UnaryExpr ( MulOp UnaryExpr )* ;
+MulOp           ::= "*" | "/" | "%" ;
+UnaryExpr       ::= "-" UnaryExpr | PostfixExpr ;
+PostfixExpr     ::= Primary PostfixOp* ;
+PostfixOp       ::= "." IDENT
+                  | "~>" IDENT
+                  | "@" IDENT CallArgs?
+                  | CallArgs
+                  | TypeArgs
+                  | "?" ;
+CallArgs        ::= "(" ArgList? ")" ;
+ArgList         ::= Arg ( "," Arg )* ;
+Arg             ::= Label? Expr ;
+Label           ::= "@" IDENT ;
+
+Primary         ::= "??"
+                  | INT
+                  | FLOAT
+                  | STR
+                  | "true"
+                  | "false"
+                  | "none"
+                  | "some" "(" Expr ")"
+                  | Cap IDENT
+                  | Path
+                  | "(" Expr ")" ;
+(* Unit literals such as 0.0[s] parse as a numeric primary followed by
+ * postfix TypeArgs. The checker reinterprets that form as a unit literal. *)
+
+Attr            ::= "@" IDENT AttrBody? ;
+AttrBody        ::= "(" AttrArgList? ")" ;
+AttrArgList     ::= AttrArg ( "," AttrArg )* ;
+AttrArg         ::= "@" IDENT Expr? | IDENT ":=" Expr | Expr ;
+
+Path            ::= IDENT ( "." IDENT )* ;
+
+(* Lexer tokens, informative:
+ *   IDENT     [A-Za-z_][A-Za-z0-9_]*
+ *   INT       decimal or 0x hex, optional '_' separators
+ *   FLOAT     decimal with fraction or exponent
+ *   STR       double-quoted with escapes
+ *   NEWLINE   U+000A, after continuation suppression
+ *   comment   '//' to end of line, discarded
+ *)
