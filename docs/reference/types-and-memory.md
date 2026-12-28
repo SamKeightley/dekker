@@ -151,6 +151,9 @@ Because every persistent handle in Dekker carries static region identity (`Id<R>
 - **Zero-storage algebraic virtual columns (`derived`, `M15`):** `derived <Type> <Name> = <Expr>;` declares a read-only virtual column occupying **0 bytes in RAM** (excluded from physical column storage and stack/memory budgets):
   - Works seamlessly in `e.Col`, `r[id].Col`, `foreach`, `query(...) |>`, and `r.Sum(Col)`, with transitive physical column read effects tracked in `DIR`.
   - Writing to a `derived` column fails closed with **`DK-E306`**; cyclic `derived` column dependencies fail closed with **`DK-E303`**.
+- **Zero-storage verification columns (`ghost`, `R046`):** `ghost <Type> <Name>;` inside `region` or `columns` declarations defines a verification-only column occupying **0 physical bytes** (`physical_index: None`):
+  - Excluded from physical SoA column banks, `[Tmr]` replication, C23 emission, and static `MaxMemoryBytes` / `MaxStackBytes` memory budgets (`dekker0 inspect --layout` reports `0 B`, `banks=0`, and `"ghost": true`).
+  - Readable and writable only in `ghost` scope (and readable in specification contracts); any non-ghost runtime read or write fails closed with **`DK-E326`**.
 - **Immutable-base / write-delta overlay slabs (`[AppendDelta]`, `M18`):** `[AppendDelta]` or `[AppendDelta(Cap)]` pairs a densely packed base slab with a VM-backed multi-column delta overlay:
   - `r.FreezeBase()` hardware write-protects (`PROT_READ`) all base columns; subsequent column writes record into the delta overlay while reads transparently shadow base values.
   - `r.DeltaCount` (`u32`) reports pending delta entries, `r.DiscardDeltas()` rolls back all pending deltas in $O(1)$ clear, and `r.FlushDeltas() -> u32` atomically merges deltas into the base slab and re-freezes base protection.
