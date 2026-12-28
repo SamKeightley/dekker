@@ -92,7 +92,7 @@ VariantRegionDecl ::= AttrList? "variant" "region" Ident TypeParams? "[" Expr "]
                      "{" RegionMember* CaseDecl+ "}" ;
 RegionMember      ::= IncludeDecl | ColumnDecl ;
 IncludeDecl       ::= "include" QualIdent TypeArgs? ";" ;
-ColumnDecl        ::= AttrList? Type Ident ";" ;
+ColumnDecl        ::= AttrList? "derived"? Type Ident ("=" Expr)? ";" ;
 CaseDecl          ::= "case" Ident "{" RegionMember+ "}" ;
 
 FnDecl           ::= AttrList? ReturnType Ident TypeParams?
@@ -113,7 +113,9 @@ VerifyStmt       ::= "verify" ("static_proof" | "policy") "(" ArgList ")" ";" ;
 
 Type             ::= BaseType TypeArgs? UnitSuffix? "?"? ("!" Type)? ;
 BaseType         ::= PrimType | "str" | "Text" | "Arena" | "TextId"
-                   | "Id" | "OwnedId" | "SliceRange" | QualIdent ;
+                   | "Id" | "OwnedId" | "ProvenId" | "SliceRange"
+                   | "ChunkPool" | "ChunkRange" | "SliceBuilder"
+                   | "Span" | "ReadOnlySpan" | "OwnedRegion" | QualIdent ;
 PrimType         ::= "void" | "bool" | "byte"
                    | "u8" | "u16" | "u32" | "u64"
                    | "i8" | "i16" | "i32" | "i64"
@@ -128,7 +130,7 @@ Stmt             ::= VarDecl ";"
                    | AssignStmt ";"
                    | Expr ";"
                    | IfStmt | SwitchStmt | WhileStmt | ForStmt | ForeachStmt
-                   | ParallelStmt
+                   | ParallelStmt | SnapshotStmt
                    | "break" ";" | "continue" ";"
                    | "return" Expr? ";" ;
 VarDecl          ::= "var" Ident "=" Expr
@@ -145,6 +147,7 @@ ForStep          ::= AssignStmt | Expr ;
 ForeachStmt      ::= "foreach" "(" "var" Ident "in" Expr ")" Block ;
 ParallelStmt     ::= "parallel" Block
                    | "parallel" "foreach" "(" "var" Ident "in" Expr ")" Block ;
+SnapshotStmt     ::= "snapshot" "(" Expr ")" Block ;
 
 Expr             ::= CoalesceExpr ;
 CoalesceExpr     ::= QueryExpr ("??" CoalesceExpr)? ;
@@ -330,6 +333,10 @@ Every persistent container in Dekker is declared with the single `region` (or `v
 | `[Tiled(N)]` | Hardware `N x N` block tiling for 2D/3D spatial locality |
 | `[Tmr]` & `[Scrub(T)]` | 3 spatially separated copies per column with branchless majority voting & periodic SEU scrub |
 | `[Scrambled]` | Per-build and per-boot randomized column base addresses and guard-gap strides |
+| `[Snapshot]` | Enables transactional `snapshot (r) { ... }` blocks with `DIR` `WriteMask`-only columnar CoW (`M4`) |
+| `[Interned]` | Content-addressed hash-consed immutable SoA slab (`Intern`/`TryIntern`/`Find`, `M14`) |
+| `[AppendDelta]` / `[AppendDelta(Cap)]` | Hardware-`PROT_READ` frozen base slab + bounded multi-column write-delta overlay (`M18`) |
+| `[CascadeFrom(Parent)]` *(Column)* | Declares parent-child foreign-key cascade ownership for `SweepOrphans` and automatic `pipeline` sweeps (`M3`) |
 | `[Legacy]` | Quarantined flat byte slab (`LegacyRam`) for proof-carrying binary lifting |
 
 #### Axis B — Standard Library Domain Building Blocks (Authored as `region` in `Std`)
@@ -455,6 +462,17 @@ Arena operations trap on capacity or bounds failure. `using var a = Arena.Scratc
 
 Regions annotated with `[PageFlip]` support $O(1)$ zero-copy backing handoff without `memcpy`: `dst.PageFlip(move src)` transfers `src`'s backing slab into `dst` and invalidates `src` (`DK-E315` on any post-move use), while `a.PageFlipSwap(ref b)` exchanges the backing allocations of `a` and `b` in place.
 
+### 4.7 Relational Memory Primitives (`M3`–`M5`, `M14`, `M15`, `M18`)
+
+| Feature | Core API & Semantics |
+|---|---|
+| **`[CascadeFrom(Parent)]` (`M3`)** | Foreign-key column annotation (`Id<Parent>` / `Id<Parent>?`, `DK-E303` on type mismatch). `child.SweepOrphans(parent) -> u32` reclaims orphaned child rows (supporting both epoch-checked and `[Monotonic]` parents); `pipeline` waves that destroy `Parent` automatically run topological post-wave orphan sweeps. |
+| **`[Snapshot]` (`M4`)** | `snapshot (r) { ... }` shadows exclusively the physical columns in the body's `DIR`-inferred `WriteMask` (sharing read-only columns zero-copy). Commits on normal exit; rolls back atomically on `r.Rollback()` or early `?` / `return err`. Same-region nesting fails closed with `DK-E303`. |
+| **`ChunkPool<R>` / `ChunkRange<R>` / `SliceBuilder<R>` (`M5`)** | Zero-`malloc` cache-line chunked lists (`ChunkPool<R>.Init(n)`, `ChunkRange<R>.Empty()`, `pool.Push(ref range, id)`, `pool.Get(range, idx)`, `pool.Clear(ref range)`, `range.Len`, `foreach (var id in pool.Iter(range))`) and VM-backed contiguous slice staging (`SliceBuilder<R>.Init(cap)`, `sb.Push(id)`, `sb.Get(idx)`, `sb.Reset()`, `sb.AsSliceRange(off)`, `sb.Len`, `foreach (var id in sb)`). |
+| **`[Interned]` (`M14`)** | Content-addressed hash-consed immutable region: `r.Intern(c0, ...) -> Id<R>`, `r.TryIntern(c0, ...) -> Id<R>?`, and `r.Find(c0, ...) -> Id<R>?`. Identical rows deduplicate to the same handle; mutating any column after creation fails closed with `DK-E306`. |
+| **`derived` Columns (`M15`)** | `derived <Type> <Name> = <Expr>;` declares a read-only zero-storage virtual column (0 bytes in RAM and stack/memory budgets) usable in `e.Col`, `r[id].Col`, `foreach`, `query`, and `r.Sum(Col)`. Writes fail with `DK-E306`; dependency cycles fail with `DK-E303`. |
+| **`[AppendDelta]` (`M18`)** | `[AppendDelta]` / `[AppendDelta(Cap)]` pairs a `PROT_READ` frozen base (`r.FreezeBase()`) with a bounded multi-column write overlay (`r.DeltaCount`, `r.DiscardDeltas()`, `r.FlushDeltas() -> u32`). |
+
 ### 4.4 O(1) Allocation & Dual-Path SIMD Iteration
 * **Allocation:** Locates the lowest non-full 64-slot block via hardware `TZCNT` (x86-64) or `RBIT + CLZ` (ARM64) on the 2-level Summary Mask, then claims the lowest zero bit in the Liveness Bitset—naturally compacting active data toward index `0`.
 * **Iteration (`foreach (var e in p)`):** Walks the liveness bitset 64 slots per step:
@@ -475,8 +493,8 @@ The compiler performs interprocedural call-graph analysis to infer every functio
 Explicit `reads(...) writes(...)` annotations are required **only** at opaque boundaries (`delegate`, `extern "C"`, `asm`, `todo;` work packets, and public `.dmeta` interfaces).
 
 ### 5.2 Task Parallelism (`parallel` & `pipeline`)
-* **`parallel { A(); B(); }`:** The language rule is concurrent execution joined by a memory fence at `}`. Compilation succeeds if and only if no column has a `W/W`, `R/W`, or `S/*` conflict (`DK-E501`). Nested `parallel` blocks are checked recursively. Until a thread runtime ships, a compiler may lower a race-free `parallel` block sequentially; that lowering must preserve the sequential meaning of each branch and must not weaken the race check.
-* **`pipeline Name(...) { S1; S2; S3; }`:** Authors write systems in logical sequential order; the compiler computes a static dependency DAG via **Kahn's topological sort** over inferred column footprints. Independent steps in one wave may run concurrently once a runtime exists; sequential lowering must preserve the original step order.
+* **`parallel { A(); B(); }`:** The language rule is concurrent execution joined by a memory fence at `}`. Compilation succeeds if and only if no column has a `W/W`, `R/W`, or `S/*` conflict (`DK-E501`). Passing the same region variable more than once to any function or method call (including `r.Method(r)`) when any aliased parameter is mutable is rejected statically with **`DK-E502`** (multiple `in` aliases remain legal). Nested `parallel` blocks are checked recursively. Until a thread runtime ships, a compiler may lower a race-free `parallel` block sequentially; that lowering must preserve the sequential meaning of each branch and must not weaken the race check.
+* **`pipeline Name(...) { S1; S2; S3; }`:** Authors write systems in logical sequential order; the compiler computes a static dependency DAG via **Kahn's topological sort** over inferred column footprints. Independent steps in one wave may run concurrently once a runtime exists; sequential lowering must preserve the original step order. When a wave destroys rows in a parent region `P`, the compiler automatically runs topological post-wave orphan sweeps for any `[CascadeFrom(P)]` child regions passed to the pipeline (`M3`).
 
 ### 5.3 Data Parallelism (`parallel foreach`)
 Splits a Region across cores along **64-slot cache-line-aligned bitset boundaries**, eliminating false sharing by construction:
