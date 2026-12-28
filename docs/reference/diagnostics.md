@@ -1,4 +1,4 @@
-# Diagnostic Code Index (`DK-T*` & `DK-E*`)
+# Diagnostic Code Index (`DK-T*`, `DK-E*`, `DK-W*` & `DK-P*`)
 
 Every compiler diagnostic carries a stable code, category, source span, and machine-readable repair hints. Human output uses the `rustc` layout: severity and code, message, source location, the offending line with a caret underline, then `= help:` and `= repair:` lines. `--json` keeps the same object shape (`code`, `severity`, `category`, `message`, `span`, `hint`, `repair_options`, `ebnf_hint`).
 
@@ -94,7 +94,7 @@ if ((a && b) || c) {
 }
 ```
 
-## Type, Schema, Phase & Silicon-Layout Errors (`DK-E211`–`DK-E324`)
+## Type, Schema, Phase, Silicon-Layout, Tensor & CRDT Errors (`DK-E211`–`DK-E325`)
 
 | Code | Meaning | Fix |
 |---|---|---|
@@ -115,7 +115,7 @@ if ((a && b) || c) {
 | `DK-E308` | Unknown field, column, or method | Use a member that exists on the receiver |
 | `DK-E309` | `break` / `continue` outside a loop | Move the jump inside `while` / `for` / `foreach` |
 | `DK-E311` | `Span<T>` / `ReadOnlySpan<T>` escapes its owner's lexical scope or is used after owner invalidation (Law 4) | Keep spans strictly within the owner's lexical scope (do not return, store in structs/columns/consts, assign to outer scopes, or use after `Reset`/`Restore`/`FlipFrame`/`Compact`/`move`/`Drop`/`PageFlip`) |
-| `DK-E312` | Physical unit mismatch, unknown unit, or cyclic unit definition | Match physical unit dimensions or declare the missing `unit` |
+| `DK-E312` | Physical unit mismatch, unknown unit, or cyclic unit definition (including `einsum` contraction unit mismatches) | Match physical unit dimensions or declare the missing `unit` |
 | `DK-E313` | Private cross-module symbol access or ambiguous module qualifier | Mark cross-module exports `pub` or qualify with a full namespace / `using ... as Alias` |
 | `DK-E314` | Invalid `wire struct` layout, endian attribute, padding, or field type | Add `[Endian(Big \| Little)]`, eliminate padding (or add `[Packed]`), and use fixed-width pointer-free fields |
 | `DK-E315` | Use-after-move on an affine `OwnedId<R>`, `OwnedRegion<Schema, Cap>`, or `[PageFlip]` slab | Remove uses after `move`, `Release`, `Drop`, or `PageFlip`, or acquire a fresh handle/region |
@@ -128,11 +128,12 @@ if ((a && b) || c) {
 | `DK-E322` | Invalid column layout, bit-packing, compression, or bit-fusion attribute (`[BitPacked]` on non-`bool`, `[PackedBits(W)]` outside `1..=64` or column type width, `[Compressed]` on non-integer or with `Compact()`, `[FuseBits(Group)]` summing to `> 64` bits, `[AppendDelta]` combined with packed/compressed/fused/AoSoA columns, or invalid `[AoSoA(W)]`) (`M9`/`M16`/`M24`) | Use valid `[PackedBits(1..64)]` within backing type width, `[Compressed]` integer columns without `Compact()`, `[FuseBits]` groups totaling `<= 64` bits, and compatible layout attributes |
 | `DK-E323` | Invalid `migrate region Old -> New` schema evolution declaration (non-`[Persistent]` endpoint, missing/duplicate source or target physical column coverage, or incompatible clause types) (`F17`) | Migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible `keep`/`rename`/`drop`/`add`/`transform` clauses |
 | `DK-E324` | Silicon, storage, or isolation policy conflict (`[HardenedGuard]` with `Deterministic = true` or `[DeterministicAddr]`, pointer-bearing columns like `str` in `[Persistent]`/`[SharedMem]`/`[SharedCap]`, missing `[Capability(Fs)]`, or `[Tcm]` without `[Static]`) (`M7`/`M10`/`M20`/`M22`/`M23`) | Use `[DeterministicAddr]` under `Deterministic = true`, keep `[Persistent]`/`[SharedMem]`/`[SharedCap]` columns strictly pointer-free, grant required capabilities, and pair `[Tcm]` with `[Static]` |
+| `DK-E325` | Invalid `[Diff]` AutoDiff column/function/call, `[Shape]` / `einsum` tensor rank, dimension, or aliasing violation, multi-region `query |>` stage/predicate error, or `[Replicated]` CRDT / `lattice` contract violation (`lattice(...)` outside `[Replicated]`, unmerged or pointer-bearing column inside `[Replicated]`, impure or non-scalar `lattice` join function, or `Merge` on a non-`[Replicated]` region) (`F7`/`F14`/`F19`/`F22`) | Restrict `lattice(...)` to `[Replicated]` pointer-free regions, match `[Shape]` product capacity and `einsum` dimensions, use valid `query |>` stages (`where`, `map`, `join`, `semi_join`, `group_by`, `count`, `sum`, `min`, `max`), and keep `[Diff]` on physical `f32`/`f64` columns and differentiable kernels |
 
-## Concurrency & Compaction Errors (`DK-E501`–`DK-E503`)
+## Concurrency, Effect Contracts & Compaction Errors (`DK-E501`–`DK-E504`)
 
 ### `DK-E501` — Data Race in `parallel` Block
-Two branches of a `parallel { ... }` block have conflicting column effects (`W`/`W`, `W`/`R`, or `S`/`*`) on the same region column. Split writes onto disjoint columns or run the dependent step sequentially in a `pipeline`.
+Two branches of a `parallel { ... }` block have conflicting column effects (`W`/`W`, `W`/`R`, or `S`/`*`) on the same region column (including effects propagated through polymorphic `where T : Interface` method contracts). Split writes onto disjoint columns or run the dependent step sequentially in a `pipeline`.
 
 ### `DK-E502` — Mutable Region Argument Aliasing
 Triggered when the same region variable is passed more than once to a function or method call (including when an implicit `self` receiver aliases an explicit argument) and at least one aliased parameter is mutable (not marked `in`). Mutable region aliasing violates Law 2's column-disjoint non-aliasing guarantees. Pass distinct region variables, or mark all aliased parameters `in` when only read-only access is required.
@@ -149,6 +150,35 @@ ReadBoth(accounts, accounts);
 
 ### `DK-E503` — Quiescent Compaction Violation
 Triggered when `r.Compact(ref deps...)` violates static quiescence or relational foreign-key completeness: an `Id<R>` / `ProvenId<R>` handle or cursor survives `Compact()`, `Compact()` is invoked inside `foreach` / `parallel` / `parallel foreach`, a dependent region containing `Id<R>` / `Id<R>?` columns is omitted from the `ref` argument list, or a dependent region is passed more than once. Finish using all handles and cursors before compacting, move `Compact()` outside loops and `parallel` blocks, and pass every dependent region holding `Id<R>` columns uniquely by `ref`.
+
+### `DK-E504` — Declared Effect Contract, `reduce`, or `[Ring]` / `Channel` Constraint Violation
+Triggered when a function or `implement Interface for Target` method performs a `Read`, `Write`, `Spawn`, or `Destroy` column effect exceeding its declared `reads(...)`, `writes(...)`, or `mutates_layout(...)` ceiling or violating its `interface` method's declared effect / `in` parameter contract (`R033`); when `reduce(...)` is used on a sequential `foreach`, with invalid/duplicate/shadowed/read-only accumulators, non-canonical updates, or `break`/`return`/`snapshot`/`defer` (`R026`); or when `Channel<OwnedId<R>, Cap>` / `[Ring]` invariants are violated (capacity not a power of two `>= 2`, `[Frame]` region, missing `move` on `Send`/`TrySend`, or `[Ring]` on a non-`Channel` declaration / with arguments) (`R030`). Remove the undeclared column/layout mutation, widen the declared effect contract, or fix the `reduce` / `Channel` / `[Ring]` usage.
+
+```dekker
+// BAD (DK-E504):
+interface Reader {
+    void Inspect() reads(self.Val);
+}
+
+implement Reader for Items {
+    void Inspect() {
+        foreach (var e in self) {
+            e.Val = 1; // Write exceeds interface `reads(self.Val)`
+        }
+    }
+}
+```
+
+## Non-Blocking Performance Lints (`dekker0 check --perf`: `DK-W801`–`DK-W804`)
+
+`dekker0 check --perf` runs static performance lints (`U8`) after error-free `DIR` lowering and emits `Severity::Warning` (`category: "perf"`) diagnostics. Performance lints are strictly non-blocking: `dekker0 check --perf` exits `0` (and reports `"status": "OK"` under `--json`) whenever no errors are present.
+
+| Code | Trigger | Recommended Fix |
+|---|---|---|
+| `DK-W801` | SIMD auto-vectorization blocked on a `parallel foreach` loop, or on a `foreach` inside a `[Vectorize]` or `[Hot]` function (due to layout mutations, control jumps, nested loops/`query`, indirect lookups, opaque calls, bit-packed/compressed layouts, or branches) | Hoist calls and divergent control flow out of the hot loop, or split structural mutations into a separate pass |
+| `DK-W802` | Adjacent single-step `pipeline` waves operating on the same region parameter were not fused (`F2`/`U3`) due to structural mutation, a post-wave `[CascadeFrom]` sweep, cross-slot lookups, reductions, or non-single-pass bodies | Keep adjacent same-region stages as pure single-pass elementwise `foreach` loops free of `Spawn`/`Destroy` and cross-slot lookups |
+| `DK-W803` | Redundant `r.Get(...)` or `r.TryGet(...)` epoch/liveness check inside a loop in a `Destroy`-free (`S-`-free) function or on a `[Monotonic]` region | Prove handles once into `ProvenId<R>` and use direct `r[id].Col` indexing, or rewrite with `query(r) |> join(...)` |
+| `DK-W804` | Non-`[Cold]` `str` metadata column inside a large region (`capacity >= 1024`, or `[Resizable]` max capacity `>= 1024`) alongside hot numeric columns | Annotate rarely accessed string/label columns with `[Cold]` (`M21`) to keep hot numeric pages dense |
 
 ## Policy, Capability & Package Manifest Errors (`DK-E701`–`DK-E712`)
 
