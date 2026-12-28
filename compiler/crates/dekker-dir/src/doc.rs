@@ -444,6 +444,9 @@ fn render_module_docs(
             if r.is_strict_epoch {
                 md_attrs.push("`[StrictEpoch]`".to_string());
             }
+            if r.is_page_flip {
+                md_attrs.push("`[PageFlip]`".to_string());
+            }
             if r.is_resizable {
                 if let Some(max_cap) = r.resizable_max_capacity {
                     md_attrs.push(format!("`[Resizable({})]`", max_cap));
@@ -518,6 +521,9 @@ fn render_module_docs(
             }
             if r.is_strict_epoch {
                 html.push_str(" <span class=\"badge badge-sec\">StrictEpoch</span>");
+            }
+            if r.is_page_flip {
+                html.push_str(" <span class=\"badge badge-mem\">PageFlip</span>");
             }
             if r.is_resizable {
                 if let Some(max_cap) = r.resizable_max_capacity {
@@ -1703,6 +1709,7 @@ aside li { margin:2px 0; font-size:13px; }
 .badge-env { border-color:var(--accent); color:var(--accent); }
 .badge-ok { border-color:var(--ok); color:var(--ok); }
 .badge-sec { border-color:var(--sec); color:var(--sec); }
+.badge-mem { border-color:#39c5cf; color:#56d4dd; }
 .badge-cap { border-color:#d29922; color:#e3b341; }
 .badge-forbid { border-color:var(--warn); color:var(--warn); }
 .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px 18px; margin-bottom:14px; }
@@ -2158,6 +2165,41 @@ void Step(CriticalSlots c) {
         );
         assert!(bundle.markdown.contains("`[StrictEpoch]`"));
         assert!(bundle.index_html.contains("badge-sec\">StrictEpoch</span>"));
+    }
+
+    #[test]
+    fn surfaces_page_flip_badge_in_markdown_and_html_docs() {
+        let src = r#"
+namespace Docs.PageFlipMode;
+
+/// Zero-copy page-flipping slab region.
+[PageFlip]
+region StagingBuf[64] {
+    u32 Val;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("page_flip_doc.dk")
+        );
+
+        let bundle = generate_docs(
+            "page_flip_test",
+            &[DocSourceModule {
+                file_path: "page_flip.dk".to_string(),
+                source: src,
+                module: &module,
+                dir: &dir,
+            }],
+        );
+        assert!(bundle.markdown.contains("`[PageFlip]`"));
+        assert!(bundle
+            .index_html
+            .contains("<span class=\"badge badge-mem\">PageFlip</span>"));
     }
 
     #[test]

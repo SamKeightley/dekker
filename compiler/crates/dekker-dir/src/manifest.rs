@@ -1329,6 +1329,7 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
         Expr::Try(inner) => Expr::Try(remap_expr(*inner, src, dst)),
         Expr::OutVar(sym) => Expr::OutVar(remap_sym(*sym, src, dst)),
         Expr::Ref(inner) => Expr::Ref(remap_expr(*inner, src, dst)),
+        Expr::Move(inner) => Expr::Move(remap_expr(*inner, src, dst)),
         Expr::IsPattern {
             scrutinee,
             kind,

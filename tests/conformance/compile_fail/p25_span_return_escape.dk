@@ -1,0 +1,13 @@
+// EXPECT_ERROR: DK-E311
+namespace Test.P25SpanReturnEscape;
+
+Span<u8> EscapeSpan() {
+    using var arena = Arena.Scratch(64);
+    arena.Append("HI");
+    return arena.AsBytes();
+}
+
+void Main() {
+    var sp = EscapeSpan();
+    Print(sp.Len);
+}

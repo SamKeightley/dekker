@@ -1350,6 +1350,7 @@ fn expr_end_offset(expr_id: ExprId, arena: &AstArena) -> u32 {
         }
         Expr::Grouped(inner)
         | Expr::Ref(inner)
+        | Expr::Move(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -1657,6 +1658,10 @@ fn format_expr_wrapped(
             "ref {}",
             format_expr_wrapped(*inner, arena, indent, col_offset + 4, trailing_len)
         ),
+        Expr::Move(inner) => format!(
+            "move {}",
+            format_expr_wrapped(*inner, arena, indent, col_offset + 5, trailing_len)
+        ),
         Expr::Unary { op, rhs } => {
             let op_s = match op {
                 UnaryOp::Neg => "-",
@@ -1913,6 +1918,7 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
         Expr::Try(inner) => format!("{}?", format_expr(*inner, arena)),
         Expr::OutVar(sym) => format!("out var {}", arena.text.resolve(*sym)),
         Expr::Ref(inner) => format!("ref {}", format_expr(*inner, arena)),
+        Expr::Move(inner) => format!("move {}", format_expr(*inner, arena)),
         Expr::IsPattern {
             scrutinee,
             kind,
@@ -2924,6 +2930,62 @@ void Tidy(Nodes r,Edges edges,Items items)
         assert!(first.contains("    r.Compact();\n"));
         assert!(first.contains("    r.Compact(ref edges, ref items);\n"));
         let second = format_source(&first).expect("second compact format failed");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn formats_move_owned_id_span_owned_region_and_page_flip_idempotently() {
+        let messy = r#"
+namespace Demo.P25Fmt;
+
+columns NodeCols
+{
+    u32 Val;
+    Id<Self>? Next;
+}
+
+[PageFlip]
+region Buffers[64]
+{
+    u32 Value;
+}
+
+OwnedRegion<NodeCols,64> BuildIsland()
+{
+    var g=OwnedRegion<NodeCols,64>.Init();
+    var a=g.Spawn();
+    g[a].Val=7;
+    return move g;
+}
+
+u32 ReadSpan(ReadOnlySpan<u8> ro,Span<u32> rw)
+{
+    rw[0]=ro.Len;
+    return rw[0];
+}
+
+void Exercise(Buffers dst,Buffers src,move OwnedId<Buffers> h)
+{
+    var moved=move h;
+    dst.Release(move moved);
+    dst.PageFlip(move src);
+    var isl=BuildIsland();
+    isl.Drop();
+}
+"#;
+        let first = format_source(messy).expect("p25 format failed");
+        assert!(first.contains("[PageFlip]\nregion Buffers[64] {\n"));
+        assert!(first.contains("OwnedRegion<NodeCols, 64> BuildIsland() {\n"));
+        assert!(first.contains("    var g = OwnedRegion<NodeCols, 64>.Init();\n"));
+        assert!(first.contains("    return move g;\n"));
+        assert!(first.contains("u32 ReadSpan(ReadOnlySpan<u8> ro, Span<u32> rw) {\n"));
+        assert!(
+            first.contains("void Exercise(Buffers dst, Buffers src, move OwnedId<Buffers> h) {\n")
+        );
+        assert!(first.contains("    var moved = move h;\n"));
+        assert!(first.contains("    dst.Release(move moved);\n"));
+        assert!(first.contains("    dst.PageFlip(move src);\n"));
+        let second = format_source(&first).expect("second p25 format failed");
         assert_eq!(first, second);
     }
 }

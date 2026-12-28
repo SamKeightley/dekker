@@ -1,0 +1,17 @@
+// EXPECT_ERROR: DK-E315
+namespace Test.P25PageFlipUseAfterMove;
+
+[PageFlip]
+region DmaSlab[64] {
+    u64 Word;
+}
+
+void Main() {
+    using var src = DmaSlab.Init();
+    var s0 = src.Spawn();
+    src[s0].Word = 11;
+
+    using var dst = DmaSlab.Init();
+    dst.PageFlip(move src);
+    Print(src.LiveCount);
+}

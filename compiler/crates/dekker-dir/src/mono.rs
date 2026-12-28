@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::comptime::{evaluate_module_constants, ConstValue};
 use dekker_front::ast::{
-    AstArena, ColumnDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, InterpPart,
+    AstArena, Attr, ColumnDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, InterpPart,
     LambdaBody, LambdaParam, Module, ParamDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
     StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
 };
@@ -46,6 +46,13 @@ enum WorkItem {
         depth: usize,
         span: Span,
     },
+    OwnedRegion {
+        schema: String,
+        cap: Option<u32>,
+        mangled: String,
+        depth: usize,
+        span: Span,
+    },
 }
 
 fn is_has_schema_fn(f: &FnDecl) -> bool {
@@ -55,6 +62,22 @@ fn is_has_schema_fn(f: &FnDecl) -> bool {
             .generic_params
             .iter()
             .any(|p| matches!(p, GenericParam::Const { .. }))
+}
+
+fn type_ref_mentions_owned_region(ty: &TypeRef) -> bool {
+    if ty.name == "OwnedRegion" {
+        return true;
+    }
+    if ty
+        .unit
+        .as_deref()
+        .is_some_and(|u| u.contains("OwnedRegion"))
+    {
+        return true;
+    }
+    ty.error_ty
+        .as_deref()
+        .is_some_and(type_ref_mentions_owned_region)
 }
 
 /// Returns `true` if `module` declares or references any monomorphizable generics.
@@ -68,11 +91,78 @@ pub fn has_monomorphizable_generics(module: &Module) -> bool {
     {
         return true;
     }
-    module.arena.exprs.iter().any(|e| match e {
+    if module.arena.exprs.iter().any(|e| match e {
         Expr::GenericInst { .. } => true,
         Expr::StructLit { type_args, .. } => !type_args.is_empty(),
+        Expr::Lambda { params, .. } => params
+            .iter()
+            .any(|p| p.ty.as_ref().is_some_and(type_ref_mentions_owned_region)),
         _ => false,
-    })
+    }) {
+        return true;
+    }
+    if module.arena.stmts.iter().any(|s| match s {
+        Stmt::VarDecl { ty: Some(t), .. } => type_ref_mentions_owned_region(t),
+        _ => false,
+    }) {
+        return true;
+    }
+    module
+        .type_aliases
+        .iter()
+        .any(|ta| type_ref_mentions_owned_region(&ta.base_ty))
+        || module
+            .consts
+            .iter()
+            .any(|c| type_ref_mentions_owned_region(&c.ty))
+        || module.structs.iter().any(|s| {
+            s.fields
+                .iter()
+                .any(|f| type_ref_mentions_owned_region(&f.ty))
+        })
+        || module.columns.iter().any(|c| {
+            c.columns
+                .iter()
+                .any(|col| type_ref_mentions_owned_region(&col.ty))
+        })
+        || module.interfaces.iter().any(|i| {
+            i.methods.iter().any(|m| {
+                type_ref_mentions_owned_region(&m.ret_ty)
+                    || m.params
+                        .iter()
+                        .any(|p| type_ref_mentions_owned_region(&p.ty))
+            })
+        })
+        || module.regions.iter().any(|r| {
+            r.members.iter().any(|m| match m {
+                RegionMember::Column(col) => type_ref_mentions_owned_region(&col.ty),
+                RegionMember::Include { .. } => false,
+            }) || r.cases.iter().any(|c| {
+                c.members.iter().any(|m| match m {
+                    RegionMember::Column(col) => type_ref_mentions_owned_region(&col.ty),
+                    RegionMember::Include { .. } => false,
+                })
+            })
+        })
+        || module.implements.iter().any(|imp| {
+            imp.methods.iter().any(|m| {
+                type_ref_mentions_owned_region(&m.ret_ty)
+                    || m.params
+                        .iter()
+                        .any(|p| type_ref_mentions_owned_region(&p.ty))
+            })
+        })
+        || module.functions.iter().any(|f| {
+            type_ref_mentions_owned_region(&f.ret_ty)
+                || f.params
+                    .iter()
+                    .any(|p| type_ref_mentions_owned_region(&p.ty))
+        })
+        || module.pipelines.iter().any(|p| {
+            p.params
+                .iter()
+                .any(|pa| type_ref_mentions_owned_region(&pa.ty))
+        })
 }
 
 /// Monomorphizes all reachable generic `struct`, `region`, and `fn` instantiations
@@ -98,6 +188,7 @@ struct Monomorphizer<'a> {
     struct_insts: BTreeMap<(String, Vec<MonoArg>), String>,
     region_insts: BTreeMap<(String, Vec<MonoArg>), String>,
     fn_insts: BTreeMap<(String, Vec<MonoArg>), String>,
+    owned_region_insts: BTreeSet<String>,
     /// `mangled_name -> (base_name, args)` for bidirectional call type-arg inference.
     mangled_origins: BTreeMap<String, (String, Vec<MonoArg>)>,
     emitted_structs: Vec<StructDecl>,
@@ -200,6 +291,7 @@ impl<'a> Monomorphizer<'a> {
             struct_insts: BTreeMap::new(),
             region_insts: BTreeMap::new(),
             fn_insts: BTreeMap::new(),
+            owned_region_insts: BTreeSet::new(),
             mangled_origins: BTreeMap::new(),
             emitted_structs: Vec::new(),
             emitted_regions: Vec::new(),
@@ -339,6 +431,13 @@ impl<'a> Monomorphizer<'a> {
                     depth,
                     span,
                 } => self.instantiate_fn(&name, &args, depth, span),
+                WorkItem::OwnedRegion {
+                    schema,
+                    cap,
+                    mangled,
+                    depth,
+                    span,
+                } => self.instantiate_owned_region(&schema, cap, &mangled, depth, span),
             }
         }
 
@@ -463,6 +562,278 @@ impl<'a> Monomorphizer<'a> {
         let rewritten = self.rewrite_fn_decl(&template, mangled.clone(), &env);
         self.fn_ret_map.insert(mangled, rewritten.ret_ty.clone());
         self.emitted_fns.push(rewritten);
+    }
+
+    fn request_owned_region(
+        &mut self,
+        schema_raw: &str,
+        opt_cap_raw: Option<&str>,
+        env: &SubstEnv,
+        span: Span,
+    ) -> String {
+        let parsed_schema = parse_type_ref_str(schema_raw, span);
+        let rewritten_schema = self.rewrite_type(&parsed_schema, env);
+        let schema = rewritten_schema.name.clone();
+
+        let is_columns_schema = self.src.columns.iter().any(|c| c.name == schema);
+        let is_region_schema = self
+            .src
+            .regions
+            .iter()
+            .any(|r| r.name == schema && r.generic_params.is_empty())
+            || self.region_cols_map.contains_key(&schema)
+            || self.mangled_origins.contains_key(&schema);
+
+        if !is_columns_schema && !is_region_schema {
+            self.diags.error(
+                "DK-E301",
+                "generics",
+                format!("unknown `columns` schema or `region` `{schema}` in `OwnedRegion`"),
+                span,
+            );
+            return format!("OwnedRegion__{schema}");
+        }
+
+        if let Some(cap_raw) = opt_cap_raw {
+            let trimmed = cap_raw.trim();
+            let (cap_u32, cap_mangle) = match self.eval_const_arg(trimmed, env) {
+                Some(val) => match u32::try_from(val) {
+                    Ok(n) if n > 0 => (n, n.to_string()),
+                    _ => {
+                        self.diags.error(
+                            "DK-E303",
+                            "generics",
+                            format!(
+                                "`OwnedRegion<{schema}, {trimmed}>` capacity must be a positive `u32`, found `{val}`"
+                            ),
+                            span,
+                        );
+                        (1, sanitize_type_for_mangle(trimmed))
+                    }
+                },
+                None => {
+                    self.diags.error(
+                        "DK-E303",
+                        "generics",
+                        format!(
+                            "`OwnedRegion<{schema}, {trimmed}>` capacity must be a positive compile-time integer constant, found `{trimmed}`"
+                        ),
+                        span,
+                    );
+                    (1, sanitize_type_for_mangle(trimmed))
+                }
+            };
+            let mangled = format!("OwnedRegion__{schema}__{cap_mangle}");
+            if self.owned_region_insts.insert(mangled.clone()) {
+                if !self.check_mono_limits(&mangled, env.depth, span) {
+                    return mangled;
+                }
+                self.mangled_origins.insert(
+                    mangled.clone(),
+                    (
+                        "OwnedRegion".to_string(),
+                        vec![
+                            MonoArg::Type(schema.clone()),
+                            MonoArg::Const(i128::from(cap_u32)),
+                        ],
+                    ),
+                );
+                self.queue.push_back(WorkItem::OwnedRegion {
+                    schema,
+                    cap: Some(cap_u32),
+                    mangled: mangled.clone(),
+                    depth: env.depth + 1,
+                    span,
+                });
+            }
+            mangled
+        } else {
+            if !is_region_schema {
+                self.diags.error(
+                    "DK-E304",
+                    "generics",
+                    format!(
+                        "`OwnedRegion<{schema}>` requires a capacity argument for `columns` schema `{schema}` (use `OwnedRegion<{schema}, Cap>`)"
+                    ),
+                    span,
+                );
+                return format!("OwnedRegion__{schema}");
+            }
+            let mangled = format!("OwnedRegion__{schema}");
+            if self.owned_region_insts.insert(mangled.clone()) {
+                if !self.check_mono_limits(&mangled, env.depth, span) {
+                    return mangled;
+                }
+                self.mangled_origins.insert(
+                    mangled.clone(),
+                    (
+                        "OwnedRegion".to_string(),
+                        vec![MonoArg::Type(schema.clone())],
+                    ),
+                );
+                self.queue.push_back(WorkItem::OwnedRegion {
+                    schema,
+                    cap: None,
+                    mangled: mangled.clone(),
+                    depth: env.depth + 1,
+                    span,
+                });
+            }
+            mangled
+        }
+    }
+
+    fn expand_owned_region_members(
+        &mut self,
+        members: &[RegionMember],
+        self_env: &SubstEnv,
+    ) -> Vec<RegionMember> {
+        let mut out = Vec::new();
+        for member in members {
+            match member {
+                RegionMember::Column(col) => {
+                    out.push(RegionMember::Column(ColumnDecl {
+                        attrs: col.attrs.clone(),
+                        ty: self.rewrite_type(&col.ty, self_env),
+                        name: col.name.clone(),
+                        span: col.span,
+                    }));
+                }
+                RegionMember::Include { schema, span } => {
+                    if let Some(cols_decl) =
+                        self.src.columns.iter().find(|c| c.name == *schema).cloned()
+                    {
+                        for col in &cols_decl.columns {
+                            out.push(RegionMember::Column(ColumnDecl {
+                                attrs: col.attrs.clone(),
+                                ty: self.rewrite_type(&col.ty, self_env),
+                                name: col.name.clone(),
+                                span: col.span,
+                            }));
+                        }
+                    } else {
+                        out.push(RegionMember::Include {
+                            schema: schema.clone(),
+                            span: *span,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn instantiate_owned_region(
+        &mut self,
+        schema: &str,
+        cap: Option<u32>,
+        mangled: &str,
+        depth: usize,
+        span: Span,
+    ) {
+        let mut self_env = SubstEnv {
+            depth,
+            ..SubstEnv::default()
+        };
+        self_env.types.insert(
+            "Self".to_string(),
+            TypeRef {
+                name: mangled.to_string(),
+                unit: None,
+                optional: false,
+                refinement: None,
+                error_ty: None,
+                span,
+            },
+        );
+        let island_attrs = vec![Attr {
+            name: "OwnedIsland".to_string(),
+            args: Vec::new(),
+            span,
+        }];
+
+        let synthesized =
+            if let Some(cols_decl) = self.src.columns.iter().find(|c| c.name == schema).cloned() {
+                let members: Vec<RegionMember> = cols_decl
+                    .columns
+                    .iter()
+                    .map(|col| {
+                        RegionMember::Column(ColumnDecl {
+                            attrs: col.attrs.clone(),
+                            ty: self.rewrite_type(&col.ty, &self_env),
+                            name: col.name.clone(),
+                            span: col.span,
+                        })
+                    })
+                    .collect();
+                RegionDecl {
+                    attrs: island_attrs,
+                    is_pub: cols_decl.is_pub,
+                    is_variant: false,
+                    name: mangled.to_string(),
+                    generic_params: Vec::new(),
+                    capacity: cap.unwrap_or(1),
+                    capacity_const: None,
+                    members,
+                    cases: Vec::new(),
+                    span: cols_decl.span,
+                }
+            } else if let Some(src_reg) = self
+                .src
+                .regions
+                .iter()
+                .find(|r| r.name == schema && r.generic_params.is_empty())
+                .or_else(|| self.emitted_regions.iter().find(|r| r.name == schema))
+                .or_else(|| self.out.regions.iter().find(|r| r.name == schema))
+                .cloned()
+            {
+                let (capacity, capacity_const) = if let Some(c) = cap {
+                    (c, None)
+                } else if let Some(n) = src_reg
+                    .capacity_const
+                    .as_ref()
+                    .and_then(|cname| self.const_ints.get(cname))
+                    .and_then(|&val| u32::try_from(val).ok())
+                    .filter(|&n| n > 0)
+                {
+                    (n, None)
+                } else {
+                    (src_reg.capacity, src_reg.capacity_const.clone())
+                };
+                let members = self.expand_owned_region_members(&src_reg.members, &self_env);
+                let cases = src_reg
+                    .cases
+                    .iter()
+                    .map(|c| VariantCaseDecl {
+                        name: c.name.clone(),
+                        members: self.expand_owned_region_members(&c.members, &self_env),
+                        span: c.span,
+                    })
+                    .collect();
+                RegionDecl {
+                    attrs: island_attrs,
+                    is_pub: src_reg.is_pub,
+                    is_variant: src_reg.is_variant,
+                    name: mangled.to_string(),
+                    generic_params: Vec::new(),
+                    capacity,
+                    capacity_const,
+                    members,
+                    cases,
+                    span: src_reg.span,
+                }
+            } else {
+                return;
+            };
+
+        let mut cols = BTreeMap::new();
+        for m in &synthesized.members {
+            if let RegionMember::Column(c) = m {
+                cols.insert(c.name.clone(), c.ty.clone());
+            }
+        }
+        self.region_cols_map.insert(mangled.to_string(), cols);
+        self.emitted_regions.push(synthesized);
     }
 
     fn rewrite_region_decl(
@@ -772,6 +1143,49 @@ impl<'a> Monomorphizer<'a> {
                     span: ty.span,
                 };
             }
+        }
+
+        // Handle `OwnedRegion<Schema, Cap>` and `OwnedRegion<Region>` synthesis
+        if ty.name == "OwnedRegion" {
+            if let Some((schema_raw, opt_cap_raw)) = ty.split_owned_region() {
+                let mangled = self.request_owned_region(schema_raw, opt_cap_raw, env, ty.span);
+                return TypeRef {
+                    name: mangled,
+                    unit: None,
+                    optional: ty.optional,
+                    refinement: substituted_refinement,
+                    error_ty,
+                    span: ty.span,
+                };
+            }
+            self.diags.error(
+                "DK-E304",
+                "generics",
+                "`OwnedRegion` requires `<Schema, Cap>` or `<Region>` type arguments".to_string(),
+                ty.span,
+            );
+            return TypeRef {
+                name: ty.name.clone(),
+                unit: ty.unit.clone(),
+                optional: ty.optional,
+                refinement: substituted_refinement,
+                error_ty,
+                span: ty.span,
+            };
+        }
+
+        // Handle `Span<T>` / `ReadOnlySpan<T>` element type rewriting
+        if let Some((_, elem_raw)) = ty.split_span_elem() {
+            let elem_ty = parse_type_ref_str(elem_raw, ty.span);
+            let rewritten_elem = self.rewrite_type(&elem_ty, env).format_dekker();
+            return TypeRef {
+                name: ty.name.clone(),
+                unit: Some(rewritten_elem),
+                optional: ty.optional,
+                refinement: substituted_refinement,
+                error_ty,
+                span: ty.span,
+            };
         }
 
         // Handle Id<Region<...>> / ProvenId<Region<...>> / OwnedId<Region<...>[, Proto.State]> / SliceRange<Region<...>>
@@ -1323,6 +1737,7 @@ impl<'a> Monomorphizer<'a> {
             }
             Expr::Try(inner) => Expr::Try(self.rewrite_expr(inner, env)),
             Expr::Ref(inner) => Expr::Ref(self.rewrite_expr(inner, env)),
+            Expr::Move(inner) => Expr::Move(self.rewrite_expr(inner, env)),
             Expr::OutVar(sym) => {
                 env.shadowed
                     .insert(self.src.arena.text.resolve(sym).to_string());
@@ -1413,6 +1828,26 @@ impl<'a> Monomorphizer<'a> {
         env: &SubstEnv,
         span: Span,
     ) -> String {
+        if name == "OwnedRegion" {
+            return match raw_args {
+                [schema_raw] => self.request_owned_region(schema_raw, None, env, span),
+                [schema_raw, cap_raw] => {
+                    self.request_owned_region(schema_raw, Some(cap_raw), env, span)
+                }
+                _ => {
+                    self.diags.error(
+                        "DK-E304",
+                        "generics",
+                        format!(
+                            "`OwnedRegion` expects 1 or 2 generic arguments (`OwnedRegion<Schema, Cap>` or `OwnedRegion<Region>`), found {}",
+                            raw_args.len()
+                        ),
+                        span,
+                    );
+                    name.to_string()
+                }
+            };
+        }
         if let Some(&r_idx) = self.generic_regions.get(name) {
             let params = self.src.regions[r_idx].generic_params.clone();
             if let Some(resolved) =
@@ -1556,10 +1991,10 @@ impl<'a> Monomorphizer<'a> {
             self.unify_pattern_type(pe, ae, params, bound_types, bound_consts, span);
         }
 
-        // Match `Id<Ring<T, N>>` / `ProvenId<Ring<T, N>>` against `Id<Ring__u32__16>` (and `OwnedId<Ring<T, N>, Proto.S>`)
+        // Match `Id<Ring<T, N>>` / `ProvenId<Ring<T, N>>` / `Span<T>` / `ReadOnlySpan<T>` against concrete types
         if matches!(
             pattern.name.as_str(),
-            "Id" | "ProvenId" | "OwnedId" | "SliceRange"
+            "Id" | "ProvenId" | "OwnedId" | "SliceRange" | "Span" | "ReadOnlySpan"
         ) && pattern.name == actual.name
         {
             if let (Some((pr, _, _)), Some((ar, _, _))) = (
@@ -1676,7 +2111,7 @@ impl<'a> Monomorphizer<'a> {
                 }
                 None
             }
-            Expr::Grouped(inner) => self.infer_out_expr_type(*inner, env),
+            Expr::Grouped(inner) | Expr::Move(inner) => self.infer_out_expr_type(*inner, env),
             Expr::StructLit {
                 ty_name: Some(sym), ..
             } => Some(simple(self.out.arena.text.resolve(*sym))),
@@ -1735,6 +2170,30 @@ impl<'a> Monomorphizer<'a> {
                             if let Some(rty) = env.locals.get(bname) {
                                 return Some(TypeRef {
                                     name: "Id".to_string(),
+                                    unit: Some(rty.name.clone()),
+                                    optional: true,
+                                    refinement: None,
+                                    error_ty: None,
+                                    span,
+                                });
+                            }
+                        }
+                        if method == "AcquireOwned" {
+                            if let Some(rty) = env.locals.get(bname) {
+                                return Some(TypeRef {
+                                    name: "OwnedId".to_string(),
+                                    unit: Some(rty.name.clone()),
+                                    optional: false,
+                                    refinement: None,
+                                    error_ty: None,
+                                    span,
+                                });
+                            }
+                        }
+                        if method == "TryAcquireOwned" {
+                            if let Some(rty) = env.locals.get(bname) {
+                                return Some(TypeRef {
+                                    name: "OwnedId".to_string(),
                                     unit: Some(rty.name.clone()),
                                     optional: true,
                                     refinement: None,
@@ -2222,5 +2681,97 @@ void Main() {
             .functions
             .iter()
             .any(|f| f.name == "Identity__Id_Ring__u32__8_Opt"));
+    }
+
+    #[test]
+    fn monomorphizes_owned_region_cyclic_island_and_region_wrapper() {
+        let src = r#"namespace Test.MonoOwnedRegion;
+
+const u32 IslandCap = 64;
+
+columns NodeCols {
+    u32 Value;
+    Id<Self>? Next;
+}
+
+region TemplateReg[32] {
+    u32 Label;
+    u64 Score;
+}
+
+OwnedRegion<NodeCols, IslandCap> BuildCycle() {
+    var g = OwnedRegion<NodeCols, 64>.Init();
+    var a = g.Spawn();
+    var b = g.Spawn();
+    g[a].Value = 10;
+    g[b].Value = 20;
+    g[a].Next = b;
+    g[b].Next = a;
+    return move g;
+}
+
+u32 ReadNode(in OwnedRegion<NodeCols, 64> g, Id<OwnedRegion<NodeCols, 64>> id) {
+    if (g.TryGet(id, out var e)) {
+        return e.Value;
+    }
+    return 0;
+}
+
+void Main() {
+    using var island = BuildCycle();
+    var root = island.Spawn();
+    island[root].Value = 42;
+    Print(ReadNode(island, root));
+    using var wrapped = OwnedRegion<TemplateReg>.Init();
+    var tid = wrapped.Spawn();
+    wrapped[tid].Label = 9;
+    wrapped[tid].Score = 100;
+    Print(wrapped[tid].Label);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("mono_owned_region.dk")
+        );
+        let mono = dir
+            .mono_module
+            .as_ref()
+            .expect("expected monomorphized module for OwnedRegion");
+        let node_reg = mono
+            .regions
+            .iter()
+            .find(|r| r.name == "OwnedRegion__NodeCols__64")
+            .expect("expected synthesized OwnedRegion__NodeCols__64");
+        assert_eq!(node_reg.capacity, 64);
+        assert!(node_reg.attrs.iter().any(|a| a.name == "OwnedIsland"));
+        assert!(
+            node_reg.members.iter().any(|m| matches!(
+                m,
+                dekker_front::ast::RegionMember::Column(col)
+                    if col.name == "Next"
+                        && col.ty.name == "Id"
+                        && col.ty.unit.as_deref() == Some("OwnedRegion__NodeCols__64")
+                        && col.ty.optional
+            )),
+            "expected cyclic `Id<OwnedRegion__NodeCols__64>? Next` column"
+        );
+        assert!(dir
+            .regions
+            .iter()
+            .any(|r| r.name == "OwnedRegion__NodeCols__64"
+                && r.is_owned_island
+                && r.capacity == 64));
+
+        let wrap_reg = mono
+            .regions
+            .iter()
+            .find(|r| r.name == "OwnedRegion__TemplateReg")
+            .expect("expected synthesized OwnedRegion__TemplateReg");
+        assert_eq!(wrap_reg.capacity, 32);
+        assert!(wrap_reg.attrs.iter().any(|a| a.name == "OwnedIsland"));
     }
 }

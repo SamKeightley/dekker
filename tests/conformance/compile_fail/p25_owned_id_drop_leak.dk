@@ -1,0 +1,12 @@
+// EXPECT_ERROR: DK-E316
+namespace Test.P25OwnedIdDropLeak;
+
+region Jobs[64] {
+    u64 Cost;
+}
+
+void Main() {
+    using var jobs = Jobs.Init();
+    var id = jobs.AcquireOwned();
+    jobs[id].Cost = 42;
+}

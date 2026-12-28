@@ -164,6 +164,7 @@ impl Walker<'_> {
             }
             Expr::Grouped(inner)
             | Expr::Ref(inner)
+            | Expr::Move(inner)
             | Expr::Try(inner)
             | Expr::ErrVal(inner)
             | Expr::Unary { rhs: inner, .. } => self.expr(*inner),
@@ -327,7 +328,9 @@ impl Walker<'_> {
         match arena.expr(id) {
             Expr::BoolLit(_) => 1,
             Expr::IntLit(_) | Expr::FloatLit(_) | Expr::CharLit(..) => 8,
-            Expr::Grouped(inner) | Expr::Ref(inner) => self.inferred_size(*inner),
+            Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+                self.inferred_size(*inner)
+            }
             Expr::StructLit { ty_name, .. } => {
                 let name = ty_name
                     .map(|s| arena.text.resolve(s))
@@ -779,6 +782,7 @@ fn scan_expr_for_non_promoted_inits(
         | Expr::NumericConversion { receiver: base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::Try(base)
         | Expr::ErrVal(base)
         | Expr::OkVal(Some(base))

@@ -290,7 +290,7 @@ fn collect_self_bounds(
     hi: &mut i128,
 ) {
     match arena.expr(id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
             collect_self_bounds(*inner, arena, dir, type_lo, type_hi, lo, hi);
         }
         Expr::Binary {
@@ -393,7 +393,7 @@ fn const_int_value(id: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128
 
 /// Unwraps `Expr::Grouped` and `Expr::Ref` layers around an expression.
 pub(crate) fn unwrap_grouped(mut id: ExprId, arena: &AstArena) -> ExprId {
-    while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(id) {
+    while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) = arena.expr(id) {
         id = *inner;
     }
     id
@@ -1009,7 +1009,7 @@ pub(crate) fn lower_bool_expr(
     vars_out: &mut BTreeSet<String>,
 ) -> Option<String> {
     match arena.expr(id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => lower_bool_expr(
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => lower_bool_expr(
             *inner,
             arena,
             dir,
@@ -1159,7 +1159,7 @@ pub(crate) fn lower_int_expr(
         return Some(smt_integer(n));
     }
     match arena.expr(id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
             lower_int_expr(*inner, arena, dir, subst, var_scalar_types, vars_out)
         }
         Expr::CharLit(b, _) => Some(smt_integer(i128::from(*b))),

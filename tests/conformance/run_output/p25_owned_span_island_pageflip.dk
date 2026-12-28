@@ -1,0 +1,151 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 42\n99\n0\n5\n143\n2\n65\n2\n40\n300\n2\n2\n33\n2\n1\n
+namespace Test.P25OwnedSpanIslandPageFlip;
+
+columns NodeCols {
+    u64 Label;
+    Id<Self>? Next;
+}
+
+region Jobs[64] {
+    u64 Cost;
+}
+
+[Monotonic]
+region Vals[64] {
+    u32 N;
+}
+
+[PageFlip]
+region DmaSlab[64] {
+    u64 Word;
+}
+
+void FinishJob(Jobs jobs, move OwnedId<Jobs> h) {
+    Print(jobs[h].Cost);
+    jobs.Release(move h);
+}
+
+u32 SumBytes(ReadOnlySpan<u8> sp) {
+    u32 total = 0;
+    for (var i in 0..sp.Len) {
+        total = total +% sp[i].ProvenTo<u32>();
+    }
+    return total;
+}
+
+OwnedRegion<NodeCols, 64> BuildCycle() {
+    var island = OwnedRegion<NodeCols, 64>.Init();
+    var a = island.Spawn();
+    var b = island.Spawn();
+    island[a].Label = 100;
+    island[b].Label = 200;
+    island[a].Next = b;
+    island[b].Next = a;
+    return move island;
+}
+
+u64 ConsumeIsland(move OwnedRegion<NodeCols, 64> island) {
+    u64 total = 0;
+    foreach (var n in island) {
+        total = total +% n.Label;
+    }
+    island.Drop();
+    return total;
+}
+
+void Main() {
+    // a. Affine OwnedId<R> (`R006`)
+    using var jobs = Jobs.Init();
+    var j1 = jobs.AcquireOwned();
+    jobs[j1].Cost = 42;
+    var j2 = move j1;
+    FinishJob(jobs, move j2);
+
+    if (jobs.TryAcquireOwned() is some var j3) {
+        jobs[j3].Cost = 99;
+        Print(jobs[j3].Cost);
+        jobs.Release(move j3);
+    } else {
+        Assert(false);
+    }
+    Assert(jobs.LiveCount == 0);
+    Print(jobs.LiveCount);
+
+    // b. First-class Span<T> / ReadOnlySpan<T> (`R008`, Law 4)
+    using var arena = Arena.Scratch(128);
+    arena.Append("HELLO");
+    var bytes = arena.AsBytes();
+    Assert(bytes.Len == 5);
+    Print(bytes.Len);
+    bytes[0] = 'J';
+    var sub = bytes.Slice(0, 2);
+    u32 subSum = SumBytes(sub);
+    Assert(subSum == 143);
+    Print(subSum);
+
+    var lit = "AB".AsBytes();
+    Assert(lit.Len == 2);
+    Assert(lit[0] == 65);
+    Print(lit.Len);
+    Print(lit[0]);
+
+    using var vals = Vals.Init();
+    var v0 = vals.Spawn();
+    vals[v0].N = 10;
+    var v1 = vals.Spawn();
+    vals[v1].N = 25;
+    var colSp = vals.ColumnSpan(N);
+    colSp[1] = 30;
+    Assert(colSp.Len == 2);
+    Assert(colSp[0] + colSp[1] == 40);
+    Print(colSp.Len);
+    Print(colSp[0] + colSp[1]);
+
+    // c. Affine OwnedRegion<Schema, Cap> cyclic sub-graph island (`M11`)
+    var island = BuildCycle();
+    u64 islandSum = ConsumeIsland(move island);
+    Assert(islandSum == 300);
+    Print(islandSum);
+
+    using var scopedIsland = BuildCycle();
+    Assert(scopedIsland.LiveCount == 2);
+    Print(scopedIsland.LiveCount);
+
+    // d. [PageFlip] zero-copy ownership transfer (`M17`)
+    using var src = DmaSlab.Init();
+    var s0 = src.Spawn();
+    src[s0].Word = 11;
+    var s1 = src.Spawn();
+    src[s1].Word = 22;
+
+    using var dst = DmaSlab.Init();
+    var d0 = dst.Spawn();
+    dst[d0].Word = 99;
+
+    dst.PageFlip(move src);
+    Assert(dst.LiveCount == 2);
+    Print(dst.LiveCount);
+    u64 dstSum = 0;
+    foreach (var row in dst) {
+        dstSum = dstSum +% row.Word;
+    }
+    Assert(dstSum == 33);
+    Print(dstSum);
+
+    using var a = DmaSlab.Init();
+    var a0 = a.Spawn();
+    a[a0].Word = 7;
+
+    using var b = DmaSlab.Init();
+    var b0 = b.Spawn();
+    b[b0].Word = 3;
+    var b1 = b.Spawn();
+    b[b1].Word = 4;
+
+    a.PageFlipSwap(ref b);
+    Assert(a.LiveCount == 2);
+    Assert(b.LiveCount == 1);
+    Print(a.LiveCount);
+    Print(b.LiveCount);
+}

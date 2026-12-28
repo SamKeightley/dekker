@@ -92,6 +92,20 @@ fn sanitize_stem(name: &str) -> String {
 }
 
 fn main() {
+    let builder = std::thread::Builder::new()
+        .name("dekker0".to_string())
+        .stack_size(16 * 1024 * 1024);
+    match builder.spawn(run_cli) {
+        Ok(handle) => {
+            if let Err(payload) = handle.join() {
+                std::panic::resume_unwind(payload);
+            }
+        }
+        Err(_) => run_cli(),
+    }
+}
+
+fn run_cli() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
         print_usage();
@@ -227,9 +241,12 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E307" => ("An implementation does not match its interface.", "Callers must be able to rely on every declared method signature.", "interface Resettable { u32 ResetFlags(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { }", "interface Resettable { u32 ResetFlags(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { u32 ResetFlags() { return 0; } }"),
         "DK-E308" => ("The receiver has no such member.", "Field and method accesses must match the receiver's declared shape.", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.Missing = 1; } }", "region R[8] { u32 X; }\nvoid F(R r) { foreach (var e in r) { e.X = 1; } }"),
         "DK-E309" => ("A loop jump is outside a loop.", "break and continue need an enclosing loop target.", "void F() { break; }", "void F() { while (true) { break; } }"),
+        "DK-E311" => ("A `Span<T>` or `ReadOnlySpan<T>` escapes its backing owner's lexical scope.", "Spans are non-escaping stack views (`Law 4`); they cannot be returned, stored in structs/columns/consts, assigned to outer scopes, or used after owner invalidation.", "ReadOnlySpan<u8> Bad(in Arena buf) { return buf.AsReadOnlyBytes(); }", "u32 Good(in Arena buf) { ReadOnlySpan<u8> view = buf.AsReadOnlyBytes(); return view.Len; }"),
         "DK-E312" => ("Physical unit dimensions do not match or are invalid.", "Dimensional exponent algebra checks physical units statically at zero runtime cost.", "unit m;\nunit s;\nf32<m> Bad(f32<m> d, f32<s> t) { return d + t; }", "unit m;\nunit s;\nunit mps = m / s;\nf32<mps> Good(f32<m> d, f32<s> t) { return d / t; }"),
         "DK-E313" => ("A cross-module symbol is private or ambiguous.", "Declarations are module-private by default; mark cross-module exports `pub` and qualify ambiguous imports as `Mod.Symbol`.", "// Demo.Lib\nnamespace Demo.Lib;\nu32 Secret() { return 1; }\n// Demo.App\nnamespace Demo.App;\nusing Demo.Lib;\nvoid Main() { Print(Lib.Secret()); }", "// Demo.Lib\nnamespace Demo.Lib;\npub u32 PublicVal() { return 1; }\n// Demo.App\nnamespace Demo.App;\nusing Demo.Lib;\nvoid Main() { Print(Lib.PublicVal()); }"),
         "DK-E314" => ("A `wire struct` layout, attribute, or codec call is invalid.", "`wire struct` requires `[Endian(Big | Little)]`, zero implicit padding (or `[Packed]`), and strictly pointer-free fixed-width fields.", "wire struct Bad {\n    u8 Tag;\n    u32 Len;\n}", "[Endian(Big), Packed]\nwire struct Good {\n    u8 Tag;\n    u32 Len;\n}"),
+        "DK-E315" => ("An affine handle or region is used after being moved or released.", "Affine `OwnedId<R>`, `OwnedRegion`, and `[PageFlip]` slabs transfer ownership on `move`/`Release`/`PageFlip` and cannot be read or moved again afterward.", "region Items[8] { u64 Value; }\nu64 Bad(Items r) { var id = r.AcquireOwned(); r.Release(move id); return r.Get(id)?.Value ?? 0; }", "region Items[8] { u64 Value; }\nu64 Good(Items r) { var id = r.AcquireOwned(); u64 val = r.Get(id)?.Value ?? 0; r.Release(move id); return val; }"),
+        "DK-E316" => ("An affine handle or region is dropped without being consumed.", "Every `OwnedId<R>` must be released via `r.Release(move id)` or moved, and every `OwnedRegion` must be consumed via `Drop()`, `move`, or `using var` before scope exit.", "region Items[8] { u64 Value; }\nvoid Bad(Items r) { var id = r.AcquireOwned(); }", "region Items[8] { u64 Value; }\nvoid Good(Items r) { var id = r.AcquireOwned(); r.Release(move id); }"),
         "DK-E317" => ("A protocol declaration, state transition, or affine handle lifecycle is invalid.", "Affine typestate protocols statically guarantee every `OwnedId<Region, Proto.State>` follows legal state transitions and is consumed exactly once without leaks.", "protocol Door { [Initial] state Open { on Close -> Closed; } [Terminal] state Closed; }\nregion Doors[4] { u32 Id; }\n[Transition(Door.Close)]\nvoid Shut(Doors d, move OwnedId<Doors, Door.Open> h) { d.Destroy(h); }\nvoid Bad(Doors d) { OwnedId<Doors, Door.Open> h = d.Spawn(); }", "protocol Door { [Initial] state Open { on Close -> Closed; } [Terminal] state Closed; }\nregion Doors[4] { u32 Id; }\n[Transition(Door.Close)]\nvoid Shut(Doors d, move OwnedId<Doors, Door.Open> h) { d.Destroy(h); }\nvoid Good(Doors d) { OwnedId<Doors, Door.Open> h = d.Spawn(); Shut(d, h); }"),
         "DK-E318" => ("A handle is not statically proven live for direct region indexing.", "Direct indexing `r[id].Col` elides runtime epoch checks, so `id` must be a `ProvenId<R>` or validated in a destroy-free (`S-`-free) scope (or on a `[Monotonic]` region).", "region Items[8] { u64 Value; }\nu64 Read(in Items items, Id<Items> id) { return items[id].Value; }", "region Items[8] { u64 Value; }\nu64 Read(in Items items, Id<Items> id) { with (var e = items.Get(id)) { return e.Value; } return 0; }"),
         "DK-E319" => ("A `[Frame]` handle escapes its frame lifetime or `[Frame]` is misused.", "`[Frame]` slabs reset all slots in one instruction on `FlipFrame()`, so handles cannot outlive `FlipFrame()`, be stored in structs or non-frame columns, or combine with `Destroy`/`[Monotonic]`.", "[Frame]\nregion Scratch[64] { u64 Value; }\nu64 Bad(Scratch s) { var h = s.Spawn(); s.FlipFrame(); return s.Get(h)?.Value ?? 0; }", "[Frame]\nregion Scratch[64] { u64 Value; }\nu64 Compute(Scratch s) { var h = s.Spawn(); with (var e = s.Get(h)) { e.Value = 7; } u64 v = s.Get(h)?.Value ?? 0; s.FlipFrame(); return v; }"),
@@ -1387,6 +1404,7 @@ fn collect_expr_names_and_refs(
         }
         Expr::Grouped(inner)
         | Expr::Ref(inner)
+        | Expr::Move(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -3160,12 +3178,12 @@ pipeline Tick(Items items) {
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E230", "DK-E231", "DK-E301", "DK-E302",
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
-                "DK-E312", "DK-E313", "DK-E314", "DK-E317", "DK-E318", "DK-E319", "DK-E320",
-                "DK-E501", "DK-E503", "DK-E701", "DK-E702", "DK-E703", "DK-E704", "DK-E705",
-                "DK-E706", "DK-E707", "DK-E709", "DK-E710", "DK-E711", "DK-E712", "DK-E713",
-                "DK-E714", "DK-E910", "DK-E911", "DK-P001", "DK-T001", "DK-T002", "DK-T003",
-                "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010",
-                "DK-T011",
+                "DK-E311", "DK-E312", "DK-E313", "DK-E314", "DK-E315", "DK-E316", "DK-E317",
+                "DK-E318", "DK-E319", "DK-E320", "DK-E501", "DK-E503", "DK-E701", "DK-E702",
+                "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707", "DK-E709", "DK-E710",
+                "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911", "DK-P001",
+                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
+                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3188,10 +3206,11 @@ pipeline Tick(Items items) {
                 "DK-E120", "DK-E121", "DK-E130", "DK-E131", "DK-E132", "DK-E140", "DK-E141",
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
-                "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E312", "DK-E317",
-                "DK-E318", "DK-E319", "DK-E320", "DK-E501", "DK-E503", "DK-E701", "DK-E706",
-                "DK-E707", "DK-E910", "DK-E911", "DK-T001", "DK-T002", "DK-T003", "DK-T004",
-                "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E311", "DK-E312",
+                "DK-E315", "DK-E316", "DK-E317", "DK-E318", "DK-E319", "DK-E320", "DK-E501",
+                "DK-E503", "DK-E701", "DK-E706", "DK-E707", "DK-E910", "DK-E911", "DK-T001",
+                "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008",
+                "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {

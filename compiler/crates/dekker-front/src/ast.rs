@@ -278,6 +278,55 @@ impl TypeRef {
         }
         Some((region, proto.trim(), state.trim()))
     }
+
+    /// If this `TypeRef` is an affine `OwnedRegion<Schema, Cap>` (or `OwnedRegion<Schema>`),
+    /// returns `(schema_or_region, optional_cap_expr)`.
+    pub fn split_owned_region(&self) -> Option<(&str, Option<&str>)> {
+        if self.name != "OwnedRegion" {
+            return None;
+        }
+        let inner = self.unit.as_deref()?.trim();
+        if inner.is_empty() {
+            return None;
+        }
+        let mut depth = 0u32;
+        let mut comma_idx = None;
+        for (i, ch) in inner.char_indices() {
+            match ch {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    comma_idx = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(idx) = comma_idx {
+            let schema = inner[..idx].trim();
+            let cap = inner[idx + 1..].trim();
+            if schema.is_empty() || cap.is_empty() {
+                return None;
+            }
+            Some((schema, Some(cap)))
+        } else {
+            Some((inner, None))
+        }
+    }
+
+    /// If this `TypeRef` is `Span<T>` or `ReadOnlySpan<T>`, returns `(is_readonly, elem_type_text)`.
+    pub fn split_span_elem(&self) -> Option<(bool, &str)> {
+        let readonly = match self.name.as_str() {
+            "Span" => false,
+            "ReadOnlySpan" => true,
+            _ => return None,
+        };
+        let elem = self.unit.as_deref()?.trim();
+        if elem.is_empty() {
+            return None;
+        }
+        Some((readonly, elem))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -772,6 +821,7 @@ pub enum Expr {
     Try(ExprId),
     OutVar(SymId),
     Ref(ExprId),
+    Move(ExprId),
     IsPattern {
         scrutinee: ExprId,
         kind: PatternKind,
@@ -993,6 +1043,7 @@ pub fn format_expr_canonical(arena: &AstArena, id: ExprId) -> String {
         Expr::Try(inner) => format!("{}?", format_expr_canonical(arena, *inner)),
         Expr::OutVar(sym) => format!("out var {}", arena.text.resolve(*sym)),
         Expr::Ref(inner) => format!("ref {}", format_expr_canonical(arena, *inner)),
+        Expr::Move(inner) => format!("move {}", format_expr_canonical(arena, *inner)),
         Expr::OkVal(Some(e)) => format!("ok {}", format_expr_canonical(arena, *e)),
         Expr::OkVal(None) => "ok".to_string(),
         Expr::ErrVal(e) => format!("err {}", format_expr_canonical(arena, *e)),

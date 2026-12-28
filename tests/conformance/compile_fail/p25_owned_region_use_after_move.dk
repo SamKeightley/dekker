@@ -1,0 +1,16 @@
+// EXPECT_ERROR: DK-E315
+namespace Test.P25OwnedRegionUseAfterMove;
+
+columns NodeCols {
+    u64 Label;
+    Id<Self>? Next;
+}
+
+void Main() {
+    var island = OwnedRegion<NodeCols, 64>.Init();
+    var a = island.Spawn();
+    island[a].Label = 10;
+    var moved = move island;
+    Print(island.LiveCount);
+    moved.Drop();
+}
