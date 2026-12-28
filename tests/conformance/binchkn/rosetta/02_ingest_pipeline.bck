@@ -1,0 +1,19 @@
+@profile(systems)
+module telemetry.ingest exports [AppErr, ingest_batch]
+
+variant AppErr {
+    Expired
+    NetFailed
+    StoreFailed
+}
+
+fn ingest_batch(primary_key : Text, backup_key : Text, deadline : i64[ms]) -> u64 ! AppErr using [Net, Store, Clock]
+require deadline > 0[ms]
+{
+    let budget := deadline - Clock.now_mono()
+    must budget > 0[ms] else fail Expired
+    let frame := Net.recv_bounded(@max_bytes 65536, @timeout budget)?
+    let seq_a := Store.append_batch(@key primary_key, @payload frame)?
+    let seq_b := Store.append_batch(@key backup_key, @payload frame)?
+    return seq_a + seq_b
+}

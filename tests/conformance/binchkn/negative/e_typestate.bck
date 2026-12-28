@@ -1,0 +1,16 @@
+@profile(systems)
+module neg.typestate exports [EscrowState, Escrow, fund, bad]
+
+state EscrowState { Created | Funded | Released }
+
+schema Escrow {
+    id : u64
+}
+
+fn fund(e : iso Escrow@Created) -> iso Escrow@Funded {
+    return e@Funded()
+}
+
+fn bad(e : iso Escrow@Funded) -> iso Escrow@Funded {
+    return fund(e)
+}

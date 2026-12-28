@@ -31,6 +31,7 @@ Stage 1: dekker1 (native .dk self-hosting compiler)
 - **M2 (`dekker1` Stage 1 Self-Hosting) — Partial:** Bit-exact 3-stage C23 fixpoint (`dekker2.c == dekker3.c`) passes in CI, while 31 differential parity gaps remain tracked in [`tests/conformance/xfail_dekker1.txt`](../tests/conformance/xfail_dekker1.txt).
 - **M3 (Tier 1 Direct x86-64 Backend) — Partial:** [`dekker1/src/x64.dk`](../dekker1/src/x64.dk) emits standalone Windows PE32+ and Linux ELF64 executables for a small integer demo subset and fails closed outside it. **Tier 2 C23 is the real backend.**
 - **M4 (`v1.0.0` Native Self-Compile) — Blocked:** Waiting on full SMT solver, parallel runtime, `dekker1` parity, and Tier 1 self-compile of `dekker1`. See [`docs/ROADMAP.md`](./ROADMAP.md).
+- **Binchkn Unification (`U0`–`U6`, [ADR 0002](./decisions/0002-unify-binchkn-into-dekker.md)) — Foundation (`U0`) Only:** Phase `U0` establishes the unification ADR, unified roadmap, reference archive ([`docs/research/binchkn/README.md`](./research/binchkn/README.md)), and `DK-E328` (`E_LINK_FORGE`) unforgeable handle closure. Phases `U1`–`U6` (dual `.bck` `LL(1)` frontend, 16-byte `BCAST` RVSDG tier, Size-Class Polymorphism, 3-layer `secret`, 5-Ring `Std`, etc.) remain **planned/unimplemented**.
 
 ## Components & Boundaries
 
@@ -69,8 +70,12 @@ Dekker has no runtime databases, network services, or third-party package regist
 - [Operational Semantics & Soundness](./architecture/03-operational-semantics-and-soundness.md) — formal typing, effect, and fail-closed verification semantics.
 - [Dekker v0.1 Language Specification](./dekker-v0.1-spec.md) — full Core and post-v1.0 Domain Extension Profile grammar and rules.
 - [Implementation Roadmap](./ROADMAP.md) — Core self-hosting bar vs. Domain Extension Profiles and milestone exit gates.
+- [Binchkn Research Archive](./research/binchkn/README.md) — Archived `Freeze 0.1` specification and v2.9 monograph folded into Dekker via [ADR 0002](./decisions/0002-unify-binchkn-into-dekker.md) (`U1`–`U6` planned).
 - [Assurance Ledger](./assurance-ledger.md) — threat model, attack-surface coverage matrix, accepted risks, and audit sign-off log.
 
 ## Decision History
 
-Significant architectural, language-semantic, ABI, and tooling choices are recorded as ADRs under [`docs/decisions/`](./decisions/0000-template.md).
+Significant architectural, language-semantic, ABI, and tooling choices are recorded as ADRs under [`docs/decisions/`](./decisions/0000-template.md):
+
+- [ADR 0001 — SHA-1 Repository Rebuild & Interlinked Baseline](./decisions/0001-sha1-history-rebuild-and-interlinked-baseline.md)
+- [ADR 0002 — Unify Binchkn into Dekker](./decisions/0002-unify-binchkn-into-dekker.md)
