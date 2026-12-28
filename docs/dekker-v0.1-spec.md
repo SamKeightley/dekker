@@ -71,8 +71,8 @@ PolicyItem       ::= Ident "=" Expr ;
 UsingDecl        ::= "using" QualIdent ("as" Ident)? ";" ;
 
 TopDecl          ::= UnitDecl | EnumDecl | StructDecl | WireStructDecl
-                   | ColumnsDecl | InterfaceDecl | RegionDecl | VariantRegionDecl
-                   | ImplementDecl | FnDecl | PipelineDecl | ClaimDecl ;
+                   | ColumnsDecl | InterfaceDecl | PhaseDecl | RegionDecl | VariantRegionDecl
+                   | ImplementDecl | FnDecl | PipelineDecl | MigrateDecl | ClaimDecl ;
 
 UnitDecl         ::= "unit" Ident ("=" UnitExpr)? ";" ;
 EnumDecl         ::= AttrList? "enum" Ident (":" PrimInt)? "{" EnumVar ("," EnumVar)* ","? "}" ;
@@ -87,8 +87,9 @@ InterfaceMethod  ::= AttrList? ReturnType Ident TypeParams? "(" ParamList? ")"
                      EffectClause* ContractClause* ";" ;
 ImplementDecl    ::= AttrList? "implement" QualIdent TypeArgs? "for" Type WhereClause? "{" FnDecl+ "}" ;
 
-RegionDecl        ::= AttrList? "region" Ident TypeParams? ("[" Expr "]")? "{" RegionMember+ "}" ;
-VariantRegionDecl ::= AttrList? "variant" "region" Ident TypeParams? "[" Expr "]"
+PhaseDecl        ::= AttrList? "phase" Ident "{" Ident ("->" Ident)* ";"? "}" ;
+RegionDecl        ::= AttrList? "region" Ident TypeParams? ("[" Expr "]")? ("in" Ident "." Ident)? "{" RegionMember+ "}" ;
+VariantRegionDecl ::= AttrList? "variant" "region" Ident TypeParams? "[" Expr "]" ("in" Ident "." Ident)?
                      "{" RegionMember* CaseDecl+ "}" ;
 RegionMember      ::= IncludeDecl | ColumnDecl ;
 IncludeDecl       ::= "include" QualIdent TypeArgs? ";" ;
@@ -108,6 +109,13 @@ EffectClause     ::= ("reads" | "writes" | "mutates_layout") "(" ColumnRefList "
 ContractClause   ::= ("requires" | "ensures" | "invariant") "(" Expr ")" ;
 
 PipelineDecl     ::= AttrList? "pipeline" Ident "(" ParamList? ")" "{" Stmt+ "}" ;
+MigrateDecl      ::= AttrList? "migrate" "region" Ident "->" Ident ContractClause*
+                     "{" (MigrateClause | ContractClause ";"?)+ "}" ;
+MigrateClause    ::= "keep" Ident ";"
+                   | "rename" Ident "->" Ident ";"
+                   | "drop" Ident ";"
+                   | "add" Ident "=" Expr ";"
+                   | "transform" Ident "->" Ident "=" Expr ";" ;
 ClaimDecl        ::= "claim" StringLit "{" VerifyStmt+ "}" ;
 VerifyStmt       ::= "verify" ("static_proof" | "policy") "(" ArgList ")" ";" ;
 
@@ -337,6 +345,16 @@ Every persistent container in Dekker is declared with the single `region` (or `v
 | `[Interned]` | Content-addressed hash-consed immutable SoA slab (`Intern`/`TryIntern`/`Find`, `M14`) |
 | `[AppendDelta]` / `[AppendDelta(Cap)]` | Hardware-`PROT_READ` frozen base slab + bounded multi-column write-delta overlay (`M18`) |
 | `[CascadeFrom(Parent)]` *(Column)* | Declares parent-child foreign-key cascade ownership for `SweepOrphans` and automatic `pipeline` sweeps (`M3`) |
+| `[Mpk]` / `[Mte]` | Intel MPK/PKU `WRPKRU` column write-gating and ARM MTE hardware epoch tagging (`M7`) |
+| `[Scratch]` *(Column)* | Marks transient pipeline columns eligible for SMT-verified disjoint-wave physical page overlay (`M8`) |
+| `[BitPacked]` / `[PackedBits(W)]` / `[AoSoA(16)]` *(Column/Region)* | 1-bit `bool` bitsets, SMT-range-checked `W`-bit integer packing, and 16-lane AoSoA SIMD tiling (`M9`) |
+| `[Compressed]` / `[Compressed(FoR\|Delta)]` *(Column)* | In-RAM 64-element SIMD frame-of-reference / delta columnar compression (`M16`) |
+| `[FuseBits(Group)]` *(Column)* | Packs co-accessed sub-word columns ($\le 64$ bits total) into a shared 64-bit word column (`M24`) |
+| `[CacheColor]` / `[PinL2]` / `[Tcm]` | Prime cache-line column staggering, L2 residency hint, and `[Static]` SRAM/TCM placement (`M20`) |
+| `[Cold]` *(Column)* | Lazy demand residency with `r.AdviseCold(Col)` paging hints (`M21`) |
+| `[SharedMem]` / `[SharedCap]` | Pointer-free cross-process shared-memory regions and column-mask capability delegation (`M10`/`M22`) |
+| `[HardenedGuard]` / `[DeterministicAddr]` | Randomized inter-column VA guard gaps vs deterministic fixed offsets (`M23`) |
+| `[HugePages]` / `[StreamWrite]` *(Region/Fn)* | 2 MiB transparent huge pages (`U7`) and non-temporal `MOVNT`/`STNP` write-only loops (`U1`) |
 | `[Legacy]` | Quarantined flat byte slab (`LegacyRam`) for proof-carrying binary lifting |
 
 #### Axis B — Standard Library Domain Building Blocks (Authored as `region` in `Std`)
@@ -472,6 +490,17 @@ Regions annotated with `[PageFlip]` support $O(1)$ zero-copy backing handoff wit
 | **`[Interned]` (`M14`)** | Content-addressed hash-consed immutable region: `r.Intern(c0, ...) -> Id<R>`, `r.TryIntern(c0, ...) -> Id<R>?`, and `r.Find(c0, ...) -> Id<R>?`. Identical rows deduplicate to the same handle; mutating any column after creation fails closed with `DK-E306`. |
 | **`derived` Columns (`M15`)** | `derived <Type> <Name> = <Expr>;` declares a read-only zero-storage virtual column (0 bytes in RAM and stack/memory budgets) usable in `e.Col`, `r[id].Col`, `foreach`, `query`, and `r.Sum(Col)`. Writes fail with `DK-E306`; dependency cycles fail with `DK-E303`. |
 | **`[AppendDelta]` (`M18`)** | `[AppendDelta]` / `[AppendDelta(Cap)]` pairs a `PROT_READ` frozen base (`r.FreezeBase()`) with a bounded multi-column write overlay (`r.DeltaCount`, `r.DiscardDeltas()`, `r.FlushDeltas() -> u32`). |
+
+### 4.8 Silicon & Layout Memory Engine (`M6`–`M10`, `M16`, `M20`–`M24`, `U1`, `U7`, `F17`)
+
+| Feature | Core API, Verification & Diagnostics |
+|---|---|
+| **Temporal Phases (`M6`)** | `phase Name { S1 -> S2 -> ...; }` + `region R[Cap] in Name.S1 { ... }`. `r.Freeze()` / `r.AdvancePhase()` hardware write-protects the slab (`PROT_READ`); `r.Reclaim()` releases it in $O(1)$. Post-freeze writes, post-reclaim accesses, and illegal cross-phase references fail closed with **`DK-E321`**. |
+| **Hardware Isolation (`M7`, `M23`)** | `[Mpk]` (Intel MPK/PKU `WRPKRU` domain gating) and `[Mte]` (ARM MTE epoch tag hooks) enforce column `WriteMask` and temporal safety in silicon. `[HardenedGuard]` randomizes guard-gap VA layout; `[DeterministicAddr]` fixes offsets (`[HardenedGuard]` under `Deterministic = true` fails with **`DK-E324`**). |
+| **Pipeline Overlay (`M8`)** | `[Scratch]` columns with non-overlapping Kahn `pipeline` wave lifetimes share physical backing pages via `DIR` `overlay_groups` (inspectable via `dekker0 inspect --layout`). |
+| **Packing, Tiling, Compression & Bit-Fusion (`M9`, `M16`, `M24`)** | `[BitPacked]` `bool` bitsets, SMT-checked `[PackedBits(1..64)]` integer widths, `[AoSoA(16)]` tiles, `[Compressed]`/`[Compressed(FoR\|Delta)]` 64-element blocks, and `[FuseBits(Group)]` 64-bit word fusion. Layout violations fail closed with **`DK-E322`**; unguarded out-of-range `[PackedBits(W)]` writes fail `dekker0 prove`. |
+| **Persistent / Shared Regions & Schema Migration (`M10`, `M22`, `F17`)** | Pointer-free `[Persistent]` (`R.OpenPersistent(path)`, `r.Sync()`, `r.Commit()`), `[SharedMem]` (`R.OpenShared(name)`), and `[SharedCap]` slabs carry a deterministic 64-bit `schema_hash_u64` (`DK-E324` on pointer columns or policy conflict). `migrate region Old -> New { keep; rename; drop; add; transform; ensures(...); }` runs via `oldR.MigrateTo(newR)` with exact column-coverage verification (**`DK-E323`**) and SMT conservation proofs. |
+| **Cache Geometry, Cold Tiering & Streaming (`M20`, `M21`, `U1`, `U7`)** | `[CacheColor]` prime cache-line staggering, `[PinL2]` / `[Tcm]` (requires `[Static]`, **`DK-E324`**), `[Cold]` + `r.AdviseCold(Col)`, `[HugePages]` (2 MiB pages), and `[StreamWrite]` non-temporal streaming stores (`MOVNT`/`STNP`) on write-only (`WriteMask \ ReadMask`) dense `foreach` loops. |
 
 ### 4.4 O(1) Allocation & Dual-Path SIMD Iteration
 * **Allocation:** Locates the lowest non-full 64-slot block via hardware `TZCNT` (x86-64) or `RBIT + CLZ` (ARM64) on the 2-level Summary Mask, then claims the lowest zero bit in the Liveness Bitset—naturally compacting active data toward index `0`.
