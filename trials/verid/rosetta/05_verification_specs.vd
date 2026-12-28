@@ -1,0 +1,87 @@
+// Rosetta Program (e): Inline Property-Based (`forall`), Metamorphic (`law`), & Seeded Simulation Specs
+module Rosetta.VerificationSpecs
+
+policy [
+    .deterministic := true,
+    .dynamic_heap := false,
+    .max_stack := 8_192,
+    .forbid := [Net, Fs, Ffi],
+]
+
+import Rosetta.WireParser.{decode_one_zero_copy, encode_telemetry_frame, encode_command_frame}
+import Rosetta.EscrowLedger.{total_funds, create_escrow, fund_escrow, release_escrow, expire_escrow}
+
+unit usd_cents
+unit epoch_ms
+
+law WireTelemetryRoundTrip {
+    forall seq: u32, sensor_id: u32, reading_mv: u32 {
+        let encoded := encode_telemetry_frame(seq, sensor_id, reading_mv)
+        let parsed := decode_one_zero_copy(encoded)
+        match parsed {
+            case ok(frame) -> {
+                assert frame.sequence = seq
+                assert frame.kind = 2
+                assert frame.payload.len = 8
+                assert frame.consumed = 22
+            }
+            case err(_) -> {
+                assert false, "valid encoded frame must never fail closed"
+            }
+        }
+    }
+}
+
+law WireStrictPrefixFailsClosed {
+    forall seq: u32, opcode: u32, cut: u32
+        where cut < 18
+    {
+        let full := encode_command_frame(seq, opcode)
+        let prefix := full[0..cut]
+        let outcome := decode_one_zero_copy(prefix)
+        assert is_err(outcome), "every truncated wire prefix must reject without over-read"
+    }
+}
+
+law WireMetamorphicSingleBitFlipRejected {
+    forall seq: u32, opcode: u32, idx: u32, bit_mask: u8
+        where idx < 18 and bit_mask != 0
+    {
+        let clean := encode_command_frame(seq, opcode)
+        let corrupted := flip_byte_at(clean, idx, bit_mask)
+        assert is_err(decode_one_zero_copy(corrupted))
+    }
+}
+
+law EscrowConservationMetamorphic {
+    forall buyer_init: u64[usd_cents], seller_init: u64[usd_cents], amount: u64[usd_cents]
+        where amount > 0[usd_cents]
+            and amount <= buyer_init
+            and buyer_init <= 1_000_000_000[usd_cents]
+            and seller_init <= 1_000_000_000[usd_cents]
+    {
+        let conserved := buyer_init + seller_init
+        let released_total := run_fund_then_release(buyer_init, seller_init, amount)
+        let expired_total := run_fund_then_expire(buyer_init, seller_init, amount)
+        assert released_total = conserved
+        assert expired_total = conserved
+        assert released_total = expired_total
+    }
+}
+
+verify DeterministicEscrowWireReplay {
+    policy(.deterministic := true, .dynamic_heap := false)
+    mut virtual_now : u64[epoch_ms] := 10_000[epoch_ms]
+    simulate(.seed := 0x5EED, .steps := 256) with {
+        on Clock.now_ms() -> {
+            set virtual_now <- virtual_now +% 5[epoch_ms]
+            return virtual_now
+        }
+        on Net.next_wire_packet() -> synthetic_valid_or_corrupt_packet(virtual_now)
+    } {
+        let report := execute_escrow_wire_harness(256)
+        assert report.initial_total = report.final_total
+        assert report.oob_traps = 0
+        assert report.double_releases = 0
+    }
+}

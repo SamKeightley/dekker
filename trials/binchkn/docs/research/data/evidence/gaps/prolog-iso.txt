@@ -1,0 +1,1630 @@
+URL: https://www.swi-prolog.org/pldoc/man?section=syntax
+STATUS: 200
+LEN: 59878
+
+<!DOCTYPE html>
+<html>
+<head>
+<title>SWI-Prolog -- The SWI-Prolog syntax</title>
+
+<link rel="stylesheet" type="text/css" href="/css/theme.css">
+<script type="text/javascript" src="/js/copy-code.js">
+
+</script>
+<script type="text/javascript" src="/js/jquery-3.6.0.min.js">
+
+</script>
+<link rel="stylesheet" type="text/css" href="/js/jquery/ui/jquery-ui.min.css">
+<link rel="stylesheet" type="text/css" href="/js/markitup/sets/pldoc/style.css">
+<link rel="stylesheet" type="text/css" href="/js/markitup/skins/markitup/style.css">
+<script type="text/javascript" src="/js/theme.js">
+
+</script>
+<link rel="stylesheet" type="text/css" href="/pldoc/res/pldoc.css">
+<script type="text/javascript" src="/js/jquery/menu.js">
+
+</script>
+<script type="text/javascript" src="/js/jquery/ui/jquery-ui.min.js">
+
+</script>
+<script type="text/javascript" src="/js/markitup/jquery.markitup.js">
+
+</script>
+<script type="text/javascript" src="/pldoc/res/pldoc.js">
+
+</script>
+<link rel="stylesheet" type="text/css" href="/css/footer.css">
+<link rel="stylesheet" type="text/css" href="/css/plweb.css">
+<link rel="stylesheet" type="text/css" href="/css/post.css">
+<link rel="stylesheet" type="text/css" href="/css/swipl.css">
+<link rel="stylesheet" type="text/css" href="/css/tags.css">
+<script type="text/javascript" src="/js/markitup/sets/pldoc/set.js">
+
+</script>
+<link rel="stylesheet" type="text/css" href="/css/annotation.css">
+<script type="text/javascript" src="/js/tagit/js/tag-it.min.js">
+
+</script>
+<link rel="stylesheet" type="text/css" href="/js/tagit/css/jquery.tagit.css">
+<link rel="stylesheet" type="text/css" href="/js/tagit/css/tagit.ui-zendesk.css">
+<meta http-equiv="content-type" content="text/html; charset=UTF-8">
+<link rel="shortcut icon" href="/icons/favicon.ico">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="alternate" type="text/plain" href="/api/help?section=syntax">
+
+</head>
+<body>
+<div class="outer-container">
+<div id="upper-header">
+
+<table id="upper-header-contents">
+<tr><td id="dyknow-container">Did you know ... 
+<script type="text/javascript">
+
+		   $(function() {
+		     $.ajax({ url: "/dyk",
+			      success: function(data) {
+					   console.log(data);
+			        $("#"+"dyknow-container").html(data);
+			      }
+		            });
+		   });
+		  
+</script>
+</td><td id="search-container">
+
+<form action="/search" id="search-form">
+<input name="for" id="for" value="" placeholder="Search documentation" aria-label="Search documentation"><button type="submit" class="search-button" title="Search documentation" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg></button>
+<script type="text/javascript">
+
+    $(function() {
+	function htmlEncode(text) {
+	  if ( !text ) return "";
+	  return document.createElement('a')
+			 .appendChild(document.createTextNode(text))
+			 .parentNode
+			 .innerHTML;
+	}
+	$("#"+"for").autocomplete({
+	minLength: 1,
+	delay: 0.3,
+	source: "/autocomplete/ac_predicate",
+	focus: function(event,ui) {
+	  $("#"+"for").val(ui.item.label);
+	  return false;
+	},
+	select: function(event,ui) {
+	  $("#"+"for").val(ui.item.label);
+	  window.location.href = ui.item.href;
+	  return false;
+	}
+	})
+	.data("ui-autocomplete")._renderItem = function(ul,item) {
+	var label = String(htmlEncode(item.label)).replace(
+	    htmlEncode(this.term),
+	    "<span class=\"acmatch\">"+this.term+"</span>");
+	var tag = item.tag ? " <i>["+item.tag+"]</i>" : "";
+	return $("<li>")
+	  .append("<a class=\""+item.class+"\">"+label+tag+"</a>")
+	  .appendTo(ul)
+	};
+	});
+
+</script>
+</form>
+
+</td><td id="theme-container"><button type="button" class="theme-toggle" title="Switch between automatic, light and dark theme" aria-label="Switch colour theme"><svg class="theme-auto" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path class="fill" d="M12 3a9 9 0 0 1 0 18z"/></svg><svg class="theme-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="theme-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button></td></tr>
+</table>
+
+</div>
+
+<table id="header-line-area">
+<tr><td id="logo"><a href="http://www.swi-prolog.org"><img class="owl" src="/icons/christmas.png" alt="Merry Christmas." title="Merry Christmas."></a></td><td class="primary-header">The SWI-Prolog syntax</td></tr>
+</table>
+
+
+<div id="menubar">
+<div class="menubar fixed-width">
+<ul class="menubar-container">
+<li><a href="/">HOME</a></li>
+<li>DOWNLOAD
+<ul>
+<li><a href="/Download.html">SWI-Prolog</a></li>
+<li><a href="/build/">Sources/building</a></li>
+<li><a href="/Docker.html">Docker images</a></li>
+<li><a href="/pack/list">Add-ons</a></li>
+<li><a href="https://github.com/SWI-Prolog">Browse GIT<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+</ul>
+</li>
+<li>DOCUMENTATION
+<ul>
+<li><a href="/pldoc/refman/">Manual</a></li>
+<li><a href="/pldoc/package/">Packages</a></li>
+<li><a href="/examples/">Examples</a></li>
+<li><a href="/FAQ/">FAQ</a></li>
+<li><a href="/pldoc/man?section=cmdline">Command line</a></li>
+<li><a href="/pldoc/package/pldoc.html">PlDoc</a></li>
+<li>Bluffers<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="/pldoc/man?section=syntax">Prolog syntax</a></li>
+<li><a href="/pldoc/man?section=emacsbluff">PceEmacs</a></li>
+<li><a href="/pldoc/man?section=htmlwrite">HTML generation</a></li>
+</ul>
+</li>
+<li><a href="/license.html">License</a></li>
+<li><a href="/privacy.html">Privacy</a></li>
+<li><a href="/Publications.html">Publications</a></li>
+<li><a href="/pldoc/man?section=extensions">Rev 7 Extensions</a></li>
+</ul>
+</li>
+<li>TUTORIALS
+<ul>
+<li>Beginner<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="/pldoc/man?section=quickstart">Getting started</a></li>
+<li><a href="http://lpn.swi-prolog.org/">Learn Prolog Now!<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="http://book.simply-logical.space/">Simply Logical<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="/pldoc/man?section=debugoverview">Debugger</a></li>
+<li><a href="/IDE.html">Development tools</a></li>
+</ul>
+</li>
+<li>Advanced<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="http://chiselapp.com/user/ttmrichter/repository/gng/doc/trunk/output/tutorials/swiplmodtut.html">Modules<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="https://www.github.com/Anniepoo/swipldcgtut/blob/master/dcgcourse.adoc">Grammars (DCGs)<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="https://www.github.com/Anniepoo/swiplclpfd/blob/master/clpfd.adoc">clp(fd)<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="https://www.github.com/Anniepoo/swiplmessage/blob/master/message.adoc">Printing messages<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="http://chiselapp.com/user/ttmrichter/repository/swipldoctut/doc/tip/doc/tutorial.html">PlDoc<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+</ul>
+</li>
+<li>Web applications<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="https://www.github.com/Anniepoo/swiplwebtut/blob/master/web.adoc">Web applications<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="https://github.com/triska/letswicrypt">Let's Encrypt!<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="/pengines/">Pengines</a></li>
+</ul>
+</li>
+<li>Semantic web<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="https://cliopatria.swi-prolog.org/tutorial/">ClioPatria<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="/howto/UseRdfMeta.html">RDF namespaces</a></li>
+</ul>
+</li>
+<li>Graphics<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="/download/xpce/doc/prolog/coursenotes.pdf">XPCE</a></li>
+<li><a href="/Graphics.html">GUI options</a></li>
+</ul>
+</li>
+<li>Machine learning<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="http://cplint.ml.unife.it/">Probabilistic Logic Programming<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+</ul>
+</li>
+<li>External collections<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="https://www.metalevel.at/prolog">Meta level tutorials<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+</ul>
+</li>
+<li>For packagers<span class="arrow">&#x25B6;</span>
+<ul>
+<li><a href="/build/guidelines.html">Linux packages</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="/community.html">COMMUNITY</a>
+<ul>
+<li><a href="https://swi-prolog.discourse.group">Forum &amp; mailing list<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="/blog">Blog</a></li>
+<li><a href="/news/archive">News</a></li>
+<li><a href="/bug.html">Report a bug</a></li>
+<li><a href="/howto/SubmitPatch.html">Submit a patch</a></li>
+<li><a href="/howto/Pack.html">Submit an add-on</a></li>
+<li><a href="https://github.com/SWI-Prolog/roadmap">Roadmap (on GitHub)<img class="ext-link" src="/icons/ext-link.png" alt="External"></a></li>
+<li><a href="/Links.html">External links</a></li>
+<li><a href="/contributing.html">Contributing</a></li>
+<li><a href="/Code-of-Conduct.html">Code of Conduct</a></li>
+<li><a href="/Contributors.html">Contributors</a></li>
+<li><a href="/loot.html">SWI-Prolog items</a></li>
+</ul>
+</li>
+<li><a href="/commercial/index.html">COMMERCIAL</a></li>
+<li>WIKI
+<ul>
+<li><a href="/openid/login?openid.return_to=/pldoc/man?section%3Dsyntax">Login</a></li>
+<li><a href="/wiki/changes">View changes</a></li>
+<li><a href="/wiki/sandbox">Sandbox</a></li>
+<li><a href="/wiki/">Wiki help</a></li>
+<li><a href="/list-tags">All tags</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</div>
+<div class="breadcrumb"></div>
+<div class="inner-contents pldoc">
+<div id="contents" class="contents pldoc">
+<div class="navtree">
+<div class="navwindow">
+<ul class="nav">
+<li class="nav"><a href="/pldoc/doc_for?object=root">Documentation</a>
+<ul class="nav">
+<li class="nav"><a href="/pldoc/doc_for?object=manual">Reference manual</a>
+<ul class="nav">
+<li class="nav"><a href="/pldoc/man?section=overview">Overview</a>
+<ul class="nav">
+<li class="obj nav"><a href="/pldoc/man?section=quickstart">Getting started quickly</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=initfile">The user's initialisation file</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=initgoal">Initialisation files and goals</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=cmdline">Command line options</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=theme">UI Themes</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=gemacs">GNU Emacs Interface</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=online-help">Online Help</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=history">Command line history</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=topvars">Reuse of top-level bindings</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=debugoverview">Overview of the Debugger</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=ddebug">Declarative debugging</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=compilation">Loading and running projects</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=flags">Environment Control (Prolog flags)</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=hooks">An overview of hook predicates</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=autoload">Automatic loading of libraries</a></li>
+<li class="nav current"><a href="/pldoc/man?section=syntax">The SWI-Prolog syntax</a>
+<ul class="nav">
+<li class="obj nav"><a href="/pldoc/man?section=isosyntax">ISO Syntax Support</a></li>
+</ul>
+</li>
+<li class="obj nav"><a href="/pldoc/man?section=cyclic">Rational trees (cyclic terms)</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=jitindex">Just-in-time clause indexing</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=widechars">Wide character support</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=limits">System limits</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=32bits">SWI-Prolog and 32-bit machines</a></li>
+<li class="obj nav"><a href="/pldoc/man?section=abi-versions">Binary compatibility</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="obj nav"><a href="/pldoc/doc_for?object=packages">Packages</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</div>
+<div class="navcontent">
+<meta charset="UTF-8">
+<style type="text/css">
+
+/* Style sheet for SWI-Prolog latex2html
+
+Colours use the --pldoc-* variables of PlDoc's pldoc.css when
+available, so the manual follows a light/dark theme of the page that
+embeds it. The fallback is the colour used without pldoc.css.
+*/
+
+dd.defbody
+{ margin-bottom: 1em;
+}
+
+dt.pubdef, dt.multidef
+{ color: var(--pldoc-bar-text, #fff);
+padding: 2px 10px 0px 10px;
+margin-bottom: 5px;
+font-size: 18px;
+vertical-align: middle;
+overflow: hidden;
+}
+
+dt.pubdef { background-color: var(--pldoc-bar, #0c3d6e); }
+dt.multidef { background-color: var(--pldoc-bar-multi, #ef9439); }
+
+.bib dd
+{ margin-bottom: 1em;
+}
+
+.bib dt
+{ float: left;
+margin-right: 1.3ex;
+}
+
+pre.code
+{ margin-left: 1.5em;
+margin-right: 1.5em;
+border: 1px dotted;
+padding-top: 5px;
+padding-left: 5px;
+padding-bottom: 5px;
+background-color: var(--pldoc-code-bg, #f8f8f8);
+}
+
+div.navigate
+{ text-align: center;
+background-color: var(--pldoc-subtle-bg, #f0f0f0);
+border: 1px dotted;
+padding: 5px;
+}
+
+div.title
+{ text-align: center;
+padding-bottom: 1em;
+font-size: 200%;
+font-weight: bold;
+}
+
+div.author
+{ text-align: center;
+font-style: italic;
+}
+
+div.abstract
+{ margin-top: 2em;
+background-color: var(--pldoc-subtle-bg, #f0f0f0);
+border: 1px dotted;
+padding: 5px;
+margin-left: 10%; margin-right:10%;
+}
+
+div.abstract-title
+{ text-align: center;
+padding: 5px;
+font-size: 120%;
+font-weight: bold;
+}
+
+div.toc-h1
+{ font-size: 200%;
+font-weight: bold;
+}
+
+div.toc-h2
+{ font-size: 120%;
+font-weight: bold;
+margin-left: 2em;
+}
+
+div.toc-h3
+{ font-size: 100%;
+font-weight: bold;
+margin-left: 4em;
+}
+
+div.toc-h4
+{ font-size: 100%;
+margin-left: 6em;
+}
+
+span.sec-nr
+{
+}
+
+span.sec-title
+{
+}
+
+span.pred-ext
+{ font-weight: bold;
+}
+
+span.pred-tag
+{ float: right;
+padding-top: 0.2em;
+font-size: 80%;
+font-style: italic;
+color: var(--pldoc-bar-text, #fff);
+}
+
+div.caption
+{ width: 80%;
+margin: auto;
+text-align:center;
+}
+
+/* Footnotes */
+.fn {
+color: var(--pldoc-error, red);
+font-size: 70%;
+}
+
+.fn-text, .fnp {
+position: absolute;
+top: auto;
+left: 10%;
+border: 1px solid var(--pldoc-text, #000);
+box-shadow: 5px 5px 5px var(--pldoc-shadow, #888);
+display: none;
+background: var(--pldoc-surface, #fff);
+color: var(--pldoc-text, #000);
+margin-top: 25px;
+padding: 8px 12px;
+font-size: larger;
+}
+
+sup:hover span.fn-text
+{ display: block;
+}
+
+/* Lists */
+
+dl.latex
+{ margin-top: 1ex;
+margin-bottom: 0.5ex;
+}
+
+dl.latex dl.latex dd.defbody
+{ margin-bottom: 0.5ex;
+}
+
+/* PlDoc Tags */
+
+dl.tags
+{ font-size: 90%;
+margin-left: 5ex;
+margin-top: 1ex;
+margin-bottom: 0.5ex;
+}
+
+dl.tags dt
+{ margin-left: 0pt;
+font-weight: bold;
+}
+
+dl.tags dd
+{ margin-left: 3ex;
+}
+
+td.param
+{ font-style: italic;
+font-weight: bold;
+}
+
+/* Index */
+
+dt.index-sep
+{ font-weight: bold;
+font-size: +1;
+margin-top: 1ex;
+}
+
+/* Tables */
+
+table.center
+{ margin: auto;
+}
+
+table.latex
+{ border-collapse:collapse;
+}
+
+table.latex tr
+{ vertical-align: text-top;
+}
+
+table.latex td,th
+{ padding: 2px 1em;
+}
+
+table.latex tr.hline td,th
+{ border-top: 1px solid var(--pldoc-text, black);
+}
+
+table.frame-box
+{ border: 2px solid var(--pldoc-text, black);
+}
+
+</style>
+
+
+
+<h2 id="sec:syntax"><a id="sec:2.16"><span class="sec-nr">2.16</span> <span class="sec-title">The 
+SWI-Prolog syntax</span></a></h2>
+
+
+
+
+
+
+
+<p>
+SWI-Prolog syntax is close to ISO-Prolog standard syntax, which is 
+based on the Edinburgh Prolog syntax. A formal description can be found 
+in the ISO standard document. For an informal introduction we refer to 
+Prolog text books (see <a href="/pldoc/man?section=intro">section 1</a>) 
+and
+<a class="url" href="http://www.swi-prolog.org/Links.html">online 
+tutorials</a>. In addition to the differences from the ISO standard 
+documented here, SWI-Prolog offers several extensions, some of which 
+also extend the syntax. See <a href="/pldoc/man?section=extensions">section 
+5</a> for more information.
+</p>
+
+<p>
+</p>
+
+<h3 id="sec:isosyntax"><a id="sec:2.16.1"><span class="sec-nr">2.16.1</span> <span class="sec-title">ISO 
+Syntax Support</span></a></h3>
+
+
+
+
+
+
+
+<p>
+This section lists various extensions w.r.t. the ISO Prolog syntax.
+</p>
+
+<p>
+</p>
+
+<h4 id="sec:processorcharset"><a id="sec:2.16.1.1"><span class="sec-nr">2.16.1.1</span> <span class="sec-title">Processor 
+Character Set</span></a></h4>
+
+
+
+
+
+
+
+<p>
+The 
+processor character set specifies the class of each character used for 
+parsing Prolog source text. Character classification is fixed to
+<a class="url" href="http://www.unicode.org/">Unicode</a>. See also <a href="/pldoc/man?section=widechars">section 
+2.19</a>.
+</p>
+
+<p>
+</p>
+
+<h4 id="sec:nestedcomments"><a id="sec:2.16.1.2"><span class="sec-nr">2.16.1.2</span> <span class="sec-title">Nested 
+comments</span></a></h4>
+
+
+
+
+
+
+
+<p>
+SWI-Prolog allows for nesting <code>/* ... */</code> comments. Where 
+the ISO standard accepts <code>/* ... /* ... */</code> as a comment, 
+SWI-Prolog will search for a terminating <code>*/</code>. This is useful 
+if some code with <code>/* ... */</code> comment statements in it should 
+be commented out. This modification also avoids unintended commenting in 
+the example below, where the closing <code>*/</code> of the first 
+comment has been forgotten.<sup class="fn">29<span class="fn-text">Recent 
+copies of GCC give a style warning if <code>/*</code> is encountered in 
+a comment, which suggests that this problem has been recognised more 
+widely.</span></sup>
+</p>
+
+<pre class="code">
+/* comment
+
+code
+
+/* second comment */
+
+code
+</pre>
+
+
+
+
+
+<p>
+</p>
+
+<h4 id="sec:charescapes"><a id="sec:2.16.1.3"><span class="sec-nr">2.16.1.3</span> <span class="sec-title">Character 
+Escape Syntax</span></a></h4>
+
+
+
+
+
+
+
+<p>
+Within quoted atoms (using single quotes: <code>’&lt;<var>atom</var>&gt;’</code>) 
+special characters are represented using escape sequences. An escape 
+sequence is led in by the backslash (<code><code>\</code></code>) 
+character. The list of escape sequences is compatible with the ISO 
+standard but contains some extensions, and the interpretation of 
+numerically specified characters is slightly more flexible to improve 
+compatibility. Undefined escape characters raise a <code>syntax_error</code> 
+exception.<sup class="fn">30<span class="fn-text">Up to SWI-Prolog 6.1.9, 
+undefined escape characters were copied verbatim, i.e., removing the 
+backslash.</span></sup>
+</p>
+
+<dl class="latex">
+<dt><code>\a</code></dt><dd class="defbody">Alert character. Normally the ASCII character 7 (beep).</dd>
+<dt><code>\b</code></dt><dd class="defbody">Backspace character.</dd>
+<dt><code>\c</code></dt><dd class="defbody">No output. All input characters up to but not including the first 
+non-layout character are skipped. This allows for the specification of 
+pretty-looking long lines. Not supported by ISO. Example:
+
+
+
+<pre class="code prolog-src">
+format('This is a long line that looks better if it was \c
+       split across multiple physical lines in the input')</pre>
+
+
+</dd>
+<dt><code>\&lt;<var><span style="font-variant:small-caps">NEWLINE</span></var>&gt;</code></dt><dd class="defbody">When in ISO mode (see the Prolog flag <a href="/pldoc/man?section=flags#flag:iso">iso</a>), 
+only skip this sequence. In native mode, white space that follows the 
+newline is skipped as well and a warning is printed, indicating that 
+this construct is deprecated and advising to use <code>\c</code>. We 
+advise using <code>\c</code> or putting the layout <em>before</em> the <code><code>\</code></code>, 
+as shown below. Using
+<code>\c</code> is supported by various other Prolog implementations and 
+will remain supported by SWI-Prolog. The style shown below is the most 
+compatible solution.<sup class="fn">31<span class="fn-text">Future 
+versions will interpret <code><code>\</code></code>&lt;<var>return</var>&gt; 
+according to ISO.</span></sup>
+
+
+
+<pre class="code prolog-src">
+format('This is a long line that looks better if it was \
+split across multiple physical lines in the input')</pre>
+
+
+
+
+
+<p>
+instead of
+</p>
+
+<pre class="code prolog-src">
+format('This is a long line that looks better if it was\
+ split across multiple physical lines in the input')</pre>
+
+
+
+
+
+<p>
+Note that SWI-Prolog also allows unescaped newlines to appear in 
+quoted material. This is not allowed by the ISO standard, but used to be 
+common practice before.</p></dd>
+<dt><code>\e</code></dt><dd class="defbody">Escape character (<span style="font-variant:small-caps">ASCII</span> 
+27). Not ISO, but widely supported.</dd>
+<dt><code>\f</code></dt><dd class="defbody">Form-feed character.</dd>
+<dt><code>\n</code></dt><dd class="defbody">Next-line character.</dd>
+<dt><code>\r</code></dt><dd class="defbody">Carriage-return only (i.e., go back to the start of the line).</dd>
+<dt><code>\s</code></dt><dd class="defbody">Space character. Intended to allow writing <code>0'\s</code> to get the 
+character code of the space character. Not ISO.</dd>
+<dt><code>\t</code></dt><dd class="defbody">Horizontal tab character.</dd>
+<dt><code>\v</code></dt><dd class="defbody">Vertical tab character (<span style="font-variant:small-caps">ASCII</span> 
+11).</dd>
+<dt><code>\<code>xXX..\</code></code></dt><dd class="defbody">Hexadecimal specification of a character. The closing <code>\</code> is 
+obligatory according to the ISO standard, but optional in SWI-Prolog to 
+enhance compatibility with the older Edinburgh standard. The code
+<code>\xa\3</code> emits the character 10 (hexadecimal ‘a’) 
+followed by ‘3’. Characters specified this way are 
+interpreted as Unicode characters. See also <code>\u</code>.</dd>
+<dt><code>\uXXXX</code></dt><dd class="defbody">Unicode character specification where the character is specified using
+<em>exactly</em> 4 hexadecimal digits. This is an extension to the ISO 
+standard, fixing two problems. First, where <code>\x</code> defines a 
+numeric character code, it doesn't specify the character set in which 
+the character should be interpreted. Second, it is not needed to use the 
+idiosyncratic closing <code><code>\</code></code> ISO Prolog syntax.</dd>
+<dt><code>\UXXXXXXXX</code></dt><dd class="defbody">Same as <code>\uXXXX</code>, but using 8 digits to cover the whole 
+Unicode set.</dd>
+<dt><code>\40</code></dt><dd class="defbody">Octal character specification. The rules and remarks for hexadecimal 
+specifications apply to octal specifications as well.</dd>
+<dt><code>\<code>\</code></code></dt><dd class="defbody">Escapes the backslash itself. Thus, <code>'\\'</code> is an atom 
+consisting of a single <code><code>\</code></code>.</dd>
+<dt><code>\’</code></dt><dd class="defbody">Single quote. Note that <code>'\''</code> and <code>''''</code> both 
+describe the atom with a single <code>’</code>, i.e., <code>'\'' == ''''</code> 
+is true.</dd>
+<dt><code>\"</code></dt><dd class="defbody">Double quote.</dd>
+<dt><code>\‘</code></dt><dd class="defbody">Back quote.</dd>
+</dl>
+
+
+
+
+
+<p>
+Character escaping is only available if
+<code>current_prolog_flag(character_escapes, true)</code> is active 
+(default). See <a href="/pldoc/man?predicate=current_prolog_flag/2">current_prolog_flag/2</a>. 
+Character escapes conflict with <a href="/pldoc/man?predicate=writef/2">writef/2</a> 
+in two ways: <code>\40</code> is interpreted as decimal 40 by <a href="/pldoc/man?predicate=writef/2">writef/2</a>, 
+but as octal 40 (decimal 32) by <code>read</code>. Also, the <a href="/pldoc/man?predicate=writef/2">writef/2</a> 
+sequence
+<code>\l</code> is illegal. It is advised to use the more widely 
+supported
+<a href="/pldoc/man?predicate=format/2">format/[2,3]</a> 
+predicate instead. If you insist upon using <a href="/pldoc/man?predicate=writef/2">writef/2</a>, 
+either switch <a href="/pldoc/man?section=flags#flag:character_escapes">character_escapes</a> 
+to <code>false</code>, or use double <code>\\</code>, as in <code>writef('\\l')</code>.
+</p>
+
+<p>
+</p>
+
+<h4 id="sec:nondecsyntax"><a id="sec:2.16.1.4"><span class="sec-nr">2.16.1.4</span> <span class="sec-title">Syntax 
+for non-decimal numbers</span></a></h4>
+
+
+
+
+
+
+
+<p>
+SWI-Prolog implements both Edinburgh and ISO representations for 
+non-decimal numbers. According to Edinburgh syntax, such numbers are 
+written as <code>&lt;<var>radix</var>&gt;’&lt;<var>number</var>&gt;</code>, 
+where &lt;<var>radix</var>&gt; is a number between 2 and 36. ISO defines 
+binary, octal and hexadecimal numbers using
+<code>0<em>[bxo]</em>&lt;<var>number</var>&gt;</code>. For example: <code>A is 0b100 \/ 0xf00</code> 
+is a valid expression. Such numbers are always unsigned.
+</p>
+
+<p>
+</p>
+
+<h4 id="sec:digitgroupsyntax"><a id="sec:2.16.1.5"><span class="sec-nr">2.16.1.5</span> <span class="sec-title">Using 
+digit groups in large integers</span></a></h4>
+
+
+
+
+
+
+
+<p>
+SWI-Prolog supports splitting long integers into <em>digit groups</em>. 
+Digit groups can be separated with the sequence &lt;<var>underscore</var>&gt;,
+&lt;<var>optional white space</var>&gt;. If the &lt;<var>radix</var>&gt; 
+is 10 or lower, they may also be separated with exactly one space. The 
+following all express the integer 1 million:
+</p>
+
+<pre class="code prolog-src">
+1_000_000
+1 000 000
+1_000_/*more*/000</pre>
+
+
+
+
+
+<p>
+Integers can be printed using this notation with <a href="/pldoc/man?predicate=format/2">format/2</a>, 
+using the
+<code>~I</code> format specifier. For example:
+</p>
+
+<pre class="code prolog-src">
+?- format('~I', [1000000]).
+<span class="answer">1_000_000</span></pre>
+
+
+
+
+
+<p>
+The current syntax has been proposed by Ulrich Neumerkel on the 
+SWI-Prolog mailinglist.
+</p>
+
+<p>
+</p>
+
+<h4 id="sec:syntax-rational-numbers"><a id="sec:2.16.1.6"><span class="sec-nr">2.16.1.6</span> <span class="sec-title">Rational 
+number syntax</span></a></h4>
+
+
+
+
+
+
+
+<p>
+As of version 8.1.22, SWI-Prolog supports rational numbers as a 
+primary citizen atomic data type if SWI-Prolog is compiled with the GMP 
+library. This can be tested using the <a href="/pldoc/man?section=flags#flag:bounded">bounded</a> 
+Prolog flag. An atomic type also requires a syntax. Unfortunately there 
+are few options for adding rational numbers without breaking the ISO 
+standard.<sup class="fn">32<span class="fn-text">ECLiPSe uses <var>numerator</var>_<var>denominator</var>. 
+This syntax conflicts with SWI-Prolog digit groups (see <a href="/pldoc/man?section=digitgroupsyntax">section 
+2.16.1.5</a>) and does not have a recognised link to rational numbers. 
+The notation <code>1/3r</code> and <code>1/3R</code> have also been 
+proposed. The <code>1/3r</code> is compatible to Ruby, but is hard to 
+parse due to the required look-ahead and not very natural. See also <a class="url" href="https://en.wikipedia.org/wiki/Rational_data_type">https://en.wikipedia.org/wiki/Rational_data_type</a>.</span></sup>
+</p>
+
+<p>
+ECLiPSe and SWI-Prolog have agreed to define the canonical syntax for 
+rational numbers to be e.g., <code>1r3</code>. In addition, ECLiPSe 
+accepts
+<code>1_3</code> and SWI-Prolog can be asked to accept <code>1/3</code> 
+using the module sensitive Prolog flag <a href="/pldoc/man?section=flags#flag:rational_syntax">rational_syntax</a>, 
+which has the values below. Note that <a href="/pldoc/man?predicate=write_canonical/1">write_canonical/1</a> 
+always uses the compatible
+<code>1r3</code> syntax.
+</p>
+
+<dl class="latex">
+<dt><strong>natural</strong></dt><dd class="defbody">This is the default mode where we ignore the ambiguity issue and follow 
+the most natural &lt;<var>integer</var>&gt;/&lt;<var>nonneg</var>&gt; 
+alternative. Here, &lt;<var>integer</var>&gt; follows the normal rules 
+for Prolog decimal integers and &lt;<var>nonneg</var>&gt; does the same, 
+but does not allows for a sign. Note that the parser translates a 
+rational number to its canonical form which implies there are no common 
+divisors in the resulting numerator and denominator. Examples of ration 
+numbers are:
+
+
+
+<p>
+</p>
+
+<table class="latex frame-void">
+<tr><td>1/2</td><td>1/2 </td></tr>
+<tr><td>2/4</td><td>1/2 </td></tr>
+<tr><td>1 000 000/33 000</td><td>1000/33 </td></tr>
+<tr><td>-3/5</td><td>-3/5 </td></tr>
+</table>
+
+
+
+
+
+<p>
+We expect very few programs to have text parsed into a rational 
+number while a term was expected. Note that for rationals appearing in 
+an arithmetic expression the only difference is that evaluation moves 
+from runtime to compiletime. The utility <a href="/pldoc/man?predicate=list_rationals/0">list_rationals/0</a> 
+may be used on a loaded program to check whether the program contains 
+rational numbers inside clauses and thus may be subject to compatibility 
+issues. If a term is intended this can be written as <code>/(1,2)</code>, <code>(1)/2</code>,
+<code>1 / 2</code> or some variation thereof.</p></dd>
+<dt><strong>compatibility</strong></dt><dd class="defbody">Read and write rational numbers as e.g., <code>1r3</code>. In other 
+words, this adheres to the same rules as <code>natural</code> above, but 
+using the
+‘<code>r</code>’ instead of ‘<code><code>/</code></code>’. 
+Note that this may conflict with traditional Prolog as ‘<code>r</code>’ 
+can be defined as an infix operator. The same argument holds for <code>0x23</code> 
+and similar syntax for numbers that are part of the ISO standard.</dd>
+</dl>
+
+
+
+
+
+<p>
+While the syntax is controlled by the flag <a href="/pldoc/man?section=flags#flag:rational_syntax">rational_syntax</a>, 
+behavior on integer division and exponentiation is controlled by the 
+flag <a href="/pldoc/man?section=flags#flag:prefer_rationals">prefer_rationals</a>. 
+See section <a href="/pldoc/man?section=rational">section 
+4.27.2.2</a> for arithmetic on rational numbers.
+</p>
+
+<p>
+</p>
+
+<h4 id="sec:floatsyntax"><a id="sec:2.16.1.7"><span class="sec-nr">2.16.1.7</span> <span class="sec-title">NaN 
+and Infinity floats and their syntax</span></a></h4>
+
+
+
+
+
+
+
+<p>
+SWI-Prolog supports reading and printing ‘special’ 
+floating point values according to
+<a class="url" href="http://eclipseclp.org/Specs/core_update_float.html">Proposal 
+for Prolog Standard core update wrt floating point arithmetic</a> by 
+Joachim Schimpf and available in ECLiPSe Prolog. In particular,
+</p>
+
+<p>
+</p>
+<ul class="latex">
+<li>Infinity is printed as <code>1.0Inf</code> or <code>-1.0Inf</code>. 
+Any sequence matching the regular expression <code>[+-]?\sd+[.]\sd+Inf</code> 
+is mapped to plus or minus infinity.
+
+
+
+<p>
+</p></li>
+<li><code>NaN</code> (Not a Number) is printed as <code>1.xxxNaN</code>, 
+where
+<i>1.xxx</i> is the float after replacing the exponent by ‘1’. 
+Such numbers are read, resulting in the same <code>NaN</code>. The
+<code>NaN</code> constant can also be produced using the function
+<a href="/pldoc/man?function=nan/0">nan/0</a>, e.g.,
+
+
+
+<pre class="code prolog-src">
+<span class="query"><span class="neck">?-</span> <span class="body"><span class="goal_term"><span class="singleton">A</span> <span class="goal-built_in"><a href="/pldoc/man?predicate=is/2">is</a></span> <span class="function">nan</span></span></span><span class="fullstop"></span></span>.
+<span class="answer">A = 1.5NaN.</span></pre>
+
+
+
+
+
+<p>
+</p></li>
+</ul>
+
+
+
+
+<p>
+By default SWI-Prolog arithmetic (see <a href="/pldoc/man?section=arith">section 
+4.27</a>) follows the ISO standard with describes that floating point 
+operations either produce a
+<em>normal</em> floating point number or raise an exception.
+<a href="/pldoc/man?section=ieee-float">section 4.27.2.4</a> 
+describes the Prolog flags that can be used to support the IEEE special 
+float values. The ability to create, read and write such values 
+facilitates the exchange of data with languages that can represent the 
+full range of IEEE doubles.
+</p>
+
+<p>
+</p>
+
+<h4 id="sec:varprefix"><a id="sec:2.16.1.8"><span class="sec-nr">2.16.1.8</span> <span class="sec-title">Use 
+a prefix character to introduce a variable</span></a></h4>
+
+
+
+
+
+
+
+<p>
+According to the ISO standard and most Prolog systems, identifiers 
+that start with an uppercase letter or an underscore are variables. In 
+the past, <em>Prolog by BIM</em> provided an alternative syntax, where 
+only the underscore (<code>_</code>) introduces a variable. As of 
+SWI-Prolog 7.3.27 SWI-Prolog supports this alternative syntax, 
+controlled by the Prolog flag <a href="/pldoc/man?section=flags#flag:var_prefix">var_prefix</a>. 
+As the <a href="/pldoc/man?section=flags#flag:character_escapes">character_escapes</a> 
+flag, this flag is maintained per module, where the default is
+<code>false</code>, supporting standard syntax.
+</p>
+
+<p>
+Having only the underscore introduce a variable is particularly 
+useful if code contains identifiers for case sensitive external 
+languages. Examples are the RDF library where code frequently specifies 
+property and class names<sup class="fn">33<span class="fn-text">Samer 
+Abdallah suggested this feature based on experience with non-Prolog 
+users using the RDF library.</span></sup> and the R interface for 
+specifying functions or variables that start with an uppercase 
+character. Lexical databases where part of the terms start with an 
+uppercase letter is another category were the readability of the code 
+improves using this option.
+</p>
+
+<p>
+The value of the flag is the character that introduces a variable. 
+Using
+<code>set_prolog_flag(var_prefix, ’_’)</code> selects the 
+syntax described above. Alternatively, the flag can be set to a symbol 
+character, for example <code><code>?</code></code>, which allows for 
+variables such as <code>?x</code>, as used in e.g., SPARQL. With a 
+symbol character prefix, the following rules apply:
+</p>
+
+<p>
+</p>
+<ul class="latex">
+<li>Only the prefix character, immediately followed by an identifier 
+character (letter, digit or underscore), introduces a variable. The 
+prefix character is part of the variable name, i.e.,
+<code>?x</code> is named <code>'?x'</code>. Both identifiers starting 
+with an uppercase letter and identifiers starting with an underscore are 
+atoms.</li>
+<li>The prefix character that is not followed by an identifier character 
+is a normal symbol character. For example, <code>?</code> and
+<code>?-</code> are atoms.</li>
+<li>A sequence of symbol characters ends before the prefix character if 
+the prefix is followed by an identifier character. For example, <code>X=?y</code> 
+reads as <code>X = ?y</code>.</li>
+<li>The prefix followed by an underscore (e.g., <code>?_</code>) is the 
+anonymous variable. Variables that start with the prefix followed by an 
+underscore, e.g., <code>?_x</code> or <code>?_X</code>, are handled as
+<code>_X</code> in standard Prolog: they do not cause a singleton 
+warning, but cause a warning if they appear more than once (see
+<a href="/pldoc/man?section=singleton">section 2.16.1.10</a>).</li>
+<li>When writing, variables are written with the prefix, e.g.,
+<code>?_123</code>, and numbered variables are written as <code>?A</code>, 
+etc.</li>
+</ul>
+
+
+
+
+<p>
+Note that the symbol character loses its role as a symbol character 
+if it is followed by an identifier character. For example, if <code><code>?</code></code> 
+is defined as an infix operator, <code>a?x</code> must be written as
+<code>a? x</code>. Choosing a character that starts common operators 
+such as <code><code>-</code></code>, <code><code>+</code></code> or <code>$</code> 
+is not advised.
+</p>
+
+<p>
+</p>
+
+<h4 id="sec:unicodesyntax"><a id="sec:2.16.1.9"><span class="sec-nr">2.16.1.9</span> <span class="sec-title">Unicode 
+Prolog source</span></a></h4>
+
+
+
+
+
+
+
+<p>
+The ISO standard specifies the Prolog syntax in ASCII characters. As 
+SWI-Prolog supports Unicode in source files we must extend the syntax. 
+This section describes the implication for the source files, while 
+writing international source files is described in <a href="/pldoc/man?section=intsrcfile">section 
+3.1.3</a>.
+</p>
+
+<p>
+The SWI-Prolog Unicode character classification follows the Unicode 
+release reported by the read-only Prolog flag <a href="/pldoc/man?section=flags#flag:unicode_syntax_version">unicode_syntax_version</a>. 
+Note that <a href="/pldoc/man?predicate=char_type/2">char_type/2</a> 
+and friends, intended for processing arbitrary text rather than Prolog 
+source code, are based on the C library locale-based classification 
+routines, and that the predicates in
+<code>library(unicode)</code> report the version of the bundled <em>utf8proc</em> 
+data, which may differ from the syntax classifier's version (see
+<a href="/pldoc/man?predicate=unicode_version/1">unicode_version/1</a>).
+</p>
+
+<p>
+</p>
+<ul class="latex">
+<li><i>Quoted atoms and strings</i><br>
+
+Any character of any script can be used in quoted atoms and strings. The 
+escape sequences <code>\uXXXX</code> and <code>\UXXXXXXXX</code> (see
+<a href="/pldoc/man?section=charescapes">section 2.16.1.3</a>) 
+were introduced to specify Unicode code points in ASCII files.
+
+
+
+<p>
+</p></li>
+<li><i>Atoms and Variables</i><br>
+
+We handle them in one item as they are closely related. The Unicode 
+standard defines a syntax for identifiers in computer languages.<sup class="fn">34<span class="fn-text"><a class="url" href="http://www.unicode.org/reports/tr31/">http://www.unicode.org/reports/tr31/</a></span></sup> 
+SWI-Prolog uses the <code>XID_Start</code> and <code>XID_Continue</code> 
+sets: identifiers start with an <code>XID_Start</code> code point 
+followed by a sequence of <code>XID_Continue</code> code points. As a 
+profile addition, the superscript digits (², ³, ¹, and ⁰--⁹, i.e. U+00B2, 
+U+00B3, U+00B9, U+2070, U+2074..U+2079) and the subscript digits 
+(₀--₉, U+2080..U+2089) are also accepted as <code>XID_Continue</code>, 
+allowing variables such as X² and X₁. Such sequences are handled as a 
+single token. The token is a <em>variable</em> iff it starts with an 
+underscore (<code>_</code>) or with a code point in general category
+<code>Lu</code> (uppercase letter). Otherwise it is an atom. Note that 
+titlecase letters (general category <code>Lt</code>, e.g. ǅ) start an 
+atom, not a variable; this differs from earlier releases that used the 
+broader derived <code>Uppercase</code> property. Many languages do not 
+have the notion of character case; in such languages variables
+<em>must</em> be written as <code>_name</code>.
+
+
+
+<p>
+</p></li>
+<li><i>Numbers</i><br>
+
+
+
+
+<p>
+In source code (<a href="/pldoc/man?predicate=read_term/2">read_term/2</a>), 
+numeric literals use ASCII digits
+<code>0</code>--<code>9</code> only. Conversion via <a href="/pldoc/man?predicate=atom_number/2">atom_number/2</a>, <a href="/pldoc/man?predicate=number_codes/2">number_codes/2</a>, 
+and <a href="/pldoc/man?predicate=number_chars/2">number_chars/2</a> 
+additionally accepts any Unicode <code>Nd</code> block for integers, 
+rational numbers (see <a href="/pldoc/man?section=syntax-rational-numbers">section 
+2.16.1.6</a>) and floating point numbers; in a single number all digits 
+must come from the same block, i.e., if the numerator of a rational uses 
+Indian script the denominator must too. The sign, rational separator, 
+floating point <code><code>.</code></code>, and floating point exponent 
+are always ASCII.
+</p>
+
+<p>
+</p></li>
+<li><i>White space</i><br>
+
+The layout characters are exactly the Unicode
+<code>Pattern_White_Space</code> set defined by UAX #31: 
+U+0009..U+000D, U+0020, U+0085, U+200E, U+200F, U+2028, and U+2029. NBSP 
+(U+00A0) is deliberately excluded from <code>Pattern_White_Space</code>; 
+appearing outside quoted material it raises a stray-character syntax 
+error. Programs that paste from word processors will occasionally 
+encounter NBSP in the wrong place, and reporting it explicitly is 
+preferable to silently treating it as a separator.
+
+
+
+<p>
+</p></li>
+<li><i>Line termination</i><br>
+
+Seven of the Pattern_White_Space code points end a line: U+000A (LF), 
+U+000B (VT), U+000C (FF), U+000D (CR), U+0085 (NEL), U+2028 (LINE 
+SEPARATOR), and U+2029 (PARAGRAPH SEPARATOR). They terminate
+<code><code>%</code></code> line comments, drive the source-position 
+line counter, and act as the <em>newline</em> for backslash-newline 
+continuation inside quoted strings (<code>\&lt;EOL&gt;</code> followed 
+by zero or more blanks is consumed). The same set is exposed to user 
+code through
+<code>prolog_end_of_line</code> in <a href="/pldoc/man?predicate=code_type/2">code_type/2</a> 
+and <a href="/pldoc/man?predicate=char_type/2">char_type/2</a>; 
+the unprefixed <code>end_of_line</code> stays restricted to the four 
+ISO/POSIX control codes (LF, VT, FF, CR), and the eleven-member 
+Pattern_White_Space set itself is <code>prolog_layout</code>.
+
+
+
+<p>
+</p></li>
+<li><i>Stray characters in source text</i><br>
+
+At token-start position (where layout is allowed), a code point that is 
+not in any of the recognised syntax classes --- layout (see above), 
+decimal digit, identifier-start, identifier-continue, solo, bracket open 
+or quote open --- raises
+<code>syntax_error(illegal_character)</code>. This includes the C0 and 
+C1 control range, unassigned and noncharacter code points, surrogates, 
+the <code>Zs</code> / <code>Zl</code> / <code>Zp</code> separator 
+classes that are not in <code>Pattern_White_Space</code> (NBSP, OGHAM 
+SPACE MARK, NARROW NO-BREAK SPACE, IDEOGRAPHIC SPACE, ...),
+<code>Cf</code> format characters that are not in
+<code>Pattern_White_Space</code> and not in <code>Other_ID_Continue</code> 
+(SOFT HYPHEN, ZERO WIDTH SPACE, ...), enclosing combining marks (<code>Me</code>), 
+and other-number characters (<code>No</code>, e.g. the vulgar fractions 
+and Roman-numeral form U+00BC..U+00BE) that are not in the explicit 
+super- or subscript-digit profile.
+
+
+
+<p>
+Non-spacing combining marks (<code>Mn</code>, <code>Mc</code>) are 
+likewise rejected at token-start position --- they do not start an 
+identifier --- but <em>are</em> in <code>XID_Continue</code> so they 
+absorb into a preceding identifier (the sequence U+0061 followed by 
+U+0300 COMBINING GRAVE reads as a single-token identifier two code 
+points long).
+</p>
+
+<p>
+</p></li>
+<li><i>Inside quoted material</i><br>
+
+Inside single-quoted atoms (<code>'...'</code>), double-quoted strings (<code>"..."</code>), 
+back-quoted text (<code>`...`</code>), Unicode quote pairs (see above), <code><code>%</code></code> 
+comments, and <code>/* ... */</code> comments,
+<em>any</em> Unicode scalar value (U+0000 to U+10FFFF, excluding 
+surrogates which UTF-8 cannot encode) is accepted verbatim. The escape 
+sequences <code>\uXXXX</code> and <code>\UXXXXXXXX</code> (<a href="/pldoc/man?section=charescapes">section 
+2.16.1.3</a>) are available for portability and explicit clarity, not as 
+a gate. The single exception is the bidirectional override / isolate 
+range (U+202A..U+202E and U+2066..U+2069), which is rejected as a 
+Trojan-source defense (see
+<a href="/pldoc/man?section=flags#flag:unicode_atoms">unicode_atoms</a>). 
+Quoted writing (e.g. <a href="/pldoc/man?predicate=writeq/1">writeq/1</a>) 
+of an atom or string that contains a control or zero-width code point 
+causes the atom or string to be quoted and the offending code points to 
+be written using an escape sequence; see <a href="/pldoc/man?section=charescapes">section 
+2.16.1.3</a>.
+
+
+
+<p>
+</p></li>
+<li><i>Other characters</i><br>
+
+The first 128 characters follow the ISO Prolog standard. In particular, 
+the ASCII symbol characters glue into compound atoms, giving the 
+familiar operator tokens <code><code>==</code></code>, <code><code>=..</code></code>, <code><code>:-</code></code> 
+and so on. Beyond ASCII, all Unicode symbol characters (general 
+categories
+<code>Sm</code>, <code>Sc</code>, <code>Sk</code>, <code>So</code>) and 
+the connector, dash, and other-punctuation classes (<code>Pc</code>, <code>Pd</code>,
+<code>Po</code>) are treated as <em>solo</em>: each forms an atom on its 
+own and does not glue with adjacent symbols. This is a deliberate change 
+from earlier releases, in which Unicode symbols glued into compound 
+atoms in the same way as ASCII symbols; the change ensures that 
+characters such as ≤, €, and · keep their per-character meaning. 
+Operators built from Unicode symbols must be declared explicitly with <a href="/pldoc/man?predicate=op/3">op/3</a>. 
+Numeric characters of other type (general category <code>No</code>, e.g. fractions 
+and circled digits) are not part of the identifier set; only the 
+explicitly listed super- and subscript digits extend identifiers.
+
+
+
+<p>
+</p></li>
+<li><i>Brackets (paired delimiters)</i><br>
+
+The opening / closing punctuation classes <code>Ps</code> and <code>Pe</code> 
+form <em>bracket pairs</em>: an opening character followed by a
+<em>Prolog term</em> and the matching closing character reads as a unary 
+compound whose functor is the two delimiter characters joined. This is 
+the same shape as <code>{Term}</code> becoming <code>'{}'(Term)</code>, 
+generalised to the full Unicode <code>Ps</code>/<code>Pe</code> set (64 
+pairs, sourced from Unicode <code>BidiMirroring.txt</code> filtered by 
+general category). Operators inside brackets are honoured; nesting works 
+as expected. Mismatched or stray closes raise
+<code>syntax_error</code>. The analogy with <code>{}</code> is complete: 
+an empty pair, optionally containing only layout, reads as the 
+two-character atom rather than a compound; that atom followed by
+<code>(</code> is a functor; and on output <code>'&lt;open&gt;&lt;close&gt;'(X)</code> 
+is written as <code>&lt;open&gt;X&lt;close&gt;</code> and the bare atom 
+unquoted, both subject to the <code>brace_terms(true)</code> write 
+option.
+
+
+
+<p>
+</p></li>
+<li><i>Quotes (paired literal-text delimiters)</i><br>
+
+The initial / final quotation classes <code>Pi</code> and <code>Pf</code> 
+form
+<em>quote pairs</em>: an opening character followed by literal text and 
+the matching closing character reads as a unary compound whose functor 
+is the two delimiter characters joined and whose argument is the 
+contained text in the form selected by
+<a href="/pldoc/man?section=flags#flag:double_quotes">double_quotes</a> 
+(string by default; also atom, codes, or chars). The contained text is <em>not</em> 
+parsed as a Prolog term; escape sequences (<code>\n</code>, <code>\uXXXX</code>, 
+...) are processed as in ASCII quoted strings. For example, with
+<a href="/pldoc/man?section=flags#flag:double_quotes">double_quotes</a> 
+set to <code>string</code>, the source text «hello, world» reads as a 
+compound whose functor is the two-character atom «» and whose single 
+argument is the string
+<code>"hello, world"</code>. The quote pairs come from
+<code>Pi</code>/<code>Pf</code> entries of <code>BidiMirroring.txt</code> 
+(8 pairs) plus the standard left/right curly quote pairs U+2018/U+2019 
+and U+201C/U+201D, which are absent from <code>BidiMirroring.txt</code>. 
+Mismatched closes and unmatched opens raise <code>syntax_error</code>.</li>
+</ul>
+
+
+
+
+<p>
+<b>Compatibility of bracket and quote pairs</b>
+ Bracket pairs and quote pairs were 
+introduced in version 10.1.7. Before then, the characters involved, such 
+as <code>“</code>, <code>”</code>,
+<code>«</code>, <code>»</code>, <code>⟨</code> and <code>⟩</code>, 
+were ordinary symbol characters. <a href="/pldoc/man?predicate=write_term/2">write_term/2</a> 
+using <code>quoted(true)</code> therefore wrote an atom such as <code>'“'</code> <em>without</em> 
+quotes. When text that older versions wrote is read by a newer version, 
+these characters now open a bracket or quote pair. An unquoted <code>“</code>, 
+for example, starts a quoted text that runs to the next <code>”</code>, 
+which may be many lines later. The result is a syntax error or, worse, a 
+different term. The writer of the newer versions quotes atoms holding 
+these characters, so re-creating the data with the new version resolves 
+the issue. Data that must remain readable by both old and new versions 
+can be written using the <a href="/pldoc/man?predicate=write_term/2">write_term/2</a> 
+option <code>quote_non_ascii(true)</code>, which quotes every atom 
+containing non-ASCII characters.
+</p>
+
+<p>
+The features above let source text contain Unicode without escapes:
+</p>
+
+<pre class="code prolog-src">
+<span class="answer">p(X⁰, X) :-                   % Superscript variable profile for</span>
+<span class="answer">    q(X⁰, X¹),                % threaded variables.</span>
+<span class="answer">    r(X¹, X).</span>
+
+<span class="query"><span class="neck">?-</span> <span class="body"><span class="goal_term"><span class="goal-built_in"><a href="/pldoc/man?predicate=atom_number/2">atom_number</a></span>(<span class="quoted_atom">'१२३'</span>, <span class="singleton">N</span>)</span></span><span class="fullstop"></span></span>.     <span class="comment">% Devanagari Nd via atom_number/2
+</span><span class="answer">N = 123.</span>
+
+<span class="query"><span class="neck">?-</span> <span class="body"><span class="goal_term"><span class="goal-built_in"><a href="/pldoc/man?predicate=atom_codes/2">atom_codes</a></span>(≤, <span class="singleton">Cs</span>)</span></span><span class="fullstop"></span></span>.         <span class="comment">% Unicode symbol stays solo
+</span><span class="answer">Cs = [8804].</span>
+
+<span class="query"><span class="neck">?-</span> <span class="body"><span class="goal_term"><span class="goal-built_in"><a href="/pldoc/man?predicate=term_string/2">term_string</a></span>(<span class="var">T</span>, <span class="string">"⟨a, b⟩"</span>)</span></span>,  <span class="comment">% bracket pair (Ps/Pe)
+</span>   <span class="body"><span class="goal_term"><span class="goal-autoload">display</span>(<span class="var">T</span>)</span></span><span class="fullstop"></span></span>.
+<span class="answer">⟨⟩(','(a,b))</span>
+<span class="answer">T = ⟨a, b⟩.</span>
+
+<span class="query"><span class="neck">?-</span> <span class="body"><span class="goal_term"><span class="goal-built_in"><a href="/pldoc/man?predicate=term_string/2">term_string</a></span>(<span class="singleton">T</span>, <span class="string">"⟨ ⟩"</span>)</span></span><span class="fullstop"></span></span>.     <span class="comment">% empty pair is the atom
+</span><span class="answer">T = ⟨⟩.</span>
+
+<span class="query"><span class="neck">?-</span> <span class="body"><span class="goal_term"><span class="goal-built_in"><a href="/pldoc/man?predicate=term_string/2">term_string</a></span>(<span class="singleton">T</span>, <span class="string">"«hello»"</span>)</span></span><span class="fullstop"></span></span>.  <span class="comment">% quote pair (Pi/Pf)
+</span><span class="answer">T = '«»'("hello").</span></pre>
+
+
+
+
+
+<p>
+</p>
+
+<h4 id="sec:singleton"><a id="sec:2.16.1.10"><span class="sec-nr">2.16.1.10</span> <span class="sec-title">Singleton 
+variable checking</span></a></h4>
+
+
+
+
+
+
+
+<p>
+A <em>singleton 
+variable</em> is a variable that appears only one time in a clause. It 
+can always be replaced by <code>_</code>, the
+<em>anonymous</em> variable. In some cases, however, people prefer to 
+give the variable a name. As mistyping a variable is a common mistake, 
+Prolog systems generally give a warning (controlled by <a href="/pldoc/man?predicate=style_check/1">style_check/1</a>) 
+if a variable is used only once. The system can be informed that a 
+variable is meant to appear once by <em>starting</em> it with an 
+underscore, e.g.,
+<code>_Name</code>. Please note that any variable, except plain <code>_</code>, 
+shares with variables of the same name. The term <code>t(_X, _X)</code> 
+is equivalent to <code>t(X, X)</code>, which is <em>different</em> from
+<code>t(_, _)</code>.
+</p>
+
+<p>
+As Unicode requires variables to start with an underscore in many 
+languages, this schema has been extended.<sup class="fn">35<span class="fn-text">After 
+a proposal by Richard O'Keefe.</span></sup> First we define the two 
+classes of named variables.
+</p>
+
+<p>
+</p>
+<ul class="latex">
+<li><i>Named singleton variables</i><br>
+
+Named singletons start with a double underscore (<code>__</code>) or a 
+single underscore followed by an uppercase letter, e.g., <code>__var</code> 
+or
+<code>_Var</code>.
+
+
+
+<p>
+</p></li>
+<li><i>Normal variables</i><br>
+
+All other variables are ‘normal’ variables. Note this makes <code>_var</code> 
+a normal variable.<sup class="fn">36<span class="fn-text">Some Prolog 
+dialects write variables this way.</span></sup></li>
+</ul>
+
+
+
+
+<p>
+Any normal variable appearing exactly once in the clause <em>and</em> 
+any named singleton variables appearing more than once are reported. 
+Below are some examples with warnings in the right column. Singleton 
+messages can be suppressed using the <a href="/pldoc/man?predicate=style_check/1">style_check/1</a> 
+directive.
+</p>
+
+<p>
+Finally, variables named <code>_&lt;digit&gt;</code> are never 
+subject to style checking. These variable names are emitted by <a href="/pldoc/man?predicate=write/1">write/1</a> 
+and friends. This exception can also be used to pass singletons to <a href="/pldoc/man?predicate=debug/3">debug/3</a>. 
+Passing singletons to <a href="/pldoc/man?predicate=debug/3">debug/3</a> 
+is otherwise problematic as using a normal variable results in a 
+singleton warning when optimization removes the <a href="/pldoc/man?predicate=debug/3">debug/3</a> 
+statement while using a named anonymous variable results in a <em>multiton</em> 
+warning. For example:
+</p>
+
+<pre class="code prolog-src">
+<span class="clause"><span class="head_term"><span id="code:p/1" class="head-unreferenced">p</span>(<span class="var">X</span>)</span> <span class="neck">:-</span>
+    <span class="body"><span class="goal_term"><span class="goal-undefined">q</span>(<span class="var">X</span>,<span class="var">_0Y</span>)</span><span class="control">,</span>
+    <span class="goal_term"><span class="goal-autoload"><a href="/pldoc/man?predicate=debug/3">debug</a></span>(demo, <span class="quoted_atom">'q/2 says ~p'</span>, <span class="list">[<span class="var">_0Y</span>]</span>)</span></span><span class="fullstop"></span></span>.</pre>
+
+
+
+
+
+<p>
+</p>
+
+<table class="latex frame-box center">
+<tr><td>test(_).</td><td></td></tr>
+<tr><td>test(_a).</td><td>Singleton variables: [_a] </td></tr>
+<tr><td>test(A).</td><td>Singleton variables: [A] </td></tr>
+<tr><td>test(_12).</td><td></td></tr>
+<tr><td>test(_A).</td><td></td></tr>
+<tr><td>test(__a).</td><td></td></tr>
+<tr><td>test(_, _).</td><td></td></tr>
+<tr><td>test(_a, _a).</td><td></td></tr>
+<tr><td>test(__a, __a).</td><td>Singleton-marked variables appearing 
+more than once: [__a] </td></tr>
+<tr><td>test(_A, _A).</td><td>Singleton-marked variables appearing more 
+than once: [_A] </td></tr>
+<tr><td>test(A, A).</td><td></td></tr>
+</table>
+
+
+
+
+
+<p>
+<b>Semantic singletons</b> 
+</p>
+
+<p>
+Starting with version 6.5.1, SWI-Prolog has <em>syntactic singletons</em> 
+and <em>semantic singletons</em>. The first are checked by
+<a href="/pldoc/man?predicate=read_clause/3">read_clause/3</a> 
+(and <a href="/pldoc/man?predicate=read_term/3">read_term/3</a> 
+using the option
+<code>singletons(warning)</code>). The latter are generated by the 
+compiler for variables that appear alone in a <em>branch</em>. For 
+example, in the code below the variable <var>X</var> is not a <em>syntactic</em> 
+singleton, but the variable <var>X</var> does not communicate any 
+bindings and replacing
+<var>X</var> with <var>_</var> does not change the semantics.
+</p>
+
+<pre class="code prolog-src">
+<span class="clause"><span class="head_term"><span id="code:test/0" class="head-unreferenced">test</span></span> <span class="neck">:-</span>
+        <span class="body"><span class="parentheses">(   <span class="goal_term"><span class="goal-undefined">test_1</span>(<span class="var">X</span>)</span>
+        <span class="control">;</span>   <span class="goal_term"><span class="goal-undefined">test_2</span>(<span class="var">X</span>)</span>
+        )</span></span><span class="fullstop"></span></span>.</pre>
+
+
+
+
+
+<p>
+</p></div>
+</div>
+</div>
+<div id="dialog" style="display:none;"></div>
+<div class="footer newstyle">
+<div class="footer">
+<div id="community-content">
+<div id="tags-component">
+<div id="tags-notes">Tags are associated to your profile if you are logged in</div>
+<div id="tags-label">Tags:</div>
+<div id="tags-bar">
+<ul id="tags">
+</ul>
+</div>
+<div id="tags-warnings"></div>
+</div>
+
+<script type="text/javascript">
+
+		    function tagInfo(text) {
+		      $("#tags-warnings").text(text);
+		      $("#tags-warnings").removeClass("warning");
+		      $("#tags-warnings").addClass("informational");
+		    }
+		    function tagWarning(text) {
+		      $("#tags-warnings").text(text);
+		      $("#tags-warnings").addClass("warning");
+		      $("#tags-warnings").removeClass("informational");
+		    }
+
+		    $(document).ready(function() {
+		      $("#tags").tagit({
+			  autocomplete: { delay: 0.3,
+					  minLength: 1,
+					  source: "/complete-tag"
+					},
+			  onTagClicked: function(event, ui) {
+			    window.location.href = "/show-tag"+"?tag="+
+			      encodeURIComponent(ui.tagLabel);
+			  },
+			  beforeTagAdded: function(event, ui) {
+			    if ( !ui.duringInitialization ) {
+			      var result = false;
+			      tagInfo("Submitting ...");
+			      $.ajax({ dataType: "json",
+				       url: "/add-tag",
+				       data: { tag: ui.tagLabel,
+					       obj: "98cc3223a2f8065bd8c1b63b3342c37473a522c9"
+					     },
+				       async: false,
+				       success: function(data) {
+					if ( data.status == true ) {
+					  tagInfo("Added: "+ui.tagLabel);
+					  result = true;
+					} else {
+					  tagWarning(data.message);
+					}
+				      }
+				     });
+			      return result;
+			    }
+			  },
+			  beforeTagRemoved: function(event, ui) {
+			    var result = false;
+			    if ( !ui.tagLabel ) {
+			      return false;
+			    }
+			    tagInfo("Submitting ...");
+			    $.ajax({ dataType: "json",
+				     url: "/remove-tag",
+				     data: { tag: ui.tagLabel,
+					     obj: "98cc3223a2f8065bd8c1b63b3342c37473a522c9"
+					   },
+				     async: false,
+				     success: function(data) {
+					if ( data.status == true ) {
+					  tagInfo("Removed: "+ui.tagLabel);
+					  result = true;
+					} else {
+					  tagWarning(data.message);
+					}
+				      }
+				   });
+			    return result;
+			  },
+			  placeholderText: "Tag Section \"The SWI-Prolog syntax\""
+			});
+		      });
+		  
+</script>
+
+<div class="posts annotation-component"></div>
+<div class="post-login"><b><a class="signin" href="/openid/login?openid.return_to=/pldoc/man?section%3Dsyntax">login</a></b> to add a new annotation post.</div>
+</div>
+<div id="footer">
+<div class="current-user"><a class="signin" href="/openid/login?openid.return_to=/pldoc/man?section%3Dsyntax">login</a></div>
+<a id="powered" href="http://www.swi-prolog.org">Powered by SWI-Prolog 11.1.2-73-gb8e97af30</a></div>
+</div>
+<script type="text/javascript">
+
+		   $().ready(function()
+	           { var $navtree = $(".navwindow");
+		     var $navcontent = $(".navcontent");
+		     if ( $navtree.length > 0 && $navcontent.length > 0 )
+		     { var $window = $(window).on("resize", function()
+		       { var ch = $navcontent.height();
+			 var nh = $navtree.height();
+			 if ( nh > 400 && nh > ch + 200 )
+			 { if ( ch < 300 ) ch = 300;
+			   $navtree.height(ch);
+			   $navtree.css('overflow-y', 'scroll');
+
+			   var current = $navtree.find("li.nav.current");
+			   if ( current.position().top > ch-40 )
+			   { $navtree.scrollTop(current.position().top - (ch-40));
+			   }
+			 }
+		       }).trigger("resize")
+		     }
+		   });
+		  
+</script>
+</div>
+<div id="tail-end">&nbsp;</div>
+</div>
+</body>
+
+</html>

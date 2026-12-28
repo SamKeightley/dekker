@@ -1,0 +1,371 @@
+<meta charset="utf-8">
+<head>
+  <title>The Lil Playground</title>
+  <link rel='stylesheet' href='codemirror/codemirror.min.css'>
+  <link rel='stylesheet' href='codemirror/monokai.css'>
+  <link rel='stylesheet' href='../style.css'>
+  <script src='codemirror/codemirror.min.js'></script>
+  <script src='codemirror/lilmode.js'></script>
+  <script src='lil.js'></script>
+</head>
+
+<body>
+  <h1>The Lil Playground</h1>
+  <div id='controls'>
+    <button id='run'>Run</button>
+    <button id='orient'>Portrait View</button>
+    <button id='tourl'>Share</button>
+    <select id='samples'></select>
+  </div>
+  <div id='sandbox'>
+    <div id='input' spellcheck='false'></div>
+    <pre id='output'></pre>
+  </div>
+  <p>
+    <i>Lil</i> is the scripting language of <a href="../decker/index.html">Decker</a>.
+    It is strongly influenced by both <a href="http://www.lua.org">Lua</a>, an imperative language popular for embedding in tools and game engines,
+    and <a href="https://en.wikipedia.org/wiki/Q_%28programming_language_from_Kx_Systems%29">Q</a>, a functional language in the APL family used with time-series databases. Lil is easy to learn and conventional enough not to ruffle any feathers for users with prior programming experience, but also includes pleasant surprises like implicit scalar-vector arithmetic and an integrated SQL-like query language. A few lines of Lil can go a long way.</p>
+  </p>
+  <p>
+    This page provides a browser-local environment for experimenting with Lil. As within Decker, the interpreter's speed is artificially capped, and it periodically yields to the browser to ensure liveness. The environment includes the constants <tt>e</tt>, <tt>pi</tt>, and <tt>colors</tt>, the utility interfaces <tt>sys</tt>, <tt>bits</tt>, and <tt>rtext</tt>, and the utility functions <tt>print[]</tt>, <tt>show[]</tt>, <tt>exit[]</tt>, <tt>random[]</tt>, <tt>array[]</tt>, <tt>image[]</tt>, <tt>sound[]</tt>, <tt>keystore[]</tt>, <tt>eval[]</tt>, <tt>writecsv[]</tt>, <tt>readcsv[]</tt>, <tt>writexml[]</tt>, <tt>readxml[]</tt>, and <tt>free_canvas[]</tt> (which creates a canvas widget not connected to any deck).
+  </p>
+  <h2>Additional Resources</h2>
+  <ul>
+    <li><a href="../decker/lilquickref.html">Lil Quick-reference card</a></li>
+    <li><a href="../decker/learnlil.html">Learn Lil in 10 Minutes</a></li>
+    <li><a href="../decker/lil.html">Lil Manual</a></li>
+    <li><a href="../decker/lilt.html">Lilt: the Lil Terminal</a></li>
+  </ul>
+  <div id='temp'></div>
+  <canvas id='render'></canvas>
+</body>
+<style>
+.CodeMirror-gutters{padding-right:10px;}
+select {height:30px;}
+#controls{padding-bottom:10px;}
+#controls button{height:30px;width:120px;margin-right:8px;}
+#sandbox{display:flex;flex-direction:row;height:80%;}
+#input{width:50%;}
+#input.readonly .CodeMirror-scroll{background-color:#373832;}
+#input .CodeMirror{flex-grow:1;height:100%;}
+#output{box-sizing:border-box;width:50%;padding:10px;margin:0;border-radius:0 5px 5px 0;border-left:0;overflow:scroll;}
+#output.error{background-color:pink;color:red;}
+#samples{float:right;}
+.portrait #sandbox{flex-direction:column;height:120%;}
+.portrait #input{width:100%;height:50%;}
+.portrait #output{width:100%;height:50%;border:1px solid #aaa;border-radius:0 0 5px 5px;border-top:0;}
+#temp{display:none;}
+#render{display:none;}
+</style>
+<script>
+
+// interpreter stubs
+const env=lmenv()
+go_notify=(deck,x,t)=>{}
+field_notify=(field)=>{}
+is_fullscreen=_=>0
+set_fullscreen=_=>0
+n_play =([x])=>NIL
+n_print=x=>{printtext(ls(x.length>1?dyad.format(x[0],lml(x.slice(1))):x[0]));return NIL}
+n_exit=x=>{halt();return NIL}
+n_alert=([x])=>ONE
+n_save =([x])=>ZERO
+n_open =(   )=>lms('')
+n_panic=(   )=>NIL
+n_canvas=([x])=>{
+  const d=deck_read('{deck}\n{card:home}\n{widgets}\nc:{"type":"canvas"}')
+  const c=d.cards.v[0], r=c.widgets.v[0]
+  iwrite(r,lms('size'),x),r.free=1
+  container_image(r,1);return r
+}
+n_show =z=>{
+  if(z.length==1&&image_is(z[0])){
+    const fb=z[0], deck=deck_read(''); pick_palette(deck)
+    const anim=deck.patterns.anim, pal=deck.patterns.pal.pix
+    const anim_ants   =(x,y)=>(0|((x+y+(0|(frame_count/2)))/3))%2?15:0
+    const anim_pattern=(pix,x,y)=>pix<28||pix>31?pix: anim[pix-28][(0|(frame_count/4))%max(1,anim[pix-28].length)]
+    const draw_pattern=(pix,x,y)=>pix<2?(pix?1:0): pix>31?(pix==32?0:1): pal_pat(pal,pix,x,y)&1
+    const draw_color  =(pix,x,y)=>pix==ANTS?anim_ants(x,y): pix>47?0: pix>31?pix-32: draw_pattern(pix,x,y)?15:0
+    const id=new ImageData(fb.size.x,fb.size.y);id.data.fill(0xFF)
+    for(let z=0,d=0,y=0;y<id.height;y++)for(let x=0;x<id.width;x++,z++,d+=4){
+      const pix=fb.pix[z], a=anim_pattern(pix,x,y), c=draw_color(a,x,y), cv=COLORS[c]
+      id.data[d  ]=0xFF&(cv>>16)
+      id.data[d+1]=0xFF&(cv>> 8)
+      id.data[d+2]=0xFF&(cv    )
+    }
+    const r=document.querySelector('#render')
+    r.width=fb.size.x,r.height=fb.size.y
+    r.getContext('2d').putImageData(id,0,0)
+    printraw(`<image src="${r.toDataURL()}" />`)
+  }
+  else{printtext(z.map(x=>show(x,z.length==1)).join(' '))}
+  return z[0]
+}
+env.local('print',lmnat(n_print))
+env.local('show',lmnat(n_show))
+env.local('exit',lmnat(n_exit))
+env.local('random',lmnat(n_random))
+env.local('array',lmnat(n_array))
+env.local('image',lmnat(n_image))
+env.local('sound',lmnat(n_sound))
+env.local('keystore',lmnat(n_keystore))
+env.local('eval',lmnat(n_eval))
+env.local('writecsv',lmnat(n_writecsv))
+env.local('readcsv',lmnat(n_readcsv))
+env.local('writexml',lmnat(n_writexml))
+env.local('readxml',lmnat(n_readxml))
+env.local('free_canvas',lmnat(n_canvas))
+constants(env)
+
+// frontend
+
+const orient=document.querySelector('#orient')
+orient.onclick=_=>{
+  const o=!document.body.classList.contains('portrait')
+  orient.innerText=o?'Landscape View':'Portrait View'
+  document.body.classList.toggle('portrait',o)
+}
+
+document.querySelector('#tourl').onclick=_=>{
+  document.location.hash=encodeURIComponent(editor.getValue())
+}
+
+const input=document.querySelector('#input')
+const out=document.querySelector('#output')
+const runstop=document.querySelector('#run')
+const editor=CodeMirror(input,{
+  mode:           {name:'lil'},
+  theme:          'monokai',
+  lineNumbers:    true,
+  smartIndent:    false,
+  tabSize:        2,
+  indentWithTabs: true,
+  viewportMargin: Infinity,
+})
+
+const printraw=x=>{const t=out.innerHTML;out.innerHTML=(t.length?t+'<br>':'')+x,out.scrollTop=out.scrollHeight}
+const printtext=x=>{const t=document.querySelector('#temp');t.innerText=x;printraw(t.innerHTML)}
+const runPump=_=>{let quota=4096*100;while(quota-->0&&state&&running())runop();if(state&&running()){setTimeout(runPump,10)}else{stopProgram()}}
+const stopProgram=_=>{
+  runstop.innerText='Run'
+  editor.setOption('readOnly',0)
+  input.classList.toggle('readonly',0)
+  if(state&&running())halt();popstate()
+}
+const runProgram=_=>{
+  if(state&&running()){stopProgram();return}
+  out.classList.toggle('error',0)
+  out.innerText=''
+  allocs=0,calldepth=0,seed=0x12345
+  try{
+    const prog=parse(editor.getValue())
+    runstop.innerText='Stop'
+    editor.setOption('readOnly',1)
+    input.classList.toggle('readonly',1)
+    pushstate(env),issue(env,prog),runPump()
+  }
+  catch(e){
+    out.classList.toggle('error',1)
+    out.innerText='x' in e?`Error on line ${e.r+1}, column ${e.c+1}:\n${e.x}`:e
+    if('x' in e)editor.setSelection({line:e.r,ch:0},{line:e.r})
+  }
+}
+runstop.onclick=runProgram
+
+const samples={
+  'Choose an example...':`# most of Lil's syntax in one example:
+
+on mode a do
+ r:()
+ each x in a
+  r[x]:1+r[x]
+ end
+ first extract key orderby value desc from r
+end
+
+show[mode[1,2,2,3,4,2,1]]`,
+  'control structures':`# control structures
+
+on header x do
+ print["\\n%s\\n%s" x (count x)take "-"]
+end
+
+header["conditionals:"]
+if 2>3
+  print["not taken"]
+elseif 2<3
+  print["taken"]
+else
+  print["default"]
+end
+
+header["while loop:"]
+a:1
+while a<5
+ print[a take "*"]
+ a:a+1
+end
+
+header["each loop:"]
+each v i in "ABCDE"
+ print["%s is at index %i" v i]
+end`,
+  queries:`# creating tables
+t:insert name job with
+ "Bob"   "Doorstop"
+ "Sara"  "Programmer"
+ "John"  "Programmer"
+ "Alice" "Manager"
+end
+s:insert job wage with
+ "Director"   200000
+ "Manager"    180000
+ "Programmer" 160000
+ "Intern"      90000
+end
+
+# querying tables
+show[update job:"Developer" where job="Programmer" from t]
+show[select job wage*1.2 from s]
+show[select where job in "Programmer","Manager" orderby name asc from t]
+show[extract dep:(first job) dep_count:(count job) by job from t]
+
+# joins
+show[t join s]
+show[select a:name b:name_ where name<name_ from t cross t]`,
+  mandelbrot:`# print a nifty ASCII Mandelbrot set
+
+on scale steps a b do
+  a+(b-a)*(range steps)/steps-1
+end
+
+on mandelbrot x0 y0 do
+  i:x:y: 0
+  while (i<100) & 4>(x^2)+(y^2)
+    t:x0+(x^2)-y^2
+    y:y0+2*x*y
+    x:t
+    i:i+1
+  end
+  " .,-~:;=!*#$@"[12&.6*i]
+end
+
+each y in scale[30 -1 1]
+  print[each x in scale[70 -2.5 1] mandelbrot[x y] end]
+end`,
+  maze:`# generate a maze via depth-first random walk
+# and render it as ASCII art
+
+on maze w h do
+  used:up:lf:()
+  on walk here do
+    used[here]:1
+    each delta in random[(list -1,0),(list 1,0),(list 0,-1),(list 0,1) -4]
+      there:(-1+w,h)&(0,0)|here+delta
+      if !used[there]
+        if delta[0]<0 lf[here ]:1 end
+        if delta[0]>0 lf[there]:1 end
+        if delta[1]<0 up[here ]:1 end
+        if delta[1]>0 up[there]:1 end
+        walk[there]
+      end
+    end
+  end
+  walk[0,0]
+
+  # display the maze
+  each y in range h
+    print[each x in range w ("+--","+  ")[up[x,y]] end,"+"]
+    print[each x in range w ("|  ","   ")[lf[x,y]] end,"|"]
+  end
+  print[(1+w*3) take "+--"]
+end
+
+maze[20 10]`,
+  drawing:`# simple image drawing and display
+
+# see http://beyondloom.com/decker/decker.html#canvasinterface
+target:free_canvas[100,100]
+
+c:target.size/2           # center of canvas
+r:.7*c                    # radius of the pattern
+a:(pi/0.5*16)*range 16    # angle per wedge
+p:flip c+r*flip unit a    # points around a circle
+each x i in p
+ if 2%i target.poly[c x p[(count p)%1+i]] end # draw every other wedge
+end
+show[target.copy[]]`,
+  life:`# conway's game of life, lil-style.
+
+board:image[10,10]
+board.pixels:1<random[3 prod board.size]
+
+on step_board board do
+  horiz:board.copy[]
+    .merge["+" board.copy[].translate[-1,0]]
+    .merge["+" board.copy[].translate[ 1,0]]
+  vert:horiz.copy[]
+    .merge["+" horiz.copy[].translate[0,-1]]
+    .merge["+" horiz.copy[].translate[0, 1]]
+  next:vert.copy[]
+    .merge["+" vert.merge["-" board]]
+    .map[((5,6,7) dict 1,1,1) 0]  
+  board.paste[next]
+end
+
+on show_board board do
+ show[board.copy[].scale[5]]
+ print[]
+end
+
+show_board[board]
+each _ in range 10
+  step_board[board]
+  show_board[board]
+end`,
+  performance:`# infrastructure
+local baseline:nil
+on time f do
+ on opcount f do
+  sys.seed:74565
+  sys.ops:0
+  start:sys.ms
+  r.value:f[]
+  r.time :sys.ms-start
+  r.ops  :sys.ops
+ end
+ if baseline~nil
+  baseline:opcount[on nothing do end]
+ end
+ res:opcount[f]
+ print["%s: %ims (%i ops)" (first f) res.time res.ops-baseline.ops]
+ res.value
+end
+
+# tests
+steps:10000
+
+r1:time[on f1 do
+ sofar:0
+ each in range steps
+  sofar:sofar+random[-1,0,1]
+ end
+end]
+
+r2:time[on f2 do
+ sofar:0
+ each v in random[-1,0,1 steps]
+  sofar:sofar+v
+ end
+end]
+
+if !(r1~r2)
+ print["inconsistent results!"]
+end`
+}
+
+const sam=document.querySelector('#samples')
+sam.innerHTML=Object.keys(samples).map(k=>`<option>${k}</option>`).join('')
+sam.onchange=_=>editor.setValue(samples[sam.value])
+editor.setValue(decodeURIComponent(document.location.hash.slice(1))||Object.values(samples)[0])
+</script>

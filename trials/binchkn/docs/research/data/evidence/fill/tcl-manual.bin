@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Tcl</title>
+  <style>
+    code{white-space: pre-wrap;}
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: min(4vw, 1.5em);}
+    div.column{flex: auto; overflow-x: auto;}
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    .display.math{display: block; text-align: center; margin: 0.5rem auto;}
+  </style>
+  <link rel="stylesheet" href="../tcl-docs.css" />
+  <script>
+  // included in the head of every manual page by markdown2html.tcl:
+  // when shown in the content frame of index.html, tell the outline which page this is,
+  // so that it can mark the matching entry (unlike reading the location of the frame,
+  // this also works when the pages are opened from file:// URLs)
+  if (window.parent !== window) window.parent.postMessage({manualPage: location.href.split('#')[0]}, '*');
+  </script>
+</head>
+<body><div class="wiki-controls" style="font:13px/1.5 sans-serif;margin:0 0 1em;padding:4px 10px;background:#f4f6f9;border:1px solid #dde3ea;border-radius:4px"><a href="https://wiki.tcl-lang.org/manual/tcl/doc/markdown/Tcl/Tcl.md?edit=1" target="_top">Suggest an edit</a> · <a href="https://wiki.tcl-lang.org/page/Tcl" target="_top">Wiki page for Tcl</a></div>
+<header id="title-block-header">
+<h1 class="title">Tcl</h1>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#name" id="toc-name">Name</a></li>
+<li><a href="#synopsis" id="toc-synopsis">Synopsis</a></li>
+<li><a href="#description" id="toc-description">Description</a>
+<ul>
+<li><a href="#syntax" id="toc-syntax">Syntax</a></li>
+<li><a href="#tcl-values" id="toc-tcl-values">Tcl values</a></li>
+</ul></li>
+</ul>
+</nav>
+<h1 id="name">Name</h1>
+<p>Tcl - Tool Command Language</p>
+<h1 id="synopsis">Synopsis</h1>
+<p>Summary of Tcl language syntax.</p>
+<h1 id="description">Description</h1>
+<h2 id="syntax">Syntax</h2>
+<p>The following rules define the syntax and semantics of the Tcl
+language:</p>
+<dl>
+<dt>[1] <strong>Commands.</strong></dt>
+<dd>
+A Tcl script is a string containing one or more commands. Semi-colons
+and newlines are command separators unless quoted as described below.
+Close brackets are command terminators during command substitution (see
+below) unless quoted.
+</dd>
+<dt>[2] <strong>Evaluation.</strong></dt>
+<dd>
+A command is evaluated in two steps. First, the Tcl interpreter breaks
+the command into <em>words</em> and performs substitutions as described
+below. These substitutions are performed in the same way for all
+commands. Secondly, the first word is used to locate a routine to carry
+out the command, and the remaining words of the command are passed to
+that routine. The routine is free to interpret each of its words in any
+way it likes, such as an integer, variable name, list, or Tcl script.
+Different commands interpret their words differently.
+</dd>
+<dt>[3] <strong>Words.</strong></dt>
+<dd>
+Words of a command are separated by white space (except for newlines,
+which are command separators).
+</dd>
+<dt>[4] <strong>Double quotes.</strong></dt>
+<dd>
+If the first character of a word is double-quote ('"') then the word is
+terminated by the next double-quote character. If semi-colons, close
+brackets, or white space characters (including newlines) appear between
+the quotes then they are treated as ordinary characters and included in
+the word. Command substitution, variable substitution, and backslash
+substitution are performed on the characters between the quotes as
+described below. The double-quotes are not retained as part of the word.
+</dd>
+<dt>[5] <strong>Argument expansion.</strong></dt>
+<dd>
+If a word starts with the string "{*}" followed by a non-whitespace
+character, then the leading "{*}" is removed and the rest of the word is
+parsed and substituted as any other word. After substitution, the word
+is parsed as a list (without command or variable substitutions;
+backslash substitutions are performed as is normal for a list and
+individual internal words may be surrounded by either braces or
+double-quote characters), and its words are added to the command being
+substituted. For instance, "cmd a {*}{b [c]} d {*}{$e f {g h}}" is
+equivalent to "cmd a b {[c]} d {$e} f {g h}".
+</dd>
+<dt>[6] <strong>Braces.</strong></dt>
+<dd>
+If the first character of a word is an open brace ("{") and rule [5]
+does not apply, then the word is terminated by the matching close brace
+("}"). Braces nest within the word: for each additional open brace there
+must be an additional close brace (however, if an open brace or close
+brace within the word is quoted with a backslash then it is not counted
+in locating the matching close brace). No substitutions are performed on
+the characters between the braces except for backslash-newline
+substitutions described below, nor do semi-colons, newlines, close
+brackets, or white space receive any special interpretation. The word
+will consist of exactly the characters between the outer braces, not
+including the braces themselves.
+</dd>
+<dt>[7] <strong>Command substitution.</strong></dt>
+<dd>
+If a word contains an open bracket ("[") then Tcl performs <em>command
+substitution</em>. To do this it invokes the Tcl interpreter recursively
+to process the characters following the open bracket as a Tcl script.
+The script may contain any number of commands and must be terminated by
+a close bracket ("]"). The result of the script (i.e. the result of its
+last command) is substituted into the word in place of the brackets and
+all of the characters between them. There may be any number of command
+substitutions in a single word. Command substitution is not performed on
+words enclosed in braces.
+</dd>
+<dt>[8] <strong>Variable substitution.</strong></dt>
+<dd>
+<p>If a word contains a dollar-sign ("$") followed by one of the forms
+described below, then Tcl performs <em>variable substitution</em>: the
+dollar-sign and the following characters are replaced in the word by the
+value of a variable. Variable substitution may take any of the following
+forms:</p>
+<dl>
+<dt><strong>$</strong><em>name</em></dt>
+<dd>
+<em>Name</em> is the name of a scalar variable; the name is a sequence
+of one or more characters that are a letter, digit, underscore, or
+namespace separators (two or more colons). Letters and digits are
+<em>only</em> the standard ASCII ones
+(<strong>0</strong>–<strong>9</strong>,
+<strong>A</strong>–<strong>Z</strong> and
+<strong>a</strong>–<strong>z</strong>).
+</dd>
+<dt><strong>$</strong><em>name</em><strong>(</strong><em>index</em><strong>)</strong></dt>
+<dd>
+<em>Name</em> gives the name of an array variable and <em>index</em>
+gives the name of an element within that array. <em>Name</em> must
+contain only letters, digits, underscores, and namespace separators, and
+may be an empty string. Letters and digits are <em>only</em> the
+standard ASCII ones (<strong>0</strong>–<strong>9</strong>,
+<strong>A</strong>–<strong>Z</strong> and
+<strong>a</strong>–<strong>z</strong>). Command substitutions, variable
+substitutions, and backslash substitutions are performed on the
+characters of <em>index</em>.
+</dd>
+<dt><strong>${</strong><em>name</em><strong>}</strong></dt>
+<dd>
+<em>Name</em> is the name of a scalar variable or array element. It may
+contain any characters whatsoever except for close braces. It indicates
+an array element if <em>name</em> is in the form
+"<em>arrayName</em><strong>(</strong><em>index</em><strong>)</strong>"
+where <em>arrayName</em> does not contain any open parenthesis
+characters, "<strong>(</strong>", or close brace characters,
+"<strong>}</strong>", and <em>index</em> can be any sequence of
+characters except for close brace characters. No further substitutions
+are performed during the parsing of <em>name</em>.
+</dd>
+</dl>
+<p>There may be any number of variable substitutions in a single word.
+Variable substitution is not performed on words enclosed in braces.</p>
+<p>Note that variables may contain character sequences other than those
+listed above, but in that case other mechanisms must be used to access
+them (e.g., via the <a href="set.html">set</a> command's single-argument
+form).</p>
+</dd>
+<dt>[9] <strong>Backslash substitution.</strong></dt>
+<dd>
+<p>If a backslash ("\") appears within a word then <em>backslash
+substitution</em> occurs. In all cases but those described below the
+backslash is dropped and the following character is treated as an
+ordinary character and included in the word. This allows characters such
+as double quotes, close brackets, and dollar signs to be included in
+words without triggering special processing. The following table lists
+the backslash sequences that are handled specially, along with the value
+that replaces each sequence.</p>
+<dl>
+<dt>\<strong>a</strong></dt>
+<dd>
+Audible alert (bell) (Unicode U+000007).
+</dd>
+<dt>\<strong>b</strong></dt>
+<dd>
+Backspace (Unicode U+000008).
+</dd>
+<dt>\<strong>f</strong></dt>
+<dd>
+Form feed (Unicode U+00000C).
+</dd>
+<dt>\<strong>n</strong></dt>
+<dd>
+Newline (Unicode U+00000A).
+</dd>
+<dt>\<strong>r</strong></dt>
+<dd>
+Carriage-return (Unicode U+00000D).
+</dd>
+<dt>\<strong>t</strong></dt>
+<dd>
+Tab (Unicode U+000009).
+</dd>
+<dt>\<strong>v</strong></dt>
+<dd>
+Vertical tab (Unicode U+00000B).
+</dd>
+<dt>\<strong>&lt;newline&gt;</strong><em>whiteSpace</em></dt>
+<dd>
+A single space character replaces the backslash, newline, and all spaces
+and tabs after the newline. This backslash sequence is unique in that it
+is replaced in a separate pre-pass before the command is actually
+parsed. This means that it will be replaced even when it occurs between
+braces, and the resulting space will be treated as a word separator if
+it is not in braces or quotes.
+</dd>
+<dt>\</dt>
+<dd>
+Backslash ("\").
+</dd>
+<dt>\<em>ooo</em></dt>
+<dd>
+The digits <em>ooo</em> (one, two, or three of them) give a eight-bit
+octal value for the Unicode character that will be inserted, in the
+range <em>000</em>–<em>377</em> (i.e., the range U+000000–U+0000FF). The
+parser will stop just before this range overflows, or when the maximum
+of three digits is reached. The upper bits of the Unicode character will
+be 0.
+</dd>
+<dt>\<strong>x</strong><em>hh</em></dt>
+<dd>
+The hexadecimal digits <em>hh</em> (one or two of them) give an
+eight-bit hexadecimal value for the Unicode character that will be
+inserted. The upper bits of the Unicode character will be 0 (i.e., the
+character will be in the range U+000000–U+0000FF).
+</dd>
+<dt>\<strong>u</strong><em>hhhh</em></dt>
+<dd>
+The hexadecimal digits <em>hhhh</em> (one, two, three, or four of them)
+give a sixteen-bit hexadecimal value for the Unicode character that will
+be inserted. The upper bits of the Unicode character will be 0 (i.e.,
+the character will be in the range U+000000–U+00FFFF).
+</dd>
+<dt>\<strong>U</strong><em>hhhhhhhh</em></dt>
+<dd>
+The hexadecimal digits <em>hhhhhhhh</em> (one up to eight of them) give
+a twenty-one-bit hexadecimal value for the Unicode character that will
+be inserted, in the range U+000000–U+10FFFF. The parser will stop just
+before this range overflows, or when the maximum of eight digits is
+reached. The upper bits of the Unicode character will be 0.
+</dd>
+</dl>
+<p>Backslash substitution is not performed on words enclosed in braces,
+except for backslash-newline as described above.</p>
+</dd>
+<dt>[10] <strong>Comments.</strong></dt>
+<dd>
+If a hash character ("#") appears at a point where Tcl is expecting the
+first character of the first word of a command, then the hash character
+and the characters that follow it, up through the next newline, are
+treated as a comment and ignored. The comment character only has
+significance when it appears at the beginning of a command.
+</dd>
+<dt>[11] <strong>Order of substitution.</strong></dt>
+<dd>
+<p>Each character is processed exactly once by the Tcl interpreter as
+part of creating the words of a command. For example, if variable
+substitution occurs then no further substitutions are performed on the
+value of the variable; the value is inserted into the word verbatim. If
+command substitution occurs then the nested command is processed
+entirely by the recursive call to the Tcl interpreter; no substitutions
+are performed before making the recursive call and no additional
+substitutions are performed on the result of the nested script.</p>
+<p>Substitutions take place from left to right, and each substitution is
+evaluated completely before attempting to evaluate the next. Thus, a
+sequence like</p>
+<pre><code>set y [set x 0][incr x][incr x]</code></pre>
+<p>will always set the variable <em>y</em> to the value,
+<em>012</em>.</p>
+</dd>
+<dt>[12] <strong>Substitution and word boundaries.</strong></dt>
+<dd>
+Substitutions do not affect the word boundaries of a command, except for
+argument expansion as specified in rule [5]. For example, during
+variable substitution the entire value of the variable becomes part of a
+single word, even if the variable's value contains spaces.
+</dd>
+</dl>
+<h2 id="tcl-values">Tcl values</h2>
+<p>Conceptually, all values in Tcl are strings, or to be precise,
+sequences of Unicode code points. This characteristic of all values
+being strings is commonly referred to as the <em>Everything Is A String
+(EIAS)</em> principle.</p>
+<p>For the most part, Tcl strings can be thought of as strings of
+characters instead of sequences of code points and following common
+usage, command descriptions refer to them as such. However, the
+distinction is to be noted as some characters may have multiple
+representations as Unicode code point sequences and in operations like
+comparisons, Tcl compares individual code points and not individual
+abstract characters.</p>
+<p>While all values are strings, individual commands may treat or expect
+their arguments to be representations of data of a particular type. For
+example, the <a href="incr.html">incr</a> command expects its operands
+to be integers.</p>
+<p>The most important consequence of the EIAS principle is that all
+commands must treat arguments that have a particular string
+representation exactly the same irrespective of how that value was
+produced. Thus the <a href="incr.html">incr</a> command must treat
+<strong>100</strong> produced by appending <strong>0</strong> to
+<strong>10</strong> exactly the same as <strong>100</strong> produced by
+multiplying 10 by itself.</p>
+<p>Note this EIAS principle is only true at a conceptual level and for
+reasons of efficiency the implementation may choose different internal
+representations for a value depending on its usage. For example,
+arithmetic operations on integers may internally store the value as a
+native machine word. Similarly, a <em>binary string</em> is a sequence
+of Unicode code points in the range U+0000 to U+00FF and may be stored
+as an array of bytes. In all cases this internal representation is
+irrelevant at the Tcl language level but exposed in the Tcl C API.</p>
+</body>
+</html>

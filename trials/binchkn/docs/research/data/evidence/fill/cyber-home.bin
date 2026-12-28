@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cyber - Fast and concurrent scripting.</title>
+    <link rel="stylesheet" href="simple.css">
+    <link rel="stylesheet" href="hljs.min.css">
+    <link rel="stylesheet" href="style.css">
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@fubar_tweet" />
+    <meta name="twitter:title" content="Cyber" />
+    <meta name="twitter:description" content="Cyber is a fast and concurrent scripting language." />
+    <meta name="twitter:image" content="https://cyberscript.dev/logo-card.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://cyberscript.dev/logo-card.png" />
+</head>
+<body>
+    <header>
+        <nav>
+            <a href="index.html" class="current">Home</a>
+            <a href="performance.html">Perf.</a>
+            <a href="https://fubark.github.io/cyber">Docs</a>
+            <a href="play.html">Play</a>
+            <a href="https://github.com/fubark/cyber">
+                <svg class="icon" viewBox="0 0 32 32">
+                    <path d="M16 0.395c-8.836 0-16 7.163-16 16 0 7.069 4.585 13.067 10.942 15.182 0.8 0.148 1.094-0.347 1.094-0.77 0-0.381-0.015-1.642-0.022-2.979-4.452 0.968-5.391-1.888-5.391-1.888-0.728-1.849-1.776-2.341-1.776-2.341-1.452-0.993 0.11-0.973 0.11-0.973 1.606 0.113 2.452 1.649 2.452 1.649 1.427 2.446 3.743 1.739 4.656 1.33 0.143-1.034 0.558-1.74 1.016-2.14-3.554-0.404-7.29-1.777-7.29-7.907 0-1.747 0.625-3.174 1.649-4.295-0.166-0.403-0.714-2.030 0.155-4.234 0 0 1.344-0.43 4.401 1.64 1.276-0.355 2.645-0.532 4.005-0.539 1.359 0.006 2.729 0.184 4.008 0.539 3.054-2.070 4.395-1.64 4.395-1.64 0.871 2.204 0.323 3.831 0.157 4.234 1.026 1.12 1.647 2.548 1.647 4.295 0 6.145-3.743 7.498-7.306 7.895 0.574 0.497 1.085 1.47 1.085 2.963 0 2.141-0.019 3.864-0.019 4.391 0 0.426 0.288 0.925 1.099 0.768 6.354-2.118 10.933-8.113 10.933-15.18 0-8.837-7.164-16-16-16z"></path>
+                </svg>
+                Github
+            </a>
+        </nav>
+        <img src="/logo-large.png" alt="Cyber" style="padding-top: 40px; width: 250px;" />
+        <span style="font-weight: bold;">v0.3</span>
+        <p>Cyber is a new language for<br />
+        fast, efficient, and concurrent scripting.<br />
+        </p>
+        <div class="header-bottom">
+            <a href="https://github.com/fubark/cyber#install">Install</a>
+            <a href="/0.3/index.html">Release Notes</a>
+        </div>
+    </header>
+    <main>
+        <div style="float: left; width: 50%;">
+            <h3 style="margin-top: 20px;">At a glance.</h3>
+            <p>
+                <ul style="margin-top: 0px;">
+                    <li>Easy to learn.</li>
+                    <li>Dynamic and static types.</li>
+                    <li>Concurrency with fibers.</li>
+                    <li>Memory safe.</li>
+                    <li>FFI and Embeddable.</li>
+                    <li>Fast VM and JIT.</li>
+                    <li>Cross platform.</li>
+                </ul>
+            </p>
+        </div>
+        <div style="float: left; width: 50%;">
+            <pre><code class="language-cy">use math
+
+var worlds = ['World', '世界', 'दुनिया']
+worlds.append(math.random())
+for worlds -> w:
+    print "Hello, $(w)!"
+
+-- Optional static typing.
+func fib(n int) int:
+    coyield
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+-- Counts fib calls.
+var count = 0
+var fiber = coinit(fib, 30)
+var res any = 0
+while fiber.status() != .done:
+    res = coresume fiber
+    count += 1
+print "$(res) $(count)"</code></pre>
+        </div>
+        <h3 class="clear">Use cases.</h3>
+        <p>
+            Cyber wants to provide fast and delightful scripting.
+            <li>The compiler and VM can be embedded into applications, games, and engines.</li>
+            <li>The CLI app can run scripts on desktops and servers.</li>
+        </p>
+        <h3>Performance.</h3>
+        <p>
+            Cyber is fast on various benchmarks.
+            The language was designed with performance in mind from the start.
+            See more <a href="performance.html">Benchmarks</a> or read more about <a href="performance.html#info">Performance</a>.
+        </p>
+<div class="bench-title clear">
+    <b>Recursive Fibonacci (VM)</b> <a href="https://github.com/fubark/cyber/blob/master/test/bench/fib/fib.cy">source</a>
+</div>
+<div class="bench-notes">This tests how fast function calls are with a growing call stack.</div>
+
+<div class="bench-row">
+    <div class="bench-key"><b>cyber</b></div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 22.105263157894736%;">19ms</div>
+        <div class="bench-init-time" style="width: 2.1052631578947367%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">2.9 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">luajit</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 24.210526315789473%;">21ms</div>
+        <div class="bench-init-time" style="width: 2.1052631578947367%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">1.4 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">wasm3</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 34.73684210526316%;">31ms</div>
+        <div class="bench-init-time" style="width: 2.1052631578947367%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">1.4 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">luau</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 37.89473684210526%;">34ms</div>
+        <div class="bench-init-time" style="width: 2.1052631578947367%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">2.1 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">lua</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 43.1578947368421%;">39ms</div>
+        <div class="bench-init-time" style="width: 2.1052631578947367%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">1.3 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">quickjs</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 62.10526315789474%;">57ms</div>
+        <div class="bench-init-time" style="width: 2.1052631578947367%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">1.9 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">wren</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 76.84210526315789%;">71ms</div>
+        <div class="bench-init-time" style="width: 2.1052631578947367%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">1.5 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">java</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 78.94736842105263%;">44ms</div>
+        <div class="bench-init-time" style="width: 32.63157894736842%;">31ms</div>
+    </div>
+    <div class="bench-end">35.2 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">python3</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 89.47368421052632%;">70ms</div>
+        <div class="bench-init-time" style="width: 15.789473684210526%;">15ms</div>
+    </div>
+    <div class="bench-end">10.2 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">ruby</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 89.47368421052632%;">54ms</div>
+        <div class="bench-init-time" style="width: 32.63157894736842%;">31ms</div>
+    </div>
+    <div class="bench-end">29.6 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">node</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 100%;">56ms</div>
+        <div class="bench-init-time" style="width: 41.05263157894737%;">39ms</div>
+    </div>
+    <div class="bench-end">31.9 MB</div>
+</div>
+
+<div class="bench-title clear">
+    <b>Recursive Fibonacci (JIT)</b> <a href="https://github.com/fubark/cyber/blob/master/test/bench/fib/fib.cy">source</a>
+</div>
+<div class="bench-notes"></div>
+
+<div class="bench-row">
+    <div class="bench-key"><b>cyber</b></div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 16.27906976744186%;">5ms</div>
+        <div class="bench-init-time" style="width: 4.651162790697675%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">2.9 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">luajit</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 16.27906976744186%;">5ms</div>
+        <div class="bench-init-time" style="width: 4.651162790697675%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">1.6 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">luau</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 51.16279069767442%;">20ms</div>
+        <div class="bench-init-time" style="width: 4.651162790697675%;">&nbsp;</div>
+    </div>
+    <div class="bench-end">2.3 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">java</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 79.06976744186046%;">3ms</div>
+        <div class="bench-init-time" style="width: 72.09302325581395%;">31ms</div>
+    </div>
+    <div class="bench-end">38.3 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">node</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 95.34883720930233%;">6ms</div>
+        <div class="bench-init-time" style="width: 81.3953488372093%;">35ms</div>
+    </div>
+    <div class="bench-end">34.0 MB</div>
+</div>
+
+<div class="bench-row">
+    <div class="bench-key">ruby-yjit</div>
+    <div class="bench-chart">
+        <div class="bench-time" style="width: 100%;">13ms</div>
+        <div class="bench-init-time" style="width: 69.76744186046511%;">30ms</div>
+    </div>
+    <div class="bench-end">30.1 MB</div>
+</div>
+<figcaption style="padding-top: 10px;">
+    Showing script time (orange), load time (gray), and peak memory usage.
+</figcaption>
+        <h3>Features.</h3>
+        <p>
+            To get a comprehensive overview of the language and its features, see the <a href="https://fubark.github.io/cyber">Documentation</a>.
+        </p>
+        <h3>Interop.</h3>
+        <p>
+            <a href="https://fubark.github.io/cyber/#libcyber">libcyber</a> allows Cyber to be embedded into your applications.
+            Cyber's CLI and core library were built using libcyber.
+        </p>
+        <p>
+            The <a href="https://fubark.github.io/cyber/#ffi">FFI API</a> allows your scripts to use any C-ABI compatible library.
+            <a href="https://github.com/fubark/cyber/blob/master/src/tools/cbindgen.cy">cbindgen.cy</a> was also created as a tool to automatically generate full bindings from just a C header file. Some example bindings include <a href="https://github.com/fubark/ray-cyber">Raylib</a> and <a href="https://github.com/fubark/cyber/blob/master/src/tools/llvm.cy">LLVM</a>.
+        </p>
+        <h3>Support us.</h3>
+        <p>
+            Cyber is still evolving so ideas are always welcome! Feel free to file issues on GitHub or hop on over to our <a href="https://discord.gg/YF82GYvBxQ">Discord</a>.
+        </p>
+        <p>
+            If you're feeling generous, consider supporting the project via <a href="https://github.com/sponsors/fubark">Github Sponsors</a> or <a href="https://patreon.com/user?u=84518658">Patreon</a>!
+        </p>
+    </main>
+    
+    <footer>
+        <p>&copy; 2022-2023 Cyber Authors.</p>
+    </footer>
+    <script src="highlight.min.js"></script>
+    <script>
+        hljs.registerLanguage('cy', function() {
+            return {
+                keywords: ['func', 'use', 'for', 'coinit', 'coresume', 'coyield', 'return', 'if', 'as', 'while', 'var', 'let'],
+                contains: [
+                    {
+                        scope: 'string',
+                        begin: '\'', end: '\''
+                    },
+                    {
+                        scope: 'string',
+                        begin: '"', end: '"'
+                    },
+                    hljs.COMMENT(
+                        '\-\-', // begin
+                        '\n', // end
+                        {
+                            contains: [
+                            ]
+                        }
+                    ),
+                    hljs.C_NUMBER_MODE,
+                ]
+            };
+        })
+        hljs.highlightAll();
+    </script>
+
+<!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-CPYNQGNG5H"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+
+  gtag('config', 'G-CPYNQGNG5H');
+</script>
+</body>
+</html>

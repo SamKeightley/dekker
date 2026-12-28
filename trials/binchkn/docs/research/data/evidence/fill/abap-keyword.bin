@@ -1,0 +1,135 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0 Frameset//EN" "http://www.w3.org/TR/REC-html40/frameset.dtd">
+<html>
+<head>
+<meta http-equiv="content-type" content="text/html; charset=utf-8">
+<meta name="author" content="SAP">
+<meta name="description" content="ABAP Documentation">
+<meta name="keywords" content="ABAP, Keyword Documentation">
+<meta http-equiv="Content-Script-Type" content="text/javascript">
+<link rel="shortcut icon" href="ABAPIcon.ico">
+<link rel="icon" href="ABAPIcon.ico" type="image/ico">
+<title>ABAP Keyword Documentation</title>
+<SCRIPT type="text/javascript">
+function _onload()
+{
+  var args = get_array_of_parameters();
+  window.frames["treeframe"].window.location = "abap_docu_tree.htm?file=" + args["file"];
+  if( args["file"] ) file = args["file"];
+  else file = "abenabap.htm";
+  window.frames["basefrm"].window.location =  file;
+}
+function get_array_of_parameters()
+{
+  var arr1 = Array();
+  var arr2 = window.location.search.substr(1).split( "&" );
+  for( x in arr2 )
+  {
+    z = arr2[x].split( "=" );
+    arr1[ z[0] ] = z[1];
+  }
+  return arr1 ;
+}
+</SCRIPT>
+
+<script>
+var domain = window.location.origin;
+var adobeScript = "https://www.sap.com/tmgr/ccc66c06b30b/6fef444d50e0/launch-";
+adobeScript += domain.includes("localhost") ? "c29560858f22-development.min.js" : "dec827c65643-staging.min.js";
+window.SAP = window.SAP || {};
+
+window.SAP.global = {
+"trustArc": {
+"domain": "help.sap.com",
+"privacyPolicyLink": `${domain}/docs/privacy`,
+"cookieLink": `${domain}/docs/privacy/cookie-statement`
+},
+"isProd": false,
+"tagManagerUrl": adobeScript,
+"applyConsentNoPageReload": true
+};
+
+window.adobeDataLayer = window.adobeDataLayer || [];
+window.adobeDataLayer.push({
+"event": "globalDL",
+"site": { 
+"name": "help",
+"country": "glo"
+},
+"user": {
+"loginStatus": "no", 
+}
+});
+
+const page = {
+"name": "", 
+"section": location.pathname.slice(1, location.pathname.indexOf("/", 1)), 
+"language": "en", 
+"country": "US", 
+"referrer": "null", 
+"url": location.href, 
+"details": { 
+"productID":  "ABAP", 
+"deliverableID": "abapdocu_752_index_htm", 
+"topicID": "n/a", 
+"version": "7.52", 
+"machineTranslated": "no", 
+}
+}
+
+const user = { 
+"loginStatus": "no", 
+'type': "visitor"
+}
+
+var runPageViewEvent = function(){
+window.adobeDataLayer.push({
+"event": "pageView",
+"page": page,
+"user": user})
+};
+
+runPageViewEvent();
+
+window.adobeDataLayer.push({
+'event': "stBeaconReady"
+}); 
+
+var onConsentChange = function(event) {
+  if (typeof runPageViewEvent === 'function') {
+    runPageViewEvent();
+  } 
+  window.adobeDataLayer.push({
+    'event': "stBeaconReady"
+  });
+};
+document.addEventListener('setUserConsent', onConsentChange);
+window.addEventListener('message', function(e) {
+  try {
+    var payload = e.data;
+    if (typeof payload === 'string') { payload = JSON.parse(payload); }
+    if (payload && payload.message === 'submit_preferences' && payload.source === 'preference_manager') {
+      onConsentChange();
+    }
+  } catch (err) {
+    console.warn('Consent message parsing failed', err);
+  }
+});
+</script>
+
+<meta name="semaphore_tech_ids" content="ABAP">
+<meta name="product" content="ABAP">
+<meta name="version" content="7.52">
+<meta name="language" content="en-US">
+<meta name="contenthash" content="2dd784e0e4c7fd4de2fe0661ae782724f9ed4a54f7b2aeec8734ecd372bd189a417db9f1ef3a2bd3da7416e6e898181d5a42ddfefc8aba93b478dfc6ca59c9df">
+<meta name="contentloio" content="abapdocu_752_index_htm">
+<meta name="created_timestamp" content="2023-10-27 10:52.25">
+<meta name="updated_timestamp" content="2017-12-05 07:01.50">
+<link rel="canonical" href="/doc/abapdocu_752_index_htm/7.52/en-US/index.htm">
+
+<script async src="https://www.sap.com/sharedlibs/globaltop/script-latest.min.js"></script>
+<script src="https://cdn.schemaapp.com/javascript/highlight.js"></script><script src="https://cdn.schemaapp.com/javascript/schemaFunctions.min.js"></script><script>schemaLoad("Acronym/Helpsap", "325UM-NQRHZ-P7T97-M5SY8");</script></head>
+<frameset cols="450,*" onload="_onload()">
+<frame name="treeframe">
+<frame name="basefrm">
+</frameset>
+</html>

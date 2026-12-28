@@ -1,0 +1,1777 @@
+ <!DOCTYPE html>
+		<html
+			class="layout layout-holy-grail   show-table-of-contents conceptual show-breadcrumb default-focus"
+			lang="en-us"
+			dir="ltr"
+			data-authenticated="false"
+			data-auth-status-determined="false"
+			data-target="docs"
+			x-ms-format-detection="none"
+		>
+			
+		<head>
+			<title>X++ variables - Finance &amp; Operations | Dynamics 365 | Microsoft Learn</title>
+			<meta charset="utf-8" />
+			<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+			<meta name="color-scheme" content="light dark" />
+
+			<meta name="description" content="Learn about variables in X++, which point to memory locations where specific data types are stored, with variable examples." />
+			<link rel="canonical" href="https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types" /> 
+
+			<!-- Non-customizable open graph and sharing-related metadata -->
+			<meta name="twitter:card" content="summary_large_image" />
+			<meta name="twitter:site" content="@MicrosoftLearn" />
+			<meta property="og:type" content="website" />
+			<meta property="og:image:alt" content="Microsoft Learn" />
+			<meta property="og:image" content="https://learn.microsoft.com/en-us/media/open-graph-image.png" />
+			<!-- Page specific open graph and sharing-related metadata -->
+			<meta property="og:title" content="X++ variables - Finance &amp; Operations | Dynamics 365" />
+			<meta property="og:url" content="https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types" />
+			<meta property="og:description" content="Learn about variables in X++, which point to memory locations where specific data types are stored, with variable examples." />
+			<meta name="platform_id" content="6b6a4752-40b2-0b32-2445-0446ca5a8a79" /> <meta name="scope" content="dynamics365-finops,Dynamics 365,Unified Operations" />
+			<meta name="locale" content="en-us" />
+			 
+			<meta name="uhfHeaderId" content="MSDocsHeader-Dynamics365" />
+
+			<meta name="page_type" content="conceptual" />
+
+			<!--page specific meta tags-->
+			
+
+			<!-- custom meta tags -->
+			
+		<meta name="feedback_system" content="Standard" />
+	
+		<meta name="feedback_product_url" content="https://ideas.dynamics.com" />
+	
+		<meta name="breadcrumb_path" content="/dynamics365/ops-bc/toc.json" />
+	
+		<meta name="recommendations" content="true" />
+	
+		<meta name="search.app" content="FinanceAndOperations" />
+	
+		<meta name="search.app" content="financeandoperations-docs" />
+	
+		<meta name="ms.service" content="dynamics-365-cross-app" />
+	
+		<meta name="ms.topic" content="language-reference" />
+	
+		<meta name="ms.search.scope" content="Operations" />
+	
+		<meta name="author" content="josaw1" />
+	
+		<meta name="ms.author" content="johnmichalak" />
+	
+		<meta name="ms.date" content="2026-12-21T00:00:00Z" />
+	
+		<meta name="ai-usage" content="ai-assisted" />
+	
+		<meta name="ms.reviewer" content="johnmichalak" />
+	
+		<meta name="audience" content="Developer" />
+	
+		<meta name="ms.search.region" content="Global" />
+	
+		<meta name="ms.search.validFrom" content="2016-02-28T00:00:00Z" />
+	
+		<meta name="ms.dyn365.ops.version" content="AX 7.0.0" />
+	
+		<meta name="document_id" content="a32851e3-91af-e678-4f7e-247a82f304fe" />
+	
+		<meta name="document_version_independent_id" content="b0bc364d-68e4-15f1-799c-c064c7e60a50" />
+	
+		<meta name="updated_at" content="2026-12-21T19:05:00Z" />
+	
+		<meta name="original_content_git_url" content="https://github.com/MicrosoftDocs/Dynamics-365-Operations/blob/live/articles/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types.md" />
+	
+		<meta name="gitcommit" content="https://github.com/MicrosoftDocs/Dynamics-365-Operations/blob/50444b98ab01a1b766e0b5750e2a1caaecd59c5e/articles/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types.md" />
+	
+		<meta name="git_commit_id" content="50444b98ab01a1b766e0b5750e2a1caaecd59c5e" />
+	
+		<meta name="site_name" content="Docs" />
+	
+		<meta name="depot_name" content="AX.d365F-O" />
+	
+		<meta name="schema" content="Conceptual" />
+	
+		<meta name="toc_rel" content="../toc.json" />
+	
+		<meta name="pdf_url_template" content="https://learn.microsoft.com/pdfstore/en-us/AX.d365F-O/{branchName}{pdfName}" />
+	
+		<meta name="feedback_help_link_type" content="" />
+	
+		<meta name="feedback_help_link_url" content="" />
+	
+		<meta name="word_count" content="2697" />
+	
+		<meta name="asset_id" content="fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types" />
+	
+		<meta name="moniker_range_name" content="" />
+	
+		<meta name="item_type" content="Content" />
+	
+		<meta name="source_path" content="articles/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types.md" />
+	
+		<meta name="previous_tlsh_hash" content="42A1C542851CD711AFC21D0A088EFB42B1F0D10AB5B0BEA8183235B5D24B2E571B2999E7A65B7746233A168252D6668E52CBE735D03D733168F15C7D822D2211D36D3FFAFD" />
+	
+		<meta name="github_feedback_content_git_url" content="https://github.com/MicrosoftDocs/Dynamics-365-Operations/blob/live/articles/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types.md" />
+	
+		<meta name="markdown_url" content="https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types?accept=text/markdown" />
+	 
+		<meta name="cmProducts" content="https://authoring-docs-microsoft.poolparty.biz/devrel/fcc3cd4a-59ea-47a2-9cc1-784142a5a25d" data-source="generated" />
+	
+		<meta name="cmProducts" content="https://microsoft-devrel.poolparty.biz/DevRelOfferingOntology/0850fefd-e402-4507-ae98-46cfdfc2e16c" data-source="generated" />
+	
+		<meta name="cmProducts" content="https://authoring-docs-microsoft.poolparty.biz/devrel/7696cda6-0510-47f6-8302-71bb5d2e28cf" data-source="generated" />
+	
+		<meta name="spProducts" content="https://authoring-docs-microsoft.poolparty.biz/devrel/d7a55faf-a992-4e27-aa3a-eadc9830e778" data-source="generated" />
+	
+		<meta name="spProducts" content="https://microsoft-devrel.poolparty.biz/DevRelOfferingOntology/6ecf98a5-97c7-4249-b209-a9d9e42633a0" data-source="generated" />
+	
+		<meta name="spProducts" content="https://authoring-docs-microsoft.poolparty.biz/devrel/69c76c32-967e-4c65-b89a-74cc527db725" data-source="generated" />
+	
+
+			<!-- Apply persisted/system theme before first paint to prevent wrong-theme flash when scripts are deferred. -->
+			<script id="theme-preference">
+				(function () {
+			try {
+				var stored = localStorage.getItem('theme');
+				var theme = /^(light|dark|high-contrast)$/.test(stored)
+					? stored
+					: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+				document.documentElement.classList.add('theme-' + theme);
+			} catch (e) {}
+		})();;
+			</script>
+
+			<script id="atlas-layout-preferences">
+				(function () {
+			try {
+				var state = JSON.parse(localStorage.getItem('atlas-layout-preferences') || '{}');
+				var view = state["docs-layout-persistence"] || {};
+				var excludesKey = "";
+				var blocked = {};
+				if (excludesKey) {
+					var exclusions = JSON.parse(localStorage.getItem('atlas-layout-exclusions') || '{}');
+					if (Object.prototype.hasOwnProperty.call(exclusions, excludesKey)) {
+						var scoped = exclusions[excludesKey];
+						if (scoped) {
+							if (typeof scoped === 'object') blocked = scoped;
+						}
+					}
+				}
+				var html = document.documentElement;
+				for (var c in view) {
+					if (Object.prototype.hasOwnProperty.call(blocked, c)) continue;
+					if (view[c]) html.classList.add(c);
+					else html.classList.remove(c);
+				}
+			} catch (e) {}
+		})();;
+			</script>
+
+			<!-- assets and js globals -->
+			
+			<link rel="stylesheet" href="/static/assets/0.4.03638.8436-61c025a6/styles/site.css" />
+			
+			<script src="https://wcpstatic.microsoft.com/mscc/lib/v2/wcp-consent.js"></script>
+			<!-- Keep this URL in sync with oneDSScriptSelector in instrumentation/one-ds.ts. -->
+			<script async src="https://js.monitor.azure.com/scripts/c/ms.jsll-4.min.js"></script>
+
+			<!-- msdocs global object -->
+			<script id="msdocs-script">
+		var msDocs = {
+  "environment": {
+    "accessLevel": "online",
+    "azurePortalHostname": "portal.azure.com",
+    "reviewFeatures": false,
+    "supportLevel": "production",
+    "systemContent": true,
+    "siteName": "learn",
+    "legacyHosting": false
+  },
+  "data": {
+    "contentLocale": "en-us",
+    "contentDir": "ltr",
+    "userLocale": "en-us",
+    "userDir": "ltr",
+    "pageTemplate": "Conceptual",
+    "layoutStateStorageKey": "docs-layout-persistence",
+    "brand": "dyn-ops",
+    "context": {},
+    "standardFeedback": true,
+    "feedbackHelpLinkType": "",
+    "feedbackHelpLinkUrl": "",
+    "feedbackSystem": "Standard",
+    "feedbackGitHubRepo": "",
+    "feedbackProductUrl": "https://ideas.dynamics.com",
+    "extendBreadcrumb": false,
+    "isEditDisplayable": false,
+    "isPrivateUnauthorized": false,
+    "hideViewSource": false,
+    "isPermissioned": false,
+    "hasRecommendations": false
+  },
+  "functions": {}
+};;
+	</script>
+
+			<!-- base scripts, msdocs global should be before this -->
+			<script
+				src="/static/assets/0.4.03638.8436-61c025a6/scripts/en-us/index-docs.js"
+				async
+			></script>
+			
+
+			<!-- json-ld -->
+			
+		<script >bazadebezolkohpepadr="1130820448"</script><script type="text/javascript" src="https://learn.microsoft.com/akam/13/4366f12e"  defer></script></head>
+	
+			<body
+				id="body"
+				data-bi-name="body"
+				class="layout-body "
+				lang="en-us"
+				dir="ltr"
+			>
+				<header class="layout-body-header background-color-body-medium">
+		<div class="header-holder has-default-focus">
+			
+		<a
+			href="#main"
+			
+			style="z-index: 1070"
+			class="outline-color-text visually-hidden-until-focused position-fixed inner-focus focus-visible top-0 left-0 right-0 padding-xs text-align-center background-color-body"
+			
+		>
+			Skip to main content
+		</a>
+	
+		<a
+			href="#"
+			data-skip-to-ask-learn
+			style="z-index: 1070"
+			class="outline-color-text visually-hidden-until-focused position-fixed inner-focus focus-visible top-0 left-0 right-0 padding-xs text-align-center background-color-body"
+			hidden
+		>
+			Skip to Ask Learn chat experience
+		</a>
+	
+
+			<div hidden id="cookie-consent-holder" data-test-id="cookie-consent-container"></div>
+			<!-- Unsupported browser warning -->
+			<div
+				id="unsupported-browser"
+				style="background-color: white; color: black; padding: 16px; border-bottom: 1px solid grey;"
+				hidden
+			>
+				<div style="max-width: 800px; margin: 0 auto;">
+					<p style="font-size: 24px">This browser is no longer supported.</p>
+					<p style="font-size: 16px; margin-top: 16px;">
+						Upgrade to Microsoft Edge to take advantage of the latest features, security updates, and technical support.
+					</p>
+					<div style="margin-top: 12px;">
+						<a
+							href="https://go.microsoft.com/fwlink/p/?LinkID=2092881 "
+							style="background-color: #0078d4; border: 1px solid #0078d4; color: white; padding: 6px 12px; border-radius: 2px; display: inline-block;"
+						>
+							Download Microsoft Edge
+						</a>
+						<a
+							href="https://learn.microsoft.com/en-us/lifecycle/faq/internet-explorer-microsoft-edge"
+							style="background-color: white; padding: 6px 12px; border: 1px solid #505050; color: #171717; border-radius: 2px; display: inline-block;"
+						>
+							More info about Internet Explorer and Microsoft Edge
+						</a>
+					</div>
+				</div>
+			</div>
+			<!-- site header -->
+			<div
+				id="ms--site-header"
+				data-test-id="site-header-wrapper"
+				itemscope="itemscope"
+				itemtype="http://schema.org/Organization"
+			>
+				<div
+					id="ms--mobile-nav"
+					class="site-header display-none-tablet padding-inline-none gap-none"
+					data-bi-name="mobile-header"
+					data-test-id="mobile-header"
+				></div>
+				<div
+					id="ms--primary-nav"
+					class="site-header display-none display-flex-tablet"
+					data-bi-name="L1-header"
+					data-test-id="primary-header"
+				></div>
+				<div
+					id="ms--secondary-nav"
+					class="site-header display-none display-flex-tablet"
+					data-bi-name="L2-header"
+					data-test-id="secondary-header"
+					
+				></div>
+			</div>
+			
+		<!-- banner -->
+		<div data-banner>
+			<div id="disclaimer-holder"></div>
+			
+		</div>
+		<!-- banner end -->
+	
+		</div>
+	</header>
+				 <section
+					id="layout-body-menu"
+					class="layout-body-menu border-right display-flex background-color-body-medium"
+					data-bi-name="menu"
+			  >
+					
+		<div
+			id="left-container"
+			class="left-container display-none padding-none display-block-tablet width-full display-none-until-layout-restored"
+			data-toc-container="true"
+		>
+			<div
+				id="ms--toc-content"
+				class="padding-left-sm padding-right-none padding-bottom-sm height-full"
+			>
+				<nav
+					id="affixed-left-container"
+					class="margin-top-xxs-tablet position-sticky display-flex flex-direction-column width-full"
+					aria-label="Primary"
+					data-bi-name="left-toc"
+					role="navigation"
+				>
+					<div
+						id="ms--collapsible-toc-header"
+						class="display-flex flex-direction-row-reverse justify-content-center align-items-center margin-bottom-xxs margin-right-xxs"
+					>
+						<button
+							type="button"
+							class="button button-clear button-sm inner-focus"
+							data-collapsible-toc-toggle
+							aria-expanded="true"
+							hidden
+							aria-controls="ms--toc-content"
+							aria-label="Table of contents"
+						>
+							<span class="icon icon-mirrored-rtl" aria-hidden="true">
+								<span
+									class="docon docon-panel-left-contract display-none-layout-menu-collapsed"
+								></span>
+								<span
+									class="docon docon-panel-left-expand display-none display-inline-layout-menu-collapsed"
+								></span>
+							</span>
+						</button>
+						<div
+							id="ms--collapsible-toc-moniker-slot"
+							class="flex-grow-1 display-none-layout-menu-collapsed"
+						></div>
+					</div>
+				</nav>
+			</div>
+		</div>
+	
+			  </section>
+
+				<main
+					id="main"
+					role="main"
+					class="layout-body-main "
+					data-bi-name="content"
+					lang="en-us"
+					dir="ltr"
+				>
+					<p class="visually-hidden" aria-hidden="true">
+						Documentation index: https://learn.microsoft.com/llms.txt
+					</p>
+					
+			<div
+		id="ms--content-header"
+		class="content-header default-focus border-bottom-none"
+		data-bi-name="content-header"
+	>
+		<div class="content-header-controls margin-xxs margin-inline-sm-tablet">
+			<button
+				type="button"
+				class="contents-button button button-sm margin-right-xxs"
+				data-bi-name="contents-expand"
+				aria-haspopup="true"
+				data-contents-button
+			>
+				<span class="icon" aria-hidden="true"><span class="docon docon-menu"></span></span>
+				<span class="contents-expand-title"> Table of contents </span>
+			</button>
+			<button
+				type="button"
+				class="ap-collapse-behavior ap-expanded button button-sm"
+				data-bi-name="ap-collapse"
+				aria-controls="action-panel"
+			>
+				<span class="icon" aria-hidden="true"><span class="docon docon-exit-mode"></span></span>
+				<span>Exit editor mode</span>
+			</button>
+		</div>
+	</div> 
+		<div
+			id="action-panel"
+			role="region"
+			aria-label="Action Panel"
+			class="action-panel"
+			tabindex="-1"
+		></div>
+	
+			<div
+				data-main-column
+				class="reading-width margin-inline-auto layout-padding padding-top-none padding-top-sm-tablet padding-bottom-sm"
+			>
+				<div>
+					
+		<div id="article-header" class="background-color-body margin-bottom-xs display-none-print">
+			<div class="display-flex align-items-center justify-content-space-between">
+				
+		<details
+			id="article-header-breadcrumbs-overflow-popover"
+			class="popover popover-left"
+			data-for="article-header-breadcrumbs"
+		>
+			<summary
+				class="button button-clear button-primary button-sm inner-focus"
+				aria-label="All breadcrumbs"
+			>
+				<span class="icon" aria-hidden="true">
+					<span class="docon docon-more"></span>
+				</span>
+			</summary>
+			<div id="article-header-breadcrumbs-overflow" class="popover-content"></div>
+		</details>
+
+		<bread-crumbs
+			id="article-header-breadcrumbs"
+			role="group"
+			aria-label="Breadcrumbs"
+			data-test-id="article-header-breadcrumbs"
+			class="overflow-hidden flex-grow-1 margin-right-sm margin-right-md-tablet margin-right-lg-desktop margin-left-negative-xxs padding-left-xxs"
+		></bread-crumbs>
+	 
+		<div
+			id="article-header-page-actions"
+			class="opacity-none margin-left-auto display-flex flex-wrap-no-wrap align-items-stretch"
+		>
+			
+		<button
+			class="button button-sm border-none inner-focus display-none-tablet flex-shrink-0 "
+			data-bi-name="ask-learn-assistant-entry"
+			data-test-id="ask-learn-assistant-modal-entry-mobile"
+			data-ask-learn-modal-entry
+			
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			aria-label="Ask Learn"
+			hidden
+		>
+			<span class="icon" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+		</button>
+		<button
+			class="button button-sm display-none display-inline-flex-tablet display-none-desktop flex-shrink-0 margin-right-xxs border-color-ask-learn "
+			data-bi-name="ask-learn-assistant-entry"
+			
+			data-test-id="ask-learn-assistant-modal-entry-tablet"
+			data-ask-learn-modal-entry
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			hidden
+		>
+			<span class="icon font-size-lg" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+			<span>Ask Learn</span>
+		</button>
+		<button
+			class="button button-sm display-none flex-shrink-0 display-inline-flex-desktop margin-right-xxs border-color-ask-learn "
+			data-bi-name="ask-learn-assistant-entry"
+			
+			data-test-id="ask-learn-assistant-flyout-entry"
+			data-ask-learn-flyout-entry
+			data-flyout-button="toggle"
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			aria-controls="ask-learn-flyout"
+			hidden
+		>
+			<span class="icon font-size-lg" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+			<span>Ask Learn</span>
+		</button>
+	 
+
+			<details class="popover popover-right" id="article-header-page-actions-overflow">
+				<summary
+					class="justify-content-flex-start button button-clear button-sm button-primary inner-focus"
+					aria-label="More actions"
+					aria-expanded="false"
+					title="More actions"
+				>
+					<span class="icon" aria-hidden="true">
+						<span class="docon docon-more-vertical"></span>
+					</span>
+				</summary>
+				<div class="popover-content">
+					
+		<button
+			type="button"
+			id="ms--focus-mode-button"
+			data-focus-mode
+			data-bi-name="focus-mode-entry"
+			data-page-action-item="overflow-all"
+			data-popover-close
+			class="button button-clear button-sm button-block justify-content-flex-start text-align-left inner-focus display-none display-inline-flex-tablet"
+		>
+			<span class="icon" aria-hidden="true">
+				<span class="docon docon-glasses"></span>
+			</span>
+			<span>Reading mode</span>
+		</button>
+	 
+		<button
+			data-page-action-item="overflow-mobile"
+			type="button"
+			class="display-block-layout-menu-collapsed button-block button-sm inner-focus button button-clear display-none-tablet justify-content-flex-start text-align-left"
+			data-bi-name="contents-expand"
+			data-contents-button
+			data-popover-close
+		>
+			<span class="icon" aria-hidden="true"
+				><span class="docon docon-editor-list-bullet"></span
+			></span>
+			<span class="contents-expand-title">Table of contents</span>
+		</button>
+	 
+		<a
+			id="lang-link-overflow"
+			class="button-sm inner-focus button button-clear button-block justify-content-flex-start text-align-left"
+			data-bi-name="language-toggle"
+			data-page-action-item="overflow-all"
+			data-check-hidden="true"
+			data-read-in-link
+			href="#"
+			hidden
+		>
+			<span class="icon" aria-hidden="true" data-read-in-link-icon>
+				<span class="docon docon-locale-globe"></span>
+			</span>
+			<span data-read-in-link-text>Read in English</span>
+		</a>
+	
+					
+		<button
+			type="button"
+			class="collection button button-clear button-sm button-block justify-content-flex-start text-align-left inner-focus"
+			data-list-type="collection"
+			data-bi-name="collection"
+			data-page-action-item="overflow-all"
+			data-check-hidden="true"
+			data-popover-close
+		>
+			<span class="icon" aria-hidden="true">
+				<span class="docon docon-circle-addition"></span>
+			</span>
+			<span class="collection-status">Add</span>
+		</button>
+	 
+		<button
+			type="button"
+			class="collection button button-block button-clear button-sm justify-content-flex-start text-align-left inner-focus"
+			data-list-type="plan"
+			data-bi-name="plan"
+			data-page-action-item="overflow-all"
+			data-check-hidden="true"
+			data-popover-close
+			hidden
+		>
+			<span class="icon" aria-hidden="true">
+				<span class="docon docon-circle-addition"></span>
+			</span>
+			<span class="plan-status">Add to Plans</span>
+		</button>
+	 
+					
+		<a
+			data-contenteditbtn
+			class="button button-clear button-block button-sm inner-focus justify-content-flex-start text-align-left text-decoration-none"
+			data-bi-name="edit"
+			data-page-action-item="overflow-all"
+			data-check-hidden="true"
+			hidden
+			href=""
+			data-original_content_git_url="https://github.com/MicrosoftDocs/Dynamics-365-Operations/blob/live/articles/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types.md"
+			data-original_content_git_url_template="{repo}/blob/{branch}/articles/fin-ops-core/dev-itpro/dev-ref/xpp-variables-data-types.md"
+			data-pr_repo=""
+			data-pr_branch=""
+		>
+			<span class="icon" aria-hidden="true">
+				<span class="docon docon-edit-outline"></span>
+			</span>
+			<span>Edit</span>
+		</a>
+	  
+		<hr class="margin-block-xxs" />
+		
+				<button
+					class="button button-block button-clear button-sm justify-content-flex-start text-align-left inner-focus"
+					type="button"
+					data-bi-name="copy-markdown"
+					data-page-action-item="overflow-all"
+					data-copy-markdown
+					data-copy-state="idle"
+					data-check-hidden="true"
+				>
+					<span class="icon color-primary" aria-hidden="true">
+						<span data-show-when="idle" class="docon docon-code-lang"></span>
+						<span data-show-when="loading" class="loader" hidden></span>
+						<span data-show-when="success" class="docon docon-check-mark" hidden></span>
+					</span>
+					<span>Copy Markdown</span>
+				</button>
+		   
+				<button
+					class="button button-block button-clear button-sm justify-content-flex-start text-align-left inner-focus"
+					type="button"
+					data-bi-name="print"
+					data-page-action-item="overflow-all"
+					data-popover-close
+					data-print-page
+					data-check-hidden="true"
+				>
+					<span class="icon color-primary" aria-hidden="true">
+						<span class="docon docon-print"></span>
+					</span>
+					<span>Print</span>
+				</button>
+		  
+	
+				</div>
+			</details>
+		</div>
+	
+			</div>
+		</div>
+	  
+		<!-- privateUnauthorizedTemplate is hidden by default -->
+		<div unauthorized-private-section data-bi-name="permission-content-unauthorized-private" hidden>
+			<hr class="hr margin-top-xs margin-bottom-sm" />
+			<div class="notification notification-info">
+				<div class="notification-content">
+					<p class="margin-top-none notification-title">
+						<span class="icon" aria-hidden="true"
+							><span class="docon docon-exclamation-circle-solid"></span
+						></span>
+						<span>Note</span>
+					</p>
+					<p class="margin-top-none authentication-determined not-authenticated">
+						Access to this page requires authorization. You can try <a class="docs-sign-in" href="#" data-bi-name="permission-content-sign-in">signing in</a> or <a  class="docs-change-directory" data-bi-name="permisson-content-change-directory">changing directories</a>.
+					</p>
+					<p class="margin-top-none authentication-determined authenticated">
+						Access to this page requires authorization. You can try <a class="docs-change-directory" data-bi-name="permisson-content-change-directory">changing directories</a>.
+					</p>
+				</div>
+			</div>
+		</div>
+	
+					<div class="content"><h1 id="x-variables">X++ variables</h1></div>
+					
+		<div
+			id="article-metadata"
+			data-bi-name="article-metadata"
+			data-test-id="article-metadata"
+			class="page-metadata-container display-flex gap-xxs justify-content-space-between align-items-center flex-wrap-wrap"
+		>
+			 
+				<div
+					id="user-feedback"
+					class="margin-block-xxs display-none display-none-print"
+					hidden
+					data-hide-on-archived
+				>
+					
+		<button
+			id="user-feedback-button"
+			data-test-id="conceptual-feedback-button"
+			class="button button-sm button-clear button-primary display-none"
+			type="button"
+			data-bi-name="user-feedback-button"
+			data-user-feedback-button
+			hidden
+		>
+			<span class="icon" aria-hidden="true">
+				<span class="docon docon-like"></span>
+			</span>
+			<span>Feedback</span>
+		</button>
+	
+				</div>
+		  
+		</div>
+	 
+		<div data-id="ai-summary" class="display-none-print">
+			<div id="ms--ai-summary-cta" class="margin-top-xs display-flex align-items-center">
+				<span class="icon" aria-hidden="true">
+					<span class="docon docon-sparkle-fill gradient-text-vivid"></span>
+				</span>
+				<button
+					id="ms--ai-summary"
+					type="button"
+					class="tag tag-sm tag-suggestion margin-left-xxs"
+					data-test-id="ai-summary-cta"
+					data-bi-name="ai-summary-cta"
+					data-an="ai-summary"
+				>
+					<span class="ai-summary-cta-text">
+						Summarize this article for me
+					</span>
+				</button>
+			</div>
+			<!-- Slot where the client will render the summary card after the user clicks the CTA -->
+			<div id="ms--ai-summary-header" class="margin-top-xs"></div>
+		</div>
+	 
+		<nav
+			id="center-doc-outline"
+			class="doc-outline display-none-desktop display-none-print margin-bottom-sm"
+			data-bi-name="intopic toc"
+			aria-label="In this article"
+		>
+			<h2 id="ms--in-this-article" class="title is-6 margin-block-xs">
+				In this article
+			</h2>
+		</nav>
+	 <div class="content"><p>This article describes variables in X++.</p>
+<ul>
+<li>A <em>variable</em> is an identifier that points to a memory location where information of a specific data type is stored. The size, precision, default value, implicit and explicit <a href="xpp-conversion-run-time-functions" data-linktype="relative-path">conversion</a> functions, and range depend on the variable's data type.</li>
+<li>The <em>scope</em> of a variable defines the area in the code where an item can be accessed.</li>
+<li><em>Instance variables</em> are declared in class declarations, and you can access them from any methods in the class or from methods that extend the class.</li>
+<li><em>Local variables</em> can be accessed only in the block where you defined them.</li>
+<li>When you declare a variable, you allocate memory and initialize the variable to the default value.</li>
+<li>You can assign values to both static fields and instance fields as part of the declaration statement.</li>
+<li>You can declare variables anywhere in a code block in a method. You don't have to declare them at the beginning of a method.</li>
+<li><em>Constants</em> use the <strong>const</strong> keyword and require a constant expression as an initializer.</li>
+<li><em>Read-only fields</em> use the <strong>readonly</strong> keyword and can have any type. You can initialize a read-only field where you declare it or in the constructor.</li>
+</ul>
+<p>When you declare variables of managed types that aren't authored in X++, you have two options. You can fully qualify the type names in the declaration by including the full namespace, or you can add a <strong>using</strong> statement to your file and then omit the namespace from the type name.</p>
+<h2 id="variable-examples">Variable examples</h2>
+<pre><code class="lang-xpp">// An example of two valid variable names.
+str variableName;
+CustInfo custNumber;
+
+// An example of simultaneously declaring and initializing a variable.
+real pi = 3.14159265359; // Assigns value of pi to 12 significant digits.
+
+// An example of initializing an object by using the new method on the class.
+Access accessObject = new Access(); // Simple call to the new method in the Access class.
+
+// An example of multiple declarations using integers.
+int i, j; // Declares 2 integers, i and j.
+
+// An example of multiple declarations using an array.
+int a[100, 5], b=1; // Declares array with 100 integers with 5 in memory and b as an integer with value 1.
+
+// An example of how variable scopes work.
+class ScopeExample
+{
+    // The variable a is declared within the class.
+    int a;
+
+    // Because the method below is declared within the class,
+    // it can access all the variables defined within the class.
+    void aNewMethod()
+    {
+        // The variable b is declared within the method.
+        // It can only be accessed by this method.
+        int b;
+    }
+}
+
+// An example of an assignment of field members inline.
+public class FieldAssignmentExample
+{
+    int field1 = 1;
+    str field2 = "Banana";
+    void new()
+    {
+        // ...
+    }
+}
+
+class ConstantExample
+{
+    // An example of a constant being declared at the class level.
+    public const str MyContent = 'SomeValue';
+    public int ResultSoFar()
+    {
+        return 1;
+    }
+}
+
+// The constants can then be referenced by using the double-colon syntax.
+str value = ConstantExample::MyContent;
+// If you're in the scope of the class where the const is defined,
+// you can omit the type name prefix (ConstantExample in this example).
+
+// An example of the using clause where the alias can denote
+// namespaces and classes.
+using System;
+using IONS=System.IO; // Namespace alias.
+using Alist=System.Collections.ArrayList; // Class alias.
+public class NamespaceExample
+{
+    public static void Main(Args a)
+    {
+        Int32 I; // Alternative to System.Int32.
+        Alist al = new Alist(); // Using a class alias.
+        str s;
+        al.Add(1);
+        IONS.Path::ChangeExtension(@"c:\tmp\test.xml", ".txt");
+    }
+}
+</code></pre>
+<h2 id="var">var</h2>
+<p>You can declare a variable without explicitly providing the type of the variable if the compiler can determine the type from the initialization expression. The variable is still strongly typed to one unambiguous type.</p>
+<p>You can use <strong>var</strong> only on declarations where you provide initialization expressions. The compiler infers the type from the initialization expression. In some cases, this approach can make code easier to read.</p>
+<p>Use <strong>var</strong> to declare local variables in these situations:</p>
+<ul>
+<li>When the type of the variable is obvious from the right side of the assignment</li>
+<li>When the exact type isn't important</li>
+<li>For the declarations of <strong>for</strong> loop counters</li>
+<li>For disposable objects inside <strong>using</strong> statements</li>
+</ul>
+<p>Don't use <strong>var</strong> when the type isn't clear from the initialization expression.</p>
+<div class="CAUTION">
+<p>Caution</p>
+<p>If the inferred type is <strong>Object</strong> or <strong>Common</strong>, the compiler can't validate calls to methods that aren't declared on that type. For example, <strong>Xml2Record</strong> returns <strong>Common</strong>, so using <strong>var</strong> for its result doesn't give you the compile-time checks of a specific table type. Declare the table type explicitly when you need those checks.</p>
+</div>
+<h2 id="var-examples">var examples</h2>
+<pre><code class="lang-xpp">// When the type of a variable is clear from
+// the context, use var in the declaration.
+var var1 = "This is clearly a string.";
+var var2 = 27; // This is an integer (not a real).
+var i = System.Convert::ToInt32(3.4);
+
+// Don't use var when the type of the variable is not clear
+// from the context. Use an explicit type instead.
+int var4 = myObject.ResultSoFar();
+</code></pre>
+<h2 id="declare-anywhere">Declare anywhere</h2>
+<p>You can now provide declarations wherever you can provide statements. A declaration is syntactically a statement, so it's a <em>declaration statement</em>.</p>
+<p>You can provide declarations immediately before you use the variable, and you don't have to declare all the variables in one place. Therefore, you have precise control over the scope of your variables.</p>
+<p>You can give variables smaller scopes, outside of which you can't reference the variables. The lifetime of the variable is the scope that it's declared in. You can start scopes at the block level (inside compound statements), in <strong>for</strong> statements, and in <strong>using</strong> statements.</p>
+<p>There are several advantages to making scopes small:</p>
+<ul>
+<li>Readability is enhanced.</li>
+<li>You reduce the risk that a variable is reused in an inappropriate manner during long-term maintenance of the code.</li>
+<li>It's easier to refactor code. You can copy in code without having to worry that variables might be reused in contexts where they shouldn't be reused.</li>
+</ul>
+<p>In the following example, you declare the loop counter inside the <strong>for</strong> statement that you use it in.</p>
+<pre><code class="lang-xpp">void MyMethod()
+{
+    for (int i = 0; i &lt; 10; i++)
+    {
+        info(strfmt("i is %1", i));
+    }
+}
+</code></pre>
+<p>The scope of the variable is the <strong>for</strong> statement itself, and it includes the condition expression and the loop update parts. You can't use the value outside this scope.</p>
+<p>In the following example, when the compiler reaches the <strong>info</strong> statement, it returns the following error message: "'i' isn't declared."</p>
+<pre><code class="lang-xpp">void MyMethod()
+{
+    for (int i = 0; i &lt; 10; i++)
+    {
+        if (i == 7)
+        {
+            break;
+        }
+    }
+    // The next statement causes a compiler error.
+    info(strfmt("Found: %1", i));
+}
+</code></pre>
+<p>You can also scope variables to a <strong>using</strong> statement, as shown in the following example.</p>
+<pre><code class="lang-xpp">static void AnotherMethod()
+{
+    str textFromFile;
+    using (System.IO.StreamReader sr = new System.IO.StreamReader("c:\\test.txt"))
+    {
+        textFromFile = sr.ReadToEnd();
+    }
+}
+</code></pre>
+<p>When you use an object that implements <strong>IDisposable</strong>, declare and instantiate that object in a <strong>using</strong> statement. The <strong>using</strong> statement calls the <strong>Dispose</strong> method on the object correctly, even if an exception occurs while you're calling methods on the object. You can achieve the same result by putting the object inside a <strong>try</strong> block and then explicitly calling <strong>Dispose</strong> in a <strong>finally</strong> block. In fact, the compiler translates the <strong>using</strong> statement in just this manner.</p>
+<p>The following example shows some of the features that this section describes.</p>
+<pre><code class="lang-xpp">// loop variable declared within the loop: It will
+// not be misused outside the loop
+for(int i = 1; i &lt; 10; i++)
+{
+    // Because this value is not used from outside the loop,
+    // its declaration belongs in this smaller scope.
+    str s = int2str(i);
+    info(s);
+}
+</code></pre>
+<p>To prevent confusion, the compiler returns an error message if you try to introduce a variable that hides another variable in an enclosing scope, or even in the same scope. For example, the following code causes the compiler to return the following diagnostic message: "A local variable named 'i' can't be declared in this scope because it would give a different meaning to 'i', which is already used in a parent or current scope to denote something else."</p>
+<pre><code class="lang-xpp">{
+    int i;
+    {
+        int i;
+    }
+}
+</code></pre>
+<h2 id="constants-read-only-variables-and-macros">Constants, read-only variables, and macros</h2>
+<p>The language fully supports the concept of macros. Constants offer the following advantages over macros:</p>
+<ul>
+<li>You can add a documentation comment to a constant but not to the value of a macro. Eventually, the language service picks up this comment and provides useful information to the user.</li>
+<li>IntelliSense recognizes a constant.</li>
+<li>A constant is cross-referenced. Therefore, you can find all references for a specific constant but not for a macro.</li>
+<li>A constant is subject to access modifiers. You can use the <strong>private</strong>, <strong>protected</strong>, and <strong>public</strong> modifiers. The accessibility of macros isn't rigorously defined.</li>
+<li>Constant variables have scope, whereas macros don't have scope.</li>
+<li>You can see the value of a constant or a read-only variable in the debugger.</li>
+</ul>
+<p>Macros that you define in class scopes (that is, in class declarations) are effectively available in all methods of all derived classes. This feature was originally a bug in the implementation of the legacy compiler macro. However, many application programmers now take advantage of it. The X++ compiler still honors this feature, but don't write new code that uses it. This feature also has a significant effect on the performance of the compiler.</p>
+<p>As an option, you can use a macro on class declarations level, but with a specific reference to the value in that macro. This approach has no impact on compiler performance. You can enable existing standard macros to have cross-references (as well as all the capabilities of a constant variable) in your development.</p>
+<pre><code class="lang-xpp">private const int RetryNum = #OCCRetryCount#RetryNum;
+</code></pre>
+<p>You can declare constants at the class level, as shown in the following example.</p>
+<pre><code class="lang-xpp">private const str MyConstant = 'SomeValue';
+</code></pre>
+<p>You can reference the constants by using the double colon (::) syntax.</p>
+<pre><code class="lang-xpp">str value = MyClass::MyConstant;
+</code></pre>
+<p>If you're in the scope of the class where you define the constant (<strong>const</strong>), you can omit the type name prefix (<strong>MyClass</strong> in the preceding example). Therefore, you can easily implement the concept of a macro library. The list of macro symbols becomes a class that has public <strong>const</strong> definitions.</p>
+<p>You can also define constants as variables only. The compiler maintains the invariant so that the value can't be modified.</p>
+<pre><code class="lang-xpp">{
+    const int Blue = 0x0000FF;
+    const int Green = 0x00FF00;
+    const int Red = 0xFF0000;
+}
+</code></pre>
+<p>The initializer for a <strong>const</strong> must be a constant expression. You can't initialize it by calling a method or change its value after the declaration.</p>
+<pre><code class="lang-xpp">const container Pair = [1, 2];
+const Object Nothing = null;
+</code></pre>
+<p>Use <strong>readonly</strong> when you need a value that's determined at runtime. The following example initializes a read-only field in the constructor.</p>
+<pre><code class="lang-xpp">class ReadOnlyExample
+{
+    private readonly str identifier;
+
+    public void new(str _identifier)
+    {
+        identifier = _identifier;
+    }
+
+    public str getIdentifier()
+    {
+        return identifier;
+    }
+}
+</code></pre>
+<p>After construction, you can't assign a different value to the field. For a field that holds an object reference, <strong>readonly</strong> prevents reassignment of the reference; it doesn't make the referenced object immutable.</p>
+<h2 id="net-types">.NET types</h2>
+<p>You can declare variables by using fully qualified .NET type names. Generic types use angle brackets for their type arguments.</p>
+<pre><code class="lang-xpp">System.Text.StringBuilder builder = new System.Text.StringBuilder();
+builder.Append("Hello");
+str text = builder.ToString();
+
+System.Collections.Generic.List&lt;int&gt; numbers = new System.Collections.Generic.List&lt;int&gt;();
+numbers.Add(10);
+
+var dictionary = new System.Collections.Generic.Dictionary&lt;str, int&gt;();
+dictionary.Add('one', 1);
+</code></pre>
+<p>You can use <strong>real</strong> as a generic type argument. The compiler maps it to <strong>System.Decimal</strong>.</p>
+<pre><code class="lang-xpp">System.Collections.Generic.List&lt;real&gt; amounts = new System.Collections.Generic.List&lt;real&gt;();
+amounts.Add(1.5);
+real amount = amounts.get_Item(0);
+</code></pre>
+<p>The following limitations apply to generic types:</p>
+<ul>
+<li>The compiler doesn't validate generic type arguments on method calls. An incompatible value can cause a conversion exception at runtime.</li>
+<li>You can't call generic .NET methods or derive an X++ class from a generic .NET class.</li>
+<li>To assign a generic collection to a generic interface, first assign it to <strong>CLRObject</strong>.</li>
+</ul>
+<pre><code class="lang-xpp">CLRObject collection = new System.Collections.Generic.List&lt;int&gt;();
+System.Collections.Generic.IEnumerable&lt;int&gt; enumerable = collection;
+</code></pre>
+<h3 id="net-arrays">.NET arrays</h3>
+<p>Use the <code>new Type[size]()</code> syntax to create a .NET array. Unlike native X++ arrays, .NET arrays use zero-based element indexes.</p>
+<pre><code class="lang-xpp">System.String[] names = new System.String[5]();
+names.SetValue("Alice", 0);
+</code></pre>
+<h2 id="null-values-for-data-types">Null values for data types</h2>
+<p>Many other database management systems (DBMSs) support the concept of <strong>null</strong> values, but X++ doesn't support this concept. A variable in X++ always has a type and a value. However, for each data type, one value is considered <strong>null</strong> (for example, when the <strong>validateField</strong> table method runs).</p>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Value that is treated as null</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Date</td>
+<td>1900-01-01</td>
+</tr>
+<tr>
+<td>Enum</td>
+<td>An element that has its value set to <strong>0</strong></td>
+</tr>
+<tr>
+<td>Integer</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Real</td>
+<td>0.0</td>
+</tr>
+<tr>
+<td>String</td>
+<td>An empty string</td>
+</tr>
+<tr>
+<td>Time</td>
+<td>00:00:00</td>
+</tr>
+<tr>
+<td>Utcdatetime</td>
+<td>Any value that has its date portion set to <strong>1900-01-01</strong>, regardless of the time portion, is treated as null for mandatory-field validation.</td>
+</tr>
+</tbody>
+</table>
+<p>For <strong>utcdatetime</strong> formatting, <strong>strFmt</strong> and <strong>datetime2Str</strong> return an empty string for every time on <strong>1900-01-01</strong>, not just midnight. Passing that string to <strong>Global::info</strong> displays a blank value. Use <strong>DateTimeUtil::toStr</strong> to preserve a nonmidnight time on that date. In a Boolean condition, only <strong>1900-01-01T00:00:00</strong>, returned by <strong>DateTimeUtil::minValue</strong>, is false; <strong>1900-01-01T22:33:44</strong> is true.</p>
+<p>When the <strong>validateField</strong> method checks whether a user enters a value in a mandatory field, <strong>0</strong> isn't accepted in an <strong>integer</strong> type field, the first entry isn't accepted in an <strong>enum</strong> type field, and so on. Additionally, in SQL X++ statements, the values that are listed in the previous table yield <strong>false</strong> in a Boolean comparison. However, in non-SQL X++ statements, the equal and relational operators work with these values, just as they work with other values. Variables of the <strong>container</strong> type, and classes and variables of the <strong>table</strong> type can be <strong>null</strong> in the traditional DBMS sense. A table buffer is <strong>null</strong> when its <strong>RecId</strong> is <strong>0</strong>, regardless of the values in its other fields.</p>
+<h2 id="casting">Casting</h2>
+<p>Casting refers to assignments between variables whose declared types are both in the same inheritance chain. A cast is either a down-cast or an up-cast. Consider the following class hierarchy.</p>
+<p><span class="mx-imgBorder">
+<img src="media/casting.png" alt="Screenshot of the class hierarchy for Animal and MotorVehicle." data-linktype="relative-path">
+</span>
+</p>
+<p>The MotorVehicle class isn't related to the Animal class, though both derive from Object. An <strong>up-cast</strong> happens when you assign an expression of a derived type to a base type:</p>
+<pre><code class="lang-xpp">Animal a = new Horse();
+</code></pre>
+<p>A <strong>down-cast</strong> happens when you assign an expression of a base type to a derived variable.</p>
+<pre><code class="lang-xpp">Horse h = new Animal();
+</code></pre>
+<p>X++ supports both up-casts and down-casts. However, down-casts are dangerous and you should avoid them whenever possible. The down-cast example in the preceding code fails with an <code>InvalidCastException</code> at runtime, since the assignment doesn't make sense. X++ supports late binding on a few types, like <code>object</code> and <code>formrun</code>. This support means that the compiler doesn't diagnose any errors at compile-time when it sees a method being called on those types, if that method isn't declared explicitly on the type. It's assumed that the developer knows what they're doing. For instance, the following code may be found in a form.</p>
+<pre><code class="lang-xpp">Object o = element.args().caller();
+o.MyMethod(3.14, "Banana");
+</code></pre>
+<p>The compiler can't check the parameters or return values for the <code>MyMethod</code> method, since this method isn't declared on the object class. At runtime, the call is made using reflection, which is much slower than calls that don't require reflection. Calls to methods that are defined on the late-binding types are checked. For example, the call to <code>ToString</code> in the following example:</p>
+<pre><code class="lang-xpp">o.ToString(45);
+</code></pre>
+<p>causes a compilation error:</p>
+<pre><code class="lang-xpp">'Object.toString' expects 0 argument(s), but 1 specified.
+</code></pre>
+<p>because the <code>ToString</code> method is defined on the <code>object</code> class. There's one difference from the implementation in previous versions of X++ (AX2012 and earlier) related to the fact that methods could be called on unrelated objects, as long as the name of the method was correct, even if the parameter profiles weren't entirely correct. This support is no longer available.</p>
+<h3 id="example---casting">Example - casting</h3>
+<pre><code class="lang-xpp">public class MyClass2
+{
+    public static void Main(Args a)
+    {
+        Object obj = new Car();
+        Horse horse = obj; // exception now thrown
+        horse.run();    // Used to call car.run()!
+    }
+}
+</code></pre>
+<p>Use the <code>is</code> and <code>as</code> operators liberally in your code. Use the <code>is</code> operator to check if the expression provided is of a particular type (including derived types). The <code>as</code> operator performs casting into the given type and returns null if a cast isn't possible.</p>
+</div>
+					
+		<div
+			id="ms--inline-notifications"
+			class="margin-block-xs"
+			data-bi-name="inline-notification"
+		></div>
+	 
+		<div
+			id="assertive-live-region"
+			role="alert"
+			aria-live="assertive"
+			class="visually-hidden"
+			aria-relevant="additions"
+			aria-atomic="true"
+		></div>
+		<div
+			id="polite-live-region"
+			role="status"
+			aria-live="polite"
+			class="visually-hidden"
+			aria-relevant="additions"
+			aria-atomic="true"
+		></div>
+	
+					
+		<!-- feedback section -->
+		<section
+			id="site-user-feedback-footer"
+			class="font-size-sm margin-top-md display-none-print display-none-desktop"
+			data-test-id="site-user-feedback-footer"
+			data-bi-name="site-feedback-section"
+		>
+			<hr class="hr" />
+			<h2 id="ms--feedback" class="title is-3">Feedback</h2>
+			<div class="display-flex flex-wrap-wrap align-items-center">
+				<p class="font-weight-semibold margin-xxs margin-left-none">
+					Was this page helpful?
+				</p>
+				<div class="buttons">
+					<button
+						class="thumb-rating-button like button button-primary button-sm"
+						data-test-id="footer-rating-yes"
+						data-binary-rating-response="rating-yes"
+						type="button"
+						title="This article is helpful"
+						data-bi-name="button-rating-yes"
+						aria-pressed="false"
+					>
+						<span class="icon" aria-hidden="true">
+							<span class="docon docon-like"></span>
+						</span>
+						<span>Yes</span>
+					</button>
+					<button
+						class="thumb-rating-button dislike button button-primary button-sm"
+						id="standard-rating-no-button"
+						hidden
+						data-test-id="footer-rating-no"
+						data-binary-rating-response="rating-no"
+						type="button"
+						title="This article is not helpful"
+						data-bi-name="button-rating-no"
+						aria-pressed="false"
+					>
+						<span class="icon" aria-hidden="true">
+							<span class="docon docon-dislike"></span>
+						</span>
+						<span>No</span>
+					</button>
+					<details
+						class="popover popover-top"
+						id="mobile-help-popover"
+						data-test-id="footer-feedback-popover"
+					>
+						<summary
+							class="thumb-rating-button dislike button button-primary button-sm"
+							data-test-id="details-footer-rating-no"
+							data-binary-rating-response="rating-no"
+							title="This article is not helpful"
+							data-bi-name="button-rating-no"
+							aria-pressed="false"
+							data-bi-an="feedback-unhelpful-popover"
+						>
+							<span class="icon" aria-hidden="true">
+								<span class="docon docon-dislike"></span>
+							</span>
+							<span>No</span>
+						</summary>
+						<div
+							class="popover-content width-200 width-300-tablet"
+							role="dialog"
+							aria-labelledby="popover-heading"
+							aria-describedby="popover-description"
+						>
+							<p id="popover-heading" class="font-size-lg margin-bottom-xxs font-weight-semibold">
+								Need help with this topic?
+							</p>
+							<p id="popover-description" class="font-size-sm margin-bottom-xs">
+								Want to try using Ask Learn to clarify or guide you through this topic?
+							</p>
+							
+		<div class="buttons flex-direction-row flex-wrap justify-content-center gap-xxs">
+			<div>
+		<button
+			class="button button-sm border inner-focus display-none margin-right-xxs"
+			data-bi-name="ask-learn-assistant-entry-troubleshoot"
+			data-test-id="ask-learn-assistant-modal-entry-mobile-feedback"
+			data-ask-learn-modal-entry-feedback
+			data-bi-an=feedback-unhelpful-popover
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			aria-label="Ask Learn"
+			hidden
+		>
+			<span class="icon" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+		</button>
+		<button
+			class="button button-sm display-inline-flex display-none-desktop flex-shrink-0 margin-right-xxs border-color-ask-learn margin-right-xxs"
+			data-bi-name="ask-learn-assistant-entry-troubleshoot"
+			data-bi-an=feedback-unhelpful-popover
+			data-test-id="ask-learn-assistant-modal-entry-tablet-feedback"
+			data-ask-learn-modal-entry-feedback
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			hidden
+		>
+			<span class="icon font-size-lg" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+			<span>Ask Learn</span>
+		</button>
+		<button
+			class="button button-sm display-none flex-shrink-0 display-inline-flex-desktop margin-right-xxs border-color-ask-learn margin-right-xxs"
+			data-bi-name="ask-learn-assistant-entry-troubleshoot"
+			data-bi-an=feedback-unhelpful-popover
+			data-test-id="ask-learn-assistant-flyout-entry-feedback"
+			data-ask-learn-flyout-entry-show-only
+			data-flyout-button="toggle"
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			aria-controls="ask-learn-flyout"
+			hidden
+		>
+			<span class="icon font-size-lg" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+			<span>Ask Learn</span>
+		</button>
+	</div>
+			<button
+				type="button"
+				class="button button-sm margin-right-xxs"
+				data-help-option="suggest-fix"
+				data-bi-name="feedback-suggest"
+				data-bi-an="feedback-unhelpful-popover"
+				data-test-id="suggest-fix"
+			>
+				<span class="icon" aria-hidden="true">
+					<span class="docon docon-feedback"></span>
+				</span>
+				<span> Suggest a fix? </span>
+			</button>
+		</div>
+	
+						</div>
+					</details>
+				</div>
+			</div>
+		</section>
+		<!-- end feedback section -->
+	
+				</div>
+				
+		<div id="ms--additional-resources-mobile" class="display-none-print">
+			<hr class="hr" hidden />
+			<h2 id="ms--additional-resources-mobile-heading" class="title is-3" hidden>
+				Additional resources
+			</h2>
+			 
+		<section
+			id="right-rail-training-mobile"
+			class=""
+			data-bi-name="learning-resource-card"
+			hidden
+		></section>
+	 
+		<section
+			id="right-rail-events-mobile"
+			class=""
+			data-bi-name="events-card"
+			hidden
+		></section>
+	
+		</div>
+	 
+		<div
+			id="article-metadata-footer"
+			data-bi-name="article-metadata-footer"
+			data-test-id="article-metadata-footer"
+			class="page-metadata-container"
+		>
+			<hr class="hr" />
+			<ul class="metadata page-metadata" data-bi-name="page info" lang="en-us" dir="ltr">
+				<li class="visibility-hidden-visual-diff">
+			<span class="badge badge-sm text-wrap-pretty">
+				<span>Last updated on <local-time format="twoDigitNumeric"
+		datetime="2026-12-21T08:00:00.000Z"
+		data-article-date-source="calculated"
+		class="is-invisible"
+	>
+		2026-12-21
+	</local-time></span>
+			</span>
+		</li>
+			</ul>
+		</div>
+	
+			</div>
+		
+				</main>
+				<aside
+					id="layout-body-aside"
+					class="layout-body-aside  "
+					data-bi-name="aside"
+					aria-label="Additional resources"
+			  >
+					
+		<div
+			id="ms--additional-resources"
+			class="right-container padding-sm display-none display-block-desktop height-full"
+			data-bi-name="pageactions"
+		>
+			<div id="affixed-right-container" data-bi-name="right-column">
+				
+		<nav
+			id="side-doc-outline"
+			class="doc-outline border-bottom padding-bottom-xs margin-bottom-xs scrollbar-width-thin"
+			data-bi-name="intopic toc"
+			aria-label="In this article"
+		>
+			<h3>In this article</h3>
+		</nav>
+	
+				<!-- Feedback -->
+				
+		<section
+			id="ms--site-user-feedback-right-rail"
+			class="font-size-sm display-none-print"
+			data-test-id="site-user-feedback-right-rail"
+			data-bi-name="site-feedback-right-rail"
+		>
+			<div class="display-flex flex-wrap-wrap align-items-center">
+				<p class="font-weight-semibold margin-xxs margin-left-none">
+					Was this page helpful?
+				</p>
+				<div class="display-flex flex-wrap-nowrap">
+					<button
+						class="thumb-rating-button like inner-focus"
+						data-test-id="right-rail-rating-yes"
+						data-binary-rating-response="rating-yes"
+						type="button"
+						title="This article is helpful"
+						aria-label="This article is helpful"
+						data-bi-name="button-rating-yes"
+						aria-pressed="false"
+					>
+						<span class="icon" aria-hidden="true">
+							<span class="docon docon-like"></span>
+						</span>
+					</button>
+					<button
+						class="thumb-rating-button dislike inner-focus"
+						id="right-rail-no-button"
+						hidden
+						data-test-id="right-rail-rating-no"
+						data-binary-rating-response="rating-no"
+						type="button"
+						title="This article is not helpful"
+						aria-label="This article is not helpful"
+						data-bi-name="button-rating-no"
+						aria-pressed="false"
+					>
+						<span class="icon" aria-hidden="true">
+							<span class="docon docon-dislike"></span>
+						</span>
+					</button>
+					<details class="popover popover-right" id="help-popover" data-test-id="feedback-popover">
+						<summary
+							tabindex="0"
+							class="thumb-rating-button dislike inner-focus"
+							data-test-id="details-right-rail-rating-no"
+							data-binary-rating-response="rating-no"
+							title="This article is not helpful"
+							aria-label="This article is not helpful"
+							data-bi-name="button-rating-no"
+							aria-pressed="false"
+							data-bi-an="feedback-unhelpful-popover"
+						>
+							<span class="icon" aria-hidden="true">
+								<span class="docon docon-dislike"></span>
+							</span>
+						</summary>
+						<div
+							class="popover-content width-200 width-300-tablet"
+							role="dialog"
+							aria-labelledby="popover-heading-right-rail"
+							aria-describedby="popover-description-right-rail"
+						>
+							<p
+								id="popover-heading-right-rail"
+								class="font-size-lg margin-bottom-xxs font-weight-semibold"
+							>
+								Need help with this topic?
+							</p>
+							<p id="popover-description-right-rail" class="font-size-sm margin-bottom-xs">
+								Want to try using Ask Learn to clarify or guide you through this topic?
+							</p>
+							
+		<div class="buttons flex-direction-row flex-wrap justify-content-center gap-xxs">
+			<div>
+		<button
+			class="button button-sm border inner-focus display-none margin-right-xxs"
+			data-bi-name="ask-learn-assistant-entry-troubleshoot"
+			data-test-id="ask-learn-assistant-modal-entry-mobile-feedback"
+			data-ask-learn-modal-entry-feedback
+			data-bi-an=feedback-unhelpful-popover
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			aria-label="Ask Learn"
+			hidden
+		>
+			<span class="icon" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+		</button>
+		<button
+			class="button button-sm display-inline-flex display-none-desktop flex-shrink-0 margin-right-xxs border-color-ask-learn margin-right-xxs"
+			data-bi-name="ask-learn-assistant-entry-troubleshoot"
+			data-bi-an=feedback-unhelpful-popover
+			data-test-id="ask-learn-assistant-modal-entry-tablet-feedback"
+			data-ask-learn-modal-entry-feedback
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			hidden
+		>
+			<span class="icon font-size-lg" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+			<span>Ask Learn</span>
+		</button>
+		<button
+			class="button button-sm display-none flex-shrink-0 display-inline-flex-desktop margin-right-xxs border-color-ask-learn margin-right-xxs"
+			data-bi-name="ask-learn-assistant-entry-troubleshoot"
+			data-bi-an=feedback-unhelpful-popover
+			data-test-id="ask-learn-assistant-flyout-entry-feedback"
+			data-ask-learn-flyout-entry-show-only
+			data-flyout-button="toggle"
+			type="button"
+			style="min-width: max-content;"
+			aria-expanded="false"
+			aria-controls="ask-learn-flyout"
+			hidden
+		>
+			<span class="icon font-size-lg" aria-hidden="true">
+				<span class="docon docon-chat-sparkle-fill gradient-ask-learn-logo"></span>
+			</span>
+			<span>Ask Learn</span>
+		</button>
+	</div>
+			<button
+				type="button"
+				class="button button-sm margin-right-xxs"
+				data-help-option="suggest-fix"
+				data-bi-name="feedback-suggest"
+				data-bi-an="feedback-unhelpful-popover"
+				data-test-id="suggest-fix"
+			>
+				<span class="icon" aria-hidden="true">
+					<span class="docon docon-feedback"></span>
+				</span>
+				<span> Suggest a fix? </span>
+			</button>
+		</div>
+	
+						</div>
+					</details>
+				</div>
+			</div>
+		</section>
+	
+			</div>
+		</div>
+	
+			  </aside> <section
+					id="layout-body-flyout"
+					class="layout-body-flyout "
+					data-bi-name="flyout"
+			  >
+					 <div
+	class="height-full border-left background-color-body-medium"
+	id="ask-learn-flyout"
+></div>
+			  </section> <div class="layout-body-footer " data-bi-name="layout-footer">
+		<footer
+			id="footer"
+			data-test-id="footer"
+			data-bi-name="footer"
+			class="footer-layout padding-xs padding-sm-desktop has-default-focus border-top"
+			role="contentinfo"
+		>
+			<div class="display-flex gap-xs flex-wrap-wrap is-full-height padding-right-lg-desktop">
+				
+		<a
+			data-mscc-ic="false"
+			href="#"
+			data-bi-name="select-locale"
+			class="locale-selector-link flex-shrink-0 button button-sm button-clear external-link-indicator"
+			id=""
+			title=""
+			><span class="icon" aria-hidden="true"
+				><span class="docon docon-world"></span></span
+			><span class="local-selector-link-text">en-us</span></a
+		>
+	 <div class="ccpa-privacy-link" data-ccpa-privacy-link hidden>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://aka.ms/yourcaliforniaprivacychoices"
+			data-bi-name="your-privacy-choices"
+			class="button button-sm button-clear flex-shrink-0 external-link-indicator"
+			id=""
+			title=""
+			>
+		<svg
+			xmlns="http://www.w3.org/2000/svg"
+			viewBox="0 0 30 14"
+			xml:space="preserve"
+			height="16"
+			width="43"
+			aria-hidden="true"
+			focusable="false"
+		>
+			<path
+				d="M7.4 12.8h6.8l3.1-11.6H7.4C4.2 1.2 1.6 3.8 1.6 7s2.6 5.8 5.8 5.8z"
+				style="fill-rule:evenodd;clip-rule:evenodd;fill:#fff"
+			></path>
+			<path
+				d="M22.6 0H7.4c-3.9 0-7 3.1-7 7s3.1 7 7 7h15.2c3.9 0 7-3.1 7-7s-3.2-7-7-7zm-21 7c0-3.2 2.6-5.8 5.8-5.8h9.9l-3.1 11.6H7.4c-3.2 0-5.8-2.6-5.8-5.8z"
+				style="fill-rule:evenodd;clip-rule:evenodd;fill:#06f"
+			></path>
+			<path
+				d="M24.6 4c.2.2.2.6 0 .8L22.5 7l2.2 2.2c.2.2.2.6 0 .8-.2.2-.6.2-.8 0l-2.2-2.2-2.2 2.2c-.2.2-.6.2-.8 0-.2-.2-.2-.6 0-.8L20.8 7l-2.2-2.2c-.2-.2-.2-.6 0-.8.2-.2.6-.2.8 0l2.2 2.2L23.8 4c.2-.2.6-.2.8 0z"
+				style="fill:#fff"
+			></path>
+			<path
+				d="M12.7 4.1c.2.2.3.6.1.8L8.6 9.8c-.1.1-.2.2-.3.2-.2.1-.5.1-.7-.1L5.4 7.7c-.2-.2-.2-.6 0-.8.2-.2.6-.2.8 0L8 8.6l3.8-4.5c.2-.2.6-.2.9 0z"
+				style="fill:#06f"
+			></path>
+		</svg>
+	
+			<span>Your Privacy Choices</span></a
+		>
+	
+	</div>
+				<div class="flex-shrink-0">
+		<div class="dropdown has-caret-up">
+			<button
+				data-test-id="theme-selector-button"
+				class="dropdown-trigger button button-clear button-sm inner-focus theme-dropdown-trigger"
+				aria-controls="{{ themeMenuId }}"
+				aria-haspopup="true"
+				aria-expanded="false"
+				data-bi-name="theme"
+			>
+				<span class="icon" aria-hidden="true"><span class="docon docon-sun"></span></span>
+				<span>Theme</span>
+				<span class="icon expanded-indicator" aria-hidden="true">
+					<span class="docon docon-chevron-down-light"></span>
+				</span>
+			</button>
+			<div class="dropdown-menu" id="{{ themeMenuId }}" role="menu">
+				<ul class="theme-selector padding-xxs" data-test-id="theme-dropdown-menu" role="none">
+					<li class="theme display-block" role="none">
+						<button
+							class="button button-clear button-sm theme-control button-block justify-content-flex-start text-align-left"
+							role="menuitemradio"
+							aria-checked="false"
+							data-theme-to="light"
+							tabindex="-1"
+						>
+							<span class="theme-light margin-right-xxs">
+								<span
+									class="theme-selector-icon border display-inline-block has-body-background"
+									aria-hidden="true"
+								>
+									<svg class="svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 14">
+										<rect width="22" height="14" class="has-fill-body-background" />
+										<rect x="5" y="5" width="12" height="4" class="has-fill-secondary" />
+										<rect x="5" y="2" width="2" height="1" class="has-fill-secondary" />
+										<rect x="8" y="2" width="2" height="1" class="has-fill-secondary" />
+										<rect x="11" y="2" width="3" height="1" class="has-fill-secondary" />
+										<rect x="1" y="1" width="2" height="2" class="has-fill-secondary" />
+										<rect x="5" y="10" width="7" height="2" rx="0.3" class="has-fill-primary" />
+										<rect x="19" y="1" width="2" height="2" rx="1" class="has-fill-secondary" />
+									</svg>
+								</span>
+							</span>
+							<span> Light </span>
+						</button>
+					</li>
+					<li class="theme display-block" role="none">
+						<button
+							class="button button-clear button-sm theme-control button-block justify-content-flex-start text-align-left"
+							role="menuitemradio"
+							aria-checked="false"
+							data-theme-to="dark"
+							tabindex="-1"
+						>
+							<span class="theme-dark margin-right-xxs">
+								<span
+									class="border theme-selector-icon display-inline-block has-body-background"
+									aria-hidden="true"
+								>
+									<svg class="svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 14">
+										<rect width="22" height="14" class="has-fill-body-background" />
+										<rect x="5" y="5" width="12" height="4" class="has-fill-secondary" />
+										<rect x="5" y="2" width="2" height="1" class="has-fill-secondary" />
+										<rect x="8" y="2" width="2" height="1" class="has-fill-secondary" />
+										<rect x="11" y="2" width="3" height="1" class="has-fill-secondary" />
+										<rect x="1" y="1" width="2" height="2" class="has-fill-secondary" />
+										<rect x="5" y="10" width="7" height="2" rx="0.3" class="has-fill-primary" />
+										<rect x="19" y="1" width="2" height="2" rx="1" class="has-fill-secondary" />
+									</svg>
+								</span>
+							</span>
+							<span> Dark </span>
+						</button>
+					</li>
+					<li class="theme display-block" role="none">
+						<button
+							class="button button-clear button-sm theme-control button-block justify-content-flex-start text-align-left"
+							role="menuitemradio"
+							aria-checked="false"
+							data-theme-to="high-contrast"
+							tabindex="-1"
+						>
+							<span class="theme-high-contrast margin-right-xxs">
+								<span
+									class="border theme-selector-icon display-inline-block has-body-background"
+									aria-hidden="true"
+								>
+									<svg class="svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 14">
+										<rect width="22" height="14" class="has-fill-body-background" />
+										<rect x="5" y="5" width="12" height="4" class="has-fill-secondary" />
+										<rect x="5" y="2" width="2" height="1" class="has-fill-secondary" />
+										<rect x="8" y="2" width="2" height="1" class="has-fill-secondary" />
+										<rect x="11" y="2" width="3" height="1" class="has-fill-secondary" />
+										<rect x="1" y="1" width="2" height="2" class="has-fill-secondary" />
+										<rect x="5" y="10" width="7" height="2" rx="0.3" class="has-fill-primary" />
+										<rect x="19" y="1" width="2" height="2" rx="1" class="has-fill-secondary" />
+									</svg>
+								</span>
+							</span>
+							<span> High contrast </span>
+						</button>
+					</li>
+				</ul>
+			</div>
+		</div>
+	</div>
+			</div>
+			<ul class="links" data-bi-name="footerlinks">
+				<li class="manage-cookies-holder" hidden=""></li>
+				<li>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://learn.microsoft.com/en-us/principles-for-ai-generated-content"
+			data-bi-name="aiDisclaimer"
+			class=" external-link-indicator"
+			id=""
+			title=""
+			>AI Disclaimer</a
+		>
+	
+	</li><li>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://learn.microsoft.com/en-us/previous-versions/"
+			data-bi-name="archivelink"
+			class=" external-link-indicator"
+			id=""
+			title=""
+			>Previous Versions</a
+		>
+	
+	</li> <li>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://techcommunity.microsoft.com/t5/microsoft-learn-blog/bg-p/MicrosoftLearnBlog"
+			data-bi-name="bloglink"
+			class=" external-link-indicator"
+			id=""
+			title=""
+			>Blog</a
+		>
+	
+	</li> <li>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://learn.microsoft.com/en-us/contribute"
+			data-bi-name="contributorGuide"
+			class=" external-link-indicator"
+			id=""
+			title=""
+			>Contribute</a
+		>
+	
+	</li><li>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://go.microsoft.com/fwlink/?LinkId=521839"
+			data-bi-name="privacy"
+			class=" external-link-indicator"
+			id=""
+			title=""
+			>Privacy</a
+		>
+	
+	</li><li>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://go.microsoft.com/fwlink/?linkid=2259814"
+			data-bi-name="consumer-health-privacy"
+			class=" external-link-indicator"
+			id=""
+			title=""
+			>Consumer Health Privacy</a
+		>
+	
+	</li><li>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://learn.microsoft.com/en-us/legal/termsofuse"
+			data-bi-name="termsofuse"
+			class=" external-link-indicator"
+			id=""
+			title=""
+			>Terms of Use</a
+		>
+	
+	</li><li>
+		
+		<a
+			data-mscc-ic="false"
+			href="https://www.microsoft.com/legal/intellectualproperty/Trademarks/"
+			data-bi-name="trademarks"
+			class=" external-link-indicator"
+			id=""
+			title=""
+			>Trademarks</a
+		>
+	
+	</li>
+				<li>&copy; Microsoft 2026</li>
+			</ul>
+		</footer>
+	</footer>
+			<noscript><img src="https://learn.microsoft.com/akam/13/pixel_4366f12e?a=dD1iNGY4MzE5MTA5ZjUyMDEwZDZjMDkwMTRkMmEzN2JhYWFhYWYwNGJhJmpzPW9mZg==" style="visibility: hidden; position: absolute; left: -999px; top: -999px;" /></noscript></body>
+		</html>

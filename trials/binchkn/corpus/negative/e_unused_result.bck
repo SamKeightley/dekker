@@ -1,0 +1,15 @@
+@profile(systems)
+module neg.unused_result exports [IoErr, load, bad]
+
+variant IoErr {
+    Failed
+}
+
+fn load() -> usize ! IoErr {
+    return 1
+}
+
+fn bad() -> usize ! IoErr {
+    load()
+    return 0
+}

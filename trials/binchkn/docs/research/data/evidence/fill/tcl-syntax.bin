@@ -1,0 +1,194 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>	<title>An Introduction to Tcl Syntax</title>
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<link rel="stylesheet" href="/devsite.css" type="text/css" media="all">
+</head>
+<body bgcolor="white" text="black">
+
+	<table border="0" cellpadding="0" cellspacing="0" width="780">
+	    <tr>
+	    <td valign="top" align="left"><a href="/"><img src="/images/logo.png" width="110" height="55"
+	border="0" alt="Tcl Home" /><img src="/images/Developer.gif" width="355" height="55"
+	border="0" alt="Tcl Home" title="Tcl Developer Xchange" /></a></td>
+	    <td valign="top" align="right"><a href="/siteinfo.html"><font size=1>Hosted by</font></a><br><a href="http://www.ActiveState.com/products/tcl"><img src="/images/aslogo.gif"
+	border="0" alt="ActiveState"
+	title="This site is hosted by ActiveState" /></a></td>
+	    </tr>
+	</table>
+    <div id="globalnav"><ul>
+<li><a href="/">HOME</a></li>
+<li><a href="/about/">ABOUT TCL/TK</a></li>
+<li><a href="/software/tcltk/">SOFTWARE</a></li>
+<li><a href="/community/coreteam/">CORE DEVELOPMENT</a></li>
+<li><a href="/community/">COMMUNITY</a></li>
+<li><a href="/doc/">DOCUMENTATION</a></li>
+</ul></div>
+<br clear="all" />
+<DIV style="border-top: 2px solid #3163CE; width: 780px"></DIV>
+<table border="0" cellpadding="2" cellspacing="0" width="780">
+	    <tr><td align="left" valign="middle">
+<!-- SiteSearch Google -->
+	<div style="display:table-cell; vertical-align:middle; margin:0px">
+<FORM method="GET" action="https://www.google.com/search">
+<A HREF="https://www.google.com/"><IMG src="/images/Search.gif" border="0"
+ALT="Google SiteSearch" /></A>
+<INPUT TYPE="text" name="q" size="20" maxlength="255" value="">
+<INPUT type="image" value="submit" name="btnG" src="/images/Go.gif">
+<input type="hidden" name="ie" value="UTF-8">
+<input type="hidden" name="oe" value="UTF-8">
+<input type="hidden" name="domains" value="tcl-lang.org">
+<input type="hidden" name="sitesearch" value="tcl-lang.org">
+</FORM></div>
+<!-- SiteSearch Google -->
+</td><td 
+	    align="right"><p class="bannerlong">An Introduction to Tcl Syntax</p></td></tr></table>
+	<DIV style="border-top: 1px solid #FFCE00; margin-bottom: 2px; width: 780px"></DIV><table border="0" cellpadding="0" cellspacing="0" width="780">
+<tr><td>
+
+For a scripting language, Tcl has a simple syntax.
+
+<dl>
+<dt><code>cmd arg arg arg</code> 
+<dd>A Tcl command is formed by words separated by white space. The first word
+is the name of the command, and the remaining words are arguments to the
+command. 
+<dt><code>$foo</code> 
+<dd>The dollar sign ($) substitutes the value of a variable. In this example,
+the variable name is <code>foo</code>. 
+<dt><code>[clock seconds]</code> 
+<dd>Square brackets execute a nested command. For example, if you want to
+pass the result of one command as the argument to another, you use this
+syntax. In this example, the nested command is clock seconds, which gives the
+current time in seconds. 
+<dt><code>"some stuff"</code> 
+<dd>Double quotation marks group words as a single argument to a command.
+Dollar signs and square brackets are interpreted inside double quotation
+marks. 
+<dt><code>{some stuff}</code> 
+<dd>Curly braces also group words into a single argument. In this case,
+however, elements within the braces are not interpreted.
+<dt><code>\</code> 
+<dd>The backslash (\) is used to quote special characters. 
+For example, \n generates a newline. The backslash also is used to
+"turn off" the special meanings of the dollar sign, quotation marks, square
+brackets, and curly braces. </dl>
+
+<h2>A Little Example </h2>
+<p>
+Below is a Tcl command that prints the current time. It uses three Tcl
+commands: <code>set</code>, <code>clock</code>, and <code>puts</code>. The
+<code>set</code> command assigns the variable. The <code>clock</code> command
+manipulates time values. The <code>puts</code> command prints the values. 
+<pre><p>set seconds [clock seconds]
+puts "The time is [clock format $seconds]"</pre> 
+<p>
+Note that you do not use $ when assigning to a variable.
+Only when you want the value do you use $.
+The <code>seconds</code> variable isn't needed in the previous example. You
+could print the current time with one command: 
+<pre><p>puts "The time is [clock format [clock seconds]]"</p></pre>
+
+<h2>Grouping and Substitution</h2>
+<p>
+The Tcl syntax is used to guide the Tcl parser through three steps:
+argument grouping, result substitution, and command dispatch.
+<ol>
+<LI><strong>Argument grouping.</strong> Tcl needs to determine how to
+organize the arguments to the commands. In the simplest case, white
+space separates arguments. As stated earlier, the quotation marks and
+braces syntax is used to group multiple words into one argument. In the
+previous example, double quotation marks are used to group a single
+argument to the <code>puts</code> command.
+
+<P><LI><strong>Result substitution.</strong> After the arguments are
+grouped, Tcl performs string substitutions. Put simply, it replaces
+<code>$foo</code> with the value of the variable <code>foo</code>, and
+it replaces bracketed commands with their result. That substitutions are
+done <em>after</em> grouping is crucial. This sequence ensures that
+unusual values do not complicate the structure of commands.
+
+<P><LI><strong>Command dispatch.</strong> After substitution, Tcl uses
+the command name as a key into a dispatch table. It calls the C
+procedure identified in the table, and the C procedure implements the
+command.  You also can write command procedures in Tcl. There are simple
+conventions about argument passing and handling errors.
+</ol>
+
+<h2>Another Example</h2>
+<p>
+Here is another example:
+<pre><p>set i 0
+while {$i &lt; 10} {
+    puts "$i squared = [expr {$i*$i}]"
+    incr i
+}
+</pre> Here, curly braces are used to group arguments without doing any
+substitutions. The Tcl parser knows nothing special about the
+<code>while</code> command. It treats it like any other command.
+It is the implementation of the <code>while</code>
+command knows that the first argument is an expression, and the second
+argument is more Tcl commands. 
+The braces
+group two arguments: the boolean expression that controls the loop and the
+commands in the loop body.
+<p>
+We also see two math expressions: the boolean comparison and multiplication.
+The while command automatically evaluates its first argument as an expression.
+In other cases you must explicitly use the
+<code>expr</code> command to perform math evaluation.
+
+<h2>Command Dispatch</h2>
+<p>
+Lastly, Tcl calls something else to do the hard work. We've seen that Tcl
+uses <code>expr</code> to perform math functions, <code>puts</code> to handle
+output functions, and <code>set</code> to assign variables. These Tcl
+commands are implemented by a C procedure that has registered itself with
+Tcl. The C command procedures take the string arguments from the Tcl command
+and return a new string as their result. It is very easy to write C command
+procedures. They can do everything from accessing databases to creating
+graphical user interfaces. Tcl, the language, doesn't really know what the
+commands do. It just groups arguments, substitutes results, and dispatches
+commands.
+
+<h2>One Last Example</h2>
+<p>
+Here is the factorial procedure:
+<pre>proc fac {x} {
+    if {$x &lt; 0} {
+        error "Invalid argument $x: must be a positive integer"
+    } elseif {$x &lt;= 1} {
+        return 1
+    } else {
+        return [expr {$x * [fac [expr {$x-1}]]}]
+    }
+}</pre>
+<br><br>
+
+<h2>More Reading</h2>
+<ul>
+<li><a href=http://www.larochelle-innovation.com/tcltk/>Cette page en francais</a>
+<li><a href="http://www.beedub.com/book/2nd/tclintro.doc.html">Chapter 1 of Practical Programming in Tcl and Tk</a>
+<li><a href="http://herzberg.ca.sandia.gov/TclCourse/">E.J. Friedman's Tcl/Tk Course</a>
+</ul>
+
+<font size=1>Add link to comments for /scripting/syntax.tml</font>
+<br clear="all" />
+<p align="center" class="footer">
+		    <small><b>
+		    This is the main Tcl Developer Xchange site,
+		    www.tcl-lang.org .
+		    </b></small>
+		&nbsp;&nbsp;
+<a href="/siteinfo.html">About this Site</a> |
+<a href="/cdn-cgi/l/email-protection#8ef9ebece3effdfaebfccefaede2a3e2efe0e9a0e1fce9"><span class="__cf_email__" data-cfemail="bccbd9ded1ddcfc8d9cefcc8dfd091d0ddd2db92d3cedb">[email&#160;protected]</span></a>
+<br>
+<a href="/">Home</a> | 
+<a href="/about/">About Tcl/Tk</a> |
+<a href="/software/tcltk/">Software</a> | 
+<a href="/community/coreteam/">Core Development</a> |
+<a href="/community/">Community</a> |
+<a href="/doc/">Documentation</a>
+</p>
+</td></tr></table><script data-cfasync="false" src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script></body></html>
+

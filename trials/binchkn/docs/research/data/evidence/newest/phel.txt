@@ -1,0 +1,650 @@
+URL: https://phel-lang.org/
+STATUS: 200
+LEN: 49461
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+
+  
+  
+  
+  
+  
+    
+    
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+  
+
+  <!-- Prevent flash of light mode - must run before any rendering -->
+  <script>
+    (function() {
+      const savedTheme = localStorage.getItem('theme');
+      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+      if (savedTheme === 'dark' || (!savedTheme && prefersDark)) {
+        document.documentElement.classList.add('dark');
+      }
+    })();
+  </script>
+
+  <!-- Cronitor RUM -->
+  <link rel="preconnect" href="https://rum.cronitor.io" crossorigin>
+  <script async src="https://rum.cronitor.io/script.js"></script>
+  <script>
+    window.cronitor = window.cronitor || function() { (window.cronitor.q = window.cronitor.q || []).push(arguments); };
+    cronitor('config', { clientKey: 'e3d08bf21a6abf02b7da2e061554d399' });
+  </script>
+
+  
+  <title>Phel: A Functional Lisp Dialect for PHP Developers | The Phel Language</title>
+  <meta name="description" content="The official website of the Phel language. Phel is a functional programming language that compiles to PHP">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#512da8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#151a24" media="(prefers-color-scheme: dark)">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://phel-lang.org/">
+
+  
+  <meta property="og:site_name" content="The Phel Language">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Phel: A Functional Lisp Dialect for PHP Developers">
+  <meta property="og:description" content="The official website of the Phel language. Phel is a functional programming language that compiles to PHP">
+  <meta property="og:url" content="https://phel-lang.org/">
+  <meta property="og:image" content="https://phel-lang.org/images/og-default.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Phel: A Functional Lisp Dialect for PHP Developers">
+
+  
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Phel: A Functional Lisp Dialect for PHP Developers">
+  <meta name="twitter:description" content="The official website of the Phel language. Phel is a functional programming language that compiles to PHP">
+  <meta name="twitter:image" content="https://phel-lang.org/images/og-default.png">
+  <meta name="twitter:image:alt" content="Phel: A Functional Lisp Dialect for PHP Developers">
+
+  
+  
+
+  
+  <link rel="alternate" type="application/atom+xml" title="The Phel Language Blog" href="https://phel-lang.org/blog/atom.xml">
+
+  
+  <link rel="stylesheet" href="https://phel-lang.org/tailwind.css?h=5ad03e56da27a2d275d7"/>
+  <link rel="stylesheet" href="https://phel-lang.org/syntax-theme-light.css?h=6566a382fa63692d4a99" />
+  <link rel="stylesheet" href="https://phel-lang.org/syntax-theme-dark.css?h=c920a669cf9e8c5d5acb" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="/favicon-512.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+
+  
+  
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "The Phel Language",
+    "url": "https://phel-lang.org",
+    "description": "The official website of the Phel language. Phel is a functional programming language that compiles to PHP"
+  }
+  </script>
+  
+</head>
+
+<body>
+  <a class="skip-to-content" href="#main-content">Skip to main content</a>
+  
+<header class="site-header">
+    <div class="site-header__container">
+        <!-- Mobile hamburger menu (visible only on mobile) -->
+        <button class="mobile-menu-toggle" id="mobile-menu-toggle" aria-label="Toggle menu" aria-expanded="false" aria-controls="mobile-menu-overlay">
+            <span></span>
+            <span></span>
+            <span></span>
+        </button>
+
+        <!-- Logo (always visible) -->
+        <div class="site-header__logo">
+            <a href="/" class="logo-link">
+  <svg class="phel-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200.3 167.7">
+    <path d="M6 66l95 96h36V93l-36-74H42L6 56v106h36l24-35"/>
+    <path d="M137 93l58-3-12-58-32-26h-34l-16 13-23 9-12 22 46 52z"/>
+    <path d="M195 90l-12 57h-13l-2-56M170 147l-13-11h12"/>
+  </svg>
+  <span class="logo-text">Phel</span>
+</a>
+        </div>
+
+        <!-- Desktop Navigation (hidden on mobile) -->
+        <nav class="site-header__navigation">
+            <ul class=top-navigation>
+    <li class="top-navigation__item ">
+        <a href="/documentation/getting-started/">Documentation</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/documentation/reference/api/">API</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/practice">Practice</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/blog">Blog</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/releases/">Releases</a>
+    </li>
+</ul>
+
+        </nav>
+
+        <!-- Search trigger button (always visible, but styled differently on mobile) -->
+        <button class="site-header__search-trigger" id="search-trigger" aria-label="Open search">
+            <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.35-4.35"></path>
+            </svg>
+            <span class="search-trigger-text search-trigger-text--long">Search the documentation and API…</span>
+            <span class="search-trigger-text search-trigger-text--short">Search…</span>
+            <kbd class="search-shortcut" id="search-shortcut" aria-hidden="true">/</kbd>
+        </button>
+
+        <!-- Desktop Actions (hidden on mobile) -->
+        <div class="site-header__actions">
+            <button id="dark-mode-toggle" class="dark-mode-toggle" aria-label="Dark mode" aria-pressed="false" title="Toggle dark mode">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="12" r="5"/>
+                    <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+                </svg>
+            </button>
+
+            <a href="https://github.com/phel-lang/phel-lang" class="site-header__link" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
+                <svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+                </svg>
+            </a>
+
+            <a href="https://x.com/phel_lang/" class="site-header__link" target="_blank" rel="noopener noreferrer" aria-label="X (Twitter)">
+                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="currentColor" viewBox="0 0 1200 1227" aria-hidden="true" focusable="false">
+                    <path d="M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z"/>
+                </svg>
+            </a>
+        </div>
+    </div>
+
+    <!-- Mobile Menu Overlay -->
+    <div class="mobile-menu-overlay" id="mobile-menu-overlay">
+        <nav class="mobile-menu__nav">
+            <ul class=top-navigation>
+    <li class="top-navigation__item ">
+        <a href="/documentation/getting-started/">Documentation</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/documentation/reference/api/">API</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/practice">Practice</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/blog">Blog</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/releases/">Releases</a>
+    </li>
+</ul>
+
+
+            <!-- Social links and dark mode toggle in mobile menu -->
+            <div class="mobile-menu__actions">
+                <div class="mobile-menu__social-links">
+                    <a href="https://github.com/phel-lang/phel-lang" class="mobile-menu__link" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+                        </svg>
+                    </a>
+
+                    <a href="https://x.com/phel_lang/" class="mobile-menu__link" target="_blank" rel="noopener noreferrer" aria-label="X (Twitter)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 1200 1227" aria-hidden="true" focusable="false">
+                            <path d="M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z"/>
+                        </svg>
+                    </a>
+                </div>
+
+                <button class="mobile-menu__dark-mode-toggle" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+                        <circle cx="12" cy="12" r="5"/>
+                        <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+                    </svg>
+                    <span>Dark mode</span>
+                </button>
+            </div>
+        </nav>
+    </div>
+
+    <!-- Search Modal -->
+    <div class="search-modal" id="search-modal" aria-hidden="true">
+        <div class="search-modal__backdrop" id="search-modal-backdrop"></div>
+        <div class="search-modal__container" role="dialog" aria-modal="true" aria-label="Search the documentation and API">
+            <div class="search-modal__content">
+                <div class="search-modal__input-wrapper">
+                    <svg class="search-modal__icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <path d="m21 21-4.35-4.35"></path>
+                    </svg>
+                    <input
+                        type="search"
+                        id="search"
+                        autocomplete="off"
+                        placeholder="Search the documentation and API…"
+                        aria-label="Search"
+                        class="search-modal__input"
+                    >
+                    <kbd class="search-modal__shortcut">ESC</kbd>
+                </div>
+
+                <div id="search-results" class="search-modal__results">
+                    <div class="search-modal__filters" id="search-filters">
+                        <button class="search-filter search-filter--active" data-filter="all">All</button>
+                        <button class="search-filter" data-filter="api">API</button>
+                        <button class="search-filter" data-filter="docs">Docs</button>
+                    </div>
+                    <ul id="search-results__items" class="search-modal__results-list"></ul>
+                </div>
+            </div>
+        </div>
+    </div>
+</header>
+
+
+<div class="layout-container">
+    <div class="one-column-layout">
+        <main id="main-content" tabindex="-1" class="one-column-layout__content">
+            
+    <div class="homepage-content">
+        <section class="homepage-hero">
+  <div class="homepage-hero-text">
+    <img class="homepage-hero-logo" src="/images/logo_phel.svg" width="96" height="96" alt="Phel language logo" fetchpriority="high" decoding="async"/>
+    <h1 class="homepage-hero-title">Functional Lisp <span class="homepage-hero-accent">for PHP developers</span></h1>
+    <p class="homepage-hero-lede">Phel compiles a Lisp dialect to PHP. Macros, persistent data structures, and REPL-driven development on any PHP host.</p>
+    <div class="homepage-hero-actions">
+      <a href="#try-it-in-30-seconds" class="homepage-cta-button homepage-cta-primary">
+        <svg class="homepage-cta-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+        Quick start
+      </a>
+      <a href="/documentation/getting-started/" class="homepage-cta-button homepage-cta-secondary">
+        <svg class="homepage-cta-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+        Read docs
+      </a>
+      <a href="/practice/" class="homepage-hero-link">Practice exercises <span aria-hidden="true">&rarr;</span></a>
+    </div>
+    <ul class="homepage-facts" aria-label="Production facts">
+      <li>Requires <strong>PHP 8.6+</strong></li>
+      <li>Stable since 1.0. Read the <a href="/documentation/reference/stability/">stability policy</a></li>
+      <li>PHP-FPM, FrankenPHP or RoadRunner. <a href="/documentation/guides/deployment/">Deploy guide</a></li>
+    </ul>
+  </div>
+  <div class="homepage-hero-aside">
+    <div class="terminal" role="group" aria-label="Phel REPL session" data-animated-repl>
+<div class="terminal-header" aria-hidden="true"><span class="terminal-dots"><span class="terminal-dot terminal-dot-red"></span><span class="terminal-dot terminal-dot-yellow"></span><span class="terminal-dot terminal-dot-green"></span></span><span class="terminal-title">phel repl</span><span class="terminal-dots terminal-dots-spacer"></span></div>
+<div class="terminal-body">
+<div class="terminal-line terminal-input"><span class="terminal-prompt">user:1&gt; </span><span class="terminal-text">(map inc [1 2 3])</span></div>
+<div class="terminal-line terminal-result">(2 3 4)</div>
+<div class="terminal-line terminal-input"><span class="terminal-prompt">user:2&gt; </span><span class="terminal-text">(->> (range 1 6) (filter odd?) (reduce +))</span></div>
+<div class="terminal-line terminal-result">9</div>
+<div class="terminal-line terminal-input"><span class="terminal-prompt">user:3&gt; </span><span class="terminal-text">(defn greet [name] (str "hello, " name))</span></div>
+<div class="terminal-line terminal-result">#'user/greet</div>
+<div class="terminal-line terminal-input"><span class="terminal-prompt">user:4&gt; </span><span class="terminal-text">(greet "phel")</span></div>
+<div class="terminal-line terminal-result">"hello, phel"</div>
+<div class="terminal-line terminal-input"><span class="terminal-prompt">user:5&gt; </span><span class="terminal-text">(->> (range 1 11) (map (fn [x] (* x x))) (reduce +))</span></div>
+<div class="terminal-line terminal-result">385</div>
+<div class="terminal-line terminal-input"><span class="terminal-prompt">user:6&gt; </span><span class="terminal-cursor" aria-hidden="true"></span></div>
+</div>
+</div>
+  </div>
+</section>
+<section class="homepage-section compile-showcase" aria-labelledby="phel-in-php-out">
+<h2 id="phel-in-php-out">Phel in, PHP out</h2>
+<p class="compile-showcase-lede">The compiler emits plain PHP. The <code>-&gt;&gt;</code> macro expands away. PHP functions are called directly.</p>
+<div class="compile-split">
+<div class="compile-pane">
+<div class="compile-pane-label">You write Phel</div>
+<pre class="giallo z-l-code z-d-code" ><code data-lang="Phel"><span class="giallo-l"><span>(</span><span class="z-l-5 z-d-5">defn</span><span> slugify </span><span>[</span><span>title</span><span>]</span></span>
+<span class="giallo-l"><span>  (</span><span class="z-l-5 z-d-5">-&gt;&gt;</span><span> title</span></span>
+<span class="giallo-l"><span class="z-l-8 z-d-6">       php/trim</span></span>
+<span class="giallo-l"><span class="z-l-8 z-d-6">       php/strtolower</span></span>
+<span class="giallo-l"><span>       (</span><span class="z-l-8 z-d-6">php/str_replace</span><span class="z-l-2 z-d-3"> &quot;</span><span class="z-l-2 z-d-3"> &quot;</span><span class="z-l-2 z-d-3"> &quot;</span><span class="z-l-2 z-d-3">-</span><span class="z-l-2 z-d-3">&quot;</span><span>)</span><span>)</span><span>)</span></span>
+<span class="giallo-l"></span>
+<span class="giallo-l"><span>(</span><span>slugify </span><span class="z-l-2 z-d-3">&quot;</span><span class="z-l-2 z-d-3">  Hello Phel World </span><span class="z-l-2 z-d-3">&quot;</span><span>)</span></span>
+<span class="giallo-l"><span class="z-l-3 z-l-i z-d-4 z-d-i">; =&gt; &quot;hello-phel-world&quot;</span></span></code></pre></div>
+<div class="compile-pane">
+<div class="compile-pane-label">Phel emits PHP <span class="compile-pane-meta">metadata trimmed</span></div>
+<pre class="giallo z-l-code z-d-code" ><code data-lang="php"><span class="giallo-l"><span class="z-l-8 z-d-6">\</span><span class="z-l-8 z-d-6">Phel</span><span class="z-l-5 z-d-5">::</span><span>addDefinition</span><span>(</span></span>
+<span class="giallo-l"><span class="z-l-2 z-d-3">  &quot;</span><span class="z-l-2 z-d-3">user</span><span class="z-l-2 z-d-3">&quot;</span><span>,</span></span>
+<span class="giallo-l"><span class="z-l-2 z-d-3">  &quot;</span><span class="z-l-2 z-d-3">slugify</span><span class="z-l-2 z-d-3">&quot;</span><span>,</span></span>
+<span class="giallo-l"><span class="z-l-5 z-d-5">  new</span><span class="z-l-8 z-d-6"> class</span><span>(</span><span>)</span><span class="z-l-8 z-d-6"> extends</span><span class="z-l-8 z-d-6"> \</span><span class="z-l-8 z-d-6">Phel</span><span class="z-l-8 z-d-6">\</span><span class="z-l-8 z-d-6">Lang</span><span class="z-l-8 z-d-6">\</span><span>AbstractFn</span><span> {</span></span>
+<span class="giallo-l"><span class="z-l-8 z-d-6">    public</span><span class="z-l-8 z-d-6"> const</span><span class="z-l-6 z-d-7"> BOUND_TO</span><span class="z-l-5 z-d-5"> =</span><span class="z-l-2 z-d-3"> &quot;</span><span class="z-l-2 z-d-3">user</span><span class="z-l-6 z-d-7">\\</span><span class="z-l-2 z-d-3">slugify</span><span class="z-l-2 z-d-3">&quot;</span><span>;</span></span>
+<span class="giallo-l"></span>
+<span class="giallo-l"><span class="z-l-8 z-d-6">    public</span><span class="z-l-8 z-d-6"> function</span><span class="z-l-8 z-d-6"> __invoke</span><span>(</span><span class="z-l-7 z-d-8">$</span><span class="z-l-7 z-d-8">title</span><span>)</span><span> {</span></span>
+<span class="giallo-l"><span class="z-l-5 z-d-5">      return</span><span class="z-l-8 z-d-6"> str_replace</span><span>(</span><span class="z-l-2 z-d-3">&quot;</span><span class="z-l-2 z-d-3"> &quot;</span><span>,</span><span class="z-l-2 z-d-3"> &quot;</span><span class="z-l-2 z-d-3">-</span><span class="z-l-2 z-d-3">&quot;</span><span>,</span><span class="z-l-8 z-d-6"> strtolower</span><span>(</span><span class="z-l-8 z-d-6">trim</span><span>(</span><span class="z-l-7 z-d-8">$</span><span class="z-l-7 z-d-8">title</span><span>)</span><span>)</span><span>)</span><span>;</span></span>
+<span class="giallo-l"><span>    }</span></span>
+<span class="giallo-l"><span>  }</span><span>,</span></span>
+<span class="giallo-l"><span class="z-l-3 z-l-i z-d-4 z-d-i">  //</span><span class="z-l-3 z-l-i z-d-4 z-d-i"> ...source location and doc metadata</span></span>
+<span class="giallo-l"><span>)</span><span>;</span></span></code></pre></div>
+</div>
+<p class="compile-showcase-note">Real output of <code>phel compile</code> for the <code>defn</code>. Run it on any snippet to see the PHP.</p>
+</section>
+<section class="homepage-section homepage-section--alt">
+<h2 id="phel-by-example">Phel by example</h2>
+<div class="homepage-code-tabs" data-homepage-tabs>
+  <div class="homepage-code-tabs-nav" role="tablist" aria-label="Phel features">
+    <button class="homepage-tab-btn is-active" data-tab="fp" role="tab" aria-selected="true" tabindex="0">Functional</button>
+    <button class="homepage-tab-btn" data-tab="interop" role="tab" aria-selected="false" tabindex="-1">PHP Interop</button>
+    <button class="homepage-tab-btn" data-tab="macros" role="tab" aria-selected="false" tabindex="-1">Macros</button>
+    <button class="homepage-tab-btn" data-tab="tests" role="tab" aria-selected="false" tabindex="-1">Tests</button>
+  </div>
+  <div class="homepage-tab-panel is-active" data-panel="fp" role="tabpanel">
+<div class="tab-split">
+<div class="tab-split-code">
+<pre class="giallo z-l-code z-d-code" ><code data-lang="Phel"><span class="giallo-l"><span>(</span><span class="z-l-5 z-d-5">-&gt;&gt;</span><span> (</span><span class="z-l-5 z-d-5">range</span><span class="z-l-6 z-d-7"> 1</span><span class="z-l-6 z-d-7"> 11</span><span>)</span></span>
+<span class="giallo-l"><span>     (</span><span class="z-l-5 z-d-5">filter</span><span> odd?</span><span>)</span></span>
+<span class="giallo-l"><span>     (</span><span class="z-l-5 z-d-5">map</span><span> #(</span><span>* </span><span class="z-l-7 z-d-8">%</span><span class="z-l-7 z-d-8"> %</span><span>)</span><span>)</span></span>
+<span class="giallo-l"><span>     (</span><span class="z-l-5 z-d-5">reduce</span><span> +</span><span>)</span><span>)</span></span>
+<span class="giallo-l"><span class="z-l-3 z-l-i z-d-4 z-d-i">; =&gt; 165</span></span></code></pre></div>
+<div class="tab-split-info">
+<div class="tab-split-title">Threading pipelines</div>
+<ul>
+<li>Reads top to bottom, no nested calls</li>
+<li>Each step is one pure function</li>
+<li>Immutable data, predictable output</li>
+<li>Same <code>-&gt;&gt;</code> macro PHP devs miss from RxJS or pipe operators</li>
+</ul>
+</div>
+</div>
+  </div>
+  <div class="homepage-tab-panel" data-panel="interop" role="tabpanel" hidden>
+<div class="tab-split">
+<div class="tab-split-code">
+<pre class="giallo z-l-code z-d-code" ><code data-lang="Phel"><span class="giallo-l"><span>(</span><span class="z-l-8 z-d-6">php/strlen</span><span class="z-l-2 z-d-3"> &quot;</span><span class="z-l-2 z-d-3">hello, phel</span><span class="z-l-2 z-d-3">&quot;</span><span>)</span></span>
+<span class="giallo-l"><span class="z-l-3 z-l-i z-d-4 z-d-i">; =&gt; 11</span></span>
+<span class="giallo-l"></span>
+<span class="giallo-l"><span>(</span><span class="z-l-8 z-d-6">php/array_sum</span></span>
+<span class="giallo-l"><span>  (</span><span>to-array </span><span>[</span><span class="z-l-6 z-d-7">1</span><span class="z-l-6 z-d-7"> 2</span><span class="z-l-6 z-d-7"> 3</span><span class="z-l-6 z-d-7"> 4</span><span>]</span><span>)</span><span>)</span></span>
+<span class="giallo-l"><span class="z-l-3 z-l-i z-d-4 z-d-i">; =&gt; 10</span></span>
+<span class="giallo-l"></span>
+<span class="giallo-l"><span>(</span><span class="z-l-8 z-d-6">.format</span><span> (</span><span class="z-l-5 z-d-5">new</span><span class="z-l-8 z-d-6"> \DateTime</span><span>)</span><span class="z-l-2 z-d-3"> &quot;</span><span class="z-l-2 z-d-3">Y</span><span class="z-l-2 z-d-3">&quot;</span><span>)</span></span>
+<span class="giallo-l"><span class="z-l-3 z-l-i z-d-4 z-d-i">; =&gt; &quot;2026&quot;</span></span></code></pre></div>
+<div class="tab-split-info">
+<div class="tab-split-title">Direct PHP interop</div>
+<ul>
+<li><code>php/</code> prefix calls any built-in function</li>
+<li><code>.method</code> calls PHP methods on objects</li>
+<li><code>new</code> constructs PHP classes</li>
+<li>Composer packages work without wrappers</li>
+</ul>
+</div>
+</div>
+  </div>
+  <div class="homepage-tab-panel" data-panel="macros" role="tabpanel" hidden>
+<div class="tab-split">
+<div class="tab-split-code">
+<pre class="giallo z-l-code z-d-code" ><code data-lang="Phel"><span class="giallo-l"><span>(</span><span class="z-l-5 z-d-5">defmacro</span><span> unless </span><span>[</span><span>pred &amp; body</span><span>]</span></span>
+<span class="giallo-l"><span class="z-l-5 z-d-5">  `</span><span>(</span><span class="z-l-5 z-d-5">if</span><span> (</span><span class="z-l-5 z-d-5">not</span><span class="z-l-5 z-d-5"> ~</span><span>pred</span><span>)</span><span> (</span><span class="z-l-5 z-d-5">do</span><span class="z-l-5 z-d-5"> ~@</span><span>body</span><span>)</span><span>)</span><span>)</span></span>
+<span class="giallo-l"></span>
+<span class="giallo-l"><span>(</span><span class="z-l-5 z-d-5">def</span><span> x </span><span class="z-l-6 z-d-7">5</span><span>)</span></span>
+<span class="giallo-l"><span>(</span><span>unless </span><span>(</span><span class="z-l-5 z-d-5">zero?</span><span> x</span><span>)</span></span>
+<span class="giallo-l"><span>  (</span><span class="z-l-5 z-d-5">println</span><span class="z-l-2 z-d-3"> &quot;</span><span class="z-l-2 z-d-3">x is non-zero</span><span class="z-l-2 z-d-3">&quot;</span><span>)</span></span>
+<span class="giallo-l"><span>  (</span><span>/ </span><span class="z-l-6 z-d-7">10</span><span> x</span><span>)</span><span>)</span></span></code></pre></div>
+<div class="tab-split-info">
+<div class="tab-split-title">Code as data</div>
+<ul>
+<li><code>defmacro</code> extends the language at compile time</li>
+<li>Backtick + <code>~</code>, <code>~@</code> build syntax trees</li>
+<li>Zero runtime cost, expands before compilation</li>
+<li>Impossible in a library, only in a Lisp</li>
+</ul>
+</div>
+</div>
+  </div>
+  <div class="homepage-tab-panel" data-panel="tests" role="tabpanel" hidden>
+<div class="tab-split">
+<div class="tab-split-code">
+<pre class="giallo z-l-code z-d-code" ><code data-lang="Phel"><span class="giallo-l"><span>(</span><span class="z-l-5 z-d-5">ns</span><span> my.sum-test</span></span>
+<span class="giallo-l"><span>  (</span><span class="z-l-6 z-d-7">:require</span><span> phel.test</span></span>
+<span class="giallo-l"><span class="z-l-6 z-d-7">    :refer</span><span> [</span><span>deftest is</span><span>]</span><span>)</span><span>)</span></span>
+<span class="giallo-l"></span>
+<span class="giallo-l"><span>(</span><span class="z-l-5 z-d-5">deftest</span><span> sum-test</span></span>
+<span class="giallo-l"><span>  (</span><span class="z-l-5 z-d-5">is</span><span> (</span><span>= </span><span class="z-l-6 z-d-7">6</span><span> (</span><span>+ </span><span class="z-l-6 z-d-7">1</span><span class="z-l-6 z-d-7"> 2</span><span class="z-l-6 z-d-7"> 3</span><span>)</span><span>)</span><span>)</span></span>
+<span class="giallo-l"><span>  (</span><span class="z-l-5 z-d-5">is</span><span> (</span><span>= </span><span>[</span><span class="z-l-6 z-d-7">1</span><span class="z-l-6 z-d-7"> 4</span><span class="z-l-6 z-d-7"> 9</span><span>]</span></span>
+<span class="giallo-l"><span>         (</span><span class="z-l-5 z-d-5">map</span><span> #(</span><span>* </span><span class="z-l-7 z-d-8">%</span><span class="z-l-7 z-d-8"> %</span><span>)</span></span>
+<span class="giallo-l"><span>              [</span><span class="z-l-6 z-d-7">1</span><span class="z-l-6 z-d-7"> 2</span><span class="z-l-6 z-d-7"> 3</span><span>]</span><span>)</span><span>)</span><span>)</span><span>)</span></span></code></pre></div>
+<div class="tab-split-info">
+<div class="tab-split-title">Tests are functions</div>
+<ul>
+<li><code>deftest</code> + <code>is</code>, no extra framework</li>
+<li>Plain Phel, REPL-friendly</li>
+<li>Run with <code>vendor/bin/phel test</code></li>
+<li>Same namespace and dependency model as production code</li>
+</ul>
+</div>
+</div>
+  </div>
+</div>
+</section>
+<h2 id="why-phel">Why Phel?</h2>
+<div class="positioning-grid">
+  <div class="positioning-card">
+    <div class="positioning-card-tag">vs vanilla PHP</div>
+    <h3 class="positioning-card-title">More expression. Same runtime.</h3>
+    <p>Data that never changes under you, macros that remove boilerplate, and a REPL to try each function as you write it. Phel compiles to plain PHP, so Composer, PHP-FPM and shared hosting keep working.</p>
+  </div>
+  <div class="positioning-card">
+    <div class="positioning-card-tag">vs Clojure on JVM</div>
+    <h3 class="positioning-card-title">Lisp without the JVM.</h3>
+    <p>Persistent collections, threading macros and REPL-driven work, deployed like any PHP app. No JVM startup and no extra server to run.</p>
+  </div>
+  <div class="positioning-card">
+    <div class="positioning-card-tag">vs PHP FP libraries</div>
+    <h3 class="positioning-card-title">Language, not library.</h3>
+    <p>A library can only add functions. Phel adds syntax: macros write new forms, and <code>loop</code> with <code>recur</code> runs deep recursion in constant memory.</p>
+  </div>
+</div>
+<section class="homepage-section homepage-section--alt">
+<h2 id="try-it-in-30-seconds">Try it in 30 seconds</h2>
+<div class="homepage-code-tabs" data-homepage-tabs>
+  <div class="homepage-code-tabs-nav" role="tablist" aria-label="Install Phel">
+    <button class="homepage-tab-btn is-active" data-tab="docker" role="tab" aria-selected="true" tabindex="0"><svg class="homepage-tab-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.983 11.078h2.119a.186.186 0 0 0 .186-.185V9.006a.186.186 0 0 0-.186-.186h-2.119a.185.185 0 0 0-.185.185v1.888c0 .102.083.185.185.185m-2.954-5.43h2.118a.186.186 0 0 0 .186-.186V3.574a.186.186 0 0 0-.186-.185h-2.118a.185.185 0 0 0-.185.185v1.888c0 .102.082.185.185.186m0 2.716h2.118a.187.187 0 0 0 .186-.186V6.29a.186.186 0 0 0-.186-.185h-2.118a.185.185 0 0 0-.185.185v1.887c0 .102.082.185.185.186m-2.93 0h2.12a.186.186 0 0 0 .184-.186V6.29a.185.185 0 0 0-.185-.185H8.1a.185.185 0 0 0-.185.185v1.887c0 .102.083.185.185.186m-2.964 0h2.119a.186.186 0 0 0 .185-.186V6.29a.185.185 0 0 0-.185-.185H5.136a.186.186 0 0 0-.186.185v1.887c0 .102.084.185.186.186m5.893 2.715h2.118a.186.186 0 0 0 .186-.185V9.006a.186.186 0 0 0-.186-.186h-2.118a.185.185 0 0 0-.185.185v1.888c0 .102.082.185.185.185m-2.93 0h2.12a.185.185 0 0 0 .184-.185V9.006a.185.185 0 0 0-.184-.186h-2.12a.185.185 0 0 0-.184.185v1.888c0 .102.083.185.185.185m-2.964 0h2.119a.185.185 0 0 0 .185-.185V9.006a.185.185 0 0 0-.184-.186h-2.12a.186.186 0 0 0-.186.186v1.887c0 .102.084.185.186.185m-2.92 0h2.12a.185.185 0 0 0 .184-.185V9.006a.185.185 0 0 0-.184-.186h-2.12a.185.185 0 0 0-.184.185v1.888c0 .102.082.185.185.185M23.763 9.89c-.065-.051-.672-.51-1.954-.51-.338.001-.676.03-1.01.087-.248-1.7-1.653-2.53-1.716-2.566l-.344-.199-.226.327c-.284.438-.49.922-.612 1.43-.23.97-.09 1.882.403 2.661-.595.332-1.55.413-1.744.42H.751a.751.751 0 0 0-.75.748 11.376 11.376 0 0 0 .692 4.062c.545 1.428 1.355 2.48 2.41 3.124 1.18.723 3.1 1.137 5.275 1.137a16.09 16.09 0 0 0 2.913-.265 12.028 12.028 0 0 0 3.778-1.388c.965-.578 1.831-1.31 2.566-2.17 1.227-1.435 1.958-3.035 2.503-4.455h.216c1.37 0 2.213-.549 2.678-1.009.309-.293.55-.65.707-1.046l.098-.288Z"/></svg>Docker</button>
+    <button class="homepage-tab-btn" data-tab="shell" role="tab" aria-selected="false" tabindex="-1"><svg class="homepage-tab-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>Shell</button>
+    <button class="homepage-tab-btn" data-tab="composer" role="tab" aria-selected="false" tabindex="-1"><svg class="homepage-tab-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>Composer</button>
+    <button class="homepage-tab-btn" data-tab="phar" role="tab" aria-selected="false" tabindex="-1"><svg class="homepage-tab-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v10a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V9"/><line x1="10" y1="13" x2="14" y2="13"/></svg>PHAR</button>
+  </div>
+  <div class="homepage-tab-panel is-active" data-panel="docker" role="tabpanel">
+<p class="homepage-tab-caption"><strong>Docker:</strong> Requires Docker. Downloads the PHP image and Phel PHAR, then opens a REPL.</p>
+<pre class="giallo z-l-code z-d-code" ><code data-lang="shellscript"><span class="giallo-l"><span>docker</span><span class="z-l-2 z-d-3"> run</span><span class="z-l-6 z-d-7"> -</span><span class="z-l-6 z-d-7">-rm</span><span class="z-l-6 z-d-7"> -</span><span class="z-l-6 z-d-7">it</span><span class="z-l-2 z-d-3"> php:8.6-cli</span><span class="z-l-2 z-d-3"> sh</span><span class="z-l-6 z-d-7"> -</span><span class="z-l-6 z-d-7">c</span><span class="z-l-6 z-d-7"> \</span></span>
+<span class="giallo-l"><span class="z-l-2 z-d-3">  &quot;</span><span class="z-l-2 z-d-3">curl -sL https://phel-lang.org/phar -o /tmp/phel.phar </span><span class="z-l-6 z-d-7">\</span></span>
+<span class="giallo-l"><span class="z-l-2 z-d-3">  &amp;&amp; php /tmp/phel.phar repl</span><span class="z-l-2 z-d-3">&quot;</span></span></code></pre>  </div>
+  <div class="homepage-tab-panel" data-panel="shell" role="tabpanel" hidden>
+<p class="homepage-tab-caption"><strong>Shell:</strong> Requires Bash and curl on Linux or macOS. Downloads PHP and Phel, no Docker or root needed. <a href="/get">Read the script</a> first.</p>
+<pre class="giallo z-l-code z-d-code" ><code data-lang="shellscript"><span class="giallo-l"><span>bash</span><span class="z-l-2 z-d-3"> &lt;(</span><span>curl</span><span class="z-l-6 z-d-7"> -</span><span class="z-l-6 z-d-7">sL</span><span class="z-l-2 z-d-3"> https://phel-lang.org/get</span><span class="z-l-2 z-d-3">)</span><span class="z-l-2 z-d-3"> repl</span></span></code></pre>  </div>
+  <div class="homepage-tab-panel" data-panel="composer" role="tabpanel" hidden>
+<p class="homepage-tab-caption"><strong>Composer:</strong> Requires PHP 8.6+ and Composer. Add Phel to an existing PHP project.</p>
+<pre class="giallo z-l-code z-d-code" ><code data-lang="shellscript"><span class="giallo-l"><span>composer</span><span class="z-l-2 z-d-3"> require</span><span class="z-l-2 z-d-3"> phel-lang/phel-lang</span></span>
+<span class="giallo-l"><span>vendor/bin/phel</span><span class="z-l-2 z-d-3"> repl</span></span></code></pre>  </div>
+  <div class="homepage-tab-panel" data-panel="phar" role="tabpanel" hidden>
+<p class="homepage-tab-caption"><strong>PHAR:</strong> Requires PHP 8.6+ and curl. No Composer required.</p>
+<pre class="giallo z-l-code z-d-code" ><code data-lang="shellscript"><span class="giallo-l"><span>curl</span><span class="z-l-6 z-d-7"> -</span><span class="z-l-6 z-d-7">L</span><span class="z-l-2 z-d-3"> https://phel-lang.org/phar</span><span class="z-l-6 z-d-7"> -</span><span class="z-l-6 z-d-7">o</span><span class="z-l-2 z-d-3"> phel.phar</span></span>
+<span class="giallo-l"><span>php</span><span class="z-l-2 z-d-3"> phel.phar</span><span class="z-l-2 z-d-3"> repl</span></span></code></pre>  </div>
+</div>
+<p class="quickstart-followup">Full walkthrough in the <a href="/documentation/installation/">installation guide</a>, then follow <a href="/documentation/getting-started/">Getting Started</a>.</p>
+</section>
+<h2 id="common-questions">Common questions</h2>
+<div class="faq">
+  <details class="faq-item" id="do-i-need-to-know-lisp">
+    <summary class="faq-q">Do I need to know Lisp?</summary>
+    <div class="faq-a">No. There is one rule: the first element inside parentheses is the function, the rest are arguments, as in <code>(php/str_contains haystack needle)</code>. There is no operator precedence to learn. The same regular syntax makes code into data, which is what lets <a href="/documentation/language/macros/">macros</a> add new forms to the language. <a href="/documentation/phel-in-5-minutes/">Phel in 5 Minutes</a> teaches you to read it, and the <a href="/practice/">practice exercises</a> build the habit.</div>
+  </details>
+  <details class="faq-item" id="why-not-modern-php">
+    <summary class="faq-q">Why not modern PHP?</summary>
+    <div class="faq-a">Modern PHP is a good language, and Phel runs on it. Phel adds what is not on PHP's roadmap: immutable data structures by default, a real macro system that works on code as data, REPL-driven development, and a functional-first standard library. PHP allows functional code; Phel is designed for it.</div>
+  </details>
+  <details class="faq-item" id="is-phel-production-ready">
+    <summary class="faq-q">Is Phel production-ready?</summary>
+    <div class="faq-a">Yes. Phel 1.0 is out, and the language, the PHP embedding API and the documented CLI stay compatible for every <code>1.x</code>. It is a good fit for CLI apps, web services, internal tools and prototypes. The community is small, so check that the libraries you need exist. The <a href="/documentation/reference/stability/">stability policy</a> spells out what <code>1.x</code> freezes, and the <a href="/documentation/guides/deployment/">deployment guide</a> covers FPM and worker runtimes. The community is small but active; <a href="https://github.com/phel-lang/awesome-phel">awesome-phel</a> lists libraries, tools, and projects.</div>
+  </details>
+  <details class="faq-item" id="can-i-call-php-libraries">
+    <summary class="faq-q">Can I call PHP libraries from Phel?</summary>
+    <div class="faq-a">Yes. Phel compiles to PHP, so any Composer package, function, or class is directly callable. Functions take the <code>php/</code> prefix, <code>(php/strlen "hello")</code>, and classes work with <code>new</code> and <code>.method</code>: <code>(.format (new DateTimeImmutable "2024-01-15") "Y-m-d")</code>. See <a href="/documentation/language/php-interop/">PHP Interop</a>.</div>
+  </details>
+  <details class="faq-item" id="is-there-a-build-step">
+    <summary class="faq-q">Is there a build step?</summary>
+    <div class="faq-a">Not in development: <code>phel run</code>, <code>phel test</code>, and the REPL compile on the fly. For production, <code>phel build</code> compiles everything to plain PHP ahead of time. See the <a href="/documentation/guides/deployment/">deployment guide</a>.</div>
+  </details>
+  <details class="faq-item" id="how-fast-is-phel">
+    <summary class="faq-q">How fast is Phel?</summary>
+    <div class="faq-a">Phel compiles to plain PHP, so most code runs at PHP speed. The cost is in the persistent data structures: an update builds a new structure that shares most of the old one (O(log32 n)), which is slower than writing to a PHP array. For web, CLI, and data work you will not notice it. In a hot loop over millions of elements, use native PHP arrays through <a href="/documentation/language/php-interop/">interop</a>. See <a href="/documentation/guides/deployment/#performance">Performance</a>.</div>
+  </details>
+  <details class="faq-item" id="how-do-i-debug-phel">
+    <summary class="faq-q">How do I debug Phel, and which editors work?</summary>
+    <div class="faq-a">Phel has <code>dbg</code>, <code>tap&gt;</code>, and <code>pprint</code>. Phel values are PHP objects, so <code>var_dump</code>, Symfony <code>dump()</code>, and <a href="/documentation/tooling/xdebug-setup/">Xdebug</a> breakpoints in PhpStorm or VS Code work too. VS Code, PhpStorm, Emacs, and Vim have syntax highlighting and REPL support. See <a href="/documentation/guides/debugging/">Debugging</a> and <a href="/documentation/tooling/editor-support/">Editor Support</a>.</div>
+  </details>
+  <details class="faq-item" id="how-is-phel-different-from-clojure">
+    <summary class="faq-q">How is Phel different from Clojure?</summary>
+    <div class="faq-a">Phel borrows ideas from Lisp and Clojure (immutable data, macros, threading) but targets the PHP runtime, not the JVM. State lives in atoms; there are no agents, refs, or STM. Phel maps to PHP's execution model. See <a href="/documentation/guides/coming-from-clojure/">Coming from Clojure</a> and the <a href="/blog/functional-programming-in-php">design rationale</a>.</div>
+  </details>
+  <details class="faq-item" id="what-php-version-do-i-need">
+    <summary class="faq-q">What PHP version do I need?</summary>
+    <div class="faq-a">The current release targets PHP 8.6 or later. Earlier Phel versions support older PHP releases if you need them.</div>
+  </details>
+  <details class="faq-item" id="where-do-i-get-help">
+    <summary class="faq-q">Where do I get help?</summary>
+    <div class="faq-a">Open a thread on <a href="https://github.com/phel-lang/phel-lang/discussions">GitHub Discussions</a>, file an issue on <a href="https://github.com/phel-lang/phel-lang/issues">GitHub</a>, or read the <a href="/documentation/getting-started/">documentation</a>.</div>
+  </details>
+</div>
+<section class="homepage-section homepage-section--alt homepage-final-cta" aria-labelledby="final-cta-title">
+  <h2 id="final-cta-title" class="homepage-final-cta-title">Write your first Phel function today</h2>
+  <p class="homepage-final-cta-lede">Install it, open a REPL, write a function. Then drill the basics in Practice.</p>
+  <div class="homepage-hero-actions homepage-final-cta-actions">
+    <a href="/documentation/getting-started/" class="homepage-cta-button homepage-cta-primary">Get started</a>
+    <a href="/practice/" class="homepage-cta-button homepage-cta-secondary">Practice exercises</a>
+  </div>
+</section>
+
+    </div>
+
+        </main>
+    </div>
+</div>
+
+<footer class="site-footer">
+    <div class="footer-container">
+        <div class="footer-brand">
+            <div class="footer-logo">
+                <a href="/" class="logo-link">
+  <svg class="phel-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200.3 167.7">
+    <path d="M6 66l95 96h36V93l-36-74H42L6 56v106h36l24-35"/>
+    <path d="M137 93l58-3-12-58-32-26h-34l-16 13-23 9-12 22 46 52z"/>
+    <path d="M195 90l-12 57h-13l-2-56M170 147l-13-11h12"/>
+  </svg>
+  <span class="logo-text">Phel</span>
+</a>
+            </div>
+            <p class="footer-description">
+                A functional programming language that compiles to PHP. Bringing Lisp elegance and functional programming principles to the PHP ecosystem.
+            </p>
+            <div class="footer-social">
+                <a href="https://github.com/phel-lang/phel-lang" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+                    </svg>
+                </a>
+                <a href="https://x.com/phel_lang/" target="_blank" rel="noopener noreferrer" aria-label="X (Twitter)">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" viewBox="0 0 1200 1227" aria-hidden="true" focusable="false">
+                        <path d="M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z"/>
+                    </svg>
+                </a>
+            </div>
+        </div>
+
+        <div class="footer-links">
+            <div class="footer-column">
+                <h3>Documentation</h3>
+                <ul>
+                    <li><a href="/documentation/getting-started/">Getting Started</a></li>
+                    <li><a href="/documentation/installation/">Installation</a></li>
+                    <li><a href="/documentation/language/">Language</a></li>
+                    <li><a href="/documentation/guides/">Guides</a></li>
+                    <li><a href="/documentation/libraries/">Libraries</a></li>
+                </ul>
+            </div>
+
+            <div class="footer-column">
+                <h3>Reference</h3>
+                <ul>
+                    <li><a href="/documentation/reference/api/">API</a></li>
+                    <li><a href="/documentation/reference/cheat-sheet/">Cheat Sheet</a></li>
+                    <li><a href="/documentation/reference/cli-commands/">CLI Commands</a></li>
+                    <li><a href="/releases/">Releases</a></li>
+                </ul>
+            </div>
+
+            <div class="footer-column">
+                <h3>Legal</h3>
+                <ul>
+                    <li><a href="/legal/data-protection/">Data Protection</a></li>
+                    <li><a href="/legal/disclosure/">Disclosure</a></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <div class="footer-bottom">
+        <div class="footer-bottom-container">
+            <div class="footer-copyright">
+                &copy; <time datetime="2026">2020-2026</time> Phel Language.
+            </div>
+            <div class="footer-badges">
+                <span class="footer-badge">PHP 8.6+ Required</span>
+                <span class="footer-badge-separator">•</span>
+                <span class="footer-badge footer-badge-version">v1.0.0</span>
+            </div>
+        </div>
+    </div>
+</footer>
+
+
+
+  <button onclick="backToTop()" id="back-to-top-button" class="back-to-top-button" title="Go to top">Top</button>
+
+  
+  <script type="text/javascript" src="https://phel-lang.org/mobile-menu.js?h=e3e09760f638efbbea63"></script>
+  <script type="text/javascript" src="https://phel-lang.org/dark-mode.js?h=3d7b5445c7258386029b"></script>
+  <script type="text/javascript" src="https://phel-lang.org/sidebar-toggle.js?h=af59ab6a951fd8b48cea"></script>
+  <script type="text/javascript" src="https://phel-lang.org/subsection-toggle.js?h=1bfb4a0ceb73c0e57ed9"></script>
+  <script type="text/javascript" src="https://phel-lang.org/sidebar-prev-next.js?h=b84b5881c2ac89aaf472" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/toc-scrollspy.js?h=340bd7c2b81682b6b09a" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/copy-code.js?h=ee4fe60994858045a316" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/copy-anchor-link.js?h=12baaad9d2cb46e5ae8e" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/search.js?h=1a91fa009ccd06edbd51" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/back_to_top.js?h=321e9cce2b18fe2d9baf" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/easter-eggs.js?h=4b8de68cd7ef6b64e736" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/keyboard-nav.js?h=4b62b5c73713cafb7dcb" defer></script>
+
+  
+  
+    <script type="text/javascript" src="https://phel-lang.org/animated-repl.js?h=d7c5d32507105f64a58c" defer></script>
+    <script type="text/javascript" src="https://phel-lang.org/homepage-tabs.js?h=9eaa843dfdbdb7b8e6d8" defer></script>
+
+  
+</body>
+
+</html>

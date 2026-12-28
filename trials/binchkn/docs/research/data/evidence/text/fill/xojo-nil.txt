@@ -1,0 +1,554 @@
+URL: https://documentation.xojo.com/api/language/nil.html
+STATUS: 200
+CTYPE: text/html
+LEN: 32732
+
+Nil — Xojo documentation
+ 
+ 
+ 
+ 
+ 
+ 
+
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+
+ 
+ 
+ 
+ 
+ 
+
+ 
+ 
+ 
+ Xojo
+ 
+
+ 
+ 
+ 
+ 
+ 
+
+ 
+
+ GETTING STARTED
+
+Introduction
+
+QuickStarts
+
+Tutorials
+
+Using the IDE
+
+Using the Xojo Language
+
+Object-Oriented Programming
+
+Examples
+
+Debugging
+
+TOPICS
+
+Advanced features
+
+Android
+
+API design
+
+Application deployment
+
+Application structure
+
+Build automation
+
+Code management
+
+Communication
+
+Custom controls
+
+Data processing
+
+Databases
+
+Debugging
+
+Declares
+
+File management
+
+Graphics
+
+iOS
+
+Linux
+
+Localizing your apps
+
+macOS
+
+Migrating from other development tools
+
+Office Automation
+
+OS information
+
+Printing
+
+Raspberry Pi
+
+Text handling
+
+Threading
+
+User interface
+
+Web
+
+Windows
+
+Xojo Cloud
+
+XojoScript
+
+API
+
+Android
+
+Commerce
+
+Compiler directives
+
+Console
+
+Cryptography
+
+Data types
+
+Databases
+
+Deprecated
+
+Exceptions
+
+Files
+
+Graphics
+
+Hardware
+
+iOS
+
+Interfaces
+
+Language
+Arrays
+
+Bitwise
+
+Introspection
+
+Literals
+
+Loops
+
+Operators
+
+Pragma Directives
+
+Threading
+
+Xojo Script
+
+ActionNotificationReceiver
+
+ActionSource
+
+AddHandler
+
+AddressOf
+
+App
+
+Array
+
+As
+
+Assigns
+
+Break
+
+ByRef
+
+ByVal
+
+Call
+
+Catch
+
+Class
+
+Collection
+
+Commenting
+
+ComparisonOptions
+
+Const
+
+Constants
+
+Constructor
+
+CType
+
+CurrentMethodName
+
+DataNotificationReceiver
+
+DataNotifier
+
+Declare
+
+Destructor
+
+Dictionary
+
+DictionaryEntry
+
+Dim
+
+Else
+
+End
+
+Equals
+
+Event
+
+Extends
+
+False
+
+Finally
+
+Function
+
+Global
+
+GoTo
+
+If
+
+If...Then...Else
+
+Implements
+
+Inherits
+
+Interface
+
+IsDebugBuild
+
+IsEventImplemented
+
+IsNull
+
+IsNumeric
+
+Iterable
+
+Iterator
+
+Line Continuation
+
+ListSelectionNotificationReceiver
+
+ListSelectionNotifier
+
+Me
+
+MemoryBlock
+
+Module
+
+New
+
+Next
+
+Nil
+Description
+
+Usage
+
+Notes
+
+Sample code
+
+Compatibility
+
+Optional
+
+Pair
+
+ParamArray
+
+Private
+
+Property
+
+Protected
+
+Public
+
+Quit
+
+Raise
+
+RaiseEvent
+
+Redim
+
+RemoveHandler
+
+Return
+
+Runtime
+
+Select Case
+
+Self
+
+Set
+
+Shared
+
+Shuffle
+
+Static
+
+Structure
+
+Sub
+
+Super
+
+Timer
+
+To
+
+True
+
+Try
+
+Using
+
+Var
+
+VarType
+
+WeakAddressOf
+
+WeakRef
+
+XojoVersion
+
+XojoVersionString
+
+macOS
+
+Math
+
+Mobile
+
+Networking
+
+OS
+
+PDF
+
+Printing
+
+Text
+
+User interface
+
+Web
+
+Windows
+
+Xojo Cloud
+
+RESOURCES
+
+Deprecations
+
+Learn object-oriented programming
+
+Previous releases
+
+Programming the Raspberry Pi with Xojo
+
+Xojo 2026r4 Release Notes
+
+Reporting bugs and making feature requests
+
+Roadmap
+
+System requirements
+
+Extras
+
+Updating older projects
+
+Videos
+
+XojoTalk podcast
+
+ESPAÑOL
+
+Guía Rápida
+
+Iniciación
+
+Tutorial
+
+FINE PRINT
+
+Copyrights and trademarks
+
+End User License Agreement
+
+ 
+
+ 
+
+ 
+
+ 
+ 
+ Xojo
+ 
+
+ 
+ 
+ 
+ 
+ 
+
+ Language
+
+ Nil
+
+ 
+ 
+
+ 
+ 
+
+ 
+ 
+ 
+ Keyword
+
+Nil
+
+Description
+
+Used to determine if an object is Nil (no value).
+
+Usage
+
+expression = Nil
+
+Notes
+
+Nil means no value. When an object is first instantiated, it is automatically initialized to Nil. Some functions will return a Nil value under certain circumstances. FolderItem will return Nil if the user clicks the Cancel button when FolderItem presents the standard open file dialog box.
+
+Nil is a constant of its own datatype, not an Object. It can convert itself to any object class, any array type, or any of the pointer types (Ptr, Window, CString, PString, WString, and CFStringRef).
+
+You can pass Nil for any of the string parameter types above (CString, PString, WString), but not for String. Passing Nil is not the same as passing the empty string, "". Passing Nil means you want to pass a null pointer. Passing "" means you want to pass a non-null pointer to the representation of "" for the declared format.
+
+If you try to access an object that has a Nil value, a NilObjectException error will be generated. If you don't handle the exception, execution will stop. If you are testing the application in the IDE, you can choose Project > Break on Exceptions to halt execution whenever a runtime exception error occurs and open the Debugger.
+
+If the code executes in a built application, the user will see a generic error message before the application quits.
+
+To prevent this, you should always test for Nil values, either with an If statement or by including a Try or Exception block at the end of the method.
+
+Sample code
+
+This example uses Nil to determine if the user clicked the Cancel button in the standard open file dialog box presented by the FolderItem function.
+
+Var f As FolderItem.ShowOpenFileDialog("")
+
+If f <> Nil Then
+ ' use the FolderItem
+End If
+
+This example uses an Try block to handle NilObjectExceptions.
+
+Var d As Dictionary
+
+Try
+ d.Value("Name") = "Mary"
+Catch err As NilObjectException
+ ErrorLabel.Text = err.Message
+End Try
+
+Compatibility
+
+Project Types
+
+All
+
+Operating Systems
+
+All
+
+See also
+
+RuntimeException class; Exception, Try statements; NilObjectException error.
+
+ 
+
+ 
+
+ 
+ Previous
+ Next 
+ 
+
+ 
+
+ 
+ © Copyright 2026, Xojo, Inc.
+
+ 
+
+ Built with Sphinx using a
+ theme
+ provided by Read the Docs.
+ Have a suggestion about the docs? Let us know.
+View as MarkdownDocs for the Xojo programming language and IDE
+
+Top

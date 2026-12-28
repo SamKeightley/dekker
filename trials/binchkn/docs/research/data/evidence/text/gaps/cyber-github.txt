@@ -1,0 +1,1913 @@
+URL: https://raw.githubusercontent.com/fubark/cyber/master/docs/docs.md
+STATUS: 200
+LEN: 106922
+
+# Table of Contents.
+- [Introduction.](#introduction)
+- [Syntax.](#syntax)
+- [Basic types.](#basic-types)
+- [Custom types.](#custom-types)
+- [Control flow.](#control-flow)
+- [Functions.](#functions)
+- [Memory.](#memory)
+- [Error handling.](#error-handling)
+- [Concurrency.](#concurrency)
+- [Metaprogramming.](#metaprogramming)
+- [Modules.](#modules)
+- [FFI.](#ffi)
+- [libcyber.](#libcyber)
+- [CLI.](#cli)
+
+<!--TOC-END-->
+
+<!--This does not contain module docs. Use docs.md from releases instead or generate it by using docs/gen-docs.cy -->
+
+# Introduction.
+
+Cyber is a safe, fast, and concurrent programming language.
+
+The areas of focus for the language include:
+* Static typing with primitives, references, structs, options, enums, choices, traits, and generic types.
+* Memory safety. Favors structured and flat memory use through borrowing and reference counting. (No garbage collector.)
+* Value ownership and deinitializers.
+* Metaprogramming with templates, inline evaluation, and compiler hooks.
+* Concurrency. Channels, futures, and `await` to synchronize green threads. Fibers and generators for cooperative coroutines.
+* Compilation ahead-of-time to C or interpeted from its virtual machine.
+* Sandbox mode that restricts the language to only safe constructs.
+* Introspection. Much of the internals such as the builtin types and runtime is written in Cyber and can be inspected from the source code or the [API docs](api.html).
+
+These docs provide a reference manual for the language. It can be read in order or browsed from the navigation. Features that are marked `Incomplete`, `Planned`, or `TBD` have not been completed at the time of writing.
+
+## Hello World.
+Here is a simple example that offers a sneak peek into the language:
+```cy
+use math
+
+nouns := []str{'World', '世界', 'दुनिया', 'mundo'}
+nouns += math.random().fmt()
+for nouns |n|:
+    print('Hello, %{n}!')
+```
+
+# Syntax.
+
+<table><tr>
+<td valign="top">
+
+* [Statements.](#statements)
+* [Comments.](#comments)
+* [Blocks.](#blocks)
+* [Variables.](#variables)
+  * [Local variables.](#local-variables)
+  * [`var` declaration.](#var-declaration)
+  * [Variable scopes.](#variable-scopes)
+  * [`global` variables.](#global-variables)
+* [Constants.](#constants)
+</td><td valign="top">
+
+* [Reserved identifiers.](#reserved-identifiers)
+  * [Keywords.](#keywords)
+  * [Contextual keywords.](#contextual-keywords)
+  * [Literals.](#literals)
+* [Operators.](#operators)
+  * [Arithmetic operators.](#arithmetic-operators)
+  * [Comparison operators.](#comparison-operators)
+  * [Logic operators.](#logic-operators)
+  * [Bitwise operators.](#bitwise-operators)
+  * [Operator overloading.](#operator-overloading)
+</td>
+</tr></table>
+
+[^top](#table-of-contents)
+
+## Statements.
+A statement ends with the new line character:
+```cy
+a := 123
+```
+
+Any token inside delimited parentheses, brackets, or braces, can be wrapped to the next line:
+```cy
+sum := add(1, 2, 3, 4,
+    100, 200, 300, 400)
+
+colors := {'red', 'blue', 'green',
+    'purple', 'orange', 'yellow'}
+```
+
+A statement can wrap to the next line if the last token before the new line is an operator or keyword.
+```cy
+gameover := health <= 0 or
+    player.collides_with(spikes)
+
+if year > 2020 and year <= 2030 and
+    month > 0 and month <= 11:
+    print('Valid')
+```
+
+## Comments.
+A single line comment starts with two hyphens and ends at the end of the line.
+```cy
+-- This is a comment.
+
+a := 123   -- This is a comment on the same line as a statement.
+```
+
+## Blocks.
+Some statements can start a new block with a colon.
+The first statement in a new block must be indented further.
+Indentation can be spaces or tabs but not both.
+```cy
+-- This `if` statement begins a new block.
+if true:
+    a := 234
+```
+
+Subsequent statements in the block must follow the same indentation.
+The block ends when a statement recedes from this indentation:
+```cy
+items := {10, 20, 30}
+for items |it|:
+    if it == 20:
+        print(it)
+
+    -- This is the first statement outside of the `if` block.
+    print(it)
+```
+
+A block with a single statement can be written in a single line:
+```cy
+-- A single line block.
+if true: print(123)
+
+if true: print(123)
+    -- Indentation error. The `if` block already ended.
+    print(234)
+```
+
+Since blocks require at least one statement, `pass` can be used as a placeholder statement:
+```cy
+fn foo():
+    pass
+```
+
+## Variables.
+Variables allow values to be stored as named locations in memory.
+
+### Local variables.
+`:=` declares a variable with the type inferred from the initializer.
+```cy
+a := 123
+```
+
+Variables can be assigned afterwards using the `=` operator:
+```cy
+a = 234
+```
+
+### `var` declaration.
+When a local variable is declared with `var`, a type specifier is required.
+The initializer must satisfy the type constraint:
+```cy
+-- Correct.
+var a float = 123.0
+
+-- CompileError. Expected `float`, got `str`.
+var b float = 'hello'
+```
+
+Sometimes, the `var` declaration can be simpler and more readable than an equivalent `:=` declaration:
+```cy
+var action ?str = switch color:
+    case .green => 'go'
+    case .red => 'stop'
+    else => none
+```
+
+### Variable scopes.
+Local variables exist until the end of their scope. Each block has their own variable scope.
+
+Variables declared in the current scope will take precedence over any parent variables with the same name. This is also known as variable shadowing:
+```cy
+fn foo():
+    a := 234
+
+    if true:
+        -- New `a` declared.
+        a := 345
+
+        print(a) 
+        --> 345
+
+    print(a)
+    --> 234
+```
+
+### `global` variables.
+Global variables live until the end of the program and can be accessed from any context (unless they have a private modifier). Globals are considered *unsafe* and are forbidden in sandbox mode.
+
+Global variables are declared with `global` and require a type specifier:
+```cy
+global a int = 123
+
+fn foo():
+    print(a)    --> 123
+```
+
+The initializer of a global variable cannot reference other global variables:
+```cy
+global a int = 123
+
+global b int = a
+--> error: Initializer can not reference a global variable.
+```
+
+However, they can be reassigned afterwards to any runtime expression:
+```cy
+global b int = 0
+
+b = a
+```
+
+Global variable initializers have a natural order based on when it was encountered by the compiler.
+The following would invoke `load_a` before `load_b`:
+```cy
+global a int = load_a()
+global b int = load_b()
+```
+
+Circular references are not possible because a global initializer cannot reference another global variable:
+```cy
+global a = b
+--> error: Initializer can not reference a global variable.
+
+global b = a     
+```
+
+## Constants.
+Constants are declared with a const evaluated expression:
+```cy
+const pi float = 3.14159265358979323846264338327950288419716939937510
+```
+
+The type specifier is optional and can be inferred from the expression:
+```cy
+const empty = ''
+
+const lib = switch meta.system():
+    case .linux => 'mylib.so'
+    case .windows => 'mylib.dll'
+    case .macos => 'mylib.dylib'
+    else => meta.unsupported()
+```
+
+## Reserved identifiers.
+
+### Keywords.
+There are `23` general keywords. This list categorizes them:
+
+- [Control flow](#control-flow): [`if`](#if-statement) [`else`](#if-statement) [`switch`](#switch-matching) [`case`](#switch-matching) [`while`](#conditional-while) [`for`](#for-range) [`break`](#break-statement) [`continue`](#continue-statement) `pass` [`or`](#or-expression) [`and`](#and-expression)
+- [Operators](#operators): `not`
+- [Variables](#variables): [`var`](#local-variables) [`global`](#global-variables)
+- [Functions](#functions): `fn` `return`
+- [Ownership](#value-ownership): [`move`](#moving)
+- [Concurrency](#concurrency): [`yield`](#generators)
+- [Types](#custom-types): `type` `with`
+- [Error handling](#error-handling): [`try`](#unwrap-block)
+- [Modules](#modules): `use`
+
+### Contextual keywords.
+These keywords only have meaning in a certain context.
+- [Methods](#methods): `self` `Self`
+- [Types](#custom-types): [`struct`](#structs) [`cstruct`](#c-structs) [`enum`](#enums) [`cunion`](#c-unions) [`trait`](#traits)
+- [Ownership](#value-ownership): [`scope`](#scope-parameter) [`sink`](#sink-parameter)
+- [Functions](#functions): `void`
+
+### Literals.
+- [Boolean literal](#booleans): `true` `false`
+- [Error literal](#error-value): `error`
+- None: `none`
+- Undefined: `undef`
+
+## Operators.
+The following operators are supported.
+They are ordered from highest to lowest precedence.
+All infix operators have left-to-right associativity and all prefix operators have the same precedence and right-to-left associativity.
+
+|Operator|Kind|Description|
+|---|---|---|
+| `()` | special | Grouping. |
+| `.` | infix | Accessor. |
+| `[]` | special | Indexing. |
+| `as` | prefix | Type casting. |
+| `!` | prefix | Logic not. |
+| `~` | prefix | Bitwise not. |
+| `^` | prefix | Lift. |
+| `&` | prefix | Borrow. |
+| `*` | prefix | Address of. |
+| `<<` `>>` | infix | Bitwise left shift, right shift. |
+| `&&` | infix | Bitwise and. |
+| `||` `~` | infix | Bitwise or, exclusive or. |
+| `**` | infix | Power or repeat. |
+| `/` `%` `*` | infix | Division, modulus, multiplication. |
+| `+` `-` | infix | Addition, subtraction. |
+| `>` `>=`<br/>`<` `<=`</br>`!=` `==` | infix | Greater, greater or equal, less, less or equal, not equals, equals. |
+| `and` | infix | Logical and. |
+| `or` | infix | Logical or. |
+| `..` | infix | Range. |
+
+### Arithmetic operators.
+The following arithmetic operators are supported for [numeric data types](#numbers).
+Some types such as `math.Vec` and `math.Mat` also overload these operators.
+```cy
+1 + 2     --> 3   (Addition)
+100 - 10  --> 90  (Subtraction)
+3 * 4     --> 12  (Multiplication)
+20 / 5    --> 4   (Division)
+2 ** 4    --> 16  (Power)
+12 % 5    --> 2   (Modulus remainder)
+-(10)     --> -10 (Negative)
+```
+
+### Comparison operators.
+The following comparison operators are supported and evaluate to a [Boolean](#booleans) value.
+
+The `==` equals operator returns true if the two values are equal.
+Primitive values compare with their underlying bytes.
+The comparison recurses for composite types.
+For the `str` type, the underlying bytes are compared for equality.
+For references types, the comparison checks that the two references point to the same value.
+```cy
+1 == 1          --> true
+1 == 2          --> false
+1 == true       --> false
+
+a := 'abc'
+a == 'abc'      --> true
+
+la := {1, 2, 3}
+lb := la
+la == lb        --> true
+la == {1, 2, 3} --> false
+```
+
+The not equals operator returns true if the two values are not equal.
+```cy
+1 != 1          --> false
+1 != 2          --> true
+```
+
+Number types have additional comparison operators.
+```cy
+a > b           --> `true` if a is greater than b
+a >= b          --> `true` if a is greater than or equal to b
+a < b           --> `true` if a is less than b
+a <= b          --> `true` if a is less than or equal to b
+```
+
+### Logic operators.
+
+The logical operators [`and`](#and-expression), [`or`](#or-expression), and `not` are supported.
+
+The unary operators `not` and `!` perform negation on the boolean value:
+```cy
+not false     --> true
+not true      --> false
+!false        --> true
+!true         --> false
+```
+
+### Bitwise operators.
+
+The following bitwise operators are supported for `Int` and `Raw` number values.
+```cy
+-- and: any underlying bits that are set in both integers are set in the new integer.
+a && b
+
+-- or: any underlying bits that are set in either integer a or integer b are set in the new integer.
+a || b
+
+-- exclusive or: any underlying bits that are set in either integer a or integer b but not both are set in the new integer.
+a ~ b
+
+-- logical right shift: a's bits are shifted b bits to the least significant end. 
+a >> b
+
+-- logical left shift: a's bits are shifted b bits to the most significant end. This does not perform sign-extension on the 32-bit integer.
+a << b
+
+-- not: a's integer bits are flipped.
+~a
+```
+
+### Operator overloading.
+See [Custom types -> Operator methods](#operator-methods).
+
+# Basic types.
+
+<table><tr>
+<td valign="top">
+
+* [Booleans.](#booleans)
+* [Numbers.](#numbers)
+  * [Integers.](#integers)
+  * [Floats.](#floats)
+* [Strings.](#strings)
+  * [Raw string literal.](#raw-string-literal)
+  * [String literal.](#string-literal)
+  * [Escape sequences.](#escape-sequences)
+  * [String indexing.](#string-indexing)
+  * [String concatenation.](#string-concatenation)
+  * [String interpolation.](#string-interpolation)
+  * [String formatting.](#string-formatting)
+  * [Line-join literal.](#line-join-literal)
+  * [Mutable strings.](#mutable-strings) 
+* [Symbols.](#symbols)
+* [References.](#references)
+
+</td>
+<td valign="top">
+
+* [Optionals.](#optionals)
+  * [Wrap value.](#wrap-value)
+  * [Wrap `none`.](#wrap-none)
+  * [Unwrap or panic.](#unwrap-or-panic)
+  * [Unwrap or default.](#unwrap-or-default)
+  * [Optional chaining.](#optional-chaining)
+  * [`if` unwrap.](#if-unwrap)
+  * [`while` unwrap.](#while-unwrap)
+* [Vectors.](#vectors)
+  * [Partial vectors.](#partial-vectors)
+* [Slices.](#slices)
+  * [Sub-slices.](#sub-slices)
+  * [Slice operations.](#slice-operations)
+* [Maps.](#maps)
+  * [Map operations.](#map-operations)
+* [Implicit casts.](#implicit-casts)
+* [Type casts.](#type-casts)
+</td>
+</tr></table>
+
+[^top](#table-of-contents)
+
+This chapter is an overview of commonly used builtin types.
+
+## Booleans.
+A `bool` type can be `true` or `false`.
+```cy
+a := true
+if true:
+    print('a is true')
+```
+
+## Numbers.
+
+### Integers.
+`int` (an alias for `i64`) is the default integer type.
+It's encoded as 64-bit two's complement and represents integers in the range -(2<sup>63</sup>) to 2<sup>63</sup>-1.
+
+Integer types are named according to how many bits they occupy: `i8`, `i16`, `i32`, `i64`
+
+Raw integer types do not encode a sign bit. They include: `r8` (`byte`, `r16`, `r32`, `r64`. `byte` is an alias for `r8`.
+
+While integer types are typically used for counting, raw integer types are intended to represent masks and raw memory.
+
+Without a target type, a numeric literal will default to the `int` type:
+```cy
+a := 123
+```
+
+Other integer notations include:
+```cy
+a := 0xFF     -- Hexidecimal.
+a = 0o17      -- Octal.
+a = 0b1010    -- Binary.
+```
+
+String literals evaluate as their UTF-8 codepoint if the target integer type is big enough:
+```cy
+-- Success.
+var a int = '🐶'
+
+-- error: Expected `byte`, found `str`.
+var b byte = '🐶'
+
+-- Success.
+var b byte = 'a'
+```
+
+Strings and other values can be converted to a `int` using the type as a function:
+```cy
+a := '123'
+b := int(a) 
+```
+
+Integer types can perform [arithmetic](#arithmetic-operators), [bitwise](#bitwise-operators), and [comparison](#comparison-operators) operations.
+
+### Floats.
+`float` (an alias for `f64`) is the default floating point type. It's encoded as 64-bit IEEE 754.
+
+Floating point types include: `f32`, `f64`
+
+A `float` can represent integers between -(2<sup>53</sup>-1) and (2<sup>53</sup>-1). However, integers outside this range are not guaranteed to have a unique representation.
+
+Decimal and scientific notations always produce a `float` value:
+```cy
+a := 2.34567
+b := 123.0e4
+```
+
+An integer literal can evaluate to a target float type:
+```cy
+var a float = 123
+```
+
+Strings and other values can be converted to a `float` using the type as a function:
+```cy
+a := '12.3'
+b := float(a) 
+```
+
+Float types can perform [arithmetic](#arithmetic-operators) and [comparison](#comparison-operators) operations.
+
+## Strings.
+The `str` type represents a sequence of UTF-8 code points. Each code point is stored internally as 1-4 bytes.
+
+Strings are not validated by default. When indexing for code points, an invalid codepoint will be returned as the replacement character (0xFFFD).
+
+Strings are **immutable**, so an operation on a string returns a new string.
+
+Some string operations are SIMD accelerated.
+
+### Raw string literal.
+A raw string doesn't allow any escape sequences or string interpolation.
+
+Backticks are used to delimit a single line literal:
+```cy
+fruit := `apple`
+s := `abc🦊xyz🐶`
+```
+
+Since raw strings interprets the sequence of characters as is, the backtick character can not be escaped:
+```cy
+-- ParseError.
+s := `abc`xyz`
+```
+
+Triple backticks are used to delimit a multi-line literal. It also allows single backticks:
+```cy
+s := ```abc`xyz```
+greet := ```Hello
+World```
+```
+
+### String literal.
+A string literal allows escape sequences and string interpolation.
+
+Single or double quotes are used to delimit a single line literal:
+```cy
+fruit := 'apple'
+fruit = 'Miso\'s apple'
+fruit = "Miso's apple"
+sentence := '%{fruit} is tasty.'
+```
+
+Triple single or double quotes are used to delimit a multi-line literal:
+```cy
+title := 'last'
+doc := '''A single quote ' doesn't need to be escaped.'''
+s := """line a
+line "b"
+line %{title}
+"""
+```
+
+### Escape sequences.
+The following escape sequences are supported in string literals:
+
+| Sequence | Code | Character |
+| --- | --- | --- |
+| `\0` | 0x00 | Null |
+| `\a` | 0x07 | Terminal bell |
+| `\b` | 0x08 | Backspace |
+| `\e` | 0x1b | Escape |
+| `\n` | 0x0a | Line feed |
+| `\r` | 0x0d | Carriage return |
+| `\t` | 0x09 | Horizontal tab |
+| `\"` | 0x22 | Double quote |
+| `\\` | 0x5c | Backslash |
+| `\x??` | -- | Hexidecimal number |
+
+Example:
+```cy
+print('\xF0\x9F\x90\xB6')    --> 🐶
+```
+
+### String indexing.
+The index operator returns the `byte` from a given index:
+```cy
+a := 'abcxyz'
+print(a[1])         --> 0x62
+print(a[1] == 'b')  --> true
+```
+
+Since indexing operates at the byte level, it should not be relied upon for iterating runes or rune indexing.
+However, if the string is known to only contain ASCII runes (each rune occupies one byte), indexing will return the expected rune.
+
+`str.rune_at` returns the rune from a given byte index:
+```cy
+a := '🐶abcxyz'
+print(a.rune_at(0)) --> 0x1f436
+```
+
+If the index does not begin a sequence of valid UTF-8 bytes, the replacement character (0xFFFD, 65533) is returned:
+```cy
+a := '🐶abcxyz'
+print(a.rune_at(1)) --> 0xfffd
+```
+
+`str.seek` will return the n'th rune:
+```cy
+a := '🐶abcxyz'
+print(a.seek(2))    --> 0x62 ('b')
+```
+
+Slicing also operates on byte indexes and returns a view of the string at the given start and end (exclusive) indexes:
+```cy
+a := 'abcxyz'
+b := a[0..3]
+print(a[0..3])  --> abc
+print(a[1..])   --> bcxyz
+```
+
+### String concatenation.
+Concatenate two strings together with the `+` operator or `str.concat`. 
+```cy
+res := 'abc' + 'xyz'
+res = res.concat('end')
+```
+
+### String interpolation.
+String templates wrap expressions in `%{}` which converts them to strings using the builtin `to_print_string`:
+```cy
+name := 'Rex'
+points := 123
+title := 'Scoreboard: %{name} %{points}'
+```
+String templates can not contain nested string templates.
+
+### String formatting.
+Formatting replaces `{}` placeholders with values converted to strings:
+```cy
+print('First: {}, Last: {}'.fmt({'John', 'Doe'}))
+```
+
+Alternatively, a custom placeholder can be specified:
+```cy
+print('if (%PH) {\n\t%PH}'.fmt('%PH', {cond, body}))
+```
+
+*Named placeholders will be supported.*
+
+Values that can be formatted into a string typically have a `fmt` method:
+```cy
+x := 123
+print(x.fmt(.hex))  --> 7b
+```
+
+### Line-join literal.
+The line-join literal joins string literals with the new line character `\n`. *Planned Feature*
+
+This has several properties:
+* Ensures the use of a consistent line separator: `\n`
+* Allows lines to have a mix of raw string or string literals.
+* Single quotes and double quotes do not need to be escaped.
+* Allows each line to be indented along with the surrounding syntax.
+* Allows comments in between adjacent lines.
+* The starting whitespace for each line is made explicit.
+
+```cy
+paragraph := {
+    \`raw string literal
+    \hello\nworld
+    \hello %{name}
+    -- This is a comment.
+    \last line
+    \
+}
+```
+
+### Mutable strings.
+`Str` is a mutable string type. *Planned Feature*
+
+## Symbols.
+Symbol literals begin with `@`, followed by an identifier.
+Each symbol has a global unique ID.
+```cy
+currency := @usd
+print(currency == @usd)   --> true
+print(int(currency))      --> <unique ID>
+```
+
+## References.
+A reference type is denoted as `^T` where `T` is the type of the value that the reference points to. 
+References are safe to use because the memory that they point to are [automatically managed](#automatic-memory).
+
+Separating values and references provides more control over how data is laid out in memory. For example, some types may benefit from compacted members to leverage cache locality and reduce object indirection.
+
+The lift operator `^` lifts a value onto the heap and returns a reference to the new value:
+```cy
+i := 123
+ref := ^i
+```
+
+The `.*` operator dereferences a `^T` and returns the value that it points to:
+```cy
+print(ref.*)      --> 123
+```
+
+If a value was intended to be initialized on the heap, it's usually constructed with the lift operator `^`. This avoids a copy of the underlying value:
+```cy
+pos := ^Vec2{x=4, y=5}
+```
+
+## Optionals.
+An `Option` is a value type that provides **null safety** by forcing the inner value to be unwrapped before it can be used.
+
+Option types either hold a `none` value or wraps `some` value.
+
+A type prefixed with `?` is the idiomatic way to declare an option type. The following `str` optional types are equivalent:
+```cy
+Option[str]
+?str
+```
+
+### Wrap value.
+A value is automatically wrapped into the inferred optional's `some` case:
+```cy
+var a ?str = 'abc'
+print(a)    --> abc
+```
+
+The option type's constructor can also wrap a value:
+```cy
+a := ?str('abc')
+print(a)    --> abc
+```
+
+### Wrap `none`.
+`none` is automatically initialized to the inferred optional's `none` case:
+```cy
+var a ?str = none
+print(a)    --> none
+```
+
+The option type's constructor can also wrap `none`:
+```cy
+a := ?str(none)
+print(a)    --> none
+```
+
+### Unwrap or panic.
+The `.?` operator unwraps an optional. The current thread panics if the expression evaluates to the `none` case at runtime:
+```cy
+var opt ?int = 123
+
+-- Success.
+v := opt.?
+
+opt = none
+
+-- panic: Option is empty.
+v = opt.?
+```
+
+### Unwrap or default.
+The `?else` operator either returns the unwrapped value or a default value when the optional is `none`:
+```cy
+var opt ?int = none
+var v = opt ?else 123
+print(v)     --> 123
+```
+
+An `?else` block executes a block of statements for the `none` case:
+```cy
+value := opt ?else:
+    return error.Missing
+```
+
+A value can be returned with `break`: *Planned Feature*
+```cy
+value := opt ?else:
+    break 'empty'
+```
+
+### Optional chaining.
+Given the last member's type `T` in a chain of `?.` operators, the expression will evaluate to `?T(none)` upon the first encounter of `none` or the value of the last member as `?T`: *Planned Feature*
+```cy
+last := root?.a?.b?.c?.last
+```
+
+### `if` unwrap.
+The `if` statement can be amended to unwrap an optional value with the capture `|_|` clause:
+```cy
+var opt ?str = 'abc'
+if opt |value|:
+    print(value)    --> abc
+```
+
+### `while` unwrap. 
+The `while` statement can be amended to unwrap an optional value using the capture `|_|` clause.
+The loop exits when `none` is encountered:
+```cy
+iter := dir.walk()
+while iter.next() |entry|:
+    print(entry.name)
+```
+
+## Vectors.
+A vector type is a static data structure that holds contiguous elements of the same type.
+It's denoted as `[N]T` where `N` is the size of the vector and `T` is the element type.
+
+Vectors are constructed with the initializer expression:
+```cy
+a := [3]int{1, 2, 3}
+```
+
+The number of elements can be inferred with the generic type `[_]T`:
+```cy
+a := [_]int{1, 2, 3}
+```
+
+An initializer literal can infer the target vector type:
+```cy
+var a [3]int = {1, 2, 3}
+```
+
+Vectors can be indexed:
+```cy
+a[2] = 300
+print(a[2])    --> 300
+```
+
+### Partial vectors.
+Sometimes a vector prefers to be incrementally initialized where the uninitialized elements are unowned. The partial vector type denoted as `[..N]T` keeps track of how many elements in the vector are initialized at runtime so that it can be properly deinitialized:
+```cy
+elems := [..4]Stateful{}
+print(elems.len())   --> 0
+
+-- No `Stateful` element is deinitialized.
+```
+
+Elements must be incrementally appended to the `PartialVector`. Indexing an element that hasn't been initialized results in a thread panic:
+```cy
+elems << Stateful()
+elems << Stateful()
+
+elems[3] = Stateful()
+--> panic: Out of bounds.
+```
+
+## Slices.
+A `Slice` type is a dynamic data structure that holds contiguous elements of the same type.
+It's denoted as `[]T` where `T` is the element type.
+Slices grow or shrink when inserting or removing elements.
+
+Slices are constructed with the initializer expression:
+```cy
+arr := []int{1, 2, 3}
+```
+
+The intializer literal can infer the target slice type:
+```cy
+var a []int = {1, 2, 3}
+```
+
+The first element of the slice starts at index 0.
+```cy
+print(arr[0])    --> 1
+```
+
+### Sub-slices.
+Slices can be sliced into smaller sub-slices. Sub-slices share the same underlying element buffer as the original slice which enables read/write access to the same elements:
+```cy
+arr := []int{1, 2, 3, 4, 5}
+print(arr[0..0])    --> {}
+print(arr[0..3])    --> {1, 2, 3}
+print(arr[3..])     --> {4, 5}
+```
+
+A sub-slice will clone the underlying buffer upon any resize operation such as `append`, `insert`, `remove`, etc.
+Once cloned, the slice will no longer point to the same elements as the original slice:
+```cy
+arr := []int{1, 2, 3}
+slice := arr[0..1]
+slice[0] = 100
+print('%{arr[0]} %{slice[0]')   --> 100 100
+
+slice += 4
+slice[0] = 101
+print('%{arr[0]} %{slice[0]')   --> 100 101
+```
+
+The `+..` invokes the slice operator with an end position that is an increment from the start: *Planned Feature*
+
+```cy
+arr := []int{1, 2, 3, 4, 5}
+print(arr[2+..2])   --> {3, 4}
+```
+
+### Slice operations.
+Here are some common slice operations:
+```cy
+arr := []int{234}
+
+-- Append a value.
+arr += 123
+
+-- Alternative way to append.
+arr = arr.append(123)
+
+-- Inserting a value at an index.
+arr = arr.insert(1, 345)
+
+-- Get the length.
+print(arr.len())  --> 2
+
+-- Sort the slice in place.
+arr.sort(|a, b| a < b)
+
+-- Iterating a slice.
+for arr |it|:
+    print(it)
+
+-- Remove an element at a specific index.
+arr = arr.remove(1)
+```
+
+## Maps.
+A `Map` type is a dynamic data structure that stores key value pairs in a lookup table governed by hashing functions (key hash and equality functions).
+`Map` provides default hashing functions while `HashMap` requires custom hash functions.
+
+Maps are constructed with the initializer expression:
+```cy
+map := Map[str, int]{a=123, b=234}
+```
+
+The initializer literal can infer the target map type:
+```cy
+var map Map[str, int] = {a=123, b=234}
+```
+
+### Map operations.
+Here are some common map operations:
+```cy
+map := Map[int, int]{}
+
+-- Set a key value pair.
+map[123] = 234
+
+-- Lookup value by key.
+print(map[123])     --> 234
+
+-- Get the size of the map.
+print(map.size())   --> 1
+
+-- Remove an entry by key.
+map.remove(123)
+
+-- Iterating a map.
+for map |entry|:
+    print('%{entry.key} -> %{entry.value}')
+```
+
+## Implicit casts.
+Closely related types are implicitly casted to fit the target type:
+```cy
+var f float = 1.23
+var i int = 123
+
+-- Implicit cast from `int` to `float`.
+f = i
+```
+
+Implicit casts avoid lossy conversions (with the exception of int to float)
+and they never produce runtime errors.
+The following implicit casts are supported:
+
+| Source | Target | Behavior |
+| --- | --- | --- |
+| `Int[W]` | `Raw[W]` | reinterpret |
+| `Int[X]` | `Raw[W] where X < W` | zero extension |
+| `Raw[X]` | `Raw[W] where X < W` | zero extension |
+| `Raw[W]` | `Int[W]` | reinterpret |
+| `Raw[X]` | `Int[W] where X < W` | zero extension |
+| `Int[X]` | `Int[W] where X < W` | sign extension |
+| `Int[X]` | `Float[W]` | conversion |
+| `Raw[X]` | `Float[W]` | conversion |
+| `f32` | `f64` | conversion |
+| `T` | `?T` | wrap |
+| `T` | `!T` | wrap |
+| `error` | `!T` | wrap |
+| `T` | `!?T` | wrap |
+| `^T` | `&T` | reinterpret |
+| `^T` | `Object` | reinterpret |
+| `FuncPtr[Sig]` | `Func[Sig]` | wrap |
+| `&S` | `&Dyn[T] where S implements T` | wrap |
+| `^S` | `^Dyn[T] where S implements T` | wrap |
+| `Ptr[T]` | `Ptr[void]` | reinterpret |
+| `&T` | `Ptr[void]` | reinterpret |
+| `Ptr[void]` | `Ptr[T]` | reinterpret |
+| `&[N]T` | `Ptr[T]` | reinterpret |
+| `&[..N]T` | `Ptr[T]` | reinterpret |
+| `Ptr[Int[W]]` | `Ptr[Raw[W]]` | reinterpret |
+| `Ptr[Raw[W]]` | `Ptr[Int[W]]` | reinterpret |
+| `&T` | `Ptr[T]` | reinterpret |
+| `&Int[W]` | `Ptr[Raw[W]]` | reinterpret |
+| `&Raw[W]` | `Ptr[Int[W]]` | reinterpret |
+
+## Type casts.
+The `as` operator casts a value to a supported target type:
+```cy
+var i int = 127
+var small i8 = 0
+
+-- Success.
+small = as[i8] i
+```
+
+Some casts can fail at runtime. For example, a bigger integer can only be casted to a smaller integer if its value fits the bounds of the smaller integer:
+```cy
+var i int = 10000
+var small i8 = 0
+
+-- panic: Lossy conversion.
+small = as[i8] i
+```
+
+When the target type can be inferred, it can be omitted from the `as` operator:
+```cy
+small = as i
+```
+
+Type casting supports all [implicit casts](#implicit-casts) in addition to the following:
+
+| Source | Target | Behavior |
+| --- | --- | --- |
+| `Ptr[S]` | `Ptr[T]` | reinterpret |
+| `i64`, `r64` | `Ptr[T]` | reinterpret |
+| `Int[W]`, `Raw[W]` | `Ptr[T] where W < 64` | zero extension |
+| `Ptr[T]` | `&T` | reinterpret |
+| `Ptr[T]` | `^T` | reinterpret |
+| `FuncPtr[Sig2]` | `FuncPtr[Sig] where #[extern] Sig, Sig2` | reinterpret |
+| `Ptr[T]` | `i64` | reinterpret |
+| `^T` | `i64` | reinterpret |
+| `T` | `i64 where T is enum` | reinterpret |
+| `Int[X]` | `Int[W] where X > W` | runtime check, convert |
+| `Float[X]` | `Int[W]` | runtime check, convert |
+| `Ptr[T]` | `r64` | reinterpret |
+| `^T` | `r64` | reinterpret |
+| `T` | `r64 where T is enum` | reinterpret |
+| `Int[X]` | `Raw[W] where X > W` | runtime check, convert |
+| `f64` | `f32` | convert |
+| `^Dyn[S]` | `^T where T implements S` | runtime check, unwrap |
+
+# Custom types.
+<table><tr>
+<td valign="top">
+
+* [Structs.](#structs)
+  * [Initialize struct.](#initialize-struct)
+  * [Default field values.](#default-field-values)
+  * [Field visibility.](#field-visibility)
+  * [Circular references.](#circular-references)
+  * [Type embedding.](#type-embedding)
+* [`@init`.](#@init)
+* [`@init_sequence`.](#@init_sequence)
+* [`@init_record`.](#@init_record)
+* [Methods.](#methods)
+  * [Operator methods.](#operator-methods)
+  * [Special methods.](#special-methods)
+* [Tuples.](#tuples)
+* [Type namespace.](#type-namespace)
+* [Type aliases.](#type-aliases)
+</td><td valign="top">
+
+* [Enums.](#enums)
+  * [Enum `switch`.](#enum-switch)
+* [Choices.](#choices)
+  * [Initialize choice.](#initialize-choice)
+  * [Choice `switch`.](#choice-switch)
+  * [Unwrap choice.](#unwrap-choice)
+* [Traits.](#traits)
+  * [Dynamic dispatch.](#dynamic-dispatch)
+* [Type evaluation.](#type-evaluation)
+* [Type templates.](#type-templates)
+  * [`const` template parameter.](#const-template-parameter)
+  * [Template specialization.](#template-specialization)
+</td>
+</tr></table>
+
+[^top](#table-of-contents)
+
+## Structs.
+A struct type contains typed fields.
+
+Struct types are declared with `type` followed by an optional `struct` keyword,
+The following two declarations are equivalent:
+```cy
+type Vec2 struct:
+    x float
+    y float
+
+type Vec2:
+    x float
+    y float
+```
+
+### Initialize struct.
+Structs are constructed from an initializer expression:
+```cy
+v := Vec2{x=30, y=40}
+print(v.x)      --> 30
+```
+
+An initializer literal can infer the target struct type:
+```cy
+var v Vec2 = {x=30, y=40}
+```
+
+Structs by default are copyable (unless a child member is not):
+```cy
+v := Vec2{x=30, y=40}
+w := v
+v.x = 100
+print(w.x)     --> 30
+print(v.x)     --> 100
+```
+
+### Default field values.
+Struct initialization requires all fields to be specified, unless a default value was declared. Default field values must be **const expressions** :
+```cy
+type Vec2:
+    x float = 0
+    y float = 0
+
+v := Vec2{}
+print(v.x)       --> 0
+print(v.y)       --> 0
+```
+
+Unlike a `struct`, a `cstruct` can default to their [zero values](#zero-values).
+
+### Field visibility.
+Fields have public visibility by default. However, when a field is declared with a `-` prefix, the field can only be accessed within the same module (although metaprogramming can get around this constraint):
+```cy
+type Info:
+    a       int
+    -b      int
+    -secret str
+```
+
+### Circular references.
+Field declarations may have circular type references if the struct can be initialized:
+```cy
+type Node:
+    val  int
+    next ?^Node
+
+n := Node{val=123, next=none}
+```
+In the above example, `next` has an optional `?^Node` reference type so it can be initialized to `none` when creating a new `Node` instance.
+
+The following `Node` type reports an error because it can not be initialized:
+```cy
+type Node:
+    val  int
+    next Node     --> CompileError. Circular reference.
+```
+
+### Type embedding.
+Type embedding facilitates type composition by using the namespace of a child field's type: *Planned Feature*
+
+```cy
+type Base:
+    a int
+
+fn (&Base) double() -> int:
+    return self.a * 2
+
+type Container:
+    b use Base
+
+c := Container{b = Base{a=123}}
+print(c.a)
+--> 123
+print(c.double())
+--> 246
+```
+
+Note that embedding a type does not declare extra fields or methods in the containing type. It simply augments the type's using namespace by binding the embedding field.
+
+If there is a member name conflict, the containing type's member has a higher precedence:
+
+```cy
+type Container:
+    a int
+    b use Base
+
+c := Container{a=999, b = Base{a=123}}
+print(c.a)
+--> 999
+print(c.double())
+--> 246
+```
+
+Since the embedding field is named, it can be used just like any other field:
+```cy
+print(c.b.a)
+--> 123
+```
+
+## `@init`.
+Types can declare an `@init` function that gets invoked when calling the type as a function:
+```cy
+type Vec2:
+    x float
+    y float
+
+fn Vec2 :: @init(x int, y int) -> Self:
+    return Vec2{x=x, y=y}
+
+v := Vec2(1, 2)
+```
+
+### `@init_sequence`.
+`@init_sequence` overrides the sequence literal `T{_, _, ...}` which can contain a varying number of elements:
+```cy
+type MyArray
+
+fn MyArray :: @init_sequence(init [&]int):
+    print(init.len())
+    return meta.init_type(MyArray, {})
+
+arr := MyArray{1, 2, 3}
+--> 3
+```
+
+### `@init_record`.
+`@init_record` overrides the record literal `T{_=_, _=_, ...}` which can contain a varying number of record pairs:
+```cy
+type MyMap
+
+fn MyMap :: @init_record(init [&]Pair[str, int]) -> Self:
+    print(init.len())
+    return meta.init_type(MyMap, {})
+
+map := MyMap{a=123, b=234, c=345}
+--> 3
+```
+
+## Methods.
+Methods are functions that are invoked with a parent value (receiver).
+
+They are declared by specifying the receiver's type before the function name and the other parameters. Inside a method body, `self` references the receiver's members as well as invoking other methods:
+```cy
+type Node:
+    value int
+    next  ?^Node
+
+fn (&Node) inc(n int):
+    self.value += n
+    self.inc_one()
+
+fn (&Node) inc_one():
+    self.value += 1
+
+var n = Node{value=123, next=none}
+n.inc(321)    --> 445
+```
+
+The receiver type can be passed by value, reference, borrow, or pointer:
+```cy
+-- Pass by value.
+fn (Node) inc(n int)
+
+-- Pass by borrow.
+fn (&Node) inc(n int)
+
+-- Pass by exclusive borrow.
+fn (&&Node) inc(n int)
+
+-- Pass by reference.
+fn (^Node) inc(n int)
+
+-- Pass by pointer.
+fn (Ptr[Node]) inc(n int)
+```
+It's recommended to use a borrow for the receiver unless there is a good reason not to.
+
+### Operator methods.
+Most operators are implemented as type methods.
+
+The following is a list of operators:
+
+| Operator | Name |
+| --- | --- |
+| Bitwise not, xor | `~` |
+| Minus, Subtract  | `-` |
+| Greater | `>` |
+| Greater equal | `>=` |
+| Less | `<` |
+| Less equal | `<=` |
+| Add | `+` |
+| Multiply | `*` |
+| Divide | `/` |
+| Modulus | `%` |
+| Power | `**` |
+| Bitwise and | `&&` |
+| Bitwise or | `||` |
+| Bitwise left shift | `<<` |
+| Bitwise right shift | `>>` |
+| Address of index | `@index_addr` |
+| Index | `@index` |
+| Set index | `@set_index` |
+| Slice | `@slice` |
+
+Prefix operators only have a receiver parameter while infix operators have a receiver and RHS parameter. Currently, postfix operators cannot be overloaded. Since operator characters aren't allowed as standard identifiers, they are wrapped as raw string literals:
+```cy
+type Vec2:
+    x float
+    y float
+
+fn (&Vec2) `+`(o Vec2) -> Vec2:
+    return {
+        x = self.x + o.x,
+        y = self.y + o.y,
+    }
+
+fn (&Vec2) `-`() -> Vec2:
+    return {x=-self.x, y=-self.y}
+
+a := Vec2{x=1, y=2}
+b := a + Vec2{x=3, y=4}
+c := -a
+```
+
+Special operators have their own name. This example overloads the `index` operator and the `set index` operator:
+```cy
+type MyCollection:
+    arr []int
+
+fn (&MyCollection) @index(idx int) -> int:
+    return self.arr[idx * 2]
+
+fn (&MyCollection) @set_index(idx int, value int):
+    self.arr[idx * 2] = val 
+
+a := MyCollection{arr={1, 2, 3, 4}}
+print(a[1])
+--> 3
+```
+
+### Special methods.
+
+The `@get` method allows overriding field accesses for undeclared fields:
+```cy
+type Foo
+
+fn (&Foo) @get(%name EvalStr):
+    return name.len()
+
+f := Foo{}
+print(f.abc)
+--> 3
+
+print(f.hello)
+--> 5
+```
+
+The `@set` method allows overriding field assignments for undeclared fields:
+```cy
+type Foo
+
+fn (&Foo) @set(%name EvalStr, value int):
+    print('setting %{name} %{value}')
+
+f := Foo{}
+f.abc = 123
+--> setting abc 123
+```
+
+## Tuples.
+Tuples are declared using parentheses to wrap member fields:
+```cy
+type Vec2 struct(x float, y float)
+
+-- Shorthand declaration.
+type Vec(x float, y float)
+```
+
+If the fields share the same type, they can be declared in a field group:
+```cy
+type Vec3(x, y, z float)
+```
+
+Function and methods can still be declared inside the type's namespace:
+```cy
+type Vec2(x float, y float)
+
+fn (&Vec2) scale(s float):
+    self.x *= s
+    self.y *= s
+```
+
+Tuples can be initialized with member values corresponding to the order they were declared:
+```cy
+v := Vec2{3, 4}
+```
+
+The initializer literal can infer the target tuple type:
+```cy
+var v Vec2 = {3, 4}
+```
+
+Tuples can still be initialized with explicit field names:
+```cy
+v := Vec2{x=3, y=4}
+```
+
+## Type namespace.
+Functions and other symbols (except types) can be declared within the type's namespace.
+`Self` is alias for the parent type:
+```cy
+type Node:
+    value int
+    next  ?^Node
+
+fn Node :: @init() -> Self:
+    return Node{value=123, next=none}
+
+const Node :: DefaultValue = 100
+
+n := Node()
+print(n.value)             --> 123
+print(Node.DefaultValue)   --> 100
+```
+
+## Type aliases.
+A type alias refers to a different type.
+Once declared, the alias and the target type can be used interchangeably:
+```cy
+type Vec2:
+    x float
+    y float
+
+type Pos2 = Vec2
+
+pos := Pos2{x=3, y=4}
+```
+
+## Enums.
+An enum type is an exhaustive type where all possible values are defined by case members.
+```cy
+type Fruit enum:
+    case apple
+    case orange
+    case banana
+    case kiwi
+
+fruit := Fruit.kiwi
+print(fruit)       --> Fruit.kiwi
+print(int(fruit))  --> 3
+```
+
+The memory representation of an enum defaults to `int`. Each case has an increasing value starting from 0.
+
+A dot literal can infer a target enum type:
+```cy
+fruit := Fruit.kiwi
+fruit = .orange
+print(fruit == Fruit.orange)   --> true
+```
+
+### Enum `switch`.
+`switch case` can match enum cases:
+```cy
+fn binary_search(arr []int, needle int, compare CompareFn) -> ?int:
+    low := 0
+    high := len
+    while low < high:
+        mid := low + (high - low) / 2
+        switch compare(needle, mid):
+            case .eq: return mid
+            case .gt: low = mid + 1
+            case .lt: high = mid
+    return none
+```
+
+## Choices.
+A choice type is an exhaustive type where only one defined case can be active. Each case member may contain a payload of an arbitrary type. An enum declaration becomes a choice declaration if one of the cases has a payload type specifier:
+```cy
+type Shape enum:
+    case rectangle Rectangle
+    case circle    Circle
+    case triangle  Triangle
+    case line      float
+    case point 
+
+type Circle(radius float)
+type Rectangle(width, height float)
+type Triangle(base, height float)
+```
+
+### Initialize choice.
+A choice can be initialized with the case payload as an argument:
+```cy
+rect := Rectangle{width=10, height=20}
+s := Shape.rectangle(rect)
+
+-- Alternatively.
+s = Shape.rectangle({width=10, height=20})
+
+s = Shape.line(20)
+```
+
+A choice without a payload is initialized like an enum case:
+```cy
+s = Shape.point
+```
+
+### Choice `switch`.
+`switch case` can match choice cases and capture the payload:
+```cy
+switch s:
+    case .rectangle |r|:
+        print('%{r.width} %{r.height}')
+    case .circle |c|:
+        print(c.radius)
+    case .triangle |t|:
+        print('%{t.base} %{t.height}')
+    case .line |len|:
+        print(len)
+    case .point:
+        print('a point')
+    else:
+        print('Unsupported.')
+```
+
+### Unwrap choice.
+A choice can be unwrapped with the `.!` operator. This will either return the payload or signals a thread panic if the expected case is not active:
+```cy
+s := Shape.line(20)
+print(s.!line)     --> 20
+```
+
+## Traits.
+A trait is a generic type that defines a common interface for implementing types:
+```cy
+type Shape trait:
+    fn area() -> float
+```
+
+Types can be declared to implement a trait with the `with` keyword:
+```cy
+type Circle:
+    with Shape
+    radius float
+
+fn (&Circle) area() -> float:
+    return 3.14 * self.radius^2
+
+type Rectangle:
+    with Shape
+    width  float
+    height float
+
+fn (&Rectangle) area() -> float:
+    return self.width * self.height
+```
+A type that intends to implement a trait but does not satisfy the trait's interface results in a compile error.
+
+### Dynamic dispatch.
+Since traits are a generic type, they need to be wrapped in a `Dyn` container to be materialized into a dynamic dispatch value. Implementing types become assignable to a `Dyn` reference type:
+```cy
+var s ^Dyn[Shape] = ^Circle{radius=2}
+print(s.area())       --> 12.57
+
+s = ^Rectangle{width=4, height=5}
+print(s.area())       --> 20
+```
+
+## Type evaluation.
+Types can be declared from const evaluation:
+```
+type File const:
+    if meta.system() == .windows:
+        return WinFile
+    else:
+        return PosixFile
+```
+This can be used to specialize types based on compile-time values.
+
+## Type templates.
+Type declarations can include template parameters.
+Unlike function parameters, template parameters accept types rather than values of types by default. The type provided is constrained by a **generic** type specifier. The `Any` generic type allows any type:
+```cy
+type MyContainer[T Any]:
+    id    int
+    value T
+
+fn (&MyContainer[]) get() -> T:
+    return self.value
+```
+
+When the type template is expanded, a variant of the type is generated:
+```cy
+a := MyContainer[str]{id=123, value='abc'}
+print(a.get())     --> abc
+```
+Expanding the template with the same parameters returns the same generated type. In other words, the generated type is always memoized from the input parameters.
+
+### `const` template parameter.
+Template parameters can accept const values other than types with the `const` modifier:
+```cy
+type MyArray[T Any, const N int]
+```
+
+### Template specialization.
+Wrapping [type evaluation](#type-evaluation) as a type template allows template specialization from template parameters:
+```cy
+type MyContainer[T Any] const:
+    if T == int:
+        return IntContainer
+    else:
+        return GenericContainer[T]
+
+a := MyContainer[int]{1, 2, 3}
+```
+
+# Control flow.
+<table><tr>
+<td valign="top">
+
+* [Branching.](#branching)
+  * [`if` statement.](#if-statement)
+  * [`if` expression.](#if-expression)
+  * [`and` expression.](#and-expression)
+  * [`or` expression.](#or-expression)
+* [Iterations.](#iterations)
+  * [Infinite `while`.](#infinite-while)
+  * [Conditional `while`.](#conditional-while)
+  * [`for` range.](#for-range)
+  * [`for` each.](#for-each)
+  * [`break` statement.](#break-statement)
+  * [`continue` statement.](#continue-statement)
+</td><td valign="top">
+
+* [`switch` matching.](#switch-matching)
+  * [`case` range.](#case-range)
+  * [`case` fallthrough.](#case-fallthrough)
+  * [`switch` expression.](#switch-expression)
+* [`begin` block.](#begin-block)
+* [Error branching.](#error-branching)
+* [Deferred execution.](#deferred-execution)
+</td>
+</tr></table>
+
+[^top](#table-of-contents)
+
+## Branching.
+
+### `if` statement.
+The `if` and `else` statements branch execution depending on conditions. The `else` clause can contain a condition which is only evaluated if the previous if/else conditional evaluated to `false`:
+```cy
+a := 10
+if a == 10:
+    print('a is 10')
+else a == 20:
+    print('a is 20')
+else:
+    print('neither 10 nor 20')
+```
+
+### `if` expression.
+An `if` expression evaluates to a value depending on the condition.
+Unlike the `if` statement, the `if` expression can not contain `else` conditions:
+```cy
+x := 123
+b := if (x) 1 else 0
+```
+
+### `and` expression.
+`and` evaluates to `true` if both operands are `true`. Otherwise, it evaluates to `false`. If the left operand is `false`, the evaluation of the right operand is skipped:
+```cy
+true and true    --> true
+true and false   --> false
+false and true   --> false
+false and false  --> false
+
+a := 10
+if a > 5 and a < 15:
+    print('a is between 5 and 15')
+```
+
+### `or` expression.
+`or` evaluates to `true` if at least one of the operands is `true`. Otherwise, it evaluates to `false`. If the left operand is `true`, the evaluation of the right operand is skipped:
+```cy
+true or true     --> true
+true or false    --> true
+false or true    --> true
+false or false   --> false
+
+a := 10
+if a == 20 or a == 10: 
+    print('a is 10 or 20')
+```
+
+## Iterations.
+
+### Infinite `while`.
+The `while` keyword starts an infinite loop which continues to run the code in the block until a `break` or `return` is reached:
+```cy
+count := 0
+while:
+    if count > 100:
+        break
+    count += 1
+```
+
+### Conditional `while`.
+When the `while` clause contains a condition, the loop continues to run until the condition is evaluated to `false`:
+```cy
+running := true
+count := 0
+while running:
+    if count > 100:
+        running = false
+    count += 1
+```
+
+### `for` range.
+`for` loops can iterate over a range that starts at an `int` (inclusive) to a target `int` (exclusive):
+```cy
+for 0..4:
+    performAction() 
+```
+
+The loop's counter variable can be captured:
+```cy
+for 0..100 |i|:
+    print(i)   --> 0, 1, 2, ... , 99
+```
+
+When `..=` is used, the target `int` is inclusive:
+```cy
+for 0..=100 |i|:
+    print(i)   --> 0, 1, 2, ... , 100
+```
+
+To decrement the counter instead, use either `..>` or `..>=`:
+```cy
+for 100..>=0 |i|:
+    print(i)   --> 100, 99, 98, ... , 0
+```
+
+### `for` each.
+The `for` clause can iterate over any type that implements the `Iterable` trait. An Iterable contains an `iterator()` method which returns a value that implements the `Iterator` trait. The for loop continually invokes the iterator's `next()` method until `none` is returned.
+
+A `Slice` can be iterated. The element value returned from an iterator's `next()` can be captured in the `|_|` clause:
+```cy
+arr := {1, 2, 3, 4, 5}
+
+for arr |n|:
+    print(n)
+```
+
+Iterating a `Map` yields `MapEntry` values:
+```cy
+map := {a=123, b=234}
+
+for map |entry|:
+    print(entry.key)
+    print(entry.value)
+```
+
+A counting index can be captured before the **each** variable. The count starts at 0 for the first value:
+```cy
+arr := {1, 2, 3, 4, 5}
+for arr |i, val|:
+    print('index %{i}, value %{val}')
+```
+
+### `break` statement.
+The `break` statement exits the current parent loop prematurely:
+```cy
+for 0..10 |i|:
+    if i == 4:
+        break
+    print(i)
+```
+
+### `continue` statement.
+The `continue` statement skips the rest of the current loop iteration and resumes execution on the next iteration:
+```cy
+for 0..10 |i|:
+    if i == 4:
+        -- Skips printing `4`.
+        continue
+    print(i)
+```
+
+## `switch` matching.
+The `switch` statement matches on a control expression and branches to a case from a matching condition. Multiple cases can be grouped together with a comma separator:
+```cy
+val := 1000
+switch val:
+    case 100:
+        print('val is 100')
+    case 200, 300:
+        print('combined case')
+    else:
+        print('val is %{val}')
+```
+An `else` fallback case is branched to when no other cases were matched.
+A switch statement requires an `else` case unless the type is [`exhaustive`](#enum-switch).
+
+### `case` range.
+Case ranges can be declared for integer types. Unlike other range clauses, a case range's last value is inclusive:
+```cy
+val := 50 
+switch val:
+    case 0..100:
+        print('at or between 0 and 100')
+    case 'a'..'z', 'A'..'Z', '0'..'9', '_':
+        print('an identifier character')
+    else:
+        print('val is %{val}')
+```
+
+### `case` fallthrough.
+When a case is declared without a body, it will fallthough to the next case:
+```cy
+val := 1000
+switch val:
+    case 100
+    case 200
+    case 1000
+        print('handle case')
+    else:
+        print('val is %{val}')
+```
+
+### `switch` expression.
+The result of a `switch` statement can be assigned to a variable. Each case must return an expression:
+```cy
+shu := switch pepper:
+    case 'bell'     => 0
+    case 'anaheim'  => 500
+    case 'jalapeño' => 2000
+    case 'serrano'  => 10000
+    else => -1
+```
+
+## `begin` block.
+A `begin` block executes its body statements within a new scope:
+```cy
+a := 123
+
+begin:
+    a := 234
+    print(a)
+    --> 234    
+
+print(a)
+--> 123
+```
+
+## Error branching.
+See [Error handling](#error-handling).
+
+## Deferred execution.
+> _Planned Feature_
+
+# Functions.
+
+<table><tr>
+<td valign="top">
+
+* [Function declaration.](#function-declaration)
+  * [Function overloading.](#function-overloading)
+  * [Parameter groups.](#parameter-groups)
+  * [Named parameters.](#named-parameters)
+* [Function values.](#function-values)
+  * [Lambdas.](#lambdas)
+  * [Inferred lambdas.](#inferred-lambdas)
+  * [Closures.](#closures)
+  * [Function pointer types.](#function-pointer-types)
+  * [Function union types.](#function-union-types)
+</td><td valign="top">
+
+* [Function calls.](#function-calls)
+  * [No parameter calls.](#no-parameter-calls)
+  * [Shorthand calls.](#shorthand-cal

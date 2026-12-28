@@ -1,0 +1,1538 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+
+  
+  
+  
+  
+  
+    
+    
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+  
+
+  <!-- Prevent flash of light mode - must run before any rendering -->
+  <script>
+    (function() {
+      const savedTheme = localStorage.getItem('theme');
+      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+      if (savedTheme === 'dark' || (!savedTheme && prefersDark)) {
+        document.documentElement.classList.add('dark');
+      }
+    })();
+  </script>
+
+  <!-- Cronitor RUM -->
+  <link rel="preconnect" href="https://rum.cronitor.io" crossorigin>
+  <script async src="https://rum.cronitor.io/script.js"></script>
+  <script>
+    window.cronitor = window.cronitor || function() { (window.cronitor.q = window.cronitor.q || []).push(arguments); };
+    cronitor('config', { clientKey: 'e3d08bf21a6abf02b7da2e061554d399' });
+  </script>
+
+  
+  <title>Language | The Phel Language</title>
+  <meta name="description" content="Learn the Phel language: types, data structures, bindings, functions, control flow, error handling, namespaces, PHP interop, interfaces, and macros.">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#512da8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#151a24" media="(prefers-color-scheme: dark)">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://phel-lang.org/documentation/language/">
+
+  
+  <meta property="og:site_name" content="The Phel Language">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Language">
+  <meta property="og:description" content="Learn the Phel language: types, data structures, bindings, functions, control flow, error handling, namespaces, PHP interop, interfaces, and macros.">
+  <meta property="og:url" content="https://phel-lang.org/documentation/language/">
+  <meta property="og:image" content="https://phel-lang.org/images/og-default.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Language">
+
+  
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Language">
+  <meta name="twitter:description" content="Learn the Phel language: types, data structures, bindings, functions, control flow, error handling, namespaces, PHP interop, interfaces, and macros.">
+  <meta name="twitter:image" content="https://phel-lang.org/images/og-default.png">
+  <meta name="twitter:image:alt" content="Language">
+
+  
+  
+
+  
+  <link rel="alternate" type="application/atom+xml" title="The Phel Language Blog" href="https://phel-lang.org/blog/atom.xml">
+
+  
+  <link rel="stylesheet" href="https://phel-lang.org/tailwind.css?h=5ad03e56da27a2d275d7"/>
+  <link rel="stylesheet" href="https://phel-lang.org/syntax-theme-light.css?h=6566a382fa63692d4a99" />
+  <link rel="stylesheet" href="https://phel-lang.org/syntax-theme-dark.css?h=c920a669cf9e8c5d5acb" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="/favicon-512.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+
+  
+  
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "The Phel Language",
+    "url": "https://phel-lang.org",
+    "description": "The official website of the Phel language. Phel is a functional programming language that compiles to PHP"
+  }
+  </script>
+  
+</head>
+
+<body>
+  <a class="skip-to-content" href="#main-content">Skip to main content</a>
+  
+<header class="site-header">
+    <div class="site-header__container">
+        <!-- Mobile hamburger menu (visible only on mobile) -->
+        <button class="mobile-menu-toggle" id="mobile-menu-toggle" aria-label="Toggle menu" aria-expanded="false" aria-controls="mobile-menu-overlay">
+            <span></span>
+            <span></span>
+            <span></span>
+        </button>
+
+        <!-- Logo (always visible) -->
+        <div class="site-header__logo">
+            <a href="/" class="logo-link">
+  <svg class="phel-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200.3 167.7">
+    <path d="M6 66l95 96h36V93l-36-74H42L6 56v106h36l24-35"/>
+    <path d="M137 93l58-3-12-58-32-26h-34l-16 13-23 9-12 22 46 52z"/>
+    <path d="M195 90l-12 57h-13l-2-56M170 147l-13-11h12"/>
+  </svg>
+  <span class="logo-text">Phel</span>
+</a>
+        </div>
+
+        <!-- Desktop Navigation (hidden on mobile) -->
+        <nav class="site-header__navigation">
+            <ul class=top-navigation>
+    <li class="top-navigation__item active">
+        <a href="/documentation/getting-started/">Documentation</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/documentation/reference/api/">API</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/practice">Practice</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/blog">Blog</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/releases/">Releases</a>
+    </li>
+</ul>
+
+        </nav>
+
+        <!-- Search trigger button (always visible, but styled differently on mobile) -->
+        <button class="site-header__search-trigger" id="search-trigger" aria-label="Open search">
+            <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.35-4.35"></path>
+            </svg>
+            <span class="search-trigger-text search-trigger-text--long">Search the documentation and API…</span>
+            <span class="search-trigger-text search-trigger-text--short">Search…</span>
+            <kbd class="search-shortcut" id="search-shortcut" aria-hidden="true">/</kbd>
+        </button>
+
+        <!-- Desktop Actions (hidden on mobile) -->
+        <div class="site-header__actions">
+            <button id="dark-mode-toggle" class="dark-mode-toggle" aria-label="Dark mode" aria-pressed="false" title="Toggle dark mode">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="12" r="5"/>
+                    <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+                </svg>
+            </button>
+
+            <a href="https://github.com/phel-lang/phel-lang" class="site-header__link" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
+                <svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+                </svg>
+            </a>
+
+            <a href="https://x.com/phel_lang/" class="site-header__link" target="_blank" rel="noopener noreferrer" aria-label="X (Twitter)">
+                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="currentColor" viewBox="0 0 1200 1227" aria-hidden="true" focusable="false">
+                    <path d="M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z"/>
+                </svg>
+            </a>
+        </div>
+    </div>
+
+    <!-- Mobile Menu Overlay -->
+    <div class="mobile-menu-overlay" id="mobile-menu-overlay">
+        <nav class="mobile-menu__nav">
+            <ul class=top-navigation>
+    <li class="top-navigation__item active">
+        <a href="/documentation/getting-started/">Documentation</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/documentation/reference/api/">API</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/practice">Practice</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/blog">Blog</a>
+    </li>
+    <li class="top-navigation__item ">
+        <a href="/releases/">Releases</a>
+    </li>
+</ul>
+
+
+            <!-- Social links and dark mode toggle in mobile menu -->
+            <div class="mobile-menu__actions">
+                <div class="mobile-menu__social-links">
+                    <a href="https://github.com/phel-lang/phel-lang" class="mobile-menu__link" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+                        </svg>
+                    </a>
+
+                    <a href="https://x.com/phel_lang/" class="mobile-menu__link" target="_blank" rel="noopener noreferrer" aria-label="X (Twitter)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 1200 1227" aria-hidden="true" focusable="false">
+                            <path d="M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z"/>
+                        </svg>
+                    </a>
+                </div>
+
+                <button class="mobile-menu__dark-mode-toggle" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+                        <circle cx="12" cy="12" r="5"/>
+                        <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+                    </svg>
+                    <span>Dark mode</span>
+                </button>
+            </div>
+        </nav>
+    </div>
+
+    <!-- Search Modal -->
+    <div class="search-modal" id="search-modal" aria-hidden="true">
+        <div class="search-modal__backdrop" id="search-modal-backdrop"></div>
+        <div class="search-modal__container" role="dialog" aria-modal="true" aria-label="Search the documentation and API">
+            <div class="search-modal__content">
+                <div class="search-modal__input-wrapper">
+                    <svg class="search-modal__icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <path d="m21 21-4.35-4.35"></path>
+                    </svg>
+                    <input
+                        type="search"
+                        id="search"
+                        autocomplete="off"
+                        placeholder="Search the documentation and API…"
+                        aria-label="Search"
+                        class="search-modal__input"
+                    >
+                    <kbd class="search-modal__shortcut">ESC</kbd>
+                </div>
+
+                <div id="search-results" class="search-modal__results">
+                    <div class="search-modal__filters" id="search-filters">
+                        <button class="search-filter search-filter--active" data-filter="all">All</button>
+                        <button class="search-filter" data-filter="api">API</button>
+                        <button class="search-filter" data-filter="docs">Docs</button>
+                    </div>
+                    <ul id="search-results__items" class="search-modal__results-list"></ul>
+                </div>
+            </div>
+        </div>
+    </div>
+</header>
+
+
+<div class="layout-container">
+    <div class="two-column-layout">
+        <aside class="two-column-layout__sidebar">
+            <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-expanded="false" aria-controls="sidebar-content">
+                <span class="sidebar-toggle-text">Show navigation</span>
+            </button>
+            <div class="sidebar-content" id="sidebar-content">
+                
+                
+    
+
+
+
+<nav class="site-navigation-section" aria-label="Documentation">
+    <h2 class="site-navigation__title">Contents</h2>
+    <ol class="site-navigation">
+        
+        
+        
+
+        
+            
+            
+
+            
+                <li class="site-navigation__entry ">
+                    <a href="/documentation/phel-in-5-minutes/">Phel in 5 Minutes</a>
+                </li>
+
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+            
+                <li class="site-navigation__entry ">
+                    <a href="/documentation/getting-started/">Getting Started</a>
+                </li>
+
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+            
+                <li class="site-navigation__entry ">
+                    <a href="/documentation/installation/">Installation</a>
+                </li>
+
+                
+                    
+                        
+                        
+                            
+                            
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                                
+                            
+                            
+                            <li class="site-navigation__entry sidebar-section sidebar-section--language active">
+                                <div class="sidebar-section-header">
+                                    <a class="sidebar-section-label" href="/documentation/language/" aria-current="page">Language</a>
+                                    
+                                        <button class="subsection-toggle" aria-label="Toggle Language subsection" aria-expanded="true">
+                                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                                <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                                            </svg>
+                                        </button>
+                                    
+                                </div>
+                                
+                                    <ol class="sidebar-subsection">
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/basic-types/">Basic Types</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/data-structures/">Data Structures</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/global-and-local-bindings/">Global and Local Bindings</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/control-flow/">Control Flow</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/functions-and-recursion/">Functions and Recursion</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/destructuring/">Destructuring</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/numeric-tower/">Numeric Tower</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/reader-shortcuts/">Reader Shortcuts</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/error-handling/">Error Handling</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/namespaces/">Namespaces</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/php-interop/">PHP Interop</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/interfaces/">Interfaces</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/macros/">Macros</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/lazy-sequences/">Lazy Sequences</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/transducers/">Transducers</a>
+                                            </li>
+                                        
+                                            <li class="site-navigation__entry ">
+                                                <a href="/documentation/language/async/">Async and Concurrency</a>
+                                            </li>
+                                        
+                                        
+                                    </ol>
+                                
+                            </li>
+                            
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                    
+                
+            
+
+            
+                
+            
+                
+                    
+                    
+                    
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                    
+                    <li class="site-navigation__entry sidebar-section sidebar-section--guides collapsed">
+                        <div class="sidebar-section-header">
+                            <a class="sidebar-section-label" href="/documentation/guides/">Guides</a>
+                            
+                                <button class="subsection-toggle" aria-label="Toggle Guides subsection" aria-expanded="false">
+                                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                                    </svg>
+                                </button>
+                            
+                        </div>
+                        
+                            <ol class="sidebar-subsection">
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/guides/build-a-web-app/">Build a Web App</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/guides/coming-from-clojure/">Coming from Clojure</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/guides/rosetta-stone/">Rosetta Stone: PHP → Phel</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/guides/cookbook/">Cookbook</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/guides/testing/">Testing</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/guides/debugging/">Debugging</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/guides/deployment/">Deployment</a>
+                                    </li>
+                                
+                                
+                            </ol>
+                        
+                    </li>
+                
+            
+                
+                    
+                    
+                    
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                    
+                    <li class="site-navigation__entry sidebar-section sidebar-section--web collapsed">
+                        <div class="sidebar-section-header">
+                            <a class="sidebar-section-label" href="/documentation/web/">Web</a>
+                            
+                                <button class="subsection-toggle" aria-label="Toggle Web subsection" aria-expanded="false">
+                                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                                    </svg>
+                                </button>
+                            
+                        </div>
+                        
+                            <ol class="sidebar-subsection">
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/web/http-request-and-response/">Request and Response</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/web/routing/">Routing</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/web/html-rendering/">HTML Rendering</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/web/framework-integration/">Framework Integration</a>
+                                    </li>
+                                
+                                
+                            </ol>
+                        
+                    </li>
+                
+            
+                
+                    
+                    
+                    
+                    
+                        
+                    
+                        
+                    
+                    
+                    <li class="site-navigation__entry sidebar-section sidebar-section--libraries collapsed">
+                        <div class="sidebar-section-header">
+                            <a class="sidebar-section-label" href="/documentation/libraries/">Libraries</a>
+                            
+                                <button class="subsection-toggle" aria-label="Toggle Libraries subsection" aria-expanded="false">
+                                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                                    </svg>
+                                </button>
+                            
+                        </div>
+                        
+                            <ol class="sidebar-subsection">
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/libraries/schema/">Schema Validation</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/libraries/data-formats/">Data Formats</a>
+                                    </li>
+                                
+                                
+                            </ol>
+                        
+                    </li>
+                
+            
+                
+                    
+                    
+                    
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                    
+                    <li class="site-navigation__entry sidebar-section sidebar-section--tooling collapsed">
+                        <div class="sidebar-section-header">
+                            <a class="sidebar-section-label" href="/documentation/tooling/">Tooling</a>
+                            
+                                <button class="subsection-toggle" aria-label="Toggle Tooling subsection" aria-expanded="false">
+                                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                                    </svg>
+                                </button>
+                            
+                        </div>
+                        
+                            <ol class="sidebar-subsection">
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/tooling/repl/">REPL</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/tooling/editor-support/">Editor Support</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/tooling/xdebug-setup/">Xdebug Setup</a>
+                                    </li>
+                                
+                                
+                            </ol>
+                        
+                    </li>
+                
+            
+                
+                    
+                    
+                    
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                        
+                    
+                    
+                        
+                        
+                    
+                    <li class="site-navigation__entry sidebar-section sidebar-section--reference collapsed">
+                        <div class="sidebar-section-header">
+                            <a class="sidebar-section-label" href="/documentation/reference/">Reference</a>
+                            
+                                <button class="subsection-toggle" aria-label="Toggle Reference subsection" aria-expanded="false">
+                                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                                    </svg>
+                                </button>
+                            
+                        </div>
+                        
+                            <ol class="sidebar-subsection">
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/reference/cheat-sheet/">Cheat Sheet</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/reference/cli-commands/">CLI Commands</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/reference/configuration/">Configuration</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/reference/errors/">Error Reference</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/reference/upgrading/">Upgrading</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/reference/stability/">Stability Policy</a>
+                                    </li>
+                                
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/reference/agentic-coding/">Agentic Coding</a>
+                                    </li>
+                                
+                                
+                                    
+                                    <li class="site-navigation__entry ">
+                                        <a href="/documentation/reference/api/">API</a>
+                                    </li>
+                                
+                            </ol>
+                        
+                    </li>
+                
+            
+        
+    </ol>
+</nav>
+
+
+            </div>
+        </aside>
+        <main id="main-content" tabindex="-1" class="two-column-layout__content">
+            
+
+
+
+  
+  
+
+
+
+
+
+
+  
+
+  
+
+
+
+
+<h1>Language</h1>
+<div class="flex-container">
+    <div class="page-content">
+        <p>The first six (<strong>Basic Types</strong> through <strong>Destructuring</strong>) cover what you need to write everyday Phel. The pages after them each go deeper into one topic, such as macros or PHP interop, and you can read them in any order.</p>
+<p>For every function and its signature, use the <a href="/documentation/reference/api/">API reference</a>.</p>
+
+
+        
+        <div class="section-page-list">
+            
+            <a href="/documentation/language/basic-types/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">1</span>Basic Types
+                </h2>
+                
+                <p class="section-page-card__desc">Phel&#39;s primitive values: nil, booleans, numbers, strings, keywords, plus truthiness, equality, and reader literals</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--beginner">Beginner</span>
+                    <span>4 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/data-structures/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">2</span>Data Structures
+                </h2>
+                
+                <p class="section-page-card__desc">Phel&#39;s persistent collections: vectors, maps, sets, lists, queues, and structs, plus conj, assoc, get-in, update, and into</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--beginner">Beginner</span>
+                    <span>4 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/global-and-local-bindings/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">3</span>Global and Local Bindings
+                </h2>
+                
+                <p class="section-page-card__desc">Bind values to names with def and let, manage mutable state with atoms, and rebind dynamic vars with binding</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--beginner">Beginner</span>
+                    <span>2 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/control-flow/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">4</span>Control Flow
+                </h2>
+                
+                <p class="section-page-card__desc">Branch, loop, and build collections with if, cond, case, match, loop/recur, for, and the threading macros</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--beginner">Beginner</span>
+                    <span>4 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/functions-and-recursion/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">5</span>Functions and Recursion
+                </h2>
+                
+                <p class="section-page-card__desc">Define functions with defn and fn, use multi-arity and variadics, recurse safely with recur, and dispatch with multimethods</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--intermediate">Intermediate</span>
+                    <span>3 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/destructuring/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">6</span>Destructuring
+                </h2>
+                
+                <p class="section-page-card__desc">Bind names to values inside vectors, lists, and maps by shape in let, function params, and loop</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--intermediate">Intermediate</span>
+                    <span>1 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/numeric-tower/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">7</span>Numeric Tower
+                </h2>
+                
+                <p class="section-page-card__desc">Phel&#39;s five numeric shapes (int, BigInt, Ratio, BigDecimal, float), when each appears, and how arithmetic dispatches across them</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--intermediate">Intermediate</span>
+                    <span>2 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/reader-shortcuts/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">8</span>Reader Shortcuts
+                </h2>
+                
+                <p class="section-page-card__desc">Every Phel reader shortcut: literals, quote and quasiquote, tagged literals, anonymous functions, reader conditionals for .cljc files, and metadata.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--intermediate">Intermediate</span>
+                    <span>3 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/error-handling/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">9</span>Error Handling
+                </h2>
+                
+                <p class="section-page-card__desc">Throw and catch exceptions, attach data with ex-info, define exception types, and decide when to throw vs return nil.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--intermediate">Intermediate</span>
+                    <span>2 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/namespaces/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">10</span>Namespaces
+                </h2>
+                
+                <p class="section-page-card__desc">Declare namespaces with ns, require Phel modules and PHP classes, and use aliases, :refer, and namespaced keywords.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--intermediate">Intermediate</span>
+                    <span>2 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/php-interop/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">11</span>PHP Interop
+                </h2>
+                
+                <p class="section-page-card__desc">Call PHP functions, create objects, convert PHP arrays, use Composer packages, and call Phel back from PHP.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--intermediate">Intermediate</span>
+                    <span>6 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/interfaces/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">12</span>Interfaces
+                </h2>
+                
+                <p class="section-page-card__desc">Define contracts with definterface, implement them in structs, extend existing types with protocols, and dispatch through hierarchies.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--advanced">Advanced</span>
+                    <span>2 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/macros/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">13</span>Macros
+                </h2>
+                
+                <p class="section-page-card__desc">Write compile-time code that rewrites code: defmacro, quasiquote, macroexpand, gensym hygiene, and when a macro is worth it.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--advanced">Advanced</span>
+                    <span>3 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/lazy-sequences/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">14</span>Lazy Sequences
+                </h2>
+                
+                <p class="section-page-card__desc">Work with lazy sequences: built-in lazy functions, infinite sequences with lazy-seq, forcing with doall, and the common laziness pitfalls.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--advanced">Advanced</span>
+                    <span>2 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/transducers/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">15</span>Transducers
+                </h2>
+                
+                <p class="section-page-card__desc">Build reusable transformation pipelines that run in one pass, consume them with into, transduce and sequence, and write your own transducers.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--advanced">Advanced</span>
+                    <span>2 min read</span>
+                </p>
+                
+            </a>
+            
+            <a href="/documentation/language/async/" class="section-page-card">
+                <h2 class="section-page-card__title"><span class="section-page-card__step">16</span>Async and Concurrency
+                </h2>
+                
+                <p class="section-page-card__desc">Run work concurrently with Phel&#39;s two fiber-based layers: top-level promises and futures, plus an AMPHP event loop for timers, IO, and fan-out.</p>
+                
+                
+                <p class="section-page-card__meta">
+                    <span class="page-meta__badge page-meta__badge--advanced">Advanced</span>
+                    <span>3 min read</span>
+                </p>
+                
+            </a>
+            
+            
+        </div>
+        
+    </div>
+</div>
+
+            
+
+
+
+  
+  
+  
+  
+
+  
+  
+    
+    
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+  
+    
+    
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+  
+    
+    
+    
+      
+        
+        
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+            
+            
+          
+          
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+      
+        
+        
+      
+    
+  
+
+  
+    
+  
+    
+      
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+    
+  
+    
+      
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+    
+  
+    
+      
+      
+        
+        
+      
+        
+        
+      
+    
+  
+    
+      
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+    
+  
+    
+      
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+        
+        
+      
+    
+  
+
+  
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+    
+  
+
+  
+
+
+
+            
+
+
+<div class="edit-page-link">
+  
+  <a href="https://github.com/phel-lang/phel-lang.org/edit/master/content/documentation/language/_index.md" target="_blank" rel="noopener noreferrer">
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+      <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+    </svg>
+    Found a typo? Edit this page
+  </a>
+</div>
+
+
+        </main>
+    </div>
+</div>
+
+<footer class="site-footer">
+    <div class="footer-container">
+        <div class="footer-brand">
+            <div class="footer-logo">
+                <a href="/" class="logo-link">
+  <svg class="phel-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200.3 167.7">
+    <path d="M6 66l95 96h36V93l-36-74H42L6 56v106h36l24-35"/>
+    <path d="M137 93l58-3-12-58-32-26h-34l-16 13-23 9-12 22 46 52z"/>
+    <path d="M195 90l-12 57h-13l-2-56M170 147l-13-11h12"/>
+  </svg>
+  <span class="logo-text">Phel</span>
+</a>
+            </div>
+            <p class="footer-description">
+                A functional programming language that compiles to PHP. Bringing Lisp elegance and functional programming principles to the PHP ecosystem.
+            </p>
+            <div class="footer-social">
+                <a href="https://github.com/phel-lang/phel-lang" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+                    </svg>
+                </a>
+                <a href="https://x.com/phel_lang/" target="_blank" rel="noopener noreferrer" aria-label="X (Twitter)">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" viewBox="0 0 1200 1227" aria-hidden="true" focusable="false">
+                        <path d="M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z"/>
+                    </svg>
+                </a>
+            </div>
+        </div>
+
+        <div class="footer-links">
+            <div class="footer-column">
+                <h3>Documentation</h3>
+                <ul>
+                    <li><a href="/documentation/getting-started/">Getting Started</a></li>
+                    <li><a href="/documentation/installation/">Installation</a></li>
+                    <li><a href="/documentation/language/">Language</a></li>
+                    <li><a href="/documentation/guides/">Guides</a></li>
+                    <li><a href="/documentation/libraries/">Libraries</a></li>
+                </ul>
+            </div>
+
+            <div class="footer-column">
+                <h3>Reference</h3>
+                <ul>
+                    <li><a href="/documentation/reference/api/">API</a></li>
+                    <li><a href="/documentation/reference/cheat-sheet/">Cheat Sheet</a></li>
+                    <li><a href="/documentation/reference/cli-commands/">CLI Commands</a></li>
+                    <li><a href="/releases/">Releases</a></li>
+                </ul>
+            </div>
+
+            <div class="footer-column">
+                <h3>Legal</h3>
+                <ul>
+                    <li><a href="/legal/data-protection/">Data Protection</a></li>
+                    <li><a href="/legal/disclosure/">Disclosure</a></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <div class="footer-bottom">
+        <div class="footer-bottom-container">
+            <div class="footer-copyright">
+                &copy; <time datetime="2026">2020-2026</time> Phel Language.
+            </div>
+            <div class="footer-badges">
+                <span class="footer-badge">PHP 8.6+ Required</span>
+                <span class="footer-badge-separator">•</span>
+                <span class="footer-badge footer-badge-version">v1.0.0</span>
+            </div>
+        </div>
+    </div>
+</footer>
+
+
+
+  <button onclick="backToTop()" id="back-to-top-button" class="back-to-top-button" title="Go to top">Top</button>
+
+  
+  <script type="text/javascript" src="https://phel-lang.org/mobile-menu.js?h=e3e09760f638efbbea63"></script>
+  <script type="text/javascript" src="https://phel-lang.org/dark-mode.js?h=3d7b5445c7258386029b"></script>
+  <script type="text/javascript" src="https://phel-lang.org/sidebar-toggle.js?h=af59ab6a951fd8b48cea"></script>
+  <script type="text/javascript" src="https://phel-lang.org/subsection-toggle.js?h=1bfb4a0ceb73c0e57ed9"></script>
+  <script type="text/javascript" src="https://phel-lang.org/sidebar-prev-next.js?h=b84b5881c2ac89aaf472" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/toc-scrollspy.js?h=340bd7c2b81682b6b09a" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/copy-code.js?h=ee4fe60994858045a316" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/copy-anchor-link.js?h=12baaad9d2cb46e5ae8e" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/search.js?h=1a91fa009ccd06edbd51" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/back_to_top.js?h=321e9cce2b18fe2d9baf" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/easter-eggs.js?h=4b8de68cd7ef6b64e736" defer></script>
+  <script type="text/javascript" src="https://phel-lang.org/keyboard-nav.js?h=4b62b5c73713cafb7dcb" defer></script>
+
+  
+  
+  
+</body>
+
+</html>

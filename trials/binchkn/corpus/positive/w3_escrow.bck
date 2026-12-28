@@ -1,0 +1,17 @@
+@profile(systems)
+module finance.escrow exports [EscrowState, Escrow, fund]
+
+state EscrowState { Created | Funded | Released }
+
+schema Escrow {
+    id : u64
+    balance, fee : i64[aud_cents]
+    invariant balance >= 0[aud_cents] and fee >= 0[aud_cents]
+}
+
+fn fund(e : iso Escrow@Created, deposit : i64[aud_cents], fee : i64[aud_cents]) -> iso Escrow@Funded
+require deposit > 0[aud_cents] and fee >= 0[aud_cents] and fee < deposit
+ensure result.balance == deposit - fee
+{
+    return e@Funded(@balance deposit - fee, @fee)
+}

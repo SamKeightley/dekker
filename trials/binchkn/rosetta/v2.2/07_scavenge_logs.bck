@@ -1,0 +1,13 @@
+#!/usr/bin/env bck
+// /bin/chkn — zero-ceremony capability-sandboxed CLI script
+
+@profile(script)
+
+schema EntrySummary := LogRecord pick [timestamp, shard_id, payload_bytes]
+
+fn main(log_file : ReadFile, out_dir : WriteDir, @min_bytes : usize := 4096) -> usize ! IoErr using [Console] {
+    let lines := log_file.lines() ?> filter_larger_than(min_bytes)
+    out_dir.write_atomic("summary.tsv", lines.to_tsv())?
+    Console.println(lines.count_summary())
+    return lines.len
+}

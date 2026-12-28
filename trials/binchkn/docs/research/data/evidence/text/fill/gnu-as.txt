@@ -1,0 +1,976 @@
+URL: https://sourceware.org/binutils/docs/as/
+STATUS: 200
+CTYPE: text/html; charset=UTF-8
+LEN: 95063
+
+Top (Using as)
+
+Next: Overview   [Contents][Index]
+
+Using as ¶
+
+This file is a user guide to the GNU assembler as
+(GNU Binutils)
+version 2.47.
+
+This document is distributed under the terms of the GNU Free
+Documentation License. A copy of the license is included in the
+section entitled “GNU Free Documentation License”.
+
+Table of Contents
+
+ 1 Overview
+ 
+ 1.1 Structure of this Manual
+
+ 1.2 The GNU Assembler
+
+ 1.3 Object File Formats
+
+ 1.4 Command Line
+
+ 1.5 Input Files
+
+ 1.6 Output (Object) File
+
+ 1.7 Error and Warning Messages
+
+ 
+
+ 2 Command-Line Options
+ 
+ 2.1 Enable Listings: -a[cdghilns]
+
+ 2.2 --alternate
+
+ 2.3 -D
+
+ 2.4 Work Faster: -f
+
+ 2.5 Control Informational Messages: --info, --no-info
+
+ 2.6 .include Search Path: -I path
+
+ 2.7 Difference Tables: -K
+
+ 2.8 Include Internal Symbols: -L
+
+ 2.9 Configuring listing output: --listing
+
+ 2.10 Assemble in MRI Compatibility Mode: -M
+
+ 2.11 Dependency Tracking: --MD
+
+ 2.12 Output Section Padding
+
+ 2.13 Name the Object File: -o
+
+ 2.14 Join Data and Text Sections: -R
+
+ 2.15 Display Assembly Statistics: --statistics
+
+ 2.16 Compatible Output: --traditional-format
+
+ 2.17 Announce Version: -v
+
+ 2.18 Control Warnings: -W, --no-warn, --warn, --fatal-warnings
+
+ 2.19 Generate Object File in Spite of Errors: -Z
+
+ 
+
+ 3 Syntax
+ 
+ 3.1 Preprocessing
+
+ 3.2 Whitespace
+
+ 3.3 Comments
+
+ 3.4 Symbols
+
+ 3.5 Statements
+
+ 3.6 Constants
+ 
+ 3.6.1 Character Constants
+ 
+ 3.6.1.1 Strings
+
+ 3.6.1.2 Characters
+
+ 
+
+ 3.6.2 Number Constants
+ 
+ 3.6.2.1 Integers
+
+ 3.6.2.2 Bignums
+
+ 3.6.2.3 Flonums
+
+ 
+
+ 
+
+ 
+
+ 4 Sections and Relocation
+ 
+ 4.1 Background
+
+ 4.2 Linker Sections
+
+ 4.3 Assembler Internal Sections
+
+ 4.4 Sub-Sections
+
+ 4.5 bss Section
+
+ 
+
+ 5 Symbols
+ 
+ 5.1 Labels
+
+ 5.2 Giving Symbols Other Values
+
+ 5.3 Symbol Names
+
+ 5.4 The Special Dot Symbol
+
+ 5.5 Symbol Attributes
+ 
+ 5.5.1 Value
+
+ 5.5.2 Type
+
+ 5.5.3 Symbol Attributes: a.out
+ 
+ 5.5.3.1 Descriptor
+
+ 5.5.3.2 Other
+
+ 
+
+ 5.5.4 Symbol Attributes for COFF
+ 
+ 5.5.4.1 Primary Attributes
+
+ 5.5.4.2 Auxiliary Attributes
+
+ 
+
+ 5.5.5 Symbol Attributes for SOM
+
+ 
+
+ 5.6 Predefined Symbols
+
+ 
+
+ 6 Expressions
+ 
+ 6.1 Empty Expressions
+
+ 6.2 Integer Expressions
+ 
+ 6.2.1 Arguments
+
+ 6.2.2 Operators
+
+ 6.2.3 Prefix Operator
+
+ 6.2.4 Infix Operators
+
+ 
+
+ 
+
+ 7 Assembler Directives
+ 
+ 7.1 .abort
+
+ 7.2 .ABORT (COFF)
+
+ 7.3 .align [abs-expr[, abs-expr[, abs-expr]]]
+
+ 7.4 .altmacro
+
+ 7.5 .ascii "string"…
+
+ 7.6 .asciz "string"…
+
+ 7.7 .attach_to_group name
+
+ 7.8 .balign[wl] [abs-expr[, abs-expr[, abs-expr]]]
+
+ 7.9 .base64 "string"[, …]
+
+ 7.10 .bss subsection
+
+ 7.11 Bundle directives
+ 
+ 7.11.1 .bundle_align_mode abs-expr
+
+ 7.11.2 .bundle_lock and .bundle_unlock
+
+ 
+
+ 7.12 .byte expressions
+
+ 7.13 CFI directives
+ 
+ 7.13.1 .cfi_sections section_list
+
+ 7.13.2 .cfi_startproc [simple]
+
+ 7.13.3 .cfi_endproc
+
+ 7.13.4 .cfi_personality encoding [, exp]
+
+ 7.13.5 .cfi_personality_id id
+
+ 7.13.6 .cfi_fde_data [opcode1 [, …]]
+
+ 7.13.7 .cfi_lsda encoding [, exp]
+
+ 7.13.8 .cfi_inline_lsda [align]
+
+ 7.13.9 .cfi_def_cfa register, offset
+
+ 7.13.10 .cfi_def_cfa_register register
+
+ 7.13.11 .cfi_def_cfa_offset offset
+
+ 7.13.12 .cfi_adjust_cfa_offset offset
+
+ 7.13.13 .cfi_offset register, offset
+
+ 7.13.14 .cfi_val_offset register, offset
+
+ 7.13.15 .cfi_rel_offset register, offset
+
+ 7.13.16 .cfi_register register1, register2
+
+ 7.13.17 .cfi_restore register
+
+ 7.13.18 .cfi_undefined register
+
+ 7.13.19 .cfi_same_value register
+
+ 7.13.20 .cfi_remember_state and .cfi_restore_state
+
+ 7.13.21 .cfi_return_column register
+
+ 7.13.22 .cfi_signal_frame
+
+ 7.13.23 .cfi_window_save
+
+ 7.13.24 .cfi_escape expression[, …]
+
+ 7.13.25 .cfi_val_encoded_addr register, encoding, label
+
+ 
+
+ 7.14 .comm symbol , length 
+
+ 7.15 .data subsection
+
+ 7.16 .dc[size] expressions
+
+ 7.17 .dcb[size] number [,fill]
+
+ 7.18 .ds[size] number [,fill]
+
+ 7.19 .def name
+
+ 7.20 .desc symbol, abs-expression
+
+ 7.21 .dim
+
+ 7.22 .double flonums
+
+ 7.23 .eject
+
+ 7.24 .else
+
+ 7.25 .elseif
+
+ 7.26 .end
+
+ 7.27 .endef
+
+ 7.28 .endfunc
+
+ 7.29 .endif
+
+ 7.30 .equ symbol, expression
+
+ 7.31 .equiv symbol, expression
+
+ 7.32 .eqv symbol, expression
+
+ 7.33 .err
+
+ 7.34 .errif "expression"
+
+ 7.35 .error "string"
+
+ 7.36 .exitm
+
+ 7.37 .extern
+
+ 7.38 .fail expression
+
+ 7.39 .file
+
+ 7.40 .fill repeat , size , value
+
+ 7.41 .float flonums
+
+ 7.42 .func name[,label]
+
+ 7.43 .global symbol, .globl symbol
+
+ 7.44 .gnu_attribute tag,value
+
+ 7.45 .gnu_subsection name, comprehension, encoding
+
+ 7.46 .hidden names
+
+ 7.47 .hword expressions
+
+ 7.48 .ident
+
+ 7.49 .if absolute expression
+
+ 7.50 .incbin "file"[,skip[,count]]
+
+ 7.51 .include "file"
+
+ 7.52 .int expressions
+
+ 7.53 .internal names
+
+ 7.54 .irp symbol,value…
+
+ 7.55 .irpc symbol,values…
+
+ 7.56 .lcomm symbol , length
+
+ 7.57 .lflags
+
+ 7.58 .line line-number
+
+ 7.59 .linkonce [type]
+
+ 7.60 .list
+
+ 7.61 .ln line-number
+
+ 7.62 .loc fileno lineno [column] [options]
+
+ 7.63 .loc_mark_labels enable
+
+ 7.64 .local names
+
+ 7.65 .long expressions
+
+ 7.66 .macro
+
+ 7.67 .mri val
+
+ 7.68 .noaltmacro
+
+ 7.69 .nolist
+
+ 7.70 .nop [size]
+
+ 7.71 .nops size[, control]
+
+ 7.72 .octa bignums
+
+ 7.73 .offset loc
+
+ 7.74 .org new-lc , fill
+
+ 7.75 .p2align[wl] [abs-expr[, abs-expr[, abs-expr]]]
+
+ 7.76 .popsection
+
+ 7.77 .previous
+
+ 7.78 .print string
+
+ 7.79 .protected names
+
+ 7.80 .psize lines , columns
+
+ 7.81 .purgem name
+
+ 7.82 .pushsection name [, subsection] [, "flags"[, @type[,arguments]]]
+
+ 7.83 .quad expressions
+
+ 7.84 .reloc offset, reloc_name[, expression]
+
+ 7.85 .rept count
+
+ 7.86 .sbttl "subheading"
+
+ 7.87 .scl class
+
+ 7.88 .section name
+
+ 7.89 .set symbol, expression
+
+ 7.90 .short expressions
+
+ 7.91 .single flonums
+
+ 7.92 .size
+
+ 7.93 .skip size [,fill]
+
+ 7.94 .sleb128 expressions
+
+ 7.95 .space size [,fill]
+
+ 7.96 .stabd, .stabn, .stabs
+
+ 7.97 .string "str", .string8 "str", .string16
+
+ 7.98 .struct expression
+
+ 7.99 .subsection name
+
+ 7.100 .symver
+
+ 7.101 .tag structname
+
+ 7.102 .text subsection
+
+ 7.103 .title "heading"
+
+ 7.104 .tls_common symbol, length[, alignment]
+
+ 7.105 .type
+
+ 7.106 .uleb128 expressions
+
+ 7.107 .val addr
+
+ 7.108 .version "string"
+
+ 7.109 .warnif "expression"
+
+ 7.110 .warning "string"
+
+ 7.111 .weak names
+
+ 7.112 .weakref alias, target
+
+ 7.113 .word expressions
+
+ 7.114 .zero size
+
+ 7.115 .2byte expression [, expression]*
+
+ 7.116 .4byte expression [, expression]*
+
+ 7.117 .8byte expression [, expression]*
+
+ 7.118 Deprecated Directives
+
+ 
+
+ 8 Object Attributes
+ 
+ 8.1 Object Attributes v1
+
+ 8.2 Object Attributes v2
+
+ 8.3 GNU Object Attributes (OAv1 only)
+ 
+ 8.3.1 Common GNU attributes
+
+ 8.3.2 M680x0 Attributes
+
+ 8.3.3 MIPS Attributes
+
+ 8.3.4 PowerPC Attributes
+
+ 8.3.5 IBM z Systems Attributes
+
+ 8.3.6 MSP430 Attributes
+
+ 
+
+ 8.4 Defining New Object Attributes
+
+ 
+
+ 9 Machine Dependent Features
+ 
+ 9.1 AArch64 Dependent Features
+ 
+ 9.1.1 Options
+
+ 9.1.2 Architecture Extensions
+
+ 9.1.3 Syntax
+ 
+ 9.1.3.1 Special Characters
+
+ 9.1.3.2 Register Names
+
+ 9.1.3.3 Relocations
+
+ 
+
+ 9.1.4 Floating Point
+
+ 9.1.5 AArch64 Machine Directives
+
+ 9.1.6 Opcodes
+
+ 9.1.7 Mapping Symbols
+
+ 
+
+ 9.2 Alpha Dependent Features
+ 
+ 9.2.1 Notes
+
+ 9.2.2 Options
+
+ 9.2.3 Syntax
+ 
+ 9.2.3.1 Special Characters
+
+ 9.2.3.2 Register Names
+
+ 9.2.3.3 Relocations
+
+ 
+
+ 9.2.4 Floating Point
+
+ 9.2.5 Alpha Assembler Directives
+
+ 9.2.6 Opcodes
+
+ 
+
+ 9.3 ARC Dependent Features
+ 
+ 9.3.1 Options
+
+ 9.3.2 Syntax
+ 
+ 9.3.2.1 Special Characters
+
+ 9.3.2.2 Register Names
+
+ 
+
+ 9.3.3 ARC Machine Directives
+
+ 9.3.4 ARC Assembler Modifiers
+
+ 9.3.5 ARC Pre-defined Symbols
+
+ 9.3.6 Opcodes
+
+ 
+
+ 9.4 ARM Dependent Features
+ 
+ 9.4.1 Options
+
+ 9.4.2 Syntax
+ 
+ 9.4.2.1 Instruction Set Syntax
+
+ 9.4.2.2 Special Characters
+
+ 9.4.2.3 Register Names
+
+ 9.4.2.4 ARM relocation generation
+
+ 9.4.2.5 NEON Alignment Specifiers
+
+ 
+
+ 9.4.3 Floating Point
+
+ 9.4.4 ARM Machine Directives
+
+ 9.4.5 Opcodes
+
+ 9.4.6 Mapping Symbols
+
+ 9.4.7 Unwinding
+
+ 
+
+ 9.5 AVR Dependent Features
+ 
+ 9.5.1 Options
+
+ 9.5.2 Syntax
+ 
+ 9.5.2.1 Special Characters
+
+ 9.5.2.2 Register Names
+
+ 9.5.2.3 Relocatable Expression Modifiers
+
+ 
+
+ 9.5.3 Opcodes
+
+ 9.5.4 Pseudo Instructions
+
+ 
+
+ 9.6 Blackfin Dependent Features
+ 
+ 9.6.1 Options
+
+ 9.6.2 Syntax
+
+ 9.6.3 Directives
+
+ 
+
+ 9.7 BPF Dependent Features
+ 
+ 9.7.1 BPF Options
+
+ 9.7.2 BPF Special Characters
+
+ 9.7.3 BPF Registers
+
+ 9.7.4 BPF Directives
+
+ 9.7.5 BPF Instructions
+ 
+ 9.7.5.1 Arithmetic instructions
+
+ 9.7.5.2 32-bit arithmetic instructions
+
+ 9.7.5.3 Endianness conversion instructions
+
+ 9.7.5.4 Byte swap instructions
+
+ 9.7.5.5 64-bit load and pseudo maps
+
+ 9.7.5.6 Load instructions for socket filters
+
+ 9.7.5.7 Generic load/store instructions
+
+ 9.7.5.8 Jump instructions
+
+ 9.7.5.9 32-bit jump instructions
+
+ 9.7.5.10 Atomic instructions
+
+ 9.7.5.11 32-bit atomic instructions
+
+ 
+
+ 
+
+ 9.8 CR16 Dependent Features
+ 
+ 9.8.1 CR16 Operand Qualifiers
+
+ 9.8.2 CR16 Syntax
+ 
+ 9.8.2.1 Special Characters
+
+ 
+
+ 
+
+ 9.9 CRIS Dependent Features
+ 
+ 9.9.1 Command-line Options
+
+ 9.9.2 Instruction expansion
+
+ 9.9.3 Symbols
+
+ 9.9.4 Syntax
+ 
+ 9.9.4.1 Special Characters
+
+ 9.9.4.2 Symbols in position-independent code
+
+ 9.9.4.3 Register names
+
+ 9.9.4.4 Assembler Directives
+
+ 
+
+ 
+
+ 9.10 C-SKY Dependent Features
+ 
+ 9.10.1 Options
+
+ 9.10.2 Syntax
+
+ 
+
+ 9.11 D10V Dependent Features
+ 
+ 9.11.1 D10V Options
+
+ 9.11.2 Syntax
+ 
+ 9.11.2.1 Size Modifiers
+
+ 9.11.2.2 Sub-Instructions
+
+ 9.11.2.3 Special Characters
+
+ 9.11.2.4 Register Names
+
+ 9.11.2.5 Addressing Modes
+
+ 9.11.2.6 @WORD Modifier
+
+ 
+
+ 9.11.3 Floating Point
+
+ 9.11.4 Opcodes
+
+ 
+
+ 9.12 D30V Dependent Features
+ 
+ 9.12.1 D30V Options
+
+ 9.12.2 Syntax
+ 
+ 9.12.2.1 Size Modifiers
+
+ 9.12.2.2 Sub-Instructions
+
+ 9.12.2.3 Special Characters
+
+ 9.12.2.4 Guarded Execution
+
+ 9.12.2.5 Register Names
+
+ 9.12.2.6 Addressing Modes
+
+ 
+
+ 9.12.3 Floating Point
+
+ 9.12.4 Opcodes
+
+ 
+
+ 9.13 Epiphany Dependent Features
+ 
+ 9.13.1 Options
+
+ 9.13.2 Epiphany Syntax
+ 
+ 9.13.2.1 Special Characters
+
+ 
+
+ 
+
+ 9.14 H8/300 Dependent Features
+ 
+ 9.14.1 Options
+
+ 9.14.2 Syntax
+ 
+ 9.14.2.1 Special Characters
+
+ 9.14.2.2 Register Names
+
+ 9.14.2.3 Addressing Modes
+
+ 
+
+ 9.14.3 Floating Point
+
+ 9.14.4 H8/300 Machine Directives
+
+ 9.14.5 Opcodes
+
+ 
+
+ 9.15 HPPA Dependent Features
+ 
+ 9.15.1 Notes
+
+ 9.15.2 Options
+
+ 9.15.3 Syntax
+
+ 9.15.4 Floating Point
+
+ 9.15.5 HPPA Assembler Directives
+
+ 9.15.6 Opcodes
+
+ 
+
+ 9.16 80386 Dependent Features
+ 
+ 9.16.1 Options
+
+ 9.16.2 x86 specific Directives
+
+ 9.16.3 i386 Syntactical Considerations
+ 
+ 9.16.3.1 AT&T Syntax versus Intel Syntax
+
+ 9.16.3.2 Special Characters
+
+ 
+
+ 9.16.4 i386-Mnemonics
+ 
+ 9.16.4.1 Instruction Naming
+
+ 9.16.4.2 AT&T Mnemonic versus Intel Mnemonic
+
+ 
+
+ 9.16.5 Register Naming
+
+ 9.16.6 Instruction Prefixes
+
+ 9.16.7 Memory References
+
+ 9.16.8 Handling of Jump Instructions
+
+ 9.16.9 Floating Point
+
+ 9.16.10 Intel’s MMX and AMD’s 3DNow! SIMD Operations
+
+ 9.16.11 AMD’s Lightweight Profiling Instructions
+
+ 9.16.12 Bit Manipulation Instructions
+
+ 9.16.13 AMD’s Trailing Bit Manipulation Instructions
+
+ 9.16.14 Writing 16-bit Code
+
+ 9.16.15 Specifying CPU Architecture
+
+ 9.16.16 AMD64 ISA vs. Intel64 ISA
+
+ 9.16.17 AT&T Syntax bugs
+
+ 9.16.18 Notes
+
+ 
+
+ 9.17 IA-64 Dependent Features
+ 
+ 9.17.1 Options
+
+ 9.17.2 Syntax
+ 
+ 9.17.2.1 Special Characters
+
+ 9.17.2.2 Register Names
+
+ 9.17.2.3 IA-64 Processor-Status-Register (PSR) Bit Names
+
+ 9.17.2.4 Relocations
+
+ 
+
+ 9.17.3 Opcodes
+
+ 
+
+ 9.18 IP2K Dependent Features
+ 
+ 9.18.1 IP2K Options
+
+ 9.18.2 IP2K Syntax
+ 
+ 9.18.2.1 Special Characters
+
+ 
+
+ 
+
+ 9.19 LM32 Dependent Features
+ 
+ 9.19.1 Options
+
+ 9.19.2 Syntax
+ 
+ 9.19.2.1 Register Names
+
+ 9.19.2.2 Relocatable Expression Modifiers
+
+ 9.19.2.3 Special Characters
+
+ 
+
+ 9.19.3 Opcodes
+
+ 
+
+ 9.20 KVX Dependent Features
+ 
+ 9.20.1 Options
+
+ 9.20.2 KVX Machine Directives
+
+ 
+
+ 9.21 M32C Dependent Features
+ 
+ 9.21.1 M32C Options
+
+ 9.21.2 M32C Syntax
+ 
+ 9.21.2.1 Symbolic Operand Modifiers
+
+ 9.21.2.2 Special Characters
+
+ 
+
+ 
+
+ 9.22 M32R Dependent Features
+ 
+ 9.22.1 M32R Options
+
+ 9.22.2 M32R Directives
+
+ 9.22.3 M32R Warnings
+
+ 
+
+ 9.23 M680x0 Dependent Features
+ 
+ 9.23.1 M680x0 Options
+
+ 9.23.2 Syntax
+
+ 9.23.3 Motorola Syntax
+
+ 9.23.4 Floating Point
+
+ 9.23.5 680x0 Machine Directives
+
+ 

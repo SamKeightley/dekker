@@ -1,0 +1,2963 @@
+URL: http://ferret-lang.org
+STATUS: 200
+LEN: 1052761
+
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN"
+"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en">
+<head>
+<title>Ferret Programmer's Manual</title>
+<!-- 2020-01-29 Wed 09:43 -->
+<meta  http-equiv="Content-Type" content="text/html;charset=utf-8" />
+<meta  name="generator" content="Org-mode" />
+<style type="text/css">
+ <!--/*--><![CDATA[/*><!--*/
+  .title  { text-align: center; }
+  .todo   { font-family: monospace; color: red; }
+  .done   { color: green; }
+  .tag    { background-color: #eee; font-family: monospace;
+            padding: 2px; font-size: 80%; font-weight: normal; }
+  .timestamp { color: #bebebe; }
+  .timestamp-kwd { color: #5f9ea0; }
+  .right  { margin-left: auto; margin-right: 0px;  text-align: right; }
+  .left   { margin-left: 0px;  margin-right: auto; text-align: left; }
+  .center { margin-left: auto; margin-right: auto; text-align: center; }
+  .underline { text-decoration: underline; }
+  #postamble p, #preamble p { font-size: 90%; margin: .2em; }
+  p.verse { margin-left: 3%; }
+  pre {
+    border: 1px solid #ccc;
+    box-shadow: 3px 3px 3px #eee;
+    padding: 8pt;
+    font-family: monospace;
+    overflow: auto;
+    margin: 1.2em;
+  }
+  pre.src {
+    position: relative;
+    overflow: visible;
+    padding-top: 1.2em;
+  }
+  pre.src:before {
+    display: none;
+    position: absolute;
+    background-color: white;
+    top: -10px;
+    right: 10px;
+    padding: 3px;
+    border: 1px solid black;
+  }
+  pre.src:hover:before { display: inline;}
+  pre.src-sh:before    { content: 'sh'; }
+  pre.src-bash:before  { content: 'sh'; }
+  pre.src-emacs-lisp:before { content: 'Emacs Lisp'; }
+  pre.src-R:before     { content: 'R'; }
+  pre.src-perl:before  { content: 'Perl'; }
+  pre.src-java:before  { content: 'Java'; }
+  pre.src-sql:before   { content: 'SQL'; }
+
+  table { border-collapse:collapse; }
+  caption.t-above { caption-side: top; }
+  caption.t-bottom { caption-side: bottom; }
+  td, th { vertical-align:top;  }
+  th.right  { text-align: center;  }
+  th.left   { text-align: center;   }
+  th.center { text-align: center; }
+  td.right  { text-align: right;  }
+  td.left   { text-align: left;   }
+  td.center { text-align: center; }
+  dt { font-weight: bold; }
+  .footpara:nth-child(2) { display: inline; }
+  .footpara { display: block; }
+  .footdef  { margin-bottom: 1em; }
+  .figure { padding: 1em; }
+  .figure p { text-align: center; }
+  .inlinetask {
+    padding: 10px;
+    border: 2px solid gray;
+    margin: 10px;
+    background: #ffffcc;
+  }
+  #org-div-home-and-up
+   { text-align: right; font-size: 70%; white-space: nowrap; }
+  textarea { overflow-x: auto; }
+  .linenr { font-size: smaller }
+  .code-highlighted { background-color: #ffff00; }
+  .org-info-js_info-navigation { border-style: none; }
+  #org-info-js_console-label
+    { font-size: 10px; font-weight: bold; white-space: nowrap; }
+  .org-info-js_search-highlight
+    { background-color: #ffff00; color: #000000; font-weight: bold; }
+  /*]]>*/-->
+</style>
+<link rel="stylesheet" type="text/css" href="https://ferret-lang.org/ferret-styles/bigblow/css/htmlize.css"/>
+<link rel="stylesheet" type="text/css" href="https://ferret-lang.org/ferret-styles/bigblow/css/bigblow.css"/>
+<link rel="stylesheet" type="text/css" href="https://ferret-lang.org/ferret-styles/bigblow/css/hideshow.css"/>
+<script type="text/javascript" src="https://ferret-lang.org/ferret-styles/bigblow/js/jquery-1.11.0.min.js"></script>
+<script type="text/javascript" src="https://ferret-lang.org/ferret-styles/bigblow/js/jquery-ui-1.10.2.min.js"></script>
+<script type="text/javascript" src="https://ferret-lang.org/ferret-styles/bigblow/js/jquery.localscroll-min.js"></script>
+<script type="text/javascript" src="https://ferret-lang.org/ferret-styles/bigblow/js/jquery.scrollTo-1.4.3.1-min.js"></script>
+<script type="text/javascript" src="https://ferret-lang.org/ferret-styles/bigblow/js/jquery.zclip.min.js"></script>
+<script type="text/javascript" src="https://ferret-lang.org/ferret-styles/bigblow/js/bigblow.js"></script>
+<script type="text/javascript" src="https://ferret-lang.org/ferret-styles/bigblow/js/hideshow.js"></script>
+<script type="text/javascript" src="https://ferret-lang.org/ferret-styles/lib/js/jquery.stickytableheaders.min.js"></script>
+<style>#content {max-width:1024px;} </style>
+<style>#postamble {max-width:1024px;} </style>
+<style>#left-panel-wrapper {display: none;} </style>
+<script type="text/javascript"> $( document ).ready(function() {
+$('#outline-container-sec-1 > .hsCollapsible').removeClass( "hsCollapsible" );
+$('#outline-container-sec-2 > .hsCollapsible').removeClass( "hsCollapsible" );
+$( "#sec-1" ).remove();
+$( "#sec-2" ).remove();
+$( "#sec-3" ).remove();
+$( "#sec-4" ).remove();
+$( "#sec-5" ).remove();
+$( "#sec-6" ).remove();
+$( "#sec-7" ).remove();
+$( "#sec-2-2-1" ).click();
+$( "#sec-2-2-2" ).click();
+$( "#sec-2-2-3" ).click();
+$('[id^="sec-3"]').click();
+$( "#sec-3-1" ).click();
+$( "#sec-3-2" ).click();
+$('[id^="sec-4"]').click();
+$('[id^="sec-5"]').click();
+$('[id^="sec-6-3"]').click();
+$('[id^="sec-6-4"]').click();
+$('[id^="sec-6-5"]').click();
+});</script>
+<meta name="author" content="Nurullah Akkaya">
+<meta name="description" content="Ferret is a free software lisp implementation for real time embedded control systems.">
+<meta name="keywords" content="clojure, lisp, c++, compiler, embedded, systems, microcontroller, real-time">
+<link href="https://ferret-lang.org/ferret-styles/favicon.ico" rel="icon" type="image/x-icon">
+<link href="https://ferret-lang.org/ferret-styles/favicon.ico" rel="shortcut icon" type="image/x-icon">
+<script type="text/javascript">
+/*
+@licstart  The following is the entire license notice for the
+JavaScript code in this tag.
+
+Copyright (C) 2012-2013 Free Software Foundation, Inc.
+
+The JavaScript code in this tag is free software: you can
+redistribute it and/or modify it under the terms of the GNU
+General Public License (GNU GPL) as published by the Free Software
+Foundation, either version 3 of the License, or (at your option)
+any later version.  The code is distributed WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE.  See the GNU GPL for more details.
+
+As additional permission under GNU GPL version 3 section 7, you
+may distribute non-source (e.g., minimized or compacted) forms of
+that code without the copy of the GNU GPL normally required by
+section 4, provided you include this license notice and a URL
+through which recipients can access the Corresponding Source.
+
+
+@licend  The above is the entire license notice
+for the JavaScript code in this tag.
+*/
+<!--/*--><![CDATA[/*><!--*/
+ function CodeHighlightOn(elem, id)
+ {
+   var target = document.getElementById(id);
+   if(null != target) {
+     elem.cacheClassElem = elem.className;
+     elem.cacheClassTarget = target.className;
+     target.className = "code-highlighted";
+     elem.className   = "code-highlighted";
+   }
+ }
+ function CodeHighlightOff(elem, id)
+ {
+   var target = document.getElementById(id);
+   if(elem.cacheClassElem)
+     elem.className = elem.cacheClassElem;
+   if(elem.cacheClassTarget)
+     target.className = elem.cacheClassTarget;
+ }
+/*]]>*///-->
+</script>
+</head>
+<body>
+<div id="content">
+<h1 class="title">Ferret Programmer's Manual</h1>
+<div id="table-of-contents">
+<h2>Table of Contents</h2>
+<div id="text-table-of-contents">
+<ul>
+<li><a href="#sec-1">Getting Started</a>
+<ul>
+<li><a href="#sec-1-1">What Is Ferret</a></li>
+<li><a href="#sec-1-2">Features</a></li>
+<li><a href="#sec-1-3">Download</a></li>
+<li><a href="#sec-1-4">A glimpse of Ferret</a></li>
+</ul>
+</li>
+<li><a href="#sec-2">Overview</a>
+<ul>
+<li><a href="#sec-2-1">Documentation Structure</a></li>
+<li><a href="#sec-2-2">Hardware / Operating System Support</a>
+<ul>
+<li><a href="#sec-2-2-1">Arduino Boards</a></li>
+<li><a href="#sec-2-2-2">Yocto</a></li>
+<li><a href="#sec-2-2-3">Raspberry Pi</a></li>
+</ul>
+</li>
+<li><a href="#sec-2-3">Support</a></li>
+<li><a href="#sec-2-4">Further Reading</a>
+<ul>
+<li><a href="#sec-2-4-1">Articles</a></li>
+<li><a href="#sec-2-4-2">Projects</a></li>
+</ul>
+</li>
+<li><a href="#sec-2-5">Building From Sources</a></li>
+<li><a href="#sec-2-6">License</a></li>
+</ul>
+</li>
+<li><a href="#sec-3">Compiler</a>
+<ul>
+<li><a href="#sec-3-1">Compilation</a>
+<ul>
+<li><a href="#sec-3-1-1">Modules</a></li>
+<li><a href="#sec-3-1-2">Macros</a></li>
+<li><a href="#sec-3-1-3">let-&gt;fn</a></li>
+<li><a href="#sec-3-1-4">do-&gt;fn</a></li>
+<li><a href="#sec-3-1-5">fn-&gt;lift</a></li>
+<li><a href="#sec-3-1-6">Symbol Conversion</a></li>
+<li><a href="#sec-3-1-7">Remove Assertions</a></li>
+<li><a href="#sec-3-1-8">Optimizations</a>
+<ul>
+<li><a href="#sec-3-1-8-1">Inline Functions</a></li>
+<li><a href="#sec-3-1-8-2">Tree Shaking</a></li>
+<li><a href="#sec-3-1-8-3">Escape Analysis</a>
+<ul>
+<li><a href="#sec-3-1-8-3-1">Function Calls</a></li>
+<li><a href="#sec-3-1-8-3-2">Function Inheritance</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="#sec-3-1-9">Parser</a></li>
+</ul>
+</li>
+<li><a href="#sec-3-2">Code Generation</a>
+<ul>
+<li><a href="#sec-3-2-1">Object Types</a></li>
+<li><a href="#sec-3-2-2">Special Forms</a></li>
+<li><a href="#sec-3-2-3">Functions</a></li>
+<li><a href="#sec-3-2-4">Program</a></li>
+</ul>
+</li>
+<li><a href="#sec-3-3">Main</a>
+<ul>
+<li><a href="#sec-3-3-1">Options</a></li>
+<li><a href="#sec-3-3-2">Compile to C++</a></li>
+<li><a href="#sec-3-3-3">Compile to Binary</a></li>
+<li><a href="#sec-3-3-4">Build Solution</a></li>
+<li><a href="#sec-3-3-5">Compiler Main</a></li>
+</ul>
+</li>
+<li><a href="#sec-3-4">I/O</a></li>
+</ul>
+</li>
+<li><a href="#sec-4">Runtime</a>
+<ul>
+<li><a href="#sec-4-1">Object System</a>
+<ul>
+<li><a href="#sec-4-1-1">Base</a></li>
+<li><a href="#sec-4-1-2">Objects</a>
+<ul>
+<li><a href="#sec-4-1-2-1">Boolean</a></li>
+<li><a href="#sec-4-1-2-2">Pointer / Value</a></li>
+<li><a href="#sec-4-1-2-3">Number</a></li>
+<li><a href="#sec-4-1-2-4">Sequence</a></li>
+<li><a href="#sec-4-1-2-5">Lazy Sequence</a></li>
+<li><a href="#sec-4-1-2-6">Array Sequence</a></li>
+<li><a href="#sec-4-1-2-7">D-List</a></li>
+<li><a href="#sec-4-1-2-8">Keyword</a></li>
+<li><a href="#sec-4-1-2-9">String</a></li>
+<li><a href="#sec-4-1-2-10">Atom</a></li>
+<li><a href="#sec-4-1-2-11">Future</a></li>
+<li><a href="#sec-4-1-2-12">Delay</a></li>
+</ul>
+</li>
+<li><a href="#sec-4-1-3">Interfaces</a>
+<ul>
+<li><a href="#sec-4-1-3-1">Seekable</a></li>
+<li><a href="#sec-4-1-3-2">Lambda</a></li>
+<li><a href="#sec-4-1-3-3">Deref</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="#sec-4-2">Memory Management</a>
+<ul>
+<li><a href="#sec-4-2-1">Pointers</a></li>
+<li><a href="#sec-4-2-2">Allocators</a>
+<ul>
+<li><a href="#sec-4-2-2-1">Pool</a></li>
+<li><a href="#sec-4-2-2-2">LibGC</a></li>
+<li><a href="#sec-4-2-2-3">System</a></li>
+<li><a href="#sec-4-2-2-4">Synchronized</a></li>
+<li><a href="#sec-4-2-2-5">Allocator API</a></li>
+<li><a href="#sec-4-2-2-6">Alloca</a></li>
+</ul>
+</li>
+<li><a href="#sec-4-2-3">Reference Counting</a></li>
+</ul>
+</li>
+<li><a href="#sec-4-3">Numeric Tower</a>
+<ul>
+<li><a href="#sec-4-3-1">Math</a></li>
+<li><a href="#sec-4-3-2">Fixed Point Math</a></li>
+<li><a href="#sec-4-3-3">Matrices</a></li>
+<li><a href="#sec-4-3-4">Literals</a></li>
+</ul>
+</li>
+<li><a href="#sec-4-4">Native Types</a>
+<ul>
+<li><a href="#sec-4-4-1">byte</a></li>
+<li><a href="#sec-4-4-2">int24_ t</a></li>
+<li><a href="#sec-4-4-3">array</a></li>
+<li><a href="#sec-4-4-4">bitset</a></li>
+<li><a href="#sec-4-4-5">mutex</a></li>
+</ul>
+</li>
+<li><a href="#sec-4-5">Initialization</a>
+<ul>
+<li><a href="#sec-4-5-1">Detect Hardware</a></li>
+<li><a href="#sec-4-5-2">Import libraries</a></li>
+<li><a href="#sec-4-5-3">Initialize Hardware</a></li>
+<li><a href="#sec-4-5-4">Program Run</a></li>
+</ul>
+</li>
+<li><a href="#sec-4-6">Configuration</a></li>
+<li><a href="#sec-4-7">Accessing C,C++ Libraries</a></li>
+</ul>
+</li>
+<li><a href="#sec-5">Core</a>
+<ul>
+<li><a href="#sec-5-1">Logic</a>
+<ul>
+<li><a href="#sec-5-1-1">true?</a></li>
+<li><a href="#sec-5-1-2">false?</a></li>
+<li><a href="#sec-5-1-3">nil?</a></li>
+<li><a href="#sec-5-1-4">not</a></li>
+<li><a href="#sec-5-1-5">=</a></li>
+<li><a href="#sec-5-1-6">not=</a></li>
+<li><a href="#sec-5-1-7">identical?</a></li>
+<li><a href="#sec-5-1-8">&lt;</a></li>
+<li><a href="#sec-5-1-9">&gt;</a></li>
+<li><a href="#sec-5-1-10">&gt;=</a></li>
+<li><a href="#sec-5-1-11">&lt;=</a></li>
+<li><a href="#sec-5-1-12">and</a></li>
+<li><a href="#sec-5-1-13">or</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-2">Flow</a>
+<ul>
+<li><a href="#sec-5-2-1">if</a></li>
+<li><a href="#sec-5-2-2">when</a></li>
+<li><a href="#sec-5-2-3">cond</a></li>
+<li><a href="#sec-5-2-4">while</a></li>
+<li><a href="#sec-5-2-5">while-let</a></li>
+<li><a href="#sec-5-2-6">forever</a></li>
+<li><a href="#sec-5-2-7">if-let</a></li>
+<li><a href="#sec-5-2-8">when-let</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-3">Iteration</a>
+<ul>
+<li><a href="#sec-5-3-1">doseq</a></li>
+<li><a href="#sec-5-3-2">dotimes</a></li>
+<li><a href="#sec-5-3-3">for</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-4">Sequential</a>
+<ul>
+<li><a href="#sec-5-4-1">list</a></li>
+<li><a href="#sec-5-4-2">list?</a></li>
+<li><a href="#sec-5-4-3">seqable?</a></li>
+<li><a href="#sec-5-4-4">cons</a></li>
+<li><a href="#sec-5-4-5">first</a></li>
+<li><a href="#sec-5-4-6">second</a></li>
+<li><a href="#sec-5-4-7">rest</a></li>
+<li><a href="#sec-5-4-8">nth</a></li>
+<li><a href="#sec-5-4-9">nthrest</a></li>
+<li><a href="#sec-5-4-10">count</a></li>
+<li><a href="#sec-5-4-11">lazy-seq</a></li>
+<li><a href="#sec-5-4-12">map</a></li>
+<li><a href="#sec-5-4-13">reduce</a></li>
+<li><a href="#sec-5-4-14">range</a></li>
+<li><a href="#sec-5-4-15">take</a></li>
+<li><a href="#sec-5-4-16">take-while</a></li>
+<li><a href="#sec-5-4-17">drop</a></li>
+<li><a href="#sec-5-4-18">drop-while</a></li>
+<li><a href="#sec-5-4-19">concat</a></li>
+<li><a href="#sec-5-4-20">apply</a></li>
+<li><a href="#sec-5-4-21">conj</a></li>
+<li><a href="#sec-5-4-22">reverse</a></li>
+<li><a href="#sec-5-4-23">filter</a></li>
+<li><a href="#sec-5-4-24">repeatedly</a></li>
+<li><a href="#sec-5-4-25">partition</a></li>
+<li><a href="#sec-5-4-26">every?</a></li>
+<li><a href="#sec-5-4-27">interleave</a></li>
+<li><a href="#sec-5-4-28">flatten</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-5">Math</a>
+<ul>
+<li><a href="#sec-5-5-1">zero?</a></li>
+<li><a href="#sec-5-5-2">pos?</a></li>
+<li><a href="#sec-5-5-3">neg?</a></li>
+<li><a href="#sec-5-5-4">+</a></li>
+<li><a href="#sec-5-5-5">-</a></li>
+<li><a href="#sec-5-5-6">*</a></li>
+<li><a href="#sec-5-5-7">/</a></li>
+<li><a href="#sec-5-5-8">inc</a></li>
+<li><a href="#sec-5-5-9">dec</a></li>
+<li><a href="#sec-5-5-10">min / max</a></li>
+<li><a href="#sec-5-5-11">rem</a></li>
+<li><a href="#sec-5-5-12">mod</a></li>
+<li><a href="#sec-5-5-13">floor</a></li>
+<li><a href="#sec-5-5-14">interp</a></li>
+<li><a href="#sec-5-5-15">clip</a></li>
+<li><a href="#sec-5-5-16">abs</a></li>
+<li><a href="#sec-5-5-17">bit-and</a></li>
+<li><a href="#sec-5-5-18">bit-not</a></li>
+<li><a href="#sec-5-5-19">bit-or</a></li>
+<li><a href="#sec-5-5-20">bit-xor</a></li>
+<li><a href="#sec-5-5-21">bit-shift-left</a></li>
+<li><a href="#sec-5-5-22">bit-shift-right</a></li>
+<li><a href="#sec-5-5-23">bit-extract</a></li>
+<li><a href="#sec-5-5-24">bit-override</a></li>
+<li><a href="#sec-5-5-25">encode/decode-int16</a></li>
+<li><a href="#sec-5-5-26">encode/decode-float</a></li>
+<li><a href="#sec-5-5-27">sqrt</a></li>
+<li><a href="#sec-5-5-28">pow</a></li>
+<li><a href="#sec-5-5-29">cos</a></li>
+<li><a href="#sec-5-5-30">sin</a></li>
+<li><a href="#sec-5-5-31">asin</a></li>
+<li><a href="#sec-5-5-32">atan2</a></li>
+<li><a href="#sec-5-5-33">log / log10</a></li>
+<li><a href="#sec-5-5-34">to-degrees/radians</a></li>
+<li><a href="#sec-5-5-35">rand</a></li>
+<li><a href="#sec-5-5-36">rand-int</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-6">Matrices</a>
+<ul>
+<li><a href="#sec-5-6-1">row-count</a></li>
+<li><a href="#sec-5-6-2">column-count</a></li>
+<li><a href="#sec-5-6-3">zeros</a></li>
+<li><a href="#sec-5-6-4">ones</a></li>
+<li><a href="#sec-5-6-5">full</a></li>
+<li><a href="#sec-5-6-6">eye</a></li>
+<li><a href="#sec-5-6-7">add</a></li>
+<li><a href="#sec-5-6-8">sub</a></li>
+<li><a href="#sec-5-6-9">mul</a></li>
+<li><a href="#sec-5-6-10">mmul</a></li>
+<li><a href="#sec-5-6-11">equals</a></li>
+<li><a href="#sec-5-6-12">normalise</a></li>
+<li><a href="#sec-5-6-13">norm</a></li>
+<li><a href="#sec-5-6-14">mset!</a></li>
+<li><a href="#sec-5-6-15">mget</a></li>
+<li><a href="#sec-5-6-16">cout</a></li>
+<li><a href="#sec-5-6-17">seq</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-7">Timing</a>
+<ul>
+<li><a href="#sec-5-7-1">millis</a></li>
+<li><a href="#sec-5-7-2">micros</a></li>
+<li><a href="#sec-5-7-3">sleep</a></li>
+<li><a href="#sec-5-7-4">sleep-micros</a></li>
+<li><a href="#sec-5-7-5">elapsed-micros</a></li>
+<li><a href="#sec-5-7-6">benchmark</a></li>
+<li><a href="#sec-5-7-7">fn-throttler</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-8">String</a>
+<ul>
+<li><a href="#sec-5-8-1">string?</a></li>
+<li><a href="#sec-5-8-2">ston</a></li>
+<li><a href="#sec-5-8-3">ntos</a></li>
+<li><a href="#sec-5-8-4">str-tok</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-9">Functions</a>
+<ul>
+<li><a href="#sec-5-9-1">fn</a></li>
+<li><a href="#sec-5-9-2">defnative</a></li>
+<li><a href="#sec-5-9-3">-&gt;</a></li>
+<li><a href="#sec-5-9-4">-&gt;&gt;</a></li>
+<li><a href="#sec-5-9-5">doto</a></li>
+<li><a href="#sec-5-9-6">comment</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-10">I/O</a>
+<ul>
+<li><a href="#sec-5-10-1">command-line-args</a></li>
+<li><a href="#sec-5-10-2">print</a></li>
+<li><a href="#sec-5-10-3">println</a></li>
+<li><a href="#sec-5-10-4">get-char</a></li>
+<li><a href="#sec-5-10-5">read-line</a></li>
+<li><a href="#sec-5-10-6">slurp</a></li>
+<li><a href="#sec-5-10-7">sh</a></li>
+<li><a href="#sec-5-10-8">lock-memory</a></li>
+<li><a href="#sec-5-10-9">pr-object-sizes</a></li>
+<li><a href="#sec-5-10-10">memory-pool-free-space</a></li>
+<li><a href="#sec-5-10-11">system-exit</a></li>
+<li><a href="#sec-5-10-12">system-abort</a></li>
+<li><a href="#sec-5-10-13">system-halt</a></li>
+<li><a href="#sec-5-10-14">file</a></li>
+<li><a href="#sec-5-10-15">multicast-socket</a></li>
+<li><a href="#sec-5-10-16">serial-port</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-11">Control</a>
+<ul>
+<li><a href="#sec-5-11-1">State Machines</a></li>
+<li><a href="#sec-5-11-2">PID Control</a></li>
+<li><a href="#sec-5-11-3">Moving Average Filter</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-12">Arduino</a>
+<ul>
+<li><a href="#sec-5-12-1">pin-mode</a></li>
+<li><a href="#sec-5-12-2">digital-write</a></li>
+<li><a href="#sec-5-12-3">digital-read</a></li>
+<li><a href="#sec-5-12-4">analog-write</a></li>
+<li><a href="#sec-5-12-5">analog-read</a></li>
+<li><a href="#sec-5-12-6">analog-write-resolution</a></li>
+<li><a href="#sec-5-12-7">analog-read-resolution</a></li>
+<li><a href="#sec-5-12-8">bounce</a></li>
+<li><a href="#sec-5-12-9">random</a></li>
+<li><a href="#sec-5-12-10">tone/noTone</a></li>
+<li><a href="#sec-5-12-11">attach-interrupt</a></li>
+<li><a href="#sec-5-12-12">no-interrupt</a></li>
+<li><a href="#sec-5-12-13">detach-interrupt</a></li>
+<li><a href="#sec-5-12-14">SPI</a>
+<ul>
+<li><a href="#sec-5-12-14-1">Initialization</a></li>
+<li><a href="#sec-5-12-14-2">Settings</a></li>
+<li><a href="#sec-5-12-14-3">Transaction</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-12-15">Wire</a></li>
+<li><a href="#sec-5-12-16">Watchdog Timer</a>
+<ul>
+<li><a href="#sec-5-12-16-1">AVR</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-12-17">ESP32</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-13">Testing</a>
+<ul>
+<li><a href="#sec-5-13-1">assert</a></li>
+<li><a href="#sec-5-13-2">deftest</a></li>
+</ul>
+</li>
+<li><a href="#sec-5-14">Compiler</a>
+<ul>
+<li><a href="#sec-5-14-1">configure-runtime!</a></li>
+<li><a href="#sec-5-14-2">configure-ferret!</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="#sec-6">Testing</a>
+<ul>
+<li><a href="#sec-6-1">Unit Testing</a></li>
+<li><a href="#sec-6-2">Continuous Integration</a></li>
+</ul>
+</li>
+<li><a href="#sec-7">Roadmap</a>
+<ul>
+<li><a href="#sec-7-1">Compiler</a></li>
+<li><a href="#sec-7-2">Data Structures</a></li>
+<li><a href="#sec-7-3">Libraries</a></li>
+<li><a href="#sec-7-4">Issues</a></li>
+<li><a href="#sec-7-5">Hardware</a></li>
+<li><a href="#sec-7-6">The Rearview</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</div>
+
+<div id="outline-container-sec-1" class="outline-2">
+<h2 id="sec-1">Getting Started</h2>
+<div class="outline-text-2" id="text-1">
+</div><div id="outline-container-sec-1-1" class="outline-3">
+<h3 id="sec-1-1">What Is Ferret</h3>
+<div class="outline-text-3" id="text-1-1">
+<p>
+Ferret is a free software lisp implementation designed to be used in
+real time embedded control systems. Ferret lisp compiles down to self
+contained <b>C++11</b>. Generated code is portable between any Operating
+System and/or Microcontroller that supports a <b>C++11</b> compliant
+compiler. It has been verified to run on architectures ranging from
+embedded systems with as little as <b>2KB of RAM</b> to general purpose
+computers running Linux/Mac OS X/Windows.
+</p>
+
+<ul class="org-ul">
+<li>General Purpose Computers
+<ul class="org-ul">
+<li>Clang on Mac OS X
+</li>
+<li>GCC &amp; Clang on Linux
+</li>
+</ul>
+</li>
+<li>Microcontrollers
+<ul class="org-ul">
+<li>Arduino 
+<ul class="org-ul">
+<li>Uno / Atmega328
+</li>
+<li>Due / AT91SAM3X8E
+</li>
+<li>101 / Intel Curie
+</li>
+</ul>
+</li>
+<li>Teensy
+<ul class="org-ul">
+<li>2.0 / 16 MHz AVR
+</li>
+<li>3.2 / Cortex-M4
+</li>
+<li>3.6 / Cortex-M4F
+</li>
+</ul>
+</li>
+<li>SparkFun SAMD21 Mini / ATSAMD21G18 - ARM Cortex-M0+
+</li>
+<li>NodeMcu - ESP8266
+</li>
+</ul>
+</li>
+<li><a href="#sec-2-2">Hardware / Operating System Support</a>
+</li>
+</ul>
+</div>
+</div>
+
+<div id="outline-container-sec-1-2" class="outline-3">
+<h3 id="sec-1-2">Features</h3>
+<div class="outline-text-3" id="text-1-2">
+<ul class="org-ul">
+<li>Tailored for Real Time Control Applications. (Deterministic Execution.)
+</li>
+<li>Immutable Data Structures
+</li>
+<li>Functional
+</li>
+<li>Macros
+</li>
+<li>Easy FFI (Inline C,C++. See <a href="#sec-4-7">Accessing C,C++ Libraries</a>)
+</li>
+<li>Easily Embeddable (i.e Ferret fns are just C++ functors.)
+</li>
+<li>Memory Pooling (Ability to <b>run without heap memory</b>. See <a href="#sec-4-2">Memory Management</a>)
+</li>
+<li>Destructuring
+</li>
+<li>Module System
+</li>
+</ul>
+</div>
+</div>
+
+<div id="outline-container-sec-1-3" class="outline-3">
+<h3 id="sec-1-3">Download</h3>
+<div class="outline-text-3" id="text-1-3">
+<p>
+Ferret is available as prebuilt and source code distributions. See
+<a href="#sec-2-5">Building From Sources</a> for links to source distribution.
+</p>
+
+<img src="https://badge.fury.io/gh/nakkaya%2Fferret.svg" style="float: left; padding-right: 1cm;">
+
+<a href="https://travis-ci.org/nakkaya/ferret/builds">
+  <img src="https://travis-ci.org/nakkaya/ferret.svg?branch=master" style="margin-left: 0;">
+</a>
+
+<p>
+Platform independent builds (requires JVM),
+</p>
+
+<ul class="org-ul">
+<li><a href="https://ferret-lang.org/builds/ferret.jar">Standalone Jar</a>
+</li>
+<li><a href="https://ferret-lang.org/builds/ferret">Executable</a> (Requires Bash)
+</li>
+</ul>
+
+<p>
+Supported package managers,
+</p>
+
+<ul class="org-ul">
+<li>Debian/Ubuntu
+</li>
+</ul>
+
+<div class="org-src-container">
+
+<pre class="src src-sh"><span style="color: #66cc00; font-weight: bold;">echo</span> <span style="color: #990000; font-style: italic;">"deb [trusted=yes]\</span>
+<span style="color: #990000; font-style: italic;"> https://ferret-lang.org/debian-repo ferret-lisp main"</span> &gt;&gt; /etc/apt/sources.list
+apt-get update
+apt-get install ferret-lisp
+</pre>
+</div>
+
+<ul class="org-ul">
+<li>Clojars - <a href="https://clojars.org/ferret">https://clojars.org/ferret</a>
+</li>
+</ul>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">[ferret <span style="color: #990000; font-style: italic;">"0.4.0-171a575"</span>]
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-1-4" class="outline-3">
+<h3 id="sec-1-4">A glimpse of Ferret</h3>
+<div class="outline-text-3" id="text-1-4">
+<p>
+On any system, we can just compile a program directly into an
+executable. Here's a program that sums the first 5 positive numbers.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure"><span style="color: #008787; font-weight: bold; font-style: italic;">;;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">lazy-sum.clj</span>
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">positive-numbers</span>
+  ([]
+   (positive-numbers 1))
+  ([n]
+   (<span style="color: #66cc00; font-weight: bold;">cons</span> n (<span style="color: #66cc00; font-weight: bold;">lazy-seq</span> (positive-numbers (<span style="color: #66cc00; font-weight: bold;">inc</span> n))))))
+
+(<span style="color: #66cc00; font-weight: bold;">println</span> (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (positive-numbers)
+              (<span style="color: #66cc00; font-weight: bold;">take</span> 5)
+              (<span style="color: #66cc00; font-weight: bold;">apply</span> +)))
+</pre>
+</div>
+
+<p>
+We can compile this program using <b>ferret</b>, creating an executable named
+<b>lazy-sum</b>.
+</p>
+
+<pre class="example">
+$ ./ferret -i lazy-sum.clj
+$ g++ -std=c++11 -pthread lazy-sum.cpp -o lazy-sum
+$ ./lazy-sum
+15
+</pre>
+
+<p>
+Output will be placed in a a file called <b>lazy-sum.cpp</b>. When <b>-c</b>
+flag is used ferret will call <b>g++</b> or if set <b>CXX</b> environment
+variable on the resulting <b>cpp</b> file.
+</p>
+
+<pre class="example">
+$ ./ferret -i lazy-sum.clj -c
+$ ./lazy-sum
+15
+</pre>
+
+<p>
+Following shows a blink example for Arduino. (See section <a href="#sec-2-2-1">Arduino Boards</a> for more info on how to use Ferret lisp on Arduino boards.) 
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure"><span style="color: #008787; font-weight: bold; font-style: italic;">;;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">blink.clj</span>
+(<span style="color: #66cc00; font-weight: bold;">require</span> '[ferret.arduino <span style="color: #66cc00; font-weight: bold;">:as</span> gpio])
+
+(gpio/pin-mode 13 <span style="color: #66cc00; font-weight: bold;">:output</span>)
+
+(forever
+ (gpio/digital-write 13 1)
+ (sleep 500)
+ (gpio/digital-write 13 0)
+ (sleep 500))
+</pre>
+</div>
+
+<pre class="example">
+$ ./ferret -i blink.clj -o blink/blink.ino
+</pre>
+
+<p>
+Then upload as usual. Following is another example, showing the usage
+of <a href="#sec-4-2">Memory Pooling</a>. Program will blink two LEDs simultaneously at
+different frequencies (Yellow LED at 5 hz Blue LED at 20 hz). It uses
+a memory pool of 512 bytes allocated at compile time instead of
+calling malloc/free at runtime.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(configure-runtime! FERRET_MEMORY_POOL_SIZE 512
+                    FERRET_MEMORY_POOL_PAGE_TYPE byte)
+
+(<span style="color: #66cc00; font-weight: bold;">require</span> '[ferret.arduino <span style="color: #66cc00; font-weight: bold;">:as</span> gpio])
+
+(<span style="color: #ff5f00; font-weight: bold;">def</span> <span style="color: #d7af00; font-weight: bold;">yellow-led</span> 13)
+(<span style="color: #ff5f00; font-weight: bold;">def</span> <span style="color: #d7af00; font-weight: bold;">blue-led</span>   12)
+
+(gpio/pin-mode yellow-led <span style="color: #66cc00; font-weight: bold;">:output</span>)
+(gpio/pin-mode blue-led   <span style="color: #66cc00; font-weight: bold;">:output</span>)
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">make-led-toggler</span> [pin]
+  (<span style="color: #66cc00; font-weight: bold;">fn</span> []
+    (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (gpio/digital-read pin)
+         (<span style="color: #66cc00; font-weight: bold;">bit-xor</span> 1)
+         (gpio/digital-write pin))))
+
+(<span style="color: #ff5f00; font-weight: bold;">def</span> <span style="color: #d7af00; font-weight: bold;">job-one</span>
+  (fn-throttler (make-led-toggler yellow-led) 5 <span style="color: #66cc00; font-weight: bold;">:second</span> <span style="color: #66cc00; font-weight: bold;">:non-blocking</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">def</span> <span style="color: #d7af00; font-weight: bold;">job-two</span>
+  (fn-throttler (make-led-toggler blue-led)  20 <span style="color: #66cc00; font-weight: bold;">:second</span> <span style="color: #66cc00; font-weight: bold;">:non-blocking</span>))
+
+(forever
+ (job-one)
+ (job-two))
+</pre>
+</div>
+
+<pre class="example">
+$ ./ferret -i ferret-multi-led.clj -o ferret-multi-led/ferret-multi-led.ino
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-2" class="outline-2">
+<h2 id="sec-2">Overview</h2>
+<div class="outline-text-2" id="text-2">
+<p>
+Ferret is a functional, lazy language designed to be used in real time
+embedded control systems. It is heavily inspired by Clojure both
+syntactically and semantically.  Functions / Macros that are present
+in both Ferret and Clojure should mimic their Clojure counter
+parts. If they don't it is considered a bug. (or not possible to
+implement with the current implementation.)
+</p>
+
+<p>
+This document is not intended to be a full lisp tutorial. It is a
+specification of the subset of lisp implemented by Ferret, and the
+particular workings of the <a href="#sec-4">Runtime</a> and <a href="#sec-5">Core</a> library. Any getting
+started guide for Clojure should get you upto speed on Ferret.
+</p>
+</div>
+
+<div id="outline-container-sec-2-1" class="outline-3">
+<h3 id="sec-2-1">Documentation Structure</h3>
+<div class="outline-text-3" id="text-2-1">
+<p>
+This is a literate program, inspired by Donald Knuth (Knuth, Donald
+“Literate Programming (1984)” Literate Programming CSLI, p99). It is
+intended to be read like a novel from cover to cover. The ideas are
+expressed clearly but they are grounded in the actual source code.
+</p>
+
+<p>
+The compiler and the C++ runtime needed is split into three sections.
+</p>
+
+<ul class="org-ul">
+<li><a href="#sec-3">Compiler</a>
+</li>
+<li><a href="#sec-4">Runtime</a>
+</li>
+<li><a href="#sec-5">Core</a>
+</li>
+</ul>
+
+<p>
+<a href="#sec-3">Compiler</a> section contains the actual compiler written in Clojure. It
+takes the Ferret code and converts it to a Intermediate
+representation by taking the Ferret form and running it <a href="#sec-3-1">through some
+transformations</a>. This IR is then run through <a href="#sec-3-2">Code Generation</a> module to
+create C++ code. <a href="#sec-4">Runtime</a> contains the C++ runtime needed to support
+Ferret such as <a href="#sec-4-1">Object System</a>, <i>Memory Pooling</i>, <a href="#sec-4-2-3">Garbage Collection</a>. It
+is written in a mixture of C++ and Ferret DSL. <a href="#sec-5">Core</a> is the standard
+library of Ferret, provides a ton of general-purpose functionality for
+writing robust, maintainable embedded applications.
+</p>
+</div>
+</div>
+
+<div id="outline-container-sec-2-2" class="outline-3">
+<h3 id="sec-2-2">Hardware / Operating System Support</h3>
+<div class="outline-text-3" id="text-2-2">
+<p>
+Ferret does not depend on any external dependencies (Including the C++
+Standard Library). Unit tests are run on Mac OS X and Linux, any
+operating system with a C++11 compiler is supported. When running on a
+microcontroller ferret will check if it is a supported platform during
+compile time and enable hardware specific features. (Currently only
+UART is hardware specific.) If running on an unknown hardware it
+will run in <b>safe mode</b> (UART disabled.). Everything else is supported
+in safe mode. Like operating system support any embedded system with a
+C++11 compiler is supported. See <a href="#sec-1-1">What Is Ferret</a> for a list of
+currently supported microcontrollers.
+</p>
+</div>
+
+<div id="outline-container-sec-2-2-1" class="outline-4">
+<h4 id="sec-2-2-1">Arduino Boards</h4>
+<div class="outline-text-4" id="text-2-2-1">
+<p>
+Ferret standard library has built in support for Arduino library. <b>Any
+board</b> that Arduino IDE supports should work with Ferret lisp. 
+</p>
+
+<p>
+<b>Post Arduino 1.5.0</b>, Ferret compiler can upload directly to a Arduino
+board by adding the following build command to the top of the file,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(configure-ferret! <span style="color: #66cc00; font-weight: bold;">:command</span> <span style="color: #990000; font-style: italic;">"~/apps/arduino-1.8.0/arduino \\</span>
+<span style="color: #990000; font-style: italic;">                               --board arduino:sam:arduino_due_x_dbg \\</span>
+<span style="color: #990000; font-style: italic;">                               --port /dev/ttyACM0 \\</span>
+<span style="color: #990000; font-style: italic;">                               --upload ./blink.cpp"</span>)
+</pre>
+</div>
+
+<p>
+When <b>-c</b> option is passed Ferret will execute the above command and
+upload the solution to the board. (See <a href="https://github.com/arduino/Arduino/blob/master/build/shared/manpage.adoc">ARDUINO(1) Manual Page</a> for
+details.)
+</p>
+
+<pre class="example">
+$ ./ferret -i blink.clj -c
+</pre>
+
+<p>
+Sample Makefile for automating compilation and upload on an Arduino,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-makefile"><span style="font-weight: bold; font-style: italic;">FERRET</span>  = ferret
+<span style="font-weight: bold; font-style: italic;">INPUT</span>   = core.clj
+<span style="font-weight: bold; font-style: italic;">OUTPUT</span>  = core.ino
+<span style="font-weight: bold; font-style: italic;">ARDUINO</span> = ~/arduino-1.8.5/arduino
+<span style="font-weight: bold; font-style: italic;">BOARD</span>   = arduino:sam:arduino_due_x_dbg
+<span style="font-weight: bold; font-style: italic;">PORT</span>    = /dev/ttyACM0
+<span style="font-weight: bold; font-style: italic;">RM</span>      = rm -f
+
+<span style="color: #d7af00; font-weight: bold;">.PHONY</span>: verify upload clean
+
+<span style="color: #d7af00; font-weight: bold;">default</span>: verify
+
+<span style="color: #d7af00; font-weight: bold;">core</span>: core.clj
+        $(<span style="font-weight: bold; font-style: italic;">FERRET</span>) -o $(<span style="font-weight: bold; font-style: italic;">OUTPUT</span>)
+
+<span style="color: #d7af00; font-weight: bold;">verify</span>: core
+        $(<span style="font-weight: bold; font-style: italic;">ARDUINO</span>) --board $(<span style="font-weight: bold; font-style: italic;">BOARD</span>) --verify $(<span style="font-weight: bold; font-style: italic;">OUTPUT</span>)
+
+<span style="color: #d7af00; font-weight: bold;">upload</span>: core
+        $(<span style="font-weight: bold; font-style: italic;">ARDUINO</span>) --board $(<span style="font-weight: bold; font-style: italic;">BOARD</span>) --port $(<span style="font-weight: bold; font-style: italic;">PORT</span>) --upload $(<span style="font-weight: bold; font-style: italic;">OUTPUT</span>)
+
+<span style="color: #d7af00; font-weight: bold;">clean</span>:
+        $(<span style="font-weight: bold; font-style: italic;">RM</span>) $(<span style="font-weight: bold; font-style: italic;">OUTPUT</span>)
+</pre>
+</div>
+
+<p>
+<b>Pre Arduino 1.5.0</b>, recommended way is to go to preferences and set
+Arduino IDE to use an External Editor. This way when Ferret recompiles
+the sketch changes will be automatically picked up by the IDE ready to
+be uploaded. To automatically rename the <b>cpp</b> file to <b>ino</b> or <b>pde</b>
+use the following option,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(configure-ferret! <span style="color: #66cc00; font-weight: bold;">:command</span> <span style="color: #990000; font-style: italic;">"mv blink.cpp blink.ino"</span>)
+</pre>
+</div>
+
+<p>
+Then compile with,
+</p>
+
+<pre class="example">
+$ ./ferret -i blink.clj -c
+</pre>
+
+<p>
+Result will be <b>blink.ino</b> ready to be uploaded. Any changes to the
+<b>clj</b> file should be picked up by the IDE.
+</p>
+</div>
+</div>
+
+<div id="outline-container-sec-2-2-2" class="outline-4">
+<h4 id="sec-2-2-2">Yocto</h4>
+<div class="outline-text-4" id="text-2-2-2">
+<p>
+Install <a href="https://wiki.yoctoproject.org/wiki/Building_your_own_recipes_from_first_principles">Yocto</a> and create a package for your application. A sample
+recipe for a simple Ferret application is given below.
+</p>
+
+<pre class="example">
+recipes-example/
+└── core
+    ├── core-0.1
+    │   └── core.clj
+    └── core_0.1.bb
+</pre>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure"><span style="color: #008787; font-weight: bold; font-style: italic;">;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">core.clj</span>
+(<span style="color: #66cc00; font-weight: bold;">println</span> <span style="color: #990000; font-style: italic;">"Hello World!"</span>)
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-fundamental"># core_0.1.bb
+SUMMARY = <span style="color: #990000; font-style: italic;">"Simple Ferret application"</span>
+SECTION = <span style="color: #990000; font-style: italic;">"examples"</span>
+LICENSE = <span style="color: #990000; font-style: italic;">"MIT"</span>
+LIC_FILES_CHKSUM = <span style="color: #990000; font-style: italic;">"file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"</span>
+
+SRC_URI = <span style="color: #990000; font-style: italic;">"file://core.cpp"</span>
+
+S = <span style="color: #990000; font-style: italic;">"${WORKDIR}"</span>
+
+do_compile() {
+         ferret -i ./core.clj
+         ${CXX} -std=c++11 core.cpp -o core
+}
+
+do_install() {
+         install -d ${D}${bindir}
+         install -m 0755 core ${D}${bindir}
+}
+</pre>
+</div>
+
+<p>
+Finally add the application to your <code>layer.conf</code>.
+</p>
+
+<pre class="example">
+IMAGE_INSTALL_append = " core"
+</pre>
+</div>
+</div>
+
+<div id="outline-container-sec-2-2-3" class="outline-4">
+<h4 id="sec-2-2-3">Raspberry Pi</h4>
+<div class="outline-text-4" id="text-2-2-3">
+<p>
+Clone required layers,
+</p>
+
+<pre class="example">
+git clone -b jethro git://git.yoctoproject.org/meta-raspberrypi
+</pre>
+
+<p>
+Add <code>meta-raspberrypi</code> to <code>BBLAYERS</code> in <code>build/conf/bblayers.conf</code>,
+and and Select your machine type in <code>build/conf/local.conf</code>. See
+<a href="http://meta-raspberrypi.readthedocs.io/en/latest/layer-contents.html#supported-machines">Supported Machines</a> for <code>MACHINE</code> type. Build the image,
+</p>
+
+<pre class="example">
+bitbake rpi-basic-image
+</pre>
+
+<p>
+Write the image,
+</p>
+
+<pre class="example">
+dd if=tmp/deploy/images/raspberrypi2/rpi-basic-image-raspberrypi2.rpi-sdimg of=/dev/mmcblk0
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-2-3" class="outline-3">
+<h3 id="sec-2-3">Support</h3>
+<div class="outline-text-3" id="text-2-3">
+<ul class="org-ul">
+<li><a href="https://groups.google.com/forum/#!forum/ferret-lang">ferret-lang</a> - Mailing List
+</li>
+</ul>
+</div>
+</div>
+
+<div id="outline-container-sec-2-4" class="outline-3">
+<h3 id="sec-2-4">Further Reading</h3>
+<div class="outline-text-3" id="text-2-4">
+</div><div id="outline-container-sec-2-4-1" class="outline-4">
+<h4 id="sec-2-4-1">Articles</h4>
+<div class="outline-text-4" id="text-2-4-1">
+<ul class="org-ul">
+<li><a href="https://nakkaya.com/2017/06/24/ferret-lisp-ffi-notes/">Ferret Lisp FFI Notes</a>
+</li>
+<li><a href="https://news.ycombinator.com/item?id=14951116">Hacker News Thread</a> (2017)
+</li>
+<li><a href="https://news.ycombinator.com/item?id=17644580">Hacker News Thread</a> (2018)
+</li>
+</ul>
+</div>
+</div>
+
+<div id="outline-container-sec-2-4-2" class="outline-4">
+<h4 id="sec-2-4-2">Projects</h4>
+<div class="outline-text-4" id="text-2-4-2">
+<ul class="org-ul">
+<li><a href="https://nakkaya.com/2017/02/15/bare-metal-lisp-rc-control-using-ferret/">Bare Metal Lisp - RC Control using Ferret</a>
+</li>
+<li><a href="http://nakkaya.com/2016/06/10/ferret-a-hard-real-time-clojure-for-lisp-machines/">Ferret - A Hard Real-Time Clojure for Lisp Machines</a> -
+Implementation of a line following robot in Ferret.
+</li>
+</ul>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-2-5" class="outline-3">
+<h3 id="sec-2-5">Building From Sources</h3>
+<div class="outline-text-3" id="text-2-5">
+<p>
+All source code for the project is kept in a single <code>org-mode</code> file
+named <code>ferret.org</code>. <code>emacs</code> is used to extract the sources and
+documentation.
+</p>
+
+<img src="https://img.shields.io/github/last-commit/nakkaya/ferret.svg" style="float: left; padding-right: 0.5cm;">
+<img src="https://img.shields.io/github/issues/nakkaya/ferret.svg" style="margin-left: 0;">
+
+<p>
+The latest sources are available at,
+</p>
+
+<ul class="org-ul">
+<li><a href="https://github.com/nakkaya/ferret">Github</a>
+</li>
+</ul>
+
+<p>
+Dependencies,
+</p>
+
+<ul class="org-ul">
+<li>make
+</li>
+<li>Java
+</li>
+<li>Emacs (&gt;= 24.5)
+</li>
+<li>Leiningen
+</li>
+</ul>
+
+<p>
+Assuming all of the above is in your path just run,
+</p>
+
+<pre class="example">
+make
+</pre>
+
+<p>
+This will extract the source from <code>ferret.org</code> file to current directory and
+build the <code>jar</code> and <code>executable</code> distributions to <code>bin/</code>
+directory. <code>Makefile</code> assumes it is running on a <code>*NIX</code> based system
+if not, open <code>ferret.org</code> file using <code>emacs</code> and run,
+</p>
+
+<pre class="example">
+M-x org-babel-tangle
+</pre>
+
+<p>
+that will extract the source code then you can threat it as any other
+Clojure/Lein project. Documentation can be built using,
+</p>
+
+<pre class="example">
+make docs
+</pre>
+
+<p>
+Unit tests can be run using,
+</p>
+
+<pre class="example">
+make test
+</pre>
+
+<p>
+A release can be made by running,
+</p>
+
+<pre class="example">
+make docker-release
+</pre>
+
+<p>
+This will compile <code>ferret</code> run unit tests against all supported
+compilers/frameworks and generate a <code>release/</code> folder containing
+deployment files.
+</p>
+</div>
+</div>
+
+<div id="outline-container-sec-2-6" class="outline-3">
+<h3 id="sec-2-6">License</h3>
+<div class="outline-text-3" id="text-2-6">
+<p>
+BSD 2-Clause License
+</p>
+
+<p>
+Copyright (c) 2019, Nurullah Akkaya
+All rights reserved.
+</p>
+
+<p>
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+</p>
+
+<ul class="org-ul">
+<li>Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+</li>
+
+<li>Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+</li>
+</ul>
+
+<p>
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+</p>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3" class="outline-2">
+<h2 id="sec-3">Compiler</h2>
+<div class="outline-text-2" id="text-3">
+<p>
+Ferret has a similar architecture to other modern compilers,
+</p>
+
+
+<div id="fig:compiler_architecture" class="figure">
+<p><img src="./ferret-styles/graphs/compiler_arch.png" alt="compiler_arch.png" />
+</p>
+<p><span class="figure-number">Figure 1:</span> Ferret Compiler Architecture</p>
+</div>
+
+<p>
+First, an input file containing Ferret code is loaded from the
+command line. From there a series of source-to-source transformations
+are performed on the AST to expand macros, perform optimizations, and
+make the code easier to compile to C++. (Optionally these intermediate
+representations (IR) can be printed out in a readable format to aid
+debugging.) The final AST is then output as a .cpp file and the C++
+compiler is invoked to create the final executable or object file.
+</p>
+</div>
+
+<div id="outline-container-sec-3-1" class="outline-3">
+<h3 id="sec-3-1">Compilation</h3>
+<div class="outline-text-3" id="text-3-1">
+<p>
+Ferret (or any other Lisp) has features not provided by C++ such as
+automatic memory management i.e. garbage collection (GC), closures
+etc. Source-to-source transformations are used to add constructs
+required by C++, restructure Ferret forms in preparation to generate
+C++ code. Final intermediate representation can be directly compiled
+to C++. Any Ferret form go through nine transformations before they
+are passed to the code generation phase. Each transformation makes a
+separate pass over the form, this makes the compiler easier to
+maintain.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">compile</span> [form options]
+  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (ferret-runtime options form)
+       (remove-assertions options)
+       (expand-macros)
+       (let-&gt;fn)
+       (do-&gt;fn)
+       (fn-&gt;lift)
+       (fn-&gt;inline options)
+       (escape-analysis)
+       (symbol-conversion)))
+</pre>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-1" class="outline-4">
+<h4 id="sec-3-1-1">Modules</h4>
+<div class="outline-text-4" id="text-3-1-1">
+<p>
+Supported <code>require</code> forms for importing modules,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">require</span> 'package.io)
+
+(<span style="color: #66cc00; font-weight: bold;">require</span> '[package.io <span style="color: #66cc00; font-weight: bold;">:as</span> io])
+
+(<span style="color: #66cc00; font-weight: bold;">require</span> '[package.io <span style="color: #66cc00; font-weight: bold;">:as</span> io]
+         '[package.udp <span style="color: #66cc00; font-weight: bold;">:as</span> udp])
+</pre>
+</div>
+
+<p>
+Helper functions or variables in modules that should not be exposed
+outside the namespace can be defined using the following form,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">def</span> <span style="color: #d7af00; font-weight: bold;">^</span>{<span style="color: #66cc00; font-weight: bold;">:private</span> true}  helper-var <span style="color: #66cc00; font-weight: bold;">:value</span>)
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">^</span>{<span style="color: #66cc00; font-weight: bold;">:private</span> true} helper-fn [] 42)
+</pre>
+</div>
+
+<p>
+If a file named <code>deps.clj</code> is found on the same path as the input
+file. Modules listed in it can be downloaded using <code>--deps</code> CLI
+argument.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure"><span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">deps.clj</span>
+(git <span style="color: #66cc00; font-weight: bold;">:url</span>    <span style="color: #990000; font-style: italic;">"https://github.com/nakkaya/ferret-opencv.git"</span>)
+
+(git <span style="color: #66cc00; font-weight: bold;">:url</span>    <span style="color: #990000; font-style: italic;">"https://github.com/nakkaya/ferret-mosquitto.git"</span>
+     <span style="color: #66cc00; font-weight: bold;">:commit</span> <span style="color: #990000; font-style: italic;">"8c8c0890194a0b98130a3d4d78b71c99b833b12a"</span>)
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">checkout-deps</span> [path]
+  (<span style="color: #ff5f00; font-weight: bold;">when</span> (io/file-exists (<span style="color: #66cc00; font-weight: bold;">str</span> path <span style="color: #990000; font-style: italic;">"/deps.clj"</span>))
+    (<span style="color: #ff5f00; font-weight: bold;">let</span> [deps (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> (read-clojure-file <span style="color: #990000; font-style: italic;">"deps.clj"</span>)
+                   (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> (parser/form? 'git)))
+          deps (<span style="color: #66cc00; font-weight: bold;">map</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ &amp; kvs]] (<span style="color: #66cc00; font-weight: bold;">apply</span> hash-map kvs)) deps)]
+      (<span style="color: #ff5f00; font-weight: bold;">doseq</span> [{url <span style="color: #66cc00; font-weight: bold;">:url</span> commit <span style="color: #66cc00; font-weight: bold;">:commit</span>} deps]
+        (<span style="color: #ff5f00; font-weight: bold;">let</span> [folder (<span style="color: #66cc00; font-weight: bold;">str</span> path (jgit-util/name-from-uri url))]
+          (info <span style="color: #990000; font-style: italic;">"dep =&gt;"</span> url)
+          (<span style="color: #ff5f00; font-weight: bold;">when</span> (io/file-exists folder)
+            (org.apache.commons.io.FileUtils/deleteDirectory
+             (java.io.File. folder)))
+          (<span style="color: #ff5f00; font-weight: bold;">let</span> [repo (jgit/git-clone-full
+                      url (org.apache.commons.io.FilenameUtils/normalize folder))]
+            (jgit/git-checkout (<span style="color: #66cc00; font-weight: bold;">:repo</span> repo)
+                               (<span style="color: #ff5f00; font-weight: bold;">if</span> commit
+                                 commit
+                                 <span style="color: #990000; font-style: italic;">"master"</span>))))))))
+</pre>
+</div>
+
+<p>
+Compiler will look for a file under current working directory called,
+<code>package/io.clj</code> all expression in the that file will be added to the
+front of the current form with symbols renamed from <code>some-fn</code> to
+<code>io/some-function</code>.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">import-modules-select-require</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [norm-require (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                       (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">symbol?</span> f)
+                         [f <span style="color: #66cc00; font-weight: bold;">:as</span> f]
+                         f))]
+    (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> form (parser/form? 'require))
+         (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h v]
+                   (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 2 (<span style="color: #66cc00; font-weight: bold;">count</span> v))
+                     <span style="color: #008787; font-weight: bold; font-style: italic;">;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">require single module</span>
+                     (<span style="color: #66cc00; font-weight: bold;">conj</span> h (norm-require (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> v last last)))
+                     <span style="color: #008787; font-weight: bold; font-style: italic;">;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">require multiple modules</span>
+                     (<span style="color: #66cc00; font-weight: bold;">concat</span> h (<span style="color: #66cc00; font-weight: bold;">map</span> #(norm-require (<span style="color: #66cc00; font-weight: bold;">last</span> %)) (<span style="color: #66cc00; font-weight: bold;">rest</span> v))))) [])
+         (<span style="color: #66cc00; font-weight: bold;">map</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [[mod _ as]] [mod as]))
+         (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h [mod as]]
+                   (<span style="color: #ff5f00; font-weight: bold;">if</span> (h mod)
+                     (<span style="color: #66cc00; font-weight: bold;">assoc</span> h mod (<span style="color: #66cc00; font-weight: bold;">conj</span> (h mod) as))
+                     (<span style="color: #66cc00; font-weight: bold;">assoc</span> h mod [as]))) {}))))
+</pre>
+</div>
+
+<p>
+Extract the list of packages and aliases from the form. Returns a map
+of <code>mod / aliases</code> pairs.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">import-modules-load-modules</span> [package-list options]
+  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> package-list
+       (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h [m aliases]]
+                 (<span style="color: #ff5f00; font-weight: bold;">let</span> [file-name      (<span style="color: #66cc00; font-weight: bold;">str</span> (.replace (<span style="color: #66cc00; font-weight: bold;">str</span> m) <span style="color: #990000; font-style: italic;">"."</span> <span style="color: #990000; font-style: italic;">"/"</span>) <span style="color: #990000; font-style: italic;">".clj"</span>)
+                       mod            (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> (<span style="color: #ff5f00; font-weight: bold;">if</span> (clojure.java.io/resource file-name)
+                                            file-name
+                                            (<span style="color: #66cc00; font-weight: bold;">str</span> (<span style="color: #66cc00; font-weight: bold;">:path</span> options) file-name))
+                                          (read-clojure-file)
+                                          (parser/<span style="color: #66cc00; font-weight: bold;">drop</span> (parser/form? 'configure-runtime!))
+                                          (parser/<span style="color: #66cc00; font-weight: bold;">drop</span> (parser/form? 'configure-ferret!)))
+                       macro-symbols  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> mod (parser/form? 'defmacro))
+                                           (<span style="color: #66cc00; font-weight: bold;">map</span> second)
+                                           (<span style="color: #66cc00; font-weight: bold;">into</span> #{}))
+                       def-symbols    (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> (expand-macros mod) (parser/form? 'def))
+                                           (<span style="color: #66cc00; font-weight: bold;">map</span> second)
+                                           (<span style="color: #66cc00; font-weight: bold;">into</span> #{}))
+                       replace?       (set/<span style="color: #66cc00; font-weight: bold;">union</span> macro-symbols def-symbols)
+                       mod            (parser/transform
+                                       mod
+                                       #(<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">symbol?</span> %)
+                                             (replace? %))
+                                       #(parser/new-symbol m <span style="color: #990000; font-style: italic;">"_"</span> %))]
+                   (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [h v] (<span style="color: #66cc00; font-weight: bold;">conj</span> h v)) h mod)))
+               [])
+       lazy-seq))
+</pre>
+</div>
+
+<p>
+Loads all modules listed in the package list. When a module is loaded
+all its symbols are replaced with its module name except <code>core</code>
+functions. Module names acts as namespaces. Returns a form that the is
+concatenation of all modules listed in form.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">import-modules-convert-alias-to-module</span> [package-list form]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [alias-to-mod (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h [mod aliases]]
+                               (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h v] (<span style="color: #66cc00; font-weight: bold;">assoc</span> h v mod)) h aliases))
+                             {} package-list)]
+    (parser/transform form symbol?
+                      (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                        (<span style="color: #ff5f00; font-weight: bold;">if-let</span> [[_ alias fn] (<span style="color: #66cc00; font-weight: bold;">re-find</span> #<span style="color: #990000; font-style: italic;">"(.*?)/(.*)"</span> (<span style="color: #66cc00; font-weight: bold;">str</span> f))]
+                          (<span style="color: #ff5f00; font-weight: bold;">if-let</span> [mod-sym (alias-to-mod (<span style="color: #66cc00; font-weight: bold;">symbol</span> alias))]
+                            (parser/new-symbol mod-sym <span style="color: #990000; font-style: italic;">"_"</span> fn)
+                            f)
+                          f)))))
+</pre>
+</div>
+
+<p>
+Convert all aliased symbols in the form to their fully qualified
+modules names. So <code>helper-a</code> defined in module <code>util.db</code> becomes
+<code>util_db_helper-a</code>.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">import-modules</span> [form options]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [package-list (import-modules-select-require form)
+        form         (parser/<span style="color: #66cc00; font-weight: bold;">drop</span> form (parser/form? 'require))
+        modules      (import-modules-load-modules package-list options)
+        non-public?  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> modules
+                          (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[private-symbols mod]
+                                    (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> mod
+                                        (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> #(<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">symbol?</span> %)
+                                                           (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> % meta <span style="color: #66cc00; font-weight: bold;">:private</span>)))
+                                        (<span style="color: #66cc00; font-weight: bold;">concat</span> private-symbols))) [])
+                          (<span style="color: #66cc00; font-weight: bold;">into</span> #{}))
+        form         (import-modules-convert-alias-to-module package-list form)
+        violations   (parser/peek form #(non-public? %) #(zip/node (zip/<span style="color: #66cc00; font-weight: bold;">up</span> %)))]
+    (<span style="color: #ff5f00; font-weight: bold;">when</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> violations))
+      (<span style="color: #ff5f00; font-weight: bold;">doseq</span> [v violations]
+        (warn <span style="color: #990000; font-style: italic;">"non-public-access =&gt;"</span> v))
+      (io/exit-failure))
+    (shake-concat modules form)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">import-modules-all</span> [form options]
+  (<span style="color: #ff5f00; font-weight: bold;">loop</span> [f form]
+    (<span style="color: #ff5f00; font-weight: bold;">let</span> [expanded (import-modules f options)]
+      (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">=</span> f expanded)
+        expanded
+        (<span style="color: #ff5f00; font-weight: bold;">recur</span> expanded)))))
+</pre>
+</div>
+
+<p>
+Generates the required runtime for the form by importing the required
+modules and concatenate the required runtime from <a href="#sec-5">Core</a>.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">ferret-runtime</span> [options form]
+  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> form
+           (import-modules-all options)
+           (expand-reader-macros))
+       (shake-concat (read-clojure-file <span style="color: #990000; font-style: italic;">"ferret/core.clj"</span>))
+       <span style="color: #008787; font-weight: bold; font-style: italic;">;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">tag form with the build info</span>
+       (<span style="color: #66cc00; font-weight: bold;">cons</span> `(~'native-define ~(<span style="color: #ff5f00; font-weight: bold;">try</span>
+                                  (<span style="color: #ff5f00; font-weight: bold;">let</span> [version (io/read-file-from-url <span style="color: #990000; font-style: italic;">"build.info"</span>)]
+                                    (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"// ferret-lisp "</span> version))
+                                  (<span style="color: #ff5f00; font-weight: bold;">catch</span> Exception e
+                                    (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"// ferret-lisp"</span>)))))))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-2" class="outline-4">
+<h4 id="sec-3-1-2">Macros</h4>
+<div class="outline-text-4" id="text-3-1-2">
+<p>
+Process some supported reader macros, <code>@</code> and <code>#(some-fn)</code> and convert
+<code>map</code> reader forms to Ferret <code>d-list</code>.  Maps are zero or more
+key/value pairs enclosed in braces: <code>{:a 1 :b 2}</code>.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">expand-reader-macros</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> form
+      (parser/transform
+       (parser/form? 'clojure.core/<span style="color: #66cc00; font-weight: bold;">deref</span>)
+       (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">cons</span> 'deref (<span style="color: #66cc00; font-weight: bold;">rest</span> f))))
+      (parser/transform
+       map?
+       (<span style="color: #66cc00; font-weight: bold;">fn</span> [x]
+         (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">seq</span> x)
+              (<span style="color: #66cc00; font-weight: bold;">reduce</span>
+               (<span style="color: #66cc00; font-weight: bold;">fn</span>[h [k v]]
+                 (<span style="color: #66cc00; font-weight: bold;">conj</span> h k v)) [])
+              (<span style="color: #66cc00; font-weight: bold;">seq</span>)
+              (<span style="color: #66cc00; font-weight: bold;">cons</span> 'fir-new-map))))))
+</pre>
+</div>
+
+<p>
+Prepare form <code>f</code> for macro expansion,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">macro-normalize</span> [f]
+  (parser/transform f
+                    (parser/form? 'let)
+                    (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ bindings &amp; body]]
+                      `(~'let* ~(<span style="color: #66cc00; font-weight: bold;">apply</span> list bindings) ~@body))))
+</pre>
+</div>
+
+<p>
+Macro expansion is done by reading all the macros present in
+<code>src/lib/ferret/core.clj</code> and combining them with user defined macros. They
+are evaluated in a temporary namespace, using <code>parser/transform</code> we iterate
+all the macros used in the code that we are compiling and expand them
+in the temporary namespace then the node is replaced with its expanded
+form.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">expand-macros-single</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [core-macros (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (read-clojure-file <span style="color: #990000; font-style: italic;">"ferret/core.clj"</span>)
+                         (<span style="color: #66cc00; font-weight: bold;">filter</span> (parser/form? 'defmacro)))
+        core-macro-symbols (<span style="color: #66cc00; font-weight: bold;">into</span> #{} (<span style="color: #66cc00; font-weight: bold;">map</span> second core-macros))
+        form-macros (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">filter</span> (parser/form? 'defmacro) form)
+                         (<span style="color: #66cc00; font-weight: bold;">filter</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ name]]
+                                   (<span style="color: #66cc00; font-weight: bold;">not</span> (core-macro-symbols name)))))
+        form-macro-symbols (<span style="color: #66cc00; font-weight: bold;">map</span> second form-macros)
+        form (parser/<span style="color: #66cc00; font-weight: bold;">drop</span> form (parser/form? 'defmacro))
+        temp-ns (<span style="color: #66cc00; font-weight: bold;">gensym</span>)
+        macro-symbols (<span style="color: #66cc00; font-weight: bold;">concat</span> core-macro-symbols form-macro-symbols)]
+
+    (<span style="color: #66cc00; font-weight: bold;">create-ns</span> temp-ns)
+    (<span style="color: #ff5f00; font-weight: bold;">binding</span> [*ns* (<span style="color: #66cc00; font-weight: bold;">the-ns</span> temp-ns)]
+      (<span style="color: #ff5f00; font-weight: bold;">refer</span> 'clojure.core <span style="color: #66cc00; font-weight: bold;">:exclude</span> (<span style="color: #66cc00; font-weight: bold;">concat</span> macro-symbols ['fn 'def]))
+      (<span style="color: #66cc00; font-weight: bold;">use</span> '[compiler.io <span style="color: #66cc00; font-weight: bold;">:only</span> [exit-failure]])
+      (<span style="color: #66cc00; font-weight: bold;">use</span> '[compiler.core <span style="color: #66cc00; font-weight: bold;">:only</span> [symbol-conversion]])
+      (<span style="color: #66cc00; font-weight: bold;">use</span> '[compiler.parser <span style="color: #66cc00; font-weight: bold;">:only</span> [new-fir-fn]])
+
+      (<span style="color: #ff5f00; font-weight: bold;">doseq</span> [m (<span style="color: #66cc00; font-weight: bold;">concat</span> core-macros form-macros)]
+        (<span style="color: #66cc00; font-weight: bold;">eval</span> m)))
+
+    (<span style="color: #ff5f00; font-weight: bold;">let</span> [form (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> form
+                   (macro-normalize)
+                   (expand-reader-macros)
+                   (parser/transform
+                    (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                      (<span style="color: #66cc00; font-weight: bold;">some</span> true? (<span style="color: #66cc00; font-weight: bold;">map</span> #(parser/form? % f) macro-symbols)))
+                    (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                      (<span style="color: #ff5f00; font-weight: bold;">binding</span> [*ns* (<span style="color: #66cc00; font-weight: bold;">the-ns</span> temp-ns)]
+                        (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> (walk/<span style="color: #66cc00; font-weight: bold;">macroexpand-all</span> f)
+                            <span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">strip ns from symbols</span>
+                            (parser/transform symbol? #(<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> % name symbol)))))))]
+      (<span style="color: #66cc00; font-weight: bold;">remove-ns</span> temp-ns)
+      form)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">expand-macros-aux</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">loop</span> [f form]
+    (<span style="color: #ff5f00; font-weight: bold;">let</span> [expanded (expand-macros-single f)]
+      (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">=</span> f expanded)
+        expanded
+        (<span style="color: #ff5f00; font-weight: bold;">recur</span> expanded)))))
+
+(<span style="color: #ff5f00; font-weight: bold;">def</span> <span style="color: #d7af00; font-weight: bold;">expand-macros</span> (<span style="color: #66cc00; font-weight: bold;">memoize</span> expand-macros-aux))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-3" class="outline-4">
+<h4 id="sec-3-1-3">let-&gt;fn</h4>
+<div class="outline-text-4" id="text-3-1-3">
+<p>
+<code>let</code> forms are transformed into nested functions which are then
+called immediately, bindings are setup in the outer function,
+expressions are placed in the inner function which takes the bindings
+as arguments.
+</p>
+
+<p>
+So following form,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(let-&gt;fn '(let* [a 1
+                 b 2]
+            (<span style="color: #66cc00; font-weight: bold;">+</span> a b)))
+</pre>
+</div>
+
+<p>
+after transformation becomes,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">((fn* [a__1548] ((fn* [b__1549] (<span style="color: #66cc00; font-weight: bold;">+</span> a__1548 b__1549)) 2)) 1)
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">deftest</span> let-test
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [args (<span style="color: #66cc00; font-weight: bold;">list</span> <span style="color: #990000; font-style: italic;">"1"</span> <span style="color: #990000; font-style: italic;">"2"</span>)]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> args (<span style="color: #66cc00; font-weight: bold;">rest</span> *command-line-args*))))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [a 1]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1 a)))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [a 1
+        a 3]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 3 a)))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [a 1
+        b 2]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 3 (<span style="color: #66cc00; font-weight: bold;">+</span> a b))))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [a 1
+        b 2
+        c 3]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 6 (<span style="color: #66cc00; font-weight: bold;">+</span> a b c))))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [a 1
+        b 2]
+    (<span style="color: #ff5f00; font-weight: bold;">let</span> []
+      (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 3 (<span style="color: #66cc00; font-weight: bold;">+</span> a b)))))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [x 42]
+    (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">let-over-lambda</span> [] x))
+
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 42 (let-over-lambda))))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">let-closure</span> [bindings body]
+  (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> bindings)
+    `((~'fir-let-fn () ~@body))
+    (<span style="color: #66cc00; font-weight: bold;">apply</span>
+     (<span style="color: #66cc00; font-weight: bold;">fn</span> <span style="color: #d7af00; font-weight: bold;">close</span> [[arg val] &amp; more]
+       (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> more)
+         `((~'fir-let-fn [~arg] ~@body) ~val)
+         `((~'fir-let-fn [~arg] ~(<span style="color: #66cc00; font-weight: bold;">apply</span> close more)) ~val)))
+     (<span style="color: #66cc00; font-weight: bold;">partition</span> 2 bindings))))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">let-assert</span> [bindings body]
+  (<span style="color: #ff5f00; font-weight: bold;">when</span> (<span style="color: #66cc00; font-weight: bold;">odd?</span> (<span style="color: #66cc00; font-weight: bold;">count</span> bindings))
+    (warn
+     (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"let requires an even number of forms in binding vector =&gt; "</span> bindings))
+    (io/exit-failure)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">let-&gt;fn</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> form
+
+      (parser/transform (parser/form? 'let*)
+                        (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ bindings &amp; body]]
+                          (let-assert bindings body)
+                          (let-closure bindings body)))
+
+      (parser/transform (parser/form? 'fir-let-fn)
+                        (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ args &amp; body]]
+                          (parser/new-fir-fn <span style="color: #66cc00; font-weight: bold;">:args</span> args <span style="color: #66cc00; font-weight: bold;">:body</span> body)))))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-4" class="outline-4">
+<h4 id="sec-3-1-4">do-&gt;fn</h4>
+<div class="outline-text-4" id="text-3-1-4">
+<p>
+A similar method is used for the do form, expressions are wrapped in a fn
+that takes no parameters and executed in place.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(do-&gt;fn '(<span style="color: #ff5f00; font-weight: bold;">do</span> (<span style="color: #66cc00; font-weight: bold;">+</span> 1 1)))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">((<span style="color: #66cc00; font-weight: bold;">fn</span> [] (<span style="color: #66cc00; font-weight: bold;">+</span> 1 1)))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">do-&gt;fn</span> [form]
+  (parser/transform form
+                    (parser/form? 'do)
+                    (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] `(~(parser/new-fir-fn <span style="color: #66cc00; font-weight: bold;">:body</span> (<span style="color: #66cc00; font-weight: bold;">rest</span> f))))))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-5" class="outline-4">
+<h4 id="sec-3-1-5">fn-&gt;lift</h4>
+<div class="outline-text-4" id="text-3-1-5">
+<p>
+<code>fn-&gt;lift</code> handles the problem of free variables. Free
+variables passed to a nested function must be captured in a closure so
+they can be referenced at runtime. The closure conversion
+transformation modifies function definitions as necessary to create new
+closures.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">make-adder</span> [x]
+  (<span style="color: #66cc00; font-weight: bold;">fn</span> [n] (<span style="color: #66cc00; font-weight: bold;">+</span> x n)))
+
+(<span style="color: #ff5f00; font-weight: bold;">def</span> <span style="color: #d7af00; font-weight: bold;">adder</span>
+  (make-adder 1))
+
+(<span style="color: #ff5f00; font-weight: bold;">def</span> <span style="color: #d7af00; font-weight: bold;">fibo</span>
+  (<span style="color: #66cc00; font-weight: bold;">fn</span> [n]
+    (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">&lt;</span> n 2)
+      1
+      (<span style="color: #66cc00; font-weight: bold;">+</span> (fibo (<span style="color: #66cc00; font-weight: bold;">-</span> n 1))
+         (fibo (<span style="color: #66cc00; font-weight: bold;">-</span> n 2))))))
+
+(<span style="color: #66cc00; font-weight: bold;">deftest</span> fn-&gt;list-test
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 10 (adder 9)))
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 89 (fibo 10))))
+</pre>
+</div>
+
+<p>
+in the above snippet <code>x</code> is a free variable, when the function
+<code>make-adder</code> returns, it needs to have a way of referencing that
+variable when it is used. The way Ferret handles this is that, every
+function will pass its arguments to inner functions (if any) it
+contains.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(fn-&gt;lift '(fn* [x]
+                (fn* [n] (<span style="color: #66cc00; font-weight: bold;">+</span> x n))))
+</pre>
+</div>
+
+<p>
+Above form will be converted to,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(fir-defn-heap G__1333  (x) (n)  (<span style="color: #66cc00; font-weight: bold;">+</span> x n))
+(fir-defn-heap G__1334  ()  (x)  (fir-fn-heap G__1333 x))
+(fir-fn-heap G__1334)
+</pre>
+</div>
+
+<p>
+What this means is, define a functor named <code>G__3154</code> that holds a
+reference to <code>x</code>, and another functor <code>G__1334</code> that has no
+state. When we create an instance of <code>G__1333</code> we pass <code>x</code> to its
+constructor. Since every thing is already converted to fns this
+mechanism allows variables to be referenced down the line and solves
+the free variable problem.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">fn-defined?</span> [fns env args body]
+  (<span style="color: #ff5f00; font-weight: bold;">if-let</span> [fn-name (@fns (<span style="color: #66cc00; font-weight: bold;">concat</span> [env args] body))]
+    (<span style="color: #66cc00; font-weight: bold;">apply</span> list 'fir-fn-heap fn-name env)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">define-fn</span> [fns env name args body]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [n (<span style="color: #ff5f00; font-weight: bold;">if</span> name
+            name
+            (<span style="color: #66cc00; font-weight: bold;">gensym</span> <span style="color: #990000; font-style: italic;">"FN__"</span>))]
+    (<span style="color: #66cc00; font-weight: bold;">swap!</span> fns assoc (<span style="color: #66cc00; font-weight: bold;">concat</span> [env args] body) n)
+    (<span style="color: #66cc00; font-weight: bold;">apply</span> list 'fir-fn-heap n env)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">fn-&gt;lift</span>
+  ([form]
+   (<span style="color: #ff5f00; font-weight: bold;">let</span> [fns  (<span style="color: #66cc00; font-weight: bold;">atom</span> (ordered-map/ordered-map))
+         form (fn-&gt;lift form fns)
+         fns  (<span style="color: #66cc00; font-weight: bold;">map</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [[body name]] (<span style="color: #66cc00; font-weight: bold;">concat</span> ['fir-defn-heap name] body)) @fns)]
+     (<span style="color: #66cc00; font-weight: bold;">concat</span> fns form)))
+  ([form fns &amp; [env]]
+   (parser/transform
+    form
+    (parser/form? 'fn*)
+    (<span style="color: #66cc00; font-weight: bold;">fn</span> [sig]
+      (<span style="color: #ff5f00; font-weight: bold;">let</span> [[name args body] (parser/split-fn sig)
+            <span style="color: #008787; font-weight: bold; font-style: italic;">;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">transform named recursion in body</span>
+            body (<span style="color: #ff5f00; font-weight: bold;">if</span> name
+                   (parser/transform
+                    body
+                    (parser/form? name)
+                    (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ &amp; args]]
+                      (<span style="color: #66cc00; font-weight: bold;">cons</span>
+                       (<span style="color: #66cc00; font-weight: bold;">apply</span> list 'fir-fn-heap name env)
+                       args)))
+                   body)
+            body (fn-&gt;lift body fns (<span style="color: #66cc00; font-weight: bold;">concat</span> args env))
+            symbols (parser/symbol-set body)
+            env  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (set/<span style="color: #66cc00; font-weight: bold;">intersection</span>
+                       symbols
+                       (<span style="color: #66cc00; font-weight: bold;">into</span> #{} (<span style="color: #66cc00; font-weight: bold;">flatten</span> env)))
+                      (<span style="color: #66cc00; font-weight: bold;">into</span> ()))
+
+            args (<span style="color: #ff5f00; font-weight: bold;">if</span> (parser/ffi-fn?
+                      (<span style="color: #66cc00; font-weight: bold;">filter</span> #(<span style="color: #66cc00; font-weight: bold;">not</span> (parser/form? 'native-declare %)) body))
+                   args
+                   (parser/transform args
+                                     symbol?
+                                     (<span style="color: #66cc00; font-weight: bold;">fn</span> [v]
+                                       (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #ff5f00; font-weight: bold;">or</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (parser/fn-arg-symbol? v))
+                                               (symbols v))
+                                         v '_))))]
+        (<span style="color: #ff5f00; font-weight: bold;">if-let</span> [n (fn-defined? fns env args body)]
+          n
+          (define-fn fns env name args body)))))))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">deftest</span> test-fn-&gt;lift
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [prg-a (<span style="color: #66cc00; font-weight: bold;">compile</span> '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">one-plus-one</span> []
+                           (<span style="color: #66cc00; font-weight: bold;">+</span> 1 1))
+
+                         (<span style="color: #66cc00; font-weight: bold;">while</span> true
+                           (<span style="color: #66cc00; font-weight: bold;">+</span> 1 1))) {})
+        prg-b (fn-&gt;lift
+               '(fn* outer [a]
+                     (fn* inner-a [b]
+                          (<span style="color: #66cc00; font-weight: bold;">+</span> a b))
+                     (fn* inner-b [c] c)))
+
+        prg-c (fn-&gt;lift
+               '((fn* inner-a [a]
+                      ((fn* inner-b [b]
+                            ((fn* inner-c [c] (<span style="color: #66cc00; font-weight: bold;">+</span> b c))
+                             3))
+                       2))
+                 1))
+        prg-d (fn-&gt;lift
+               '((fn* inner-a [a]
+                      ((fn* inner-b [b]
+                            ((fn* inner-c [c] (<span style="color: #66cc00; font-weight: bold;">+</span> b))
+                             3))
+                       2))
+                 1))]
+    <span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">while shoud use one-plus-one in its body</span>
+    <span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">check fn-defined?</span>
+    (<span style="font-weight: bold; text-decoration: underline;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 2 (<span style="color: #66cc00; font-weight: bold;">count</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-a (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> 'one_plus_one f))))))
+
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1 (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> '(fir-defn-heap inner-a (a) [b] (<span style="color: #66cc00; font-weight: bold;">+</span> a b)) f))
+                  (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-b)
+                  count)))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1 (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> '(fir-defn-heap inner-b () [c] c) f))
+                  (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-b)
+                  count)))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1 (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> '(fir-defn-heap inner-c (b) [c] (<span style="color: #66cc00; font-weight: bold;">+</span> b c)) f))
+                  (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-c)
+                  count)))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1 (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> '(fir-defn-heap inner-c (b) [_] (<span style="color: #66cc00; font-weight: bold;">+</span> b)) f))
+                  (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-d)
+                  count)))))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-6" class="outline-4">
+<h4 id="sec-3-1-6">Symbol Conversion</h4>
+<div class="outline-text-4" id="text-3-1-6">
+<p>
+Some symbols valid in lisp are not valid C++ identifiers. This
+transformation converts all symbols that are not legal C++ identifiers
+into legal ones.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">escape-cpp-symbol</span> [s]
+  (clojure.string/escape
+   (<span style="color: #66cc00; font-weight: bold;">str</span> s)
+   {\- \_ \* <span style="color: #990000; font-style: italic;">"_star_"</span> \+ <span style="color: #990000; font-style: italic;">"_plus_"</span> \/ <span style="color: #990000; font-style: italic;">"_slash_"</span>
+    \&lt; <span style="color: #990000; font-style: italic;">"_lt_"</span> \&gt; <span style="color: #990000; font-style: italic;">"_gt_"</span> \= <span style="color: #990000; font-style: italic;">"_eq_"</span> \? <span style="color: #990000; font-style: italic;">"_QMARK_"</span>
+    \! <span style="color: #990000; font-style: italic;">"_BANG_"</span> \# <span style="color: #990000; font-style: italic;">"_"</span>}))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">symbol-conversion</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [c (<span style="color: #66cc00; font-weight: bold;">comp</span> #(<span style="color: #66cc00; font-weight: bold;">symbol</span> (escape-cpp-symbol %))
+                #(<span style="color: #ff5f00; font-weight: bold;">cond</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 'not %) '_not_
+                       <span style="color: #66cc00; font-weight: bold;">:default</span> %))]
+    (parser/transform form symbol? c)))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-7" class="outline-4">
+<h4 id="sec-3-1-7">Remove Assertions</h4>
+<div class="outline-text-4" id="text-3-1-7">
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">remove-assertions</span> [options form]
+  (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">:release</span> options)
+    (<span style="color: #ff5f00; font-weight: bold;">do</span> (info <span style="color: #990000; font-style: italic;">"option =&gt; release mode"</span>)
+        (parser/<span style="color: #66cc00; font-weight: bold;">drop</span> form (parser/form? 'assert)))
+    form))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-8" class="outline-4">
+<h4 id="sec-3-1-8">Optimizations</h4>
+<div class="outline-text-4" id="text-3-1-8">
+</div><div id="outline-container-sec-3-1-8-1" class="outline-5">
+<h5 id="sec-3-1-8-1">Inline Functions</h5>
+<div class="outline-text-5" id="text-3-1-8-1">
+<p>
+This optimization trades memory for performance. When a global
+variable pointing to a function is defined, memory for that function
+is allocated at the start of the program and never released until
+program exits even if the said function is called only once in the
+program. In order to keep the memory usage low Ferret will replace all
+functions calls with new function objects. So every time a function is
+called a new function object is created used and released. If
+performance is more important than memory usage this optimization can
+be disabled using compiler option <code>--global-functions</code>. This
+optimization can be turned of on a per <code>def</code> basis by setting the
+metadata of the object to <code>^volatile</code> <code>true</code>,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">^volatile</span> no-inline [] 42)
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">inline-defn?</span> [f]
+  (<span style="color: #ff5f00; font-weight: bold;">and</span> (parser/form? 'def f)
+       (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> f second meta <span style="color: #66cc00; font-weight: bold;">:tag</span> (<span style="color: #66cc00; font-weight: bold;">not=</span> 'volatile))
+       (parser/form? 'fir-fn-heap
+                     (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> f (<span style="color: #66cc00; font-weight: bold;">drop</span> 2) first))))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">fn-&gt;inline</span> [options form]
+  (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">:global-functions</span> options)
+    form
+    (<span style="color: #ff5f00; font-weight: bold;">let</span> [defns      (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> form inline-defn?)
+                          (<span style="color: #66cc00; font-weight: bold;">filter</span> #(<span style="color: #66cc00; font-weight: bold;">=</span> 2 (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> % last count))))
+          fn-table   (<span style="color: #66cc00; font-weight: bold;">map</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ name [_ gensym]]] [name gensym]) defns)
+          impl-table (<span style="color: #66cc00; font-weight: bold;">apply</span> hash-map (<span style="color: #66cc00; font-weight: bold;">flatten</span> fn-table))
+          defn?      (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                       (<span style="color: #ff5f00; font-weight: bold;">and</span> (inline-defn? f)
+                            (impl-table (<span style="color: #66cc00; font-weight: bold;">second</span> f))))
+          invoke     #(<span style="color: #ff5f00; font-weight: bold;">if-let</span> [imp (impl-table %)]
+                        (<span style="color: #66cc00; font-weight: bold;">list</span> 'fir-fn-heap imp)
+                        %)
+          no-defn    (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h v] (parser/<span style="color: #66cc00; font-weight: bold;">drop</span> h defn?)) form defns)
+          inlined    (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h [name gensym]]
+                               (parser/transform h
+                                                 #(<span style="color: #ff5f00; font-weight: bold;">or</span> (parser/form? name %)
+                                                      (parser/form? 'def %))
+                                                 (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">map</span> invoke f))))
+                             no-defn fn-table)]
+      (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h [name gensym]]
+                (parser/transform h #(<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">symbol?</span> %)
+                                          (<span style="color: #66cc00; font-weight: bold;">=</span> % gensym))
+                                  (<span style="color: #66cc00; font-weight: bold;">fn</span> [_] (<span style="color: #66cc00; font-weight: bold;">identity</span> name))))
+              inlined fn-table))))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">deftest</span> test-fn-&gt;inline
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [prg-a (<span style="color: #66cc00; font-weight: bold;">compile</span> '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">fn-inline</span> [x] x)
+                         (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">^volatile</span> fn-no-inline [y] y)
+                         (fn-inline 42)
+                         (fn-no-inline 42)) {})]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1 (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> '(fn_no_inline 42) f))
+                  (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-a)
+                  count)))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1 (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> '((fir_fn_stack fn_inline) 42) f))
+                  (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-a)
+                  count)))))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-8-2" class="outline-5">
+<h5 id="sec-3-1-8-2">Tree Shaking</h5>
+<div class="outline-text-5" id="text-3-1-8-2">
+<p>
+Concats two forms. Shakes the first form by removing any symbols not
+present in second form.
+</p>
+
+<p>
+In order to keep the generated C++ code compact only the functions used
+will be present in the generated source file. Which means if you don't
+use <code>println</code> anywhere in the code it won't be defined in the final
+C++ file, but if you use it, it and everything it uses will be
+defined, in the case of <code>println</code> it will pull <code>apply</code>, <code>print</code> and
+<code>newline</code> with it.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">shake-concat</span>
+  ([header form]
+   (<span style="color: #ff5f00; font-weight: bold;">let</span> [shakeable? (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                      (<span style="color: #ff5f00; font-weight: bold;">or</span> (parser/form? 'defn f)
+                          (parser/form? 'defnative f)))
+         header-symbols (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> header seq?)
+                             (parser/symbol-set))
+         header-fns (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> header shakeable?)
+                         (<span style="color: #66cc00; font-weight: bold;">map</span> #(<span style="color: #66cc00; font-weight: bold;">vector</span> (<span style="color: #66cc00; font-weight: bold;">second</span> %) %))
+                         (<span style="color: #66cc00; font-weight: bold;">into</span> {}))
+         header-non-shakeable (parser/<span style="color: #66cc00; font-weight: bold;">drop</span> header shakeable?)
+         form-expanded (expand-macros (<span style="color: #66cc00; font-weight: bold;">concat</span> header-non-shakeable form))
+         fns (<span style="color: #66cc00; font-weight: bold;">atom</span> #{})
+         _ (shake-concat form-expanded header-fns fns header-non-shakeable)
+         header-shaked (parser/<span style="color: #66cc00; font-weight: bold;">drop</span> header (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                                             (<span style="color: #ff5f00; font-weight: bold;">and</span> (shakeable? f)
+                                                  (<span style="color: #66cc00; font-weight: bold;">not</span> (@fns (<span style="color: #66cc00; font-weight: bold;">second</span> f))))))]
+     (<span style="color: #66cc00; font-weight: bold;">concat</span> header-shaked form)))
+  ([form built-in fns non-shakeable]
+   (parser/transform form symbol?
+                     #(<span style="color: #ff5f00; font-weight: bold;">do</span>
+                        (<span style="color: #ff5f00; font-weight: bold;">if-let</span> [f (built-in %)]
+                          (<span style="color: #ff5f00; font-weight: bold;">when</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (@fns %))
+                            (<span style="color: #66cc00; font-weight: bold;">swap!</span> fns conj %)
+                            (shake-concat (expand-macros (<span style="color: #66cc00; font-weight: bold;">concat</span> non-shakeable f))
+                                          built-in fns non-shakeable))) %))))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">deftest</span> three-shaking
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">c</span> [] 1)
+           (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">b</span> [] (c))
+           (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">a</span> [] (b))
+           (a))
+         (shake-concat '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">no-call-a</span> [])
+                         (defnative no-call-b [] (on <span style="color: #990000; font-style: italic;">""</span> <span style="color: #990000; font-style: italic;">""</span>))
+                         (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">c</span> [] 1)
+                         (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">b</span> [] (c))
+                         (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">a</span> [] (b)))
+                       '((a)))))
+
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">y</span> [])
+           (<span style="color: #ff5f00; font-weight: bold;">let</span> [a 1]
+             (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">b</span> []))
+           (<span style="color: #66cc00; font-weight: bold;">println</span> (b) (y)))
+         (shake-concat '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">x</span> [] )
+                         (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">y</span> [] )
+                         (<span style="color: #ff5f00; font-weight: bold;">let</span> [a 1]
+                           (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">b</span> [] )
+                           (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">c</span> [] a)))
+                       '((<span style="color: #66cc00; font-weight: bold;">println</span> (b) (y))))))
+
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">p-create</span> []) (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">p-update</span> []))
+         (<span style="color: #66cc00; font-weight: bold;">take</span> 2 (shake-concat '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">p-create</span> [])
+                                 (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">p-update</span> [])
+                                 (<span style="color: #ff5f00; font-weight: bold;">defmacro</span> <span style="color: #d7af00; font-weight: bold;">pc</span> [&amp; options]
+                                   `(<span style="color: #ff5f00; font-weight: bold;">let</span> [controller# (p-create)]
+                                     (<span style="color: #66cc00; font-weight: bold;">fn</span> [input#] (p-update)))))
+                               '((pc))))))
+
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> '(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">new-lazy-seq</span> [f] )
+         (<span style="color: #66cc00; font-weight: bold;">first</span> (shake-concat '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">new-lazy-seq</span> [f] )
+                                (<span style="color: #ff5f00; font-weight: bold;">defmacro</span> <span style="color: #d7af00; font-weight: bold;">lazy-seq</span> [&amp; body]
+                                  `(new-lazy-seq (<span style="color: #66cc00; font-weight: bold;">fn</span> [] ~@body)))
+                                (<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">range</span>
+                                  ([high]
+                                   (<span style="color: #66cc00; font-weight: bold;">range</span> 0 high))
+                                  ([low high]
+                                   (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">&lt;</span> low high)
+                                     (<span style="color: #66cc00; font-weight: bold;">cons</span> low (<span style="color: #66cc00; font-weight: bold;">lazy-seq</span>
+                                                (<span style="color: #66cc00; font-weight: bold;">range</span> (<span style="color: #66cc00; font-weight: bold;">inc</span> low) high)))))))
+                              '((<span style="color: #66cc00; font-weight: bold;">range</span> 10)))))))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-8-3" class="outline-5">
+<h5 id="sec-3-1-8-3">Escape Analysis</h5>
+<div class="outline-text-5" id="text-3-1-8-3">
+<p>
+Determines that a certain allocation never escapes the local
+function. This means that allocation can be done on the stack.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">escape-analysis</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> form
+       (escape-fn-calls)
+       (escape-fn-inheritance)))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">deftest</span> test-escape-analysis
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [prg-a (<span style="color: #66cc00; font-weight: bold;">compile</span> '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">self</span> [x] x)
+                         (self 42)) {})
+        prg-b (<span style="color: #66cc00; font-weight: bold;">compile</span> '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">self</span> [x] x)
+                         (self self)) {})
+
+        prg-c (<span style="color: #66cc00; font-weight: bold;">compile</span> '((<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">multi</span> ([x] x))) {})]
+
+    (<span style="font-weight: bold; text-decoration: underline;">is</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-a (parser/form? 'fir_defn_stack)))))
+    (<span style="font-weight: bold; text-decoration: underline;">is</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span>
+                      prg-a (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> '(fir_fn_stack self) f))))))
+
+    (<span style="font-weight: bold; text-decoration: underline;">is</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-b (parser/form? 'fir_defn_heap)))))
+    (<span style="font-weight: bold; text-decoration: underline;">is</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span>
+                      prg-b (<span style="color: #66cc00; font-weight: bold;">fn</span> [f] (<span style="color: #66cc00; font-weight: bold;">=</span> '((fir_fn_stack self) (fir_fn_heap self)) f))))))
+
+    (<span style="font-weight: bold; text-decoration: underline;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-c (parser/form? 'fir_defn_arity))
+                first second first second second)
+           (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> prg-c (parser/form? 'fir_defn_stack)) first second)))))
+</pre>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-8-3-1" class="outline-6">
+<h6 id="sec-3-1-8-3-1">Function Calls</h6>
+<div class="outline-text-6" id="text-3-1-8-3-1">
+<p>
+Some function calls can be optimized away depending on the following
+heuristics. User programs has no access to dispatch functions used by
+multi-arity functions. They can be safely escaped and replaced by the
+stack allocated versions. If dispatch functions can be resolved in
+compile time they will be replaced. By default Ferret assumes all
+functions can escape their scope and they are allocated on the
+heap. Functions proven to not escape their scope are replaced with
+stack allocated functions.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">escape-fn-calls</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [arity (parser/<span style="color: #66cc00; font-weight: bold;">peek</span>
+               form
+               (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                 (<span style="color: #ff5f00; font-weight: bold;">and</span> (parser/form? 'fir-defn-heap f)
+                      (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> f (parser/form? 'fir-defn-arity))
+                          (<span style="color: #66cc00; font-weight: bold;">empty?</span>)
+                          (<span style="color: #66cc00; font-weight: bold;">not</span> )))))
+        arity (<span style="color: #66cc00; font-weight: bold;">reduce</span>
+               (<span style="color: #66cc00; font-weight: bold;">fn</span> [h [_ name _ _ [_ dispatch [_ default]] <span style="color: #66cc00; font-weight: bold;">:as</span> form]]
+                 (<span style="color: #ff5f00; font-weight: bold;">let</span> [jmp (<span style="color: #ff5f00; font-weight: bold;">if</span> default
+                             {<span style="color: #66cc00; font-weight: bold;">:default</span> default}
+                             {})
+                       jmp (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h [arity [_ call]]]
+                                     (<span style="color: #66cc00; font-weight: bold;">assoc</span> h arity call))
+                                   jmp dispatch)]
+                   (<span style="color: #66cc00; font-weight: bold;">assoc</span> h name jmp)))
+               {} arity)
+        arity-renames (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [h [name jmps]]
+                                (<span style="color: #66cc00; font-weight: bold;">reduce</span>
+                                 (<span style="color: #66cc00; font-weight: bold;">fn</span> [h jump]
+                                   (<span style="color: #66cc00; font-weight: bold;">assoc</span> h jump (<span style="color: #66cc00; font-weight: bold;">gensym</span> (<span style="color: #66cc00; font-weight: bold;">str</span> name <span style="color: #990000; font-style: italic;">"__"</span>))))
+                                 h (<span style="color: #66cc00; font-weight: bold;">vals</span> jmps)))
+                              {} arity)]
+    (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> form
+        <span style="color: #008787; font-weight: bold; font-style: italic;">;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">resolve arity calls</span>
+        (parser/transform
+         (parser/form? 'fir-defn-arity)
+         (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+           (parser/transform f
+                             (parser/form? 'fir-fn-heap)
+                             (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ &amp; f]]
+                               `(~'fir-fn-stack ~@f)))))
+        (parser/transform
+         (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+           (<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">seq?</span> f)
+                (parser/form? 'fir-fn-heap (<span style="color: #66cc00; font-weight: bold;">first</span> f))
+                (arity (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> f first second))))
+         (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+           (<span style="color: #ff5f00; font-weight: bold;">let</span> [[[_ fn] &amp; args] f
+                 dispatch ((arity fn) (<span style="color: #66cc00; font-weight: bold;">count</span> args))
+                 default  ((arity fn) <span style="color: #66cc00; font-weight: bold;">:default</span>)]
+             (<span style="color: #ff5f00; font-weight: bold;">cond</span> dispatch `((~'fir-fn-heap ~dispatch) ~@args)
+                   default  `((~'fir-fn-heap ~default)  ~@args)
+                   <span style="color: #66cc00; font-weight: bold;">:default</span> f))))
+        (parser/transform
+         (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+           (<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">symbol?</span> f)
+                (arity-renames f)))
+         (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+           (arity-renames f)))
+        <span style="color: #008787; font-weight: bold; font-style: italic;">;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">resolve fn calls</span>
+        (parser/transform
+         (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+           (<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">seq?</span> f)
+                (parser/form? 'fir-fn-heap (<span style="color: #66cc00; font-weight: bold;">first</span> f))))
+         (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+           (<span style="color: #ff5f00; font-weight: bold;">let</span> [[[_ &amp; fn] &amp; args] f]
+             `((~'fir-fn-stack ~@fn) ~@args)))))))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-8-3-2" class="outline-6">
+<h6 id="sec-3-1-8-3-2">Function Inheritance</h6>
+<div class="outline-text-6" id="text-3-1-8-3-2">
+<p>
+Each Ferret <code>fn</code> generates a corresponding C++ class that extends a
+Ferret Object. If a function can be proven to be only allocated on the
+stack in all uses of the said function, it can be replaced with a C++
+POD type. This saves program space since said function does not need
+to inherit from a Ferret Object.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">escape-fn-inheritance</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [heap-fns (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> form (parser/form? 'fir-fn-heap))
+                      (<span style="color: #66cc00; font-weight: bold;">map</span> second)
+                      (<span style="color: #66cc00; font-weight: bold;">into</span> #{}))
+        stack-fns (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (parser/<span style="color: #66cc00; font-weight: bold;">peek</span> form (parser/form? 'fir-fn-stack))
+                       (<span style="color: #66cc00; font-weight: bold;">map</span> second)
+                       (<span style="color: #66cc00; font-weight: bold;">into</span> #{}))
+        escapeable-fns (set/<span style="color: #66cc00; font-weight: bold;">difference</span> stack-fns heap-fns)]
+    (parser/transform form
+                      (<span style="color: #66cc00; font-weight: bold;">fn</span> [f]
+                        (<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">seq?</span> f)
+                             (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">first</span> f) 'fir-defn-heap)
+                             (escapeable-fns (<span style="color: #66cc00; font-weight: bold;">second</span> f))))
+                      (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ &amp; f]]
+                        `(~'fir-defn-stack ~@f)))))
+</pre>
+</div>
+</div>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-1-9" class="outline-4">
+<h4 id="sec-3-1-9">Parser</h4>
+<div class="outline-text-4" id="text-3-1-9">
+<p>
+Ferret programs are read using the Clojure reader via <code>read-string</code>,
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">read-clojure-file</span> [f]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [ns (<span style="color: #66cc00; font-weight: bold;">gensym</span>)
+        ns-str (<span style="color: #66cc00; font-weight: bold;">str</span> ns)]
+    (<span style="color: #66cc00; font-weight: bold;">create-ns</span> ns)
+    (<span style="color: #ff5f00; font-weight: bold;">binding</span> [*ns* (<span style="color: #66cc00; font-weight: bold;">the-ns</span> ns)]
+      (<span style="color: #ff5f00; font-weight: bold;">refer</span> 'clojure.core)
+      (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> (<span style="color: #66cc00; font-weight: bold;">read-string</span> (<span style="color: #66cc00; font-weight: bold;">str</span> \( (io/read-file f) \)))
+          (parser/transform
+           symbol?
+           #(<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">namespace</span> %) ns-str)
+              (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> % name symbol)
+              %))
+          <span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">replace clojure.core/fn with fn</span>
+          <span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">replace clojure.core/while with while</span>
+          (parser/transform
+           (<span style="color: #66cc00; font-weight: bold;">fn</span> [x]
+             (<span style="color: #ff5f00; font-weight: bold;">and</span> (parser/form? 'quote x)
+                  (<span style="color: #ff5f00; font-weight: bold;">or</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 'clojure.core/fn    (<span style="color: #66cc00; font-weight: bold;">second</span> x))
+                      (<span style="color: #66cc00; font-weight: bold;">=</span> 'clojure.core/defn  (<span style="color: #66cc00; font-weight: bold;">second</span> x))
+                      (<span style="color: #66cc00; font-weight: bold;">=</span> 'clojure.core/<span style="color: #66cc00; font-weight: bold;">while</span> (<span style="color: #66cc00; font-weight: bold;">second</span> x)))))
+           (<span style="color: #66cc00; font-weight: bold;">fn</span> [[_ s]] `'~(<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> s name symbol)))))))
+</pre>
+</div>
+
+<p>
+Each transformation happens by walking over the program form. Forms
+are selected using <code>form?</code> function.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(form? 'fn* '(fn* [n] (<span style="color: #66cc00; font-weight: bold;">+</span> x n)))
+<span style="color: #008787; font-weight: bold; font-style: italic;">;; </span><span style="color: #008787; font-weight: bold; font-style: italic;">true</span>
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">form?</span>
+  ([s]
+   #(form? s %))
+  ([s f]
+   (<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">seq?</span> f)
+        (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">first</span> f) s))))
+</pre>
+</div>
+
+<p>
+Returns the set of symbols used in the form.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">symbol-set</span> [form]
+  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> form flatten (<span style="color: #66cc00; font-weight: bold;">filter</span> symbol?) (<span style="color: #66cc00; font-weight: bold;">into</span> #{})))
+</pre>
+</div>
+
+<p>
+Splits a function form into compnents.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">split-fn</span> [sig]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [name (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">symbol?</span> (<span style="color: #66cc00; font-weight: bold;">second</span> sig)) (<span style="color: #66cc00; font-weight: bold;">second</span> sig) nil)
+        sig  (<span style="color: #ff5f00; font-weight: bold;">if</span> name (clojure.core/<span style="color: #66cc00; font-weight: bold;">drop</span> 2 sig) (<span style="color: #66cc00; font-weight: bold;">rest</span> sig))
+        [args &amp; body] sig]
+    [name args body]))
+</pre>
+</div>
+
+<p>
+Predicate for checking if function body is a FFI call or not.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">ffi-fn?</span> [body]
+  (<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">nil?</span> body))
+       (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> body))
+       (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">map</span> string? body)
+            (<span style="color: #66cc00; font-weight: bold;">every?</span> true?))))
+</pre>
+</div>
+
+<p>
+Predicate for checking if a symbol in <code>fn</code> arguments is a valid symbol
+or not.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">fn-arg-symbol?</span> [s]
+  (<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">symbol?</span> s)
+       (<span style="color: #66cc00; font-weight: bold;">not=</span> s '&amp;)
+       (<span style="color: #66cc00; font-weight: bold;">not=</span> s '_)
+       (<span style="color: #66cc00; font-weight: bold;">not=</span> s 'fir-destructure-associative)))
+</pre>
+</div>
+
+<p>
+During each pass we iterate over the nodes in the form using one of
+three functions, <code>transform</code> , <code>drop</code> and <code>peek</code>. They
+all take a s-expression and a predicate. If the predicate returns
+true, <code>transform</code> will call <code>f</code> passing the current node as an argument
+and replace that node with <code>f</code> 's return value, <code>drop</code> on the
+other hand does what its name suggests and removes the node when
+predicate returns true. <code>peek</code> is used to peek at sections of
+the form, does not alter the form only returns the list of nodes
+matching the predicate.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">transform</span> [tree pred f]
+  (walk/<span style="color: #66cc00; font-weight: bold;">prewalk</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [form]
+                  (<span style="color: #ff5f00; font-weight: bold;">if</span> (pred form)
+                    (<span style="color: #ff5f00; font-weight: bold;">let</span> [new-form (f form)
+                          meta (<span style="color: #66cc00; font-weight: bold;">meta</span> form)]
+                      (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">instance?</span> clojure.lang.IMeta form)
+                               (<span style="color: #66cc00; font-weight: bold;">instance?</span> clojure.lang.IMeta new-form))
+                        (<span style="color: #66cc00; font-weight: bold;">with-meta</span> new-form meta)
+                        new-form))
+                    form))
+                tree))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">drop</span> [tree pred]
+  (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">every?</span> true? (<span style="color: #66cc00; font-weight: bold;">map</span> #(pred %) tree))
+    (<span style="color: #66cc00; font-weight: bold;">list</span> )
+    (<span style="color: #ff5f00; font-weight: bold;">loop</span> [loc (zip/<span style="color: #66cc00; font-weight: bold;">seq-zip</span> tree)]
+      (<span style="color: #ff5f00; font-weight: bold;">if</span> (zip/<span style="color: #66cc00; font-weight: bold;">end?</span> loc)
+        (zip/<span style="color: #66cc00; font-weight: bold;">root</span> loc)
+        (<span style="color: #ff5f00; font-weight: bold;">recur</span>
+         (zip/<span style="color: #66cc00; font-weight: bold;">next</span>
+          (<span style="color: #ff5f00; font-weight: bold;">if</span> (pred (zip/<span style="color: #66cc00; font-weight: bold;">node</span> loc))
+            (zip/<span style="color: #66cc00; font-weight: bold;">remove</span> loc)
+            loc)))))))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">peek</span> [tree pred &amp; [node-fn]]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [node-fn (<span style="color: #ff5f00; font-weight: bold;">if</span> node-fn
+                  node-fn
+                  #(zip/<span style="color: #66cc00; font-weight: bold;">node</span> %))]
+    (<span style="color: #ff5f00; font-weight: bold;">loop</span> [loc (zip/<span style="color: #66cc00; font-weight: bold;">seq-zip</span> tree)
+           nodes []]
+      (<span style="color: #ff5f00; font-weight: bold;">if</span> (zip/<span style="color: #66cc00; font-weight: bold;">end?</span> loc)
+        nodes
+        (<span style="color: #ff5f00; font-weight: bold;">recur</span>
+         (zip/<span style="color: #66cc00; font-weight: bold;">next</span> loc)
+         (<span style="color: #ff5f00; font-weight: bold;">if</span> (pred (zip/<span style="color: #66cc00; font-weight: bold;">node</span> loc))
+           (<span style="color: #66cc00; font-weight: bold;">conj</span> nodes (node-fn loc))
+           nodes))))))
+</pre>
+</div>
+
+<p>
+Takes a <b>fn</b> form and converts all argument symbols with their unique
+replacements. This is needed because most lisp forms are represented
+as <code>fn</code>'s and some forms such as <code>let</code> need to be able to shadow
+already defined variable names.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">fn</span> [a b] (<span style="color: #66cc00; font-weight: bold;">list</span> a b))
+<span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">becomes</span>
+(<span style="color: #66cc00; font-weight: bold;">fn</span> [a__1510 b__1511] (<span style="color: #66cc00; font-weight: bold;">list</span> a__1510 b__1511))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">new-symbol</span> [&amp; parts]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [parts (<span style="color: #66cc00; font-weight: bold;">map</span> #(.replace (<span style="color: #66cc00; font-weight: bold;">str</span> %) <span style="color: #990000; font-style: italic;">"."</span> <span style="color: #990000; font-style: italic;">"_"</span>) parts)]
+    (<span style="color: #66cc00; font-weight: bold;">symbol</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str parts))))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">fn-make-unique</span> [args body]
+  (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">string?</span>  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> body
+                     (<span style="color: #66cc00; font-weight: bold;">filter</span> #(<span style="color: #66cc00; font-weight: bold;">not</span> (form? 'native-declare %)))
+                     first))
+    [args body]
+    (<span style="color: #ff5f00; font-weight: bold;">let</span> [unique-args (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> args
+                           flatten
+                           (<span style="color: #66cc00; font-weight: bold;">filter</span> fn-arg-symbol?)
+                           (<span style="color: #66cc00; font-weight: bold;">map</span> #(new-symbol % (<span style="color: #66cc00; font-weight: bold;">gensym</span> <span style="color: #990000; font-style: italic;">"__"</span>))))
+          replace? (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">interleave</span> (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> args
+                                         flatten
+                                         (<span style="color: #66cc00; font-weight: bold;">filter</span> fn-arg-symbol?))
+                                    unique-args)
+                        (<span style="color: #66cc00; font-weight: bold;">apply</span> hash-map))
+          body      (transform body #(replace? %) #(replace? %))
+          replace?  (<span style="color: #66cc00; font-weight: bold;">merge</span> replace? {'fir-new-map 'fir-destructure-associative})
+          args      (transform args #(replace? %) #(replace? %))]
+      [args body])))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">new-fir-fn</span>
+  ([&amp; {<span style="color: #66cc00; font-weight: bold;">:keys</span> [name args body escape] <span style="color: #66cc00; font-weight: bold;">:or</span> {escape  true
+                                          args    []}}]
+   (<span style="color: #ff5f00; font-weight: bold;">let</span> [name-unique (<span style="color: #ff5f00; font-weight: bold;">if</span> name
+                       (new-symbol name (<span style="color: #66cc00; font-weight: bold;">gensym</span> <span style="color: #990000; font-style: italic;">"__"</span>)))
+         [args body] (<span style="color: #ff5f00; font-weight: bold;">if</span> escape
+                       (fn-make-unique args body)
+                       [args body])
+         body        (<span style="color: #ff5f00; font-weight: bold;">if</span> name-unique
+                       (transform body #(<span style="color: #66cc00; font-weight: bold;">=</span> % name) (<span style="color: #66cc00; font-weight: bold;">fn</span> [_] name-unique))
+                       body)]
+     (<span style="color: #ff5f00; font-weight: bold;">if</span> name-unique
+       `(fn* ~name-unique ~args ~@body)
+       `(fn* ~args ~@body)))))
+</pre>
+</div>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-2" class="outline-3">
+<h3 id="sec-3-2">Code Generation</h3>
+<div class="outline-text-3" id="text-3-2">
+<p>
+The compiler's code generation phase takes a single pass over the
+transformed lisp code and outputs C++ code. All Ferret modules and
+the program code is amalgamated in to a single source file which
+allows the generated code to be compiled as a single translation
+unit.This allows many compilers to do optimization's that would not be
+possible if the files were compiled separately. Code generation is
+done by running <code>emit</code> on the final intermediate representation.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">emit</span> options '(<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3) (<span style="color: #66cc00; font-weight: bold;">ref</span> {}))
+<span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">"run(list,obj&lt;number&gt;(1),obj&lt;number&gt;(2),obj&lt;number&gt;(3))"</span>
+
+(<span style="color: #66cc00; font-weight: bold;">emit</span> options '(<span style="color: #66cc00; font-weight: bold;">+</span> 1 2) (<span style="color: #66cc00; font-weight: bold;">ref</span> {}))
+<span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">"run(+,obj&lt;number&gt;(1),obj&lt;number&gt;(2))"</span>
+
+(<span style="color: #66cc00; font-weight: bold;">emit</span> options '(<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">&lt;</span> a b)
+                 b a)
+              (<span style="color: #66cc00; font-weight: bold;">ref</span> {}))
+<span style="color: #008787; font-weight: bold; font-style: italic;">;;</span><span style="color: #008787; font-weight: bold; font-style: italic;">"((&lt;,b,a) ? a : b)"</span>
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defmulti</span> <span style="color: #d7af00; font-weight: bold;">emit</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [_ f _]
+                 (<span style="color: #ff5f00; font-weight: bold;">cond</span> (parser/form? '(fir_fn_stack list) f)   'fir_inline_list
+                       (parser/form? '(fir_fn_stack first) f)  'fir_inline_first
+                       (parser/form? '(fir_fn_stack rest) f)   'fir_inline_rest
+                       (parser/form? 'fir_defn_heap f)   'fir_defn_heap
+                       (parser/form? 'fir_defn_stack f)  'fir_defn_stack
+                       (parser/form? 'fir_defn_arity f)  'fir_defn_arity
+                       (parser/form? 'fir_fn_heap f)     'fir_fn_heap
+                       (parser/form? 'fir_fn_stack f)    'fir_fn_stack
+                       (parser/form? 'list f)            'list
+                       (parser/form? 'defobject f)       'defobject
+                       (parser/form? 'matrix f)          'matrix
+                       (parser/form? 'native_header f)   'native_header
+                       (parser/form? 'native_declare f)  'native_declare
+                       (parser/form? 'native_define f)   'native_define
+                       (parser/form? 'if f)              'if
+                       (parser/form? 'def f)             'def
+                       (parser/form? 'fir_new_map f)     'fir_new_map
+                       (<span style="color: #66cc00; font-weight: bold;">symbol?</span> f)                 <span style="color: #66cc00; font-weight: bold;">:symbol</span>
+                       (<span style="color: #66cc00; font-weight: bold;">keyword?</span> f)                <span style="color: #66cc00; font-weight: bold;">:keyword</span>
+                       (<span style="color: #66cc00; font-weight: bold;">number?</span> f)                 <span style="color: #66cc00; font-weight: bold;">:number</span>
+                       (<span style="color: #66cc00; font-weight: bold;">nil?</span> f)                    <span style="color: #66cc00; font-weight: bold;">:nil</span>
+                       (<span style="color: #66cc00; font-weight: bold;">char?</span> f)                   <span style="color: #66cc00; font-weight: bold;">:char</span>
+                       (<span style="color: #66cc00; font-weight: bold;">string?</span> f)                 <span style="color: #66cc00; font-weight: bold;">:string</span>
+                       (<span style="color: #66cc00; font-weight: bold;">instance?</span>
+                        java.util.regex.Pattern f) <span style="color: #66cc00; font-weight: bold;">:regex-pattern</span>
+                       (<span style="color: #ff5f00; font-weight: bold;">or</span> (<span style="color: #66cc00; font-weight: bold;">true?</span> f) (<span style="color: #66cc00; font-weight: bold;">false?</span> f))   <span style="color: #66cc00; font-weight: bold;">:boolean</span>
+                       (<span style="color: #66cc00; font-weight: bold;">seq?</span> f)                    <span style="color: #66cc00; font-weight: bold;">:invoke-fn</span>
+                       <span style="color: #66cc00; font-weight: bold;">:default</span>                    <span style="color: #66cc00; font-weight: bold;">:unsupported-form</span>)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:unsupported-form</span> [_ form _]
+  (warn <span style="color: #990000; font-style: italic;">"unsupported form =&gt;"</span> form)
+  (io/exit-failure))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">emit-ast</span> [options ast state]
+  (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h v] (<span style="color: #66cc00; font-weight: bold;">conj</span> h (<span style="color: #66cc00; font-weight: bold;">emit</span> options v state))) [] ast))
+</pre>
+</div>
+
+<p>
+Code generation for a Ferret program is done by running <code>emit</code> on all
+nodes of the program AST.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">append-to!</span> [r ks v]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [cv (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h v] (v h)) @r ks)]
+    (<span style="color: #66cc00; font-weight: bold;">swap!</span> r assoc-in ks (<span style="color: #66cc00; font-weight: bold;">conj</span> cv v))
+    <span style="color: #990000; font-style: italic;">""</span>))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">emit-source</span> [form options]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [state (<span style="color: #66cc00; font-weight: bold;">atom</span> {<span style="color: #66cc00; font-weight: bold;">:native-headers</span> []
+                     <span style="color: #66cc00; font-weight: bold;">:native-declarations</span> []
+                     <span style="color: #66cc00; font-weight: bold;">:objects</span> []
+                     <span style="color: #66cc00; font-weight: bold;">:symbol-table</span> #{}
+                     <span style="color: #66cc00; font-weight: bold;">:lambdas</span> []
+                     <span style="color: #66cc00; font-weight: bold;">:native-defines</span> []})
+        ast (<span style="color: #66cc00; font-weight: bold;">compile</span> form options)
+        body (emit-ast options ast state)]
+    (<span style="color: #ff5f00; font-weight: bold;">when</span> (<span style="color: #66cc00; font-weight: bold;">:ast</span> options)
+      (pprint/pprint ast))
+    (<span style="color: #66cc00; font-weight: bold;">assoc</span> @state <span style="color: #66cc00; font-weight: bold;">:body</span> body)))
+</pre>
+</div>
+</div>
+
+<div id="outline-container-sec-3-2-1" class="outline-4">
+<h4 id="sec-3-2-1">Object Types</h4>
+<div class="outline-text-4" id="text-3-2-1">
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:symbol</span> [_ form state] (<span style="color: #66cc00; font-weight: bold;">str</span> form))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:string</span> [_ form state]
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"obj&lt;string&gt;(\""</span> (io/escape-string form) <span style="color: #990000; font-style: italic;">"\","</span> (<span style="color: #66cc00; font-weight: bold;">count</span> form) <span style="color: #990000; font-style: italic;">")"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:boolean</span> [_ form state]
+  (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">true?</span> form)
+    (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"cached::true_o"</span>)
+    (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"cached::false_o"</span>)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:nil</span> [_ form state] <span style="color: #990000; font-style: italic;">"nil()"</span>)
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:keyword</span> [_ form _]
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"obj&lt;keyword&gt;("</span> (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h v] (<span style="color: #66cc00; font-weight: bold;">+</span> h (<span style="color: #66cc00; font-weight: bold;">int</span> v))) 0 (<span style="color: #66cc00; font-weight: bold;">str</span> form)) <span style="color: #990000; font-style: italic;">")"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:char</span> [_ form state] (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"obj&lt;number&gt;("</span> (<span style="color: #66cc00; font-weight: bold;">int</span> form) <span style="color: #990000; font-style: italic;">")"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:number</span> [_ form state] (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"obj&lt;number&gt;("</span> (<span style="color: #66cc00; font-weight: bold;">double</span> form) <span style="color: #990000; font-style: italic;">")"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'fir_new_map [options [_ &amp; kvs] state]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [kvs (<span style="color: #66cc00; font-weight: bold;">partition</span> 2 kvs)
+        keys (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">map</span> first kvs)
+                  (<span style="color: #66cc00; font-weight: bold;">map</span> #(<span style="color: #66cc00; font-weight: bold;">emit</span> options % state))
+                  (<span style="color: #66cc00; font-weight: bold;">interpose</span> \,))
+        vals (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (<span style="color: #66cc00; font-weight: bold;">map</span> second kvs)
+                  (<span style="color: #66cc00; font-weight: bold;">map</span> #(<span style="color: #66cc00; font-weight: bold;">emit</span> options % state))
+                  (<span style="color: #66cc00; font-weight: bold;">interpose</span> \,))]
+    (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"obj&lt;map_t&gt;("</span>
+         <span style="color: #990000; font-style: italic;">"rt::list("</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str keys) <span style="color: #990000; font-style: italic;">"),"</span>
+         <span style="color: #990000; font-style: italic;">"rt::list("</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str vals) <span style="color: #990000; font-style: italic;">"))"</span>)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> <span style="color: #66cc00; font-weight: bold;">:regex-pattern</span> [options regex state]
+  (<span style="color: #66cc00; font-weight: bold;">emit</span> options
+        (org.apache.commons.lang.StringEscapeUtils/unescapeJava
+         (<span style="color: #66cc00; font-weight: bold;">str</span> regex))
+        state))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-2-2" class="outline-4">
+<h4 id="sec-3-2-2">Special Forms</h4>
+<div class="outline-text-4" id="text-3-2-2">
+<p>
+Special forms have evaluation rules that differ from standard Ferret
+evaluation rules and are understood directly by the compiler. Most
+special forms define control structures or perform variable
+bindings—things which functions cannot do.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'def [options [_ name &amp; form] state]
+  (append-to! state [<span style="color: #66cc00; font-weight: bold;">:symbol-table</span>] name)
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"("</span> name <span style="color: #990000; font-style: italic;">" = "</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str (emit-ast options form state)) <span style="color: #990000; font-style: italic;">")"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'if [options [_ cond t f] state]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [cond (<span style="color: #66cc00; font-weight: bold;">emit</span> options cond state)
+        t (<span style="color: #66cc00; font-weight: bold;">emit</span> options t state)
+        f (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">nil?</span> f) <span style="color: #990000; font-style: italic;">"nil()"</span> (<span style="color: #66cc00; font-weight: bold;">emit</span> options f state))]
+    (<span style="color: #66cc00; font-weight: bold;">apply</span> str <span style="color: #990000; font-style: italic;">"("</span> cond <span style="color: #990000; font-style: italic;">" ? "</span> t <span style="color: #990000; font-style: italic;">" : "</span> f <span style="color: #990000; font-style: italic;">")"</span>)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">defobject</span> [name f options]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [def (io/read-file (<span style="color: #66cc00; font-weight: bold;">first</span> f) options)]
+    (render-template
+     <span style="color: #990000; font-style: italic;">"#ifndef FERRET_OBJECT_$guard$</span>
+<span style="color: #990000; font-style: italic;">      #define FERRET_OBJECT_$guard$</span>
+<span style="color: #990000; font-style: italic;">       $body$</span>
+<span style="color: #990000; font-style: italic;">      #endif"</span>
+     <span style="color: #66cc00; font-weight: bold;">:guard</span>       (.toUpperCase (<span style="color: #66cc00; font-weight: bold;">str</span> name))
+     <span style="color: #66cc00; font-weight: bold;">:body</span>        def)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'list [options [fn &amp; args] state]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [elements  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> (emit-ast options args state)
+                       (<span style="color: #66cc00; font-weight: bold;">interpose</span> \,)
+                       (<span style="color: #66cc00; font-weight: bold;">apply</span> str))]
+    (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"rt::list("</span> elements <span style="color: #990000; font-style: italic;">")"</span>)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'defobject [options [_ name &amp; spec] state]
+  (append-to! state [<span style="color: #66cc00; font-weight: bold;">:objects</span>] (defobject name spec options)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'matrix [options [_ elements] state]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [rows (<span style="color: #66cc00; font-weight: bold;">count</span> elements)
+        cols (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> elements first count)
+        elements (<span style="color: #66cc00; font-weight: bold;">apply</span> concat elements)
+        elements (<span style="color: #66cc00; font-weight: bold;">map</span> #(<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">number?</span> %)
+                         (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"real_t("</span> % <span style="color: #990000; font-style: italic;">")"</span>)
+                         (<span style="color: #66cc00; font-weight: bold;">str</span>
+                          <span style="color: #990000; font-style: italic;">"number::to&lt;real_t&gt;"</span>
+                          <span style="color: #990000; font-style: italic;">"("</span> (<span style="color: #66cc00; font-weight: bold;">emit</span> options % state) <span style="color: #990000; font-style: italic;">")"</span>))
+                      elements)
+        elements (<span style="color: #66cc00; font-weight: bold;">apply</span> str (<span style="color: #66cc00; font-weight: bold;">interpose</span> \, elements))
+        matrix-t (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"size_t("</span> rows <span style="color: #990000; font-style: italic;">"), size_t("</span> cols <span style="color: #990000; font-style: italic;">"),"</span> elements)
+        matrix-decl (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"obj&lt;matrix_t&gt;("</span> matrix-t <span style="color: #990000; font-style: italic;">")"</span>)]
+    matrix-decl))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'native_header [_ [_ &amp; declarations] state]
+  (append-to! state [<span style="color: #66cc00; font-weight: bold;">:native-headers</span>] declarations))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'native_declare [_ [_ declaration] state]
+  (append-to! state [<span style="color: #66cc00; font-weight: bold;">:native-declarations</span>] declaration))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'native_define [_ [_ define] state]
+  (append-to! state [<span style="color: #66cc00; font-weight: bold;">:native-defines</span>] define))
+</pre>
+</div>
+
+<p>
+Inline primitive sequence operations. Some sequence operations such as
+<code>first</code> / <code>rest</code> are implemented as native C++ functions instead of
+executing a Ferret <code>fn</code> for these operations, these can be replaced
+with calls to native implementations resulting in much smaller code.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'fir_inline_list [options [_ &amp; args] state]
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"rt::list("</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str (<span style="color: #66cc00; font-weight: bold;">interpose</span> \, (emit-ast options args state))) <span style="color: #990000; font-style: italic;">")"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'fir_inline_first [options [_ &amp; seq] state]
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"rt::first("</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str (emit-ast options seq state)) <span style="color: #990000; font-style: italic;">")"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defmethod</span> <span style="color: #d7af00; font-weight: bold;">emit</span> 'fir_inline_rest [options [_ &amp; seq] state]
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"rt::rest("</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str (emit-ast options seq state)) <span style="color: #990000; font-style: italic;">")"</span>))
+</pre>
+</div>
+</div>
+</div>
+
+<div id="outline-container-sec-3-2-3" class="outline-4">
+<h4 id="sec-3-2-3">Functions</h4>
+<div class="outline-text-4" id="text-3-2-3">
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">norm-fn-env</span> [env]
+  (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> env
+       (<span style="color: #66cc00; font-weight: bold;">flatten</span>)
+       (<span style="color: #66cc00; font-weight: bold;">filter</span> #(<span style="color: #ff5f00; font-weight: bold;">and</span> (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">=</span> '&amp; %))
+                     (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">=</span> '_ %))
+                     (<span style="color: #66cc00; font-weight: bold;">not</span> (<span style="color: #66cc00; font-weight: bold;">=</span> <span style="color: #66cc00; font-weight: bold;">:as</span> %))))))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">new-fn-heap</span> [l]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [n (<span style="color: #66cc00; font-weight: bold;">second</span> l)
+        e (norm-fn-env (<span style="color: #66cc00; font-weight: bold;">drop</span> 2 l))]
+    (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> e)
+      (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"obj&lt;"</span> n <span style="color: #990000; font-style: italic;">"&gt;()"</span>)
+      (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"obj&lt;"</span> n <span style="color: #990000; font-style: italic;">"&gt;("</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str (<span style="color: #66cc00; font-weight: bold;">interpose</span> \, e)) <span style="color: #990000; font-style: italic;">")"</span>))))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">new-fn-stack</span> [l]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [n (<span style="color: #66cc00; font-weight: bold;">second</span> l)
+        e (norm-fn-env (<span style="color: #66cc00; font-weight: bold;">drop</span> 2 l))]
+    (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> e)
+      (<span style="color: #66cc00; font-weight: bold;">str</span> n <span style="color: #990000; font-style: italic;">"()"</span>)
+      (<span style="color: #66cc00; font-weight: bold;">str</span> n <span style="color: #990000; font-style: italic;">"("</span> (<span style="color: #66cc00; font-weight: bold;">apply</span> str (<span style="color: #66cc00; font-weight: bold;">interpose</span> \, e)) <span style="color: #990000; font-style: italic;">")"</span>))))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">invoke-fn</span> [n args]
+  (<span style="color: #ff5f00; font-weight: bold;">if</span> (<span style="color: #66cc00; font-weight: bold;">empty?</span> args)
+    (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"run("</span> n <span style="color: #990000; font-style: italic;">")"</span>)
+    (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"run("</span> n <span style="color: #990000; font-style: italic;">","</span>  (<span style="color: #66cc00; font-weight: bold;">apply</span> str (<span style="color: #66cc00; font-weight: bold;">interpose</span> \, args))<span style="color: #990000; font-style: italic;">")"</span>)))
+</pre>
+</div>
+
+<p>
+Initialize function arguments. Clojure style sequential destructuring
+is supported.
+</p>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-test-1</span> [[a b c]]
+  (<span style="color: #66cc00; font-weight: bold;">list</span> a b c))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-test-2</span> [[a [b] c]]
+  b)
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-test-3</span> [[a [_ b] c]]
+  b)
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-test-4</span> [&amp; a]
+  a)
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-test-5</span> []
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [[a b c] (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)]
+    (<span style="color: #66cc00; font-weight: bold;">list</span> a b c)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-test-6</span> []
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [[_ _ a] (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)]
+    a))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-test-7</span> [a b &amp; [c d]]
+  (<span style="color: #66cc00; font-weight: bold;">list</span> c d))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-test-8</span> [{a <span style="color: #66cc00; font-weight: bold;">:a</span>} b {c <span style="color: #66cc00; font-weight: bold;">:c</span>}]
+  (<span style="color: #66cc00; font-weight: bold;">list</span> a b c))
+
+(<span style="color: #66cc00; font-weight: bold;">deftest</span> destructuring-test
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 3                   (<span style="color: #66cc00; font-weight: bold;">count</span> (destructure-test-1 (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)))))
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 2                   (destructure-test-2 (<span style="color: #66cc00; font-weight: bold;">list</span> 1 (<span style="color: #66cc00; font-weight: bold;">list</span> 2) 3))))
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 3                   (destructure-test-3 (<span style="color: #66cc00; font-weight: bold;">list</span> 1 (<span style="color: #66cc00; font-weight: bold;">list</span> 2 3) 3))))
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)) (destructure-test-4 (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3))))
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)        (destructure-test-8 {<span style="color: #66cc00; font-weight: bold;">:a</span> 1} 2 {<span style="color: #66cc00; font-weight: bold;">:c</span> 3})))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [a (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3 4)
+        [b c &amp; r] a]
+
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1          b))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 2          c))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 3 4) r)))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [a 1 b 2
+        [c &amp; r] (<span style="color: #66cc00; font-weight: bold;">list</span> 4 5)]
+
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1 a))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 2 b))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 4 c))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 5) r)))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [[a &amp; r] (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)
+        rr (<span style="color: #66cc00; font-weight: bold;">rest</span> r)]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 3) rr)))
+
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3) (destructure-test-5)))
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 3            (destructure-test-6)))
+  (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 3 4)   (destructure-test-7 1 2 3 4)))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [[a &amp; b <span style="color: #66cc00; font-weight: bold;">:as</span> all-list]   (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)
+        [c     <span style="color: #66cc00; font-weight: bold;">:as</span> other-list] all-list]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1            a))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 2 3)   b))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3) all-list))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1            c))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3) other-list)))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [[_ _ a] (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)
+        [_ b] (<span style="color: #66cc00; font-weight: bold;">list</span> 4 5 6)]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 3 a))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 5 b)))
+
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [a (<span style="color: #66cc00; font-weight: bold;">list</span> 1 2 3)
+        [b c d e f g] a]
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 1   b))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 2   c))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> 3   d))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> nil e))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> nil f))
+    (<span style="color: #66cc00; font-weight: bold;">is</span> (<span style="color: #66cc00; font-weight: bold;">=</span> nil g))))
+</pre>
+</div>
+
+<div class="org-src-container">
+
+<pre class="src src-clojure">(<span style="color: #66cc00; font-weight: bold;">declare</span> destructure-arguments)
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-nth-rest</span> [parent pos]
+  (<span style="color: #66cc00; font-weight: bold;">reduce</span> (<span style="color: #66cc00; font-weight: bold;">fn</span>[h v] (<span style="color: #66cc00; font-weight: bold;">str</span> v <span style="color: #990000; font-style: italic;">"("</span> h <span style="color: #990000; font-style: italic;">")"</span>)) parent (<span style="color: #66cc00; font-weight: bold;">repeat</span> pos <span style="color: #990000; font-style: italic;">"rt::rest"</span>)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-nth</span> [parent pos]
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"rt::first("</span> (destructure-nth-rest parent pos) <span style="color: #990000; font-style: italic;">")"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-get</span> [name parent key]
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"ref "</span> name <span style="color: #990000; font-style: italic;">" = "</span>
+       parent <span style="color: #990000; font-style: italic;">".cast&lt;map_t&gt;()-&gt;val_at(rt::list("</span> (<span style="color: #66cc00; font-weight: bold;">emit</span> nil key nil) <span style="color: #990000; font-style: italic;">"));"</span>))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">new-fn-arg</span> [name parent pos]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [value (destructure-nth parent pos)
+        tag   (<span style="color: #ff5f00; font-weight: bold;">-&gt;</span> name meta <span style="color: #66cc00; font-weight: bold;">:tag</span>)]
+    (<span style="color: #ff5f00; font-weight: bold;">condp</span> = tag
+      'bool_t     (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"bool "</span> name <span style="color: #990000; font-style: italic;">" = "</span> <span style="color: #990000; font-style: italic;">"bool("</span> value <span style="color: #990000; font-style: italic;">")"</span>)
+      'real_t     (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"real_t "</span> name <span style="color: #990000; font-style: italic;">" = "</span> <span style="color: #990000; font-style: italic;">"number::to&lt;real_t&gt;("</span> value <span style="color: #990000; font-style: italic;">")"</span>)
+      'number_t   (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"number_t "</span> name <span style="color: #990000; font-style: italic;">" = "</span> <span style="color: #990000; font-style: italic;">"number::to&lt;number_t&gt;("</span> value <span style="color: #990000; font-style: italic;">")"</span>)
+      'size_t     (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"size_t "</span> name <span style="color: #990000; font-style: italic;">" = "</span> <span style="color: #990000; font-style: italic;">"number::to&lt;size_t&gt;("</span> value <span style="color: #990000; font-style: italic;">")"</span>)
+      'byte       (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"byte "</span> name <span style="color: #990000; font-style: italic;">" = "</span> <span style="color: #990000; font-style: italic;">"number::to&lt;byte&gt;("</span> value <span style="color: #990000; font-style: italic;">")"</span>)
+      'c_str      (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"var "</span> name <span style="color: #990000; font-style: italic;">"_packed = string::pack("</span> value <span style="color: #990000; font-style: italic;">");\n"</span>
+                       <span style="color: #990000; font-style: italic;">"char* "</span> name <span style="color: #990000; font-style: italic;">" = "</span> <span style="color: #990000; font-style: italic;">"string::c_str("</span> name <span style="color: #990000; font-style: italic;">"_packed)"</span>)
+      'matrix     (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"matrix &amp;"</span> name <span style="color: #990000; font-style: italic;">" = "</span> <span style="color: #990000; font-style: italic;">"value&lt;matrix&gt;::to_reference("</span> value <span style="color: #990000; font-style: italic;">")"</span>)
+      (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"ref "</span> name <span style="color: #990000; font-style: italic;">" = "</span> value))))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">new-fn-var-arg</span> [name parent pos]
+  (<span style="color: #66cc00; font-weight: bold;">str</span> <span style="color: #990000; font-style: italic;">"ref "</span> name <span style="color: #990000; font-style: italic;">" = "</span> (destructure-nth-rest parent pos)))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-associative</span> [name parent pos]
+  (<span style="color: #ff5f00; font-weight: bold;">let</span> [tmp-name (<span style="color: #66cc00; font-weight: bold;">gensym</span>)]
+    [(new-fn-arg tmp-name parent pos)
+     (<span style="color: #66cc00; font-weight: bold;">map</span> (<span style="color: #66cc00; font-weight: bold;">fn</span> [[s k]] (destructure-get s tmp-name k)) name)]))
+
+(<span style="color: #ff5f00; font-weight: bold;">defn</span> <span style="color: #d7af00; font-weight: bold;">destructure-sequential</span> [args parent]
+  (<span style="color: #66cc00; font-weight: bold;">reduce</span>
+   (<span style="color: #66cc00; font-weight: bold;">fn</span> [h [pos name]]
+     (<span style="color: #ff5f00; font-weight: bold;">let</span> [name (<span style="color: #ff5f00; font-weight: bold;">cond</span>
+                  (<span style="color: #66cc00; font-weight: bold;">symbol?</span> name)
+                  (new-fn-arg name parent pos)
+
+                  (parser/form? 'fir_destructure_associative name)
+                  (<span style="color: #ff5f00; font-weight: bold;">let</span> [[_ &amp; args ] name
+                        args (<span style="color: #ff5f00; font-weight: bold;">-&gt;&gt;</span> args
+                                  (<span style="color: #66cc00; font-weight: bold;">partition</span> 2)
+                                  (<span style="color: #66cc00; font-weight: bold;">remove</span> #(<span style="color: #66cc00; font-weight: bold;">=</span> (<span style="color: #66cc00; font-weight: bold;">first</span> %) '_))
+                                  flatten
+                                  (<span style="color: #66cc00; font-weight: bold;">apply</span> hash-map))]
+                    (destructure-ass

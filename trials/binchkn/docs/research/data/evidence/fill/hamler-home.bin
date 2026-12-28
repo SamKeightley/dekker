@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!-- Begin Jekyll SEO tag v2.7.1 -->
+<title>The Hamler Programming Language | Haskell-style functional programming language running on Erlang VM.</title>
+<meta name="generator" content="Jekyll v3.9.0" />
+<meta property="og:title" content="The Hamler Programming Language" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Haskell-style functional programming language running on Erlang VM." />
+<meta property="og:description" content="Haskell-style functional programming language running on Erlang VM." />
+<link rel="canonical" href="https://hamler-lang.org/" />
+<meta property="og:url" content="https://hamler-lang.org/" />
+<meta property="og:site_name" content="The Hamler Programming Language" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="The Hamler Programming Language" />
+<script type="application/ld+json">
+{"headline":"The Hamler Programming Language","description":"Haskell-style functional programming language running on Erlang VM.","url":"https://hamler-lang.org/","@type":"WebSite","publisher":{"@type":"Organization","logo":{"@type":"ImageObject","url":"https://hamler-lang.org/images/hamler-logo.png"}},"name":"The Hamler Programming Language","@context":"https://schema.org"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="stylesheet" href="/assets/css/style.css?v=cf8981fc0af1af68e2c7cdd05a90e2c73cda4e25">
+    <link href='http://fonts.googleapis.com/css?family=Roboto' rel='stylesheet' type='text/css'>
+    <!--[if lt IE 9]>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv.min.js"></script>
+    <![endif]-->
+  </head>
+  <body>
+    <div class="wrapper">
+      <header>
+        <h1><a href="https://hamler-lang.org/">The Hamler Programming Language</a></h1>
+
+        
+          <img src="/images/hamler-logo.png" alt="Logo" />
+        
+
+        <p>Haskell-style functional programming language running on Erlang VM.</p>
+
+        
+        <p class="view"><a href="https://github.com/hamler-lang/hamler">View the Project on GitHub <small>hamler-lang/hamler</small></a></p>
+        
+
+        
+
+        
+      </header>
+      <section>
+
+      <h1 id="the-hamler-programming-language">The Hamler Programming Language</h1>
+
+<p><strong>Hamler</strong> is a strongly-typed language with compile-time typechecking and built-in support for concurrency and distribution.</p>
+
+<p><strong>Hamler</strong> empowers industries to build the next generation of scalable, reliable, realtime applications, especially for 5G, IoT and edge computing.</p>
+
+<h2 id="why-hamler">Why Hamler?</h2>
+
+<p>For almost a decade, we have been developing software systems based on Erlang/OTP, especially our main product <a href="https://github.com/emqx/emqx">EMQ X</a> - the scalable open-source MQTT broker. So, we have always believed that Erlang is a masterpiece of engineering. With amazing concurrency, distribution and fault tolerance, it is one of the few general-purpose language platforms able to properly handle concurrency and soft realtime.</p>
+
+<p>However, from all the experience writing Erlang, we believe that the following features can help Erlang programmer better adapt to the coming wave of 5G, IoT and edge-programming and attract more people for using BEAM.</p>
+
+<ul>
+  <li>Compile-time type checking and type reference</li>
+  <li>ADTs, Function Composition, Type Classes</li>
+  <li>More friendly syntax for prosperous communities</li>
+  <li>Functor, Applicative and Monad…:)</li>
+</ul>
+
+<p>Now all the features are avaliable in the Hamler programming language.</p>
+
+<h2 id="features">Features</h2>
+
+<ul>
+  <li>Functional programming</li>
+  <li>Haskell and ML-style syntax</li>
+  <li>Compile-time type Checking/Inference</li>
+  <li>Algebraic data type (ADT)</li>
+  <li>Functions, higher-order functions</li>
+  <li>Currying and partial application</li>
+  <li>Pattern matching, and Guards</li>
+  <li>List comprehension</li>
+  <li>Applicative and Monad</li>
+  <li>Advanced module system</li>
+  <li>Built-in concurrency</li>
+</ul>
+
+<h2 id="design">Design</h2>
+
+<p>The Hamler compiler architecture is shown as below:</p>
+
+<p><img src="/images/compiler.png" alt="hamler-compiler" /></p>
+
+<p>The Hamler 0.1 compiler was forked from <a href="https://github.com/hamler-lang/purescript">PureScript</a> 0.13.6. The Hamler source code is parsed to generate CST, then CoreErlang’s IR is generated after <strong>CST -&gt; AST -&gt; CoreFn</strong>’s syntax tree transformation, syntax analysis and type checking. The code is then used by the Erlang compiler to generate the final Beam bytecode.</p>
+
+<h2 id="installation">Installation</h2>
+
+<p>Get installation packages from <a href="https://github.com/hamler-lang/hamler/releases">Github Release</a></p>
+
+<p><em>Note: packages for windows will be coming soon…</em></p>
+
+<p><strong>Linux</strong></p>
+
+<div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nv">$ </span><span class="nb">tar </span>zxvf hamler-<span class="nv">$version</span>.tgz <span class="nt">-C</span> /usr/lib/hamler
+<span class="nv">$ </span><span class="nb">ln</span> <span class="nt">-s</span> /usr/lib/hamler/bin/hamer /usr/bin/hamler
+</code></pre></div></div>
+
+<p><strong>Centos 7</strong></p>
+
+<div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nv">$ </span>rpm <span class="nt">-ivh</span> hamler-<span class="nv">$version</span><span class="nt">-1</span>.el7.x86_64.rpm
+</code></pre></div></div>
+
+<p><strong>Debian 8 / Debian 9 / Debian 10 / Ubuntu 16.04 / Ubuntu 18.04 / Ubuntu 20.04</strong></p>
+
+<div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nv">$ </span>dpkg <span class="nt">-i</span> hamler_<span class="nv">$version_amd64</span>.deb
+</code></pre></div></div>
+
+<p><strong>Homebrew(macOS)</strong></p>
+
+<div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code>brew tap hamler-lang/hamler
+brew <span class="nb">install </span>hamler
+</code></pre></div></div>
+
+<p><strong>Build from source code(macOS)</strong></p>
+
+<ol>
+  <li>
+    <p>Install Erlang</p>
+
+    <div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code>brew <span class="nb">install </span>erlang@23
+</code></pre></div>    </div>
+  </li>
+  <li>
+    <p>Install Stack</p>
+
+    <div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code>brew <span class="nb">install </span>haskell-stack
+</code></pre></div>    </div>
+  </li>
+  <li>
+    <p>Clone hamler from the git repo</p>
+
+    <div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code>git clone https://github.com/hamler-lang/hamler.git
+</code></pre></div>    </div>
+  </li>
+  <li>
+    <p>Install hamler</p>
+
+    <div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">cd </span>hamler
+make
+make <span class="nb">install</span>
+</code></pre></div>    </div>
+  </li>
+</ol>
+
+<h2 id="create-a-project">Create a project</h2>
+
+<div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code>  <span class="nb">mkdir </span>demo-project
+  <span class="nb">cd </span>demo-project
+  hamler init
+  make
+  make run
+</code></pre></div></div>
+
+<h2 id="try-the-interpreter">Try the interpreter</h2>
+
+<div class="language-shell highlighter-rouge"><div class="highlight"><pre class="highlight"><code>  hamler repl
+
+  <span class="o">&gt;</span> <span class="nt">--</span> List, range and enums
+  <span class="o">&gt;</span> <span class="o">[</span>1,2,3]
+  <span class="o">&gt;</span> <span class="o">[</span>1..10]
+  <span class="o">&gt;</span> <span class="o">[</span><span class="s1">'a'</span>..<span class="s1">'z'</span><span class="o">]</span>
+
+  <span class="o">&gt;</span> <span class="nt">--</span> erlang style maps
+  <span class="o">&gt;</span> import Data.Map as Map
+  <span class="o">&gt;</span> <span class="nt">--</span> New map
+  <span class="o">&gt;</span> m <span class="o">=</span> <span class="c">#{"foo" =&gt; "bar", "bar" =&gt; "foo"}</span>
+  <span class="o">&gt;</span> <span class="nt">--</span> Match Map
+  <span class="o">&gt;</span> <span class="c">#{"foo" := a, "bar" := b} = m</span>
+  <span class="o">&gt;</span> <span class="nt">--</span> get, put
+  <span class="o">&gt;</span> Map.get <span class="s2">"foo"</span> m <span class="nt">--</span> a <span class="o">=</span> <span class="s2">"bar"</span>
+  <span class="o">&gt;</span> Map.get <span class="s2">"bar"</span> m <span class="nt">--</span> b <span class="o">=</span> <span class="s2">"foo"</span>
+  <span class="o">&gt;</span> m1 <span class="o">=</span> Map.put <span class="s2">"key"</span> <span class="s2">"val"</span>
+  <span class="o">&gt;</span> <span class="nt">--</span> keys, values
+  <span class="o">&gt;</span> keys <span class="o">=</span> Map.keys m
+  <span class="o">&gt;</span> values <span class="o">=</span> Map.values m
+</code></pre></div></div>
+
+<h3 id="documentation">Documentation</h3>
+
+<ul>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/Cheatsheet.md">Cheatsheet</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/01_WhyHamler.md">Why Hamler?</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/02_QuickStart.md">Quick Start</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/03_BasicTypesFunctionsAndOperators.md">Basic Types, Functions and Operators</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/04_MoreTypesandPatternMatching.md">More Types and Pattern Matching</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/05_HigherOrderFunctionsAndRecursions.md">High Order Functions And Recursions</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/06_TypeClasses.md">Type Classes</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/07_ApplicativeAndMonad.md">Applicative and Monad</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/08_ForeignFunctionInterface.md">Foreign Language Interface</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/09_DataTypesMapping.md">Data Types Mapping</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/10_MessagePassingConcurrency.md">Message Passing Concurrency</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/11_OTPBehaviours.md">OTP Behaviours</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/12_NodeAndDistributedErlang.md">Node and Distributed Erlang</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/guides/13_DifferencesFromErlang.md">Differences From Erlang</a></li>
+  <li><a href="https://github.com/hamler-lang/documentation/blob/master/FAQ.md">FAQ</a></li>
+</ul>
+
+<h2 id="community-discussion-and-supports">Community, discussion and supports</h2>
+
+<p>You can reach the <strong>Hamler</strong> community and core team via the following channels:</p>
+
+<ul>
+  <li><a href="https://slack-invite.emqx.io/">Slack - emqx/hamler-lang</a></li>
+  <li><a href="https://twitter.com/hamlerlang">Twitter - @hamlerlang</a></li>
+  <li><a href="https://www.reddit.com/r/HamlerLang/">Reddit - /r/HamlerLang</a></li>
+  <li><a href="https://medium.com/@hamlerlang">Medium - @hamlerlang</a></li>
+</ul>
+
+<h2 id="contributing">Contributing</h2>
+
+<p>To contribute to <strong>Hamler</strong> project:</p>
+
+<ul>
+  <li>Report issues: submit any bugs, issues to <a href="https://github.com/hamler-lang/hamler/issues">hamler/issues</a></li>
+  <li>Contribute code: Fork the project, and submit feature requests to <a href="https://github.com/hamler-lang/hamler">hamler-lang/hamler</a></li>
+  <li>Submit a proposal: Fork the <a href="https://github.com/hamler-lang/hamler-wiki">hamler-wiki</a> project and submit pull request</li>
+</ul>
+
+<h2 id="core-team">Core Team</h2>
+
+<p>The Hamler core team comes from <a href="https://www.emqx.com/en">EMQ Technologies Co., Ltd.</a> now:</p>
+
+<ul>
+  <li><a href="https://github.com/emqplus">Feng Lee</a>: Designer of Hamler Language</li>
+  <li><a href="https://github.com/EMQ-YangM">Yang M</a>: Implemented Hamler Compiler</li>
+  <li><a href="https://github.com/SjWho">S Hu</a>: Maintainer of the documentations</li>
+  <li><a href="https://github.com/terry-xiaoyu">Shawn</a>: Contributed <a href="https://github.com/hamler-lang/rebar3_hamler">rebar3_hamler</a> plugin</li>
+  <li><a href="https://github.com/zhanghongtong">Rory Z</a>: Contributed <a href="https://github.com/hamler-lang/homebrew-hamler">homebrew</a> install package</li>
+  <li><a href="https://github.com/wivwiv">wivwiv</a>: Designer of hamler-lang.org website</li>
+  <li><a href="https://github.com/CrazyWisdom">CrazyWisdom</a>: Maintainer of hamler-lang.org</li>
+  <li><a href="https://github.com/ysfscream">ysfscream</a>: Maintainer of hamler-lang.org</li>
+  <li><a href="https://github.com/juan6666">juan6666</a>：Designer of Hamler language logo</li>
+</ul>
+
+<h2 id="license--credits">License &amp; Credits</h2>
+
+<p>We would like to express our great appreciation to the <a href="https://www.purescript.org/">PureScript</a> team and community for all years of efforts making its amazing compiler, especially <strong>CoreFn</strong> and its incredible adaptability.</p>
+
+<p>The hamler language project is licensed under BSD3, see <a href="./LICENSE">LICENSE</a>.</p>
+
+<h2 id="about-emq">About EMQ</h2>
+
+<p><a href="https://www.emqx.com/en"><strong>EMQ</strong></a> is an open-source software company providing highly-scalable, real-time messaging and streaming platform for IoT applications in 5G Era.</p>
+
+
+      </section>
+      <footer>
+        
+        <p>This project is maintained by <a href="https://github.com/hamler-lang">hamler-lang</a></p>
+        
+        <p>Sponsored by <a href="https://www.emqx.com/en">EMQ</a></p>
+      </footer>
+    </div>
+    <script src="/assets/js/scale.fix.js"></script>
+    
+    <!-- Global site tag (gtag.js) - Google Analytics -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=UA-168733275-1"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+
+      gtag('config', 'UA-168733275-1');
+    </script>
+    
+  </body>
+</html>

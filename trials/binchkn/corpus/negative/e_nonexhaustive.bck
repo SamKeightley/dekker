@@ -1,0 +1,13 @@
+@profile(systems)
+module neg.nonexhaustive exports [Flag, bad]
+
+variant Flag {
+    On
+    Off
+}
+
+fn bad(flag : Flag) -> u8 {
+    match flag {
+        On => return 1
+    }
+}

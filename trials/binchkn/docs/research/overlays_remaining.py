@@ -1,0 +1,252 @@
+"""Remaining evidence-backed overlays from pages fetched on 2026-12-27.
+
+Unknown stays unknown. Only fields actually seen on the cited pages are filled.
+"""
+
+from __future__ import annotations
+
+REMAINING = {
+    "javascript": {
+        "coverage": "docs",
+        "sources": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Grammar_and_types ; https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide ; https://tc39.es/ecma262/",
+        "block_style": "braces",
+        "semicolons": "optional-asi",
+        "assignment": "=",
+        "equality": "===",
+        "line_comment": "//",
+        "significant_whitespace": "no",
+        "typing": "dynamic-weak",
+        "null_policy": "null+undefined",
+        "memory": "gc",
+        "errors": "exceptions",
+        "modules": "yes",
+        "closures": "yes",
+        "repl_script": "yes",
+    },
+    "tcl": {
+        "coverage": "docs",
+        "sources": "https://www.tcl-lang.org/scripting/syntax.tml ; https://www.tcl-lang.org/man/tcl/TclCmd/Tcl.html",
+        "block_style": "braces-grouping",
+        "semicolons": "newline-or-semicolon",
+        "assignment": "set",
+        "line_comment": "#",
+        "significant_whitespace": "yes-word-separation",
+        "typing": "dynamic",
+        "effects_io": "ambient",
+        "repl_script": "yes-interpreter",
+        "modules": "packages-listed-in-manual-nav",
+    },
+    "xojo": {
+        "coverage": "docs",
+        "sources": "https://documentation.xojo.com/api/language/commenting.html ; /var.html ; /nil.html ; /assigns.html ; /if...then...else.html",
+        "block_style": "keywords-end",
+        "assignment": "=",
+        "line_comment": "// or '",
+        "typing": "static",
+        "null_policy": "Nil",
+        "errors": "exceptions-Try-Catch",
+        "repl_script": "ide",
+        "modules": "modules-listed-in-language-index",
+    },
+    "object pascal": {
+        "coverage": "docs",
+        "sources": "https://www.freepascal.org/docs-html/current/ref/ref.html ; comments ; assignments in statement examples",
+        "block_style": "begin-end",
+        "semicolons": "semicolon-separated",
+        "assignment": ":=",
+        "equality": "=",
+        "line_comment": "// or {} or (* *)",
+        "typing": "static",
+        "errors": "exceptions",
+        "modules": "units",
+        "generics_brackets": "generic-types-chapter",
+        "bounds_checks": "range-check-optional",
+        "ffi_c_abi": "cdecl-stdcall-listed",
+    },
+    "abap": {
+        "coverage": "docs",
+        "sources": "https://help.sap.com/doc/abapdocu_752_index_htm/7.52/en-US/abenabap_overview.htm ; https://help.sap.com/doc/abapdocu_752_index_htm/7.52/en-US/abencomment.htm",
+        "semicolons": "period-terminated",
+        "assignment": "=",
+        "line_comment": "\" or leading *",
+        "typing": "static",
+        "modules": "classes+function-modules",
+        "effects_io": "sap-as-abap-hosted",
+        "ffi_c_abi": "rfc",
+        "errors": "unknown",
+    },
+    "pl/sql": {
+        "coverage": "docs",
+        "sources": "https://docs.oracle.com/en/database/oracle/oracle-database/21/lnpls/plsql-language-fundamentals.html ; assignment-statement.html",
+        "block_style": "declare-begin-end",
+        "semicolons": "required",
+        "assignment": ":=",
+        "line_comment": "--",
+        "typing": "static",
+        "null_policy": "NULL",
+        "errors": "exceptions",
+        "modules": "packages",
+        "effects_io": "database-hosted",
+    },
+    "modula-2": {
+        "coverage": "docs",
+        "sources": "https://www.modula2.org/tutor/chapter2.php ; chapter3.php",
+        "block_style": "begin-end",
+        "semicolons": "statement-separator",
+        "assignment": ":=",
+        "line_comment": "(* *)",
+        "typing": "static",
+        "modules": "MODULE+IMPORT",
+        "effects_io": "ambient-terminal-io",
+    },
+    "caml": {
+        "coverage": "docs",
+        "sources": "https://caml.inria.fr/pub/docs/manual-caml-light/ ; camlc chapter ; C interface chapter",
+        "semicolons": "double-semicolon-phrases",
+        "assignment": "let",
+        "typing": "static",
+        "inference": "yes",
+        "adts": "concrete-types",
+        "pattern_matching": "yes-profiler-mentions-match",
+        "errors": "exceptions",
+        "modules": "yes",
+        "repl_script": "toplevel",
+        "ffi_c_abi": "C-primitives",
+        "line_comment": "(* *)",
+        "memory": "gc-heap-described-in-C-interface",
+    },
+    "assembly": {
+        "coverage": "docs",
+        "sources": "https://www.nasm.us/doc/nasmdoc3.html ; https://sourceware.org/binutils/docs/as/Comments.html",
+        "line_comment": "; in NASM; target-specific in GNU as; /* */ in GNU as",
+        "typing": "untyped",
+        "memory": "manual",
+        "ffi_c_abi": "native",
+        "freestanding_no_os": "yes",
+        "modules": "assembler-directives",
+        "closures": "no",
+        "package_manager": "no",
+        "repl_script": "no",
+    },
+    "common lisp": {
+        "coverage": "docs",
+        "sources": "https://www.lispworks.com/documentation/HyperSpec/Body/02_dd.htm ; https://www.lispworks.com/documentation/HyperSpec/Body/03_a.htm ; https://gigamonkeys.com/book/syntax-and-semantics.html",
+        "block_style": "parens",
+        "line_comment": ";",
+        "assignment": "setq/setf",
+        "typing": "dynamic",
+        "memory": "gc",
+        "closures": "yes-lambda",
+        "repl_script": "yes",
+        "metaprogramming": "macros",
+        "modules": "packages",
+    },
+    "clips": {
+        "coverage": "docs",
+        "sources": "https://www.clipsrules.net/",
+        "typing": "dynamic-facts",
+        "pattern_matching": "rule-patterns",
+        "ffi_c_abi": "C-API",
+        "modules": "constructs-docs-listed",
+        "repl_script": "yes-environment-implied-by-tool",
+        "memory": "unknown",
+    },
+    "rescript": {
+        "coverage": "docs",
+        "sources": "https://rescript-lang.org/docs/manual/introduction/ ; https://rescript-lang.org/docs/manual/overview/ ; https://rescript-lang.org/llms/manual/language-overview/llm.txt ; https://rescript-lang.org/docs/manual/exception",
+        "block_style": "braces",
+        "semicolons": "not-required",
+        "assignment": "let ; := for ref mutate",
+        "equality": "=== and ==",
+        "line_comment": "//",
+        "significant_whitespace": "no",
+        "typing": "static",
+        "inference": "yes",
+        "adts": "variant",
+        "null_policy": "option-no-null",
+        "memory": "js-gc",
+        "errors": "exceptions+option+result-advised",
+        "effects_io": "js-host",
+        "concurrency": "async-await",
+        "modules": "yes",
+        "ffi_c_abi": "javascript-interop",
+        "closures": "yes-arrow-functions",
+        "pattern_matching": "yes-switch",
+        "package_manager": "npm-ecosystem",
+        "repl_script": "playground",
+    },
+    "mun-lang": {
+        "coverage": "docs",
+        "sources": "https://mun-lang.org/",
+        "block_style": "braces",
+        "assignment": "let",
+        "line_comment": "//",
+        "typing": "static",
+        "inference": "yes",
+        "memory": "gc-default-structs; value-structs-optional",
+        "modules": "pub-functions-modules",
+        "ffi_c_abi": "embeddable",
+        "freestanding_no_os": "wasm-claimed",
+        "repl_script": "hot-reload",
+    },
+    "hazel": {
+        "coverage": "docs",
+        "sources": "http://hazel.org/",
+        "typing": "static-holes",
+        "repl_script": "live-editor",
+        "modules": "unknown",
+        "pattern_matching": "unknown",
+        "memory": "unknown",
+        "line_comment": "unknown",
+    },
+    "systemverilog": {
+        "coverage": "catalog+partial-docs",
+        "sources": "https://www.chipverify.com/systemverilog/systemverilog-tutorial ; Wikipedia SystemVerilog",
+        "block_style": "begin-end",
+        "typing": "static-hdl",
+        "concurrency": "always_comb+always_ff",
+        "modules": "yes",
+        "freestanding_no_os": "hdl",
+        "adts": "enum+struct",
+    },
+    "vhdl": {
+        "coverage": "catalog+partial-docs",
+        "sources": "https://vhdlguide.readthedocs.io/en/latest/ ; Wikipedia VHDL",
+        "typing": "static-hdl",
+        "modules": "packages+entities",
+        "generics_brackets": "generics-chapter-listed",
+        "freestanding_no_os": "hdl",
+        "concurrency": "process-statements",
+    },
+    "gql": {
+        "coverage": "catalog+partial-docs",
+        "sources": "https://www.gqlstandards.org/ ; Wikipedia Graph Query Language",
+        "typing": "schema-typed",
+        "modules": "n/a-query",
+        "pattern_matching": "graph-patterns",
+        "repl_script": "unknown",
+    },
+}
+
+
+def merge_remaining(base: dict) -> dict:
+    out = dict(base)
+    for key, overlay in REMAINING.items():
+        prev = dict(out.get(key, {}))
+        for field, value in overlay.items():
+            if field == "sources" and prev.get("sources") and value:
+                if value not in prev["sources"]:
+                    prev["sources"] = prev["sources"] + " ; " + value
+            elif value not in (None, "", "unknown"):
+                prev[field] = value
+        new_cov = overlay.get("coverage")
+        old_cov = prev.get("coverage", "")
+        if new_cov:
+            if not old_cov or old_cov in ("unknown", "catalog", "catalog+partial-docs"):
+                prev["coverage"] = new_cov
+            elif new_cov.startswith("docs") and not str(old_cov).startswith("docs"):
+                prev["coverage"] = new_cov
+            elif new_cov.startswith("docs") and "docs" in str(old_cov):
+                prev["coverage"] = old_cov if "docs" in str(old_cov) else new_cov
+        out[key] = prev
+    return out

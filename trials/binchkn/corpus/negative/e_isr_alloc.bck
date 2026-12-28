@@ -1,0 +1,7 @@
+@profile(freestanding)
+module neg.isr_alloc exports [irq]
+
+@isr(@vector 1, @max_stack 128)
+fn irq() {
+    let xs := columnar_new[u8]()
+}

@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tcl manual page - Tcl Built-In Commands</title>
+<link rel="stylesheet" href="../docs.css" type="text/css" media="all">
+</head>
+<body><h2><a href="../index.html">Tcl 9.0/Tk9.0 Documentation</a> <small>&gt;</small> <a href="index.html">Tcl Commands, version 9.0.5</a> <small>&gt;</small> Tcl</h2>
+<h3><a href="../UserCmd/index.html">Tcl/Tk Applications</a> | <a href="../TclCmd/index.html">Tcl Commands</a> | <a href="../TkCmd/index.html">Tk Commands</a> | <a href="../ItclCmd/index.html">[incr Tcl] Package Commands</a> | <a href="../SqliteCmd/index.html">SQLite3 Package Commands</a> | <a href="../TdbcCmd/index.html">TDBC Package Commands</a> | <a href="../TdbcmysqlCmd/index.html">tdbc::mysql Package Commands</a> | <a href="../TdbcodbcCmd/index.html">tdbc::odbc Package Commands</a> | <a href="../TdbcpostgresCmd/index.html">tdbc::postgres Package Commands</a> | <a href="../TdbcsqliteCmd/index.html">tdbc::sqlite3 Package Commands</a> | <a href="../ThreadCmd/index.html">Thread Package Commands</a> | <a href="../TclLib/index.html">Tcl C API</a> | <a href="../TkLib/index.html">Tk C API</a> | <a href="../ItclLib/index.html">[incr Tcl] Package C API</a> | <a href="../TdbcLib/index.html">TDBC Package C API</a></h3>
+<dl>
+<dd><a href="Tcl.html#M2" name="L2252" id="L2252">NAME</a>
+<dl><dd>Tcl &mdash; Tool Command Language</dd></dl>
+<dd><a href="Tcl.html#M3" name="L2253" id="L2253">SYNOPSIS</a>
+<dl>
+</dl>
+<dd><a href="Tcl.html#M4" name="L2254" id="L2254">DESCRIPTION</a>
+<dd><a href="Tcl.html#M5" name="L2255" id="L2255">SYNTAX</a>
+<ol class="syntax">
+<dd><a href="Tcl.html#M6" name="L2256" id="L2256">[1] <b>Commands.</b></a>
+<dd><a href="Tcl.html#M7" name="L2257" id="L2257">[2] <b>Evaluation.</b></a>
+<dd><a href="Tcl.html#M8" name="L2258" id="L2258">[3] <b>Words.</b></a>
+<dd><a href="Tcl.html#M9" name="L2259" id="L2259">[4] <b>Double quotes.</b></a>
+<dd><a href="Tcl.html#M10" name="L2260" id="L2260">[5] <b>Argument expansion.</b></a>
+<dd><a href="Tcl.html#M11" name="L2261" id="L2261">[6] <b>Braces.</b></a>
+<dd><a href="Tcl.html#M12" name="L2262" id="L2262">[7] <b>Command substitution.</b></a>
+<dd><a href="Tcl.html#M13" name="L2263" id="L2263">[8] <b>Variable substitution.</b></a>
+<dl class="syntax">
+<dd><a href="Tcl.html#M14" name="L2264" id="L2264"><b>$</b><i>name</i></a>
+<dd><a href="Tcl.html#M15" name="L2265" id="L2265"><b>$</b><i>name</i><b>(</b><i>index</i><b>)</b></a>
+<dd><a href="Tcl.html#M16" name="L2266" id="L2266"><b>${</b><i>name</i><b>}</b></a>
+</dl>
+<dd><a href="Tcl.html#M17" name="L2267" id="L2267">[9] <b>Backslash substitution.</b></a>
+<dl class="syntax">
+<dd><a href="Tcl.html#M18" name="L2268" id="L2268">&#92;<b>a</b></a>
+<dd><a href="Tcl.html#M19" name="L2269" id="L2269">&#92;<b>b</b></a>
+<dd><a href="Tcl.html#M20" name="L2270" id="L2270">&#92;<b>f</b></a>
+<dd><a href="Tcl.html#M21" name="L2271" id="L2271">&#92;<b>n</b></a>
+<dd><a href="Tcl.html#M22" name="L2272" id="L2272">&#92;<b>r</b></a>
+<dd><a href="Tcl.html#M23" name="L2273" id="L2273">&#92;<b>t</b></a>
+<dd><a href="Tcl.html#M24" name="L2274" id="L2274">&#92;<b>v</b></a>
+<dd><a href="Tcl.html#M25" name="L2275" id="L2275">&#92;<b>&lt;newline&gt;</b><i>whiteSpace</i></a>
+<dd><a href="Tcl.html#M26" name="L2276" id="L2276">&#92;&#92;</a>
+<dd><a href="Tcl.html#M27" name="L2277" id="L2277">&#92;<i>ooo</i></a>
+<dd><a href="Tcl.html#M28" name="L2278" id="L2278">&#92;<b>x</b><i>hh</i></a>
+<dd><a href="Tcl.html#M29" name="L2279" id="L2279">&#92;<b>u</b><i>hhhh</i></a>
+<dd><a href="Tcl.html#M30" name="L2280" id="L2280">&#92;<b>U</b><i>hhhhhhhh</i></a>
+</dl>
+<dd><a href="Tcl.html#M31" name="L2281" id="L2281">[10] <b>Comments.</b></a>
+<dd><a href="Tcl.html#M32" name="L2282" id="L2282">[11] <b>Order of substitution.</b></a>
+<dd><a href="Tcl.html#M33" name="L2283" id="L2283">[12] <b>Substitution and word boundaries.</b></a>
+</ol>
+<dd><a href="Tcl.html#M34" name="L2284" id="L2284">TCL VALUES</a>
+<dd><a href="Tcl.html#M35" name="L2285" id="L2285">KEYWORDS</a>
+</dl>
+<h3><a name="M2" id="M2">NAME</a></h3>
+Tcl &mdash; Tool Command Language
+<h3><a name="M3" id="M3">SYNOPSIS</a></h3>
+Summary of Tcl language syntax.<br>
+<h3><a name="M4" id="M4">DESCRIPTION</a></h3>
+<h4><a name="M5" id="M5">SYNTAX</a></h4>
+The following rules define the syntax and semantics of the Tcl language:
+<p>
+<ol class="syntax">
+<dt><a name="M6" id="M6">[1] <b>Commands.</b></a><dd>
+A Tcl script is a string containing one or more commands.
+Semi-colons and newlines are command separators unless quoted as
+described below.
+Close brackets are command terminators during command substitution
+(see below) unless quoted.
+<p><dt><a name="M7" id="M7">[2] <b>Evaluation.</b></a><dd>
+A command is evaluated in two steps.
+First, the Tcl interpreter breaks the command into <i>words</i>
+and performs substitutions as described below.
+These substitutions are performed in the same way for all
+commands.
+Secondly, the first word is used to locate a routine to
+carry out the command, and the remaining words of the command are
+passed to that routine.
+The routine is free to interpret each of its words
+in any way it likes, such as an integer, variable name, list,
+or Tcl script.
+Different commands interpret their words differently.
+<p><dt><a name="M8" id="M8">[3] <b>Words.</b></a><dd>
+Words of a command are separated by white space (except for
+newlines, which are command separators).
+<p><dt><a name="M9" id="M9">[4] <b>Double quotes.</b></a><dd>
+If the first character of a word is double-quote
+(&ldquo;&#34;&rdquo;)
+then the word is terminated by the next double-quote character.
+If semi-colons, close brackets, or white space characters
+(including newlines) appear between the quotes then they are treated
+as ordinary characters and included in the word.
+Command substitution, variable substitution, and backslash substitution
+are performed on the characters between the quotes as described below.
+The double-quotes are not retained as part of the word.
+<p><dt><a name="M10" id="M10">[5] <b>Argument expansion.</b></a><dd>
+If a word starts with the string
+&ldquo;{*}&rdquo;
+followed by a non-whitespace character, then the leading
+&ldquo;{*}&rdquo;
+is removed and the rest of the word is parsed and substituted as any other
+word. After substitution, the word is parsed as a list (without command or
+variable substitutions; backslash substitutions are performed as is normal for
+a list and individual internal words may be surrounded by either braces or
+double-quote characters), and its words are added to the command being
+substituted. For instance,
+&ldquo;cmd a {*}{b [c]} d {*}{$e f {g h}}&rdquo;
+is equivalent to
+&ldquo;cmd a b {[c]} d {$e} f {g h}&rdquo;.
+<p><dt><a name="M11" id="M11">[6] <b>Braces.</b></a><dd>
+If the first character of a word is an open brace
+(&ldquo;{&rdquo;)
+and rule [5] does not apply, then
+the word is terminated by the matching close brace
+(&ldquo;}&rdquo;).
+Braces nest within the word: for each additional open
+brace there must be an additional close brace (however,
+if an open brace or close brace within the word is
+quoted with a backslash then it is not counted in locating the
+matching close brace).
+No substitutions are performed on the characters between the
+braces except for backslash-newline substitutions described
+below, nor do semi-colons, newlines, close brackets,
+or white space receive any special interpretation.
+The word will consist of exactly the characters between the
+outer braces, not including the braces themselves.
+<p><dt><a name="M12" id="M12">[7] <b>Command substitution.</b></a><dd>
+If a word contains an open bracket
+(&ldquo;[&rdquo;)
+then Tcl performs <i>command substitution</i>.
+To do this it invokes the Tcl interpreter recursively to process
+the characters following the open bracket as a Tcl script.
+The script may contain any number of commands and must be terminated
+by a close bracket
+(&ldquo;]&rdquo;).
+The result of the script (i.e. the result of its last command) is
+substituted into the word in place of the brackets and all of the
+characters between them.
+There may be any number of command substitutions in a single word.
+Command substitution is not performed on words enclosed in braces.
+<p><dt><a name="M13" id="M13">[8] <b>Variable substitution.</b></a><dd>
+If a word contains a dollar-sign
+(&ldquo;$&rdquo;)
+followed by one of the forms
+described below, then Tcl performs <i>variable
+substitution</i>:  the dollar-sign and the following characters are
+replaced in the word by the value of a variable.
+Variable substitution may take any of the following forms:
+<p>
+<dl class="syntax">
+<dt><a name="M14" id="M14"><b>$</b><i>name</i></a><dd>
+<i>Name</i> is the name of a scalar variable;  the name is a sequence
+of one or more characters that are a letter, digit, underscore,
+or namespace separators (two or more colons).
+Letters and digits are <i>only</i> the standard ASCII ones (<b>0</b>&ndash;<b>9</b>,
+<b>A</b>&ndash;<b>Z</b> and <b>a</b>&ndash;<b>z</b>).
+<p><dt><a name="M15" id="M15"><b>$</b><i>name</i><b>(</b><i>index</i><b>)</b></a><dd>
+<i>Name</i> gives the name of an array variable and <i>index</i> gives
+the name of an element within that array.
+<i>Name</i> must contain only letters, digits, underscores, and
+namespace separators, and may be an empty string.
+Letters and digits are <i>only</i> the standard ASCII ones (<b>0</b>&ndash;<b>9</b>,
+<b>A</b>&ndash;<b>Z</b> and <b>a</b>&ndash;<b>z</b>).
+Command substitutions, variable substitutions, and backslash
+substitutions are performed on the characters of <i>index</i>.
+<p><dt><a name="M16" id="M16"><b>${</b><i>name</i><b>}</b></a><dd>
+<i>Name</i> is the name of a scalar variable or array element.  It may contain
+any characters whatsoever except for close braces.  It indicates an array
+element if <i>name</i> is in the form
+&ldquo;<i>arrayName</i><b>(</b><i>index</i><b>)</b>&rdquo;
+where <i>arrayName</i> does not contain any open parenthesis characters,
+&ldquo;<b>(</b>&rdquo;,
+or close brace characters,
+&ldquo;<b>}</b>&rdquo;,
+and <i>index</i> can be any sequence of characters except for close brace
+characters.  No further
+substitutions are performed during the parsing of <i>name</i>.
+<p></dl>
+<dl><dd>
+<p>
+There may be any number of variable substitutions in a single word.
+Variable substitution is not performed on words enclosed in braces.
+<p>
+Note that variables may contain character sequences other than those listed
+above, but in that case other mechanisms must be used to access them (e.g.,
+via the <b><a href="../TclCmd/set.html">set</a></b> command's single-argument form).
+</dl>
+<p><dt><a name="M17" id="M17">[9] <b>Backslash substitution.</b></a><dd>
+If a backslash
+(&ldquo;&#92;&rdquo;)
+appears within a word then <i>backslash substitution</i> occurs.
+In all cases but those described below the backslash is dropped and
+the following character is treated as an ordinary
+character and included in the word.
+This allows characters such as double quotes, close brackets,
+and dollar signs to be included in words without triggering
+special processing.
+The following table lists the backslash sequences that are
+handled specially, along with the value that replaces each sequence.
+<dl><dd>
+<p>
+<dl class="syntax">
+<dt><a name="M18" id="M18">&#92;<b>a</b></a><dd>
+Audible alert (bell) (Unicode U+000007).
+<p><dt><a name="M19" id="M19">&#92;<b>b</b></a><dd>
+Backspace (Unicode U+000008).
+<p><dt><a name="M20" id="M20">&#92;<b>f</b></a><dd>
+Form feed (Unicode U+00000C).
+<p><dt><a name="M21" id="M21">&#92;<b>n</b></a><dd>
+Newline (Unicode U+00000A).
+<p><dt><a name="M22" id="M22">&#92;<b>r</b></a><dd>
+Carriage-return (Unicode U+00000D).
+<p><dt><a name="M23" id="M23">&#92;<b>t</b></a><dd>
+Tab (Unicode U+000009).
+<p><dt><a name="M24" id="M24">&#92;<b>v</b></a><dd>
+Vertical tab (Unicode U+00000B).
+<p><dt><a name="M25" id="M25">&#92;<b>&lt;newline&gt;</b><i>whiteSpace</i></a><dd>
+A single space character replaces the backslash, newline, and all spaces
+and tabs after the newline.  This backslash sequence is unique in that it
+is replaced in a separate pre-pass before the command is actually parsed.
+This means that it will be replaced even when it occurs between braces,
+and the resulting space will be treated as a word separator if it is not
+in braces or quotes.
+<p><dt><a name="M26" id="M26">&#92;&#92;</a><dd>
+Backslash
+(&ldquo;&#92;&rdquo;).
+<p><dt><a name="M27" id="M27">&#92;<i>ooo</i></a><dd>
+The digits <i>ooo</i> (one, two, or three of them) give a eight-bit octal
+value for the Unicode character that will be inserted, in the range
+<i>000</i>&ndash;<i>377</i> (i.e., the range U+000000&ndash;U+0000FF).
+The parser will stop just before this range overflows, or when
+the maximum of three digits is reached.  The upper bits of the Unicode
+character will be 0.
+<p><dt><a name="M28" id="M28">&#92;<b>x</b><i>hh</i></a><dd>
+The hexadecimal digits <i>hh</i> (one or two of them) give an eight-bit
+hexadecimal value for the Unicode character that will be inserted.  The upper
+bits of the Unicode character will be 0 (i.e., the character will be in the
+range U+000000&ndash;U+0000FF).
+<p><dt><a name="M29" id="M29">&#92;<b>u</b><i>hhhh</i></a><dd>
+The hexadecimal digits <i>hhhh</i> (one, two, three, or four of them) give a
+sixteen-bit hexadecimal value for the Unicode character that will be
+inserted.  The upper bits of the Unicode character will be 0 (i.e., the
+character will be in the range U+000000&ndash;U+00FFFF).
+<p><dt><a name="M30" id="M30">&#92;<b>U</b><i>hhhhhhhh</i></a><dd>
+The hexadecimal digits <i>hhhhhhhh</i> (one up to eight of them) give a
+twenty-one-bit hexadecimal value for the Unicode character that will be
+inserted, in the range U+000000&ndash;U+10FFFF.  The parser will stop just
+before this range overflows, or when the maximum of eight digits
+is reached.  The upper bits of the Unicode character will be 0.
+<p></dl>
+</dl>
+<p>Backslash substitution is not performed on words enclosed in braces,
+except for backslash-newline as described above.
+<p><dt><a name="M31" id="M31">[10] <b>Comments.</b></a><dd>
+If a hash character
+(&ldquo;#&rdquo;)
+appears at a point where Tcl is
+expecting the first character of the first word of a command,
+then the hash character and the characters that follow it, up
+through the next newline, are treated as a comment and ignored.
+The comment character only has significance when it appears
+at the beginning of a command.
+<p><dt><a name="M32" id="M32">[11] <b>Order of substitution.</b></a><dd>
+Each character is processed exactly once by the Tcl interpreter
+as part of creating the words of a command.
+For example, if variable substitution occurs then no further
+substitutions are performed on the value of the variable;  the
+value is inserted into the word verbatim.
+If command substitution occurs then the nested command is
+processed entirely by the recursive call to the Tcl interpreter;
+no substitutions are performed before making the recursive
+call and no additional substitutions are performed on the result
+of the nested script.
+<p>
+Substitutions take place from left to right, and each substitution is
+evaluated completely before attempting to evaluate the next.  Thus, a
+sequence like
+<p>
+<pre>set y [set x 0][incr x][incr x]</pre>
+<p>will always set the variable <i>y</i> to the value, <i>012</i>.
+<p><dt><a name="M33" id="M33">[12] <b>Substitution and word boundaries.</b></a><dd>
+Substitutions do not affect the word boundaries of a command,
+except for argument expansion as specified in rule [5].
+For example, during variable substitution the entire value of
+the variable becomes part of a single word, even if the variable's
+value contains spaces.
+<p></ol>
+<p>
+<h4><a name="M34" id="M34">TCL VALUES</a></h4>
+Conceptually, all values in Tcl are strings, or to be precise, sequences of
+Unicode code points. This characteristic of all values being strings is
+commonly referred to as the <i>Everything Is A String (EIAS)</i> principle.
+<p>
+For the most part, Tcl strings can be thought of as strings of characters
+instead of sequences of code points and following common usage, command
+descriptions refer to them as such. However, the distinction is to be noted as
+some characters may have multiple representations as Unicode code point
+sequences and in operations like comparisons, Tcl compares individual
+code points and not individual abstract characters.
+<p>
+While all values are strings, individual commands may treat or
+expect their arguments to be representations of data of a particular type.
+For example, the <b><a href="../TclCmd/incr.html">incr</a></b> command expects its operands to be integers.
+<p>
+The most important consequence of the EIAS principle is that all commands must
+treat arguments that have a particular string representation exactly the same
+irrespective of how that value was produced. Thus the <b><a href="../TclCmd/incr.html">incr</a></b> command
+must treat <b>100</b> produced by appending <b>0</b> to <b>10</b> exactly the
+same as <b>100</b> produced by multiplying 10 by itself.
+<p>
+Note this EIAS principle is only true at a conceptual level and for reasons of
+efficiency the implementation may choose different internal representations
+for a value depending on its usage. For example, arithmetic operations on
+integers may internally store the value as a native machine word. Similarly, a
+<i>binary string</i> is a sequence of Unicode code points in the range U+0000
+to U+00FF and may be stored as an array of bytes. In all cases this internal
+representation is irrelevant at the Tcl language level but exposed in the Tcl
+C API.
+<h3><a name="M35" id="M35">KEYWORDS</a></h3>
+<a href="../Keywords/B.html#backslash">backslash</a>, <a href="../Keywords/C.html#command">command</a>, <a href="../Keywords/C.html#comment">comment</a>, <a href="../Keywords/S.html#script">script</a>, <a href="../Keywords/S.html#substitution">substitution</a>, <a href="../Keywords/V.html#variable">variable</a>
+<div class="copy">Copyright &copy; 1993 The Regents of the University of California.
+<br>Copyright &copy; 1994-1996 Sun Microsystems, Inc.
+</div>
+</body></html>

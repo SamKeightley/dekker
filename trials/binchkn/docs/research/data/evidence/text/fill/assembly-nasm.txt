@@ -1,0 +1,555 @@
+URL: https://nasm.us/doc/nasmdoc0.html
+STATUS: 200
+CTYPE: text/html; charset=UTF-8
+LEN: 100023
+
+NASM - The Netwide Assembler
+
+Contents
+Chapter 1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+Appendix A
+B
+C
+D
+E
+F
+Index
+
+NASM - The Netwide Assembler
+
+version 3.02
+
+Table of Contents
+
+Chapters
+
+Chapter 1: Introduction
+
+Section 1.1: What Is NASM?
+
+Section 1.1.1: License
+
+Chapter 2: Running NASM
+
+Section 2.1: NASM Command-Line Syntax
+
+Section 2.1.1: The -o Option: Output File Name
+
+Section 2.1.2: The -f Option: Output File Format
+
+Section 2.1.3: The -l Option: Generating a Listing File
+
+Section 2.1.4: The -L Option: Additional or Modified Listing Info
+
+Section 2.1.5: The -M Option: Generate Makefile Dependencies
+
+Section 2.1.6: The -MG Option: Generate Makefile Dependencies
+
+Section 2.1.7: The -MF Option: Set Makefile Dependency File
+
+Section 2.1.8: The -MD Option: Assemble and Generate Dependencies
+
+Section 2.1.9: The -MT Option: Dependency Target Name
+
+Section 2.1.10: The -MQ Option: Dependency Target Name (Quoted)
+
+Section 2.1.11: The -MP Option: Emit Phony Makefile Targets
+
+Section 2.1.12: The -MW Option: Watcom make quoting style
+
+Section 2.1.13: The -F Option: Debug Information Format
+
+Section 2.1.14: The -g Option: Enabling Debug Information.
+
+Section 2.1.15: The -X Option: Selecting an Error Reporting Format
+
+Section 2.1.16: The -Z Option: Send Errors to a File
+
+Section 2.1.17: The -s Option: Send Errors to stdout
+
+Section 2.1.18: The -i Option: Include File Search Directories
+
+Section 2.1.19: The -p Option: Pre-Include a File
+
+Section 2.1.20: The -d Option: Pre-Define a Macro
+
+Section 2.1.21: The -u Option: Undefine a Macro
+
+Section 2.1.22: The -E Option: Preprocess Only
+
+Section 2.1.23: The -a Option: Suppress Preprocessing
+
+Section 2.1.24: The -O Option: Multipass Optimization
+
+Section 2.1.25: The -t Option: TASM Compatibility Mode
+
+Section 2.1.26: The -w and -W Options: Enable or Disable Assembly Warnings
+
+Section 2.1.27: The -v Option: Display Version Info
+
+Section 2.1.28: The --[gl]prefix and --[gl]postfix Options
+
+Section 2.1.29: The --pragma Option
+
+Section 2.1.30: The --before Option
+
+Section 2.1.31: The --bits Option
+
+Section 2.1.32: The --limit- Options
+
+Section 2.1.33: The --keep-all Option
+
+Section 2.1.34: The --no-line Option
+
+Section 2.1.35: The --reproducible Option
+
+Section 2.1.36: The NASMENV Environment Variable
+
+Section 2.2: Quick Start for MASM Users
+
+Section 2.2.1: NASM Is Case-Sensitive
+
+Section 2.2.2: NASM Requires Square Brackets For Memory References
+
+Section 2.2.3: NASM Doesn't Store Variable Types
+
+Section 2.2.4: NASM Doesn't ASSUME
+
+Section 2.2.5: NASM Doesn't Support Memory Models
+
+Section 2.2.6: Floating-Point Differences
+
+Section 2.2.7: Other Differences
+
+Section 2.2.8: MASM compatibility package
+
+Chapter 3: The NASM Language
+
+Section 3.1: Layout of a NASM Source Line
+
+Section 3.2: Pseudo-Instructions
+
+Section 3.2.1: Dx: Declaring Initialized Data
+
+Section 3.2.2: RESB and Friends: Declaring Uninitialized Data
+
+Section 3.2.3: INCBIN: Including External Binary Files
+
+Section 3.2.4: EQU: Defining Constants
+
+Section 3.2.5: TIMES: Repeating Instructions or Data
+
+Section 3.3: Effective Addresses
+
+Section 3.4: Constants
+
+Section 3.4.1: Numeric Constants
+
+Section 3.4.2: Character Strings
+
+Section 3.4.3: Character Constants
+
+Section 3.4.4: String Constants
+
+Section 3.4.5: Unicode Strings
+
+Section 3.4.6: Floating-Point Constants
+
+Section 3.4.7: Packed BCD Constants
+
+Section 3.5: Expressions
+
+Section 3.5.1: ? ... :: Conditional Operator
+
+Section 3.5.2: : ||: Boolean OR Operator
+
+Section 3.5.3: : ^^: Boolean XOR Operator
+
+Section 3.5.4: : &&: Boolean AND Operator
+
+Section 3.5.5: : Comparison Operators
+
+Section 3.5.6: |: Bitwise OR Operator
+
+Section 3.5.7: ^: Bitwise XOR Operator
+
+Section 3.5.8: &: Bitwise AND Operator
+
+Section 3.5.9: Bit Shift Operators
+
+Section 3.5.10: + and -: Addition and Subtraction Operators
+
+Section 3.5.11: Multiplication, Division and Modulo
+
+Section 3.5.12: Unary Operators
+
+Section 3.6: SEG and WRT
+
+Section 3.7: STRICT: Inhibiting Optimization
+
+Section 3.8: Critical Expressions
+
+Section 3.9: Local Labels
+
+Chapter 4: Syntax Quirks and Summaries
+
+Section 4.1: Summary of the JMP and CALL Syntax
+
+Section 4.1.1: Near Jumps
+
+Section 4.1.2: Infinite Loop Trick
+
+Section 4.1.3: Jumps and Mixed Sizes
+
+Section 4.1.4: Calling Procedures Outside of a Shared Library
+
+Section 4.1.5: FAR Calls and Jumps
+
+Section 4.1.6: 64-bit absolute jump (JMPABS)
+
+Section 4.1.7: Optimizing jump lengths and sizes
+
+Section 4.2: Compact NDS/NDD Operands
+
+Section 4.3: 64-bit moffs
+
+Section 4.4: Split EA Addressing Syntax
+
+Section 4.5: No Syntax for Ternary Logic Instruction
+
+Section 4.6: APX Instruction Syntax
+
+Section 4.6.1: Extended General Purpose Registers (EGPRs)
+
+Section 4.6.2: New Data Destination (NDD)
+
+Section 4.6.3: Suppress Modifying Flags (NF)
+
+Section 4.6.4: Zero Upper (ZU)
+
+Section 4.6.5: Source Condition Code (Scc) and Default Flags Value (DFV)
+
+Section 4.6.6: PUSH and POP Extensions
+
+Section 4.6.7: APX and the NASM optimizer
+
+Section 4.6.8: Force APX Encoding
+
+Chapter 5: The NASM Preprocessor
+
+Section 5.1: Preprocessor Expansions
+
+Section 5.1.1: Continuation Line Collapsing
+
+Section 5.1.2: Comment Removal
+
+Section 5.1.3: %line directives
+
+Section 5.1.4: Conditionals, Loops and Multi-Line Macro Definitions
+
+Section 5.1.5: Directives processing
+
+Section 5.1.6: Inline expansions and other directives
+
+Section 5.1.7: Multi-Line Macro Expansion
+
+Section 5.1.8: Detokenization
+
+Section 5.2: Preprocessor caveats
+
+Section 5.2.1: Case Insensitivity
+
+Section 5.3: Single-Line Macros
+
+Section 5.3.1: The Normal Way: %define
+
+Section 5.3.2: Resolving %define: %xdefine
+
+Section 5.3.3: Macro Indirection: %[...]
+
+Section 5.3.4: Concatenating Single Line Macro Tokens: %+
+
+Section 5.3.5: The Macro Name Itself: %? and %??
+
+Section 5.3.6: The Single-Line Macro Name: %*? and %*??
+
+Section 5.3.7: Undefining Single-Line Macros: %undef
+
+Section 5.3.8: Preprocessor Variables: %assign
+
+Section 5.3.9: Defining Strings: %defstr
+
+Section 5.3.10: Defining Tokens: %deftok
+
+Section 5.3.11: Defining Aliases: %defalias
+
+Section 5.3.12: Conditional Comma Operator: %,
+
+Section 5.4: String Manipulation in Macros
+
+Section 5.4.1: Concatenating Strings: %strcat
+
+Section 5.4.2: String Length: %strlen
+
+Section 5.4.3: Extracting Substrings: %substr
+
+Section 5.5: Preprocessor Functions
+
+Section 5.5.1: %abs() Function
+
+Section 5.5.2: %b2hs() Function
+
+Section 5.5.3: %chr() Function
+
+Section 5.5.4: %cond() Function
+
+Section 5.5.5: %count() Function
+
+Section 5.5.6: %depend() Function
+
+Section 5.5.7: %env() Function
+
+Section 5.5.8: %eval() Function
+
+Section 5.5.9: %find() and %findi() Functions
+
+Section 5.5.10: %hex() Function
+
+Section 5.5.11: %hs2b() Function
+
+Section 5.5.12: %is() Family Functions
+
+Section 5.5.13: %limit() Function
+
+Section 5.5.14: %map() Function
+
+Section 5.5.15: %null() Function
+
+Section 5.5.16: %num() Function
+
+Section 5.5.17: %ord() Function
+
+Section 5.5.18: %pathsearch() Function
+
+Section 5.5.19: %realpath() Function
+
+Section 5.5.20: %sel() Function
+
+Section 5.5.21: %selbits() Function
+
+Section 5.5.22: %str() Function
+
+Section 5.5.23: %strcat() Function
+
+Section 5.5.24: %strlen() Function
+
+Section 5.5.25: %substr() Function
+
+Section 5.5.26: %tok() function
+
+Section 5.6: Multi-Line Macros: %macro
+
+Section 5.6.1: Overloading Multi-Line Macros
+
+Section 5.6.2: Macro-Local Labels
+
+Section 5.6.3: Greedy Macro Parameters
+
+Section 5.6.4: Macro Parameters Range
+
+Section 5.6.5: Default Macro Parameters
+
+Section 5.6.6: %0: Macro Parameter Counter
+
+Section 5.6.7: %00: Label Preceding Macro
+
+Section 5.6.8: %rotate: Rotating Macro Parameters
+
+Section 5.6.9: Concatenating Macro Parameters
+
+Section 5.6.10: Condition Codes as Macro Parameters
+
+Section 5.6.11: Disabling Listing Expansion.nolist
+
+Section 5.6.12: Undefining Multi-Line Macros: %unmacro, %unimacro
+
+Section 5.6.13: %exitmacro: Stop Expanding a Multi-Line Macro
+
+Section 5.7: Conditional Assembly
+
+Section 5.7.1: %if: Testing Arbitrary Numeric Expressions
+
+Section 5.7.2: %ifdef: Testing Single-Line Macro Existence
+
+Section 5.7.3: %ifdefalias: Testing Single-Line Macro Alias Existence
+
+Section 5.7.4: %ifmacro: Testing Multi-Line Macro Existence
+
+Section 5.7.5: %ifctx: Testing the Context Stack
+
+Section 5.7.6: %ifidn and %ifidni: Testing Exact Text Identity
+
+Section 5.7.7: %ifid, %ifnum, %ifstr: Testing Token Types
+
+Section 5.7.8: %iftoken: Test for a Single Token
+
+Section 5.7.9: %ifempty: Test for Empty Expansion
+
+Section 5.7.10: %ifdirective: Test If a Directive Is Supported
+
+Section 5.7.11: %ifusable and %ifusing: Test For Standard Macro Packages
+
+Section 5.7.12: %iffile: Test If a File Exists
+
+Section 5.7.13: %ifenv: Test If Environment Variable Exists
+
+Section 5.7.14: Backwards Compatibility Caveat
+
+Section 5.8: Preprocessor Loops: %rep
+
+Section 5.9: Source Files and Dependencies
+
+Section 5.9.1: %include: Including Other Files
+
+Section 5.9.2: %pathsearch: Search the Include Path
+
+Section 5.9.3: %depend: Add Dependent Files
+
+Section 5.9.4: %use: Include Standard Macro Package
+
+Section 5.10: The Context Stack
+
+Section 5.10.1: %push and %pop: Creating and Removing Contexts
+
+Section 5.10.2: Context-Local Labels
+
+Section 5.10.3: Context-Local Single-Line Macros
+
+Section 5.10.4: Context Fall-Through Lookup (deprecated)
+
+Section 5.10.5: %repl: Renaming a Context
+
+Section 5.10.6: Example Use of the Context Stack: Block IFs
+
+Section 5.11: Stack Relative Preprocessor Directives
+
+Section 5.11.1: %arg Directive
+
+Section 5.11.2: %stacksize Directive
+
+Section 5.11.3: %local Directive
+
+Section 5.12: Reporting User-generated Diagnostics: %error, %warning, %fatal, %note
+
+Section 5.13: %pragma: Setting Options
+
+Section 5.13.1: Preprocessor Pragmas
+
+Section 5.14: Other Preprocessor Directives
+
+Section 5.14.1: %line Directive
+
+Section 5.14.2: %!variable: Read an Environment Variable.
+
+Section 5.14.3: %clear: Clear All Macro Definitions
+
+Chapter 6: Standard Macros
+
+Section 6.1: NASM Version Macros
+
+Section 6.1.1: __?NASM_VERSION_ID?__: NASM Version ID
+
+Section 6.1.2: __?NASM_VER?__: NASM Version String
+
+Section 6.2: __?FILE?__ and __?LINE?__: File Name and Line Number
+
+Section 6.3: __?BITS?__: Current Code Generation Mode
+
+Section 6.4: __?DEFAULT?__: DEFAULT directive settings
+
+Section 6.5: __?OUTPUT_FORMAT?__: Current Output Format
+
+Section 6.6: __?DEBUG_FORMAT?__: Current Debug Format
+
+Section 6.7: Assembly Date and Time Macros
+
+Section 6.8: __?NASM_LIMITS?__: List of Resource Limits
+
+Section 6.9: __?NASM_HAS_IFDIRECTIVE?__: Directive Probing Support
+
+Section 6.10: __?USE_package?__: Package Include Test
+
+Section 6.11: __?LIST_OPTIONS?__: Current Listing Options
+
+Section 6.12: __?LIST_OPTIONS_DEFAULT?__: Default Listing Options
+
+Section 6.13: __?PASS?__: Assembly Pass
+
+Section 6.14: Structure Data Types
+
+Section 6.14.1: STRUC and ENDSTRUC: Declaring Structure Data Types
+
+Section 6.14.2: ISTRUC, AT and IEND: Declaring Instances of Structures
+
+Section 6.15: Alignment Control
+
+Section 6.15.1: ALIGN and ALIGNB: Code and Data Alignment
+
+Section 6.15.2: SECTALIGN: Section Alignment
+
+Chapter 7: Standard Macro Packages
+
+Section 7.1: altreg: Alternate Register Names
+
+Section 7.2: smartalign: Smart ALIGN Macro
+
+Section 7.3: fp: Floating-point macros
+
+Section 7.4: ifunc: Integer functions
+
+Section 7.4.1: Integer logarithms
+
+Section 7.5: masm: MASM compatibility
+
+Section 7.6: vtern: Ternary Logic Assist
+
+Chapter 8: Assembler Directives
+
+Section 8.1: BITS: Target Processor Mode
+
+Section 8.1.1: USE16 & USE32: Aliases for BITS
+
+Section 8.2: DEFAULT: Change the assembler defaults
+
+Section 8.2.1: REL, ABS: RIP-relative addressing
+
+Section 8.2.2: BND, NOBND: BND prefix
+
+Section 8.3: SECTION or SEGMENT: Changing and Defining Sections
+
+Section 8.3.1: The __?SECT?__ Macro
+
+Section 8.4: ABSOLUTE: Defining Absolute Labels
+
+Section 8.5: EXTERN: Importing Symbols from Other Modules
+
+Section 8.6: REQUIRED: Unconditionally Importing Symbols from Other Modules
+
+Section 8.7: GLOBAL: Exporting Symbols to Other Modules
+
+Section 8.8: COMMON: Defining Common Data Areas
+
+Section 8.9: S

@@ -1,0 +1,2049 @@
+URL: https://gnucobol.sourceforge.io/HTML/gnucobpg.html
+STATUS: 200
+LEN: 1925182
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">
+<html>
+<!-- This manual documents GnuCOBOL 3.1 RC-1, July2020 build.
+
+
+Document  Copyright 2009-2014 Gary L. Cutler, FSF (Free Software Foundation).
+
+Updates:  Copyright 2014-2020 Vincent B. Coen, Gary L. Cutler & FSF.
+
+The authors and copyright holders of the COBOL programming language itself used herein:
+
+
+FLOW-MATIC (trademark for Sperry Rand Corporation) Programming for the Univac(R) I & II. Data Automation Systems copyrighted 1958, 1959, by Sperry Rand Corporation; IBM commercial translator form F28-8013, copyrighted 1959 by IBM; FACT DSI27A5260-2760, copyrighted 1960 by Minneapolis-Honeywell,
+have specifically authorised the use of this material in whole or in part of the COBOL specifications. Such authorisation extends to the reproduction & use of COBOL specifications in programming manuals or similar publications.
+
+Permission is granted to copy, distribute and/or modify this document under the terms of the GNU Free Documentation License [FDL], Version 1.3 or any later version published by the Free Software Foundation; with Invariant Section "Introduction", no Front-Cover Texts, and no Back-Cover Texts.  A copy of the license is included in the section entitled "GNU Free Documentation License". -->
+<!-- Created by GNU Texinfo 6.1, http://www.gnu.org/software/texinfo/ -->
+<head>
+<title>GnuCOBOL Programmer&rsquo;s Guide</title>
+
+<meta name="description" content="GnuCOBOL Programmer&rsquo;s Guide">
+<meta name="keywords" content="GnuCOBOL Programmer&rsquo;s Guide">
+<meta name="resource-type" content="document">
+<meta name="distribution" content="global">
+<meta name="Generator" content="makeinfo">
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<link href="#Top" rel="start" title="Top">
+<link href="#INDEX" rel="index" title="INDEX">
+<link href="#SEC_Contents" rel="contents" title="Table of Contents">
+<link href="dir.html#Top" rel="up" title="(dir)">
+<style type="text/css">
+<!--
+a.summary-letter {text-decoration: none}
+blockquote.indentedblock {margin-right: 0em}
+blockquote.smallindentedblock {margin-right: 0em; font-size: smaller}
+blockquote.smallquotation {font-size: smaller}
+div.display {margin-left: 3.2em}
+div.example {margin-left: 3.2em}
+div.lisp {margin-left: 3.2em}
+div.smalldisplay {margin-left: 3.2em}
+div.smallexample {margin-left: 3.2em}
+div.smalllisp {margin-left: 3.2em}
+kbd {font-style: oblique}
+pre.display {font-family: inherit}
+pre.format {font-family: inherit}
+pre.menu-comment {font-family: serif}
+pre.menu-preformatted {font-family: serif}
+pre.smalldisplay {font-family: inherit; font-size: smaller}
+pre.smallexample {font-size: smaller}
+pre.smallformat {font-family: inherit; font-size: smaller}
+pre.smalllisp {font-size: smaller}
+span.nolinebreak {white-space: nowrap}
+span.roman {font-family: initial; font-weight: normal}
+span.sansserif {font-family: sans-serif; font-weight: normal}
+ul.no-bullet {list-style: none}
+-->
+</style>
+<link rel="stylesheet" type="text/css" href="css/gnucobpg.css">
+
+<script type="text/javascript" src="js/tree.js"></script>
+</head>
+
+<body lang="en">
+<h1 class="settitle" align="center">GnuCOBOL Programmer&rsquo;s Guide</h1>
+
+
+<a name="SEC_Contents"></a>
+<h2 class="contents-heading">Table of Contents</h2>
+
+<div class="contents">
+
+<ul class="no-bullet">
+  <li><a name="toc-1_002e-Introduction" href="#Introduction">1. Introduction</a>
+  <ul class="no-bullet">
+    <li><a name="toc-1_002e1_002e-Additional-Reference-Sources" href="#Additional-Reference-Sources">1.1. Additional Reference Sources</a></li>
+    <li><a name="toc-1_002e2_002e-Introducing-COBOL" href="#Introducing-COBOL">1.2. Introducing COBOL</a>
+    <ul class="no-bullet">
+      <li><a name="toc-1_002e2_002e1_002e-Why-YOU-Should-Learn-COBOL" href="#Why-YOU-Should-Learn-COBOL">1.2.1. Why YOU Should Learn COBOL</a></li>
+      <li><a name="toc-1_002e2_002e2_002e-Programmer-Productivity" href="#Programmer-Productivity">1.2.2. Programmer Productivity</a></li>
+    </ul></li>
+    <li><a name="toc-1_002e3_002e-So-What-is-GnuCOBOL_003f" href="#So-What-is-GnuCOBOL_003f">1.3. So What is GnuCOBOL?</a></li>
+  </ul></li>
+  <li><a name="toc-2_002e-COBOL-Fundamentals" href="#COBOL-Fundamentals">2. COBOL Fundamentals</a>
+  <ul class="no-bullet">
+    <li><a name="toc-2_002e1_002e-The-COBOL-Language-_002d-The-Basics" href="#The-COBOL-Language-_002d-The-Basics">2.1. The COBOL Language - The Basics</a>
+    <ul class="no-bullet">
+      <li><a name="toc-2_002e1_002e1_002e-Language-Reserved-Words" href="#Language-Reserved-Words">2.1.1. Language Reserved Words</a></li>
+      <li><a name="toc-2_002e1_002e2_002e-User_002dDefined-Words" href="#User_002dDefined-Words">2.1.2. User-Defined Words</a></li>
+      <li><a name="toc-2_002e1_002e3_002e-Case-Insensitivity" href="#Case-Insensitivity">2.1.3. Case Insensitivity</a></li>
+      <li><a name="toc-2_002e1_002e4_002e-Readability-of-Programs" href="#Readability-of-Programs">2.1.4. Readability of Programs</a></li>
+      <li><a name="toc-2_002e1_002e5_002e-Divisions-Organize-Programs" href="#Divisions-Organize-Programs">2.1.5. Divisions Organize Programs</a></li>
+      <li><a name="toc-2_002e1_002e6_002e-Copybooks" href="#Copybooks">2.1.6. Copybooks</a></li>
+      <li><a name="toc-2_002e1_002e7_002e-Structured-Data" href="#Structured-Data">2.1.7. Structured Data</a></li>
+      <li><a name="toc-2_002e1_002e8_002e-Files" href="#Files">2.1.8. Files</a></li>
+      <li><a name="toc-2_002e1_002e9_002e-Table-Handling" href="#Table-Handling">2.1.9. Table Handling</a></li>
+      <li><a name="toc-2_002e1_002e10_002e-Sorting-and-Merging-Data" href="#Sorting-and-Merging-Data">2.1.10. Sorting and Merging Data</a></li>
+      <li><a name="toc-2_002e1_002e11_002e-String-Manipulation" href="#String-Manipulation">2.1.11. String Manipulation</a></li>
+      <li><a name="toc-2_002e1_002e12_002e-Screen-Formatting-Features" href="#Screen-Formatting-Features">2.1.12. Screen Formatting Features</a>
+      <ul class="no-bullet">
+        <li><a name="toc-2_002e1_002e12_002e1_002e-A-Sample-Screen" href="#A-Sample-Screen">2.1.12.1. A Sample Screen</a></li>
+        <li><a name="toc-2_002e1_002e12_002e2_002e-Color-Palette-and-Video-Attributes" href="#Color-Palette-and-Video-Attributes">2.1.12.2. Color Palette and Video Attributes</a></li>
+      </ul></li>
+      <li><a name="toc-2_002e1_002e13_002e-Report-Writer-Features" href="#Report-Writer-Features">2.1.13. Report Writer Features</a></li>
+      <li><a name="toc-2_002e1_002e14_002e-Data-Initialization" href="#Data-Initialization">2.1.14. Data Initialization</a></li>
+      <li><a name="toc-2_002e1_002e15_002e-Syntax-Diagram-Conventions" href="#Syntax-Diagram-Conventions">2.1.15. Syntax Diagram Conventions</a></li>
+      <li><a name="toc-2_002e1_002e16_002e-Format-of-Program-Source-Lines" href="#Format-of-Program-Source-Lines">2.1.16. Format of Program Source Lines</a></li>
+      <li><a name="toc-2_002e1_002e17_002e-Program-Structure" href="#Program-Structure">2.1.17. Program Structure</a></li>
+      <li><a name="toc-2_002e1_002e18_002e-Comments" href="#Comments">2.1.18. Comments</a></li>
+      <li><a name="toc-2_002e1_002e19_002e-Literals" href="#Literals">2.1.19. Literals</a>
+      <ul class="no-bullet">
+        <li><a name="toc-2_002e1_002e19_002e1_002e-Numeric-LiteralsA-numeric-literal" href="#Numeric-Literals">2.1.19.1. Numeric LiteralsA numeric literal</a></li>
+        <li><a name="toc-2_002e1_002e19_002e2_002e-Alphanumeric-Literals" href="#Alphanumeric-Literals">2.1.19.2. Alphanumeric Literals</a></li>
+        <li><a name="toc-2_002e1_002e19_002e3_002e-Figurative-Constants" href="#Figurative-Constants">2.1.19.3. Figurative Constants</a></li>
+      </ul></li>
+      <li><a name="toc-2_002e1_002e20_002e-Punctuation" href="#Punctuation">2.1.20. Punctuation</a></li>
+      <li><a name="toc-2_002e1_002e21_002e-Interfacing-to-Other-Environments" href="#Interfacing-to-Other-Environments">2.1.21. Interfacing to Other Environments</a></li>
+    </ul></li>
+    <li><a name="toc-2_002e2_002e-The-COBOL-Language-_002d-Advanced-Techniques" href="#The-COBOL-Language-_002d-Advanced-Techniques">2.2. The COBOL Language - Advanced Techniques</a>
+    <ul class="no-bullet">
+      <li><a name="toc-2_002e2_002e1_002e-Table-References" href="#Table-References">2.2.1. Table References</a></li>
+      <li><a name="toc-2_002e2_002e2_002e-Qualification-of-Data-Names" href="#Qualification-of-Data-Names">2.2.2. Qualification of Data Names</a></li>
+      <li><a name="toc-2_002e2_002e3_002e-Reference-Modifiers" href="#Reference-Modifiers">2.2.3. Reference Modifiers</a></li>
+      <li><a name="toc-2_002e2_002e4_002e-Arithmetic-Expressions" href="#Arithmetic-Expressions">2.2.4. Arithmetic Expressions</a></li>
+      <li><a name="toc-2_002e2_002e5_002e-Conditional-Expressions" href="#Conditional-Expressions">2.2.5. Conditional Expressions</a></li>
+      <li><a name="toc-2_002e2_002e5_002e1_002e-Condition-Names" href="#Condition-Names">2.2.5.1. Condition Names</a></li>
+      <li><a name="toc-2_002e2_002e5_002e2_002e-Class-Conditions" href="#Class-Conditions">2.2.5.2. Class Conditions</a></li>
+      <li><a name="toc-2_002e2_002e5_002e3_002e-Sign-Conditions" href="#Sign-Conditions">2.2.5.3. Sign Conditions</a></li>
+      <li><a name="toc-2_002e2_002e5_002e4_002e-Switch_002dStatus-Conditions" href="#Switch_002dStatus-Conditions">2.2.5.4. Switch-Status Conditions</a></li>
+      <li><a name="toc-2_002e2_002e5_002e5_002e-Relation-Conditions" href="#Relation-Conditions">2.2.5.5. Relation Conditions</a></li>
+      <li><a name="toc-2_002e2_002e5_002e6_002e-Combined-Conditions" href="#Combined-Conditions">2.2.5.6. Combined Conditions</a></li>
+      <li><a name="toc-2_002e2_002e5_002e7_002e-Negated-Conditions" href="#Negated-Conditions">2.2.5.7. Negated Conditions</a></li>
+      <li><a name="toc-2_002e2_002e6_002e-Use-of-Periods" href="#Use-of-Periods">2.2.6. Use of Periods</a></li>
+      <li><a name="toc-2_002e2_002e7_002e-Use-of-VERB_002fEND_002dVERB-Constructs" href="#Use-of-VERB_002fEND_002dVERB-Constructs">2.2.7. Use of VERB/END-VERB Constructs</a></li>
+      <li><a name="toc-2_002e2_002e8_002e-Concurrent-Access-to-Files" href="#Concurrent-Access-to-Files">2.2.8. Concurrent Access to Files</a></li>
+      <li><a name="toc-2_002e2_002e8_002e1_002e-File-Sharing" href="#File-Sharing">2.2.8.1. File Sharing</a></li>
+      <li><a name="toc-2_002e2_002e8_002e2_002e-Record-Locking" href="#Record-Locking">2.2.8.2. Record Locking</a></li>
+    </ul></li>
+  </ul></li>
+  <li><a name="toc-3_002e-CDF-_002d-Compiler-Directing-Facility" href="#CDF-_002d-Compiler-Directing-Facility">3. CDF - Compiler Directing Facility</a>
+  <ul class="no-bullet">
+    <li><a name="toc-3_002e1_002e-_003e_003eCALL_002dCONVENTION" href="#g_t_003e_003eCALL_002dCONVENTION">3.1. &gt;&gt;CALL-CONVENTION</a></li>
+    <li><a name="toc-3_002e2_002e-COPY" href="#COPY">3.2. COPY</a></li>
+    <li><a name="toc-3_002e3_002e-REPLACE" href="#REPLACE">3.3. REPLACE</a></li>
+    <li><a name="toc-3_002e4_002e-_003e_003eDEFINE" href="#g_t_003e_003eDEFINE">3.4. &gt;&gt;DEFINE</a></li>
+    <li><a name="toc-3_002e5_002e-_003e_003eIF" href="#g_t_003e_003eIF">3.5. &gt;&gt;IF</a></li>
+    <li><a name="toc-3_002e6_002e-_003e_003eSET" href="#g_t_003e_003eSET">3.6. &gt;&gt;SET</a></li>
+    <li><a name="toc-3_002e7_002e-_003e_003eSOURCE" href="#g_t_003e_003eSOURCE">3.7. &gt;&gt;SOURCE</a></li>
+    <li><a name="toc-3_002e8_002e-_003e_003eTURN" href="#g_t_003e_003eTURN">3.8. &gt;&gt;TURN</a></li>
+    <li><a name="toc-3_002e9_002e-_003e_003eD" href="#g_t_003e_003eD">3.9. &gt;&gt;D</a></li>
+    <li><a name="toc-3_002e10_002e-_003e_003eDISPLAY" href="#g_t_003e_003eDISPLAY">3.10. &gt;&gt;DISPLAY</a></li>
+    <li><a name="toc-3_002e11_002e-_003e_003ePAGE" href="#g_t_003e_003ePAGE">3.11. &gt;&gt;PAGE</a></li>
+    <li><a name="toc-3_002e12_002e-_003e_003eLISTING" href="#g_t_003e_003eLISTING">3.12. &gt;&gt;LISTING</a></li>
+    <li><a name="toc-3_002e13_002e-_003e_003eLEAP_002dSECONDS" href="#g_t_003e_003eLEAP_002dSECONDS">3.13. &gt;&gt;LEAP-SECONDS</a></li>
+    <li><a name="toc-3_002e14_002e-_0024-Directives" href="#g_t_0024-Directives">3.14. $ Directives</a></li>
+    <li><a name="toc-3_002e15_002e-Predefined-compilation-variables" href="#Predefined-compilation-variables">3.15. Predefined compilation variables</a></li>
+  </ul></li>
+  <li><a name="toc-4_002e-IDENTIFICATION-DIVISION" href="#IDENTIFICATION-DIVISION">4. IDENTIFICATION DIVISION</a></li>
+  <li><a name="toc-5_002e-ENVIRONMENT-DIVISION" href="#ENVIRONMENT-DIVISION">5. ENVIRONMENT DIVISION</a>
+  <ul class="no-bullet">
+    <li><a name="toc-5_002e1_002e-CONFIGURATION-SECTION" href="#CONFIGURATION-SECTION">5.1. CONFIGURATION SECTION</a>
+    <ul class="no-bullet">
+      <li><a name="toc-5_002e1_002e1_002e-SOURCE_002dCOMPUTER" href="#SOURCE_002dCOMPUTER">5.1.1. SOURCE-COMPUTER</a></li>
+      <li><a name="toc-5_002e1_002e2_002e-OBJECT_002dCOMPUTER" href="#OBJECT_002dCOMPUTER">5.1.2. OBJECT-COMPUTER</a></li>
+      <li><a name="toc-5_002e1_002e3_002e-SPECIAL_002dNAMES" href="#SPECIAL_002dNAMES">5.1.3. SPECIAL-NAMES</a>
+      <ul class="no-bullet">
+        <li><a name="toc-5_002e1_002e3_002e1_002e-Alphabet_002dName_002dClause" href="#Alphabet_002dName_002dClause">5.1.3.1. Alphabet-Name-Clause</a></li>
+        <li><a name="toc-5_002e1_002e3_002e2_002e-Class_002dDefinition_002dClause" href="#Class_002dDefinition_002dClause">5.1.3.2. Class-Definition-Clause</a></li>
+        <li><a name="toc-5_002e1_002e3_002e3_002e-Switch_002dDefinition_002dClause" href="#Switch_002dDefinition_002dClause">5.1.3.3. Switch-Definition-Clause</a></li>
+        <li><a name="toc-5_002e1_002e3_002e4_002e-Symbolic_002dCharacters_002dClause" href="#Symbolic_002dCharacters_002dClause">5.1.3.4. Symbolic-Characters-Clause</a></li>
+      </ul></li>
+      <li><a name="toc-5_002e1_002e4_002e-REPOSITORY" href="#REPOSITORY">5.1.4. REPOSITORY</a></li>
+    </ul></li>
+    <li><a name="toc-5_002e2_002e-INPUT_002dOUTPUT-SECTION" href="#INPUT_002dOUTPUT-SECTION">5.2. INPUT-OUTPUT SECTION</a>
+    <ul class="no-bullet">
+      <li><a name="toc-5_002e2_002e1_002e-SELECT" href="#SELECT">5.2.1. SELECT</a>
+      <ul class="no-bullet">
+        <li><a name="toc-5_002e2_002e1_002e1_002e-ORGANIZATION-SEQUENTIAL" href="#ORGANIZATION-SEQUENTIAL">5.2.1.1. ORGANIZATION SEQUENTIAL</a></li>
+        <li><a name="toc-5_002e2_002e1_002e2_002e-ORGANIZATION-LINE-SEQUENTIAL" href="#ORGANIZATION-LINE-SEQUENTIAL">5.2.1.2. ORGANIZATION LINE SEQUENTIAL</a></li>
+        <li><a name="toc-5_002e2_002e1_002e3_002e-ORGANIZATION-RELATIVE" href="#ORGANIZATION-RELATIVE">5.2.1.3. ORGANIZATION RELATIVE</a></li>
+        <li><a name="toc-5_002e2_002e1_002e4_002e-ORGANIZATION-INDEXED" href="#ORGANIZATION-INDEXED">5.2.1.4. ORGANIZATION INDEXED</a></li>
+      </ul></li>
+      <li><a name="toc-5_002e2_002e2_002e-SAME-RECORD-AREA" href="#SAME-RECORD-AREA">5.2.2. SAME RECORD AREA</a></li>
+      <li><a name="toc-5_002e2_002e3_002e-MULTIPLE-FILE" href="#MULTIPLE-FILE">5.2.3. MULTIPLE FILE</a></li>
+    </ul></li>
+  </ul></li>
+  <li><a name="toc-6_002e-DATA-DIVISION" href="#DATA-DIVISION">6. DATA DIVISION</a>
+  <ul class="no-bullet">
+    <li><a name="toc-6_002e1_002e-Data-Definition-Principles" href="#Data-Definition-Principles">6.1. Data Definition Principles</a></li>
+    <li><a name="toc-6_002e2_002e-FILE-SECTION" href="#FILE-SECTION">6.2. FILE SECTION</a>
+    <ul class="no-bullet">
+      <li><a name="toc-6_002e2_002e1_002e-File_002fSort_002dDescription" href="#File_002fSort_002dDescription">6.2.1. File/Sort-Description</a></li>
+      <li><a name="toc-6_002e2_002e2_002e-FILE_002dSECTION_002dData_002dItem" href="#FILE_002dSECTION_002dData_002dItem">6.2.2. FILE-SECTION-Data-Item</a></li>
+    </ul></li>
+    <li><a name="toc-6_002e3_002e-WORKING_002dSTORAGE-SECTION" href="#WORKING_002dSTORAGE-SECTION">6.3. WORKING-STORAGE SECTION</a></li>
+    <li><a name="toc-6_002e4_002e-LOCAL_002dSTORAGE-SECTION" href="#LOCAL_002dSTORAGE-SECTION">6.4. LOCAL-STORAGE SECTION</a></li>
+    <li><a name="toc-6_002e5_002e-LINKAGE-SECTION" href="#LINKAGE-SECTION">6.5. LINKAGE SECTION</a></li>
+    <li><a name="toc-6_002e6_002e-REPORT-SECTION" href="#REPORT-SECTION">6.6. REPORT SECTION</a>
+    <ul class="no-bullet">
+      <li><a name="toc-6_002e6_002e1_002e-Report-Group-Definitions" href="#Report-Group-Definitions">6.6.1. Report Group Definitions</a></li>
+      <li><a name="toc-6_002e6_002e2_002e-REPORT-SECTION-Data-Items" href="#REPORT-SECTION-Data-Items">6.6.2. REPORT SECTION Data Items</a></li>
+    </ul></li>
+    <li><a name="toc-6_002e7_002e-SCREEN-SECTION" href="#SCREEN-SECTION">6.7. SCREEN SECTION</a></li>
+    <li><a name="toc-6_002e8_002e-Special-Data-Items" href="#Special-Data-Items">6.8. Special Data Items</a>
+    <ul class="no-bullet">
+      <li><a name="toc-6_002e8_002e1_002e-01_002dLevel-Constants" href="#g_t01_002dLevel-Constants">6.8.1. 01-Level Constants</a></li>
+      <li><a name="toc-6_002e8_002e2_002e-66_002dLevel-Data-Items" href="#g_t66_002dLevel-Data-Items">6.8.2. 66-Level Data Items</a></li>
+      <li><a name="toc-6_002e8_002e3_002e-77_002dLevel-Data-Items" href="#g_t77_002dLevel-Data-Items">6.8.3. 77-Level Data Items</a></li>
+      <li><a name="toc-6_002e8_002e4_002e-78_002dLevel-Data-Items" href="#g_t78_002dLevel-Data-Items">6.8.4. 78-Level Data Items</a></li>
+      <li><a name="toc-6_002e8_002e5_002e-88_002dLevel-Data-Items" href="#g_t88_002dLevel-Data-Items">6.8.5. 88-Level Data Items</a></li>
+    </ul></li>
+    <li><a name="toc-6_002e9_002e-Data-Description-Clauses" href="#Data-Description-Clauses">6.9. Data Description Clauses</a>
+    <ul class="no-bullet">
+      <li><a name="toc-6_002e9_002e1_002e-ANY-LENGTH" href="#ANY-LENGTH">6.9.1. ANY LENGTH</a></li>
+      <li><a name="toc-6_002e9_002e2_002e-AUTO" href="#AUTO">6.9.2. AUTO</a></li>
+      <li><a name="toc-6_002e9_002e3_002e-AUTO_002dSKIP" href="#AUTO_002dSKIP">6.9.3. AUTO-SKIP</a></li>
+      <li><a name="toc-6_002e9_002e4_002e-AUTOTERMINATE" href="#AUTOTERMINATE">6.9.4. AUTOTERMINATE</a></li>
+      <li><a name="toc-6_002e9_002e5_002e-BACKGROUND_002dCOLOR" href="#BACKGROUND_002dCOLOR">6.9.5. BACKGROUND-COLOR</a></li>
+      <li><a name="toc-6_002e9_002e6_002e-BASED" href="#BASED">6.9.6. BASED</a></li>
+      <li><a name="toc-6_002e9_002e7_002e-BEEP" href="#BEEP">6.9.7. BEEP</a></li>
+      <li><a name="toc-6_002e9_002e8_002e-BELL" href="#BELL">6.9.8. BELL</a></li>
+      <li><a name="toc-6_002e9_002e9_002e-BLANK" href="#BLANK">6.9.9. BLANK</a></li>
+      <li><a name="toc-6_002e9_002e10_002e-BLANK-WHEN-ZERO" href="#BLANK-WHEN-ZERO">6.9.10. BLANK WHEN ZERO</a></li>
+      <li><a name="toc-6_002e9_002e11_002e-BLINK" href="#BLINK">6.9.11. BLINK</a></li>
+      <li><a name="toc-6_002e9_002e12_002e-COLUMN" href="#COLUMN">6.9.12. COLUMN</a></li>
+      <li><a name="toc-6_002e9_002e13_002e-CONSTANT" href="#CONSTANT">6.9.13. CONSTANT</a></li>
+      <li><a name="toc-6_002e9_002e14_002e-EMPTY_002dCHECK" href="#EMPTY_002dCHECK">6.9.14. EMPTY-CHECK</a></li>
+      <li><a name="toc-6_002e9_002e15_002e-ERASE" href="#ERASE">6.9.15. ERASE</a></li>
+      <li><a name="toc-6_002e9_002e16_002e-EXTERNAL" href="#EXTERNAL">6.9.16. EXTERNAL</a></li>
+      <li><a name="toc-6_002e9_002e17_002e-FALSE" href="#FALSE">6.9.17. FALSE</a></li>
+      <li><a name="toc-6_002e9_002e18_002e-FOREGROUND_002dCOLOR" href="#FOREGROUND_002dCOLOR">6.9.18. FOREGROUND-COLOR</a></li>
+      <li><a name="toc-6_002e9_002e19_002e-FROM" href="#FROM">6.9.19. FROM</a></li>
+      <li><a name="toc-6_002e9_002e20_002e-FULL" href="#FULL">6.9.20. FULL</a></li>
+      <li><a name="toc-6_002e9_002e21_002e-GLOBAL" href="#GLOBAL">6.9.21. GLOBAL</a></li>
+      <li><a name="toc-6_002e9_002e22_002e-GROUP-INDICATE" href="#GROUP-INDICATE">6.9.22. GROUP INDICATE</a></li>
+      <li><a name="toc-6_002e9_002e23_002e-HIGHLIGHT" href="#HIGHLIGHT">6.9.23. HIGHLIGHT</a></li>
+      <li><a name="toc-6_002e9_002e24_002e-JUSTIFIED" href="#JUSTIFIED">6.9.24. JUSTIFIED</a></li>
+      <li><a name="toc-6_002e9_002e25_002e-LEFTLINE" href="#LEFTLINE">6.9.25. LEFTLINE</a></li>
+      <li><a name="toc-6_002e9_002e26_002e-LENGTH_002dCHECK" href="#LENGTH_002dCHECK">6.9.26. LENGTH-CHECK</a></li>
+      <li><a name="toc-6_002e9_002e27_002e-LINE" href="#LINE">6.9.27. LINE</a></li>
+      <li><a name="toc-6_002e9_002e28_002e-LOWLIGHT" href="#LOWLIGHT">6.9.28. LOWLIGHT</a></li>
+      <li><a name="toc-6_002e9_002e29_002e-NEXT-GROUP" href="#NEXT-GROUP">6.9.29. NEXT GROUP</a></li>
+      <li><a name="toc-6_002e9_002e30_002e-NO_002dECHO" href="#NO_002dECHO">6.9.30. NO-ECHO</a></li>
+      <li><a name="toc-6_002e9_002e31_002e-OCCURS" href="#OCCURS">6.9.31. OCCURS</a></li>
+      <li><a name="toc-6_002e9_002e32_002e-OVERLINE" href="#OVERLINE">6.9.32. OVERLINE</a></li>
+      <li><a name="toc-6_002e9_002e33_002e-PICTURE" href="#PICTURE">6.9.33. PICTURE</a></li>
+      <li><a name="toc-6_002e9_002e34_002e-PRESENT-WHEN" href="#PRESENT-WHEN">6.9.34. PRESENT WHEN</a></li>
+      <li><a name="toc-6_002e9_002e35_002e-PROMPT" href="#PROMPT">6.9.35. PROMPT</a></li>
+      <li><a name="toc-6_002e9_002e36_002e-PROTECTED" href="#PROTECTED">6.9.36. PROTECTED</a></li>
+      <li><a name="toc-6_002e9_002e37_002e-REDEFINES" href="#REDEFINES">6.9.37. REDEFINES</a></li>
+      <li><a name="toc-6_002e9_002e38_002e-RENAMES" href="#RENAMES">6.9.38. RENAMES</a></li>
+      <li><a name="toc-6_002e9_002e39_002e-REQUIRED" href="#REQUIRED">6.9.39. REQUIRED</a></li>
+      <li><a name="toc-6_002e9_002e40_002e-REVERSE_002dVIDEO" href="#REVERSE_002dVIDEO">6.9.40. REVERSE-VIDEO</a></li>
+      <li><a name="toc-6_002e9_002e41_002e-SECURE" href="#SECURE">6.9.41. SECURE</a></li>
+      <li><a name="toc-6_002e9_002e42_002e-SIGN-IS" href="#SIGN-IS">6.9.42. SIGN IS</a></li>
+      <li><a name="toc-6_002e9_002e43_002e-SOURCE" href="#SOURCE">6.9.43. SOURCE</a></li>
+      <li><a name="toc-6_002e9_002e44_002e-SUM-OF" href="#SUM-OF">6.9.44. SUM OF</a></li>
+      <li><a name="toc-6_002e9_002e45_002e-SYNCRONIZED" href="#SYNCRONIZED">6.9.45. SYNCRONIZED</a></li>
+      <li><a name="toc-6_002e9_002e46_002e-TO" href="#TO">6.9.46. TO</a></li>
+      <li><a name="toc-6_002e9_002e47_002e-TYPE" href="#TYPE">6.9.47. TYPE</a></li>
+      <li><a name="toc-6_002e9_002e48_002e-UNDERLINE" href="#UNDERLINE">6.9.48. UNDERLINE</a></li>
+      <li><a name="toc-6_002e9_002e49_002e-USAGE" href="#USAGE">6.9.49. USAGE</a></li>
+      <li><a name="toc-6_002e9_002e50_002e-USING" href="#USING">6.9.50. USING</a></li>
+      <li><a name="toc-6_002e9_002e51_002e-VALUE" href="#VALUE">6.9.51. VALUE</a></li>
+    </ul></li>
+  </ul></li>
+  <li><a name="toc-7_002e-PROCEDURE-DIVISION" href="#PROCEDURE-DIVISION">7. PROCEDURE DIVISION</a>
+  <ul class="no-bullet">
+    <li><a name="toc-7_002e1_002e-PROCEDURE-DIVISION-USING" href="#PROCEDURE-DIVISION-USING">7.1. PROCEDURE DIVISION USING</a></li>
+    <li><a name="toc-7_002e2_002e-PROCEDURE-DIVISION-CHAINING" href="#PROCEDURE-DIVISION-CHAINING">7.2. PROCEDURE DIVISION CHAINING</a></li>
+    <li><a name="toc-7_002e3_002e-PROCEDURE-DIVISION-RETURNING" href="#PROCEDURE-DIVISION-RETURNING">7.3. PROCEDURE DIVISION RETURNING</a></li>
+    <li><a name="toc-7_002e4_002e-PROCEDURE-DIVISION-Sections-and-Paragraphs" href="#PROCEDURE-DIVISION-Sections-and-Paragraphs">7.4. PROCEDURE DIVISION Sections and Paragraphs</a></li>
+    <li><a name="toc-7_002e5_002e-DECLARATIVES" href="#DECLARATIVES">7.5. DECLARATIVES</a></li>
+    <li><a name="toc-7_002e6_002e-Common-Clauses-on-Executable-Statements" href="#Common-Clauses-on-Executable-Statements">7.6. Common Clauses on Executable Statements</a>
+    <ul class="no-bullet">
+      <li><a name="toc-7_002e6_002e1_002e-AT-END-_002b-NOT-AT-END" href="#AT-END-_002b-NOT-AT-END">7.6.1. AT END + NOT AT END</a></li>
+      <li><a name="toc-7_002e6_002e2_002e-CORRESPONDING" href="#CORRESPONDING">7.6.2. CORRESPONDING</a></li>
+      <li><a name="toc-7_002e6_002e3_002e-INVALID-KEY-_002b-NOT-INVALID-KEY" href="#INVALID-KEY-_002b-NOT-INVALID-KEY">7.6.3. INVALID KEY + NOT INVALID KEY</a></li>
+      <li><a name="toc-7_002e6_002e4_002e-ON-EXCEPTION-_002b-NOT-ON-EXCEPTION" href="#ON-EXCEPTION-_002b-NOT-ON-EXCEPTION">7.6.4. ON EXCEPTION + NOT ON EXCEPTION</a></li>
+      <li><a name="toc-7_002e6_002e5_002e-ON-OVERFLOW-_002b-NOT-ON-OVERFLOW" href="#ON-OVERFLOW-_002b-NOT-ON-OVERFLOW">7.6.5. ON OVERFLOW + NOT ON OVERFLOW</a></li>
+      <li><a name="toc-7_002e6_002e6_002e-ON-SIZE-ERROR-_002b-NOT-ON-SIZE-ERROR" href="#ON-SIZE-ERROR-_002b-NOT-ON-SIZE-ERROR">7.6.6. ON SIZE ERROR + NOT ON SIZE ERROR</a></li>
+      <li><a name="toc-7_002e6_002e7_002e-ROUNDED" href="#ROUNDED">7.6.7. ROUNDED</a></li>
+    </ul></li>
+    <li><a name="toc-7_002e7_002e-Special-Registers" href="#Special-Registers">7.7. Special Registers</a></li>
+    <li><a name="toc-7_002e8_002e-GnuCOBOL-Statements" href="#GnuCOBOL-Statements">7.8. GnuCOBOL Statements</a>
+    <ul class="no-bullet">
+      <li><a name="toc-7_002e8_002e1_002e-ACCEPT" href="#ACCEPT">7.8.1. ACCEPT</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e1_002e1_002e-ACCEPT-FROM-CONSOLE" href="#ACCEPT-FROM-CONSOLE">7.8.1.1. ACCEPT FROM CONSOLE</a></li>
+        <li><a name="toc-7_002e8_002e1_002e2_002e-ACCEPT-FROM-COMMAND_002dLINE" href="#ACCEPT-FROM-COMMAND_002dLINE">7.8.1.2. ACCEPT FROM COMMAND-LINE</a></li>
+        <li><a name="toc-7_002e8_002e1_002e3_002e-ACCEPT-FROM-ENVIRONMENT" href="#ACCEPT-FROM-ENVIRONMENT">7.8.1.3. ACCEPT FROM ENVIRONMENT</a></li>
+        <li><a name="toc-7_002e8_002e1_002e4_002e-ACCEPT-screen_002ddata_002ditem" href="#ACCEPT-screen_002ddata_002ditem">7.8.1.4. ACCEPT screen-data-item</a></li>
+        <li><a name="toc-7_002e8_002e1_002e5_002e-ACCEPT-FROM-DATE_002fTIME" href="#ACCEPT-FROM-DATE_002fTIME">7.8.1.5. ACCEPT FROM DATE/TIME</a></li>
+        <li><a name="toc-7_002e8_002e1_002e6_002e-ACCEPT-FROM-Screen_002dInfo" href="#ACCEPT-FROM-Screen_002dInfo">7.8.1.6. ACCEPT FROM Screen-Info</a></li>
+        <li><a name="toc-7_002e8_002e1_002e7_002e-ACCEPT-FROM-Runtime_002dInfo" href="#ACCEPT-FROM-Runtime_002dInfo">7.8.1.7. ACCEPT FROM Runtime-Info</a></li>
+        <li><a name="toc-7_002e8_002e1_002e8_002e-ACCEPT-OMITTED" href="#ACCEPT-OMITTED">7.8.1.8. ACCEPT OMITTED</a></li>
+        <li><a name="toc-7_002e8_002e1_002e9_002e-ACCEPT-FROM-EXCEPTION_002dSTATUS" href="#ACCEPT-FROM-EXCEPTION_002dSTATUS">7.8.1.9. ACCEPT FROM EXCEPTION-STATUS</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e2_002e-ADD" href="#ADD">7.8.2. ADD</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e2_002e1_002e-ADD-TO" href="#ADD-TO">7.8.2.1. ADD TO</a></li>
+        <li><a name="toc-7_002e8_002e2_002e2_002e-ADD-GIVING" href="#ADD-GIVING">7.8.2.2. ADD GIVING</a></li>
+        <li><a name="toc-7_002e8_002e2_002e3_002e-ADD-CORRESPONDING" href="#ADD-CORRESPONDING">7.8.2.3. ADD CORRESPONDING</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e3_002e-ALLOCATE" href="#ALLOCATE">7.8.3. ALLOCATE</a></li>
+      <li><a name="toc-7_002e8_002e4_002e-ALTER" href="#ALTER">7.8.4. ALTER</a></li>
+      <li><a name="toc-7_002e8_002e5_002e-CALL" href="#CALL">7.8.5. CALL</a></li>
+      <li><a name="toc-7_002e8_002e6_002e-CANCEL" href="#CANCEL">7.8.6. CANCEL</a></li>
+      <li><a name="toc-7_002e8_002e7_002e-CLOSE" href="#CLOSE">7.8.7. CLOSE</a></li>
+      <li><a name="toc-7_002e8_002e8_002e-COMMIT" href="#COMMIT">7.8.8. COMMIT</a></li>
+      <li><a name="toc-7_002e8_002e9_002e-COMPUTE" href="#COMPUTE">7.8.9. COMPUTE</a></li>
+      <li><a name="toc-7_002e8_002e10_002e-CONTINUE" href="#CONTINUE">7.8.10. CONTINUE</a></li>
+      <li><a name="toc-7_002e8_002e11_002e-DELETE" href="#DELETE">7.8.11. DELETE</a></li>
+      <li><a name="toc-7_002e8_002e12_002e-DISPLAY" href="#DISPLAY">7.8.12. DISPLAY</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e12_002e1_002e-DISPLAY-UPON-device" href="#DISPLAY-UPON-device">7.8.12.1. DISPLAY UPON device</a></li>
+        <li><a name="toc-7_002e8_002e12_002e2_002e-DISPLAY-UPON-COMMAND_002dLINE" href="#DISPLAY-UPON-COMMAND_002dLINE">7.8.12.2. DISPLAY UPON COMMAND-LINE</a></li>
+        <li><a name="toc-7_002e8_002e12_002e3_002e-DISPLAY-UPON-ENVIRONMENT_002dNAME" href="#DISPLAY-UPON-ENVIRONMENT_002dNAME">7.8.12.3. DISPLAY UPON ENVIRONMENT-NAME</a></li>
+        <li><a name="toc-7_002e8_002e12_002e4_002e-DISPLAY-screen_002ddata_002ditem" href="#DISPLAY-screen_002ddata_002ditem">7.8.12.4. DISPLAY screen-data-item</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e13_002e-DIVIDE" href="#DIVIDE">7.8.13. DIVIDE</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e13_002e1_002e-DIVIDE-INTO" href="#DIVIDE-INTO">7.8.13.1. DIVIDE INTO</a></li>
+        <li><a name="toc-7_002e8_002e13_002e2_002e-DIVIDE-INTO-GIVING" href="#DIVIDE-INTO-GIVING">7.8.13.2. DIVIDE INTO GIVING</a></li>
+        <li><a name="toc-7_002e8_002e13_002e3_002e-DIVIDE-BY-GIVING" href="#DIVIDE-BY-GIVING">7.8.13.3. DIVIDE BY GIVING</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e14_002e-ENTRY" href="#ENTRY">7.8.14. ENTRY</a></li>
+      <li><a name="toc-7_002e8_002e15_002e-EVALUATE" href="#EVALUATE">7.8.15. EVALUATE</a></li>
+      <li><a name="toc-7_002e8_002e16_002e-EXIT" href="#EXIT">7.8.16. EXIT</a></li>
+      <li><a name="toc-7_002e8_002e17_002e-FREE" href="#FREE">7.8.17. FREE</a></li>
+      <li><a name="toc-7_002e8_002e18_002e-GENERATE" href="#GENERATE">7.8.18. GENERATE</a></li>
+      <li><a name="toc-7_002e8_002e19_002e-GOBACK" href="#GOBACK">7.8.19. GOBACK</a></li>
+      <li><a name="toc-7_002e8_002e20_002e-GO-TO" href="#GO-TO">7.8.20. GO TO</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e20_002e1_002e-Simple-GO-TO" href="#Simple-GO-TO">7.8.20.1. Simple GO TO</a></li>
+        <li><a name="toc-7_002e8_002e20_002e2_002e-GO-TO-DEPENDING-ON" href="#GO-TO-DEPENDING-ON">7.8.20.2. GO TO DEPENDING ON</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e21_002e-IF" href="#IF">7.8.21. IF</a></li>
+      <li><a name="toc-7_002e8_002e22_002e-INITIALIZE" href="#INITIALIZE">7.8.22. INITIALIZE</a></li>
+      <li><a name="toc-7_002e8_002e23_002e-INITIATE" href="#INITIATE">7.8.23. INITIATE</a></li>
+      <li><a name="toc-7_002e8_002e24_002e-INSPECT" href="#INSPECT">7.8.24. INSPECT</a></li>
+      <li><a name="toc-7_002e8_002e25_002e-MERGE" href="#MERGE">7.8.25. MERGE</a></li>
+      <li><a name="toc-7_002e8_002e26_002e-MOVE" href="#MOVE">7.8.26. MOVE</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e26_002e1_002e-Simple-MOVE" href="#Simple-MOVE">7.8.26.1. Simple MOVE</a></li>
+        <li><a name="toc-7_002e8_002e26_002e2_002e-MOVE-CORRESPONDING" href="#MOVE-CORRESPONDING">7.8.26.2. MOVE CORRESPONDING</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e27_002e-MULTIPLY" href="#MULTIPLY">7.8.27. MULTIPLY</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e27_002e1_002e-MULTIPLY-BY" href="#MULTIPLY-BY">7.8.27.1. MULTIPLY BY</a></li>
+        <li><a name="toc-7_002e8_002e27_002e2_002e-MULTIPLY-GIVING" href="#MULTIPLY-GIVING">7.8.27.2. MULTIPLY GIVING</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e28_002e-OPEN" href="#OPEN">7.8.28. OPEN</a></li>
+      <li><a name="toc-7_002e8_002e29_002e-PERFORM" href="#PERFORM">7.8.29. PERFORM</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e29_002e1_002e-Procedural-PERFORM" href="#Procedural-PERFORM">7.8.29.1. Procedural PERFORM</a></li>
+        <li><a name="toc-7_002e8_002e29_002e2_002e-Inline-PERFORM" href="#Inline-PERFORM">7.8.29.2. Inline PERFORM</a></li>
+        <li><a name="toc-7_002e8_002e29_002e3_002e-VARYING" href="#VARYING">7.8.29.3. VARYING</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e30_002e-READ" href="#READ">7.8.30. READ</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e30_002e1_002e-Sequential-READ" href="#Sequential-READ">7.8.30.1. Sequential READ</a></li>
+        <li><a name="toc-7_002e8_002e30_002e2_002e-Random-READ" href="#Random-READ">7.8.30.2. Random READ</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e31_002e-READY-TRACE" href="#READY-TRACE">7.8.31. READY TRACE</a></li>
+      <li><a name="toc-7_002e8_002e32_002e-RELEASE" href="#RELEASE">7.8.32. RELEASE</a></li>
+      <li><a name="toc-7_002e8_002e33_002e-RESET-TRACE" href="#RESET-TRACE">7.8.33. RESET TRACE</a></li>
+      <li><a name="toc-7_002e8_002e34_002e-RETURN" href="#RETURN">7.8.34. RETURN</a></li>
+      <li><a name="toc-7_002e8_002e35_002e-REWRITE" href="#REWRITE">7.8.35. REWRITE</a></li>
+      <li><a name="toc-7_002e8_002e36_002e-ROLLBACK" href="#ROLLBACK">7.8.36. ROLLBACK</a></li>
+      <li><a name="toc-7_002e8_002e37_002e-SEARCH" href="#SEARCH">7.8.37. SEARCH</a></li>
+      <li><a name="toc-7_002e8_002e38_002e-SEARCH-ALL" href="#SEARCH-ALL">7.8.38. SEARCH ALL</a></li>
+      <li><a name="toc-7_002e8_002e39_002e-SET" href="#SET">7.8.39. SET</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e39_002e1_002e-SET-ENVIRONMENT" href="#SET-ENVIRONMENT">7.8.39.1. SET ENVIRONMENT</a></li>
+        <li><a name="toc-7_002e8_002e39_002e2_002e-SET-Program_002dPointer" href="#SET-Program_002dPointer">7.8.39.2. SET Program-Pointer</a></li>
+        <li><a name="toc-7_002e8_002e39_002e3_002e-SET-ADDRESS" href="#SET-ADDRESS">7.8.39.3. SET ADDRESS</a></li>
+        <li><a name="toc-7_002e8_002e39_002e4_002e-SET-Index" href="#SET-Index">7.8.39.4. SET Index</a></li>
+        <li><a name="toc-7_002e8_002e39_002e5_002e-SET-UP_002fDOWN" href="#SET-UP_002fDOWN">7.8.39.5. SET UP/DOWN</a></li>
+        <li><a name="toc-7_002e8_002e39_002e6_002e-SET-Condition-Name" href="#SET-Condition-Name">7.8.39.6. SET Condition Name</a></li>
+        <li><a name="toc-7_002e8_002e39_002e7_002e-SET-Switch" href="#SET-Switch">7.8.39.7. SET Switch</a></li>
+        <li><a name="toc-7_002e8_002e39_002e8_002e-SET-ATTRIBUTE" href="#SET-ATTRIBUTE">7.8.39.8. SET ATTRIBUTE</a></li>
+        <li><a name="toc-7_002e8_002e39_002e9_002e-SET-LAST-EXCEPTION" href="#SET-LAST-EXCEPTION">7.8.39.9. SET LAST EXCEPTION</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e40_002e-SORT" href="#SORT">7.8.40. SORT</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e40_002e1_002e-File_002dBased-SORT" href="#File_002dBased-SORT">7.8.40.1. File-Based SORT</a></li>
+        <li><a name="toc-7_002e8_002e40_002e2_002e-Table-SORT" href="#Table-SORT">7.8.40.2. Table SORT</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e41_002e-START" href="#START">7.8.41. START</a></li>
+      <li><a name="toc-7_002e8_002e42_002e-STOP" href="#STOP">7.8.42. STOP</a></li>
+      <li><a name="toc-7_002e8_002e43_002e-STRING" href="#STRING">7.8.43. STRING</a></li>
+      <li><a name="toc-7_002e8_002e44_002e-SUBTRACT" href="#SUBTRACT">7.8.44. SUBTRACT</a>
+      <ul class="no-bullet">
+        <li><a name="toc-7_002e8_002e44_002e1_002e-SUBTRACT-FROM" href="#SUBTRACT-FROM">7.8.44.1. SUBTRACT FROM</a></li>
+        <li><a name="toc-7_002e8_002e44_002e2_002e-SUBTRACT-GIVING" href="#SUBTRACT-GIVING">7.8.44.2. SUBTRACT GIVING</a></li>
+        <li><a name="toc-7_002e8_002e44_002e3_002e-SUBTRACT-CORRESPONDING" href="#SUBTRACT-CORRESPONDING">7.8.44.3. SUBTRACT CORRESPONDING</a></li>
+      </ul></li>
+      <li><a name="toc-7_002e8_002e45_002e-SUPPRESS" href="#SUPPRESS">7.8.45. SUPPRESS</a></li>
+      <li><a name="toc-7_002e8_002e46_002e-TERMINATE" href="#TERMINATE">7.8.46. TERMINATE</a></li>
+      <li><a name="toc-7_002e8_002e47_002e-TRANSFORM" href="#TRANSFORM">7.8.47. TRANSFORM</a></li>
+      <li><a name="toc-7_002e8_002e48_002e-UNLOCK" href="#UNLOCK">7.8.48. UNLOCK</a></li>
+      <li><a name="toc-7_002e8_002e49_002e-UNSTRING" href="#UNSTRING">7.8.49. UNSTRING</a></li>
+      <li><a name="toc-7_002e8_002e50_002e-WRITE" href="#WRITE">7.8.50. WRITE</a></li>
+    </ul></li>
+  </ul></li>
+  <li><a name="toc-8_002e-Functions" href="#Functions">8. Functions</a>
+  <ul class="no-bullet">
+    <li><a name="toc-8_002e1_002e-Intrinsic-Functions" href="#Intrinsic-Functions">8.1. Intrinsic Functions</a>
+    <ul class="no-bullet">
+      <li><a name="toc-8_002e1_002e1_002e-ABS" href="#ABS">8.1.1. ABS</a></li>
+      <li><a name="toc-8_002e1_002e2_002e-ACOS" href="#ACOS">8.1.2. ACOS</a></li>
+      <li><a name="toc-8_002e1_002e3_002e-ANNUITY" href="#ANNUITY">8.1.3. ANNUITY</a></li>
+      <li><a name="toc-8_002e1_002e4_002e-ASIN" href="#ASIN">8.1.4. ASIN</a></li>
+      <li><a name="toc-8_002e1_002e5_002e-ATAN" href="#ATAN">8.1.5. ATAN</a></li>
+      <li><a name="toc-8_002e1_002e6_002e-BYTE_002dLENGTH" href="#BYTE_002dLENGTH">8.1.6. BYTE-LENGTH</a></li>
+      <li><a name="toc-8_002e1_002e7_002e-CHAR" href="#CHAR">8.1.7. CHAR</a></li>
+      <li><a name="toc-8_002e1_002e8_002e-COMBINED_002dDATETIME" href="#COMBINED_002dDATETIME">8.1.8. COMBINED-DATETIME</a></li>
+      <li><a name="toc-8_002e1_002e9_002e-CONCATENATE" href="#CONCATENATE">8.1.9. CONCATENATE</a></li>
+      <li><a name="toc-8_002e1_002e10_002e-COS" href="#COS">8.1.10. COS</a></li>
+      <li><a name="toc-8_002e1_002e11_002e-CURRENCY_002dSYMBOL" href="#CURRENCY_002dSYMBOL">8.1.11. CURRENCY-SYMBOL</a></li>
+      <li><a name="toc-8_002e1_002e12_002e-CURRENT_002dDATE" href="#CURRENT_002dDATE">8.1.12. CURRENT-DATE</a></li>
+      <li><a name="toc-8_002e1_002e13_002e-DATE_002dOF_002dINTEGER" href="#DATE_002dOF_002dINTEGER">8.1.13. DATE-OF-INTEGER</a></li>
+      <li><a name="toc-8_002e1_002e14_002e-DATE_002dTO_002dYYYYMMDD" href="#DATE_002dTO_002dYYYYMMDD">8.1.14. DATE-TO-YYYYMMDD</a></li>
+      <li><a name="toc-8_002e1_002e15_002e-DAY_002dOF_002dINTEGER" href="#DAY_002dOF_002dINTEGER">8.1.15. DAY-OF-INTEGER</a></li>
+      <li><a name="toc-8_002e1_002e16_002e-DAY_002dTO_002dYYYYDDD" href="#DAY_002dTO_002dYYYYDDD">8.1.16. DAY-TO-YYYYDDD</a></li>
+      <li><a name="toc-8_002e1_002e17_002e-E" href="#E">8.1.17. E</a></li>
+      <li><a name="toc-8_002e1_002e18_002e-EXCEPTION_002dFILE" href="#EXCEPTION_002dFILE">8.1.18. EXCEPTION-FILE</a></li>
+      <li><a name="toc-8_002e1_002e19_002e-EXCEPTION_002dLOCATION" href="#EXCEPTION_002dLOCATION">8.1.19. EXCEPTION-LOCATION</a></li>
+      <li><a name="toc-8_002e1_002e20_002e-EXCEPTION_002dSTATEMENT" href="#EXCEPTION_002dSTATEMENT">8.1.20. EXCEPTION-STATEMENT</a></li>
+      <li><a name="toc-8_002e1_002e21_002e-EXCEPTION_002dSTATUS" href="#EXCEPTION_002dSTATUS">8.1.21. EXCEPTION-STATUS</a></li>
+      <li><a name="toc-8_002e1_002e22_002e-EXP" href="#EXP">8.1.22. EXP</a></li>
+      <li><a name="toc-8_002e1_002e23_002e-EXP10" href="#EXP10">8.1.23. EXP10</a></li>
+      <li><a name="toc-8_002e1_002e24_002e-FACTORIAL" href="#FACTORIAL">8.1.24. FACTORIAL</a></li>
+      <li><a name="toc-8_002e1_002e25_002e-FORMATTED_002dCURRENT_002dDATE" href="#FORMATTED_002dCURRENT_002dDATE">8.1.25. FORMATTED-CURRENT-DATE</a></li>
+      <li><a name="toc-8_002e1_002e26_002e-FORMATTED_002dDATE" href="#FORMATTED_002dDATE">8.1.26. FORMATTED-DATE</a></li>
+      <li><a name="toc-8_002e1_002e27_002e-FORMATTED_002dDATETIME" href="#FORMATTED_002dDATETIME">8.1.27. FORMATTED-DATETIME</a></li>
+      <li><a name="toc-8_002e1_002e28_002e-FORMATTED_002dTIME" href="#FORMATTED_002dTIME">8.1.28. FORMATTED-TIME</a></li>
+      <li><a name="toc-8_002e1_002e29_002e-FRACTION_002dPART" href="#FRACTION_002dPART">8.1.29. FRACTION-PART</a></li>
+      <li><a name="toc-8_002e1_002e30_002e-HIGHEST_002dALGEBRAIC" href="#HIGHEST_002dALGEBRAIC">8.1.30. HIGHEST-ALGEBRAIC</a></li>
+      <li><a name="toc-8_002e1_002e31_002e-INTEGER" href="#INTEGER">8.1.31. INTEGER</a></li>
+      <li><a name="toc-8_002e1_002e32_002e-INTEGER_002dOF_002dDATE" href="#INTEGER_002dOF_002dDATE">8.1.32. INTEGER-OF-DATE</a></li>
+      <li><a name="toc-8_002e1_002e33_002e-INTEGER_002dOF_002dDAY" href="#INTEGER_002dOF_002dDAY">8.1.33. INTEGER-OF-DAY</a></li>
+      <li><a name="toc-8_002e1_002e34_002e-INTEGER_002dOF_002dFORMATTED_002dDATE" href="#INTEGER_002dOF_002dFORMATTED_002dDATE">8.1.34. INTEGER-OF-FORMATTED-DATE</a></li>
+      <li><a name="toc-8_002e1_002e35_002e-INTEGER_002dPART" href="#INTEGER_002dPART">8.1.35. INTEGER-PART</a></li>
+      <li><a name="toc-8_002e1_002e36_002e-LENGTH" href="#LENGTH">8.1.36. LENGTH</a></li>
+      <li><a name="toc-8_002e1_002e37_002e-LENGTH_002dAN" href="#LENGTH_002dAN">8.1.37. LENGTH-AN</a></li>
+      <li><a name="toc-8_002e1_002e38_002e-LOCALE_002dCOMPARE" href="#LOCALE_002dCOMPARE">8.1.38. LOCALE-COMPARE</a></li>
+      <li><a name="toc-8_002e1_002e39_002e-LOCALE_002dDATE" href="#LOCALE_002dDATE">8.1.39. LOCALE-DATE</a></li>
+      <li><a name="toc-8_002e1_002e40_002e-LOCALE_002dTIME" href="#LOCALE_002dTIME">8.1.40. LOCALE-TIME</a></li>
+      <li><a name="toc-8_002e1_002e41_002e-LOCALE_002dTIME_002dFROM_002dSECONDS" href="#LOCALE_002dTIME_002dFROM_002dSECONDS">8.1.41. LOCALE-TIME-FROM-SECONDS</a></li>
+      <li><a name="toc-8_002e1_002e42_002e-LOG" href="#LOG">8.1.42. LOG</a></li>
+      <li><a name="toc-8_002e1_002e43_002e-LOG10" href="#LOG10">8.1.43. LOG10</a></li>
+      <li><a name="toc-8_002e1_002e44_002e-LOWER_002dCASE" href="#LOWER_002dCASE">8.1.44. LOWER-CASE</a></li>
+      <li><a name="toc-8_002e1_002e45_002e-LOWEST_002dALGEBRAIC" href="#LOWEST_002dALGEBRAIC">8.1.45. LOWEST-ALGEBRAIC</a></li>
+      <li><a name="toc-8_002e1_002e46_002e-MAX" href="#MAX">8.1.46. MAX</a></li>
+      <li><a name="toc-8_002e1_002e47_002e-MEAN" href="#MEAN">8.1.47. MEAN</a></li>
+      <li><a name="toc-8_002e1_002e48_002e-MEDIAN" href="#MEDIAN">8.1.48. MEDIAN</a></li>
+      <li><a name="toc-8_002e1_002e49_002e-MIDRANGE" href="#MIDRANGE">8.1.49. MIDRANGE</a></li>
+      <li><a name="toc-8_002e1_002e50_002e-MIN" href="#MIN">8.1.50. MIN</a></li>
+      <li><a name="toc-8_002e1_002e51_002e-MOD" href="#MOD">8.1.51. MOD</a></li>
+      <li><a name="toc-8_002e1_002e52_002e-MODULE_002dCALLER_002dID" href="#MODULE_002dCALLER_002dID">8.1.52. MODULE-CALLER-ID</a></li>
+      <li><a name="toc-8_002e1_002e53_002e-MODULE_002dDATE" href="#MODULE_002dDATE">8.1.53. MODULE-DATE</a></li>
+      <li><a name="toc-8_002e1_002e54_002e-MODULE_002dFORMATTED_002dDATE" href="#MODULE_002dFORMATTED_002dDATE">8.1.54. MODULE-FORMATTED-DATE</a></li>
+      <li><a name="toc-8_002e1_002e55_002e-MODULE_002dID" href="#MODULE_002dID">8.1.55. MODULE-ID</a></li>
+      <li><a name="toc-8_002e1_002e56_002e-MODULE_002dPATH" href="#MODULE_002dPATH">8.1.56. MODULE-PATH</a></li>
+      <li><a name="toc-8_002e1_002e57_002e-MODULE_002dSOURCE" href="#MODULE_002dSOURCE">8.1.57. MODULE-SOURCE</a></li>
+      <li><a name="toc-8_002e1_002e58_002e-MODULE_002dTIME" href="#MODULE_002dTIME">8.1.58. MODULE-TIME</a></li>
+      <li><a name="toc-8_002e1_002e59_002e-MONETARY_002dDECIMAL_002dPOINT" href="#MONETARY_002dDECIMAL_002dPOINT">8.1.59. MONETARY-DECIMAL-POINT</a></li>
+      <li><a name="toc-8_002e1_002e60_002e-MONETARY_002dTHOUSANDS_002dSEPARATOR" href="#MONETARY_002dTHOUSANDS_002dSEPARATOR">8.1.60. MONETARY-THOUSANDS-SEPARATOR</a></li>
+      <li><a name="toc-8_002e1_002e61_002e-NUMERIC_002dDECIMAL_002dPOINT" href="#NUMERIC_002dDECIMAL_002dPOINT">8.1.61. NUMERIC-DECIMAL-POINT</a></li>
+      <li><a name="toc-8_002e1_002e62_002e-NUMERIC_002dTHOUSANDS_002dSEPARATOR" href="#NUMERIC_002dTHOUSANDS_002dSEPARATOR">8.1.62. NUMERIC-THOUSANDS-SEPARATOR</a></li>
+      <li><a name="toc-8_002e1_002e63_002e-NUMVAL" href="#NUMVAL">8.1.63. NUMVAL</a></li>
+      <li><a name="toc-8_002e1_002e64_002e-NUMVAL_002dC" href="#NUMVAL_002dC">8.1.64. NUMVAL-C</a></li>
+      <li><a name="toc-8_002e1_002e64B_002e-NUMVAL_002dC_002d2" href="#NUMVAL_002dC_002d2">8.1.64B. NUMVAL-C-2</a></li>
+      <li><a name="toc-8_002e1_002e65_002e-NUMVAL_002dF" href="#NUMVAL_002dF">8.1.65. NUMVAL-F</a></li>
+      <li><a name="toc-8_002e1_002e66_002e-ORD" href="#ORD">8.1.66. ORD</a></li>
+      <li><a name="toc-8_002e1_002e67_002e-ORD_002dMAX" href="#ORD_002dMAX">8.1.67. ORD-MAX</a></li>
+      <li><a name="toc-8_002e1_002e68_002e-ORD_002dMIN" href="#ORD_002dMIN">8.1.68. ORD-MIN</a></li>
+      <li><a name="toc-8_002e1_002e69_002e-PI" href="#PI">8.1.69. PI</a></li>
+      <li><a name="toc-8_002e1_002e70_002e-PRESENT_002dVALUE" href="#PRESENT_002dVALUE">8.1.70. PRESENT-VALUE</a></li>
+      <li><a name="toc-8_002e1_002e71_002e-RANDOM" href="#RANDOM">8.1.71. RANDOM</a></li>
+      <li><a name="toc-8_002e1_002e72_002e-RANGE" href="#RANGE">8.1.72. RANGE</a></li>
+      <li><a name="toc-8_002e1_002e73_002e-REM" href="#REM">8.1.73. REM</a></li>
+      <li><a name="toc-8_002e1_002e74_002e-REVERSE" href="#REVERSE">8.1.74. REVERSE</a></li>
+      <li><a name="toc-8_002e1_002e75_002e-SECONDS_002dFROM_002dFORMATTED_002dTIME" href="#SECONDS_002dFROM_002dFORMATTED_002dTIME">8.1.75. SECONDS-FROM-FORMATTED-TIME</a></li>
+      <li><a name="toc-8_002e1_002e76_002e-SECONDS_002dPAST_002dMIDNIGHT" href="#SECONDS_002dPAST_002dMIDNIGHT">8.1.76. SECONDS-PAST-MIDNIGHT</a></li>
+      <li><a name="toc-8_002e1_002e77_002e-SIGN" href="#SIGN">8.1.77. SIGN</a></li>
+      <li><a name="toc-8_002e1_002e78_002e-SIN" href="#SIN">8.1.78. SIN</a></li>
+      <li><a name="toc-8_002e1_002e79_002e-SQRT" href="#SQRT">8.1.79. SQRT</a></li>
+      <li><a name="toc-8_002e1_002e80_002e-STANDARD_002dDEVIATION" href="#STANDARD_002dDEVIATION">8.1.80. STANDARD-DEVIATION</a></li>
+      <li><a name="toc-8_002e1_002e81_002e-STORED_002dCHAR_002dLENGTH" href="#STORED_002dCHAR_002dLENGTH">8.1.81. STORED-CHAR-LENGTH</a></li>
+      <li><a name="toc-8_002e1_002e82_002e-SUBSTITUTE" href="#SUBSTITUTE">8.1.82. SUBSTITUTE</a></li>
+      <li><a name="toc-8_002e1_002e83_002e-SUBSTITUTE_002dCASE" href="#SUBSTITUTE_002dCASE">8.1.83. SUBSTITUTE-CASE</a></li>
+      <li><a name="toc-8_002e1_002e84_002e-SUM" href="#SUM">8.1.84. SUM</a></li>
+      <li><a name="toc-8_002e1_002e85_002e-TAN" href="#TAN">8.1.85. TAN</a></li>
+      <li><a name="toc-8_002e1_002e86_002e-TEST_002dDATE_002dYYYYMMDD" href="#TEST_002dDATE_002dYYYYMMDD">8.1.86. TEST-DATE-YYYYMMDD</a></li>
+      <li><a name="toc-8_002e1_002e87_002e-TEST_002dDAY_002dYYYYDDD" href="#TEST_002dDAY_002dYYYYDDD">8.1.87. TEST-DAY-YYYYDDD</a></li>
+      <li><a name="toc-8_002e1_002e88_002e-TEST_002dFORMATTED_002dDATETIME" href="#TEST_002dFORMATTED_002dDATETIME">8.1.88. TEST-FORMATTED-DATETIME</a></li>
+      <li><a name="toc-8_002e1_002e89_002e-TEST_002dNUMVAL" href="#TEST_002dNUMVAL">8.1.89. TEST-NUMVAL</a></li>
+      <li><a name="toc-8_002e1_002e90_002e-TEST_002dNUMVAL_002dC" href="#TEST_002dNUMVAL_002dC">8.1.90. TEST-NUMVAL-C</a></li>
+      <li><a name="toc-8_002e1_002e91_002e-TEST_002dNUMVAL_002dF" href="#TEST_002dNUMVAL_002dF">8.1.91. TEST-NUMVAL-F</a></li>
+      <li><a name="toc-8_002e1_002e92_002e-TRIM" href="#TRIM">8.1.92. TRIM</a></li>
+      <li><a name="toc-8_002e1_002e93_002e-UPPER_002dCASE" href="#UPPER_002dCASE">8.1.93. UPPER-CASE</a></li>
+      <li><a name="toc-8_002e1_002e94_002e-VARIANCE" href="#VARIANCE">8.1.94. VARIANCE</a></li>
+      <li><a name="toc-8_002e1_002e95_002e-WHEN_002dCOMPILED" href="#WHEN_002dCOMPILED">8.1.95. WHEN-COMPILED</a></li>
+      <li><a name="toc-8_002e1_002e96_002e-YEAR_002dTO_002dYYYY" href="#YEAR_002dTO_002dYYYY">8.1.96. YEAR-TO-YYYY</a></li>
+      <li><a name="toc-8_002e1_002e97_002e-BOOLEAN_002dOF_002dINTEGER" href="#BOOLEAN_002dOF_002dINTEGER">8.1.97. BOOLEAN-OF-INTEGER</a></li>
+      <li><a name="toc-8_002e1_002e98_002e-CHAR_002dNATIONAL" href="#CHAR_002dNATIONAL">8.1.98. CHAR-NATIONAL</a></li>
+      <li><a name="toc-8_002e1_002e99_002e-DISPLAY_002dOF" href="#DISPLAY_002dOF">8.1.99. DISPLAY-OF</a></li>
+      <li><a name="toc-8_002e1_002e100_002e-EXCEPTION_002dFILE_002dN" href="#EXCEPTION_002dFILE_002dN">8.1.100. EXCEPTION-FILE-N</a></li>
+      <li><a name="toc-8_002e1_002e101_002e-EXCEPTION_002dLOCATION_002dN" href="#EXCEPTION_002dLOCATION_002dN">8.1.101. EXCEPTION-LOCATION-N</a></li>
+      <li><a name="toc-8_002e1_002e102_002e-INTEGER_002dOF_002dBOOLEAN" href="#INTEGER_002dOF_002dBOOLEAN">8.1.102. INTEGER-OF-BOOLEAN</a></li>
+      <li><a name="toc-8_002e1_002e103_002e-NATIONAL_002dOF" href="#NATIONAL_002dOF">8.1.103. NATIONAL-OF</a></li>
+      <li><a name="toc-8_002e1_002e104_002e-STANDARD_002dCOMPARE" href="#STANDARD_002dCOMPARE">8.1.104. STANDARD-COMPARE</a></li>
+    </ul></li>
+    <li><a name="toc-8_002e2_002e-Built_002dIn-System-Subroutines" href="#Built_002dIn-System-Subroutines">8.2. Built-In System Subroutines</a>
+    <ul class="no-bullet">
+      <li><a name="toc-8_002e2_002e1_002e-C_0024CALLEDBY" href="#C_0024CALLEDBY">8.2.1. C$CALLEDBY</a></li>
+      <li><a name="toc-8_002e2_002e2_002e-C_0024CHDIR" href="#C_0024CHDIR">8.2.2. C$CHDIR</a></li>
+      <li><a name="toc-8_002e2_002e3_002e-C_0024COPY" href="#C_0024COPY">8.2.3. C$COPY</a></li>
+      <li><a name="toc-8_002e2_002e4_002e-C_0024DELETE" href="#C_0024DELETE">8.2.4. C$DELETE</a></li>
+      <li><a name="toc-8_002e2_002e5_002e-C_0024FILEINFO" href="#C_0024FILEINFO">8.2.5. C$FILEINFO</a></li>
+      <li><a name="toc-8_002e2_002e6_002e-C_0024GETPID" href="#C_0024GETPID">8.2.6. C$GETPID</a></li>
+      <li><a name="toc-8_002e2_002e7_002e-C_0024JUSTIFY" href="#C_0024JUSTIFY">8.2.7. C$JUSTIFY</a></li>
+      <li><a name="toc-8_002e2_002e8_002e-C_0024MAKEDIR" href="#C_0024MAKEDIR">8.2.8. C$MAKEDIR</a></li>
+      <li><a name="toc-8_002e2_002e9_002e-C_0024NARG" href="#C_0024NARG">8.2.9. C$NARG</a></li>
+      <li><a name="toc-8_002e2_002e10_002e-C_0024PARAMSIZE" href="#C_0024PARAMSIZE">8.2.10. C$PARAMSIZE</a></li>
+      <li><a name="toc-8_002e2_002e11_002e-C_0024PRINTABLE" href="#C_0024PRINTABLE">8.2.11. C$PRINTABLE</a></li>
+      <li><a name="toc-8_002e2_002e12_002e-C_0024SLEEP" href="#C_0024SLEEP">8.2.12. C$SLEEP</a></li>
+      <li><a name="toc-8_002e2_002e13_002e-C_0024TOLOWER" href="#C_0024TOLOWER">8.2.13. C$TOLOWER</a></li>
+      <li><a name="toc-8_002e2_002e14_002e-C_0024TOUPPER" href="#C_0024TOUPPER">8.2.14. C$TOUPPER</a></li>
+      <li><a name="toc-8_002e2_002e15_002e-CBL_005fAND" href="#CBL_005fAND">8.2.15. CBL_AND</a></li>
+      <li><a name="toc-8_002e2_002e16_002e-CBL_005fCHANGE_005fDIR" href="#CBL_005fCHANGE_005fDIR">8.2.16. CBL_CHANGE_DIR</a></li>
+      <li><a name="toc-8_002e2_002e17_002e-CBL_005fCHECK_005fFILE_005fEXIST" href="#CBL_005fCHECK_005fFILE_005fEXIST">8.2.17. CBL_CHECK_FILE_EXIST</a></li>
+      <li><a name="toc-8_002e2_002e18_002e-CBL_005fCLOSE_005fFILE" href="#CBL_005fCLOSE_005fFILE">8.2.18. CBL_CLOSE_FILE</a></li>
+      <li><a name="toc-8_002e2_002e19_002e-CBL_005fCOPY_005fFILE" href="#CBL_005fCOPY_005fFILE">8.2.19. CBL_COPY_FILE</a></li>
+      <li><a name="toc-8_002e2_002e20_002e-CBL_005fCREATE_005fDIR" href="#CBL_005fCREATE_005fDIR">8.2.20. CBL_CREATE_DIR</a></li>
+      <li><a name="toc-8_002e2_002e21_002e-CBL_005fCREATE_005fFILE" href="#CBL_005fCREATE_005fFILE">8.2.21. CBL_CREATE_FILE</a></li>
+      <li><a name="toc-8_002e2_002e22_002e-CBL_005fDELETE_005fDIR" href="#CBL_005fDELETE_005fDIR">8.2.22. CBL_DELETE_DIR</a></li>
+      <li><a name="toc-8_002e2_002e23_002e-CBL_005fDELETE_005fFILE" href="#CBL_005fDELETE_005fFILE">8.2.23. CBL_DELETE_FILE</a></li>
+      <li><a name="toc-8_002e2_002e24_002e-CBL_005fEQ" href="#CBL_005fEQ">8.2.24. CBL_EQ</a></li>
+      <li><a name="toc-8_002e2_002e25_002e-CBL_005fERROR_005fPROC" href="#CBL_005fERROR_005fPROC">8.2.25. CBL_ERROR_PROC</a></li>
+      <li><a name="toc-8_002e2_002e26_002e-CBL_005fEXIT_005fPROC" href="#CBL_005fEXIT_005fPROC">8.2.26. CBL_EXIT_PROC</a></li>
+      <li><a name="toc-8_002e2_002e27_002e-CBL_005fFLUSH_005fFILE" href="#CBL_005fFLUSH_005fFILE">8.2.27. CBL_FLUSH_FILE</a></li>
+      <li><a name="toc-8_002e2_002e28_002e-CBL_005fGC_005fFORK" href="#CBL_005fGC_005fFORK">8.2.28. CBL_GC_FORK</a></li>
+      <li><a name="toc-8_002e2_002e29_002e-CBL_005fGC_005fGETOPT" href="#CBL_005fGC_005fGETOPT">8.2.29. CBL_GC_GETOPT</a></li>
+      <li><a name="toc-8_002e2_002e30_002e-CBL_005fGC_005fHOSTED" href="#CBL_005fGC_005fHOSTED">8.2.30. CBL_GC_HOSTED</a></li>
+      <li><a name="toc-8_002e2_002e31_002e-CBL_005fGC_005fNANOSLEEP" href="#CBL_005fGC_005fNANOSLEEP">8.2.31. CBL_GC_NANOSLEEP</a></li>
+      <li><a name="toc-8_002e2_002e32_002e-CBL_005fGC_005fPRINTABLE" href="#CBL_005fGC_005fPRINTABLE">8.2.32. CBL_GC_PRINTABLE</a></li>
+      <li><a name="toc-8_002e2_002e33_002e-CBL_005fGC_005fWAITPID" href="#CBL_005fGC_005fWAITPID">8.2.33. CBL_GC_WAITPID</a></li>
+      <li><a name="toc-8_002e2_002e34_002e-CBL_005fGET_005fCSR_005fPOS" href="#CBL_005fGET_005fCSR_005fPOS">8.2.34. CBL_GET_CSR_POS</a></li>
+      <li><a name="toc-8_002e2_002e35_002e-CBL_005fGET_005fCURRENT_005fDIR" href="#CBL_005fGET_005fCURRENT_005fDIR">8.2.35. CBL_GET_CURRENT_DIR</a></li>
+      <li><a name="toc-8_002e2_002e36_002e-CBL_005fGET_005fSCR_005fSIZE" href="#CBL_005fGET_005fSCR_005fSIZE">8.2.36. CBL_GET_SCR_SIZE</a></li>
+      <li><a name="toc-8_002e2_002e37_002e-CBL_005fIMP" href="#CBL_005fIMP">8.2.37. CBL_IMP</a></li>
+      <li><a name="toc-8_002e2_002e38_002e-CBL_005fNIMP" href="#CBL_005fNIMP">8.2.38. CBL_NIMP</a></li>
+      <li><a name="toc-8_002e2_002e39_002e-CBL_005fNOR" href="#CBL_005fNOR">8.2.39. CBL_NOR</a></li>
+      <li><a name="toc-8_002e2_002e40_002e-CBL_005fNOT" href="#CBL_005fNOT">8.2.40. CBL_NOT</a></li>
+      <li><a name="toc-8_002e2_002e42_002e-CBL_005fOPEN_005fFILE" href="#CBL_005fOPEN_005fFILE">8.2.42. CBL_OPEN_FILE</a></li>
+      <li><a name="toc-8_002e2_002e43_002e-CBL_005fOR" href="#CBL_005fOR">8.2.43. CBL_OR</a></li>
+      <li><a name="toc-8_002e2_002e44_002e-CBL_005fREAD_005fFILE" href="#CBL_005fREAD_005fFILE">8.2.44. CBL_READ_FILE</a></li>
+      <li><a name="toc-8_002e2_002e45_002e-CBL_005fREAD_005fKBD_005fCHAR" href="#CBL_005fREAD_005fKBD_005fCHAR">8.2.45. CBL_READ_KBD_CHAR</a></li>
+      <li><a name="toc-8_002e2_002e46_002e-CBL_005fRENAME_005fFILE" href="#CBL_005fRENAME_005fFILE">8.2.46. CBL_RENAME_FILE</a></li>
+      <li><a name="toc-8_002e2_002e47_002e-CBL_005fSET_005fCSR_005fPOS" href="#CBL_005fSET_005fCSR_005fPOS">8.2.47. CBL_SET_CSR_POS</a></li>
+      <li><a name="toc-8_002e2_002e48_002e-CBL_005fTOLOWER" href="#CBL_005fTOLOWER">8.2.48. CBL_TOLOWER</a></li>
+      <li><a name="toc-8_002e2_002e49_002e-CBL_005fTOUPPER" href="#CBL_005fTOUPPER">8.2.49. CBL_TOUPPER</a></li>
+      <li><a name="toc-8_002e2_002e50_002e-CBL_005fWRITE_005fFILE" href="#CBL_005fWRITE_005fFILE">8.2.50. CBL_WRITE_FILE</a></li>
+      <li><a name="toc-8_002e2_002e51_002e-CBL_005fXOR" href="#CBL_005fXOR">8.2.51. CBL_XOR</a></li>
+      <li><a name="toc-8_002e2_002e52_002e-SYSTEM" href="#SYSTEM">8.2.52. SYSTEM</a></li>
+      <li><a name="toc-8_002e2_002e53_002e-X_002291_0022" href="#X_002291_0022">8.2.53. X&quot;91&quot;</a></li>
+      <li><a name="toc-8_002e2_002e54_002e-X_0022E4_0022" href="#X_0022E4_0022">8.2.54. X&quot;E4&quot;</a></li>
+      <li><a name="toc-8_002e2_002e55_002e-X_0022E5_0022" href="#X_0022E5_0022">8.2.55. X&quot;E5&quot;</a></li>
+      <li><a name="toc-8_002e2_002e56_002e-X_0022F4_0022" href="#X_0022F4_0022">8.2.56. X&quot;F4&quot;</a></li>
+      <li><a name="toc-8_002e2_002e57_002e-X_0022F5_0022" href="#X_0022F5_0022">8.2.57. X&quot;F5&quot;</a></li>
+    </ul></li>
+  </ul></li>
+  <li><a name="toc-9_002e-Report-Writer-Usage" href="#Report-Writer-Usage">9. Report Writer Usage</a>
+  <ul class="no-bullet">
+    <li><a name="toc-9_002e1_002e-RWCS-Lexicon" href="#RWCS-Lexicon">9.1. RWCS Lexicon</a></li>
+    <li><a name="toc-9_002e2_002e-The-Anatomy-of-a-Report" href="#The-Anatomy-of-a-Report">9.2. The Anatomy of a Report</a></li>
+    <li><a name="toc-9_002e3_002e-The-Anatomy-of-a-Report-Page" href="#The-Anatomy-of-a-Report-Page">9.3. The Anatomy of a Report Page</a></li>
+    <li><a name="toc-9_002e4_002e-How-RWCS-Builds-Report-Pages" href="#How-RWCS-Builds-Report-Pages">9.4. How RWCS Builds Report Pages</a></li>
+    <li><a name="toc-9_002e5_002e-Control-Hierarchy" href="#Control-Hierarchy">9.5. Control Hierarchy</a></li>
+    <li><a name="toc-9_002e6_002e-An-Example" href="#An-Example">9.6. An Example</a>
+    <ul class="no-bullet">
+      <li><a name="toc-9_002e6_002e1_002e-Data" href="#Data">9.6.1. Data</a></li>
+      <li><a name="toc-9_002e6_002e2_002e-Program" href="#Program">9.6.2. Program</a></li>
+      <li><a name="toc-9_002e6_002e3_002e-Generated-Report-Pages" href="#Generated-Report-Pages">9.6.3. Generated Report Pages</a></li>
+    </ul></li>
+    <li><a name="toc-9_002e7_002e-Control-Hierarchy-_0028Revisited_0029" href="#Control-Hierarchy-_0028Revisited_0029">9.7. Control Hierarchy (Revisited)</a></li>
+    <li><a name="toc-9_002e8_002e-Turning-PHYSICAL-Page-Formatting-Into-LOGICAL-Formatting" href="#Turning-PHYSICAL-Page-Formatting-Into-LOGICAL-Formatting">9.8. Turning PHYSICAL Page Formatting Into LOGICAL Formatting</a></li>
+  </ul></li>
+  <li><a name="toc-10_002e-Interfacing-With-The-OS" href="#Interfacing-With-The-OS">10. Interfacing With The OS</a>
+  <ul class="no-bullet">
+    <li><a name="toc-10_002e1_002e-Compiling-Programs" href="#Compiling-Programs">10.1. Compiling Programs</a>
+    <ul class="no-bullet">
+      <li><a name="toc-10_002e1_002e1_002e-cobc-_002d-The-GnuCOBOL-Compiler" href="#cobc-_002d-The-GnuCOBOL-Compiler">10.1.1. cobc - The GnuCOBOL Compiler</a></li>
+      <li><a name="toc-10_002e1_002e1_002e1_002e-cobc-option-_002dXref-an-example" href="#cobc-option-_002dXref-an-example">10.1.1.1. cobc option -Xref an example</a></li>
+      <li><a name="toc-10_002e1_002e1_002e2_002e-Cross-Reference-listing-using-cobxref" href="#Cross-Reference-listing-using-cobxref">10.1.1.2. Cross Reference listing using cobxref</a></li>
+      <li><a name="toc-10_002e1_002e2_002e-Compilation-Time-Environment-Variables" href="#Compilation-Time-Environment-Variables">10.1.2. Compilation Time Environment Variables</a></li>
+      <li><a name="toc-10_002e1_002e3_002e-Predefined-Compilation-Variables" href="#Predefined-Compilation-Variables">10.1.3. Predefined Compilation Variables</a></li>
+      <li><a name="toc-10_002e1_002e4_002e-Locating-Copybooks" href="#Locating-Copybooks">10.1.4. Locating Copybooks</a></li>
+      <li><a name="toc-10_002e1_002e5_002e-Compiler-Configuration-Files" href="#Compiler-Configuration-Files">10.1.5. Compiler Configuration Files</a></li>
+    </ul></li>
+    <li><a name="toc-10_002e2_002e-Running-Programs" href="#Running-Programs">10.2. Running Programs</a>
+    <ul class="no-bullet">
+      <li><a name="toc-10_002e2_002e1_002e-Direct-Execution" href="#Direct-Execution">10.2.1. Direct Execution</a></li>
+      <li><a name="toc-10_002e2_002e2_002e-Executing-Dynamically_002dLoadable-Libraries" href="#Executing-Dynamically_002dLoadable-Libraries">10.2.2. Executing Dynamically-Loadable Libraries</a>
+      <ul class="no-bullet">
+        <li><a name="toc-10_002e2_002e2_002e1_002e-cobcrun-_002d-Command_002dline-Execution" href="#cobcrun-_002d-Command_002dline-Execution">10.2.2.1. cobcrun - Command-line Execution</a></li>
+        <li><a name="toc-10_002e2_002e2_002e2_002e-Dynamically-Loaded-Subprograms" href="#Dynamically-Loaded-Subprograms">10.2.2.2. Dynamically Loaded Subprograms</a></li>
+      </ul></li>
+      <li><a name="toc-10_002e2_002e3_002e-Run-Time-Environment-Variables" href="#Run-Time-Environment-Variables">10.2.3. Run Time Environment Variables</a>
+      <ul class="no-bullet">
+        <li><a name="toc-10_002e2_002e3_002e1_002e-General-instructions" href="#General-instructions">10.2.3.1. General instructions</a></li>
+        <li><a name="toc-10_002e2_002e3_002e2_002e-General-Environment" href="#General-Environment">10.2.3.2. General Environment</a></li>
+        <li><a name="toc-10_002e2_002e3_002e3_002e-Call-Environment" href="#Call-Environment">10.2.3.3. Call Environment</a></li>
+        <li><a name="toc-10_002e2_002e3_002e4_002e-File-I_002fO" href="#File-I_002fO">10.2.3.4. File I/O</a></li>
+        <li><a name="toc-10_002e2_002e3_002e5_002e-Screen-I_002fO" href="#Screen-I_002fO">10.2.3.5. Screen I/O</a></li>
+        <li><a name="toc-10_002e2_002e3_002e6_002e-Report-I_002fO" href="#Report-I_002fO">10.2.3.6. Report I/O</a></li>
+        <li><a name="toc-10_002e2_002e3_002e7_002e-File-I_002fO-Environment-Variables-and_002for-dictionary-file" href="#File-I_002fO-Environment-Variables-and_002for-dictionary-file">10.2.3.7. File I/O Environment Variables and/or dictionary file</a></li>
+      </ul></li>
+      <li><a name="toc-10_002e2_002e4_002e-Program-Arguments" href="#Program-Arguments">10.2.4. Program Arguments</a></li>
+    </ul></li>
+    <li><a name="toc-10_002e3_002e-Binary-Truncation" href="#Binary-Truncation">10.3. Binary Truncation</a></li>
+  </ul></li>
+  <li><a name="toc-11_002e-Sub_002dProgramming" href="#Sub_002dProgramming">11. Sub-Programming</a>
+  <ul class="no-bullet">
+    <li><a name="toc-11_002e1_002e-Subprogram-Types" href="#Subprogram-Types">11.1. Subprogram Types</a></li>
+    <li><a name="toc-11_002e2_002e-Independent-vs-Contained-vs-Nested-Subprograms" href="#Independent-vs-Contained-vs-Nested-Subprograms">11.2. Independent vs Contained vs Nested Subprograms</a></li>
+    <li><a name="toc-11_002e3_002e-Alternate-Entry-Points" href="#Alternate-Entry-Points">11.3. Alternate Entry Points</a></li>
+    <li><a name="toc-11_002e4_002e-Dynamic-vs-Static-Subprograms" href="#Dynamic-vs-Static-Subprograms">11.4. Dynamic vs Static Subprograms</a></li>
+    <li><a name="toc-11_002e5_002e-Subprogram-Execution-Flow" href="#Subprogram-Execution-Flow">11.5. Subprogram Execution Flow</a>
+    <ul class="no-bullet">
+      <li><a name="toc-11_002e5_002e1_002e-Subroutine-Execution-Flow" href="#Subroutine-Execution-Flow">11.5.1. Subroutine Execution Flow</a></li>
+      <li><a name="toc-11_002e5_002e2_002e-User_002dDefined-Function-Execution-Flow" href="#User_002dDefined-Function-Execution-Flow">11.5.2. User-Defined Function Execution Flow</a></li>
+    </ul></li>
+    <li><a name="toc-11_002e6_002e-Sharing-Data-Between-Calling-and-Called-Programs" href="#Sharing-Data-Between-Calling-and-Called-Programs">11.6. Sharing Data Between Calling and Called Programs</a>
+    <ul class="no-bullet">
+      <li><a name="toc-11_002e6_002e1_002e-Subprogram-Arguments" href="#Subprogram-Arguments">11.6.1. Subprogram Arguments</a>
+      <ul class="no-bullet">
+        <li><a name="toc-11_002e6_002e1_002e1_002e-Calling-Program-Considerations" href="#Calling-Program-Considerations">11.6.1.1. Calling Program Considerations</a></li>
+        <li><a name="toc-11_002e6_002e1_002e2_002e-Called-Program-Considerations" href="#Called-Program-Considerations">11.6.1.2. Called Program Considerations</a></li>
+      </ul></li>
+      <li><a name="toc-11_002e6_002e2_002e-GLOBAL-Data-Items" href="#GLOBAL-Data-Items">11.6.2. GLOBAL Data Items</a></li>
+      <li><a name="toc-11_002e6_002e3_002e-EXTERNAL-Data-Items" href="#EXTERNAL-Data-Items">11.6.3. EXTERNAL Data Items</a></li>
+    </ul></li>
+    <li><a name="toc-11_002e7_002e-Recursive-Subprograms" href="#Recursive-Subprograms">11.7. Recursive Subprograms</a></li>
+    <li><a name="toc-11_002e8_002e-Combining-GnuCOBOL-and-C-Programs" href="#Combining-GnuCOBOL-and-C-Programs">11.8. Combining GnuCOBOL and C Programs</a>
+    <ul class="no-bullet">
+      <li><a name="toc-11_002e8_002e1_002e-GnuCOBOL-Run_002dTime-Library-Requirements" href="#GnuCOBOL-Run_002dTime-Library-Requirements">11.8.1. GnuCOBOL Run-Time Library Requirements</a></li>
+      <li><a name="toc-11_002e8_002e2_002e-String-Allocation-Differences-Between-GnuCOBOL-and-C" href="#String-Allocation-Differences-Between-GnuCOBOL-and-C">11.8.2. String Allocation Differences Between GnuCOBOL and C</a></li>
+      <li><a name="toc-11_002e8_002e3_002e-Matching-C-Data-Types-with-GnuCOBOL-USAGE_0027s" href="#Matching-C-Data-Types-with-GnuCOBOL-USAGE_0027s">11.8.3. Matching C Data Types with GnuCOBOL USAGE&rsquo;s</a></li>
+      <li><a name="toc-11_002e8_002e4_002e-GnuCOBOL-Main-Programs-CALLing-C-Subprograms" href="#GnuCOBOL-Main-Programs-CALLing-C-Subprograms">11.8.4. GnuCOBOL Main Programs CALLing C Subprograms</a></li>
+      <li><a name="toc-11_002e8_002e5_002e-C-Main-Programs-Calling-GnuCOBOL-Subprograms" href="#C-Main-Programs-Calling-GnuCOBOL-Subprograms">11.8.5. C Main Programs Calling GnuCOBOL Subprograms</a></li>
+    </ul></li>
+  </ul></li>
+  <li><a name="toc-12_002e-Programming-Style-Suggestions" href="#Programming-Style-Suggestions">12. Programming Style Suggestions</a>
+  <ul class="no-bullet">
+    <li><a name="toc-12_002e1_002e-Marking-Changes-in-Programs" href="#Marking-Changes-in-Programs">12.1. Marking Changes in Programs</a></li>
+    <li><a name="toc-12_002e2_002e-Data-Item-Coding-and-Naming-Conventions" href="#Data-Item-Coding-and-Naming-Conventions">12.2. Data Item Coding and Naming Conventions</a></li>
+    <li><a name="toc-12_002e3_002e-Table-Subscripting-versus-Table-Indexing" href="#Table-Subscripting-versus-Table-Indexing">12.3. Table Subscripting versus Table Indexing</a></li>
+    <li><a name="toc-12_002e4_002e-Copybook-Naming-Conventions-and-Usage" href="#Copybook-Naming-Conventions-and-Usage">12.4. Copybook Naming Conventions and Usage</a></li>
+    <li><a name="toc-12_002e5_002e-PROCEDURE-DIVISION-Sections-Versus-Paragraphs" href="#PROCEDURE-DIVISION-Sections-Versus-Paragraphs">12.5. PROCEDURE DIVISION Sections Versus Paragraphs</a></li>
+    <li><a name="toc-12_002e6_002e-COMPUTE-Versus-ADD_002dSUBTRACT_002dMULTIPLY_002dDIVIDE" href="#COMPUTE-Versus-ADD_002dSUBTRACT_002dMULTIPLY_002dDIVIDE">12.6. COMPUTE Versus ADD-SUBTRACT-MULTIPLY-DIVIDE</a></li>
+  </ul></li>
+  <li><a name="toc-Appendix-A-_002d-Glossary-of-Terms-1" href="#Appendix-A-_002d-Glossary-of-Terms">Appendix A - Glossary of Terms</a></li>
+  <li><a name="toc-Appendix-B-_002d-Reserved-Word-List-1" href="#Appendix-B-_002d-Reserved-Word-List">Appendix B - Reserved Word List</a></li>
+  <li><a name="toc-Appendix-C1-_002d-Grouped-Word-Lists-by-feature-and-function-1" href="#Appendix-C1-_002d-Grouped-Word-Lists-by-feature-and-function">Appendix C1 - Grouped Word Lists by feature and function</a>
+  <ul class="no-bullet">
+    <li><a name="toc-Common-reserved-words" href="#Common-reserved-words">Common reserved words</a></li>
+    <li><a name="toc-Extra-_0028obsolete_0029-context-sensitive-words" href="#Extra-_0028obsolete_0029-context-sensitive-words">Extra (obsolete) context sensitive words</a></li>
+    <li><a name="toc-Internal-registers" href="#Internal-registers">Internal registers</a></li>
+  </ul></li>
+  <li><a name="toc-Appendix-C2-_002d-Intrinsic-Functions-1" href="#Appendix-C2-_002d-Intrinsic-Functions">Appendix C2 - Intrinsic Functions</a></li>
+  <li><a name="toc-Appendix-C3-_002d-System-routines-1" href="#Appendix-C3-_002d-System-routines">Appendix C3 - System routines</a></li>
+  <li><a name="toc-Appendix-C4-_002d-System-names-1" href="#Appendix-C4-_002d-System-names">Appendix C4 - System names</a>
+  <ul class="no-bullet">
+    <li><a name="toc-System-names_003a-device" href="#System-names_003a-device">System names: device</a></li>
+    <li><a name="toc-System-names_003a-feature" href="#System-names_003a-feature">System names: feature</a></li>
+    <li><a name="toc-System-names_003a-switch" href="#System-names_003a-switch">System names: switch</a></li>
+  </ul></li>
+  <li><a name="toc-Appendix-D-_002d-GNU-Free-Documentation-License-1" href="#Appendix-D-_002d-GNU-Free-Documentation-License">Appendix D - GNU Free Documentation License</a></li>
+  <li><a name="toc-Appendix-E-_002d-Summary-of-Document-Changes-1" href="#Appendix-E-_002d-Summary-of-Document-Changes">Appendix E - Summary of Document Changes</a></li>
+  <li><a name="toc-Appendix-F1-_002d-Summary-of-Compiler-Changes-after-GnuCOBOL-Compiler-v2_002e2-1" href="#Appendix-F1-_002d-Summary-of-Compiler-Changes-after-GnuCOBOL-Compiler-v2_002e2">Appendix F1 - Summary of Compiler Changes after GnuCOBOL Compiler v2.2</a></li>
+  <li><a name="toc-Appendix-F2-_002d-Summary-of-Compiler-Changes-since-2009-and-version-v1_002d1-1" href="#Appendix-F2-_002d-Summary-of-Compiler-Changes-since-2009-and-version-v1_002d1">Appendix F2 - Summary of Compiler Changes since 2009 and version v1-1</a></li>
+  <li><a name="toc-Index" href="#INDEX">Index</a></li>
+</ul>
+</div>
+
+<a name="Top"></a>
+<a name="GnuCOBOL-Programmer_0027s-Guide"></a>
+<h1 class="top">GnuCOBOL Programmer&rsquo;s Guide</h1>
+<p>This manual documents the July2020 build of GnuCOBOL 3.1 RC-1.
+</p><br>
+<hr>
+<a name="Introduction"></a>
+<a name="g_t1_002e-Introduction"></a>
+<h2 class="unnumbered">1. Introduction</h2>
+<a name="index-Introduction"></a>
+<p>This document describes the syntax, semantics and use of the COBOL programming language as implemented by GnuCOBOL, formerly known as OpenCOBOL.
+</p>
+<p>The original principal developers of GnuCOBOL were Keisuke Nishida and Roger While. Since then, many members of the community have been involved in its development.
+</p>
+<p>This document is intended to serve as a fully functional reference and user&rsquo;s guide, suitable for both those readers learning COBOL for the first time as a training tool, as well as those already familiar with another dialect of COBOL.
+</p>
+<p>A separate manual &mdash; containing only the details of the GnuCOBOL implementation and designed for experienced COBOL programmers &mdash; has been taken from this guide. That document (<i>GnuCOBOL Quick Reference</i>) contains <i>no</i> training subject matter.
+</p>
+<p>Other documents that should be read is the <samp>gnucobol.pdf</samp> found in the <samp>doc</samp> directory of the compiler sources and the file <samp>NEWS</samp> supplied with the source code of the GnuCOBOL compiler, in the top-level directory. There you will find the latest COBOL language features that have been added, some of which may not be in this document due to time constraints. If you find any, please report it as a bug for the Programmer&rsquo;s Guide so that it can be fixed.
+</p>
+<p>Yet another document which delves deeper in to the compiler that is a <i>must</i> read, is the FAQ available via the GnuCOBOL 
+<a href="https://gnucobol.sourceforge.io/#faq">Manuals and Guides</a>, although it could do with a wee clean up to ease reading and finding required information.
+</p><br>
+<a name="index-Additional-Reference-Sources"></a>
+<hr>
+<a name="Additional-Reference-Sources"></a>
+<a name="g_t1_002e1_002e-Additional-Reference-Sources"></a>
+<h3 class="unnumberedsec">1.1. Additional Reference Sources</h3>
+<p>For those wishing to learn COBOL for the first time, Gary can strongly recommend the following resources.
+</p>
+<p>If you like to hold a book in your hands, I strongly recommend <i>Murach&rsquo;s Structured COBOL</i>, by Mike Murach, Anne Prince and Raul Menendez (2000) - ISBN 9781890774059.  Mike Murach and his various writing partners have been writing outstanding COBOL textbooks for decades.  It&rsquo;s an excellent book for those familiar with the concepts of programming in other languages, but unfamiliar with COBOL.
+</p>
+<p>Would you prefer a web-based tutorial?  Try the University of Limerick (Ireland)  - <a href="http://www.csis.ul.ie/cobol/">COBOL web site</a>.
+</p>
+<p>In addition there is the <a href="https://gnucobol.sourceforge.io/faq/index.html">GnuCOBOL FAQ</a> &mdash; which has now exceeded 1,400 pages &mdash; available as HTML or a downloadable <samp>.pdf</samp> file.
+</p>
+<p>Along with every release of the compiler sources is the file <samp>NEWS</samp>.  It contains up to the minute updates regarding the compiler and additional COBOL language elements which may well <i>not</i> be yet included in this manual.
+</p><br>
+<a name="index-Introducing-COBOL"></a>
+<hr>
+<a name="Introducing-COBOL"></a>
+<a name="g_t1_002e2_002e-Introducing-COBOL"></a>
+<h3 class="unnumberedsec">1.2. Introducing COBOL</h3>
+<p>If you already know a programming language other than COBOL, chances are that language is Java, C or C++.  You will find COBOL much different from those; sometimes the differences are a good thing and sometimes they aren&rsquo;t.  The thing to remember about COBOL is this: <i>it was designed to solve business problems</i>.
+</p>
+<p>COBOL, first introduced to the programming public in 1959, was the very first programming language to become standardized (in 1960).  This meant that a standard-compliant COBOL program written on computer &ldquo;A&rdquo; made by company &ldquo;B&rdquo; would be able to be compiled and executed on computer &ldquo;X&rdquo; made by company &ldquo;Y&rdquo; with very few, if any, changes.  This may not seem like such a big deal today, but it was a radical departure from all programming languages that came before it and even many that came after it.
+</p>
+<p>The name <acronym>COBOL</acronym> actually says it all &mdash; COBOL is an acronym that stands for &ldquo;(<b>CO</b>)mmon (<b>B</b>)usiness (<b>O</b>)riented (<b>L</b>)anguage&rdquo;.  Note the fact that the word &ldquo;common&rdquo; comes before all others.  The word &ldquo;business&rdquo; is a close second.  Therein lies the key to COBOL&rsquo;s success.
+</p><br>
+<a name="index-Why-YOU-Should-Learn-COBOL"></a>
+<hr>
+<a name="Why-YOU-Should-Learn-COBOL"></a>
+<a name="g_t1_002e2_002e1_002e-Why-YOU-Should-Learn-COBOL"></a>
+<h4 class="unnumberedsubsec">1.2.1. Why YOU Should Learn COBOL</h4>
+<p>Despite statements from industry &ldquo;insiders&rdquo;, the COBOL programming language is not dead, even though newer and so-called &ldquo;modern&rdquo; languages like Java, C#, .NET, Ruby on Rails and so on appear to have become the languages of choice in the Information Technology world.  These languages have become popular because they address the following desired requirements for &ldquo;modern&rdquo; programming:
+</p><ol>
+<li> They conform to the principles of Object-Oriented Programming (OOP).  This is desired for one major reason &mdash; it facilitates &ldquo;code re-usability&rdquo;, thus improving the productivity of programmers by allowing them to re-use previously written (and debugged) code in new applications.  For one reason or another, COBOL is perceived as being weak in this regard.  It isn&rsquo;t (especially today), as we&rsquo;ll see in the next section, but perception is important.
+
+</li><li> Those languages aren&rsquo;t limited to mainframe computers, as COBOL is <i>perceived</i> to be.  Some, like .NET and Ruby, aren&rsquo;t even <i>available</i> on mainframes.  The &ldquo;modern&rdquo; programming languages were designed and intended for use on the full variety of computer platforms, from shirt-pocket computers (i.e. smart phones) up to the most massive of supercomputers.
+
+</li><li> There are several excellent commercially available COBOL implementations available for non-mainframe systems (Micro Focus COBOL, AccuCOBOL, NetCOBOL and Elastic COBOL, just to name a few), including Windows and UNIX/Linux systems.  These aren&rsquo;t cheap, however.
+
+</li><li> Universities love the &ldquo;Modern&rdquo; languages.  In the U.S., 73% of colleges lack even one COBOL course on their curricula.  COBOL, it appears, is no longer &ldquo;cool&rdquo; enough for students to fill a classroom.
+</li></ol>
+
+<p>Just because COBOL doesn&rsquo;t traditionally support objects, classes, and the like doesn&rsquo;t mean that its &ldquo;procedural&rdquo; approach to computing isn&rsquo;t valuable &mdash; after all, it runs 70% of the <i>worlds</i> business transactions, and does so:
+</p><ul>
+<li> Using programs that, for the most part, are much more self-documenting than would be the case with any other programming language.
+
+</li><li> Effortlessly providing arithmetic accuracy to 31 digits, with performance approaching that of well-written assembly-language programs.  Don&rsquo;t think this isn&rsquo;t critically important to banks, investment houses and any business interested in tracking revenues, expenses and profits (duh - like ALL of them).
+
+</li><li> Integrating well with non-COBOL infrastructures such as XML, SOA, MQ, almost any DBMS, Transaction Processing platforms, Queue-Management facilities and other programming languages.
+
+</li><li> By running on almost as many different computing platforms as Java can.  You can&rsquo;t run COBOL programs in your smart phone, but desktops, workstations, midframes/servers, mainframes and supercomputers are all fair game.
+</li></ul>
+<br><p>Today&rsquo;s IT managers and business leaders are faced with a challenging dilemma &mdash; how do you maintain the enormous COBOL code base that is still running their businesses when academia has all but abandoned the language they need their people to use to keep the wheels rolling?  The problem is compounded by the fact that those programmers that are skilled in COBOL are retiring and taking their knowledge with them.  In some markets, this appears to be having an inflationary effect on the cost of resources (COBOL programmers) whose supply is becoming smaller and smaller.  The pressure to update applications to make use of more up-to-date graphical user interfaces is also perceived as a reason to abandon COBOL in favour of GUI-friendly languages such as Java.
+</p>
+<p>Businesses are addressing the COBOL challenge in different ways:
+</p><ol>
+<li> By undertaking so-called &ldquo;modernization projects&rdquo;, where existing applications are either rewritten in &ldquo;modern&rdquo; languages or replaced outright with purchased packages.  Most of these businesses are using such activities as an excuse to abandon &ldquo;expensive&rdquo; mainframes in favour of (presumably) less-expensive &ldquo;open systems&rdquo; (mid frame/server) solutions.
+
+</li><li> Many times these businesses are finding the cost of the system/networking engineering, operational management and monitoring and risk management (i.e. disaster recovery) infrastructures necessary to support truly mission-critical applications to be so high that the &ldquo;less-expensive&rdquo; solution really isn&rsquo;t; in these cases the mainframe may remain the best option, thus leaving COBOL in play and businesses seeking another solution for at least part of their application base.
+
+</li><li> Training their own COBOL programmers.  Since colleges, universities and technical schools have lost interest in doing so, many businesses have undertaken the task of &ldquo;growing their own&rdquo; new crop of COBOL programmers.  Fear of being pigeon-holed into a niche technology is a factor inhibiting many of today&rsquo;s programmers from willingly volunteering for such training.
+
+</li><li> By moving the user-interface onto the desktop; such efforts involve running modern-language front-end clients on user desktops (or laptops or smart phones, etc.) with COBOL programs providing server functionality on mainframe or midframe platforms, providing all the database and file &ldquo;heavy lifting&rdquo; on the back-end.  Solutions like this provide users with the user-interfaces they want/need while still leveraging COBOL&rsquo;s strengths on (possibly) downsized legacy mainframe or midframe systems.
+</li></ol>
+
+<p>It&rsquo;s probably a true that an IT professional can no longer afford to allow COBOL to be the <i>only</i> wrench in their toolbox, but with a massive code base still in production now and for the foreseeable future, adding COBOL to a multi-lingual curriculum vitae (CV) and/or resume (yes &mdash; they ARE different) is not a bad thing at all.  Knowing COBOL as well as the language du-jour will make you the smartest person in the room when the discussion of migrating the current &ldquo;legacy&rdquo; environment to a &ldquo;modern&rdquo; implementation comes around.
+</p>
+<p>You&rsquo;ll find COBOL an easy language to learn and a FAR EASIER language to master than many of the &ldquo;modern&rdquo; languages.
+</p>
+<p>The whole reason you&rsquo;re reading this is that you&rsquo;ve discovered GnuCOBOL &mdash; another implementation of COBOL in addition to those mentioned earlier.  The distinguishing characteristic of GnuCOBOL versus those others is that GnuCOBOL is FREE open-source and therefore FREE to obtain and use.  It is community-enhanced and community-supported.  Later in this document (see <a href="#So-What-is-GnuCOBOL_003f">So What is GnuCOBOL?</a>), you&rsquo;ll begin to learn more about this COBOL implementation&rsquo;s capabilities.
+</p><br>
+<a name="index-Programmer-Productivity"></a>
+<hr>
+<a name="Programmer-Productivity"></a>
+<a name="g_t1_002e2_002e2_002e-Programmer-Productivity"></a>
+<h4 class="unnumberedsubsec">1.2.2. Programmer Productivity</h4>
+<p>Throughout the history of computer programming, the search for new ways to improve of the productivity of programmers has been a major consideration.  Other than hobbyists, programming is an activity performed for money, and businesses abhor spending anything more than is absolutely necessary; even government agencies try to spend as little money on projects as is absolutely necessary.
+</p>
+<p>The amount of programming necessary to accomplish a given task &mdash; including rework needed by any errors found during testing (testing is sometimes jokingly defined as: <i>that time during which an application is actually in production, allowing users to discover the problems</i>) is the measure of programmer productivity.  Anything that reduces that effort will therefore reduce the time spent in such activities therefore reducing the expense of same.  When the expense of programming is reduced, programmer productivity is increased.
+</p>
+<p>Sometimes the quest for improved programmer productivity (and therefore reduced programming <i>expense</i>) has taken the form of introducing new features in programming languages, or even new languages altogether.  Sometimes it has resulted in new ways of using the existing languages.
+</p>
+<p>While many technological and procedural developments have made <i>evolutionary</i> improvements to programmer productivity, each of the following three events has been responsible for <i>revolutionary</i> improvements:
+</p><ul>
+<li> The development of so-called &ldquo;higher-level&rdquo; programming languages that enable a programmer to specify in a single statement of the language an action that would have required many more separate statements in a prior programming language.  The standardization of such languages, making them usable on a wide variety of computers and operating systems, was a key aspect of this development.  COBOL was a pioneering development in this area, being a direct descendant of the very first higher-level language (FLOW-MATIC, developed by US Naval Lieutenant Grace Hopper) and the first to become standardized.
+
+</li><li> The establishment of programming techniques that make programs easier to read and therefore easier to understand.  Not only do such techniques reduce the amount of rework necessary simply to make a program work as designed, but they also reduce the amount of time a programmer needs to study an existing program in order how to best adapt it to changing business requirements.  The foremost development in this area was structured programming.  Introduced in the late 1970&rsquo;s, this approach to programming spawned new programming languages (<acronym>PASCAL</acronym>, <acronym>ALGOL</acronym>, <acronym>PL/1</acronym> and so forth) designed around it.  With the ANSI 85 standard, COBOL embraced the principles espoused by structured programming mavens as well as any of the languages designed strictly around it.
+
+</li><li> The establishment of programming techniques AND the introduction of programming language capabilities to facilitate the re-usability of program code.  Anything that supports code re-usability can have a profound impact to the amount of time it takes to develop new applications or to make significant changes to existing ones.  In recent years, object-oriented programming (OOP) has been the industry &ldquo;poster child&rdquo; for code re-usability.  By enabling program logic and the data structures that logic manipulates to be encapsulated into easily stored and retrieved (and therefore &ldquo;reusable&rdquo;) modules called classes, the object-oriented languages such as Java, C++ and C# have become the favourites of academia.  Since students are being trained in these languages and only these, by and large, it&rsquo;s no surprise that &mdash; today &mdash; object-oriented programming languages are the darlings of the industry.
+
+<p>The reality is, however, that good programmers have been practising code re-usability for more than a half-century.  Up until recently, COBOL programmers have had some of the best code re-usability tools available &mdash; they&rsquo;ve been doing it with copybooks and subprograms rather than classes, methods and attributes but the net results have been similar.  With the COBOL2002 and the COBOL 2014 standards, the COBOL programming language has become just as &ldquo;object-oriented&rdquo; as the &ldquo;modern&rdquo; languages, while preserving the ability to support, modify, compile and execute &ldquo;legacy&rdquo; COBOL programs as well.
+</p></li></ul>
+<br><p>While GnuCOBOL supports few of the OOP programming constructs defined by the COBOL2002 and COBOL2014 standards, it supports every aspect of the ANSI 85 standard and therefore fully meets the needs of points #1 and #2, above.  With its supported feature set (see <a href="#So-What-is-GnuCOBOL_003f">So What is GnuCOBOL?</a>), it provides significant programmer productivity capabilities.
+</p><br>
+<a name="index-So-What-is-GnuCOBOL_003f"></a>
+<hr>
+<a name="So-What-is-GnuCOBOL_003f"></a>
+<a name="g_t1_002e3_002e-So-What-is-GnuCOBOL_003f"></a>
+<h3 class="unnumberedsec">1.3. So What is GnuCOBOL?</h3>
+<p>GnuCOBOL is a free and open sourced COBOL compiler and runtime environment, written using the C programming language.  GnuCOBOL is typically distributed in source-code form, and must then be built for your computer&rsquo;s operating system using the system&rsquo;s C compiler and loader.  While originally developed for the UNIX and Linux operating systems, GnuCOBOL has also been successfully built for computers running OSX and Windows utilizing the UNIX-emulation features of such tools as Cygwin and MinGW.  Also see the <a href="https://savannah.gnu.org/projects/gnucobol">GNU website</a> for more information at.
+</p>
+<p>The MinGW approach is a personal favourite with the author of this manual because it creates a GnuCOBOL compiler and runtime library that require only a single MinGW DLL to be available for the GnuCOBOL compiler, runtime library and user programs.  That DLL is freely distributable under the terms of the GNU General Public License.  A MinGW build of GnuCOBOL fits easily on and runs from a 128MB flash drive with no need to install any software onto the Windows computer that will be using it.  Some functionality of the language, dealing with the sharing of files between concurrently executing GnuCOBOL programs and record locking on certain types of files, is sacrificed however as the underlying operating system routines needed to implement them aren&rsquo;t available to Windows and aren&rsquo;t provided by MinGW. The current version for MinGW is available at the download link along with various other platforms at the GnuCOBOL <a href="https://sourceforge.net/projects/open-cobol/files/gnu-cobol">download website</a>.
+</p>
+<p>GnuCOBOL has also been built as a truly native Windows application utilizing Microsoft&rsquo;s freely-downloadable Visual Studio Express package to provide the C compiler and linker/loader.  This approach does not lend itself well to a &ldquo;portable&rdquo; distribution.
+</p>
+<p>The GnuCOBOL compiler generates C code from your COBOL programs; that C code is then automatically compiled and linked using your system&rsquo;s C compiler (typically, but not limited to, <code>gcc</code>).
+</p>
+<p>GnuCOBOL fully supports much of the ANSI 85 standard for COBOL (the only major exclusion is the Communications Module) and also supports some of the components of the COBOL2002 and COBOL2014 standards, such as the <code>SCREEN SECTION</code> (see <a href="#SCREEN-SECTION">SCREEN SECTION</a>), table-based <code>SORT</code> (see <a href="#Table-SORT">Table SORT</a>) and user-defined functions. There are others with more being added almost weekly.
+</p><br>
+<hr>
+<a name="COBOL-Fundamentals"></a>
+<a name="g_t2_002e-COBOL-Fundamentals"></a>
+<h2 class="unnumbered">2. COBOL Fundamentals</h2>
+<a name="index-COBOL-Fundamentals"></a>
+<p>This chapter describes the syntax, semantics and usage of the COBOL programming language as implemented by the current version of GnuCOBOL. For the rest of this document the Language is spelt as COBOL to ease reading however the compiler name retains the mixed case of GnuCOBOL.
+</p>
+<p>This document is intended to serve as a full-function reference and user&rsquo;s guide suitable for both those readers learning COBOL for the first time as usage as a training tool, as well as those already familiar with some dialects of the COBOL language.
+</p>
+<p>A separate manual exists that just contains the details of the Cobol grammar as implemented in GnuCOBOL, which is designed strictly for experienced COBOL programmers and this is taken from this guide. This does NOT contain any training subject matter.
+</p>
+<p>These extra manuals are: GnuCOBOL Quick Reference containing just the COBOL semantics / grammar in a short document while the other,  GnuCOBOL Sample Programs, shows detailed example Cobol programs with indication of syntax used in each program.
+</p>
+<p>For each implementation of the GnuCOBOL compiler the supplied files NEWS should also be read for any last minute updates along with files README and INSTALL for building the compiler.
+</p><br>
+<a name="index-The-COBOL-Language-_002d-The-Basics"></a>
+
+<hr>
+<a name="The-COBOL-Language-_002d-The-Basics"></a>
+<a name="g_t2_002e1_002e-The-COBOL-Language-_002d-The-Basics"></a>
+<h3 class="unnumberedsec">2.1. The COBOL Language - The Basics</h3>
+<br>
+<a name="index-Language-Reserved-Words"></a>
+
+<hr>
+<a name="Language-Reserved-Words"></a>
+<a name="g_t2_002e1_002e1_002e-Language-Reserved-Words"></a>
+<h4 class="unnumberedsubsec">2.1.1. Language Reserved Words</h4>
+<p>Cobol programs consist of a sequence of words and symbols.  Words, which consist of sequences of letters (upper- and/or lower-case), digits, dashes (&lsquo;<samp>-</samp>&rsquo;) and/or underscores (&lsquo;<samp>_</samp>&rsquo;) may have a pre-defined, specific, meaning to the compiler or may be invented by the programmer for his/her purposes.
+</p>
+<p>The GnuCOBOL language specification defines over 1130
+<a name="index-Reserved-Words"></a>
+<em>Reserved Words</em> &mdash; words to which the compiler assigns a special meaning. This list and number applies to the default list which covers many implementations and that it is possible to limit the list to either a specific implementation via -std=xyz[-strict] or to manually unreserve words if they are used in existing sources as user-defined words.
+</p>
+<p>Programmers may use a reserved word as <i>part</i> of a word they are creating themselves, but may not create their own word as an exact duplicate (without regard to case) of a COBOL reserved word. Note that a reserved word includes all classes, such as intrinsic functions, mnemonics names, system routines and reserved words. The list of reserved words can be changed by adding or removing specific words for a given compile or as a default by use of the steering command -std and -conf. See the specific config files that are by default, held in <samp>/usr/local/share/gnucobol/config</samp>. Also using the option &lsquo;<samp>FUNCTION ALL INTRINSIC</samp>&rsquo;, will add another 100+ reserved words. These can be modified to match the requirements of a business or project team but be warned that these are updated when a new version of the compiler is built so might be more prudent to create your own configuation based on an existing one but with a different name.
+</p>
+<p>In addition, you can add and/or remove reserved words by adding one of these options to cobc to add <samp>-freserved-words=<var>value</var></samp> or <samp>-freserved=<var>word</var></samp> or, to remove, <samp>-fnot-reserved=<var>word</var></samp>. As well as <samp>-freserved=<var>word</var>:<var>alias</var></samp> to create an alias for a word as well as <samp>-fnot-register=<var>word</var></samp> or <samp>-fregister=<var>word</var></samp> to remove or add, a special register word.
+</p>
+<p>See <a href="#Appendix-B-_002d-Reserved-Word-List">Appendix B - Reserved Word List</a>, for a complete list of GnuCOBOL reserved words .
+</p>
+<p>For any given version of GnuCOBOL you can also list the full current set of reserved words by running cobc with <samp>--list-reserved</samp>, <samp>--list-intrinsic</samp>, <samp>--list-system</samp> as well as <samp>--list-mnemonics</samp>. Again subject to variation depending on usage of the <samp>--std</samp> line command.
+</p><br>
+<a name="index-User_002dDefined-Words"></a>
+<hr>
+<a name="User_002dDefined-Words"></a>
+<a name="g_t2_002e1_002e2_002e-User_002dDefined-Words"></a>
+<h4 class="unnumberedsubsec">2.1.2. User-Defined Words</h4>
+<p>When you write GnuCOBOL programs, you&rsquo;ll need to create a variety of words to represent various aspects of the program, the program&rsquo;s data and the external environment in which the program will run.  This will include internal names by which data files will be referenced, data item names and names of executable logic procedures.
+</p>
+<p>User-defined words may be composed from the characters &lsquo;<samp>A</samp>&rsquo; through &lsquo;<samp>Z</samp>&rsquo; (upper- and/or lower-case), &lsquo;<samp>0</samp>&rsquo; through &lsquo;<samp>9</samp>&rsquo;, dash (&lsquo;<samp>-</samp>&rsquo;)
+<a name="index-_002d-_0028Character-in-Words_002fNames_0029"></a>
+and underscore (&lsquo;<samp>_</samp>&rsquo;).
+<a name="index-_005f-_0028Character-in-user_002ddefined-words_0029"></a>
+User-defined words may neither start nor end with hyphen or underscore characters.
+</p>
+<p>Other programming languages provide the programmer with a similar capability of creating their own words (names) for parts of a program; COBOL is somewhat unusual when compared to other languages in that user-defined words may <i>start</i> with a digit.
+</p>
+<p>With the exception of logic procedure names, which may consist entirely of nothing but digits, user-defined words must contain at least one letter.
+</p><br>
+<a name="index-Case-Insensitivity"></a>
+<hr>
+<a name="Case-Insensitivity"></a>
+<a name="g_t2_002e1_002e3_002e-Case-Insensitivity"></a>
+<h4 class="unnumberedsubsec">2.1.3. Case Insensitivity</h4>
+<p>All COBOL implementations allow the use of both upper and lower case letters in program coding.  GnuCOBOL is completely insensitive to the case used when writing reserved words or user-defined names.  Thus, <code>AAAAA</code>, <code>aaaaa</code>, <code>Aaaaa</code> and <code>AaAaA</code> are all the same word as far as GnuCOBOL is concerned.
+</p>
+<p>The only time the case used does matter is within quoted character strings, where character values will be exactly as coded.
+</p>
+<p>By convention throughout this document, COBOL reserved words will be shown entirely in <code>UPPER-CASE</code> while those words that were created by a programmer will be represented by tokens in mixed or lower case.
+</p>
+<p>This isn&rsquo;t a bad practice to use in actual programs, as it leads to programs where it is much easier to distinguish reserved words from user-defined ones!
+</p><br>
+<a name="index-Readability-of-Programs"></a>
+<hr>
+<a name="Readability-of-Programs"></a>
+<a name="g_t2_002e1_002e4_002e-Readability-of-Programs"></a>
+<h4 class="unnumberedsubsec">2.1.4. Readability of Programs</h4>
+<p>Critics of COBOL frequently focus on the wordiness of the language, often citing the case of a so-called &ldquo;Hello World&rdquo; program as the &ldquo;proof&rdquo; that COBOL is so much more tedious to program in than more &ldquo;modern&rdquo; languages.  This tedium is cited as such a significant impact to programmer productivity that, in their opinions, COBOL can&rsquo;t go away quickly enough.
+</p>
+<p>Here are two different &ldquo;Hello World&rdquo; applications, one written in Java and the second in GnuCOBOL.  First, the Java version:
+</p><pre class="verbatim">    Class HelloWorld {
+        public static void main(String[] args) {
+            System.out.println(&quot;Hello World!&quot;);
+        }
+    }
+</pre>
+<p>And here is the same program, written in GnuCOBOL:
+</p>
+<pre class="verbatim">    IDENTIFICATION DIVISION.
+    PROGRAM-ID. HelloWorld.
+    PROCEDURE DIVISION.
+        DISPLAY &quot;Hello World!&quot;.
+</pre>
+<p>Both of the above programs could have been written on a single line, if desired, and both languages allow a programmer to use (or not use) indentation as they see fit to improve program readability.  Sounds like a tie so far.
+</p>
+<p>Let&rsquo;s look at how much more &ldquo;wordy&rdquo; COBOL is than Java.  Count the characters in the two programs.  The Java program has 95 (not counting carriage returns and any indentation).  The COBOL program has 89 (again, not counting carriage returns and indentation)!  Technically, it could have been only 65 because the <code>IDENTIFICATION DIVISION.</code> header is actually optional.  Clearly, &ldquo;Hello World&rdquo; doesn&rsquo;t look any more concise in Java than it does in COBOL.
+</p>
+<p>Let&rsquo;s look at a different problem.  Surely a program that asks a user to input a positive integer, generates the sum of all positive integers from 1 to that number and then prints the result will be MUCH shorter and MUCH easier to understand when coded in Java than in COBOL, right?
+</p>
+<p>You can be the judge.  First, the Java version:
+</p>
+<pre class="verbatim">    import java.util.Scanner;
+    public class sumofintegers {
+        public static void main(String[] arg) {
+            System.out.println(&quot;Enter a positive integer&quot;);
+            Scanner scan=new Scanner(System.in);
+            int n=scan.nextInt();
+            int sum=0;
+            for (int i=1;i&lt;=n;i++) {
+                sum+=i;
+            }
+            System.out.println(&quot;The sum is &quot;+sum);
+        }
+    }
+</pre>
+<p>And now for the COBOL version:
+</p>
+<pre class="verbatim">    IDENTIFICATION DIVISION.
+    PROGRAM-ID. SumOfIntegers.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 n   BINARY-LONG.
+    01 i   BINARY-LONG.
+    01 sum BINARY-LONG VALUE 0.
+    PROCEDURE DIVISION.
+    DISPLAY &quot;Enter a positive integer&quot;
+    ACCEPT n
+    PERFORM VARYING i FROM 1 BY 1 UNTIL i &gt; n
+        ADD i TO sum
+    END-PERFORM
+    DISPLAY &quot;The sum is &quot; sum.
+</pre>
+<p>My familiarity with COBOL may be prejudicing my opinion, but it doesn&rsquo;t appear to me that the Java code is any simpler than the COBOL code.  In case you&rsquo;re interested in character counts, the Java code comes in at 278 (not counting indentation characters).  The COBOL code is 298 (274 without the <code>IDENTIFICATION DIVISION.</code> header).
+</p>
+<p>Despite what you&rsquo;ve seen here, the more complex the programming logic being implemented, the more concise the Java code will appear to be, even compared to 2002-standard COBOL.  That conciseness comes with a price though &mdash; program code readability.  Java (or C or C++ or C#) programs are generally intelligible only to trained programmers.  COBOL programs can, however,  be quite understandable by non-programmers.  This is actually a side-effect of the &ldquo;wordiness&rdquo; of the language, where COBOL statements use natural English words to describe their actions.  This inherent readability has come in handy many times throughout my career when I&rsquo;ve had to learn obscure business (or legal) processes by reading the COBOL program code that supports them.
+</p>
+<p>The &ldquo;modern&rdquo; languages, like Java, also have their own &ldquo;boilerplate&rdquo; infrastructure overhead that must be coded in order to write the logic that is necessary in the program.  Take for example the <code>public static void main(String[] arg)</code> and <code>import java.util.Scanner;</code> statements.  The critics tend to forget about this when they criticize COBOL for its structural &ldquo;overhead&rdquo;.
+</p>
+<p>When it first was developed, COBOL&rsquo;s easily-readable syntax made it profoundly different from anything that had been seen before.  For the first time, it was possible to specify logic in a manner that was &mdash; at least to some extent &mdash; comprehensible even to non-programmers.  Take for example, the following code written in FORTRAN &mdash; a language developed only a year before COBOL:
+</p><pre class="verbatim">    EXT = PRICE * IQTY
+    INVTOT = INVTOT + EXT
+</pre>
+<p>With its original limitation on the length of variable names (one- to six-character names comprised of a letter followed by up to five letters and/or digits), its implicit rule that variables were automatically created as real (floating-point) unless their name started with a letter in the range I-N, and its use of algebraic notation to express actions being taken, FORTRAN wasn&rsquo;t a particularly readable language, even for programmers.  Compare this with the equivalent COBOL code:
+</p><pre class="verbatim">    MULTIPLY price BY quantity GIVING extended-amount
+    ADD extended-amount TO invoice-total
+</pre>
+<p>Clearly, even a non-programmer could at least conceptually understand what was going on!   Over time, languages like FORTRAN evolved more robust variable names, and COBOL introduced a more formula-based syntactical capability for arithmetic operations, but FORTRAN was never as readable as COBOL.
+</p>
+<p>Because of its inherent readability, I would MUCH rather be handed an assignment to make significant changes to a COBOL program about which I know nothing than to be asked to do the same with a C, C++, C# or Java program.
+</p>
+<p>Those that argue that it is too boring / wasteful / time-consuming / insulting (pick one) to have to code a COBOL program &ldquo;from scratch&rdquo; are clearly ignorant of the following facts:
+</p><ul>
+<li> Many systems have program-development tools available to ease the task of coding programs; those tools that concentrate on COBOL are capable of providing templates for much of the &ldquo;overhead&rdquo; verbiage of any program&hellip;
+
+</li><li> Good programmers have &mdash; for decades &mdash; maintained their own skeleton &ldquo;template&rdquo; programs for a variety of program types; simply load a template into a text editor and you&rsquo;ve got a good start to the program&hellip;
+
+</li><li> Legend has it that there&rsquo;s actually only been ONE program ever written in COBOL, and all programs ever &ldquo;written&rdquo; thereafter were simply derivatives of that one.  Although this is clearly intended as a (probably) bad joke, it is nevertheless close to the very simple truth that many programmers&ldquo;reuse&rdquo; existing COBOL programs when creating new ones.  There&rsquo;s certainly nothing preventing this from happening with programs written in other languages, but it does seem to happen more in COBOL shops.  It&rsquo;s ironic that &ldquo;code re-usability&rdquo; is one of the arguments used to justify the existence of the &ldquo;modern&rdquo; languages.
+</li></ul>
+<br>
+<a name="index-Divisions-Organize-Programs"></a>
+<hr>
+<a name="Divisions-Organize-Programs"></a>
+<a name="g_t2_002e1_002e5_002e-Divisions-Organize-Programs"></a>
+<h4 class="unnumberedsubsec">2.1.5. Divisions Organize Programs</h4>
+<p>COBOL programs are structured into four major areas of coding, each with its own purpose.  These four areas are known as divisions.
+</p>
+<p>Each division may consist of a variety of sections and each section consists of one or more paragraphs.  A paragraph consists of sentences, each of which consists of one or more statements.
+</p>
+<p>This hierarchical structure of program components standardizes the composition of all COBOL programs.  Much of this manual describes the various divisions, sections, paragraphs and statements that may comprise any COBOL program.
+<code>COPY</code> statement (see <a href="#COPY">COPY</a>)
+</p><br>
+<a name="index-Copybooks"></a>
+<hr>
+<a name="Copybooks"></a>
+<a name="g_t2_002e1_002e6_002e-Copybooks"></a>
+<h4 class="unnumberedsubsec">2.1.6. Copybooks</h4>
+<p>A
+<a name="index-Copybook"></a>
+<em>Copybook</em> is a segment of program code that may be utilized by multiple programs simply by having those programs use the <code>COPY</code> statement to import that code.  This code may define files, data structures or procedural code.
+</p>
+<p>Today&rsquo;s current programming languages have a statement (usually, this statement is named &ldquo;import&rdquo;, &ldquo;include&rdquo; or &ldquo;#include&rdquo;) that performs this same function.  What makes the COBOL copybook feature different than the &ldquo;include&rdquo; facility in newer languages, however, is the fact that the <code>COPY</code> statement can edit the imported source code as it is being copied.  This capability makes copybook libraries extremely valuable to making code reusable. Also see section 3. Compiler Directing Facility commands COPY and REPLACE.
+</p><br>
+<a name="index-Structured-Data"></a>
+<hr>
+<a name="Structured-Data"></a>
+<a name="g_t2_002e1_002e7_002e-Structured-Data"></a>
+<h4 class="unnumberedsubsec">2.1.7. Structured Data</h4>
+<p>A contiguous area of storage within the memory space of a program that may be referenced, by name, in a COBOL program is referred to as a
+<a name="index-Data-Item"></a>
+<em>Data Item</em>.  Other programming languages use the term variable, property or attribute to describe the same thing.
+</p>
+<p>COBOL introduced the concept of structured data.  The principle of structured data in COBOL is based on the idea of being able to group related and contiguously-allocated data items together into a single aggregate data item, called a
+<a name="index-Group-Item"></a>
+<em>Group Item</em>.  For example, a 35-character &rsquo;Employee-Name&rsquo; group item might consist of a 20-character &rsquo;Last-Name&rsquo; followed by a 14-character &rsquo;First-Name&rsquo; and a 1-character &rsquo;Middle-Initial&rsquo;.
+</p>
+<p>A data item that isn&rsquo;t itself formed from other data items is referred to in COBOL as an
+<a name="index-Elementary-Item"></a>
+<em>Elementary Item</em>.  In the previous example, &rsquo;Last-Name&rsquo;, &rsquo;First-Name&rsquo; and &rsquo;Middle-Initial&rsquo; are all elementary items.
+</p><br>
+<a name="index-Files"></a>
+<hr>
+<a name="Files"></a>
+<a name="g_t2_002e1_002e8_002e-Files"></a>
+<h4 class="unnumberedsubsec">2.1.8. Files</h4>
+<p>One of COBOL&rsquo;s strengths is the wide variety of data files it is capable of accessing.  GnuCOBOL programs, like those created with other COBOL implementations, need to have the structure of any files they will be reading and/or writing described to them.  The highest-level characteristic of a file&rsquo;s structure is defined by specifying the organization of the file, as follows:
+</p><dl compact="compact">
+<dt><code>ORGANIZATION LINE SEQUENTIAL</code></dt>
+<dd><a name="index-ORGANISATION-LINE-SEQUENTIAL"></a>
+
+<p>These are files with the simplest of all internal structures.  Their contents are structured simply as a series of identically- or differently-sized data records, each terminated by a special end-of-record delimiter character.  An ASCII line-feed character (hexadecimal 0A) is the end-of-record delimiter character used by any UNIX or pseudo-UNIX (MinGW, Cygwin, OSX) GnuCOBOL build.  A truly native Windows build would use a carriage-return, line-feed (hexadecimal 0D0A) sequence.
+</p>
+<p>Records must be read from or written to these files in a purely sequential manner.  The only way to read (or write) record number 100 would be to have read (or written) records number 1 through 99 first.
+</p>
+<p>When the file is written to by a GnuCOBOL program, the delimiter sequence will be automatically appended to each data record as it is written to the file.  A <code>WRITE</code> (see <a href="#WRITE">WRITE</a>) to this type of file will be done as if a <code>BEFORE ADVANCING 1 LINE</code> clause were specified on the <code>WRITE</code>, if no <code>ADVANCING</code> clause is coded.
+</p>
+<p>When the file is read, the GnuCOBOL runtime system will strip the trailing delimiter sequence from each record.  The data will be padded (on the right) with spaces if the data just read is shorter than the area described for data records in the program.  If the data is too long, it will be truncated and the excess will be lost.
+</p>
+<p>These files should not be defined to contain any exact binary data fields because the contents of those fields could inadvertently have the end-of-record sequence as part of their values &mdash; this would confuse the runtime system when reading the file, and it would interpret that value as an actual end-of-record sequence.
+</p>
+<a name="index-LINE-ADVANCING"></a>
+<a name="LINE-ADVANCING"></a></dd>
+<dt><code>LINE ADVANCING</code></dt>
+<dd><p>These are files with an internal structure similar to that of a line sequential file.  These files are defined (without an explicit <code>ORGANIZATION</code> specification) using the <code>LINE ADVANCING</code> clause on their <code>SELECT</code> statement (see <a href="#SELECT">SELECT</a>).
+</p>
+<p>When this kind of file is written to by a GnuCOBOL program, an end-of-record delimiter sequence will be automatically added to each data record as it is written to the file.  A <code>WRITE</code> to this type of file will be done as if an <code>AFTER ADVANCING 1 LINE</code> clause were specified on the <code>WRITE</code>, if no <code>ADVANCING</code> clause is coded.
+</p>
+<p>Like line sequential files, these files should not be defined to contain any exact binary data fields because the contents of those fields could inadvertently have the end-of-record sequence as part of their values &mdash; this would confuse the runtime system when reading the file, and it would interpret that value as an actual end-of-record sequence.
+</p>
+</dd>
+<dt><code>ORGANIZATION SEQUENTIAL</code></dt>
+<dd><a name="index-ORGANISATION-SEQUENTIAL"></a>
+
+<p>These files also have a simple internal structure.  Their contents are structured simply as an arbitrarily-long sequence of data characters.  This sequence of characters will be treated as a series of fixed-length records simply by logically splitting the sequence of characters up into fixed-length segments, each as long as the maximum record size defined in the program.  There are no special end-of-record delimiter characters in the file and when the file is written to by a GnuCOBOL program, no delimiter sequence is appended to the data.
+</p>
+<p>Records in this type of file are all the same physical length, except possibly for the very last record in the file, which may be shorter than the others.  If variable-length logical records are defined to the program, the space occupied by each physical record in the file will occupy the space described by the longest record description in the program.
+</p>
+<p>So, if a file contains 1275 characters of data, and a program defines the structure of that file as containing 100-character records, then the file contents will consist of twelve (12) 100-character records with a final record containing only 75 characters.
+</p>
+<p>It would appear that it should be possible to locate and process any record in the file directly simply by calculating its starting character position based upon the program-defined record size.  Even so, however, records must be still be read or written to these files in a purely sequential manner.  The only way to read (or write) record number 100 would be to have read (or written) records number 1 through 99 first.
+</p>
+<p>When the file is read, the data is transferred into the program exactly as it exists in the file.  In the event that a short record is read as the very last record, that record will be padded (to the right) with spaces.
+</p>
+<p>Care must be taken that programs reading such a file describe records whose length is exactly the same as that used by the program that created the file.  For example, the following shows the contents of a <code>SEQUENTIAL</code> file created by a program that wrote five 6-character records to it.  The &lsquo;<samp>A</samp>&rsquo;, &lsquo;<samp>B</samp>&rsquo;, &hellip; values reflect the records that were written to the file:
+</p>
+<div align="center">&lsquo;<samp>AAAAAA</samp>&rsquo;
+</div><div align="center">&lsquo;<samp>BBBBBB</samp>&rsquo;
+</div><div align="center">&lsquo;<samp>CCCCCC</samp>&rsquo;
+</div><div align="center">&lsquo;<samp>DDDDDD</samp>&rsquo;
+</div><div align="center">&lsquo;<samp>EEEEEE</samp>&rsquo;
+</div>
+<p>Now, assume that another program reads this file, but describes 10-character records rather than 6.  Here are the records <i>that</i> program will read:
+</p>
+<div align="center">&lsquo;<samp>AAAAAABBBB</samp>&rsquo;
+</div><div align="center">&lsquo;<samp>BBCCCCCCDD</samp>&rsquo;
+</div><div align="center">&lsquo;<samp>DDDDEEEEEE</samp>&rsquo;
+</div>
+<p>There may be times where this is exactly what you were looking for.  More often than not, however, this is not desirable behaviour.  Suggestion: use a copybook to describe the record layouts of any file; this guarantees that multiple programs accessing that file will &ldquo;see&rdquo; the same record sizes and layouts by coding a <code>COPY</code> statement (see <a href="#COPY">COPY</a>) to import the record layout(s) rather than hand-coding them.
+</p>
+<p>These files <i>can</i> contain exact binary data fields.  Because there is no character sequence that constitutes an end-of-record delimiter, the contents of record fields are irrelevant to the reading process.
+</p>
+</dd>
+<dt><code>ORGANIZATION RELATIVE</code></dt>
+<dd><a name="index-ORGANISATION-RELATIVE"></a>
+
+<p>The contents of these files consist of a series of fixed-length data records prefixed with a four-byte record header.  The record header contains the length of the data, in bytes.  The byte-count does not include the four-byte record header.
+</p>
+<p>Records in this type of file are all the same physical length.  If variable-length logical records are defined to the program, the space occupied by each physical record in the file will occupy the maximum possible space, and the logical record length field will contain the number of bytes of data in the record that are actually in use.
+</p>
+<p>This file organization was defined to accommodate either sequential or random processing.  With a <code>RELATIVE</code> file, it is possible to read or write record 100 directly, without having to have first read or written records 1-99.  The GnuCOBOL runtime system uses the program-defined maximum record size to calculate a relative byte position in the file where the record header and data begin, and then transfers the necessary data to or from the program.
+</p>
+<p>When the file is written by a GnuCOBOL program, no delimiter sequence is appended to the data, but a record-length field is added to the beginning of each physical record.
+</p>
+<p>When the file is read, the data is transferred into the program exactly as it exists in the file.
+</p>
+<p>Care must be taken that programs reading such a file describe records whose length is exactly the same as that used by the programs that created the file.  It won&rsquo;t end well if the GnuCOBOL runtime library interprets a four-byte ASCII character string as a record length when it transfers data from the file into the program!
+</p>
+<p>Suggestion: use a copybook to describe the record layouts of any file; this guarantees that multiple programs accessing that file will &ldquo;see&rdquo; the same record sizes and layouts by coding a <code>COPY</code> statement (see <a href="#COPY">COPY</a>) to import the record layout(s) rather than hand-coding them.
+</p>
+<p>These files can contain exact binary data fields.  The contents of record fields are irrelevant to the reading process as there is no end-of-record delimiter.
+</p>
+</dd>
+<dt><code>ORGANIZATION INDEXED</code></dt>
+<dd><a name="index-ORGANISATION-INDEXED"></a>
+
+<p>This is the most advanced file structure available to GnuCOBOL programs.  It&rsquo;s not possible to describe the physical structure of such files because that structure will vary depending upon which advanced file-management facility was included into the GnuCOBOL build you will be using (Berkeley Database [BDB], VBISAM, etc.).  We will &mdash; instead &mdash; discuss the logical structure of the file.
+</p>
+<p>There will be multiple structures stored for an <code>INDEXED</code> file.  The first will be a data component, which may be thought of as being similar to the internal structure of a relative file.  Data records may not, however, be directly accessed by their record number as would be the case with a relative file, nor may they be processed sequentially by their physical sequence in the file.
+</p>
+<p>The remaining structures will be one or more index components.  An index component is a data structure that (somehow) enables the contents of a field, called a primary key, within each data record (a customer number, an employee number, a product code, a name, etc.) to be converted to a record number so that the data record for any given primary key value can be directly read, written and/or deleted.  Additionally, the index data structure is defined in such a manner as to allow the file to be processed sequentially, record-by-record, in ascending sequence of the primary key field values.  Whether this index structure exists as a binary-searchable tree structure (b-tree), an elaborate hash structure or something else is pretty much irrelevant to the programmer &mdash; the behaviour of the structure will be as it was just described.  The actual mechanism used will depend upon the advanced file-management package was included into your GnuCOBOL implementation when it was built.
+</p>
+<p>The runtime system will not allow two records to be written to an indexed file with the same primary key value.
+</p>
+<p>The capability exists for an additional field to be defined as what is known as an alternate key.  Alternate key fields behave just like primary keys, allowing both direct and sequential access to record data based upon the alternate key field values, with one exception.  That exception is the fact that alternate keys may be allowed to have duplicate values, depending upon how the alternate key field is described to the GnuCOBOL compiler.
+</p>
+<p>There may be any number of alternate keys, but each key field comes with a disk space penalty as well as an execution time penalty.  As the number of alternate key fields increases, it will take longer and longer to write and/or modify records in the file.
+</p>
+<p>These files can contain exact binary data fields.  The contents of record fields are irrelevant to the reading process as there is no end-of-record delimiter.
+</p>
+</dd>
+</dl>
+<p>All files are initially described to a GnuCOBOL program using a <code>SELECT</code> statement (see <a href="#SELECT">SELECT</a>).  In addition to defining a name by which the file will be referenced within the program, the <code>SELECT</code> statement will specify the name and path by which the file will be known to the operating system along with its organization, locking and sharing attributes.
+</p>
+<p>A file description in the <code>FILE SECTION</code> (see <a href="#FILE-SECTION">FILE SECTION</a>) will define the structure of records within the file, including whether or not variable-length records are possible and, if so, what the minimum and maximum length might be.  In addition, the file description entry can specify file I/O block sizes.
+</p><br>
+<a name="index-Table-Handling"></a>
+<hr>
+<a name="Table-Handling"></a>
+<a name="g_t2_002e1_002e9_002e-Table-Handling"></a>
+<h4 class="unnumberedsubsec">2.1.9. Table Handling</h4>
+<p>Other programming languages have arrays; COBOL has tables.  They&rsquo;re basically the same thing.  There are two special statements that exist in the COBOL language &mdash; <code>SEARCH</code> and <code>SEARCH ALL</code> &mdash; that make finding data in a table easy.
+</p>
+<p><code>SEARCH</code> searches a table sequentially, stopping only when either a table entry matching one of any number of search conditions is found, or when all table entries have been checked against the search criteria and none matched any of those criteria.
+</p>
+<p><code>SEARCH ALL</code> performs an extremely fast search against a table sorted by a key field contained in each table entry.  The algorithm used for such a search is a binary search.  The algorithm ensures that only a small number of entries in the table need to be checked in order to find a desired entry or to determine that the desired entry doesn&rsquo;t exist in the table.  The larger the table, the more effective this search becomes.  For example, a binary search of a table containing 32,768 entries will locate a particular entry or determine the entry doesn&rsquo;t exist by looking at no more than fifteen (15) entries!  The algorithm is explained in detail in the documentation of the <code>SEARCH ALL</code> statement (see <a href="#SEARCH-ALL">SEARCH ALL</a>).
+</p>
+<p>Finally, COBOL has the ability to perform in-place sorts of the data that is found in a table.
+</p><br>
+<a name="index-Sorting-and-Merging-Data"></a>
+<hr>
+<a name="Sorting-and-Merging-Data"></a>
+<a name="g_t2_002e1_002e10_002e-Sorting-and-Merging-Data"></a>
+<h4 class="unnumberedsubsec">2.1.10. Sorting and Merging Data</h4>
+<p>The COBOL language includes a powerful <code>SORT</code> statement that can sort large amounts of data according to arbitrarily complex key structures.  This data may originate from within the program or may be contained in one or more external files.  The sorted data may be written automatically to one or more output files or may be processed, record-by-record in the sorted sequence.
+</p>
+<p>A companion statement &mdash; <code>MERGE</code> &mdash; can combine the contents of multiple files together, provided those files are all pre-sorted in a similar manner according to the same key structure.  The resulting output will consist of the contents of all of the input files, merged together and sequenced according to the common key structure(s).  The output generated by a <code>MERGE</code> statement may be written automatically to one or more output files or may be processed internally by the program.
+</p>
+<p>A special form of the <code>SORT</code> statement also exists just to sort the data that resides in a table.  This is particularly useful if you wish to use <code>SEARCH ALL</code> against the table.
+</p><br>
+<a name="index-String-Manipulation"></a>
+<hr>
+<a name="String-Manipulation"></a>
+<a name="g_t2_002e1_002e11_002e-String-Manipulation"></a>
+<h4 class="unnumberedsubsec">2.1.11. String Manipulation</h4>
+<p>There have been programming languages designed specifically for the processing of text strings, and there have been programming languages designed for the sole purpose of performing high-powered numerical computations.  Most programming languages fall somewhere in the middle.
+</p>
+<p>COBOL is no exception, although it does include some very powerful string manipulation capabilities; GnuCOBOL actually has even more string-manipulation capabilities than many other COBOL implementations.  The following summarizes GnuCOBOL&rsquo;s string-processing capabilities:
+</p>
+<dl compact="compact">
+<dt>Concatenate two or more strings</dt>
+<dd><ul>
+<li> <code>CONCATENATE</code> intrinsic function (see <a href="#CONCATENATE">CONCATENATE</a>).
+
+</li><li> <code>STRING</code> statement (see <a href="#STRING">STRING</a>).
+</li></ul>
+
+</dd>
+<dt>Conversion of a numeric time or date to a formatted character string</dt>
+<dd><ul>
+<li> <code>LOCALE-TIME</code> intrinsic function (see <a href="#LOCALE_002dTIME">LOCALE-TIME</a>).
+
+</li><li> <code>LOCALE-DATE</code> intrinsic function (see <a href="#LOCALE_002dDATE">LOCALE-DATE</a>).
+</li></ul>
+
+</dd>
+<dt>Convert a binary value to its corresponding character in the program&rsquo;s character set</dt>
+<dd><ul>
+<li> <code>CHAR</code> intrinsic function (see <a href="#CHAR">CHAR</a>).  Add 1 to argument before invoking the function; the description of the <code>CHAR</code> intrinsic function presents a technique utilizing the <code>MOVE</code> statement that will accomplish the same thing without the need of adding 1 to the numeric argument value first.
+</li></ul>
+
+</dd>
+<dt>Convert a character string to lower-case</dt>
+<dd><ul>
+<li> <code>LOWER-CASE</code> intrinsic function (see <a href="#LOWER_002dCASE">LOWER-CASE</a>).
+
+</li><li> <code>C$TOLOWER</code> built-in system subroutine (see <a href="#C_0024TOLOWER">C$TOLOWER</a>).
+
+</li><li> <code>CBL_TOLOWER</code> built-in system subroutine (see <a href="#CBL_005fTOLOWER">CBL_TOLOWER</a>).
+</li></ul>
+
+</dd>
+<dt>Convert a character string to upper-case</dt>
+<dd><ul>
+<li> <code>UPPER-CASE</code> intrinsic function (see <a href="#UPPER_002dCASE">UPPER-CASE</a>).
+
+</li><li> <code>C$TOUPPER</code> built-in system subroutine (see <a href="#C_0024TOUPPER">C$TOUPPER</a>).
+
+</li><li> <code>CBL_TOUPPER</code> built-in system subroutine (see <a href="#CBL_005fTOUPPER">CBL_TOUPPER</a>).
+</li></ul>
+
+</dd>
+<dt>Convert a character string to only printable characters</dt>
+<dd><ul>
+<li> <code>C$PRINTABLE</code> built-in system subroutine (see <a href="#C_0024PRINTABLE">C$PRINTABLE</a>).
+</li></ul>
+
+</dd>
+<dt>Convert a character to its numeric value in the program&rsquo;s character set</dt>
+<dd><ul>
+<li> <code>ORD</code> intrinsic function (see <a href="#ORD">ORD</a>).  Subtract 1 from the result; the description of the <code>ORD</code> intrinsic function presents a technique utilizing the <code>MOVE</code> statement that will accomplish the same thing without the need of adding 1 to the numeric argument value first.
+</li></ul>
+
+</dd>
+<dt>Count occurrences of sub strings in a larger string</dt>
+<dd><ul>
+<li> <code>INSPECT</code> statement (see <a href="#INSPECT">INSPECT</a>) with the <code>TALLYING</code> clause.
+</li></ul>
+
+</dd>
+<dt>Decode a formatted numeric string back to a numeric value</dt>
+<dd><ul>
+<li> <code>NUMVAL</code> intrinsic function (see <a href="#NUMVAL">NUMVAL</a>).
+
+</li><li> <code>NUMVAL-C</code> intrinsic function (see <a href="#NUMVAL_002dC">NUMVAL-C</a>).
+</li></ul>
+
+</dd>
+<dt>Determine the length of a string or data-item capable of storing strings</dt>
+<dd><ul>
+<li> <code>LENGTH</code> intrinsic function (see <a href="#LENGTH">LENGTH</a>).
+
+</li><li> <code>BYTE-LENGTH</code> intrinsic function (see <a href="#BYTE_002dLENGTH">BYTE-LENGTH</a>).
+</li></ul>
+
+</dd>
+<dt>Extract a sub string from a string based on its starting character position and length</dt>
+<dd><ul>
+<li> Use of a reference modifier on the string field - See <a href="#Reference-Modifiers">Reference Modifiers</a>.
+</li></ul>
+
+</dd>
+<dt>Format a numeric item for output, including thousands-separators (&lsquo;<samp>,</samp>&rsquo; in the USA), currency symbols (&lsquo;<samp>$</samp>&rsquo; in the USA), decimal points, credit/Debit Symbols, Leading Or Trailing Sign Characters</dt>
+<dd><ul>
+<li> <code>MOVE</code> statement (see <a href="#MOVE">MOVE</a>) with picture-symbol editing applied to the receiving field:
+</li></ul>
+
+</dd>
+<dt>Justification (left, right or centred) of a string field</dt>
+<dd><ul>
+<li> <code>C$JUSTIFY</code> built-in system subroutine (see <a href="#C_0024JUSTIFY">C$JUSTIFY</a>).
+</li></ul>
+
+</dd>
+<dt>Monoalphabetic substitution of one or more characters in a string with different characters</dt>
+<dd><ul>
+<li> <code>INSPECT</code> statement (see <a href="#INSPECT">INSPECT</a>) with the <code>CONVERTING</code>.
+
+</li><li> <code>TRANSFORM</code> statement (see <a href="#TRANSFORM">TRANSFORM</a>).
+
+</li><li> <code>SUBSTITUTE</code> intrinsic function (see <a href="#SUBSTITUTE">SUBSTITUTE</a>).
+
+</li><li> <code>SUBSTITUTE-CASE</code> intrinsic function (see <a href="#SUBSTITUTE_002dCASE">SUBSTITUTE-CASE</a>).
+</li></ul>
+
+</dd>
+<dt>Parse a string, breaking it up into sub strings based upon one or more delimiting character sequences<a name="DOCF1" href="#FOOT1"><sup>1</sup></a></dt>
+<dd><ul>
+<li> <code>UNSTRING</code> statement (see <a href="#UNSTRING">UNSTRING</a>).
+</li></ul>
+
+</dd>
+<dt>Removal of leading or trailing spaces from a string</dt>
+<dd><ul>
+<li> <code>TRIM</code> intrinsic function (see <a href="#TRIM">TRIM</a>).
+</li></ul>
+
+</dd>
+<dt>Substitution of a single sub string with another of the same length, based upon the sub strings starting character position and length</dt>
+<dd><ul>
+<li> <code>MOVE</code> statement (see <a href="#MOVE">MOVE</a>) with a reference modifier on the &ldquo;receiving&rdquo; field (see <a href="#Reference-Modifiers">Reference Modifiers</a>).
+</li></ul>
+
+</dd>
+<dt>Substitution of one or more sub strings in a string with replacement sub strings of the same length, regardless of where they occur</dt>
+<dd><ul>
+<li> <code>INSPECT</code> statement (see <a href="#INSPECT">INSPECT</a>) with a <code>REPLACING</code> clause.
+
+</li><li> <code>SUBSTITUTE</code> intrinsic function (see <a href="#SUBSTITUTE">SUBSTITUTE</a>).
+
+</li><li> <code>SUBSTITUTE-CASE</code> intrinsic function (see <a href="#SUBSTITUTE_002dCASE">SUBSTITUTE-CASE</a>).
+</li></ul>
+
+</dd>
+<dt>Substitution of one or more sub strings in a string with replacement sub strings of a potentially different length, regardless of where they occur</dt>
+<dd><ul>
+<li> <code>SUBSTITUTE</code> intrinsic function (see <a href="#SUBSTITUTE">SUBSTITUTE</a>).
+
+</li><li> <code>SUBSTITUTE-CASE</code> intrinsic function (see <a href="#SUBSTITUTE_002dCASE">SUBSTITUTE-CASE</a>).
+</li></ul>
+</dd>
+</dl>
+<br>
+<a name="index-Screen-Formatting-Features"></a>
+<hr>
+<a name="Screen-Formatting-Features"></a>
+<a name="g_t2_002e1_002e12_002e-Screen-Formatting-Features"></a>
+<h4 class="unnumberedsubsec">2.1.12. Screen Formatting Features</h4>
+<p>The COBOL2002 standard formalizes extensions to the COBOL language that allow for the definition and processing of text-based screens, as is a typical function on mainframe and midframe computers as well as on many point-of-sale (i.e. &ldquo;cash register&rdquo;) systems.  GnuCOBOL implements virtually all the screen-handling features described by COBOL2002.
+</p>
+<p>These features allow fields to be displayed at specific row/column positions, various colors and video attributes to be assigned to screen fields and the pressing of specific function keys (F1, F2, &hellip;) to be detectable.  All of this takes place through the auspices of the <code>SCREEN SECTION</code> (see <a href="#SCREEN-SECTION">SCREEN SECTION</a>) and special formats of the <code>ACCEPT</code> statement (see <a href="#ACCEPT">ACCEPT</a>) and the <code>DISPLAY</code> statement (see <a href="#DISPLAY">DISPLAY</a>).
+</p>
+<p>The COBOL2002 standard, and therefore GnuCOBOL, only covers textual user interface (TUI) screens (those comprised of ASCII characters presented using a variety of visual attributes) and not the more-advanced graphical user interface (GUI) screen design and processing capabilities built into most modern operating systems.  There are subroutine-based packages available that can do full GUI presentation &mdash; most of which may be called by GnuCOBOL programs, with a moderate research time investment (Tcl/Tk, for example) &mdash; but none are currently included with GnuCOBOL.
+</p><br>
+<a name="index-A-Sample-Screen"></a>
+
+<hr>
+<a name="A-Sample-Screen"></a>
+<a name="g_t2_002e1_002e12_002e1_002e-A-Sample-Screen"></a>
+<h4 class="unnumberedsubsubsec">2.1.12.1. A Sample Screen</h4>
+
+<p>A Sample Screen Produced by a GnuCOBOL Program:
+</p><pre class="verbatim">================================================================================
+ GCic (2014/01/02 11:24) GnuCOBOL 2.1 23NOV2013 Interactive Compilation
++------------------------------------------------------------------------------+
+: Filename: GCic.cbl                                                           :
+: Folder:   E:\Programs\GCic\2013-11-23                                        :
++------------------------------------------------------------------------------+
+ Set/Clr Switches Via F1-F9; Set Config Via F12; ENTER Key Compiles; ESC Quits
++------------------------------------------------------------------------------+
+: F1  Assume WITH DEBUGGING MODE  F6 &gt;&quot;FUNCTION&quot; Is Optional      : Current    :
+: F2  Procedure+Statement Trace   F7 &gt;Enable All Warnings         : Config:    :
+: F3  Make a Library (DLL)        F8  Source Is Free-Format       : DEFAULT    :
+: F4  Execute If Compilation OK   F9 &gt;No COMP/BINARY Truncation   :            :
+: F5  Listing Off                                                 :            :
++------------------------------------------------------------------------------+
+ Extra &quot;cobc&quot; Switches, If Any (&quot;-save-temps=xxx&quot; Prevents Listings):
++------------------------------------------------------------------------------+
+: ____________________________________________________________________________ :
+: ____________________________________________________________________________ :
++------------------------------------------------------------------------------+
+ Program Execution Arguments, If Any:
++------------------------------------------------------------------------------+
+: ____________________________________________________________________________ :
+: ____________________________________________________________________________ :
++------------------------------------------------------------------------------+
+ GCic for Windows/MinGW Copyright (C) 2009-2014, Gary L. Cutler, GPL
+================================================================================
+</pre>
+<p>The above screen was produced by the GnuCOBOL Interactive Compiler, or GCic.  See <a href="gnucobsp.html#GCic">GCic</a> in <cite>GnuCOBOL Sample Programs</cite>, for the source and cross-reference listing of this program.  PDF versions of this document will include an actual graphical image of this sample screen.
+</p>
+<p>Screens are defined in the screen section of the data division.  Once defined, screens are used at run-time via the <code>ACCEPT</code> and <code>DISPLAY</code> statements.
+</p><br>
+<a name="index-Color-Palette-and-Video-Attributes"></a>
+<hr>
+<a name="Color-Palette-and-Video-Attributes"></a>
+<a name="g_t2_002e1_002e12_002e2_002e-Color-Palette-and-Video-Attributes"></a>
+<h4 class="unnumberedsubsubsec">2.1.12.2. Color Palette and Video Attributes</h4>
+
+<p>GnuCOBOL supports the following visual attribute specifications in the <code>SCREEN SECTION</code> (see <a href="#SCREEN-SECTION">SCREEN SECTION</a>):
+</p>
+<dl compact="compact">
+<dt>Color</dt>
+<dd><p>Eight (8) different colors may be specified for both the background (screen) and foreground (text) color of any row/column position on the screen.  Colors are specified by number, although a copybook supplied with all GnuCOBOL distributions (<samp>screenio.cpy</samp>) defines <code>COB-COLOR-<var>xxxxxx</var></code> names for the various colors so they may be specified as a more meaningful name rather than a number.  The eight colors, by number, with the constant names defined in <samp>screenio.cpy</samp>, are as follows:
+</p><dl compact="compact">
+<dt><code>Black</code></dt>
+<dd><p>COB-COLOR-BLACK
+</p>
+</dd>
+<dt><code>Blue</code></dt>
+<dd><p>COB-COLOR-BLUE
+</p>
+</dd>
+<dt><code>Green</code></dt>
+<dd><p>COB-COLOR-GREEN
+</p>
+</dd>
+<dt><code>Cyan</code></dt>
+<dd><p>COB-COLOR-CYAN
+</p>
+</dd>
+<dt><code>Red</code></dt>
+<dd><p>COB-COLOR-RED
+</p>
+</dd>
+<dt><code>Magenta</code></dt>
+<dd><p>COB-COLOR-MAGENTA
+</p>
+</dd>
+<dt><code>Yellow</code></dt>
+<dd><p>COB-COLOR-YELLOW
+</p>
+</dd>
+<dt><code>White</code></dt>
+<dd><p>COB-COLOR-WHITE
+</p></dd>
+</dl>
+</dd>
+<dt>Text Brightness</dt>
+<dd><p>There are three possible brightness levels supported for text &mdash; lowlight (dim), normal and highlight (bright).  Not all GnuCOBOL implementations will support all three (some treat lowlight the same as normal).  The deciding factor as to whether two or three levels are supported lies with the version of the <i>curses</i> package that is being used.  This is a utility screen-IO package that is included into the GnuCOBOL run-time library when the GnuCOBOL software is built.
+</p>
+<p>As a general rule of thumb, Windows implementations support two levels while Unix ones support all three.
+</p>
+</dd>
+<dt>Blinking</dt>
+<dd><p>This too is a video feature that is dependent upon the <i>curses</i> package built into your version of GnuCOBOL.  If blinking is enabled in that package, text displayed in fields defined in the screen section as being blinking will endlessly cycle between the brightest possible setting (highlight) and an &ldquo;invisible&rdquo; setting where the text color matches that of the field background color.  A Windows build, which generally uses the &ldquo;pcurses&rdquo; package, will uses a brighter-than-normal background color to signify &ldquo;blinking&rdquo;.
+</p>
+</dd>
+<dt>Reverse Video</dt>
+<dd><p>This video attribute simply swaps the foreground and background colors and display options.
+</p>
+</dd>
+<dt>Field Outlining</dt>
+<dd><p>It is possible, if supported by the <i>curses</i> package being used, to draw borders on the top, left and/or bottom edges of a field.
+</p>
+</dd>
+<dt>Secure Input</dt>
+<dd><p>If desired, screen fields used as input fields may defined as &ldquo;secure&rdquo; fields, where each input character (regardless of what was actually typed) will appear as an asterisk (*) character.  The actual character whose key was pressed will still be stored into the field in the program, however.  This is very useful for password or account number fields.
+</p>
+</dd>
+<dt>Prompt Character</dt>
+<dd><p>Input fields may have any character used as a fill character.  These fill characters provide a visual indication of the size of the input field, and will automatically be transformed into spaces when the input field is processed by the program.  If no such character is defined for an input field, an underscore (&lsquo;<samp>_</samp>&rsquo;) will be assumed.
+</p></dd>
+</dl>
+<br>
+<a name="index-Report-Writer-Features"></a>
+<hr>
+<a name="Report-Writer-Features"></a>
+<a name="g_t2_002e1_002e13_002e-Report-Writer-Features"></a>
+<h4 class="unnumberedsubsec">2.1.13. Report Writer Features</h4>
+<p>GnuCOBOL includes an implementation of the Report Writer Control System, or RWCS. The reportwriter module is now fully implemented as of version 3.0. This is a standardized, optional add-on feature to the COBOL language which automates much of the mechanics involved in the generation of printed reports by:
+</p><ol>
+<li> Controlling the pagination of reports, including:
+<ol>
+<li> The automatic production of a one-time notice on the first page of the report (report heading).
+
+</li><li> The production of zero or more header lines at the top of every page of the report (page heading).
+
+</li><li> The production of zero or more footer lines at the bottom of every page of the report (page footing).
+
+</li><li> The automatic numbering of printed pages.
+
+</li><li> The formatting of those report lines that make up the main body of the report (detail).
+
+</li><li> Full awareness of where the &ldquo;pen&rdquo; is about to &ldquo;write&rdquo; on the current page, automatically forcing an eject to a new page, along with the automatic generation of a page footer to close the old page and/or a page header to begin the new one.
+
+</li><li> The production of a one-time notice at the end of the last page of a report (report footing).
+</li></ol>
+</li><li> Performing special reporting actions based upon the fact that the data being used to generate the report has been sorted according to one or more key fields:
+<ol>
+<li> Automatically suppressing the presentation of one or more fields of data from the detail group when the value(s) of the field(s) duplicate those of the previously generated detail group.  Fields such as these are referred to as group-indicate fields.
+
+</li><li> Automatically causing suppressed detail group-indicate fields to re-appear should a detail group be printed on a new page.
+
+</li><li> Recognizing when control fields on the report &mdash; fields tied to those that were used as <code>SORT</code> statement (see <a href="#SORT">SORT</a>) keys &mdash; have changed.  This is known as a control break.  The RWCS can automatically perform the following reporting actions when a control break occurs:
+<ul>
+<li> Producing a footer, known as a control footing after the detail lines that shared the same old value for the control field.
+
+</li><li> Producing a header, known as a control heading before the detail lines that share the same new value for the control field.
+</li></ul>
+</li></ol>
+</li><li> Perform data summarise, as follows:
+<ol>
+<li> Automatically generating subtotals in control and/or report footings, summarizing values of any fields in the detail group.
+
+</li><li> Automatically generating crossfoot totals in detail groups.  These would be sums of two or more values presented in the detail group.
+</li></ol>
+</li></ol>
+
+<p>The <code>REPORT SECTION</code> (see <a href="#REPORT-SECTION">REPORT SECTION</a>) documentation explores the description of reports and the <code>PROCEDURE DIVISION</code> (see <a href="#PROCEDURE-DIVISION">PROCEDURE DIVISION</a>) chapter documents the various language statements that actually produce reports.  Before reading these, you might find it helpful to read <a href="#Report-Writer-Usage">Report Writer Usage</a>, which is dedicated to putting the pieces together for you.
+</p><br>
+<a name="index-Data-Initialization"></a>
+<hr>
+<a name="Data-Initialization"></a>
+<a name="g_t2_002e1_002e14_002e-Data-Initialization"></a>
+<h4 class="unnumberedsubsec">2.1.14. Data Initialization</h4>
+<p>There are three ways in which data division data gets initialized.
+</p><ol>
+<li> When a program or subprogram is first executed, much of the data in its data division will be initialized as follows:
+<ul>
+<li> Alphanumeric and alphabetic (i.e. text) data items will be initialized to <code>SPACES</code>.
+
+</li><li> Numeric data items will be initialized to a value of <code>ZERO</code>.
+
+</li><li> Data items with an explicit <code>VALUE</code> (see <a href="#VALUE">VALUE</a>) clause in their definition will be initialized to that specific value.
+</li></ul>
+
+<p>The various sections of the data division each have their own rules as to when the actions described above will occur &mdash; consult the documentation on those sections for additional information.
+</p>
+<p>These default initialization rules can vary quite substantially from one COBOL implementation to another.  For example, it is quite common for data division storage to be initialized to all binary zeros except for those data items where <code>VALUE</code> clauses are present.  Take care when working with applications originally developed for another COBOL implementation to ensure that GnuCOBOL&rsquo;s default initialization rules won&rsquo;t prove disruptive.
+</p>
+</li><li> A programmer may use the <code>INITIALIZE</code> statement (see <a href="#INITIALIZE">INITIALIZE</a>) to initialise any group or elementary data item at any time.  This statement provides far more initialization options than just the simple rules stated above.
+
+</li><li> When the <code>ALLOCATE</code> statement (see <a href="#ALLOCATE">ALLOCATE</a>) statement is used to allocate a data item or to simply allocate an area of storage of a size specified on the <code>ALLOCATE</code>, that allocation may occur with or without initialization, as per the programmer&rsquo;s needs.
+</li></ol>
+<br>
+<a name="index-Syntax-Diagram-Conventions"></a>
+<hr>
+<a name="Syntax-Diagram-Conventions"></a>
+<a name="g_t2_002e1_002e15_002e-Syntax-Diagram-Conventions"></a>
+<h4 class="unnumberedsubsec">2.1.15. Syntax Diagram Conventions</h4>
+<p>Syntax of the GnuCOBOL language will be described in special <i>syntax diagrams</i> using the following syntactical-description techniques:
+</p>
+<dl compact="compact">
+<dt><tt>MANDATORY-RESERVED-WORD</tt></dt>
+<dt><tt>~~~~~~~~~~~~~~~~~~~~~~~</tt></dt>
+<dd><p>Reserved words of the COBOL language will appear in UPPER-CASE.  When they appear underlined, as this one is, they are required reserved words.
+</p>
+</dd>
+<dt><tt>OPTIONAL-RESERVED-WORD</tt></dt>
+<dd><p>When reserved words appear without underlining, as this one is, they are optional; such reserved words are available in the language syntax merely to improve readability &mdash; their presence or absence has no effect upon the program.
+</p>
+</dd>
+<dt><tt>ABBREVIATION</tt></dt>
+<dt><tt>~~~~</tt></dt>
+<dd><p>When only a portion of a reserved word is underlined, it indicates that the word may either be coded in its full form or may be abbreviated to the portion that is underlined.
+</p>
+</dd>
+<dt><tt>substitutable-items</tt></dt>
+<dd><p>Generic terms representing user-defined substitutable items will be shown entirely in lower-case in syntax diagrams.  When such items are referenced in text, they will appear as <var>substitutable-items</var>.
+</p>
+</dd>
+<dt><tt>Complex-Syntax-Clause</tt></dt>
+<dd><p>Items appearing in Mixed Case within a syntax diagram represent complex clauses of other syntax elements that may appear in that position.  Some COBOL syntax gets quite complicated, and using a convention such as this significantly reduces the complexity of a syntax diagram.  When such items are referenced in text, they will appear as <var>Complex-Syntax-Clause</var>.
+</p>
+</dd>
+<dt><tt>[ ]</tt></dt>
+<dd><p>Square bracket meta characters on syntax diagrams document language syntax that is optional.  The [] characters themselves should not be coded.  If a syntax diagram contains &lsquo;<samp>a [b] c</samp>&rsquo;, the &lsquo;<samp>a</samp>&rsquo; and &lsquo;<samp>c</samp>&rsquo; syntax elements are mandatory but the &lsquo;<samp>b</samp>&rsquo; element is optional.
+</p>
+</dd>
+<dt><tt>|</tt></dt>
+<dd><p>Vertical bar meta characters on syntax diagrams document simple choices.  The | character itself should not be coded.  If a syntax diagram contains &lsquo;<samp>a|b|c</samp>&rsquo;, exactly one of the items &lsquo;<samp>a</samp>&rsquo;, &lsquo;<samp>b</samp>&rsquo; or &lsquo;<samp>c</samp>&rsquo; must be selected.
+</p>
+</dd>
+<dt><tt>{ xxxxxx }</tt></dt>
+<dt><tt>{ yyyyyy }</tt></dt>
+<dt><tt>{ zzzzzz }</tt></dt>
+<dd><p>A vertical list of items, bounded by multiple brace characters, is another way of signifying a choice between a series of items where exactly one item must be selected.  This form is used to show choices when one or more of the selections is more complex than just a single word, or when there are too many choices to present horizontally with &lsquo;<samp>|</samp>&rsquo; meta characters.
+</p>
+</dd>
+<dt><tt>| xxxxxx |</tt></dt>
+<dt><tt>| yyyyyy |</tt></dt>
+<dt><tt>| zzzzzz |</tt></dt>
+<dd><p>A vertical list of items, bounded by multiple vertical bar characters, signifies a choice between a series of items where one <i>or more</i> of the choices could be selected.
+</p>
+</dd>
+<dt><tt>...</tt></dt>
+<dd><p>The ... meta character sequence signifies that the syntax element immediately preceding it may be repeated.  The ... sequence itself should not be coded.  If a syntax diagram contains <code>a b... c</code>, syntax element &lsquo;<samp>a</samp>&rsquo; must be followed by at least one &lsquo;<samp>b</samp>&rsquo; element (possibly more) and the entire sequence must be terminated by a &lsquo;<samp>c</samp>&rsquo; syntax element.
+</p>
+</dd>
+<dt><tt>{ }</tt></dt>
+<dd><p>The braces (&lsquo;<samp>{</samp>&rsquo; and &lsquo;<samp>}</samp>&rsquo;) meta characters may be used to group a sequence of syntax elements together so that they may be treated as a single entity.  The <code>{}</code> characters themselves should not be coded.  These are typically used in combination with the &lsquo;<samp>|</samp>&rsquo; or &lsquo;<samp>...</samp>&rsquo; meta characters.
+</p>
+</dd>
+<dt><tt>$*^()-+=:&quot;'&lt;,&gt;./</tt></dt>
+<dd><p>Any of these characters appearing within a syntax diagram are to be interpreted literally, and are characters that must be coded &mdash; where allowed &mdash; in the statement whose format is being described.  Note that a &lsquo;<samp>.</samp>&rsquo; character is a literal character that must be coded on a statement whereas a &lsquo;<samp>...</samp>&rsquo; symbol is the meta character sequence described above.
+</p></dd>
+</dl>
+<br>
+<a name="index-Format-of-Program-Source-Lines"></a>
+<hr>
+<a name="Format-of-Program-Source-Lines"></a>
+<a name="g_t2_002e1_002e16_002e-Format-of-Program-Source-Lines"></a>
+<h4 class="unnumberedsubsec">2.1.16. Format of Program Source Lines</h4>
+<p>Prior to the COBOL2002 standard, source statements in COBOL programs were structured around 80-column punched cards.  This means that each source line in a COBOL program consisted of five different &ldquo;areas&rdquo;, defined by their column number(s).
+</p>
+<p>As of the COBOL2002 standard, a second mode now exists for COBOL source code statements &mdash; in this mode of operation, COBOL statements may each be up to 255 characters long, with no specific requirements as to what should appear in which columns.
+</p>
+<p>Of course, in keeping with the long-standing COBOL tradition of maintaining backwards compatibility with older standards, programmers (and, of course, compliant COBOL compilers) are capable of working in either mode.  It is even possible to switch back and forth in the same program.  The  terms
+<a name="index-Fixed-Format-Mode"></a>
+<em>Fixed Format Mode</em>
+<a name="index-Source-Line-Format_002c-Fixed"></a>
+and
+<a name="index-Free-Format-Mode"></a>
+<em>Free Format Mode</em>
+<a name="index-Source-Line-Format_002c-Free"></a>
+are used to refer to these two modes of source code formatting.
+</p>
+<p>The GnuCOBOL compiler (cobc) supports both of these source line format modes, defaulting to Fixed Format Mode lacking any other information.
+</p>
+<p>The compiler can be instructed to operate in either mode in any of the following four ways:
+</p><ol>
+<li> Using a compiler option switch &mdash; use the
+<a name="index-Compiler-Switches_002c-_002dfixed"></a>
+<a name="index-_002dfixed-Compiler-Switch"></a>
+<samp>-fixed</samp> switch to start in Fixed Format Mode (remember that this is the default) or the
+<a name="index-Compiler-Switches_002c-_002dfree"></a>
+<a name="index-_002dfree-Compiler-Switch"></a>
+<samp>-free</samp> switch to start in Free Format Mode.
+
+</li><li> You may use the <code>SOURCEFORMAT AS FIXED</code> and <code>SOURCEFORMAT AS FREE</code> clauses of the <code>&gt;&gt;SET</code> CDF directive (see <a href="#g_t_003e_003eSET">&gt;&gt;SET</a>) within your source code to switch to Fixed or Free Format Mode, respectively.
+
+</li><li> You may use the <code>&gt;&gt;FORMAT IS FIXED</code> and <code>FORMAT IS FREE</code> clauses of the <code>&gt;&gt;DEFINE</code> CDF directive (see <a href="#g_t_003e_003eDEFINE">&gt;&gt;DEFINE</a>) within your source code to switch to Fixed or Free Format Mode, respectively.
+
+</li><li> You may use the <code>&gt;&gt;SOURCE</code> CDF directive (see <a href="#g_t_003e_003eSOURCE">&gt;&gt;SOURCE</a>) to switch to Free Format Mode (<code>&gt;&gt;SOURCE FORMAT IS FREE</code>) or Fixed Format Mode (<code>&gt;&gt;SOURCE FORMAT IS FIXED</code>.
+</li></ol>
+
+<p>Using methods 2-4 above, you may switch back and forth between the two formats at will.
+</p>
+<p>The last three options above are all equivalent; all three are supported by GnuCOBOL so that source code compatibility may be maintained with a wide variety of other COBOL implementations.  With all three, if the compiler is <i>currently</i> in Fixed Format Mode, the <code>&gt;&gt;</code> must begin in column 8 or beyond, provided no part of the directive extends past column 72.  If the compiler is currently in Free Format Mode, the <code>&gt;&gt;</code> may appear in any column, provided no part of the directive extends past column 255.
+</p>
+<p>Depending upon which source format mode the compiler is in, you will need to follow various rules for the format mode currently in effect.  These rules are presented in the upcoming paragraphs.
+</p>
+<p>The following discussion presents the various components of every GnuCOBOL source line record when the compiler is operating in Fixed Format Mode.  Remember that this is the default mode for the GnuCOBOL compiler.
+</p><dl compact="compact">
+<dt><b>1-6</b></dt>
+<dd><a name="index-Sequence-Number-Area-_0028Columns-1_002d6_0029"></a>
+<a name="index-Columns-1_002d6-_0028Sequence-Number-Area_0029"></a>
+<p>Sequence Number Area
+</p>
+<p>Historically, back in the days when punched-cards were used to submit COBOL program source to a COBOL compiler, this part of a COBOL statement was reserved for a six-digit sequence number.  While the contents of this area are ignored by COBOL compilers, it existed so that a program actually punched on 80-character cards could &mdash; if the card deck were dropped on the floor &mdash; be run through a card sorter machine and restored to its proper sequence.  Of course, this isn&rsquo;t necessary today; if truth be told, it hasn&rsquo;t been necessary for a long time.
+</p>
+<p>See <a href="#Marking-Changes-in-Programs">Marking Changes in Programs</a>, for discussion of a valuable use to which the sequence number area may be put today.
+</p>
+</dd>
+<dt><b>7</b></dt>
+<dd><a name="index-Indicator-Area-_0028Column-7_0029"></a>
+<a name="index-Column-7-_0028Indicator-Area_0029"></a>
+<p>Indicator Area
+</p>
+<p>Column 7 serves as an indicator in which one of five possible values will appear &mdash; space, <code>D</code> (or <code>d</code>), <code>-</code> (dash), <code>/</code> or <code>*</code>.  The meanings of these characters are as follows:
+</p><dl compact="compact">
+<dt>space</dt>
+<dd><p>No special meaning &mdash; this is the normal character that will appear in this area.
+</p>
+</dd>
+<dt>D/d</dt>
+<dd><p>The line contains a valid GnuCOBOL statement that is normally treated as a comment unless the program is being compiled in debugging mode.
+</p>
+</dd>
+<dt>*</dt>
+<dd><p>The line is a comment.
+</p>
+</dd>
+<dt>/</dt>
+<dd><p>The line is a comment that will also force a page eject in the compilation listing.  While GnuCOBOL will honour such a line as a comment, it will not form-feed any generated listing.
+</p>
+</dd>
+<dt>-</dt>
+<dd><p>The line is a continuation of the previous line.  These are needed only when an alphanumeric literal (quoted character string), reserved word or user-defined word are being split across lines.
+</p></dd>
+</dl>
+
+</dd>
+<dt><b>8-11</b></dt>
+<dd><a name="index-Area-A-_0028Columns-8_002d11_0029"></a>
+<a name="index-Columns-8_002d11-_0028Area-A_0029"></a>
+<p>Area A
+</p>
+<p>Language <code>DIVISION</code>, <code>SECTION</code> and paragraph section headers must b   egin in Area A, as must the level numbers 01, 77 in data description entries and the <code>FD</code> and <code>SD</code> file and <code>SORT</code> description headers.
+</p>
+</dd>
+<dt><b>12-72</b></dt>
+<dd><a name="index-Area-B-_0028Columns-12_002d72_0029"></a>
+<a name="index-Columns-12_002d72-_0028Area-B_0029"></a>
+<p>Area B
+</p>
+<p>All other COBOL programming language components are coded in these columns.
+</p>
+</dd>
+<dt><b>73-80</b></dt>
+<dd><a name="index-Program-Name-Area-_0028Columns-73_002d80_0029"></a>
+<a name="index-Columns-73_002d80-_0028Program-Name-Area_0029"></a>
+<p>Program Name Area
+</p>
+<p>This is another obsolete area of COBOL statements.  This part of every statement also hails back to the day when programs were punched on cards; it was expected that the name of the program (or at least the first 8 characters of it) would be punched here so that &mdash; if a dropped COBOL source deck contained more than one program &mdash; that handy card sorter machine could be used to first separate the cards by program name and then sort them by sequence number.  Today&rsquo;s COBOL compilers (including GnuCOBOL) simply ignore anything past column 72.
+</p>
+<p>See <a href="#Marking-Changes-in-Programs">Marking Changes in Programs</a>, for discussion of a valuable use to which the program name area may be put today.
+</p></dd>
+</dl>
+<br>
+<a name="index-Program-Structure"></a>
+<hr>
+<a name="Program-Structure"></a>
+<a name="g_t2_002e1_002e17_002e-Program-Structure"></a>
+<h4 class="unnumberedsubsec">2.1.17. Program Structure</h4>
+<div align="center">Complete GnuCOBOL Program Syntax
+</div><div align="center">=======================================================================
+</div><br>
+<pre class="verbatim"> [ IDENTIFICATION DIVISION. ]
+   ~~~~~~~~~~~~~~~~~~~~~~~
+   PROGRAM-ID|FUNCTION-ID.  name-1 [ Program-Options ] .
+   ~~~~~~~~~~ ~~~~~~~~~~~
+ [ ENVIRONMENT DIVISION. ]
+   ~~~~~~~~~~~ ~~~~~~~~
+ [ CONFIGURATION SECTION. ]
+   ~~~~~~~~~~~~~ ~~~~~~~
+ [ SOURCE-COMPUTER.         Compilation-Computer-Specification . ]
+   ~~~~~~~~~~~~~~~
+ [ OBJECT-COMPUTER.         Execution-Computer-Specification . ]
+   ~~~~~~~~~~~~~~~
+ [ REPOSITORY.              Function-Specification... . ]
+   ~~~~~~~~~~
+ [ SPECIAL-NAMES.           Program-Configuration-Specification . ]
+   ~~~~~~~~~~~~~
+ [ INPUT-OUTPUT SECTION. ]
+   ~~~~~~~~~~~~ ~~~~~~~
+ [ FILE-CONTROL.            General-File-Description... . ]
+   ~~~~~~~~~~~~
+ [ I-O-CONTROL.             File-Buffering-Specification... . ]
+   ~~~~~~~~~~~
+ [ DATA DIVISION. ]
+   ~~~~~~~~~~~~~
+ [ FILE SECTION.            Detailed-File-Description... . ]
+   ~~~~~~~~~~~~
+ [ WORKING-STORAGE SECTION. Permanent-Data-Definition... . ]
+   ~~~~~~~~~~~~~~~ ~~~~~~~
+ [ LOCAL-STORAGE SECTION.   Temporary-Data-Definition... . ]
+   ~~~~~~~~~~~~~ ~~~~~~~
+ [ LINKAGE SECTION.         Subprogram-Argument-Description... . ]
+   ~~~~~~~ ~~~~~~~
+ [ REPORT SECTION.          Report-Description... . ]
+   ~~~~~~ ~~~~~~~
+ [ SCREEN SECTION.          Screen-Layout-Definition... . ]
+   ~~~~~~ ~~~~~~~
+   PROCEDURE DIVISION [ { USING Subprogram-Argument...      } ]
+   ~~~~~~~~~ ~~~~~~~~   { ~~~~~                             }
+                        { CHAINING Main-Program-Argument... }
+                          ~~~~~~~~
+                      [   RETURNING identifier-1 ] .
+ [ DECLARATIVES. ]        ~~~~~~~~~
+   ~~~~~~~~~~~~
+ [ Event-Handler-Routine... . ]
+ [ END DECLARATIVES. ]
+   ~~~ ~~~~~~~~~~~~
+   General-Program-Logic
+ [ Nested-Subprogram... ]
+ [ END PROGRAM|FUNCTION name-1 ]
+   ~~~ ~~~~~~~ ~~~~~~~~</pre>
+<br>
+<div align="center">=======================================================================
+</div>
+<p>Each program consists of up to four
+<a name="index-Divisions"></a>
+<em>Divisions</em> (major groupings of sections, paragraphs and descriptive or procedural coding that all relate to a common purpose), named Identification, Environment, Data and Procedure.
+</p><ol>
+<li> Not all divisions are needed in every program, but they must be specified in the order shown when they <i>are</i> used.
+
+</li><li> The following points pertain to the identification division
+<ul>
+<li> The <code>IDENTIFICATION DIVISION.</code> header is always optional.
+</li></ul>
+
+</li><li> The following points pertain to the environment division:
+<ul>
+<li> If both optional sections of this division are coded, they must be coded in the sequence shown.
+
+</li><li> Each of these sections consists of a series of specific paragraphs (<code>SOURCE-COMPUTER</code> and <code>OBJECT-COMPUTER</code>, for example).  Each of these paragraphs serves a specific purpose.  If no code is required for the purpose one of the paragraphs serves, the entire paragraph may be omitted.
+
+</li><li> If none of the paragraphs within one of the sections are coded, the section header itself may be omitted.
+
+</li><li> The paragraphs within each section may only be coded in that section, but may be coded in any order.
+
+</li><li> If none of the sections within the environment division are coded, the <code>ENVIRONMENT DIVISION.</code> header itself may be omitted.
+</li></ul>
+
+</li><li> The following points pertain to the data division:
+<ul>
+<li> The data division consists of six optional sections &mdash; when used, those sections must be coded in the order shown in the syntax diagram.
+
+</li><li> Each of these sections consists of code which serves a specific purpose.  If no code is required for the purpose one of those sections serves, the entire section, including its header, may be omitted.
+
+</li><li> If none of the sections within the data division are coded (a highly unlikely, but theoretically possible circumstance), the <code>DATA DIVISION.</code> header itself may be omitted.
+</li></ul>
+
+</li><li> The following points pertain to the procedure division:
+<ul>
+<li> As with the other divisions, the procedure division may consist of sections and those sections may &mdash; in turn &mdash; consist of paragraphs.  Unlike the other divisions, however, section and paragraph names are defined by the programmer, and there may not be any defined at all if the programmer so wishes.
+
+</li><li> Each Event-Handler-Routine will be a separate section devoted to trapping a particular run-time event.  If there are no such sections coded, the <code>DECLARATIVES.</code> and <code>END DECLARATIVES.</code> lines may be omitted.
+</li></ul>
+
+</li><li> A single file of COBOL source code may contain:
+<ul>
+<li> A portion of a program; these files are known as copybooks
+
+</li><li> A single program.  In this case, the <code>END PROGRAM</code> or <code>END FUNCTION</code> statement is optional.
+
+</li><li> Multiple programs, separated from one another by <code>END PROGRAM</code> or <code>END FUNCTION</code> statements.  The final program in such a source code file need not have an <code>END PROGRAM</code> or <code>END FUNCTION</code> statement.
+</li></ul>
+
+</li><li> Subprogram &lsquo;<samp>B</samp>&rsquo; may be nested inside program &lsquo;<samp>A</samp>&rsquo; by including program B&rsquo;s source code at the end of program A&rsquo;s procedure division without an intervening <code>END PROGRAM A.</code> or <code>END FUNCTION A.</code> statement.  For now, that&rsquo;s all that will be said about nesting.  See <a href="#Independent-vs-Contained-vs-Nested-Subprograms">Independent vs Contained vs Nested Subprograms</a>, for more information.
+</li><li> Regardless of how many programs comprise a single GnuCOBOL source file, only a single output executable program will be generated from that source file when the file is compiled.
+</li></ol>
+<br>
+<a name="index-Comments"></a>
+<hr>
+<a name="Comments"></a>
+<a name="g_t2_002e1_002e18_002e-Comments"></a>
+<h4 class="unnumberedsubsec">2.1.18. Comments</h4>
+<p>The following information describes how comments may be embedded into GnuCOBOL program source to provide documentation.
+</p>
+<table>
+<thead><tr><th width="18%">Comment Type</th><th width="72%">Source Mode &mdash; Description</th></tr></thead>
+<tr><td width="18%">Blank Lines</td><td width="72%"><b>FIXED</b> &mdash; Blank lines may be inserted as desired.
+
+<p><b>FREE</b> &mdash; Blank lines may be inserted as desired.
+</p></td></tr>
+<tr><td width="18%">Full-line comments</td><td width="72%"><b>FIXED</b> &mdash; An entire source line will be treated as a comment (and will be ignored by the compiler) by coding an asterisk (&lsquo;<samp>*</samp>&rsquo;) in column seven (7).
+<a name="index-_002a-In-Column-7-_0028Comment_0029"></a>
+
+<p><b>FREE</b> &mdash; An entire source line will be treated as a comment (and will be ignored by the compiler) by coding the sequence &lsquo;<samp>*&gt;</samp>&rsquo;, starting in any column, as the first non-blank characters on the line.
+<a name="index-_002a_003e-_0028Comment_0029"></a>
+</p></td></tr>
+<tr><td width="18%">Full-line comments with form-feed</td><td width="72%"><b>FIXED</b> &mdash; An entire source line will be treated as a comment by coding a slash (&lsquo;<samp>/</samp>&rsquo;) in column seven (7).  Many COBOL compilers will also issue a form-feed in the program listing so that the &lsquo;<samp>/</samp>&rsquo; line is at the top of a new page.  The GnuCOBOL compiler does not support this form-feed behaviour.
+
+<p>The GnuCOBOL Interactive Compiler, or GCic, <i>does</i> support this form-feed behaviour when it generates program source listings!  See <a href="gnucobsp.html#GCic">GCic</a> in <cite>GnuCOBOL Sample Programs</cite>, for the source and cross-reference listing (produced by GCic) of this program &mdash; you can see the effect of &lsquo;<samp>/</samp>&rsquo; there.
+<a name="index-_002f-In-Column-7-_0028Comment_0029"></a>
+</p>
+<p><b>FREE</b> &mdash; There is no Free Source Mode equivalent to &lsquo;<samp>/</samp>&rsquo;.
+</p></td></tr>
+<tr><td width="18%">Partial-line comments</td><td width="72%"><b>FIXED</b> &mdash; Any text following the character sequence &lsquo;<samp>*&gt;</samp>&rsquo; on a source line will be treated as a comment.  The &lsquo;<samp>*</samp>&rsquo; must appear in column seven (7) or beyond.
+
+<p><b>FREE</b> &mdash; Any text following the character sequence &lsquo;<samp>*&gt;</samp>&rsquo; on a source line will be treated as a comment.  The &lsquo;<samp>*</samp>&rsquo; may appear in any column.
+</p></td></tr>
+<tr><td width="18%">Comments that may be treated as code, typically for debugging purposes</td><td width="72%"><b>FIXED</b> &mdash; By coding a &lsquo;<samp>D</samp>&rsquo; in column 7
+<a name="index-D-In-Column-7-_0028Debugging-Line_0029"></a>
+(upper- or lower-case), an otherwise valid GnuCOBOL source line will be treated as a comment by the compiler.
+
+<p><b>FREE</b> &mdash; By specifying the character sequence &lsquo;<samp>&gt;&gt;D</samp>&rsquo;
+<a name="index-_003e_003eD-_0028Debugging-Line_0029"></a>
+(upper- or lower-case) as the first non-blank characters on a source line, an otherwise valid GnuCOBOL source line will be treated as a comment by the compiler.
+</p>
+<p>Debugging statements may be compiled either by specifying the <samp>-fdebugging-line</samp> switch on the GnuCOBOL compiler or by adding the <code>WITH DEBUGGING MODE</code> clause to the <code>SOURCE-COMPUTER</code> paragraph.
+</p></td></tr>
+</table>
+<br>
+<a name="index-Literals"></a>
+<hr>
+<a name="Literals"></a>
+<a name="g_t2_002e1_002e19_002e-Literals"></a>
+<h4 class="unnumberedsubsec">2.1.19. Literals</h4>
+<p>Literals are constant values that will not change during the execution of a program.  There are two fundamental types of literals &mdash; numeric and alphanumeric.
+</p><br>
+<a name="index-Numeric-Literals"></a>
+
+<hr>
+<a name="Numeric-Literals"></a>
+<a name="g_t2_002e1_002e19_002e1_002e-Numeric-LiteralsA-numeric-literal"></a>
+<h4 class="unnumberedsubsubsec">2.1.19.1. Numeric LiteralsA numeric literal</h4>
+<a name="index-Literals-_0028Numeric_0029"></a>
+<ul>
+<li> Integers such as 1, 56, 2192 or -54.
+
+</li><li> Non-integer fixed point values such as 1.317 or -2.95.
+
+</li><li> Floating-point values using &lsquo;<samp>E<var>nn</var></samp>&rsquo; notation such as <code>9.92E25</code>, representing <em>9.92 &nbsp;x&nbsp;10<sup>25</sup></em> (10 raised to the 25th power) or <code>5.7E-14</code>, representing <em>5.7&nbsp;x&nbsp;10<sup>-14</sup></em> (10 raised to the -14th power).  Both the mantissa (the number before the &lsquo;<samp>E</samp>&rsquo;) and the exponent (the number after the &lsquo;<samp>E</samp>&rsquo;) may be explicitly specified as positive (with a &lsquo;<samp>+</samp>&rsquo;), negative (with a &lsquo;<samp>-</samp>&rsquo;) or unsigned (and therefore implicitly positive).  A floating-point literals value must be within the range <em>-1.7&nbsp;x&nbsp;10<sup>308</sup></em>  to <em>+1.7&nbsp;x&nbsp;10<sup>308</sup></em> with no more than 15 decimal digits of precision.
+
+</li><li> Hexadecimal numeric literals
+<a name="index-Hexadecimal-Numeric-Literal"></a>
+<a name="index-Numeric-Literal-_0028Hexadecimal_0029"></a>
+
+</li><li> Null terminated literals
+<a name="index-Null-Terminated-Literals"></a>
+
+</li><li> Raw C string using <code>L&quot;<var>characters</var>&quot;</code>.
+
+</li><li> Binary using B#0 or 1.
+
+</li><li> Octal using O#0 - 7. (That is the letter &lsquo;<samp>O</samp>&rsquo;).
+
+</li><li> Hexadecimal number using <code>H#</code> or <code>X#</code> &lsquo;<samp>0</samp>&rsquo; - &lsquo;<samp>F</samp>&rsquo;.
+
+</li><li> Boolean Literals (Standard) <code>B&quot;<var> character </var>&quot;</code>.
+
+</li><li> Boolean Literals (Hexadecimal) <code>BX&quot;<var> hex character </var>&quot;</code>.
+
+</li><li> National Literals (Standard) <code>N&quot;<var> character </var>&quot;</code> or <code>NC&quot;<var> character </var>&quot;</code>.
+
+</li><li> National Literals (Hexadecimal)  <code>NX&quot;<var> character </var>&quot;</code>.
+</li></ul>
+<br>
+<a name="index-Alphanumeric-Literals"></a>
+<hr>
+<a name="Alphanumeric-Literals"></a>
+<a name="g_t2_002e1_002e19_002e2_002e-Alphanumeric-Literals"></a>
+<h4 class="unnumberedsubsubsec">2.1.19.2. Alphanumeric Literals</h4>
+<p>An alphanumeric literal
+<a name="index-Literals-_0028Alphanumeric_0029"></a>
+</p>
+<p>An alphanumeric literal is not valid for use in arithmetic expressions unless it is first converted to its numeric computational equivalent; there are three numeric conversion intrinsic functions built into GnuCOBOL that can perform this conversion &mdash; <code>NUMVAL</code> (see <a href="#NUMVAL">NUMVAL</a>), <code>NUMVAL-C</code> (see <a href="#NUMVAL_002dC">NUMVAL-C</a>) and <code>NUMVAL-F</code> (see <a href="#NUMVAL_002dF">NUMVAL-F</a>).
+</p>
+<p>Alphanumeric literals may take any of the following forms:
+</p><ul>
+<li> A sequence of characters enclosed by a pair of single-quote (&lsquo;<samp>'</samp>&rsquo;)
+<a name="index-_0027-_0028Apostrophe_0029"></a>
+<a name="index-_0022-_0028Quote_0029"></a>
+
+</li><li> A literal formed according to the same rules as for a string literal (above), but prefixed with the letter &lsquo;<samp>Z</samp>&rsquo; (upper- or lower-case) constitutes a zero-delimited string literal.  These literals differ from ordinary string literals in that they will be explicitly terminated with a byte of hexadecimal value 00.  These
+<a name="index-Zero_002dDelimited-Alphanumeric-Literals"></a>
+<em>Zero-Delimited Alphanumeric Literals</em>
+<a name="index-Alphanumeric-Literal-_0028Zero_002dDelimited_0029"></a>
+
+</li><li> A
+<a name="index-Hexadecimal-Alphanumeric-Literal"></a>
+<em>Hexadecimal Alphanumeric Literal</em>
+<a name="index-Alphanumeric-Literal-_0028Hexadecimal_0029"></a>
+</li></ul>
+
+<p>Alphanumeric literals too long to fit on a single line may be continued to the next line in one of two ways:
+</p><ol>
+<li> If you are using Fixed Format Mode, the alphanumeric literal can be run right up to and including column 72.  The literal may then be continued on the next line anywhere after column 11 by coding another quote or apostrophe (whichever was used to begin the literal originally).  The continuation line must also have a hyphen (-)
+<a name="index-_002d-In-Column-7-_0028Continuation_0029"></a>
+<a name="index-Continuation-_0028_002d-in-Column-7_0029"></a>
+</li></ol>
+<div class="smallexample">
+<pre class="smallexample"><tt>         1         2         3         4         5         6         7   </tt>
+<tt>1234567890123456789012345678901234567890123456789012345678901234567890123</tt>
+<tt> </tt>
+<tt>       01  LONG-LITERAL-VALUE-DEMO     PIC X(60) VALUE &quot;This is a long l</tt>
+<tt>      -                                                &quot;ong literal that</tt>
+<tt>      -                                                &quot; must be continu</tt>
+<tt>      -                                                &quot;ed.&quot;.</tt>
+</pre></div>
+<ol start="2">
+<li> Regardless of whether the compiler is operating in Fixed or Free Format Mode, GnuCOBOL allows alphanumeric literals to be broken up into separate fragments.  These fragments have their own beginning and ending quote/apostrophe characters and are &ldquo;glued together&rdquo; at compilation time using &lsquo;<samp>&amp;</samp>&rsquo;
+<a name="index-_0026-_0028Literal-Concatenation_0029"></a>
+<a name="index-Literal-Concatenation-_0028_0026_0029"></a>
+</li></ol>
+<div class="smallexample">
+<pre class="smallexample"><tt>         1         2         3         4         5         6         7   </tt>
+<tt>1234567890123456789012345678901234567890123456789012345678901234567890123</tt>
+<tt> </tt>
+<tt>      01  LONG-LITERAL-VALUE-DEMO      PIC X(60) VALUE &quot;This is a&quot; &amp;</tt>
+<tt>                                        &quot; long literal that must &quot; &amp;</tt>
+<tt>                                                    &quot;be continued.&quot;.</tt>
+</pre></div>
+
+<p>If your program is using Free Format Mode, there&rsquo;s less need to continue long alphanumeric literals because statements may be as long as 255 characters.
+</p>
+<p>Numeric literals may be split across lines just as alphanumeric literals are, using either of the above techniques and both reserved and user-defined words can be split across lines too (using the first technique).  The continuation of numeric literals and user-defined/reserved words is provided merely to provide compatibility with older COBOL versions and programs, but should not be used with new programs &mdash; it just makes for ugly-looking programs.
+</p><br>
+<a name="index-Figurative-Constants"></a>
+<hr>
+<a name="Figurative-Constants"></a>
+<a name="g_t2_002e1_002e19_002e3_002e-Figurative-Constants"></a>
+<h4 class="unnumberedsubsubsec">2.1.19.3. Figurative Constants</h4>
+<p>Figurative constants are reserved words that may be used as literals anywhere the figurative constants value could be interpreted as an arbitrarily long sequence of the characters in question.  When a specific length is required, such as would be the case with an argument to a subprogram, a figurative constant may not be used.  Thus, the following are valid uses of figurative constants:
+</p><div class="example">
+<pre class="example">
+
+05 FILLER                PIC 9(10) VALUE ZEROS.
+   ...
+MOVE SPACES TO Employee-Name
+</pre></div>
+
+<p>But this is not:
+</p><div class="example">
+<pre class="example">
+
+CALL &quot;SUBPGM&quot; USING SPACES
+</pre></div>
+
+<p>The following are the GnuCOBOL figurative constants and their respective equivalent values.
+</p><dl compact="compact">
+<dt><code>ZERO</code></dt>
+<dd><p>This figurative constant has a value of numeric 0 (zero).  <code>ZEROS</code> and <code>ZEROES</code> are both synonyms of <code>ZERO</code>.
+</p>
+</dd>
+<dt><code>SPACE</code></dt>
+<dd><p>This figurative constant has a value of one or more space characters.  <code>SPACES</code> is a synonym of <code>SPACE</code>.
+</p>
+</dd>
+<dt><code>QUOTE</code></dt>
+<dd><p>This figurative constant has a value of one or more double-quote characters (&quot;).  <code>QUOTES</code> is a synonym of <code>QUOTE</code>.
+</p>
+</dd>
+<dt><code>LOW-VALUE</code></dt>
+<dd><p>This figurative constant has a value of one or more of whatever character occupies the lowest position in the program&rsquo;s collating sequence as defined in the <code>OBJECT-COMPUTER</code> (see <a href="#OBJECT_002dCOMPUTER">OBJECT-COMPUTER</a>) paragraph or &mdash; if no such specification was made &mdash; in whatever default character set the program is using (typically, this is the ASCII character set).  <code>LOW-VALUES</code> is a synonym of <code>LOW-VALUE</code>.
+</p>
+<p>When the character set in use is ASCII with no collating sequence modifications, the <code>LOW-VALUES</code> figurative constant value is the ASCII <code>NUL</code> character.  Because character sets can be redefined, however, you should not rely on this fact. Use the <code>NULL</code> figurative constant instead.
+</p>
+</dd>
+<dt><code>HIGH-VALUE</code></dt>
+<dd><p>This figurative constant has a value of one or more of whatever character occupies the highest position in the program&rsquo;s collating sequence as defined in the <code>OBJECT-COMPUTER</code> paragraph or &mdash; if no such specification was made &mdash; in whatever default character set the program is using (typically, this is the ASCII character set).  <code>HIGH-VALUES</code> is a synonym of <code>HIGH-VALUE</code>.
+</p>
+</dd>
+<dt><code>NULL</code></dt>
+<dd><p>A character comprised entirely of zero-bits (regardless of the programs collating sequence).
+</p></dd>
+</dl>
+
+<p>Programmers may create their own figurative constants via the <code>SYMBOLIC CHARACTERS</code> (see <a href="#Symbolic_002dCharacters_002dClause">Symbolic-Characters-Clause</a>) clause of the <code>SPECIAL-NAMES</code> (see <a href="#SPECIAL_002dNAMES">SPECIAL-NAMES</a>) paragraph.
+</p><br>
+<a name="index-Punctuation"></a>
+<hr>
+<a name="Punctuation"></a>
+<a name="g_t2_002e1_002e20_002e-Punctuation"></a>
+<h4 class="unnumberedsubsec">2.1.20. Punctuation</h4>
+<p>A comma (&lsquo;<samp>,</samp>&rsquo;)
+<a name="index-_002c-_0028Punctuation_0029"></a>
+<a name="index-_003b-_0028Punctuation_0029"></a>
+</p>
+<p>The use of comma characters can cause confusion to a COBOL compiler if the <code>DECIMAL POINT IS COMMA</code> clause is used in the <code>SPECIAL-NAMES</code> (see <a href="#SPECIAL_002dNAMES">SPECIAL-NAMES</a>) paragraph, as might be the case in Europe.  The following statement, which calls a subroutine passing it two arguments (the numeric constants 1 and 2):
+</p>
+<div align="center"><tt>CALL &quot;SUBROUTINE&quot; USING 1,2</tt>
+</div>
+<p>Would &mdash; with <code>DECIMAL POINT IS COMMA</code> in effect &mdash; actually be interpreted as a subroutine call with 1 argument (the non-integer numeric literal whose value is 1 and 2 tenths).  For this reason, it is best to always follow a comma with a space.
+</p>
+<p>The period character (&lsquo;<samp>.</samp>&rsquo;)
+<a name="index-_002e-_0028Punctuation_0029"></a>
+</p>
+<p>The rules for where and when periods are needed in the procedure division are somewhat complicated.  See <a href="#Use-of-Periods">Use of Periods</a>, for the details.
+</p><br>
+<a name="index-Interfacing-to-Other-Environments"></a>
+<hr>
+<a name="Interfacing-to-Other-Environments"></a>
+<a name="g_t2_002e1_002e21_002e-Interfacing-to-Other-Environments"></a>
+<h4 class="unnumberedsubsec">2.1.21. Interfacing to Other Environments</h4>
+
+<p>Through the <code>CALL</code> statement, COBOL programs may invoke other COBOL programs serving as subprograms.  This is quite similar to cross-program linkage capabilities provided by other languages.  In GnuCOBOL&rsquo;s case, the <code>CALL</code> facility is powerful enough to be tailored to the point where a GnuCOBOL program can communicate with operating system, database management and run-time library APIs, even if they weren&rsquo;t written in COBOL themselves.  See <a href="#GnuCOBOL-Main-Programs-CALLing-C-Subprograms">GnuCOBOL Main Programs CALLing C Subprograms</a>, for an example of how a GnuCOBOL program could invoke a C-language subprogram, passing information back and forth between the two.
+</p>
+<p>The fact that GnuCOBOL supports a full-featured two-way interface with C-language programs means that &mdash; even if you cannot access a library API directly &mdash; you could always do so via a small C &ldquo;wrapper&rdquo; program that is <code>CALL</code>ed by a GnuCOBOL program.
+</p><br>
+<a name="index-The-COBOL-Language-_002d-Advanced-Techniques"></a>
+<hr>
+<a name="The-COBOL-Language-_002d-Advanced-Techniques"></a>
+<a name="g_t2_002e2_002e-The-COBOL-Language-_002d-Advanced-Techniques"></a>
+<h3 class="unnumberedsec">2.2. The COBOL Language - Advanced Techniques</h3>
+<br>
+<a name="index-Table-References"></a>
+
+<hr>
+<a name="Table-References"></a>
+<a name="g_t2_002e2_002e1_002e-Table-References"></a>
+<h4 class="unnumberedsubsec">2.2.1. Table References</h4>
+<p>COBOL uses parenthesis to specify the subscripts used to reference table entries (tables in COBOL are what other programming languages refer to as arrays).
+</p>
+<p>For example, observe the following data structure which defines a 4 column by 3 row grid of characters:
+</p>
+<div class="example">
+<pre class="example">01  GRID.
+     05 GRID-ROW OCCURS 3 TIMES.
+        10 GRID-COLUMN OCCURS 4 TIMES.
+            15 GRID-CHARACTER       PIC X(1).
+</pre></div>
+
+<p>If the structure contains the following grid of characters:
+</p>
+<div class="example">
+<pre class="example">A B C D
+E F G H
+I J K L
+</pre></div>
+
+<p>Then <co

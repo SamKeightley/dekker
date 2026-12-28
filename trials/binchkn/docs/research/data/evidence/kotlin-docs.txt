@@ -1,0 +1,477 @@
+URL: https://kotlinlang.org/docs/basic-syntax.html
+STATUS: 200
+CTYPE: text/html; charset=utf-8
+LEN: 29346
+
+<!DOCTYPE html SYSTEM "about:legacy-compat">
+<html lang="en-US" data-preset="contrast" data-primary-color="#307FFF" data-external-links-in-new-tab="false"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><meta charset="UTF-8"><meta name="built-on" content="2026-12-22T19:51:19.571495405"><meta name="build-number" content="1584"><link rel="canonical" href="/docs/basic-syntax.html" data-react-helmet="true"><script>
+    (function (w, d, s, l, i) {
+        w[l] = w[l] || [];
+        w[l].push({'gtm.start': new Date().getTime(), event: 'gtm.js'});
+        var f = d.getElementsByTagName(s)[0], j = d.createElement(s), dl = l != 'dataLayer' ? '&amp;l=' + l : '';
+        j.async = true;
+        j.src = '//www.googletagmanager.com/gtm.js?id=' + i + dl;
+        f.parentNode.insertBefore(j, f);
+    })(window, document, 'script', 'dataLayer', 'GTM-5P98');
+</script>
+<script src="https://resources.jetbrains.com/storage/help-app/v6/analytics.js"></script>
+<title>Basic syntax overview | Kotlin Documentation</title><script type="application/json" id="virtual-toc-data">[{"id":"package-definition-and-imports","level":0,"title":"Package definition and imports","anchor":"#package-definition-and-imports"},{"id":"program-entry-point","level":0,"title":"Program entry point","anchor":"#program-entry-point"},{"id":"print-to-the-standard-output","level":0,"title":"Print to the standard output","anchor":"#print-to-the-standard-output"},{"id":"read-from-the-standard-input","level":0,"title":"Read from the standard input","anchor":"#read-from-the-standard-input"},{"id":"functions","level":0,"title":"Functions","anchor":"#functions"},{"id":"variables","level":0,"title":"Variables","anchor":"#variables"},{"id":"creating-classes-and-instances","level":0,"title":"Creating classes and instances","anchor":"#creating-classes-and-instances"},{"id":"comments","level":0,"title":"Comments","anchor":"#comments"},{"id":"string-templates","level":0,"title":"String templates","anchor":"#string-templates"},{"id":"conditional-expressions","level":0,"title":"Conditional expressions","anchor":"#conditional-expressions"},{"id":"for-loop","level":0,"title":"for loop","anchor":"#for-loop"},{"id":"while-loop","level":0,"title":"while loop","anchor":"#while-loop"},{"id":"when-expression","level":0,"title":"when expression","anchor":"#when-expression"},{"id":"ranges","level":0,"title":"Ranges","anchor":"#ranges"},{"id":"collections","level":0,"title":"Collections","anchor":"#collections"},{"id":"nullable-values-and-null-checks","level":0,"title":"Nullable values and null checks","anchor":"#nullable-values-and-null-checks"},{"id":"type-checks-and-automatic-casts","level":0,"title":"Type checks and automatic casts","anchor":"#type-checks-and-automatic-casts"}]</script><script type="application/json" id="topic-shortcuts"></script><link href="custom-frontend-app/app.css?176" rel="stylesheet"><link rel="icon" type="image/svg" sizes="16x16" href="https://kotlinlang.org/assets/images/favicon.svg?v2"><link rel="icon" type="image/x-icon" sizes="32x32" href="https://kotlinlang.org/assets/images/favicon.ico?v2"><link rel="icon" type="image/png" sizes="96x96" href="https://kotlinlang.org/assets/images/apple-touch-icon.png?v2"><link rel="icon" type="image/png" sizes="300x300" href="https://kotlinlang.org/assets/images/apple-touch-icon-72x72.png?v2"><link rel="icon" type="image/png" sizes="500x500" href="https://kotlinlang.org/assets/images/apple-touch-icon-114x114.png?v2"><meta name="image" content="https://kotlinlang.org/assets/images/open-graph/docs.png"><!-- Open Graph --><meta property="og:title" content="Basic syntax overview | Kotlin"><meta property="og:description" content=""><meta property="og:image" content="https://kotlinlang.org/assets/images/open-graph/docs.png"><meta property="og:site_name" content="Kotlin Help"><meta property="og:type" content="website"><meta property="og:locale" content="en_US"><meta property="og:url" content="https://kotlinlang.org/docs/basic-syntax.html"><!-- End Open Graph --><!-- Twitter Card --><meta name="twitter:card" content="summary_large_image"><meta name="twitter:site" content="@kotlin"><meta name="twitter:title" content="Basic syntax overview | Kotlin"><meta name="twitter:description" content=""><meta name="twitter:creator" content="@kotlin"><meta name="twitter:image:src" content="https://kotlinlang.org/assets/images/open-graph/docs.png"><!-- End Twitter Card --><!-- Schema.org WebPage --><script type="application/ld+json">{
+    "@context": "http://schema.org",
+    "@type": "WebPage",
+    "@id": "https://kotlinlang.org/docs/basic-syntax.html#webpage",
+    "url": "https://kotlinlang.org/docs/basic-syntax.html",
+    "name": "Basic syntax overview | Kotlin",
+    "description": "",
+    "image": "https://kotlinlang.org/assets/images/open-graph/docs.png",
+    "inLanguage":"en-US"
+}</script><!-- End Schema.org --><!-- Schema.org WebSite --><script type="application/ld+json">{
+    "@type": "WebSite",
+    "@id": "https://kotlinlang.org/docs/#website",
+    "url": "https://kotlinlang.org/docs/",
+    "name": "Kotlin Help"
+}</script><!-- End Schema.org --><style>a[href="test-page.html"] { visibility: hidden; }</style></head><body data-id="basic-syntax" data-main-title="Basic syntax overview" data-article-props="{&quot;seeAlsoStyle&quot;:&quot;links&quot;}" data-template="article" data-breadcrumbs="Language guide///Basic syntax" data-edit-url="https://github.com/JetBrains/kotlin-web-site/edit/master/docs/topics/basic-syntax.md"><div class="wrapper"><main class="panel _main"><header class="panel__header"><div class="container"><h3>Kotlin  Help</h3><div class="panel-trigger"></div></div></header><section class="panel__content"><div class="container"><article class="article" data-shortcut-switcher="inactive"><h1 data-toc="basic-syntax" id="basic-syntax.md">Basic syntax overview</h1><p id="-uw5ayg_2">This is a collection of basic syntax elements with examples. At the end of every section, you'll find a link to a detailed description of the related topic.</p><p id="-uw5ayg_3">You can also learn all the Kotlin essentials with the free <a href="https://hyperskill.org/tracks?category=4&amp;utm_source=jbkotlin_hs&amp;utm_medium=referral&amp;utm_campaign=kotlinlang-docs&amp;utm_content=button_1&amp;utm_term=22.03.23" id="-uw5ayg_21" data-external="true" rel="noopener noreferrer">Kotlin Core track</a> by JetBrains Academy.</p><section class="chapter"><h2 id="package-definition-and-imports" data-toc="package-definition-and-imports">Package definition and imports</h2><p id="-uw5ayg_22">Package specification should be at the top of the source file:</p><div class="code-block" data-lang="kotlin">
+package my.demo
+
+import kotlin.text.*
+
+// ...
+</div><p id="-uw5ayg_24">It is not required to match directories and packages: source files can be placed arbitrarily in the file system.</p><p id="-uw5ayg_25">See <a href="packages.html" id="-uw5ayg_26">Packages</a>.</p></section><section class="chapter"><h2 id="program-entry-point" data-toc="program-entry-point">Program entry point</h2><p id="-uw5ayg_27">An entry point of a Kotlin application is the <code class="code" id="-uw5ayg_31">main</code> function:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-hello-world">
+fun main() {
+    println(&quot;Hello world!&quot;)
+}
+</div><p id="-uw5ayg_29">Another form of <code class="code" id="-uw5ayg_32">main</code> accepts a variable number of <code class="code" id="-uw5ayg_33">String</code> arguments:</p><div class="code-block" data-lang="kotlin" data-runnable="true">
+fun main(args: Array&lt;String&gt;) {
+    println(args.contentToString())
+}
+</div></section><section class="chapter"><h2 id="print-to-the-standard-output" data-toc="print-to-the-standard-output">Print to the standard output</h2><p id="-uw5ayg_34"><code class="code" id="-uw5ayg_38">print</code> prints its argument to the standard output:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-print">
+fun main() {
+//sampleStart
+    print(&quot;Hello &quot;)
+    print(&quot;world!&quot;)
+//sampleEnd
+}
+</div><p id="-uw5ayg_36"><code class="code" id="-uw5ayg_39">println</code> prints its arguments and adds a line break, so that the next thing you print appears on the next line:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-println">
+fun main() {
+//sampleStart
+    println(&quot;Hello world!&quot;)
+    println(42)
+//sampleEnd
+}
+</div></section><section class="chapter"><h2 id="read-from-the-standard-input" data-toc="read-from-the-standard-input">Read from the standard input</h2><p id="-uw5ayg_40">The <code class="code" id="-uw5ayg_44">readln()</code> function reads from the standard input. This function reads the entire line the user enters as a string.</p><p id="-uw5ayg_41">You can use the <code class="code" id="-uw5ayg_45">println()</code>, <code class="code" id="-uw5ayg_46">readln()</code>, and <code class="code" id="-uw5ayg_47">print()</code> functions together to print messages requesting and showing user input:</p><div class="code-block" data-lang="kotlin">
+// Prints a message to request input
+println(&quot;Enter any word: &quot;)
+
+// Reads and stores the user input. For example: Happiness
+val yourWord = readln()
+
+// Prints a message with the input
+print(&quot;You entered the word: &quot;)
+print(yourWord)
+// You entered the word: Happiness
+</div><p id="-uw5ayg_43">For more information, see <a href="read-standard-input.html" id="-uw5ayg_48">Read standard input</a>.</p></section><section class="chapter"><h2 id="functions" data-toc="functions">Functions</h2><p id="-uw5ayg_49">A function with two <code class="code" id="-uw5ayg_58">Int</code> parameters and <code class="code" id="-uw5ayg_59">Int</code> return type:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-return-int">
+//sampleStart
+fun sum(a: Int, b: Int): Int {
+    return a + b
+}
+//sampleEnd
+
+fun main() {
+    print(&quot;sum of 3 and 5 is &quot;)
+    println(sum(3, 5))
+}
+</div><p id="-uw5ayg_51">A function body can be an expression. Its return type is inferred:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-function-expression">
+//sampleStart
+fun sum(a: Int, b: Int) = a + b
+//sampleEnd
+
+fun main() {
+    println(&quot;sum of 19 and 23 is ${sum(19, 23)}&quot;)
+}
+</div><p id="-uw5ayg_53">A function that returns no meaningful value:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-return-unit">
+//sampleStart
+fun printSum(a: Int, b: Int): Unit {
+    println(&quot;sum of $a and $b is ${a + b}&quot;)
+}
+//sampleEnd
+
+fun main() {
+    printSum(-1, 8)
+}
+</div><p id="-uw5ayg_55"><code class="code" id="-uw5ayg_60">Unit</code> return type can be omitted:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-function-omit-unit">
+//sampleStart
+fun printSum(a: Int, b: Int) {
+    println(&quot;sum of $a and $b is ${a + b}&quot;)
+}
+//sampleEnd
+
+fun main() {
+    printSum(-1, 8)
+}
+</div><p id="-uw5ayg_57">See <a href="functions.html" id="-uw5ayg_61">Functions</a>.</p></section><section class="chapter"><h2 id="variables" data-toc="variables">Variables</h2><p id="-uw5ayg_62">In Kotlin, you declare a variable starting with a keyword, <code class="code" id="-uw5ayg_74">val</code> or <code class="code" id="-uw5ayg_75">var</code>, followed by the name of the variable.</p><p id="-uw5ayg_63">Use the <code class="code" id="-uw5ayg_76">val</code> keyword to declare variables that are assigned a value only once. These are immutable, read-only local variables that can't be reassigned a different value after initialization:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-val">
+fun main() {
+//sampleStart
+    // Declares the variable x and initializes it with the value of 5
+    val x: Int = 5
+    // 5
+//sampleEnd
+    println(x)
+}
+</div><p id="-uw5ayg_65">Use the <code class="code" id="-uw5ayg_77">var</code> keyword to declare variables that can be reassigned. These are mutable variables, and you can change their values after initialization:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-var">
+fun main() {
+//sampleStart
+    // Declares the variable x and initializes it with the value of 5
+    var x: Int = 5
+    // Reassigns a new value of 6 to the variable x
+    x += 1
+    // 6
+//sampleEnd
+    println(x)
+}
+</div><p id="-uw5ayg_67">Kotlin supports type inference and automatically identifies the data type of a declared variable. When declaring a variable, you can omit the type after the variable name:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-inference">
+fun main() {
+//sampleStart
+    // Declares the variable x with the value of 5;`Int` type is inferred
+    val x = 5
+    // 5
+//sampleEnd
+    println(x)
+}
+</div><p id="-uw5ayg_69">You can use variables only after initializing them. You can either initialize a variable at the moment of declaration or declare a variable first and initialize it later. In the second case, you must specify the data type:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-initialize">
+fun main() {
+//sampleStart
+    // Initializes the variable x at the moment of declaration; type is not required
+    val x = 5
+    // Declares the variable c without initialization; type is required
+    val c: Int
+    // Initializes the variable c after declaration 
+    c = 3
+    // 5 
+    // 3
+//sampleEnd
+    println(x)
+    println(c)
+}
+</div><p id="-uw5ayg_71">You can declare variables at the top level:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-variable-top-level">
+//sampleStart
+val PI = 3.14
+var x = 0
+
+fun incrementX() {
+    x += 1
+}
+// x = 0; PI = 3.14
+// incrementX()
+// x = 1; PI = 3.14
+//sampleEnd
+
+fun main() {
+    println(&quot;x = $x; PI = $PI&quot;)
+    incrementX()
+    println(&quot;incrementX()&quot;)
+    println(&quot;x = $x; PI = $PI&quot;)
+}
+</div><p id="-uw5ayg_73">For information about declaring properties, see <a href="properties.html" id="-uw5ayg_78">Properties</a>.</p></section><section class="chapter"><h2 id="creating-classes-and-instances" data-toc="creating-classes-and-instances">Creating classes and instances</h2><p id="-uw5ayg_79">To define a class, use the <code class="code" id="-uw5ayg_88">class</code> keyword:</p><div class="code-block" data-lang="kotlin">
+class Shape
+</div><p id="-uw5ayg_81">Properties of a class can be listed in its declaration or body:</p><div class="code-block" data-lang="kotlin">
+class Rectangle(val height: Double, val length: Double) {
+    val perimeter = (height + length) * 2 
+}
+</div><p id="-uw5ayg_83">The default constructor with parameters listed in the class declaration is available automatically:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-class-constructor">
+class Rectangle(val height: Double, val length: Double) {
+    val perimeter = (height + length) * 2 
+}
+fun main() {
+    val rectangle = Rectangle(5.0, 2.0)
+    println(&quot;The perimeter is ${rectangle.perimeter}&quot;)
+}
+</div><p id="-uw5ayg_85">Inheritance between classes is declared by a colon (<code class="code" id="-uw5ayg_89">:</code>). Classes are <code class="code" id="-uw5ayg_90">final</code> by default; to make a class inheritable, mark it as <code class="code" id="-uw5ayg_91">open</code>:</p><div class="code-block" data-lang="kotlin">
+open class Shape
+
+class Rectangle(val height: Double, val length: Double): Shape() {
+    val perimeter = (height + length) * 2 
+}
+</div><p id="-uw5ayg_87">For more information about constructors and inheritance, see <a href="classes.html" id="-uw5ayg_92">Classes</a> and <a href="object-declarations.html" id="-uw5ayg_93">Objects and instances</a>.</p></section><section class="chapter"><h2 id="comments" data-toc="comments">Comments</h2><p id="-uw5ayg_94">Just like most modern languages, Kotlin supports single-line (or <span class="emphasis" id="-uw5ayg_99">end-of-line</span>) and multi-line (<span class="emphasis" id="-uw5ayg_100">block</span>) comments:</p><div class="code-block" data-lang="kotlin">
+// This is an end-of-line comment
+
+/* This is a block comment
+   on multiple lines. */
+</div><p id="-uw5ayg_96">Block comments in Kotlin can be nested:</p><div class="code-block" data-lang="kotlin">
+/* The comment starts here
+/* contains a nested comment *​/  
+and ends here. */
+</div><p id="-uw5ayg_98">See <a href="kotlin-doc.html" id="-uw5ayg_101">Documenting Kotlin Code</a> for information on the documentation comment syntax.</p></section><section class="chapter"><h2 id="string-templates" data-toc="string-templates">String templates</h2><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-string-templates">
+fun main() {
+//sampleStart
+    var a = 1
+    // simple name in template:
+    val s1 = &quot;a is $a&quot; 
+    
+    a = 2
+    // arbitrary expression in template:
+    val s2 = &quot;${s1.replace(&quot;is&quot;, &quot;was&quot;)}, but now is $a&quot;
+//sampleEnd
+    println(s2)
+}
+</div><p id="-uw5ayg_103">See <a href="strings.html#string-templates" id="-uw5ayg_104">String templates</a> for details.</p></section><section class="chapter"><h2 id="conditional-expressions" data-toc="conditional-expressions">Conditional expressions</h2><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-conditional-expressions">
+//sampleStart
+fun maxOf(a: Int, b: Int): Int {
+    if (a &gt; b) {
+        return a
+    } else {
+        return b
+    }
+}
+//sampleEnd
+
+fun main() {
+    println(&quot;max of 0 and 42 is ${maxOf(0, 42)}&quot;)
+}
+</div><p id="-uw5ayg_106">In Kotlin, <code class="code" id="-uw5ayg_109">if</code> can also be used as an expression:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-if-expression">
+//sampleStart
+fun maxOf(a: Int, b: Int) = if (a &gt; b) a else b
+//sampleEnd
+
+fun main() {
+    println(&quot;max of 0 and 42 is ${maxOf(0, 42)}&quot;)
+}
+</div><p id="-uw5ayg_108">See <a href="control-flow.html#if-expression" id="-uw5ayg_110"><code class="code" id="-uw5ayg_111">if</code>-expressions</a>.</p></section><section class="chapter"><h2 id="for-loop" data-toc="for-loop">for loop</h2><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-for-loop">
+fun main() {
+//sampleStart
+    val items = listOf(&quot;apple&quot;, &quot;banana&quot;, &quot;kiwifruit&quot;)
+    for (item in items) {
+        println(item)
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_113">or:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-for-loop-indices">
+fun main() {
+//sampleStart
+    val items = listOf(&quot;apple&quot;, &quot;banana&quot;, &quot;kiwifruit&quot;)
+    for (index in items.indices) {
+        println(&quot;item at $index is ${items[index]}&quot;)
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_115">See <a href="control-flow.html#for-loops" id="-uw5ayg_116">for loop</a>.</p></section><section class="chapter"><h2 id="while-loop" data-toc="while-loop">while loop</h2><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-while-loop">
+fun main() {
+//sampleStart
+    val items = listOf(&quot;apple&quot;, &quot;banana&quot;, &quot;kiwifruit&quot;)
+    var index = 0
+    while (index &lt; items.size) {
+        println(&quot;item at $index is ${items[index]}&quot;)
+        index++
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_118">See <a href="control-flow.html#while-loops" id="-uw5ayg_119">while loop</a>.</p></section><section class="chapter"><h2 id="when-expression" data-toc="when-expression">when expression</h2><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-when-expression">
+//sampleStart
+fun describe(obj: Any): String =
+    when (obj) {
+        1          -&gt; &quot;One&quot;
+        &quot;Hello&quot;    -&gt; &quot;Greeting&quot;
+        is Long    -&gt; &quot;Long&quot;
+        !is String -&gt; &quot;Not a string&quot;
+        else       -&gt; &quot;Unknown&quot;
+    }
+//sampleEnd
+
+fun main() {
+    println(describe(1))
+    println(describe(&quot;Hello&quot;))
+    println(describe(1000L))
+    println(describe(2))
+    println(describe(&quot;other&quot;))
+}
+</div><p id="-uw5ayg_121">See <a href="control-flow.html#when-expressions-and-statements" id="-uw5ayg_122">when expressions and statements</a>.</p></section><section class="chapter"><h2 id="ranges" data-toc="ranges">Ranges</h2><p id="-uw5ayg_123">Check if a number is within a range using <code class="code" id="-uw5ayg_132">in</code> operator:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-range-in">
+fun main() {
+//sampleStart
+    val x = 10
+    val y = 9
+    if (x in 1..y+1) {
+        println(&quot;fits in range&quot;)
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_125">Check if a number is out of range:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-out-of-range">
+fun main() {
+//sampleStart
+    val list = listOf(&quot;a&quot;, &quot;b&quot;, &quot;c&quot;)
+    
+    if (-1 !in 0..list.lastIndex) {
+        println(&quot;-1 is out of range&quot;)
+    }
+    if (list.size !in list.indices) {
+        println(&quot;list size is out of valid list indices range, too&quot;)
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_127">Iterate over a range:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-iterate-range">
+fun main() {
+//sampleStart
+    for (x in 1..5) {
+        print(x)
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_129">Or over a progression:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-iterate-progression">
+fun main() {
+//sampleStart
+    for (x in 1..10 step 2) {
+        print(x)
+    }
+    println()
+    for (x in 9 downTo 0 step 3) {
+        print(x)
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_131">See <a href="ranges.html" id="-uw5ayg_133">Ranges and progressions</a>.</p></section><section class="chapter"><h2 id="collections" data-toc="collections">Collections</h2><p id="-uw5ayg_134">Iterate over a collection:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-iterate-collection">
+fun main() {
+    val items = listOf(&quot;apple&quot;, &quot;banana&quot;, &quot;kiwifruit&quot;)
+//sampleStart
+    for (item in items) {
+        println(item)
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_136">Check if a collection contains an object using <code class="code" id="-uw5ayg_141">in</code> operator:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-collection-in">
+fun main() {
+    val items = setOf(&quot;apple&quot;, &quot;banana&quot;, &quot;kiwifruit&quot;)
+//sampleStart
+    when {
+        &quot;orange&quot; in items -&gt; println(&quot;juicy&quot;)
+        &quot;apple&quot; in items -&gt; println(&quot;apple is fine too&quot;)
+    }
+//sampleEnd
+}
+</div><p id="-uw5ayg_138">Use <a href="lambdas.html" id="-uw5ayg_142">lambda expressions</a> to filter and map collections:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-collection-filter-map">
+fun main() {
+//sampleStart
+    val fruits = listOf(&quot;banana&quot;, &quot;avocado&quot;, &quot;apple&quot;, &quot;kiwifruit&quot;)
+    fruits
+      .filter { it.startsWith(&quot;a&quot;) }
+      .sortedBy { it }
+      .map { it.uppercase() }
+      .forEach { println(it) }
+//sampleEnd
+}
+</div><p id="-uw5ayg_140">See <a href="collections-overview.html" id="-uw5ayg_143">Collections overview</a>.</p></section><section class="chapter"><h2 id="nullable-values-and-null-checks" data-toc="nullable-values-and-null-checks">Nullable values and null checks</h2><p id="-uw5ayg_144">A reference must be explicitly marked as nullable when a <code class="code" id="-uw5ayg_152">null</code> value is possible. Nullable type names have <code class="code" id="-uw5ayg_153">?</code> at the end. For example, <code class="code" id="-uw5ayg_154">Int?</code>.</p><p id="-uw5ayg_145">Return <code class="code" id="-uw5ayg_155">null</code> if <code class="code" id="-uw5ayg_156">str</code> does not hold an integer:</p><div class="code-block" data-lang="kotlin">
+fun parseInt(str: String): Int? {
+    return str.toIntOrNull()
+}
+</div><p id="-uw5ayg_147">Use a function returning nullable value:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-function-nullable-value">
+fun parseInt(str: String): Int? {
+    return str.toIntOrNull()
+}
+
+//sampleStart
+fun printProduct(arg1: String, arg2: String) {
+    val x = parseInt(arg1)
+    val y = parseInt(arg2)
+
+    // Using `x * y` yields error because they may hold nulls.
+    if (x != null &amp;&amp; y != null) {
+        // x and y are automatically cast to non-nullable after null check
+        println(x * y)
+    }
+    else {
+        println(&quot;'$arg1' or '$arg2' is not a number&quot;)
+    }    
+}
+//sampleEnd
+
+fun main() {
+    printProduct(&quot;6&quot;, &quot;7&quot;)
+    printProduct(&quot;a&quot;, &quot;7&quot;)
+    printProduct(&quot;a&quot;, &quot;b&quot;)
+}
+</div><p id="-uw5ayg_149">or:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-function-null-check">
+fun parseInt(str: String): Int? {
+    return str.toIntOrNull()
+}
+
+fun printProduct(arg1: String, arg2: String) {
+    val x = parseInt(arg1)
+    val y = parseInt(arg2)
+    
+//sampleStart
+    // ...
+    if (x == null) {
+        println(&quot;Wrong number format in arg1: '$arg1'&quot;)
+        return
+    }
+    if (y == null) {
+        println(&quot;Wrong number format in arg2: '$arg2'&quot;)
+        return
+    }
+
+    // x and y are automatically cast to non-nullable after null check
+    println(x * y)
+//sampleEnd
+}
+
+fun main() {
+    printProduct(&quot;6&quot;, &quot;7&quot;)
+    printProduct(&quot;a&quot;, &quot;7&quot;)
+    printProduct(&quot;99&quot;, &quot;b&quot;)
+}
+</div><p id="-uw5ayg_151">See <a href="null-safety.html" id="-uw5ayg_157">Null-safety</a>.</p></section><section class="chapter"><h2 id="type-checks-and-automatic-casts" data-toc="type-checks-and-automatic-casts">Type checks and automatic casts</h2><p id="-uw5ayg_158">The <code class="code" id="-uw5ayg_165">is</code> operator checks if an expression is an instance of a type. If an immutable local variable or property is checked for a specific type, there's no need to cast it explicitly:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-is-operator">
+//sampleStart
+fun getStringLength(obj: Any): Int? {
+    if (obj is String) {
+        // `obj` is automatically cast to `String` in this branch
+        return obj.length
+    }
+
+    // `obj` is still of type `Any` outside of the type-checked branch
+    return null
+}
+//sampleEnd
+
+fun main() {
+    fun printLength(obj: Any) {
+        println(&quot;Getting the length of '$obj'. Result: ${getStringLength(obj) ?: &quot;Error: The object is not a string&quot;} &quot;)
+    }
+    printLength(&quot;Incomprehensibilities&quot;)
+    printLength(1000)
+    printLength(listOf(Any()))
+}
+</div><p id="-uw5ayg_160">or:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-is-operator-expression">
+//sampleStart
+fun getStringLength(obj: Any): Int? {
+    if (obj !is String) return null
+
+    // `obj` is automatically cast to `String` in this branch
+    return obj.length
+}
+//sampleEnd
+
+fun main() {
+    fun printLength(obj: Any) {
+        println(&quot;Getting the length of '$obj'. Result: ${getStringLength(obj) ?: &quot;Error: The object is not a string&quot;} &quot;)
+    }
+    printLength(&quot;Incomprehensibilities&quot;)
+    printLength(1000)
+    printLength(listOf(Any()))
+}
+</div><p id="-uw5ayg_162">or even:</p><div class="code-block" data-lang="kotlin" data-runnable="true" id="kotlin-basic-syntax-is-operator-logic">
+//sampleStart
+fun getStringLength(obj: Any): Int? {
+    // `obj` is automatically cast to `String` on the right-hand side of `&amp;&amp;`
+    if (obj is String &amp;&amp; obj.length &gt;= 0) {
+        return obj.length
+    }
+
+    return null
+}
+//sampleEnd
+
+fun main() {
+    fun printLength(obj: Any) {
+        println(&quot;Getting the length of '$obj'. Result: ${getStringLength(obj) ?: &quot;Error: The object is not a string&quot;} &quot;)
+    }
+    printLength(&quot;Incomprehensibilities&quot;)
+    printLength(&quot;&quot;)
+    printLength(1000)
+}
+</div><p id="-uw5ayg_164">See <a href="classes.html" id="-uw5ayg_166">Classes</a> and <a href="typecasts.html" id="-uw5ayg_167">Type casts</a>.</p></section><div class="last-modified">29 September 2026</div><div data-feedback-placeholder="true"></div><div class="navigation-links _bottom"><a href="compatibility-guide-25.html" class="navigation-links__prev">Compatibility guide for Kotlin 2.5.x</a><a href="keyword-reference.html" class="navigation-links__next">Keywords and operators</a></div></article><div id="disqus_thread"></div></div></section></main></div><script src="custom-frontend-app/app.js?176"></script></body></html>

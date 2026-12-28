@@ -1,0 +1,3403 @@
+URL: https://ziglang.org/documentation/master/
+STATUS: 200
+LEN: 996907
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Zig Programming Language Reference</title>
+<link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAgklEQVR4AWMYWuD7EllJIM4G4g4g5oIJ/odhOJ8wToOxSTXgNxDHoeiBMfA4+wGShjyYOCkG/IGqWQziEzYAoUAeiF9D5U+DxEg14DRU7jWIT5IBIOdCxf+A+CQZAAoopEB7QJwBCBwHiip8UYmRdrAlDpIMgApwQZNnNii5Dq0MBgCxxycBnwEd+wAAAABJRU5ErkJggg==">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNTMgMTQwIj48ZyBmaWxsPSIjRjdBNDFEIj48Zz48cG9seWdvbiBwb2ludHM9IjQ2LDIyIDI4LDQ0IDE5LDMwIi8+PHBvbHlnb24gcG9pbnRzPSI0NiwyMiAzMywzMyAyOCw0NCAyMiw0NCAyMiw5NSAzMSw5NSAyMCwxMDAgMTIsMTE3IDAsMTE3IDAsMjIiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyIvPjxwb2x5Z29uIHBvaW50cz0iMzEsOTUgMTIsMTE3IDQsMTA2Ii8+PC9nPjxnPjxwb2x5Z29uIHBvaW50cz0iNTYsMjIgNjIsMzYgMzcsNDQiLz48cG9seWdvbiBwb2ludHM9IjU2LDIyIDExMSwyMiAxMTEsNDQgMzcsNDQgNTYsMzIiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyIvPjxwb2x5Z29uIHBvaW50cz0iMTE2LDk1IDk3LDExNyA5MCwxMDQiLz48cG9seWdvbiBwb2ludHM9IjExNiw5NSAxMDAsMTA0IDk3LDExNyA0MiwxMTcgNDIsOTUiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyIvPjxwb2x5Z29uIHBvaW50cz0iMTUwLDAgNTIsMTE3IDMsMTQwIDEwMSwyMiIvPjwvZz48Zz48cG9seWdvbiBwb2ludHM9IjE0MSwyMiAxNDAsNDAgMTIyLDQ1Ii8+PHBvbHlnb24gcG9pbnRzPSIxNTMsMjIgMTUzLDExNyAxMDYsMTE3IDEyMCwxMDUgMTI1LDk1IDEzMSw5NSAxMzEsNDUgMTIyLDQ1IDEzMiwzNiAxNDEsMjIiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyIvPjxwb2x5Z29uIHBvaW50cz0iMTI1LDk1IDEzMCwxMTAgMTA2LDExNyIvPjwvZz48L2c+PC9zdmc+">
+<style>
+body{
+  font-family: system-ui, -apple-system, Roboto, "Segoe UI", sans-serif;
+  margin: 0;
+  line-height: 1.5;
+}
+header {
+  padding: 0 1em;
+  text-align: center;
+}
+#contents {
+  max-width: 80em;
+  margin: auto;
+  padding: 0 1em;
+}
+#navigation {
+  padding: 0 1em;
+  max-width: 80em;
+  margin: auto;
+}
+#navigation nav ul {
+  padding-left: 1em;
+}
+table ul {
+  list-style-type: none;
+  padding: 0;
+  margin: 0;
+}
+table li {
+  padding-bottom: 1em;
+  line-height:1.2em;
+}
+table, th, td {
+  border-collapse: collapse;
+  border: 1px solid grey;
+}
+th, td {
+  padding: 0.5em;
+}
+th[scope=row] {
+  text-align: left;
+  font-weight: normal;
+}
+a:hover,a:focus {
+  background: #fff2a8;
+}
+dt {
+  font-weight: bold;
+}
+.sgr-0_1 {
+  font-weight: bold;
+}
+.sgr-0_2 {
+  color: #575757;
+}
+.sgr-31_0 {
+  color: #b40000;
+}
+.sgr-31_1 {
+  color: #b40000;
+  font-weight: bold;
+}
+.sgr-31_2 {
+  color: #b40000;
+}
+.sgr-32_0 {
+  color: green;
+}
+.sgr-32_1 {
+  color: green;
+  font-weight: bold;
+}
+.sgr-32_2 {
+  color: #338633;
+  font-weight: bold;
+}
+.sgr-33_0 {
+  color: #6c6c00;
+}
+.sgr-35_1 {
+  color: magenta;
+  font-weight: bold;
+}
+.sgr-36_0 {
+  color: #005C7A;
+}
+.sgr-36_1 {
+  color: #005C7A;
+  font-weight: bold;
+}
+.file {
+  font-weight: bold;
+  border: unset;
+}
+code {
+  background: #f8f8f8;
+  border: 1px dotted silver;
+  padding-left: 0.3em;
+  padding-right: 0.3em;
+}
+pre > code {
+  display: block;
+  overflow: auto;
+  padding: 0.5em;
+  border: 1px solid #eee;
+  line-height: normal;
+}
+samp {
+  background: #fafafa;
+}
+pre > samp {
+  display: block;
+  overflow: auto;
+  padding: 0.5em;
+  border: 1px solid #eee;
+  line-height: normal;
+}
+kbd {
+  font-weight: normal;
+}
+
+.tok-kw {
+  color: #333;
+  font-weight: bold;
+}
+.tok-str {
+  color: #d14;
+}
+.tok-builtin {
+  color: #005C7A;
+}
+.tok-comment {
+  color: #545454;
+  font-style: italic;
+}
+.tok-fn {
+  color: #900;
+  font-weight: bold;
+}
+.tok-null {
+  color: #005C5C;
+}
+.tok-number {
+  color: #005C5C;
+}
+.tok-type {
+  color: #458;
+  font-weight: bold;
+}
+.diff-sub {
+  background-color: #ffaeae;
+}
+.diff-add {
+  background-color: #bfb;
+}
+.diff-at {
+  color: #6a4a00;
+}
+
+figure {
+  margin: auto 0;
+}
+figure pre {
+  margin-top: 0;
+}
+
+figcaption {
+  padding-left: 0.5em;
+  font-size: small;
+  border-top-left-radius: 5px;
+  border-top-right-radius: 5px;
+}
+figcaption.zig-cap {
+  background: #fcdba5;
+}
+figcaption.c-cap {
+  background: #a8b9cc;
+  color: #000;
+}
+figcaption.peg-cap {
+  background: #fcdba5;
+}
+figcaption.javascript-cap {
+  background: #365d95;
+  color: #fff;
+}
+figcaption.shell-cap {
+  background: #ccc;
+  color: #000;
+}
+
+aside {
+  border-left: 0.25em solid #f7a41d;
+  padding: 0 1em 0 1em;
+}
+
+h1 a, h2 a, h3 a, h4 a, h5 a {
+  text-decoration: none;
+  color: #333;
+}
+
+a.hdr {
+  visibility: hidden;
+}
+h1:hover > a.hdr, h2:hover > a.hdr, h3:hover > a.hdr, h4:hover > a.hdr, h5:hover > a.hdr {
+  visibility: visible;
+}
+
+th pre code {
+    background: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  body{
+      background:#121212;
+      color: #ccc;
+  }
+  a {
+      color: #88f;
+  }
+  a:hover,a:focus {
+      color: #000;
+  }
+  table, th, td {
+      border-color: grey;
+  }
+  .sgr-0_2 {
+    color: grey;
+  }
+  .sgr-31_1 {
+    color: red;
+  }
+  .sgr-32_1 {
+    color: #00B800;
+  }
+  .sgr-32_2 {
+    color: darkgreen;
+  }
+  .sgr-33_0 {
+    color: #b1b100;
+  }
+  .sgr-36_1 {
+    color: #0086b3;
+  }
+  code {
+    background: #222;
+    border-color: #444;
+  }
+  pre > code {
+      color: #ccc;
+      background: #222;
+      border: unset;
+  }
+  samp {
+    background: #000;
+    color: #ccc;
+  }
+  pre > samp {
+    border: unset;
+  }
+  .tok-kw {
+      color: #eee;
+  }
+  .tok-str {
+      color: #2e5;
+  }
+  .tok-builtin {
+      color: #ff894c;
+  }
+  .tok-comment {
+      color: #aa7;
+  }
+  .tok-fn {
+      color: #B1A0F8;
+  }
+  .tok-null {
+      color: #ff8080;
+  }
+  .tok-number {
+      color: #ff8080;
+  }
+  .tok-type {
+      color: #68f;
+  }
+  .diff-sub {
+    background-color: #410000;
+  }
+  .diff-add {
+    background-color: #002d00;
+  }
+  .diff-at {
+    color: yellow;
+  }
+  h1 a, h2 a, h3 a, h4 a, h5 a {
+      color: #aaa;
+  }
+  figcaption.zig-cap {
+      background-color: #b27306;
+      color: #000;
+  }
+  figcaption.peg-cap {
+      background-color: #b27306;
+      color: #000;
+  }
+  figcaption.shell-cap {
+    background: #2a2a2a;
+    color: #fff;
+  }
+}
+</style>
+</head>
+<body>
+<header><h1>Zig Programming Language Reference</h1></header>
+<div id="navigation">
+  <nav>
+    <h2 id="related-documents">Related Documents</h2>
+    <table>
+    <tr>
+      <th>Resource</th>
+      <th>Command Line</th>
+    </tr>
+    <tr>
+      <td>Language Reference (this document)</td>
+      <td><code style="white-space: nowrap">zig doc langref</code></td>
+    </tr>
+    <tr>
+      <td><a href="./build.html">Build System</a></td>
+      <td><code>zig doc build</code></td>
+    </tr>
+    <tr>
+      <td><a href="./std/">Standard Module API</a></td>
+      <td><code>zig doc std</code></td>
+    </tr>
+    </table>
+  </nav>
+  <nav>
+    <h2 id="zig-version">Zig Version</h2>
+    <a href="https://ziglang.org/documentation/0.1.1/">0.1.1</a> |
+    <a href="https://ziglang.org/documentation/0.2.0/">0.2.0</a> |
+    <a href="https://ziglang.org/documentation/0.3.0/">0.3.0</a> |
+    <a href="https://ziglang.org/documentation/0.4.0/">0.4.0</a> |
+    <a href="https://ziglang.org/documentation/0.5.0/">0.5.0</a> |
+    <a href="https://ziglang.org/documentation/0.6.0/">0.6.0</a> |
+    <a href="https://ziglang.org/documentation/0.7.1/">0.7.1</a> |
+    <a href="https://ziglang.org/documentation/0.8.1/">0.8.1</a> |
+    <a href="https://ziglang.org/documentation/0.9.1/">0.9.1</a> |
+    <a href="https://ziglang.org/documentation/0.10.1/">0.10.1</a> |
+    <a href="https://ziglang.org/documentation/0.11.0/">0.11.0</a> |
+    <a href="https://ziglang.org/documentation/0.12.1/">0.12.1</a> |
+    <a href="https://ziglang.org/documentation/0.13.0/">0.13.0</a> |
+    <a href="https://ziglang.org/documentation/0.14.1/">0.14.1</a> |
+    <a href="https://ziglang.org/documentation/0.15.2/">0.15.2</a> |
+    <a href="https://ziglang.org/documentation/0.16.0/">0.16.0</a> |
+    <a href="https://ziglang.org/documentation/0.17.1/">0.17.1</a> |
+    master
+  </nav>
+  <nav>
+    <h2 id="table-of-contents">Table of Contents</h2>
+    
+
+    <ul>
+        <li><a id="toc-Introduction" href="#Introduction">Introduction</a></li>
+        <li><a id="toc-Hello-World" href="#Hello-World">Hello World</a></li>
+        <li><a id="toc-Comments" href="#Comments">Comments</a>
+        <ul>
+            <li><a id="toc-Doc-Comments" href="#Doc-Comments">Doc Comments</a></li>
+            <li><a id="toc-Top-Level-Doc-Comments" href="#Top-Level-Doc-Comments">Top-Level Doc Comments</a></li>
+        </ul></li>
+        <li><a id="toc-Namespace" href="#Namespace">Namespace</a></li>
+        <li><a id="toc-Identifiers" href="#Identifiers">Identifiers</a>
+        <ul>
+            <li><a id="toc-String-Identifier-Syntax" href="#String-Identifier-Syntax">String Identifier Syntax</a></li>
+        </ul></li>
+        <li><a id="toc-Values" href="#Values">Values</a>
+        <ul>
+            <li><a id="toc-Primitive-Types" href="#Primitive-Types">Primitive Types</a></li>
+            <li><a id="toc-Primitive-Values" href="#Primitive-Values">Primitive Values</a></li>
+            <li><a id="toc-String-Literals-and-Unicode-Code-Point-Literals" href="#String-Literals-and-Unicode-Code-Point-Literals">String Literals and Unicode Code Point Literals</a>
+            <ul>
+                <li><a id="toc-Escape-Sequences" href="#Escape-Sequences">Escape Sequences</a></li>
+                <li><a id="toc-Multiline-String-Literals" href="#Multiline-String-Literals">Multiline String Literals</a></li>
+            </ul></li>
+            <li><a id="toc-Assignment" href="#Assignment">Assignment</a>
+            <ul>
+                <li><a id="toc-undefined" href="#undefined">undefined</a></li>
+                <li><a id="toc-Destructuring" href="#Destructuring">Destructuring</a></li>
+            </ul></li>
+        </ul></li>
+        <li><a id="toc-Zig-Test" href="#Zig-Test">Zig Test</a>
+        <ul>
+            <li><a id="toc-Test-Declarations" href="#Test-Declarations">Test Declarations</a>
+            <ul>
+                <li><a id="toc-Doctests" href="#Doctests">Doctests</a></li>
+            </ul></li>
+            <li><a id="toc-Test-Failure" href="#Test-Failure">Test Failure</a></li>
+            <li><a id="toc-Skip-Tests" href="#Skip-Tests">Skip Tests</a></li>
+            <li><a id="toc-Report-Memory-Leaks" href="#Report-Memory-Leaks">Report Memory Leaks</a></li>
+            <li><a id="toc-Detecting-Test-Build" href="#Detecting-Test-Build">Detecting Test Build</a></li>
+            <li><a id="toc-Test-Output-and-Logging" href="#Test-Output-and-Logging">Test Output and Logging</a></li>
+            <li><a id="toc-The-Testing-Namespace" href="#The-Testing-Namespace">The Testing Namespace</a></li>
+            <li><a id="toc-Test-Tool-Documentation" href="#Test-Tool-Documentation">Test Tool Documentation</a></li>
+        </ul></li>
+        <li><a id="toc-Variables" href="#Variables">Variables</a>
+        <ul>
+            <li><a id="toc-Namespace-Level-Variables" href="#Namespace-Level-Variables">Namespace Level Variables</a></li>
+            <li><a id="toc-Locally-Scoped-Global-Variables" href="#Locally-Scoped-Global-Variables">Locally-Scoped Global Variables</a></li>
+            <li><a id="toc-Thread-Local-Variables" href="#Thread-Local-Variables">Thread Local Variables</a></li>
+            <li><a id="toc-Local-Variables" href="#Local-Variables">Local Variables</a></li>
+        </ul></li>
+        <li><a id="toc-Integers" href="#Integers">Integers</a>
+        <ul>
+            <li><a id="toc-Integer-Literals" href="#Integer-Literals">Integer Literals</a></li>
+            <li><a id="toc-Runtime-Integer-Values" href="#Runtime-Integer-Values">Runtime Integer Values</a></li>
+        </ul></li>
+        <li><a id="toc-Floats" href="#Floats">Floats</a>
+        <ul>
+            <li><a id="toc-Float-Literals" href="#Float-Literals">Float Literals</a></li>
+            <li><a id="toc-Floating-Point-Operations" href="#Floating-Point-Operations">Floating Point Operations</a></li>
+        </ul></li>
+        <li><a id="toc-Operators" href="#Operators">Operators</a>
+        <ul>
+            <li><a id="toc-Table-of-Operators" href="#Table-of-Operators">Table of Operators</a></li>
+            <li><a id="toc-Precedence" href="#Precedence">Precedence</a></li>
+        </ul></li>
+        <li><a id="toc-Arrays" href="#Arrays">Arrays</a>
+        <ul>
+            <li><a id="toc-Multidimensional-Arrays" href="#Multidimensional-Arrays">Multidimensional Arrays</a></li>
+            <li><a id="toc-Sentinel-Terminated-Arrays" href="#Sentinel-Terminated-Arrays">Sentinel-Terminated Arrays</a></li>
+            <li><a id="toc-Destructuring-Arrays" href="#Destructuring-Arrays">Destructuring Arrays</a></li>
+        </ul></li>
+        <li><a id="toc-Vectors" href="#Vectors">Vectors</a>
+        <ul>
+            <li><a id="toc-Relationship-with-Arrays" href="#Relationship-with-Arrays">Relationship with Arrays</a></li>
+            <li><a id="toc-Destructuring-Vectors" href="#Destructuring-Vectors">Destructuring Vectors</a></li>
+        </ul></li>
+        <li><a id="toc-Pointers" href="#Pointers">Pointers</a>
+        <ul>
+            <li><a id="toc-volatile" href="#volatile">volatile</a></li>
+            <li><a id="toc-Alignment" href="#Alignment">Alignment</a></li>
+            <li><a id="toc-allowzero" href="#allowzero">allowzero</a></li>
+            <li><a id="toc-Sentinel-Terminated-Pointers" href="#Sentinel-Terminated-Pointers">Sentinel-Terminated Pointers</a></li>
+            <li><a id="toc-Address-Spaces" href="#Address-Spaces">Address Spaces</a></li>
+        </ul></li>
+        <li><a id="toc-Slices" href="#Slices">Slices</a>
+        <ul>
+            <li><a id="toc-Slicing-by-Length" href="#Slicing-by-Length">Slicing by Length</a></li>
+            <li><a id="toc-Sentinel-Terminated-Slices" href="#Sentinel-Terminated-Slices">Sentinel-Terminated Slices</a></li>
+        </ul></li>
+        <li><a id="toc-struct" href="#struct">struct</a>
+        <ul>
+            <li><a id="toc-Default-Field-Values" href="#Default-Field-Values">Default Field Values</a>
+            <ul>
+                <li><a id="toc-Faulty-Default-Field-Values" href="#Faulty-Default-Field-Values">Faulty Default Field Values</a></li>
+            </ul></li>
+            <li><a id="toc-extern-struct" href="#extern-struct">extern struct</a></li>
+            <li><a id="toc-bitpack-struct" href="#bitpack-struct">bitpack struct</a></li>
+            <li><a id="toc-Struct-Naming" href="#Struct-Naming">Struct Naming</a></li>
+            <li><a id="toc-Anonymous-Struct-Literals" href="#Anonymous-Struct-Literals">Anonymous Struct Literals</a></li>
+            <li><a id="toc-Tuples" href="#Tuples">Tuples</a>
+            <ul>
+                <li><a id="toc-Destructuring-Tuples" href="#Destructuring-Tuples">Destructuring Tuples</a></li>
+            </ul></li>
+        </ul></li>
+        <li><a id="toc-enum" href="#enum">enum</a>
+        <ul>
+            <li><a id="toc-extern-enum" href="#extern-enum">extern enum</a></li>
+            <li><a id="toc-Enum-Literals" href="#Enum-Literals">Enum Literals</a></li>
+            <li><a id="toc-Non-exhaustive-enum" href="#Non-exhaustive-enum">Non-exhaustive enum</a></li>
+        </ul></li>
+        <li><a id="toc-union" href="#union">union</a>
+        <ul>
+            <li><a id="toc-Tagged-union" href="#Tagged-union">Tagged union</a></li>
+            <li><a id="toc-extern-union" href="#extern-union">extern union</a></li>
+            <li><a id="toc-bitpack-union" href="#bitpack-union">bitpack union</a></li>
+            <li><a id="toc-Anonymous-Union-Literals" href="#Anonymous-Union-Literals">Anonymous Union Literals</a></li>
+        </ul></li>
+        <li><a id="toc-opaque" href="#opaque">opaque</a></li>
+        <li><a id="toc-Blocks" href="#Blocks">Blocks</a>
+        <ul>
+            <li><a id="toc-Shadowing" href="#Shadowing">Shadowing</a></li>
+            <li><a id="toc-Empty-Blocks" href="#Empty-Blocks">Empty Blocks</a></li>
+        </ul></li>
+        <li><a id="toc-switch" href="#switch">switch</a>
+        <ul>
+            <li><a id="toc-Exhaustive-Switching" href="#Exhaustive-Switching">Exhaustive Switching</a></li>
+            <li><a id="toc-Switching-with-Enum-Literals" href="#Switching-with-Enum-Literals">Switching with Enum Literals</a></li>
+            <li><a id="toc-Switching-on-Errors" href="#Switching-on-Errors">Switching on Errors</a></li>
+            <li><a id="toc-Labeled-switch" href="#Labeled-switch">Labeled switch</a></li>
+            <li><a id="toc-Inline-Switch-Prongs" href="#Inline-Switch-Prongs">Inline Switch Prongs</a></li>
+        </ul></li>
+        <li><a id="toc-while" href="#while">while</a>
+        <ul>
+            <li><a id="toc-while-else" href="#while-else">while else</a></li>
+            <li><a id="toc-Labeled-while" href="#Labeled-while">Labeled while</a></li>
+            <li><a id="toc-while-with-Optionals" href="#while-with-Optionals">while with Optionals</a></li>
+            <li><a id="toc-while-with-Error-Unions" href="#while-with-Error-Unions">while with Error Unions</a></li>
+            <li><a id="toc-inline-while" href="#inline-while">inline while</a></li>
+        </ul></li>
+        <li><a id="toc-for" href="#for">for</a>
+        <ul>
+            <li><a id="toc-for-else" href="#for-else">for else</a></li>
+            <li><a id="toc-Labeled-for" href="#Labeled-for">Labeled for</a></li>
+            <li><a id="toc-inline-for" href="#inline-for">inline for</a></li>
+        </ul></li>
+        <li><a id="toc-if" href="#if">if</a>
+        <ul>
+            <li><a id="toc-if-with-Optionals" href="#if-with-Optionals">if with Optionals</a></li>
+        </ul></li>
+        <li><a id="toc-defer" href="#defer">defer</a></li>
+        <li><a id="toc-unreachable" href="#unreachable">unreachable</a>
+        <ul>
+            <li><a id="toc-Basics" href="#Basics">Basics</a></li>
+            <li><a id="toc-Unreachable-at-Compile-Time" href="#Unreachable-at-Compile-Time">Unreachable at Compile-Time</a></li>
+            <li><a id="toc-noreturn" href="#noreturn">noreturn</a></li>
+        </ul></li>
+        <li><a id="toc-Functions" href="#Functions">Functions</a>
+        <ul>
+            <li><a id="toc-export-fn" href="#export-fn">export fn</a></li>
+            <li><a id="toc-Function-Parameter-Type-Inference" href="#Function-Parameter-Type-Inference">Function Parameter Type Inference</a></li>
+            <li><a id="toc-inline-fn" href="#inline-fn">inline fn</a>
+            <ul>
+                <li><a id="toc-Inline-Is-Not-A-Hint" href="#Inline-Is-Not-A-Hint">Inline Is Not A Hint</a></li>
+            </ul></li>
+            <li><a id="toc-Function-Reflection" href="#Function-Reflection">Function Reflection</a></li>
+            <li><a id="toc-Marking-a-Function-Cold" href="#Marking-a-Function-Cold">Marking a Function Cold</a></li>
+            <li><a id="toc-Passing-Parameters-by-Value" href="#Passing-Parameters-by-Value">Passing Parameters by Value</a></li>
+            <li><a id="toc-Forbidding-Parameter-Aliasing" href="#Forbidding-Parameter-Aliasing">Forbidding Parameter Aliasing</a></li>
+        </ul></li>
+        <li><a id="toc-Errors" href="#Errors">Errors</a>
+        <ul>
+            <li><a id="toc-Error-Set-Type" href="#Error-Set-Type">Error Set Type</a>
+            <ul>
+                <li><a id="toc-The-Global-Error-Set" href="#The-Global-Error-Set">The Global Error Set</a></li>
+            </ul></li>
+            <li><a id="toc-Error-Union" href="#Error-Union">Error Union</a>
+            <ul>
+                <li><a id="toc-catch" href="#catch">catch</a></li>
+                <li><a id="toc-try" href="#try">try</a></li>
+                <li><a id="toc-errdefer" href="#errdefer">errdefer</a></li>
+                <li><a id="toc-Merging-Error-Sets" href="#Merging-Error-Sets">Merging Error Sets</a></li>
+                <li><a id="toc-Inferred-Error-Sets" href="#Inferred-Error-Sets">Inferred Error Sets</a></li>
+            </ul></li>
+            <li><a id="toc-Error-Return-Traces" href="#Error-Return-Traces">Error Return Traces</a>
+            <ul>
+                <li><a id="toc-Implementation-Details" href="#Implementation-Details">Implementation Details</a></li>
+            </ul></li>
+        </ul></li>
+        <li><a id="toc-Optionals" href="#Optionals">Optionals</a>
+        <ul>
+            <li><a id="toc-Optional-Type" href="#Optional-Type">Optional Type</a></li>
+            <li><a id="toc-null" href="#null">null</a></li>
+            <li><a id="toc-Optional-Pointers" href="#Optional-Pointers">Optional Pointers</a></li>
+        </ul></li>
+        <li><a id="toc-Casting" href="#Casting">Casting</a>
+        <ul>
+            <li><a id="toc-Type-Coercion" href="#Type-Coercion">Type Coercion</a>
+            <ul>
+                <li><a id="toc-Type-Coercion-Stricter-Qualification" href="#Type-Coercion-Stricter-Qualification">Type Coercion: Stricter Qualification</a></li>
+                <li><a id="toc-Type-Coercion-Integer-and-Float-Widening" href="#Type-Coercion-Integer-and-Float-Widening">Type Coercion: Integer and Float Widening</a></li>
+                <li><a id="toc-Type-Coercion-Int-to-Float" href="#Type-Coercion-Int-to-Float">Type Coercion: Int to Float</a></li>
+                <li><a id="toc-Type-Coercion-Float-to-Int" href="#Type-Coercion-Float-to-Int">Type Coercion: Float to Int</a></li>
+                <li><a id="toc-Type-Coercion-Slices-Arrays-and-Pointers" href="#Type-Coercion-Slices-Arrays-and-Pointers">Type Coercion: Slices, Arrays and Pointers</a></li>
+                <li><a id="toc-Type-Coercion-Optionals" href="#Type-Coercion-Optionals">Type Coercion: Optionals</a></li>
+                <li><a id="toc-Type-Coercion-Error-Unions" href="#Type-Coercion-Error-Unions">Type Coercion: Error Unions</a></li>
+                <li><a id="toc-Type-Coercion-Compile-Time-Known-Numbers" href="#Type-Coercion-Compile-Time-Known-Numbers">Type Coercion: Compile-Time Known Numbers</a></li>
+                <li><a id="toc-Type-Coercion-Unions-and-Enums" href="#Type-Coercion-Unions-and-Enums">Type Coercion: Unions and Enums</a></li>
+                <li><a id="toc-Type-Coercion-undefined" href="#Type-Coercion-undefined">Type Coercion: undefined</a></li>
+                <li><a id="toc-Type-Coercion-Tuples-to-Arrays" href="#Type-Coercion-Tuples-to-Arrays">Type Coercion: Tuples to Arrays</a></li>
+            </ul></li>
+            <li><a id="toc-Explicit-Casts" href="#Explicit-Casts">Explicit Casts</a></li>
+            <li><a id="toc-Peer-Type-Resolution" href="#Peer-Type-Resolution">Peer Type Resolution</a></li>
+            <li><a id="toc-Well-Defined-Memory-Layout" href="#Well-Defined-Memory-Layout">Well-Defined Memory Layout</a></li>
+        </ul></li>
+        <li><a id="toc-Zero-Bit-Types" href="#Zero-Bit-Types">Zero Bit Types</a>
+        <ul>
+            <li><a id="toc-void" href="#void">void</a></li>
+        </ul></li>
+        <li><a id="toc-Result-Location-Semantics" href="#Result-Location-Semantics">Result Location Semantics</a>
+        <ul>
+            <li><a id="toc-Result-Types" href="#Result-Types">Result Types</a></li>
+            <li><a id="toc-Result-Locations" href="#Result-Locations">Result Locations</a></li>
+        </ul></li>
+        <li><a id="toc-comptime" href="#comptime">comptime</a>
+        <ul>
+            <li><a id="toc-Introducing-the-Compile-Time-Concept" href="#Introducing-the-Compile-Time-Concept">Introducing the Compile-Time Concept</a>
+            <ul>
+                <li><a id="toc-Compile-Time-Parameters" href="#Compile-Time-Parameters">Compile-Time Parameters</a></li>
+                <li><a id="toc-Compile-Time-Variables" href="#Compile-Time-Variables">Compile-Time Variables</a></li>
+                <li><a id="toc-Compile-Time-Expressions" href="#Compile-Time-Expressions">Compile-Time Expressions</a></li>
+            </ul></li>
+            <li><a id="toc-Generic-Data-Structures" href="#Generic-Data-Structures">Generic Data Structures</a></li>
+            <li><a id="toc-Case-Study-print-in-Zig" href="#Case-Study-print-in-Zig">Case Study: print in Zig</a></li>
+        </ul></li>
+        <li><a id="toc-Assembly" href="#Assembly">Assembly</a>
+        <ul>
+            <li><a id="toc-Output-Constraints" href="#Output-Constraints">Output Constraints</a></li>
+            <li><a id="toc-Input-Constraints" href="#Input-Constraints">Input Constraints</a></li>
+            <li><a id="toc-Clobbers" href="#Clobbers">Clobbers</a></li>
+            <li><a id="toc-Global-Assembly" href="#Global-Assembly">Global Assembly</a></li>
+        </ul></li>
+        <li><a id="toc-Concurrency" href="#Concurrency">Concurrency</a>
+        <ul>
+            <li><a id="toc-Atomics" href="#Atomics">Atomics</a></li>
+            <li><a id="toc-Async-Functions" href="#Async-Functions">Async Functions</a></li>
+            <li><a id="toc-Single-Threaded-Builds" href="#Single-Threaded-Builds">Single Threaded Builds</a></li>
+        </ul></li>
+        <li><a id="toc-Builtin-Functions" href="#Builtin-Functions">Builtin Functions</a>
+        <ul style="columns: 2">
+            <li><a id="toc-addrSpaceCast" href="#addrSpaceCast">@addrSpaceCast</a></li>
+            <li><a id="toc-addWithOverflow" href="#addWithOverflow">@addWithOverflow</a></li>
+            <li><a id="toc-alignCast" href="#alignCast">@alignCast</a></li>
+            <li><a id="toc-alignOf" href="#alignOf">@alignOf</a></li>
+            <li><a id="toc-as" href="#as">@as</a></li>
+            <li><a id="toc-atomicLoad" href="#atomicLoad">@atomicLoad</a></li>
+            <li><a id="toc-atomicRmw" href="#atomicRmw">@atomicRmw</a></li>
+            <li><a id="toc-atomicStore" href="#atomicStore">@atomicStore</a></li>
+            <li><a id="toc-backingInt" href="#backingInt">@backingInt</a></li>
+            <li><a id="toc-bitCast" href="#bitCast">@bitCast</a></li>
+            <li><a id="toc-bitOffsetOf" href="#bitOffsetOf">@bitOffsetOf</a></li>
+            <li><a id="toc-bitSizeOf" href="#bitSizeOf">@bitSizeOf</a></li>
+            <li><a id="toc-branchHint" href="#branchHint">@branchHint</a></li>
+            <li><a id="toc-breakpoint" href="#breakpoint">@breakpoint</a></li>
+            <li><a id="toc-byteSwap" href="#byteSwap">@byteSwap</a></li>
+            <li><a id="toc-bitReverse" href="#bitReverse">@bitReverse</a></li>
+            <li><a id="toc-offsetOf" href="#offsetOf">@offsetOf</a></li>
+            <li><a id="toc-call" href="#call">@call</a></li>
+            <li><a id="toc-clz" href="#clz">@clz</a></li>
+            <li><a id="toc-cmpxchgStrong" href="#cmpxchgStrong">@cmpxchgStrong</a></li>
+            <li><a id="toc-cmpxchgWeak" href="#cmpxchgWeak">@cmpxchgWeak</a></li>
+            <li><a id="toc-compileError" href="#compileError">@compileError</a></li>
+            <li><a id="toc-compileLog" href="#compileLog">@compileLog</a></li>
+            <li><a id="toc-constCast" href="#constCast">@constCast</a></li>
+            <li><a id="toc-ctz" href="#ctz">@ctz</a></li>
+            <li><a id="toc-cVaArg" href="#cVaArg">@cVaArg</a></li>
+            <li><a id="toc-cVaCopy" href="#cVaCopy">@cVaCopy</a></li>
+            <li><a id="toc-cVaEnd" href="#cVaEnd">@cVaEnd</a></li>
+            <li><a id="toc-cVaStart" href="#cVaStart">@cVaStart</a></li>
+            <li><a id="toc-deprecated" href="#deprecated">@deprecated</a></li>
+            <li><a id="toc-divExact" href="#divExact">@divExact</a></li>
+            <li><a id="toc-divFloor" href="#divFloor">@divFloor</a></li>
+            <li><a id="toc-divTrunc" href="#divTrunc">@divTrunc</a></li>
+            <li><a id="toc-divCeil" href="#divCeil">@divCeil</a></li>
+            <li><a id="toc-embedFile" href="#embedFile">@embedFile</a></li>
+            <li><a id="toc-enumFromInt" href="#enumFromInt">@enumFromInt</a></li>
+            <li><a id="toc-errorFromInt" href="#errorFromInt">@errorFromInt</a></li>
+            <li><a id="toc-errorName" href="#errorName">@errorName</a></li>
+            <li><a id="toc-errorReturnTrace" href="#errorReturnTrace">@errorReturnTrace</a></li>
+            <li><a id="toc-errorCast" href="#errorCast">@errorCast</a></li>
+            <li><a id="toc-export" href="#export">@export</a></li>
+            <li><a id="toc-extern" href="#extern">@extern</a></li>
+            <li><a id="toc-field" href="#field">@field</a></li>
+            <li><a id="toc-fieldParentPtr" href="#fieldParentPtr">@fieldParentPtr</a></li>
+            <li><a id="toc-FieldType" href="#FieldType">@FieldType</a></li>
+            <li><a id="toc-floatCast" href="#floatCast">@floatCast</a></li>
+            <li><a id="toc-floatFromInt" href="#floatFromInt">@floatFromInt</a></li>
+            <li><a id="toc-frameAddress" href="#frameAddress">@frameAddress</a></li>
+            <li><a id="toc-freeze" href="#freeze">@freeze</a></li>
+            <li><a id="toc-fromBackingInt" href="#fromBackingInt">@fromBackingInt</a></li>
+            <li><a id="toc-hasDecl" href="#hasDecl">@hasDecl</a></li>
+            <li><a id="toc-hasField" href="#hasField">@hasField</a></li>
+            <li><a id="toc-import" href="#import">@import</a></li>
+            <li><a id="toc-inComptime" href="#inComptime">@inComptime</a></li>
+            <li><a id="toc-intCast" href="#intCast">@intCast</a></li>
+            <li><a id="toc-intFromBool" href="#intFromBool">@intFromBool</a></li>
+            <li><a id="toc-intFromEnum" href="#intFromEnum">@intFromEnum</a></li>
+            <li><a id="toc-intFromError" href="#intFromError">@intFromError</a></li>
+            <li><a id="toc-intFromFloat" href="#intFromFloat">@intFromFloat</a></li>
+            <li><a id="toc-intFromPtr" href="#intFromPtr">@intFromPtr</a></li>
+            <li><a id="toc-max" href="#max">@max</a></li>
+            <li><a id="toc-memcpy" href="#memcpy">@memcpy</a></li>
+            <li><a id="toc-memset" href="#memset">@memset</a></li>
+            <li><a id="toc-memmove" href="#memmove">@memmove</a></li>
+            <li><a id="toc-min" href="#min">@min</a></li>
+            <li><a id="toc-wasmMemorySize" href="#wasmMemorySize">@wasmMemorySize</a></li>
+            <li><a id="toc-wasmMemoryGrow" href="#wasmMemoryGrow">@wasmMemoryGrow</a></li>
+            <li><a id="toc-mod" href="#mod">@mod</a></li>
+            <li><a id="toc-mulAdd" href="#mulAdd">@mulAdd</a></li>
+            <li><a id="toc-mulWithOverflow" href="#mulWithOverflow">@mulWithOverflow</a></li>
+            <li><a id="toc-panic" href="#panic">@panic</a></li>
+            <li><a id="toc-popCount" href="#popCount">@popCount</a></li>
+            <li><a id="toc-prefetch" href="#prefetch">@prefetch</a></li>
+            <li><a id="toc-ptrCast" href="#ptrCast">@ptrCast</a></li>
+            <li><a id="toc-ptrFromInt" href="#ptrFromInt">@ptrFromInt</a></li>
+            <li><a id="toc-rem" href="#rem">@rem</a></li>
+            <li><a id="toc-returnAddress" href="#returnAddress">@returnAddress</a></li>
+            <li><a id="toc-select" href="#select">@select</a></li>
+            <li><a id="toc-setEvalBranchQuota" href="#setEvalBranchQuota">@setEvalBranchQuota</a></li>
+            <li><a id="toc-setFloatMode" href="#setFloatMode">@setFloatMode</a></li>
+            <li><a id="toc-setRuntimeSafety" href="#setRuntimeSafety">@setRuntimeSafety</a></li>
+            <li><a id="toc-shlExact" href="#shlExact">@shlExact</a></li>
+            <li><a id="toc-shlWithOverflow" href="#shlWithOverflow">@shlWithOverflow</a></li>
+            <li><a id="toc-shrExact" href="#shrExact">@shrExact</a></li>
+            <li><a id="toc-shuffle" href="#shuffle">@shuffle</a></li>
+            <li><a id="toc-sizeOf" href="#sizeOf">@sizeOf</a></li>
+            <li><a id="toc-splat" href="#splat">@splat</a></li>
+            <li><a id="toc-reduce" href="#reduce">@reduce</a></li>
+            <li><a id="toc-src" href="#src">@src</a></li>
+            <li><a id="toc-sqrt" href="#sqrt">@sqrt</a></li>
+            <li><a id="toc-sin" href="#sin">@sin</a></li>
+            <li><a id="toc-cos" href="#cos">@cos</a></li>
+            <li><a id="toc-tan" href="#tan">@tan</a></li>
+            <li><a id="toc-exp" href="#exp">@exp</a></li>
+            <li><a id="toc-exp2" href="#exp2">@exp2</a></li>
+            <li><a id="toc-log" href="#log">@log</a></li>
+            <li><a id="toc-log2" href="#log2">@log2</a></li>
+            <li><a id="toc-log10" href="#log10">@log10</a></li>
+            <li><a id="toc-abs" href="#abs">@abs</a></li>
+            <li><a id="toc-floor" href="#floor">@floor</a></li>
+            <li><a id="toc-ceil" href="#ceil">@ceil</a></li>
+            <li><a id="toc-trunc" href="#trunc">@trunc</a></li>
+            <li><a id="toc-round" href="#round">@round</a></li>
+            <li><a id="toc-subWithOverflow" href="#subWithOverflow">@subWithOverflow</a></li>
+            <li><a id="toc-tagName" href="#tagName">@tagName</a></li>
+            <li><a id="toc-This" href="#This">@This</a></li>
+            <li><a id="toc-trap" href="#trap">@trap</a></li>
+            <li><a id="toc-truncate" href="#truncate">@truncate</a></li>
+            <li><a id="toc-EnumLiteral" href="#EnumLiteral">@EnumLiteral</a></li>
+            <li><a id="toc-Int" href="#Int">@Int</a></li>
+            <li><a id="toc-Tuple" href="#Tuple">@Tuple</a></li>
+            <li><a id="toc-Pointer" href="#Pointer">@Pointer</a></li>
+            <li><a id="toc-Fn" href="#Fn">@Fn</a></li>
+            <li><a id="toc-Struct" href="#Struct">@Struct</a></li>
+            <li><a id="toc-Union" href="#Union">@Union</a></li>
+            <li><a id="toc-Enum" href="#Enum">@Enum</a></li>
+            <li><a id="toc-SpirvType" href="#SpirvType">@SpirvType</a></li>
+            <li><a id="toc-typeInfo" href="#typeInfo">@typeInfo</a></li>
+            <li><a id="toc-typeName" href="#typeName">@typeName</a></li>
+            <li><a id="toc-TypeOf" href="#TypeOf">@TypeOf</a></li>
+            <li><a id="toc-unionInit" href="#unionInit">@unionInit</a></li>
+            <li><a id="toc-Vector" href="#Vector">@Vector</a></li>
+            <li><a id="toc-volatileCast" href="#volatileCast">@volatileCast</a></li>
+            <li><a id="toc-workGroupId" href="#workGroupId">@workGroupId</a></li>
+            <li><a id="toc-workGroupSize" href="#workGroupSize">@workGroupSize</a></li>
+            <li><a id="toc-workItemId" href="#workItemId">@workItemId</a></li>
+        </ul></li>
+        <li><a id="toc-Optimization-Mode" href="#Optimization-Mode">Optimization Mode</a>
+        <ul>
+            <li><a id="toc-debug" href="#debug">debug</a></li>
+            <li><a id="toc-fast" href="#fast">fast</a></li>
+            <li><a id="toc-safe" href="#safe">safe</a></li>
+            <li><a id="toc-small" href="#small">small</a></li>
+        </ul></li>
+        <li><a id="toc-Illegal-Behavior" href="#Illegal-Behavior">Illegal Behavior</a>
+        <ul>
+            <li><a id="toc-Reaching-Unreachable-Code" href="#Reaching-Unreachable-Code">Reaching Unreachable Code</a></li>
+            <li><a id="toc-Index-out-of-Bounds" href="#Index-out-of-Bounds">Index out of Bounds</a></li>
+            <li><a id="toc-Cast-Negative-Number-to-Unsigned-Integer" href="#Cast-Negative-Number-to-Unsigned-Integer">Cast Negative Number to Unsigned Integer</a></li>
+            <li><a id="toc-Cast-Truncates-Data" href="#Cast-Truncates-Data">Cast Truncates Data</a></li>
+            <li><a id="toc-Integer-Overflow" href="#Integer-Overflow">Integer Overflow</a>
+            <ul>
+                <li><a id="toc-Default-Operations" href="#Default-Operations">Default Operations</a></li>
+                <li><a id="toc-Standard-Module-Math-Functions" href="#Standard-Module-Math-Functions">Standard Module Math Functions</a></li>
+                <li><a id="toc-Builtin-Overflow-Functions" href="#Builtin-Overflow-Functions">Builtin Overflow Functions</a></li>
+                <li><a id="toc-Wrapping-Operations" href="#Wrapping-Operations">Wrapping Operations</a></li>
+            </ul></li>
+            <li><a id="toc-Exact-Left-Shift-Overflow" href="#Exact-Left-Shift-Overflow">Exact Left Shift Overflow</a></li>
+            <li><a id="toc-Exact-Right-Shift-Overflow" href="#Exact-Right-Shift-Overflow">Exact Right Shift Overflow</a></li>
+            <li><a id="toc-Division-by-Zero" href="#Division-by-Zero">Division by Zero</a></li>
+            <li><a id="toc-Remainder-Division-by-Zero" href="#Remainder-Division-by-Zero">Remainder Division by Zero</a></li>
+            <li><a id="toc-Exact-Division-Remainder" href="#Exact-Division-Remainder">Exact Division Remainder</a></li>
+            <li><a id="toc-Attempt-to-Unwrap-Null" href="#Attempt-to-Unwrap-Null">Attempt to Unwrap Null</a></li>
+            <li><a id="toc-Attempt-to-Unwrap-Error" href="#Attempt-to-Unwrap-Error">Attempt to Unwrap Error</a></li>
+            <li><a id="toc-Invalid-Error-Code" href="#Invalid-Error-Code">Invalid Error Code</a></li>
+            <li><a id="toc-Invalid-Enum-Cast" href="#Invalid-Enum-Cast">Invalid Enum Cast</a></li>
+            <li><a id="toc-Invalid-Error-Set-Cast" href="#Invalid-Error-Set-Cast">Invalid Error Set Cast</a></li>
+            <li><a id="toc-Incorrect-Pointer-Alignment" href="#Incorrect-Pointer-Alignment">Incorrect Pointer Alignment</a></li>
+            <li><a id="toc-Wrong-Union-Field-Access" href="#Wrong-Union-Field-Access">Wrong Union Field Access</a></li>
+            <li><a id="toc-Out-of-Bounds-Float-to-Integer-Cast" href="#Out-of-Bounds-Float-to-Integer-Cast">Out of Bounds Float to Integer Cast</a></li>
+            <li><a id="toc-Pointer-Cast-Invalid-Null" href="#Pointer-Cast-Invalid-Null">Pointer Cast Invalid Null</a></li>
+        </ul></li>
+        <li><a id="toc-Memory" href="#Memory">Memory</a>
+        <ul>
+            <li><a id="toc-Choosing-an-Allocator" href="#Choosing-an-Allocator">Choosing an Allocator</a></li>
+            <li><a id="toc-Where-are-the-bytes" href="#Where-are-the-bytes">Where are the bytes?</a></li>
+            <li><a id="toc-Heap-Allocation-Failure" href="#Heap-Allocation-Failure">Heap Allocation Failure</a></li>
+            <li><a id="toc-Recursion" href="#Recursion">Recursion</a></li>
+            <li><a id="toc-Lifetime-and-Ownership" href="#Lifetime-and-Ownership">Lifetime and Ownership</a></li>
+        </ul></li>
+        <li><a id="toc-Conditional-Compilation" href="#Conditional-Compilation">Conditional Compilation</a></li>
+        <li><a id="toc-Compilation-Model" href="#Compilation-Model">Compilation Model</a>
+        <ul>
+            <li><a id="toc-Modules" href="#Modules">Modules</a></li>
+            <li><a id="toc-Standard-Module" href="#Standard-Module">Standard Module</a></li>
+            <li><a id="toc-Source-File-Structs" href="#Source-File-Structs">Source File Structs</a></li>
+            <li><a id="toc-File-and-Declaration-Discovery" href="#File-and-Declaration-Discovery">File and Declaration Discovery</a></li>
+            <li><a id="toc-Special-Root-Declarations" href="#Special-Root-Declarations">Special Root Declarations</a>
+            <ul>
+                <li><a id="toc-Entry-Point" href="#Entry-Point">Entry Point</a></li>
+                <li><a id="toc-Root-Source-File" href="#Root-Source-File">Root Source File</a></li>
+                <li><a id="toc-Panic-Handler" href="#Panic-Handler">Panic Handler</a></li>
+            </ul></li>
+        </ul></li>
+        <li><a id="toc-Interacting-with-C" href="#Interacting-with-C">Interacting with C</a>
+        <ul>
+            <li><a id="toc-C-Type-Primitives" href="#C-Type-Primitives">C Type Primitives</a></li>
+            <li><a id="toc-C-Pointers" href="#C-Pointers">C Pointers</a></li>
+            <li><a id="toc-C-Variadic-Functions" href="#C-Variadic-Functions">C Variadic Functions</a></li>
+            <li><a id="toc-Exporting-a-C-Library" href="#Exporting-a-C-Library">Exporting a C Library</a></li>
+            <li><a id="toc-Mixing-Object-Files" href="#Mixing-Object-Files">Mixing Object Files</a></li>
+            <li><a id="toc-Translating-C-to-Zig" href="#Translating-C-to-Zig">Translating C to Zig</a></li>
+        </ul></li>
+        <li><a id="toc-WebAssembly" href="#WebAssembly">WebAssembly</a>
+        <ul>
+            <li><a id="toc-Freestanding" href="#Freestanding">Freestanding</a></li>
+            <li><a id="toc-WASI" href="#WASI">WASI</a></li>
+        </ul></li>
+        <li><a id="toc-Targets" href="#Targets">Targets</a></li>
+        <li><a id="toc-Style-Guide" href="#Style-Guide">Style Guide</a>
+        <ul>
+            <li><a id="toc-Avoid-Redundancy-in-Names" href="#Avoid-Redundancy-in-Names">Avoid Redundancy in Names</a></li>
+            <li><a id="toc-Avoid-Redundant-Names-in-Fully-Qualified-Namespaces" href="#Avoid-Redundant-Names-in-Fully-Qualified-Namespaces">Avoid Redundant Names in Fully-Qualified Namespaces</a></li>
+            <li><a id="toc-Refrain-from-Underscore-Prefixes" href="#Refrain-from-Underscore-Prefixes">Refrain from Underscore Prefixes</a></li>
+            <li><a id="toc-Whitespace" href="#Whitespace">Whitespace</a></li>
+            <li><a id="toc-Names" href="#Names">Names</a></li>
+            <li><a id="toc-Examples" href="#Examples">Examples</a></li>
+            <li><a id="toc-Documentation-Guidance" href="#Documentation-Guidance">Documentation Guidance</a></li>
+        </ul></li>
+        <li><a id="toc-Source-Encoding" href="#Source-Encoding">Source Encoding</a></li>
+        <li><a id="toc-Keywords" href="#Keywords">Keywords</a></li>
+        <li><a id="toc-Grammar" href="#Grammar">Grammar</a>
+        <ul>
+            <li><a id="toc-Operator-Precedence-Flowchart" href="#Operator-Precedence-Flowchart">Operator Precedence Flowchart</a></li>
+        </ul></li>
+        <li><a id="toc-Zen" href="#Zen">Zen</a></li>
+    </ul>
+
+  </nav>
+</div>
+<main id="contents">
+<h2 id="Introduction"><a href="#toc-Introduction">Introduction</a> <a class="hdr" href="#Introduction">§</a></h2>
+
+<p>
+<a href="https://ziglang.org">Zig</a> is a general-purpose programming language and toolchain for maintaining
+<strong>robust</strong>, <strong>optimal</strong>, and <strong>reusable</strong> software.
+</p>
+<dl>
+  <dt>Robust</dt><dd>Behavior is correct even for edge cases such as out of memory.</dd>
+  <dt>Optimal</dt><dd>Write programs the best way they can behave and perform.</dd>
+  <dt>Reusable</dt><dd>The same code works in many environments which have different
+    constraints.</dd>
+  <dt>Maintainable</dt><dd>Precisely communicate intent to the compiler and
+    other programmers. The language imposes a low overhead to reading code and is
+    resilient to changing requirements and environments.</dd>
+  <dt>General-Purpose</dt><dd>If it's a computer, Zig is the right tool for the job.</dd>
+</dl>
+<p>The code samples in this document are compiled and tested as part of the main test suite of Zig.
+It depends on no external files so it can be used offline.</p>
+
+
+<h2 id="Hello-World"><a href="#toc-Hello-World">Hello World</a> <a class="hdr" href="#Hello-World">§</a></h2>
+
+
+<figure><figcaption class="zig-cap"><cite class="file">hello.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>(init: std.process.Init) !<span class="tok-type">void</span> {
+    <span class="tok-kw">try</span> std.Io.File.stdout().writeStreamingAll(init.io, <span class="tok-str">&quot;Hello, World!\n&quot;</span>);
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe hello.zig</kbd>
+$ <kbd>./hello</kbd>
+Hello, World!
+</samp></pre></figure>
+
+<p>
+Most of the time, it is more appropriate to write to stderr rather than stdout, and
+whether or not the message is successfully written to the stream is irrelevant.
+Also, formatted printing often comes in handy. For this common case,
+there is a simpler API:
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">hello_again.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    std.debug.print(<span class="tok-str">&quot;Hello, {s}!\n&quot;</span>, .{<span class="tok-str">&quot;World&quot;</span>});
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe hello_again.zig</kbd>
+$ <kbd>./hello_again</kbd>
+Hello, World!
+</samp></pre></figure>
+
+<p>
+In this case, the <code>!</code> may be omitted from the return
+type of <code>main</code> because no errors are returned from the function.
+</p>
+<p>Related:</p><ul>
+<li><a href="#import">@import</a></li>
+<li><a href="#Standard-Module">Standard Module</a></li>
+<li><a href="#Errors">Errors</a></li>
+<li><a href="#Entry-Point">Entry Point</a></li>
+<li><a href="#Values">Values</a></li>
+<li><a href="#Tuples">Tuples</a></li>
+<li><a href="#try">try</a></li>
+</ul>
+
+
+
+<h2 id="Comments"><a href="#toc-Comments">Comments</a> <a class="hdr" href="#Comments">§</a></h2>
+
+<p>There are three types of comments. Normal comments are ignored, while <a href="#Doc-Comments">Doc Comments</a> and
+<a href="#Top-Level-Doc-Comments">Top-Level Doc Comments</a> are used by the compiler to generate documentation.</p>
+<figure><figcaption class="zig-cap"><cite class="file">comments.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> print = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).debug.print;
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-comment">// Comments in Zig start with &quot;//&quot; and end at the next LF byte (end of line).</span>
+    <span class="tok-comment">// The line below is a comment and won't be executed.</span>
+
+    <span class="tok-comment">//print(&quot;Hello?&quot;, .{});</span>
+
+    print(<span class="tok-str">&quot;Hello, world!\n&quot;</span>, .{}); <span class="tok-comment">// another comment</span>
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe comments.zig</kbd>
+$ <kbd>./comments</kbd>
+Hello, world!
+</samp></pre></figure>
+<p>There are no multiline comments. Zig has the property that each line of code can be tokenized
+independently.</p>
+
+<h3 id="Doc-Comments"><a href="#toc-Doc-Comments">Doc Comments</a> <a class="hdr" href="#Doc-Comments">§</a></h3>
+
+<p> A doc comment is one that begins with exactly three slashes (i.e. <code><span class="tok-comment">///</span></code> but
+not <code><span class="tok-comment">////</span></code>); multiple doc comments in a row are merged together to form a
+multiline doc comment.  The doc comment documents whatever immediately follows it.</p>
+<figure><figcaption class="zig-cap"><cite class="file">doc_comments.zig</cite></figcaption><pre><code><span class="tok-comment">/// A structure for storing a timestamp, with nanosecond precision (this is a</span>
+<span class="tok-comment">/// multiline doc comment).</span>
+<span class="tok-kw">const</span> Timestamp = <span class="tok-kw">struct</span> {
+    <span class="tok-comment">/// The number of seconds since the epoch (this is also a doc comment).</span>
+    seconds: <span class="tok-type">i64</span>, <span class="tok-comment">// signed so we can represent pre-1970 (not a doc comment)</span>
+    <span class="tok-comment">/// The number of nanoseconds past the second (doc comment again).</span>
+    nanos: <span class="tok-type">u32</span>,
+
+    <span class="tok-comment">/// Returns a `Timestamp` struct representing the Unix epoch; that is, the</span>
+    <span class="tok-comment">/// moment of 1970 Jan 1 00:00:00 UTC (this is a doc comment too).</span>
+    <span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">unixEpoch</span>() Timestamp {
+        <span class="tok-kw">return</span> Timestamp{
+            .seconds = <span class="tok-number">0</span>,
+            .nanos = <span class="tok-number">0</span>,
+        };
+    }
+};</code></pre></figure>
+<p>Doc comments are only allowed in certain places; it is a compile error to have a doc comment in
+an unexpected place, such as in the middle of an expression, or just before a non-doc comment.</p>
+<figure><figcaption class="zig-cap"><cite class="file">invalid_doc-comment.zig</cite></figcaption><pre><code><span class="tok-comment">/// doc-comment</span>
+<span class="tok-comment">//! top-level doc-comment</span>
+<span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-obj invalid_doc-comment.zig</kbd>
+<span class="sgr-0_1">/home/ci/work/zig-bootstrap/zig/doc/langref/invalid_doc-comment.zig:1:16: </span><span class="sgr-31_1">error: </span><span class="sgr-39_1">expected type expression, found 'a document comment'
+</span>/// doc-comment
+               <span class="sgr-32_0">^
+</span>
+</samp></pre></figure>
+<figure><figcaption class="zig-cap"><cite class="file">unattached_doc-comment.zig</cite></figcaption><pre><code><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {}
+
+<span class="tok-comment">/// End of file</span></code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-obj unattached_doc-comment.zig</kbd>
+<span class="sgr-0_1">/home/ci/work/zig-bootstrap/zig/doc/langref/unattached_doc-comment.zig:3:1: </span><span class="sgr-31_1">error: </span><span class="sgr-39_1">unattached documentation comment
+</span>/// End of file
+<span class="sgr-32_0">^~~~~~~~~~~~~~~
+</span>
+</samp></pre></figure>
+<p>Doc comments can be interleaved with normal comments, which are ignored.</p>
+<p>Related:</p><ul>
+<li><a href="#Documentation-Guidance">Documentation Guidance</a></li>
+</ul>
+
+
+
+<h3 id="Top-Level-Doc-Comments"><a href="#toc-Top-Level-Doc-Comments">Top-Level Doc Comments</a> <a class="hdr" href="#Top-Level-Doc-Comments">§</a></h3>
+
+<p>
+A top-level doc comment is one that begins with two slashes and an exclamation
+point: <code><span class="tok-comment">//!</span></code>; it documents the type which owns the containing
+<a href="#Namespace">Namespace</a>.
+</p>
+<p>
+It is a compile error if a top-level doc comment is not placed at the start
+of a namespace, before any expressions.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">tldoc_comments.zig</cite></figcaption><pre><code><span class="tok-comment">//! Provides functions for retrieving the current date and time with varying</span>
+<span class="tok-comment">//! degrees of precision and accuracy.</span>
+
+<span class="tok-kw">const</span> S = <span class="tok-kw">struct</span> {
+    <span class="tok-comment">//! Top level comments are allowed inside namespaces other than the</span>
+    <span class="tok-comment">//! implicit struct created by files, but it is not very useful. Currently,</span>
+    <span class="tok-comment">//! when producing the package documentation, these comments are ignored.</span>
+};</code></pre></figure>
+
+
+
+
+<h2 id="Namespace"><a href="#toc-Namespace">Namespace</a> <a class="hdr" href="#Namespace">§</a></h2>
+
+<p>A namespace in Zig is created by <a href="#struct">struct</a>, <a href="#enum">enum</a>, <a href="#union">union</a>, and <a href="#opaque">opaque</a>.</p>
+<p>They contain <a href="#Namespace-Level-Variables">Namespace Level Variables</a>,
+<a href="#Functions">function</a> declarations, and <a href="#comptime">comptime</a> blocks.</p>
+<p>Although namespaces use curly braces to surround their definition,
+they should not be confused with <a href="#Blocks">blocks</a> or function bodies.</p>
+<p><strong>Every Zig source file is implicitly a struct</strong>, with the keyword
+<code><span class="tok-kw">struct</span></code> and curly braces omitted.</p>
+
+
+<h2 id="Identifiers"><a href="#toc-Identifiers">Identifiers</a> <a class="hdr" href="#Identifiers">§</a></h2>
+
+<p>Identifiers must start with an alphabetic character or underscore and may be followed by any
+number of alphanumeric characters or underscores. They must not overlap with any
+<a href="#Keywords">Keywords</a>.</p>
+
+<h3 id="String-Identifier-Syntax"><a href="#toc-String-Identifier-Syntax">String Identifier Syntax</a> <a class="hdr" href="#String-Identifier-Syntax">§</a></h3>
+
+<p>
+If a name that does not fit these requirements is needed, such as for
+linking with external libraries, the <code>@&quot;&quot;</code> syntax
+may be used.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">identifiers.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> @&quot;identifier with spaces in it&quot; = <span class="tok-number">0xff</span>;
+<span class="tok-kw">const</span> @&quot;1SmallStep4Man&quot; = <span class="tok-number">112358</span>;
+
+<span class="tok-kw">const</span> c = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).c;
+<span class="tok-kw">pub</span> <span class="tok-kw">extern</span> <span class="tok-str">&quot;c&quot;</span> <span class="tok-kw">fn</span> <span class="tok-fn">@&quot;error&quot;</span>() <span class="tok-type">void</span>;
+<span class="tok-kw">pub</span> <span class="tok-kw">extern</span> <span class="tok-str">&quot;c&quot;</span> <span class="tok-kw">fn</span> <span class="tok-fn">@&quot;fstat$INODE64&quot;</span>(fd: c.fd_t, buf: *c.Stat) <span class="tok-type">c_int</span>;
+
+<span class="tok-kw">const</span> Color = <span class="tok-kw">enum</span> {
+    red,
+    @&quot;really red&quot;,
+};
+<span class="tok-kw">const</span> color: Color = .@&quot;really red&quot;;</code></pre></figure>
+
+
+
+
+<h2 id="Values"><a href="#toc-Values">Values</a> <a class="hdr" href="#Values">§</a></h2>
+
+<figure><figcaption class="zig-cap"><cite class="file">values.zig</cite></figcaption><pre><code><span class="tok-comment">// Top-level declarations are order-independent:</span>
+<span class="tok-kw">const</span> print = std.debug.print;
+<span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> os = std.os;
+<span class="tok-kw">const</span> assert = std.safety.assert;
+
+<span class="tok-comment">// Custom error set definition:</span>
+<span class="tok-kw">const</span> ExampleErrorSet = <span class="tok-kw">error</span>{
+    ExampleErrorVariant,
+};
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-comment">// integers</span>
+    <span class="tok-kw">const</span> one_plus_one: <span class="tok-type">i32</span> = <span class="tok-number">1</span> + <span class="tok-number">1</span>;
+    print(<span class="tok-str">&quot;1 + 1 = {}\n&quot;</span>, .{one_plus_one});
+
+    <span class="tok-comment">// floats</span>
+    <span class="tok-kw">const</span> seven_div_three: <span class="tok-type">f32</span> = <span class="tok-number">7.0</span> / <span class="tok-number">3.0</span>;
+    print(<span class="tok-str">&quot;7.0 / 3.0 = {}\n&quot;</span>, .{seven_div_three});
+
+    <span class="tok-comment">// boolean</span>
+    print(<span class="tok-str">&quot;{}\n{}\n{}\n&quot;</span>, .{
+        <span class="tok-null">true</span> <span class="tok-kw">and</span> <span class="tok-null">false</span>,
+        <span class="tok-null">true</span> <span class="tok-kw">or</span> <span class="tok-null">false</span>,
+        !<span class="tok-null">true</span>,
+    });
+
+    <span class="tok-comment">// optional</span>
+    <span class="tok-kw">var</span> optional_value: ?[]<span class="tok-kw">const</span> <span class="tok-type">u8</span> = <span class="tok-null">null</span>;
+    assert(optional_value == <span class="tok-null">null</span>);
+
+    print(<span class="tok-str">&quot;\noptional 1\ntype: {}\nvalue: {?s}\n&quot;</span>, .{
+        <span class="tok-builtin">@TypeOf</span>(optional_value), optional_value,
+    });
+
+    optional_value = <span class="tok-str">&quot;hi&quot;</span>;
+    assert(optional_value != <span class="tok-null">null</span>);
+
+    print(<span class="tok-str">&quot;\noptional 2\ntype: {}\nvalue: {?s}\n&quot;</span>, .{
+        <span class="tok-builtin">@TypeOf</span>(optional_value), optional_value,
+    });
+
+    <span class="tok-comment">// error union</span>
+    <span class="tok-kw">var</span> number_or_error: ExampleErrorSet!<span class="tok-type">i32</span> = ExampleErrorSet.ExampleErrorVariant;
+
+    print(<span class="tok-str">&quot;\nerror union 1\ntype: {}\nvalue: {!}\n&quot;</span>, .{
+        <span class="tok-builtin">@TypeOf</span>(number_or_error),
+        number_or_error,
+    });
+
+    number_or_error = <span class="tok-number">1234</span>;
+
+    print(<span class="tok-str">&quot;\nerror union 2\ntype: {}\nvalue: {!}\n&quot;</span>, .{
+        <span class="tok-builtin">@TypeOf</span>(number_or_error), number_or_error,
+    });
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe values.zig</kbd>
+$ <kbd>./values</kbd>
+1 + 1 = 2
+7.0 / 3.0 = 2.3333333
+false
+true
+false
+
+optional 1
+type: ?[]const u8
+value: null
+
+optional 2
+type: ?[]const u8
+value: hi
+
+error union 1
+type: error{ExampleErrorVariant}!i32
+value: error.ExampleErrorVariant
+
+error union 2
+type: error{ExampleErrorVariant}!i32
+value: 1234
+</samp></pre></figure>
+
+<h3 id="Primitive-Types"><a href="#toc-Primitive-Types">Primitive Types</a> <a class="hdr" href="#Primitive-Types">§</a></h3>
+
+<table>
+  <caption>Primitive Types</caption>
+  <thead>
+      <tr>
+      <th scope="col">Type</th>
+      <th scope="col">C Equivalent</th>
+      <th scope="col">Description</th>
+  </tr>
+  </thead>
+  <tbody>
+  <tr>
+      <th scope="row"><code><span class="tok-type">i8</span></code></th>
+    <td><code class="c">int8_t</code></td>
+    <td>signed 8-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">u8</span></code></th>
+    <td><code class="c">uint8_t</code></td>
+    <td>unsigned 8-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">i16</span></code></th>
+    <td><code class="c">int16_t</code></td>
+    <td>signed 16-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">u16</span></code></th>
+    <td><code class="c">uint16_t</code></td>
+    <td>unsigned 16-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">i32</span></code></th>
+    <td><code class="c">int32_t</code></td>
+    <td>signed 32-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">u32</span></code></th>
+    <td><code class="c">uint32_t</code></td>
+    <td>unsigned 32-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">i64</span></code></th>
+    <td><code class="c">int64_t</code></td>
+    <td>signed 64-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">u64</span></code></th>
+    <td><code class="c">uint64_t</code></td>
+    <td>unsigned 64-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">i128</span></code></th>
+    <td><code class="c">__int128</code></td>
+    <td>signed 128-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">u128</span></code></th>
+    <td><code class="c">unsigned __int128</code></td>
+    <td>unsigned 128-bit integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">isize</span></code></th>
+    <td><code class="c">intptr_t</code>, <code class="c">ssize_t</code></td>
+    <td>signed pointer sized integer</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">usize</span></code></th>
+    <td><code class="c">uintptr_t</code>, <code class="c">size_t</code></td>
+    <td>unsigned pointer sized integer.</td>
+  </tr>
+
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_char</span></code></th>
+    <td><code class="c">char</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_short</span></code></th>
+    <td><code class="c">short</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_ushort</span></code></th>
+    <td><code class="c">unsigned short</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_int</span></code></th>
+    <td><code class="c">int</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_uint</span></code></th>
+    <td><code class="c">unsigned int</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_long</span></code></th>
+    <td><code class="c">long</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_ulong</span></code></th>
+    <td><code class="c">unsigned long</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_longlong</span></code></th>
+    <td><code class="c">long long</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_ulonglong</span></code></th>
+    <td><code class="c">unsigned long long</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">c_longdouble</span></code></th>
+    <td><code class="c">long double</code></td>
+    <td>for ABI compatibility with C</td>
+  </tr>
+
+  <tr>
+      <th scope="row"><code><span class="tok-type">f16</span></code></th>
+    <td><code class="c">_Float16</code></td>
+    <td>16-bit floating point (10-bit mantissa) IEEE-754-2008 binary16</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">f32</span></code></th>
+    <td><code class="c">float</code></td>
+    <td>32-bit floating point (23-bit mantissa) IEEE-754-2008 binary32</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">f64</span></code></th>
+    <td><code class="c">double</code></td>
+    <td>64-bit floating point (52-bit mantissa) IEEE-754-2008 binary64</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">f80</span></code></th>
+    <td><code class="c">long double</code></td>
+    <td>80-bit floating point (64-bit mantissa) IEEE-754-2008 80-bit extended precision</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">f128</span></code></th>
+      <td><code class="c">_Float128</code></td>
+    <td>128-bit floating point (112-bit mantissa) IEEE-754-2008 binary128</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">bool</span></code></th>
+    <td><code class="c">bool</code></td>
+    <td><code><span class="tok-null">true</span></code> or <code><span class="tok-null">false</span></code></td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">anyopaque</span></code></th>
+    <td><code class="c">void</code></td>
+    <td>Used for type-erased pointers.</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">noreturn</span></code></th>
+    <td>(none)</td>
+    <td>the type of <code><span class="tok-kw">break</span></code>, <code><span class="tok-kw">continue</span></code>, <code><span class="tok-kw">return</span></code>, <code><span class="tok-kw">unreachable</span></code>, and <code><span class="tok-kw">while</span> (<span class="tok-null">true</span>) {}</code></td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">type</span></code></th>
+    <td>(none)</td>
+    <td>the type of types</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">anyerror</span></code></th>
+    <td>(none)</td>
+    <td>an error code</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">comptime_int</span></code></th>
+    <td>(none)</td>
+    <td>Only allowed for <a href="#comptime">comptime</a>-known values. The type of integer literals.</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-type">comptime_float</span></code></th>
+    <td>(none)</td>
+    <td>Only allowed for <a href="#comptime">comptime</a>-known values. The type of float literals.</td>
+  </tr>
+  </tbody>
+</table>
+<p>
+In addition to the integer types above, arbitrary bit-width integers can be referenced by using
+an identifier of <code>i</code> or <code>u</code> followed by digits. For example, the identifier
+<code><span class="tok-type">i7</span></code> refers to a signed 7-bit integer. The maximum allowed bit-width of an
+integer type is <code><span class="tok-number">65535</span></code>.
+</p>
+<p>Related:</p><ul>
+<li><a href="#Integers">Integers</a></li>
+<li><a href="#Floats">Floats</a></li>
+<li><a href="#void">void</a></li>
+<li><a href="#Errors">Errors</a></li>
+<li><a href="#Int">@Int</a></li>
+<li><a href="https://github.com/ziglang/zig/issues/5185">open issue #5185: Proposal: usize definition should be refined</a></li>
+</ul>
+
+
+<h3 id="Primitive-Values"><a href="#toc-Primitive-Values">Primitive Values</a> <a class="hdr" href="#Primitive-Values">§</a></h3>
+
+<table>
+  <caption>Primitive Values</caption>
+  <thead>
+  <tr>
+    <th scope="col">Name</th>
+    <th scope="col">Description</th>
+  </tr>
+  </thead>
+  <tbody>
+  <tr>
+      <th scope="row"><code><span class="tok-null">true</span></code> and <code><span class="tok-null">false</span></code></th>
+      <td><code><span class="tok-type">bool</span></code> values</td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-null">null</span></code></th>
+      <td>used to set an optional type to <code><span class="tok-null">null</span></code></td>
+  </tr>
+  <tr>
+      <th scope="row"><code><span class="tok-null">undefined</span></code></th>
+    <td>used to leave a value unspecified</td>
+  </tr>
+  </tbody>
+</table>
+<p>Related:</p><ul>
+<li><a href="#Optionals">Optionals</a></li>
+<li><a href="#undefined">undefined</a></li>
+</ul>
+
+
+<h3 id="String-Literals-and-Unicode-Code-Point-Literals"><a href="#toc-String-Literals-and-Unicode-Code-Point-Literals">String Literals and Unicode Code Point Literals</a> <a class="hdr" href="#String-Literals-and-Unicode-Code-Point-Literals">§</a></h3>
+
+<p>
+String literals are constant single-item <a href="#Pointers">Pointers</a> to null-terminated byte arrays.
+The type of string literals encodes both the length, and the fact that they are null-terminated,
+and thus they can be <a href="#Type-Coercion">coerced</a> to both <a href="#Slices">Slices</a> and
+<a href="#Sentinel-Terminated-Pointers">Null-Terminated Pointers</a>.
+Dereferencing string literals converts them to <a href="#Arrays">Arrays</a>.
+</p>
+<p>
+Because Zig source code is <a href="#Source-Encoding">UTF-8 encoded</a>, any
+non-ASCII bytes appearing within a string literal in source code carry
+their UTF-8 meaning into the content of the string in the Zig program;
+the bytes are not modified by the compiler. It is possible to embed
+non-UTF-8 bytes into a string literal using <code>\xNN</code> notation.
+</p>
+<p>Indexing into a string containing non-ASCII bytes returns individual
+bytes, whether valid UTF-8 or not.</p>
+<p>
+Unicode code point literals have type <code><span class="tok-type">comptime_int</span></code>, the same as
+<a href="#Integer-Literals">Integer Literals</a>. All <a href="#Escape-Sequences">Escape Sequences</a> are valid in both string literals
+and Unicode code point literals.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">string_literals.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> print = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).debug.print;
+<span class="tok-kw">const</span> mem = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).mem; <span class="tok-comment">// will be used to compare bytes</span>
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-kw">const</span> bytes = <span class="tok-str">&quot;hello&quot;</span>;
+    print(<span class="tok-str">&quot;{}\n&quot;</span>, .{<span class="tok-builtin">@TypeOf</span>(bytes)}); <span class="tok-comment">// *const [5:0]u8</span>
+    print(<span class="tok-str">&quot;{d}\n&quot;</span>, .{bytes.len}); <span class="tok-comment">// 5</span>
+    print(<span class="tok-str">&quot;{c}\n&quot;</span>, .{bytes[<span class="tok-number">1</span>]}); <span class="tok-comment">// 'e'</span>
+    print(<span class="tok-str">&quot;{d}\n&quot;</span>, .{bytes[<span class="tok-number">5</span>]}); <span class="tok-comment">// 0</span>
+    print(<span class="tok-str">&quot;{}\n&quot;</span>, .{<span class="tok-str">'e'</span> == <span class="tok-str">'\x65'</span>}); <span class="tok-comment">// true</span>
+    print(<span class="tok-str">&quot;{d}\n&quot;</span>, .{<span class="tok-str">'\u{1f4a9}'</span>}); <span class="tok-comment">// 128169</span>
+    print(<span class="tok-str">&quot;{d}\n&quot;</span>, .{<span class="tok-str">'💯'</span>}); <span class="tok-comment">// 128175</span>
+    print(<span class="tok-str">&quot;{u}\n&quot;</span>, .{<span class="tok-str">'⚡'</span>});
+    print(<span class="tok-str">&quot;{}\n&quot;</span>, .{mem.eql(<span class="tok-type">u8</span>, <span class="tok-str">&quot;hello&quot;</span>, <span class="tok-str">&quot;h\x65llo&quot;</span>)}); <span class="tok-comment">// true</span>
+    print(<span class="tok-str">&quot;{}\n&quot;</span>, .{mem.eql(<span class="tok-type">u8</span>, <span class="tok-str">&quot;💯&quot;</span>, <span class="tok-str">&quot;\xf0\x9f\x92\xaf&quot;</span>)}); <span class="tok-comment">// also true</span>
+    <span class="tok-kw">const</span> invalid_utf8 = <span class="tok-str">&quot;\xff\xfe&quot;</span>; <span class="tok-comment">// non-UTF-8 strings are possible with \xNN notation.</span>
+    print(<span class="tok-str">&quot;0x{x}\n&quot;</span>, .{invalid_utf8[<span class="tok-number">1</span>]}); <span class="tok-comment">// indexing them returns individual bytes...</span>
+    print(<span class="tok-str">&quot;0x{x}\n&quot;</span>, .{<span class="tok-str">&quot;💯&quot;</span>[<span class="tok-number">1</span>]}); <span class="tok-comment">// ...as does indexing part-way through non-ASCII characters</span>
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe string_literals.zig</kbd>
+$ <kbd>./string_literals</kbd>
+*const [5:0]u8
+5
+e
+0
+true
+128169
+128175
+⚡
+true
+true
+0xfe
+0x9f
+</samp></pre></figure>
+
+<p>Related:</p><ul>
+<li><a href="#Arrays">Arrays</a></li>
+<li><a href="#Source-Encoding">Source Encoding</a></li>
+</ul>
+
+<h4 id="Escape-Sequences"><a href="#toc-Escape-Sequences">Escape Sequences</a> <a class="hdr" href="#Escape-Sequences">§</a></h4>
+
+<table>
+  <caption>Escape Sequences</caption>
+  <thead>
+  <tr>
+    <th scope="col">Escape Sequence</th>
+    <th scope="col">Name</th>
+  </tr>
+  </thead>
+  <tbody>
+  <tr>
+      <th scope="row"><code>\n</code></th>
+    <td>Newline</td>
+  </tr>
+  <tr>
+      <th scope="row"><code>\r</code></th>
+    <td>Carriage Return</td>
+  </tr>
+  <tr>
+      <th scope="row"><code>\t</code></th>
+    <td>Tab</td>
+  </tr>
+  <tr>
+      <th scope="row"><code>\\</code></th>
+    <td>Backslash</td>
+  </tr>
+  <tr>
+      <th scope="row"><code>\'</code></th>
+    <td>Single Quote</td>
+  </tr>
+  <tr>
+      <th scope="row"><code>\"</code></th>
+    <td>Double Quote</td>
+  </tr>
+  <tr>
+      <th scope="row"><code>\xNN</code></th>
+    <td>hexadecimal 8-bit byte value (2 digits)</td>
+  </tr>
+  <tr>
+      <th scope="row"><code>\u{NNNNNN}</code></th>
+    <td>hexadecimal Unicode code point (1 or more digits)</td>
+  </tr>
+  </tbody>
+</table>
+<p>
+Note that the highest Unicode code point is <code><span class="tok-number">0x10ffff</span></code>. Character
+literals are integers (<code><span class="tok-str">'A'</span></code> = <code><span class="tok-number">65</span></code> and 
+<code><span class="tok-str">'\u{10000}'</span></code> = <code><span class="tok-number">0x10000</span></code> = <code><span class="tok-number">65536</span></code>),
+and <code>\u</code> escapes in string literals are encoded as UTF-8
+(<code><span class="tok-str">&quot;A&quot;</span></code> = <code><span class="tok-str">&quot;\u{41}&quot;</span></code> = <code><span class="tok-str">&quot;\x41&quot;</span></code>
+and <code><span class="tok-str">&quot;\u{10000}&quot;</span></code> = <code><span class="tok-str">&quot;\xF0\x90\x80\x80&quot;</span></code>).
+<code>\u</code> escapes can be used for surrogate code points, which are not Unicode
+scalar values or technically allowed in UTF-8 as defined by the Unicode standard, but can be useful in practice.
+</p>
+
+<h4 id="Multiline-String-Literals"><a href="#toc-Multiline-String-Literals">Multiline String Literals</a> <a class="hdr" href="#Multiline-String-Literals">§</a></h4>
+
+<p>
+Multiline string literals have no escapes and can span across multiple lines.
+To start a multiline string literal, use the <code><span class="tok-str">\\</span></code> token. Just like a comment,
+the string literal goes until the end of the line. The end of the line is
+not included in the string literal.
+However, if the next line begins with <code><span class="tok-str">\\</span></code> then a newline is appended and
+the string literal continues.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">multiline_string_literals.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> hello_world_in_c =
+    <span class="tok-str">\\#include &lt;stdio.h&gt;</span>
+    <span class="tok-str">\\</span>
+    <span class="tok-str">\\int main(int argc, char **argv) {</span>
+    <span class="tok-str">\\    printf(&quot;hello world\n&quot;);</span>
+    <span class="tok-str">\\    return 0;</span>
+    <span class="tok-str">\\}</span>
+;</code></pre></figure>
+
+<p>Related:</p><ul>
+<li><a href="#embedFile">@embedFile</a></li>
+</ul>
+
+
+
+<h3 id="Assignment"><a href="#toc-Assignment">Assignment</a> <a class="hdr" href="#Assignment">§</a></h3>
+
+<p>Use the <code><span class="tok-kw">const</span></code> keyword to assign a value to an identifier:</p>
+<figure><figcaption class="zig-cap"><cite class="file">constant_identifier_cannot_change.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> x = <span class="tok-number">1234</span>;
+
+<span class="tok-kw">fn</span> <span class="tok-fn">foo</span>() <span class="tok-type">void</span> {
+    <span class="tok-comment">// It works at file scope as well as inside functions.</span>
+    <span class="tok-kw">const</span> y = <span class="tok-number">5678</span>;
+
+    <span class="tok-comment">// Once assigned, an identifier cannot be changed.</span>
+    y += <span class="tok-number">1</span>;
+}
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    foo();
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe constant_identifier_cannot_change.zig</kbd>
+<span class="sgr-0_1">/home/ci/work/zig-bootstrap/zig/doc/langref/constant_identifier_cannot_change.zig:8:5: </span><span class="sgr-31_1">error: </span><span class="sgr-39_1">cannot assign to constant
+</span>    y += 1;
+    <span class="sgr-32_0">^
+</span><span class="sgr-0_2">referenced by:
+    main: /home/ci/work/zig-bootstrap/zig/doc/langref/constant_identifier_cannot_change.zig:12:8
+    callMain [inlined]: /home/ci/work/zig-bootstrap/zig/lib/std/start.zig:818:64
+    callMainWithArgs [inlined]: /home/ci/work/zig-bootstrap/zig/lib/std/start.zig:759:20
+    posixCallMainAndExit: /home/ci/work/zig-bootstrap/zig/lib/std/start.zig:711:38
+    2 reference(s) hidden; use '-freference-trace=6' to see all references
+</span>
+</samp></pre></figure>
+
+<p><code><span class="tok-kw">const</span></code> applies to all of the bytes that the identifier immediately addresses. <a href="#Pointers">Pointers</a> have their own const-ness.</p>
+<p>If you need a variable that you can modify, use the <code><span class="tok-kw">var</span></code> keyword:</p>
+<figure><figcaption class="zig-cap"><cite class="file">mutable_var.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> print = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).debug.print;
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-kw">var</span> y: <span class="tok-type">i32</span> = <span class="tok-number">5678</span>;
+
+    y += <span class="tok-number">1</span>;
+
+    print(<span class="tok-str">&quot;{d}&quot;</span>, .{y});
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe mutable_var.zig</kbd>
+$ <kbd>./mutable_var</kbd>
+5679
+</samp></pre></figure>
+
+<p>Variables must be initialized:</p>
+<figure><figcaption class="zig-cap"><cite class="file">var_must_be_initialized.zig</cite></figcaption><pre><code><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-kw">var</span> x: <span class="tok-type">i32</span>;
+
+    x = <span class="tok-number">1</span>;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe var_must_be_initialized.zig</kbd>
+<span class="sgr-0_1">/home/ci/work/zig-bootstrap/zig/doc/langref/var_must_be_initialized.zig:2:15: </span><span class="sgr-31_1">error: </span><span class="sgr-39_1">expected '=', found ';'
+</span>    var x: i32;
+              <span class="sgr-32_0">^
+</span>
+</samp></pre></figure>
+
+<h4 id="undefined"><a href="#toc-undefined">undefined</a> <a class="hdr" href="#undefined">§</a></h4>
+
+<p><code><span class="tok-null">undefined</span></code> is an alternative to uninitialized variables:</p>
+<figure><figcaption class="zig-cap"><cite class="file">assign_undefined.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> print = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).debug.print;
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-kw">var</span> x: <span class="tok-type">i32</span> = <span class="tok-null">undefined</span>;
+    x = <span class="tok-number">1</span>;
+    print(<span class="tok-str">&quot;{d}&quot;</span>, .{x});
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe assign_undefined.zig</kbd>
+$ <kbd>./assign_undefined</kbd>
+1
+</samp></pre></figure>
+<p><code><span class="tok-null">undefined</span></code> can be <a href="#Type-Coercion">coerced</a> to any type. Once this
+happens, it is no longer possible to detect that the value is <code><span class="tok-null">undefined</span></code>.
+<code><span class="tok-null">undefined</span></code> means the value could be anything, even something that is nonsense
+according to the type. Translated into English, <code><span class="tok-null">undefined</span></code> means "Not a
+meaningful value. Using this value would be a bug. The value will be unused, or overwritten before
+being used."</p>
+<p>In <a href="#debug">debug</a> and <a href="#safe">safe</a> mode, Zig writes <code><span class="tok-number">0xaa</span></code> bytes to
+undefined memory. This is to catch bugs early, and to help detect use of undefined memory in a
+debugger. However, this behavior is only an implementation feature, not a language semantic, so it
+is not guaranteed to be observable to code.</p>
+
+
+<h4 id="Destructuring"><a href="#toc-Destructuring">Destructuring</a> <a class="hdr" href="#Destructuring">§</a></h4>
+
+<p>
+  A destructuring assignment can separate elements of indexable aggregate types
+  (<a href="#Tuples">Tuples</a>, <a href="#Arrays">Arrays</a>, <a href="#Vectors">Vectors</a>):
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">destructuring_to_existing.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> print = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).debug.print;
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-kw">var</span> x: <span class="tok-type">u32</span> = <span class="tok-null">undefined</span>;
+    <span class="tok-kw">var</span> y: <span class="tok-type">u32</span> = <span class="tok-null">undefined</span>;
+    <span class="tok-kw">var</span> z: <span class="tok-type">u32</span> = <span class="tok-null">undefined</span>;
+
+    <span class="tok-kw">const</span> tuple = .{ <span class="tok-number">1</span>, <span class="tok-number">2</span>, <span class="tok-number">3</span> };
+
+    x, y, z = tuple;
+
+    print(<span class="tok-str">&quot;tuple: x = {}, y = {}, z = {}\n&quot;</span>, .{ x, y, z });
+
+    <span class="tok-kw">const</span> array = [_]<span class="tok-type">u32</span>{ <span class="tok-number">4</span>, <span class="tok-number">5</span>, <span class="tok-number">6</span> };
+
+    x, y, z = array;
+
+    print(<span class="tok-str">&quot;array: x = {}, y = {}, z = {}\n&quot;</span>, .{ x, y, z });
+
+    <span class="tok-kw">const</span> vector: <span class="tok-builtin">@Vector</span>(<span class="tok-number">3</span>, <span class="tok-type">u32</span>) = .{ <span class="tok-number">7</span>, <span class="tok-number">8</span>, <span class="tok-number">9</span> };
+
+    x, y, z = vector;
+
+    print(<span class="tok-str">&quot;vector: x = {}, y = {}, z = {}\n&quot;</span>, .{ x, y, z });
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe destructuring_to_existing.zig</kbd>
+$ <kbd>./destructuring_to_existing</kbd>
+tuple: x = 1, y = 2, z = 3
+array: x = 4, y = 5, z = 6
+vector: x = 7, y = 8, z = 9
+</samp></pre></figure>
+
+<p>
+  A destructuring expression may only appear within a block (i.e. not at <a href="#Namespace">Namespace</a> scope).
+  The left hand side of the assignment must consist of a comma separated list,
+  each element of which may be either an lvalue (for instance, an existing <code><span class="tok-kw">var</span></code>) or a variable declaration:
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">destructuring_mixed.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> print = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).debug.print;
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-kw">var</span> x: <span class="tok-type">u32</span> = <span class="tok-null">undefined</span>;
+
+    <span class="tok-kw">const</span> tuple = .{ <span class="tok-number">1</span>, <span class="tok-number">2</span>, <span class="tok-number">3</span> };
+
+    x, <span class="tok-kw">var</span> y: <span class="tok-type">u32</span>, <span class="tok-kw">const</span> z = tuple;
+
+    print(<span class="tok-str">&quot;x = {}, y = {}, z = {}\n&quot;</span>, .{ x, y, z });
+
+    <span class="tok-comment">// y is mutable</span>
+    y = <span class="tok-number">100</span>;
+
+    <span class="tok-comment">// You can use _ to throw away unwanted values.</span>
+    _, x, _ = tuple;
+
+    print(<span class="tok-str">&quot;x = {}\n&quot;</span>, .{x});
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe destructuring_mixed.zig</kbd>
+$ <kbd>./destructuring_mixed</kbd>
+x = 1, y = 2, z = 3
+x = 2
+</samp></pre></figure>
+
+<p>
+  A destructure may be prefixed with the <code><span class="tok-kw">comptime</span></code> keyword, in which case the entire
+  destructure expression is evaluated at <a href="#comptime">comptime</a>. All <code><span class="tok-kw">var</span></code>s declared would
+  be <code><span class="tok-kw">comptime</span> <span class="tok-kw">var</span></code>s and all expressions (both result locations and the assignee
+  expression) are evaluated at <a href="#comptime">comptime</a>.
+</p>
+
+<p>Related:</p><ul>
+<li><a href="#Destructuring-Tuples">Destructuring Tuples</a></li>
+<li><a href="#Destructuring-Arrays">Destructuring Arrays</a></li>
+<li><a href="#Destructuring-Vectors">Destructuring Vectors</a></li>
+</ul>
+
+
+
+
+<h2 id="Zig-Test"><a href="#toc-Zig-Test">Zig Test</a> <a class="hdr" href="#Zig-Test">§</a></h2>
+
+<p>
+  Code written within one or more <code><span class="tok-kw">test</span></code> declarations can be used to ensure behavior meets expectations:
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">testing_introduction.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;expect addOne adds one to 41&quot;</span> {
+
+    <span class="tok-comment">// The Zig Standard Module contains useful functions to help create tests.</span>
+    <span class="tok-comment">// `expect` is a function that verifies its argument is true.</span>
+    <span class="tok-comment">// It will return an error if its argument is false to indicate a failure.</span>
+    <span class="tok-comment">// `try` is used to return an error to the test runner to notify it that the test failed.</span>
+    <span class="tok-kw">try</span> std.testing.expect(addOne(<span class="tok-number">41</span>) == <span class="tok-number">42</span>);
+
+    <span class="tok-comment">// However, in most cases it is more convenient to use a more specific function like `expectEqual`.</span>
+    <span class="tok-comment">// This gives you much clearer and more helpful error messages when a test fails.</span>
+    <span class="tok-kw">try</span> std.testing.expectEqual(<span class="tok-number">42</span>, addOne(<span class="tok-number">41</span>));
+}
+
+<span class="tok-kw">test</span> addOne {
+    <span class="tok-comment">// A test name can also be written using an identifier.</span>
+    <span class="tok-comment">// This is a doctest, and serves as documentation for `addOne`.</span>
+    <span class="tok-kw">try</span> std.testing.expectEqual(<span class="tok-number">42</span>, addOne(<span class="tok-number">41</span>));
+}
+
+<span class="tok-comment">/// The function `addOne` adds one to the number given as its argument.</span>
+<span class="tok-kw">fn</span> <span class="tok-fn">addOne</span>(number: <span class="tok-type">i32</span>) <span class="tok-type">i32</span> {
+    <span class="tok-kw">return</span> number + <span class="tok-number">1</span>;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test testing_introduction.zig</kbd>
+1/2 testing_introduction.test.expect addOne adds one to 41...OK
+2/2 testing_introduction.decltest.addOne...OK
+All 2 tests passed.
+</samp></pre></figure>
+
+<p>
+  The <code class="file">testing_introduction.zig</code> code sample tests the <a href="#Functions">function</a>
+  <code>addOne</code> to ensure that it returns <code><span class="tok-number">42</span></code> given the input
+  <code><span class="tok-number">41</span></code>. From this test's perspective, the <code>addOne</code> function is
+  said to be <em>code under test</em>.
+</p>
+<p>
+  <kbd>zig test</kbd> is a tool that creates and runs a test build. By default, it builds and runs an
+  executable program using the <em>default test runner</em> provided by the <a href="#Standard-Module">Standard Module</a>
+  as its main entry point. During the build, <code><span class="tok-kw">test</span></code> declarations found while
+  <a href="#File-and-Declaration-Discovery">resolving</a> the given Zig source file are included for the default test runner
+  to run and report on.
+</p>
+<aside>
+  This documentation discusses the features of the default test runner as provided by the
+  <a href="#Standard-Module">Standard Module</a>.
+  Its source code is located in <code class="file">lib/compiler/test_runner.zig</code>.
+</aside>
+<p>
+  The shell output shown above displays two lines after the <kbd>zig test</kbd> command. These lines are
+  printed to standard error by the default test runner:
+</p>
+<dl>
+  <dt><samp>1/2 testing_introduction.test.expect addOne adds one to 41...</samp></dt>
+  <dd>Lines like this indicate which test, out of the total number of tests, is being run.
+    In this case, <samp>1/2</samp> indicates that the first test, out of a total of two tests,
+    is being run. Note that, when the test runner program's standard error is output
+    to the terminal, these lines are cleared when a test succeeds.
+  </dd>
+  <dt><samp>2/2 testing_introduction.decltest.addOne...</samp></dt>
+  <dd>When the test name is an identifier, the default test runner uses the text
+    decltest instead of test.
+  </dd>
+  <dt><samp>All 2 tests passed.</samp></dt>
+  <dd>This line indicates the total number of tests that have passed.</dd>
+</dl>
+<h3 id="Test-Declarations"><a href="#toc-Test-Declarations">Test Declarations</a> <a class="hdr" href="#Test-Declarations">§</a></h3>
+
+<p>Test declarations contain the <a href="#Keywords">keyword</a> <code><span class="tok-kw">test</span></code>, followed by
+an optional name written as a
+<a href="#String-Literals-and-Unicode-Code-Point-Literals">string literal</a> or an
+<a href="#Identifiers">identifier</a>, followed by a <a href="#Blocks">block</a> containing any valid Zig code
+that is allowed in a <a href="#Functions">function</a>.</p>
+<p>Non-named test blocks always run during test builds and are exempt from <a href="#Skip-Tests">Skip Tests</a>.</p>
+<p>Test declarations are similar to <a href="#Functions">Functions</a>: they have a return type and a block of code.
+The implicit return type of <code><span class="tok-kw">test</span></code> is the <a href="#Error-Union">Error Union</a>
+<code><span class="tok-type">anyerror</span>!<span class="tok-type">void</span></code>, and it cannot be changed. When a Zig source file is not built
+using the <kbd>zig test</kbd> tool, the test declarations are omitted from the build.</p>
+<p>Test declarations can be written in the same file, where code under test is written, or in a
+separate Zig source file. Since test declarations are top-level declarations, they are
+order-independent and can be written before or after the code under test.</p>
+<p>Related:</p><ul>
+<li><a href="#The-Global-Error-Set">The Global Error Set</a></li>
+<li><a href="#Grammar">Grammar</a></li>
+</ul>
+
+
+<h4 id="Doctests"><a href="#toc-Doctests">Doctests</a> <a class="hdr" href="#Doctests">§</a></h4>
+
+<p>
+  Test declarations named using an identifier are <em>doctests</em>. The identifier must refer to another declaration in
+  scope. A doctest, like a <a href="#Doc-Comments">doc comment</a>, serves as documentation for the associated declaration, and
+  will appear in the generated documentation for the declaration.
+</p>
+<p>
+  An effective doctest should be self-contained and focused on the declaration being tested, answering questions a new
+  user might have about its interface or intended usage, while avoiding unnecessary or confusing details. A doctest is not
+  a substitute for a doc comment, but rather a supplement and companion providing a testable, code-driven example, verified
+  by <kbd>zig test</kbd>.
+</p>
+
+
+<h3 id="Test-Failure"><a href="#toc-Test-Failure">Test Failure</a> <a class="hdr" href="#Test-Failure">§</a></h3>
+
+<p>
+  The default test runner checks for an <a href="#Errors">error</a> returned from a test.
+  When a test returns an error, the test is considered a failure and its <a href="#Error-Return-Traces">error return trace</a>
+  is output to standard error. The total number of failures will be reported after all tests have run.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">testing_failure.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;expect this to fail&quot;</span> {
+    <span class="tok-kw">try</span> std.testing.expect(<span class="tok-null">false</span>);
+}
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;expect this to succeed&quot;</span> {
+    <span class="tok-kw">try</span> std.testing.expect(<span class="tok-null">true</span>);
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test testing_failure.zig</kbd>
+1/2 testing_failure.test.expect this to fail...FAIL (TestUnexpectedResult)
+/home/ci/work/zig-bootstrap/zig/lib/std/testing.zig:590:14: <span class="sgr-0_2">0x1288019 in expect (std.zig)</span>
+    if (!ok) return error.TestUnexpectedResult;
+             <span class="sgr-32_0">^</span>
+/home/ci/work/zig-bootstrap/zig/doc/langref/testing_failure.zig:4:5: <span class="sgr-0_2">0x1288109 in test.expect this to fail (testing_failure.zig)</span>
+    try std.testing.expect(false);
+    <span class="sgr-32_0">^</span>
+2/2 testing_failure.test.expect this to succeed...OK
+1 passed; 0 skipped; 1 failed.
+<span class="sgr-31_1">error</span><span class="sgr-0_1">: </span>the following test command failed with exit code 1:
+/home/ci/work/zig-bootstrap/out/zig-local-cache/o/66e8cc1181400cc040ef0de93b7ec999/test --seed=0x40a1b7c
+</samp></pre></figure>
+
+
+<h3 id="Skip-Tests"><a href="#toc-Skip-Tests">Skip Tests</a> <a class="hdr" href="#Skip-Tests">§</a></h3>
+
+<p>
+  One way to skip tests is to filter them out by using the <kbd>zig test</kbd> command line parameter
+  <kbd>--test-filter [text]</kbd>. This makes the test build only include tests whose name contains the
+  supplied filter text. Note that non-named tests are run even when using the <kbd>--test-filter [text]</kbd>
+  command line parameter.
+</p>
+<p>
+  To programmatically skip a test, make a <code><span class="tok-kw">test</span></code> return the error
+  <code><span class="tok-kw">error</span>.SkipZigTest</code> and the default test runner will consider the test as being skipped.
+  The total number of skipped tests will be reported after all tests have run.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">testing_skip.zig</cite></figcaption><pre><code><span class="tok-kw">test</span> <span class="tok-str">&quot;this will be skipped&quot;</span> {
+    <span class="tok-kw">return</span> <span class="tok-kw">error</span>.SkipZigTest;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test testing_skip.zig</kbd>
+1/1 testing_skip.test.this will be skipped...SKIP
+0 passed; 1 skipped; 0 failed.
+</samp></pre></figure>
+
+
+
+<h3 id="Report-Memory-Leaks"><a href="#toc-Report-Memory-Leaks">Report Memory Leaks</a> <a class="hdr" href="#Report-Memory-Leaks">§</a></h3>
+
+<p>
+  When code allocates <a href="#Memory">Memory</a> using the <a href="#Standard-Module">Standard Module</a>'s testing allocator,
+  <code>std.testing.allocator</code>, the default test runner will report any leaks that are
+  found from using the testing allocator:
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">testing_detect_leak.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;detect leak&quot;</span> {
+    <span class="tok-kw">const</span> gpa = std.testing.allocator;
+    <span class="tok-kw">var</span> list: std.ArrayList(<span class="tok-type">u21</span>) = .empty;
+    <span class="tok-comment">// missing `defer list.deinit(gpa);`</span>
+    <span class="tok-kw">try</span> list.append(gpa, <span class="tok-str">'☔'</span>);
+
+    <span class="tok-kw">try</span> std.testing.expectEqual(<span class="tok-number">1</span>, list.items.len);
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test testing_detect_leak.zig</kbd>
+1/1 testing_detect_leak.test.detect leak...OK
+[SafeAllocator] (err): leaked [addr: 7f784e3d6010, len: 132 (0x84) align: 4] allocated at:
+/home/ci/work/zig-bootstrap/zig/lib/std/array_list.zig:1383:56: <span class="sgr-0_2">0x1289081 in ensureTotalCapacityPrecise (std.zig)</span>
+                const new_memory = try gpa.alignedAlloc(T, alignment, new_capacity);
+                                                       <span class="sgr-32_0">^</span>
+/home/ci/work/zig-bootstrap/zig/lib/std/array_list.zig:1357:51: <span class="sgr-0_2">0x1288cc9 in ensureTotalCapacity (std.zig)</span>
+            return self.ensureTotalCapacityPrecise(gpa, growCapacity(new_capacity));
+                                                  <span class="sgr-32_0">^</span>
+/home/ci/work/zig-bootstrap/zig/lib/std/array_list.zig:1414:41: <span class="sgr-0_2">0x12883ad in addOne (std.zig)</span>
+            try self.ensureTotalCapacity(gpa, newlen);
+                                        <span class="sgr-32_0">^</span>
+/home/ci/work/zig-bootstrap/zig/lib/std/array_list.zig:1027:49: <span class="sgr-0_2">0x1288247 in append (std.zig)</span>
+            const new_item_ptr = try self.addOne(gpa);
+                                                <span class="sgr-32_0">^</span>
+/home/ci/work/zig-bootstrap/zig/doc/langref/testing_detect_leak.zig:7:20: <span class="sgr-0_2">0x12880b7 in test.detect leak (testing_detect_leak.zig)</span>
+    try list.append(gpa, '☔');
+                   <span class="sgr-32_0">^</span>
+/home/ci/work/zig-bootstrap/zig/lib/compiler/test_runner.zig:295:25: <span class="sgr-0_2">0x123eea1 in mainTerminal (test_runner.zig)</span>
+        if (test_fn.func()) |_| {
+                        <span class="sgr-32_0">^</span>
+/home/ci/work/zig-bootstrap/zig/lib/compiler/test_runner.zig:74:28: <span class="sgr-0_2">0x123e59c in main (test_runner.zig)</span>
+        return mainTerminal(init);
+                           <span class="sgr-32_0">^</span>
+<span class="sgr-0_1">(additional stack frames may have been skipped...)
+</span>
+All 1 tests passed.
+1 errors were logged.
+1 tests leaked memory.
+<span class="sgr-31_1">error</span><span class="sgr-0_1">: </span>the following test command failed with exit code 1:
+/home/ci/work/zig-bootstrap/out/zig-local-cache/o/d8f88678ead16dd004a897ce797c5904/test --seed=0x94d693af
+</samp></pre></figure>
+
+<p>Related:</p><ul>
+<li><a href="#defer">defer</a></li>
+<li><a href="#Memory">Memory</a></li>
+</ul>
+
+
+<h3 id="Detecting-Test-Build"><a href="#toc-Detecting-Test-Build">Detecting Test Build</a> <a class="hdr" href="#Detecting-Test-Build">§</a></h3>
+
+<p>Use <a href="#Conditional-Compilation">Conditional Compilation</a> via <code><span class="tok-builtin">@import</span>(<span class="tok-str">&quot;builtin&quot;</span>).is_test</code> to
+detect a test build:</p>
+<figure><figcaption class="zig-cap"><cite class="file">testing_detect_test.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> builtin = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;builtin&quot;</span>);
+<span class="tok-kw">const</span> expect = std.testing.expect;
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;builtin.is_test&quot;</span> {
+    <span class="tok-kw">try</span> expect(isATest());
+}
+
+<span class="tok-kw">fn</span> <span class="tok-fn">isATest</span>() <span class="tok-type">bool</span> {
+    <span class="tok-kw">return</span> builtin.is_test;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test testing_detect_test.zig</kbd>
+1/1 testing_detect_test.test.builtin.is_test...OK
+All 1 tests passed.
+</samp></pre></figure>
+
+
+<h3 id="Test-Output-and-Logging"><a href="#toc-Test-Output-and-Logging">Test Output and Logging</a> <a class="hdr" href="#Test-Output-and-Logging">§</a></h3>
+
+<p>
+  The default test runner and the <a href="#Standard-Module">Standard Module</a>'s testing namespace output messages to standard error.
+</p>
+
+<h3 id="The-Testing-Namespace"><a href="#toc-The-Testing-Namespace">The Testing Namespace</a> <a class="hdr" href="#The-Testing-Namespace">§</a></h3>
+
+<p>
+  The <a href="#Standard-Module">Standard Module</a>'s <code>testing</code> namespace contains useful functions to help
+  you create tests. In addition to the <code>expect</code> function, this document uses a couple of more functions
+  as exemplified here:
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">testing_namespace.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;expectEqual demo&quot;</span> {
+    <span class="tok-kw">const</span> expected: <span class="tok-type">i32</span> = <span class="tok-number">42</span>;
+    <span class="tok-kw">const</span> actual = <span class="tok-number">42</span>;
+
+    <span class="tok-comment">// The first argument to `expectEqual` is the known, expected, result.</span>
+    <span class="tok-comment">// The second argument is the result of some expression.</span>
+    <span class="tok-comment">// The actual's type is casted to the type of expected.</span>
+    <span class="tok-kw">try</span> std.testing.expectEqual(expected, actual);
+}
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;expectError demo&quot;</span> {
+    <span class="tok-kw">const</span> expected_error = <span class="tok-kw">error</span>.DemoError;
+    <span class="tok-kw">const</span> actual_error_union: <span class="tok-type">anyerror</span>!<span class="tok-type">void</span> = <span class="tok-kw">error</span>.DemoError;
+
+    <span class="tok-comment">// `expectError` will fail when the actual error is different than</span>
+    <span class="tok-comment">// the expected error.</span>
+    <span class="tok-kw">try</span> std.testing.expectError(expected_error, actual_error_union);
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test testing_namespace.zig</kbd>
+1/2 testing_namespace.test.expectEqual demo...OK
+2/2 testing_namespace.test.expectError demo...OK
+All 2 tests passed.
+</samp></pre></figure>
+
+<p>The <a href="#Standard-Module">Standard Module</a> also contains functions to compare <a href="#Slices">Slices</a>, strings, and more. See the rest of the
+  <code>std.testing</code> namespace in the <a href="#Standard-Module">Standard Module</a> for more available functions.</p>
+
+<h3 id="Test-Tool-Documentation"><a href="#toc-Test-Tool-Documentation">Test Tool Documentation</a> <a class="hdr" href="#Test-Tool-Documentation">§</a></h3>
+
+<p>
+  <kbd>zig test</kbd> has a few command line parameters which affect the compilation.
+  See <kbd>zig test --help</kbd> for a full list.
+</p>
+
+
+
+<h2 id="Variables"><a href="#toc-Variables">Variables</a> <a class="hdr" href="#Variables">§</a></h2>
+
+<p>
+A variable is a unit of <a href="#Memory">Memory</a> storage.
+</p>
+<p>
+It is generally preferable to use <code><span class="tok-kw">const</span></code> rather than
+<code><span class="tok-kw">var</span></code> when declaring a variable. This causes less work for both
+humans and computers to do when reading code, and creates more optimization opportunities.
+</p>
+<p>
+Variables are never allowed to shadow <a href="#Identifiers">Identifiers</a> from an outer scope.
+</p>
+<p>
+The <code><span class="tok-kw">extern</span></code> keyword or <a href="#extern">@extern</a> builtin function can be used to link against a variable that is exported
+from another object. The <code><span class="tok-kw">export</span></code> keyword or <a href="#export">@export</a> builtin function
+can be used to make a variable available to other objects at link time. In both cases,
+the type of the variable must be C ABI compatible.
+</p>
+<p>Related:</p><ul>
+<li><a href="#Exporting-a-C-Library">Exporting a C Library</a></li>
+</ul>
+
+
+<h3 id="Namespace-Level-Variables"><a href="#toc-Namespace-Level-Variables">Namespace Level Variables</a> <a class="hdr" href="#Namespace-Level-Variables">§</a></h3>
+
+<p><a href="#Namespace">Namespace</a> level variables have global lifetime and are
+order-independent and lazily analyzed. The initialization value of
+namespace level variables is implicitly <a href="#comptime">comptime</a>. If a namespace
+level variable is <code><span class="tok-kw">const</span></code> then its value is
+<code><span class="tok-kw">comptime</span></code>-known, otherwise it is runtime-known.</p>
+<figure><figcaption class="zig-cap"><cite class="file">test_namespace_level_variables.zig</cite></figcaption><pre><code><span class="tok-kw">var</span> y: <span class="tok-type">i32</span> = add(<span class="tok-number">10</span>, x);
+<span class="tok-kw">const</span> x: <span class="tok-type">i32</span> = add(<span class="tok-number">12</span>, <span class="tok-number">34</span>);
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;container level variables&quot;</span> {
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">46</span>, x);
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">56</span>, y);
+}
+
+<span class="tok-kw">fn</span> <span class="tok-fn">add</span>(a: <span class="tok-type">i32</span>, b: <span class="tok-type">i32</span>) <span class="tok-type">i32</span> {
+    <span class="tok-kw">return</span> a + b;
+}
+
+<span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> expectEqual = std.testing.expectEqual;</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test test_namespace_level_variables.zig</kbd>
+1/1 test_namespace_level_variables.test.container level variables...OK
+All 1 tests passed.
+</samp></pre></figure>
+<p>Namespace level variables may be declared inside a <a href="#struct">struct</a>,
+<a href="#union">union</a>, <a href="#enum">enum</a>, or <a href="#opaque">opaque</a>:</p>
+<figure><figcaption class="zig-cap"><cite class="file">test_namespaced_variable.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> expectEqual = std.testing.expectEqual;
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;namespaced container level variable&quot;</span> {
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">1235</span>, foo());
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">1236</span>, foo());
+}
+
+<span class="tok-kw">const</span> S = <span class="tok-kw">struct</span> {
+    <span class="tok-kw">var</span> x: <span class="tok-type">i32</span> = <span class="tok-number">1234</span>;
+};
+
+<span class="tok-kw">fn</span> <span class="tok-fn">foo</span>() <span class="tok-type">i32</span> {
+    S.x += <span class="tok-number">1</span>;
+    <span class="tok-kw">return</span> S.x;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test test_namespaced_variable.zig</kbd>
+1/1 test_namespaced_variable.test.namespaced container level variable...OK
+All 1 tests passed.
+</samp></pre></figure>
+
+
+
+<h3 id="Locally-Scoped-Global-Variables"><a href="#toc-Locally-Scoped-Global-Variables">Locally-Scoped Global Variables</a> <a class="hdr" href="#Locally-Scoped-Global-Variables">§</a></h3>
+
+<p>It is also possible to have local variables with global lifetime by
+using <a href="#Namespace">namespaces</a> inside functions.</p>
+<figure><figcaption class="zig-cap"><cite class="file">test_locally_scoped_global_variable.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> expectEqual = std.testing.expectEqual;
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;static local variable&quot;</span> {
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">1235</span>, foo());
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">1236</span>, foo());
+}
+
+<span class="tok-kw">fn</span> <span class="tok-fn">foo</span>() <span class="tok-type">i32</span> {
+    <span class="tok-kw">const</span> S = <span class="tok-kw">struct</span> {
+        <span class="tok-kw">var</span> x: <span class="tok-type">i32</span> = <span class="tok-number">1234</span>;
+    };
+    S.x += <span class="tok-number">1</span>;
+    <span class="tok-kw">return</span> S.x;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test test_locally_scoped_global_variable.zig</kbd>
+1/1 test_locally_scoped_global_variable.test.static local variable...OK
+All 1 tests passed.
+</samp></pre></figure>
+
+
+
+<h3 id="Thread-Local-Variables"><a href="#toc-Thread-Local-Variables">Thread Local Variables</a> <a class="hdr" href="#Thread-Local-Variables">§</a></h3>
+
+<p>A variable may be specified to be a thread-local variable using the
+<code><span class="tok-kw">threadlocal</span></code> keyword, which makes each thread work with a separate instance of
+the variable:</p>
+<figure><figcaption class="zig-cap"><cite class="file">test_thread_local_variables.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> assert = std.safety.assert;
+
+<span class="tok-kw">threadlocal</span> <span class="tok-kw">var</span> x: <span class="tok-type">i32</span> = <span class="tok-number">1234</span>;
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;thread local storage&quot;</span> {
+    <span class="tok-kw">const</span> thread1 = <span class="tok-kw">try</span> std.Thread.spawn(.{}, testTls, .{});
+    <span class="tok-kw">const</span> thread2 = <span class="tok-kw">try</span> std.Thread.spawn(.{}, testTls, .{});
+    testTls();
+    thread1.join();
+    thread2.join();
+}
+
+<span class="tok-kw">fn</span> <span class="tok-fn">testTls</span>() <span class="tok-type">void</span> {
+    assert(x == <span class="tok-number">1234</span>);
+    x += <span class="tok-number">1</span>;
+    assert(x == <span class="tok-number">1235</span>);
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test test_thread_local_variables.zig</kbd>
+1/1 test_thread_local_variables.test.thread local storage...OK
+All 1 tests passed.
+</samp></pre></figure>
+<p>For <a href="#Single-Threaded-Builds">Single Threaded Builds</a>, all thread local variables are treated as regular
+<a href="#Namespace-Level-Variables">Namespace Level Variables</a>.</p>
+<p>Thread local variables may not be <code><span class="tok-kw">const</span></code>.</p>
+<p>Related:</p><ul>
+<li><a href="#Concurrency">Concurrency</a></li>
+</ul>
+
+
+
+<h3 id="Local-Variables"><a href="#toc-Local-Variables">Local Variables</a> <a class="hdr" href="#Local-Variables">§</a></h3>
+
+<p>Local variables occur inside <a href="#Functions">Functions</a>, <a href="#comptime">comptime</a>
+blocks, and labeled <a href="#Blocks">Blocks</a>.</p>
+<p>
+When a local variable is <code><span class="tok-kw">const</span></code>, it means that after initialization, the variable's
+value will not change. If the initialization value of a <code><span class="tok-kw">const</span></code> variable is
+<a href="#comptime">comptime</a>-known, then the variable is also <code><span class="tok-kw">comptime</span></code>-known.
+</p>
+<p>
+A local variable may be qualified with the <code><span class="tok-kw">comptime</span></code> keyword. This causes
+the variable's value to be <code><span class="tok-kw">comptime</span></code>-known, and all loads and stores of the
+variable to happen during semantic analysis of the program, rather than at runtime.
+All variables declared in a <code><span class="tok-kw">comptime</span></code> expression are implicitly
+<code><span class="tok-kw">comptime</span></code> variables.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">test_comptime_variables.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> expectEqual = std.testing.expectEqual;
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;comptime vars&quot;</span> {
+    <span class="tok-kw">var</span> x: <span class="tok-type">i32</span> = <span class="tok-number">1</span>;
+    <span class="tok-kw">comptime</span> <span class="tok-kw">var</span> y: <span class="tok-type">i32</span> = <span class="tok-number">1</span>;
+
+    x += <span class="tok-number">1</span>;
+    y += <span class="tok-number">1</span>;
+
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">2</span>, x);
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">2</span>, y);
+
+    <span class="tok-kw">if</span> (y != <span class="tok-number">2</span>) {
+        <span class="tok-comment">// This compile error never triggers because y is a comptime variable,</span>
+        <span class="tok-comment">// and so `y != 2` is a comptime value, and this if is statically evaluated.</span>
+        <span class="tok-builtin">@compileError</span>(<span class="tok-str">&quot;wrong y value&quot;</span>);
+    }
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test test_comptime_variables.zig</kbd>
+1/1 test_comptime_variables.test.comptime vars...OK
+All 1 tests passed.
+</samp></pre></figure>
+
+
+
+
+<h2 id="Integers"><a href="#toc-Integers">Integers</a> <a class="hdr" href="#Integers">§</a></h2>
+
+<h3 id="Integer-Literals"><a href="#toc-Integer-Literals">Integer Literals</a> <a class="hdr" href="#Integer-Literals">§</a></h3>
+
+<figure><figcaption class="zig-cap"><cite class="file">integer_literals.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> decimal_int = <span class="tok-number">98222</span>;
+<span class="tok-kw">const</span> hex_int = <span class="tok-number">0xff</span>;
+<span class="tok-kw">const</span> another_hex_int = <span class="tok-number">0xFF</span>;
+<span class="tok-kw">const</span> octal_int = <span class="tok-number">0o755</span>;
+<span class="tok-kw">const</span> binary_int = <span class="tok-number">0b11110000</span>;
+
+<span class="tok-comment">// underscores may be placed between two digits as a visual separator</span>
+<span class="tok-kw">const</span> one_billion = <span class="tok-number">1_000_000_000</span>;
+<span class="tok-kw">const</span> binary_mask = <span class="tok-number">0b1_1111_1111</span>;
+<span class="tok-kw">const</span> permissions = <span class="tok-number">0o7_5_5</span>;
+<span class="tok-kw">const</span> big_address = <span class="tok-number">0xFF80_0000_0000_0000</span>;</code></pre></figure>
+
+
+<h3 id="Runtime-Integer-Values"><a href="#toc-Runtime-Integer-Values">Runtime Integer Values</a> <a class="hdr" href="#Runtime-Integer-Values">§</a></h3>
+
+<p>
+Integer literals have no size limitation, and if any Illegal Behavior occurs,
+the compiler catches it.
+</p>
+<p>
+However, once an integer value is no longer known at compile-time, it must have a
+known size, and is vulnerable to safety-checked <a href="#Illegal-Behavior">Illegal Behavior</a>.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">runtime_vs_comptime.zig</cite></figcaption><pre><code><span class="tok-kw">fn</span> <span class="tok-fn">divide</span>(a: <span class="tok-type">i32</span>, b: <span class="tok-type">i32</span>) <span class="tok-type">i32</span> {
+    <span class="tok-kw">return</span> a / b;
+}</code></pre></figure>
+
+<p>
+In this function, values <code>a</code> and <code>b</code> are known only at runtime,
+and thus this division operation is vulnerable to both <a href="#Integer-Overflow">Integer Overflow</a> and
+<a href="#Division-by-Zero">Division by Zero</a>.
+</p>
+<p>
+Operators such as <code>+</code> and <code>-</code> cause <a href="#Illegal-Behavior">Illegal Behavior</a> on
+integer overflow. Alternative operators are provided for wrapping and saturating arithmetic on all targets.
+<code>+%</code> and <code>-%</code> perform wrapping arithmetic
+while <code>+|</code> and <code>-|</code> perform saturating arithmetic.
+</p>
+<p>
+Zig supports arbitrary bit-width integers, referenced by using
+an identifier of <code>i</code> or <code>u</code> followed by digits. For example, the identifier
+<code><span class="tok-type">i7</span></code> refers to a signed 7-bit integer. The maximum allowed bit-width of an
+integer type is <code><span class="tok-number">65535</span></code>. For signed integer types, Zig uses a
+<a href="https://en.wikipedia.org/wiki/Two's_complement">two's complement</a> representation.
+</p>
+<p>Related:</p><ul>
+<li><a href="#Wrapping-Operations">Wrapping Operations</a></li>
+</ul>
+
+
+
+<h2 id="Floats"><a href="#toc-Floats">Floats</a> <a class="hdr" href="#Floats">§</a></h2>
+
+<p>Zig has the following floating point types:</p>
+<ul>
+    <li><code><span class="tok-type">f16</span></code> - IEEE-754-2008 binary16</li>
+    <li><code><span class="tok-type">f32</span></code> - IEEE-754-2008 binary32</li>
+    <li><code><span class="tok-type">f64</span></code> - IEEE-754-2008 binary64</li>
+    <li><code><span class="tok-type">f80</span></code> - IEEE-754-2008 80-bit extended precision</li>
+    <li><code><span class="tok-type">f128</span></code> - IEEE-754-2008 binary128</li>
+    <li><code><span class="tok-type">c_longdouble</span></code> - matches <code class="c">long double</code> for the target C ABI</li>
+</ul>
+<h3 id="Float-Literals"><a href="#toc-Float-Literals">Float Literals</a> <a class="hdr" href="#Float-Literals">§</a></h3>
+
+<p>
+Float literals have type <code><span class="tok-type">comptime_float</span></code> which is guaranteed to have
+the same precision and operations of the largest other floating point type, which is
+<code><span class="tok-type">f128</span></code>.
+</p>
+<p>
+Float literals <a href="#Type-Coercion">coerce</a> to any floating point type,
+and to any <a href="#Integers">integer</a> type when there is no fractional component.
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">float_literals.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> floating_point = <span class="tok-number">123.0E+77</span>;
+<span class="tok-kw">const</span> another_float = <span class="tok-number">123.0</span>;
+<span class="tok-kw">const</span> yet_another = <span class="tok-number">123.0e+77</span>;
+
+<span class="tok-kw">const</span> hex_floating_point = <span class="tok-number">0x103.70p-5</span>;
+<span class="tok-kw">const</span> another_hex_float = <span class="tok-number">0x103.70</span>;
+<span class="tok-kw">const</span> yet_another_hex_float = <span class="tok-number">0x103.70P-5</span>;
+
+<span class="tok-comment">// underscores may be placed between two digits as a visual separator</span>
+<span class="tok-kw">const</span> lightspeed = <span class="tok-number">299_792_458.000_000</span>;
+<span class="tok-kw">const</span> nanosecond = <span class="tok-number">0.000_000_001</span>;
+<span class="tok-kw">const</span> more_hex = <span class="tok-number">0x1234_5678.9ABC_CDEFp-10</span>;</code></pre></figure>
+
+<p>
+There is no syntax for NaN, infinity, or negative infinity. For these special values,
+one must use the <a href="#Standard-Module">Standard Module</a>:
+</p>
+<figure><figcaption class="zig-cap"><cite class="file">float_special_values.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+
+<span class="tok-kw">const</span> inf = std.math.inf(<span class="tok-type">f32</span>);
+<span class="tok-kw">const</span> negative_inf = -std.math.inf(<span class="tok-type">f64</span>);
+<span class="tok-kw">const</span> nan = std.math.nan(<span class="tok-type">f128</span>);</code></pre></figure>
+
+
+<h3 id="Floating-Point-Operations"><a href="#toc-Floating-Point-Operations">Floating Point Operations</a> <a class="hdr" href="#Floating-Point-Operations">§</a></h3>
+
+<p>By default floating point operations use <code>.strict</code> mode,
+    but you can switch to <code>.optimized</code> mode on a per-block basis:</p>
+<figure><figcaption class="zig-cap"><cite class="file">float_mode_obj.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> big = <span class="tok-builtin">@as</span>(<span class="tok-type">f64</span>, <span class="tok-number">1</span> &lt;&lt; <span class="tok-number">40</span>);
+
+<span class="tok-kw">export</span> <span class="tok-kw">fn</span> <span class="tok-fn">foo_strict</span>(x: <span class="tok-type">f64</span>) <span class="tok-type">f64</span> {
+    <span class="tok-kw">return</span> x + big - big;
+}
+
+<span class="tok-kw">export</span> <span class="tok-kw">fn</span> <span class="tok-fn">foo_optimized</span>(x: <span class="tok-type">f64</span>) <span class="tok-type">f64</span> {
+    <span class="tok-builtin">@setFloatMode</span>(.optimized);
+    <span class="tok-kw">return</span> x + big - big;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-obj float_mode_obj.zig -O fast</kbd>
+</samp></pre></figure>
+
+<p>For this test we have to separate code into two object files -
+otherwise the optimizer figures out all the values at compile-time,
+which operates in strict mode.</p>
+<figure><figcaption class="zig-cap"><cite class="file">float_mode_exe.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> print = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).debug.print;
+
+<span class="tok-kw">extern</span> <span class="tok-kw">fn</span> <span class="tok-fn">foo_strict</span>(x: <span class="tok-type">f64</span>) <span class="tok-type">f64</span>;
+<span class="tok-kw">extern</span> <span class="tok-kw">fn</span> <span class="tok-fn">foo_optimized</span>(x: <span class="tok-type">f64</span>) <span class="tok-type">f64</span>;
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-kw">const</span> x = <span class="tok-number">0.001</span>;
+    print(<span class="tok-str">&quot;optimized = {}\n&quot;</span>, .{foo_optimized(x)});
+    print(<span class="tok-str">&quot;strict = {}\n&quot;</span>, .{foo_strict(x)});
+}</code></pre></figure>
+<figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-exe float_mode_exe.zig float_mode_obj.o -O fast</kbd>
+$ <kbd>./float_mode_exe</kbd>
+optimized = 0.001
+strict = 0.0009765625
+</samp></pre></figure>
+
+<p>Related:</p><ul>
+<li><a href="#setFloatMode">@setFloatMode</a></li>
+<li><a href="#Division-by-Zero">Division by Zero</a></li>
+</ul>
+
+
+
+<h2 id="Operators"><a href="#toc-Operators">Operators</a> <a class="hdr" href="#Operators">§</a></h2>
+
+<p>
+There is no operator overloading. When you see an operator in Zig, you know that
+it is doing something from this table, and nothing else.
+</p>
+<h3 id="Table-of-Operators"><a href="#toc-Table-of-Operators">Table of Operators</a> <a class="hdr" href="#Table-of-Operators">§</a></h3>
+
+<table>
+  <thead>
+  <tr>
+    <th scope="col">Name</th>
+    <th scope="col">Syntax</th>
+    <th scope="col">Types</th>
+    <th scope="col">Remarks</th>
+    <th scope="col">Example</th>
+  </tr>
+  </thead>
+  <tbody>
+  <tr>
+    <td>Addition</td>
+    <td><pre><code>a + b
+a += b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+        <li><a href="#Floats">Floats</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Can cause <a href="#Default-Operations">overflow</a> for integers.</li>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+        <li>See also <a href="#addWithOverflow">@addWithOverflow</a>.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-number">2</span> + <span class="tok-number">5</span> == <span class="tok-number">7</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Wrapping Addition</td>
+    <td><pre><code>a +% b
+a +%= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Twos-complement wrapping behavior.</li>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+        <li>See also <a href="#addWithOverflow">@addWithOverflow</a>.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-builtin">@as</span>(<span class="tok-type">u32</span>, <span class="tok-number">0xffffffff</span>) +% <span class="tok-number">1</span> == <span class="tok-number">0</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Saturating Addition</td>
+    <td><pre><code>a +| b
+a +|= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-builtin">@as</span>(<span class="tok-type">u8</span>, <span class="tok-number">255</span>) +| <span class="tok-number">1</span> == <span class="tok-builtin">@as</span>(<span class="tok-type">u8</span>, <span class="tok-number">255</span>)</code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Subtraction</td>
+    <td><pre><code>a - b
+a -= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+        <li><a href="#Floats">Floats</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Can cause <a href="#Default-Operations">overflow</a> for integers.</li>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+        <li>See also <a href="#subWithOverflow">@subWithOverflow</a>.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-number">2</span> - <span class="tok-number">5</span> == -<span class="tok-number">3</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Wrapping Subtraction</td>
+    <td><pre><code>a -% b
+a -%= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Twos-complement wrapping behavior.</li>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+        <li>See also <a href="#subWithOverflow">@subWithOverflow</a>.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-builtin">@as</span>(<span class="tok-type">u8</span>, <span class="tok-number">0</span>) -% <span class="tok-number">1</span> == <span class="tok-number">255</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Saturating Subtraction</td>
+    <td><pre><code>a -| b
+a -|= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-builtin">@as</span>(<span class="tok-type">u32</span>, <span class="tok-number">0</span>) -| <span class="tok-number">1</span> == <span class="tok-number">0</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Negation</td>
+    <td><pre><code>-a</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+        <li><a href="#Floats">Floats</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Can cause <a href="#Default-Operations">overflow</a> for integers.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code>-<span class="tok-number">1</span> == <span class="tok-number">0</span> - <span class="tok-number">1</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Wrapping Negation</td>
+    <td><pre><code>-%a</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Twos-complement wrapping behavior.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code>-%<span class="tok-builtin">@as</span>(<span class="tok-type">i8</span>, -<span class="tok-number">128</span>) == -<span class="tok-number">128</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Multiplication</td>
+    <td><pre><code>a * b
+a *= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+        <li><a href="#Floats">Floats</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Can cause <a href="#Default-Operations">overflow</a> for integers.</li>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+        <li>See also <a href="#mulWithOverflow">@mulWithOverflow</a>.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-number">2</span> * <span class="tok-number">5</span> == <span class="tok-number">10</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Wrapping Multiplication</td>
+    <td><pre><code>a *% b
+a *%= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Twos-complement wrapping behavior.</li>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+        <li>See also <a href="#mulWithOverflow">@mulWithOverflow</a>.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-builtin">@as</span>(<span class="tok-type">u8</span>, <span class="tok-number">200</span>) *% <span class="tok-number">2</span> == <span class="tok-number">144</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Saturating Multiplication</td>
+    <td><pre><code>a *| b
+a *|= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-builtin">@as</span>(<span class="tok-type">u8</span>, <span class="tok-number">200</span>) *| <span class="tok-number">2</span> == <span class="tok-number">255</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Division</td>
+    <td><pre><code>a / b
+a /= b</code></pre></td>
+    <td>
+      <ul>
+        <li><a href="#Integers">Integers</a></li>
+        <li><a href="#Floats">Floats</a></li>
+      </ul>
+    </td>
+    <td>
+      <ul>
+        <li>Can cause <a href="#Default-Operations">overflow</a> for integers.</li>
+        <li>Can cause <a href="#Division-by-Zero">Division by Zero</a> for integers.</li>
+        <li>Can cause <a href="#Division-by-Zero">Division by Zero</a> for floats in <a href="#Floating-Point-Operations">FloatMode.optimized Mode</a>.</li>
+        <li>Signed integer operands must be comptime-known and positive. In other cases, use
+          <a href="#divTrunc">@divTrunc</a>,
+          <a href="#divFloor">@divFloor</a>,
+          <a href="#divCeil">@divCeil</a>, or
+          <a href="#divExact">@divExact</a> instead.
+        </li>
+        <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+      </ul>
+    </td>
+    <td>
+      <pre><code><span class="tok-number">10</span> / <span class="tok-number">5</span> == <span class="tok-number">2</span></code></pre>
+    </td>
+  </tr>
+  <tr>
+    <td>Remainder Division</td>
+    <td><pre><code>a % b
+a %= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+            <li><a href="#Floats">Floats</a></li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>Can cause <a href="#Division-by-Zero">Division by Zero</a> for integers.</li>
+            <li>Can cause <a href="#Division-by-Zero">Division by Zero</a> for floats in <a href="#Floating-Point-Operations">FloatMode.optimized Mode</a>.</li>
+            <li>Signed or floating-point operands must be comptime-known and positive. In other cases, use
+              <a href="#rem">@rem</a> or
+              <a href="#mod">@mod</a> instead.
+            </li>
+            <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+          </ul>
+        </td>
+        <td>
+          <pre><code><span class="tok-number">10</span> % <span class="tok-number">3</span> == <span class="tok-number">1</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Bit Shift Left</td>
+        <td><pre><code>a &lt;&lt; b
+a &lt;&lt;= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>Moves all bits to the left, inserting new zeroes at the
+            least-significant bit.</li>
+            <li><code>b</code> must be
+            <a href="#comptime">comptime-known</a> or have a type with log2 number
+            of bits as <code>a</code>.</li>
+            <li>See also <a href="#shlExact">@shlExact</a>.</li>
+            <li>See also <a href="#shlWithOverflow">@shlWithOverflow</a>.</li>
+          </ul>
+        </td>
+        <td>
+          <pre><code><span class="tok-number">0b1</span> &lt;&lt; <span class="tok-number">8</span> == <span class="tok-number">0b100000000</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Saturating Bit Shift Left</td>
+        <td><pre><code>a &lt;&lt;| b
+a &lt;&lt;|= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>See also <a href="#shlExact">@shlExact</a>.</li>
+            <li>See also <a href="#shlWithOverflow">@shlWithOverflow</a>.</li>
+          </ul>
+        </td>
+        <td>
+          <pre><code><span class="tok-builtin">@as</span>(<span class="tok-type">u8</span>, <span class="tok-number">1</span>) &lt;&lt;| <span class="tok-number">8</span> == <span class="tok-number">255</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Bit Shift Right</td>
+        <td><pre><code>a &gt;&gt; b
+a &gt;&gt;= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>When LHS is unsigned, performs a <strong>logical
+            shift</strong>, moving all bits to the right, inserting zeroes at
+            the most-significant bit.</li>
+
+            <li>When LHS is signed, performs an <strong>arithmetic
+            shift</strong>, moving all bits to the right, inserting ones at
+            the most-significant bit if and only if the most significant bit
+            is one.</li>
+
+            <li><code>b</code> must be
+              <a href="#comptime">comptime-known</a> or have a type with log2 number
+              of bits as <code>a</code>.</li>
+            <li>See also <a href="#shrExact">@shrExact</a>.</li>
+          </ul>
+        </td>
+        <td>
+          <pre><code><span class="tok-number">0b1010</span> &gt;&gt; <span class="tok-number">1</span> == <span class="tok-number">0b101</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Bitwise And</td>
+        <td><pre><code>a &amp; b
+a &amp;= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+          </ul>
+        </td>
+        <td>
+          <pre><code><span class="tok-number">0b011</span> &amp; <span class="tok-number">0b101</span> == <span class="tok-number">0b001</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Bitwise Or</td>
+        <td><pre><code>a | b
+a |= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+          </ul>
+        </td>
+        <td>
+          <pre><code><span class="tok-number">0b010</span> | <span class="tok-number">0b100</span> == <span class="tok-number">0b110</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Bitwise Xor</td>
+        <td><pre><code>a ^ b
+a ^= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.</li>
+          </ul>
+        </td>
+        <td>
+          <pre><code><span class="tok-number">0b011</span> ^ <span class="tok-number">0b101</span> == <span class="tok-number">0b110</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Bitwise Not</td>
+        <td><pre><code>~a</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+          </ul>
+        </td>
+        <td></td>
+        <td>
+          <pre><code>~<span class="tok-builtin">@as</span>(<span class="tok-type">u8</span>, <span class="tok-number">0b10101111</span>) == <span class="tok-number">0b01010000</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Defaulting Optional Unwrap</td>
+        <td><pre><code>a <span class="tok-kw">orelse</span> b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Optionals">Optionals</a></li>
+          </ul>
+        </td>
+        <td>If <code>a</code> is <code><span class="tok-null">null</span></code>,
+        returns <code>b</code> ("default value"),
+        otherwise returns the unwrapped value of <code>a</code>.
+        Note that <code>b</code> may be a value of type <a href="#noreturn">noreturn</a>.
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> value: ?<span class="tok-type">u32</span> = <span class="tok-null">null</span>;
+<span class="tok-kw">const</span> unwrapped = value <span class="tok-kw">orelse</span> <span class="tok-number">1234</span>;
+unwrapped == <span class="tok-number">1234</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Optional Unwrap</td>
+        <td><pre><code>a.?</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Optionals">Optionals</a></li>
+          </ul>
+        </td>
+        <td>
+          Equivalent to:
+          <pre><code>a <span class="tok-kw">orelse</span> <span class="tok-kw">unreachable</span></code></pre>
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> value: ?<span class="tok-type">u32</span> = <span class="tok-number">5678</span>;
+value.? == <span class="tok-number">5678</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Defaulting Error Unwrap</td>
+        <td><pre><code>a <span class="tok-kw">catch</span> b
+a <span class="tok-kw">catch</span> |err| b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Errors">Error Unions</a></li>
+          </ul>
+        </td>
+        <td>If <code>a</code> is an <code><span class="tok-kw">error</span></code>,
+        returns <code>b</code> ("default value"),
+        otherwise returns the unwrapped value of <code>a</code>.
+        Note that <code>b</code> may be a value of type <a href="#noreturn">noreturn</a>.
+<code>err</code> is the <code><span class="tok-kw">error</span></code> and is in scope of the expression <code>b</code>.
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> value: <span class="tok-type">anyerror</span>!<span class="tok-type">u32</span> = <span class="tok-kw">error</span>.Broken;
+<span class="tok-kw">const</span> unwrapped = value <span class="tok-kw">catch</span> <span class="tok-number">1234</span>;
+unwrapped == <span class="tok-number">1234</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Forwarding Error Unwrap</td>
+        <td><pre><code><span class="tok-kw">try</span> a</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Errors">Error Unions</a></li>
+          </ul>
+        </td>
+        <td>
+          Equivalent to:
+          <pre><code>a <span class="tok-kw">catch</span> |err| <span class="tok-kw">return</span> err</code></pre>
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> value: <span class="tok-type">anyerror</span>!<span class="tok-type">u32</span> = <span class="tok-number">5678</span>;
+<span class="tok-kw">try</span> value == <span class="tok-number">5678</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Logical And</td>
+        <td><pre><code>a <span class="tok-kw">and</span> b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Primitive-Types">bool</a></li>
+          </ul>
+        </td>
+        <td>
+        If <code>a</code> is <code><span class="tok-null">false</span></code>, returns <code><span class="tok-null">false</span></code>
+        without evaluating <code>b</code>. Otherwise, returns <code>b</code>.
+        </td>
+        <td>
+          <pre><code>(<span class="tok-null">false</span> <span class="tok-kw">and</span> <span class="tok-null">true</span>) == <span class="tok-null">false</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Logical Or</td>
+        <td><pre><code>a <span class="tok-kw">or</span> b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Primitive-Types">bool</a></li>
+          </ul>
+        </td>
+        <td>
+            If <code>a</code> is <code><span class="tok-null">true</span></code>,
+            returns <code><span class="tok-null">true</span></code> without evaluating
+            <code>b</code>. Otherwise, returns
+            <code>b</code>.
+        </td>
+        <td>
+          <pre><code>(<span class="tok-null">false</span> <span class="tok-kw">or</span> <span class="tok-null">true</span>) == <span class="tok-null">true</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Boolean Not</td>
+        <td><pre><code>!a</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Primitive-Types">bool</a></li>
+          </ul>
+        </td>
+        <td></td>
+        <td>
+          <pre><code>!<span class="tok-null">false</span> == <span class="tok-null">true</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Equality</td>
+        <td><pre><code>a == b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+            <li><a href="#Floats">Floats</a></li>
+            <li><a href="#Primitive-Types">bool</a></li>
+            <li><a href="#Primitive-Types">type</a></li>
+            <li><a href="#bitpack-struct">bitpack struct</a></li>
+          </ul>
+        </td>
+        <td>
+            Returns <code><span class="tok-null">true</span></code> if a and b are equal, otherwise returns <code><span class="tok-null">false</span></code>.
+          Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.
+        </td>
+        <td>
+          <pre><code>(<span class="tok-number">1</span> == <span class="tok-number">1</span>) == <span class="tok-null">true</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Null Check</td>
+        <td><pre><code>a == <span class="tok-null">null</span></code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Optionals">Optionals</a></li>
+          </ul>
+        </td>
+        <td>
+            Returns <code><span class="tok-null">true</span></code> if a is <code><span class="tok-null">null</span></code>, otherwise returns <code><span class="tok-null">false</span></code>.
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> value: ?<span class="tok-type">u32</span> = <span class="tok-null">null</span>;
+(value == <span class="tok-null">null</span>) == <span class="tok-null">true</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Inequality</td>
+        <td><pre><code>a != b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+            <li><a href="#Floats">Floats</a></li>
+            <li><a href="#Primitive-Types">bool</a></li>
+            <li><a href="#Primitive-Types">type</a></li>
+          </ul>
+        </td>
+        <td>
+            Returns <code><span class="tok-null">false</span></code> if a and b are equal, otherwise returns <code><span class="tok-null">true</span></code>.
+          Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.
+        </td>
+        <td>
+          <pre><code>(<span class="tok-number">1</span> != <span class="tok-number">1</span>) == <span class="tok-null">false</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Non-Null Check</td>
+        <td><pre><code>a != <span class="tok-null">null</span></code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Optionals">Optionals</a></li>
+          </ul>
+        </td>
+        <td>
+            Returns <code><span class="tok-null">false</span></code> if a is <code><span class="tok-null">null</span></code>, otherwise returns <code><span class="tok-null">true</span></code>.
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> value: ?<span class="tok-type">u32</span> = <span class="tok-null">null</span>;
+(value != <span class="tok-null">null</span>) == <span class="tok-null">false</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Greater Than</td>
+        <td><pre><code>a &gt; b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+            <li><a href="#Floats">Floats</a></li>
+          </ul>
+        </td>
+        <td>
+            Returns <code><span class="tok-null">true</span></code> if a is greater than b, otherwise returns <code><span class="tok-null">false</span></code>.
+          Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.
+        </td>
+        <td>
+          <pre><code>(<span class="tok-number">2</span> &gt; <span class="tok-number">1</span>) == <span class="tok-null">true</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Greater or Equal</td>
+        <td><pre><code>a &gt;= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+            <li><a href="#Floats">Floats</a></li>
+          </ul>
+        </td>
+        <td>
+            Returns <code><span class="tok-null">true</span></code> if a is greater than or equal to b, otherwise returns <code><span class="tok-null">false</span></code>.
+          Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.
+        </td>
+        <td>
+          <pre><code>(<span class="tok-number">2</span> &gt;= <span class="tok-number">1</span>) == <span class="tok-null">true</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Less Than</td>
+        <td><pre><code>a &lt; b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+            <li><a href="#Floats">Floats</a></li>
+          </ul>
+        </td>
+        <td>
+            Returns <code><span class="tok-null">true</span></code> if a is less than b, otherwise returns <code><span class="tok-null">false</span></code>.
+          Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.
+        </td>
+        <td>
+          <pre><code>(<span class="tok-number">1</span> &lt; <span class="tok-number">2</span>) == <span class="tok-null">true</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Lesser or Equal</td>
+        <td><pre><code>a &lt;= b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Integers">Integers</a></li>
+            <li><a href="#Floats">Floats</a></li>
+          </ul>
+        </td>
+        <td>
+            Returns <code><span class="tok-null">true</span></code> if a is less than or equal to b, otherwise returns <code><span class="tok-null">false</span></code>.
+          Invokes <a href="#Peer-Type-Resolution">Peer Type Resolution</a> for the operands.
+        </td>
+        <td>
+          <pre><code>(<span class="tok-number">1</span> &lt;= <span class="tok-number">2</span>) == <span class="tok-null">true</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Concatenation</td>
+        <td><pre><code>a ++ b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Arrays">Arrays</a></li>
+            <li><a href="#Vectors">Vectors</a></li>
+            <li><a href="#Tuples">Tuples</a></li>
+          </ul>
+        </td>
+        <td>
+          <ul>
+            <li>Only available when the lengths of both <code>a</code> and <code>b</code> are <a href="#comptime">compile-time known</a>.</li>
+          </ul>
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> mem = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).mem;
+<span class="tok-kw">const</span> array1 = [_]<span class="tok-type">u32</span>{<span class="tok-number">1</span>,<span class="tok-number">2</span>};
+<span class="tok-kw">const</span> array2 = [_]<span class="tok-type">u32</span>{<span class="tok-number">3</span>,<span class="tok-number">4</span>};
+<span class="tok-kw">const</span> together = array1 ++ array2;
+mem.eql(<span class="tok-type">u32</span>, &amp;together, &amp;[_]<span class="tok-type">u32</span>{<span class="tok-number">1</span>,<span class="tok-number">2</span>,<span class="tok-number">3</span>,<span class="tok-number">4</span>})</code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Pointer Dereference</td>
+        <td><pre><code>a.*</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Pointers">Pointers</a></li>
+          </ul>
+        </td>
+        <td>
+          Pointer dereference.
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> x: <span class="tok-type">u32</span> = <span class="tok-number">1234</span>;
+<span class="tok-kw">const</span> ptr = &amp;x;
+ptr.* == <span class="tok-number">1234</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Address Of</td>
+        <td><pre><code>&amp;a</code></pre></td>
+        <td>
+          All types
+        </td>
+        <td>
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> x: <span class="tok-type">u32</span> = <span class="tok-number">1234</span>;
+<span class="tok-kw">const</span> ptr = &amp;x;
+ptr.* == <span class="tok-number">1234</span></code></pre>
+        </td>
+      </tr>
+      <tr>
+        <td>Error Set Merge</td>
+        <td><pre><code>a || b</code></pre></td>
+        <td>
+          <ul>
+            <li><a href="#Error-Set-Type">Error Set Type</a></li>
+          </ul>
+        </td>
+        <td>
+            <a href="#Merging-Error-Sets">Merging Error Sets</a>
+        </td>
+        <td>
+          <pre><code><span class="tok-kw">const</span> A = <span class="tok-kw">error</span>{One};
+<span class="tok-kw">const</span> B = <span class="tok-kw">error</span>{Two};
+(A || B) == <span class="tok-kw">error</span>{One, Two}</code></pre>
+</td>
+</tr>
+</tbody>
+</table>
+
+
+    <h3 id="Precedence"><a href="#toc-Precedence">Precedence</a> <a class="hdr" href="#Precedence">§</a></h3>
+
+    <p>
+    Zig features partial operator precedence: not every operator has a defined precedence with
+    every other operator. Mixing operators with ambiguous precedence is prohibited and parentheses
+    are mandatory. Consequently, valid code is typically auto-descriptive; when reading and
+    writing Zig code, there are very few precedence rules you'll need to remember.
+    </p>
+
+    <figure><figcaption class="zig-cap"><cite class="file">operator_precedence.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;operator precedence&quot;</span> {
+    <span class="tok-comment">// Arithmetic operators follow the conventional order of operations.</span>
+    {
+        <span class="tok-kw">const</span> a = <span class="tok-number">1</span> + <span class="tok-number">2</span> * <span class="tok-number">3</span> - <span class="tok-number">4</span> / <span class="tok-number">2</span>;
+        <span class="tok-kw">const</span> b = <span class="tok-number">1</span> + (<span class="tok-number">2</span> * <span class="tok-number">3</span>) - (<span class="tok-number">4</span> / <span class="tok-number">2</span>);
+        <span class="tok-kw">try</span> std.testing.expectEqual(a, b);
+    }
+
+    <span class="tok-comment">// Remainder division is a special case. It still has a higher precedence than</span>
+    <span class="tok-comment">// addition and subtraction, but it has ambiguous precedence with itself and</span>
+    <span class="tok-comment">// other multiplication/division operators.</span>
+    {
+        <span class="tok-kw">const</span> a = <span class="tok-number">1</span> + <span class="tok-number">2</span> % <span class="tok-number">3</span>;
+        <span class="tok-kw">const</span> b = <span class="tok-number">1</span> + (<span class="tok-number">2</span> % <span class="tok-number">3</span>);
+        <span class="tok-kw">try</span> std.testing.expectEqual(a, b);
+
+        <span class="tok-comment">// `1 % 2 % 3`, `1 % 2 / 3`, etc. would be a compile error,</span>
+        <span class="tok-comment">// and parentheses would be required to disambiguate.</span>
+    }
+
+    <span class="tok-comment">// Bitwise operators have ambiguous precedence with other bitwise operators.</span>
+    <span class="tok-comment">// However, non-shifting bitwise operators (&amp;, |, ^) can be chained with themselves.</span>
+    {
+        <span class="tok-kw">const</span> a = <span class="tok-number">1</span> ^ <span class="tok-number">2</span> ^ <span class="tok-number">3</span>;
+        <span class="tok-kw">const</span> b = (<span class="tok-number">1</span> ^ <span class="tok-number">2</span>) ^ <span class="tok-number">3</span>;
+        <span class="tok-kw">try</span> std.testing.expectEqual(a, b);
+
+        <span class="tok-comment">// `1 ^ 2 | 3`, `1 &lt;&lt; 2 &lt;&lt; 3`, etc. would be a compile error,</span>
+        <span class="tok-comment">// and parentheses would be required to disambiguate.</span>
+
+        <span class="tok-comment">// To mix bitwise operators, parentheses must be used.</span>
+        <span class="tok-kw">try</span> std.testing.expectEqual(<span class="tok-number">0x10101</span>, (<span class="tok-number">1</span> &lt;&lt; <span class="tok-number">16</span>) | (<span class="tok-number">1</span> &lt;&lt; <span class="tok-number">8</span>) | <span class="tok-number">1</span>);
+    }
+
+    <span class="tok-comment">// Comparison operators have lower precedence than both arithmetic and bitwise</span>
+    <span class="tok-comment">// operators. Comparisons cannot be chained.</span>
+    {
+        <span class="tok-kw">const</span> a = <span class="tok-number">1</span> | <span class="tok-number">4</span> &lt;= <span class="tok-number">1</span> + <span class="tok-number">4</span>;
+        <span class="tok-kw">const</span> b = (<span class="tok-number">1</span> | <span class="tok-number">4</span>) &lt;= (<span class="tok-number">1</span> + <span class="tok-number">4</span>);
+        <span class="tok-kw">try</span> std.testing.expectEqual(a, b);
+
+        <span class="tok-comment">// `1 == 2 &gt;= 3`, etc. would be a compile error,</span>
+        <span class="tok-comment">// and parentheses would be required to disambiguate.</span>
+    }
+
+    <span class="tok-comment">// Logical operators have lower precedence than comparison operators,</span>
+    <span class="tok-comment">// and may only be chained homogeneously (`and` with `and`, but not</span>
+    <span class="tok-comment">// with `or`, and vice versa).</span>
+    {
+        <span class="tok-kw">const</span> false_expr: <span class="tok-type">bool</span> = <span class="tok-number">7</span> &lt; <span class="tok-number">2</span>;
+        <span class="tok-kw">const</span> true_expr: <span class="tok-type">bool</span> = <span class="tok-number">1</span> + <span class="tok-number">1</span> == <span class="tok-number">2</span>;
+
+        <span class="tok-kw">const</span> a = false_expr <span class="tok-kw">or</span> false_expr <span class="tok-kw">or</span> true_expr;
+        <span class="tok-kw">const</span> b = <span class="tok-number">7</span> &lt; <span class="tok-number">2</span> <span class="tok-kw">or</span> <span class="tok-number">7</span> &lt; <span class="tok-number">2</span> <span class="tok-kw">or</span> <span class="tok-number">1</span> + <span class="tok-number">1</span> == <span class="tok-number">2</span>;
+        <span class="tok-kw">const</span> c = ((<span class="tok-number">7</span> &lt; <span class="tok-number">2</span>) <span class="tok-kw">or</span> (<span class="tok-number">7</span> &lt; <span class="tok-number">2</span>)) <span class="tok-kw">or</span> (<span class="tok-number">1</span> + <span class="tok-number">1</span> == <span class="tok-number">2</span>);
+        <span class="tok-kw">try</span> std.testing.expect(a <span class="tok-kw">and</span> b <span class="tok-kw">and</span> c);
+
+        <span class="tok-comment">// `a or b and c`, etc. would be a compile error,</span>
+        <span class="tok-comment">// and parentheses would be required to disambiguate.</span>
+    }
+
+    <span class="tok-comment">// `orelse` and `catch` may be chained with themselves, but not each other.</span>
+    {
+        <span class="tok-kw">const</span> some_null: ?<span class="tok-type">u8</span> = <span class="tok-null">null</span>;
+
+        <span class="tok-kw">const</span> a = some_null <span class="tok-kw">orelse</span> some_null <span class="tok-kw">orelse</span> <span class="tok-number">2</span>;
+        <span class="tok-kw">const</span> b = (some_null <span class="tok-kw">orelse</span> some_null) <span class="tok-kw">orelse</span> <span class="tok-number">2</span>;
+        <span class="tok-kw">try</span> std.testing.expectEqual(a, b);
+
+        <span class="tok-comment">// `a catch b orelse c`, etc. would be a compile error,</span>
+        <span class="tok-comment">// and parentheses would be required to disambiguate.</span>
+
+        <span class="tok-comment">// Prefix operators like `try` have higher precedence than `orelse`/`catch`.</span>
+        <span class="tok-kw">const</span> c = <span class="tok-kw">try</span> maybe() <span class="tok-kw">orelse</span> <span class="tok-number">1</span>;
+        <span class="tok-kw">const</span> d = (<span class="tok-kw">try</span> maybe()) <span class="tok-kw">orelse</span> <span class="tok-number">1</span>;
+        <span class="tok-kw">try</span> std.testing.expectEqual(c, d);
+    }
+}
+
+<span class="tok-kw">fn</span> <span class="tok-fn">maybe</span>() <span class="tok-kw">error</span>{Fail}!?<span class="tok-type">u8</span> {
+    <span class="tok-kw">return</span> <span class="tok-null">null</span>;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test operator_precedence.zig</kbd>
+1/1 operator_precedence.test.operator precedence...OK
+All 1 tests passed.
+</samp></pre></figure>
+
+    <figure><figcaption class="zig-cap"><cite class="file">ambiguous_precedence_orelse.zig</cite></figcaption><pre><code><span class="tok-kw">test</span> <span class="tok-str">&quot;ambiguous precedence&quot;</span> {
+    <span class="tok-kw">const</span> x: ?<span class="tok-type">bool</span> = <span class="tok-null">true</span>;
+    <span class="tok-kw">const</span> y: <span class="tok-type">bool</span> = <span class="tok-null">false</span>;
+    <span class="tok-kw">const</span> z: <span class="tok-type">bool</span> = <span class="tok-null">false</span>;
+
+    <span class="tok-comment">// The following expression is always considered ambiguous,</span>
+    <span class="tok-comment">// and, in this particular case, `(x orelse y) == z` would</span>
+    <span class="tok-comment">// produce a different result than `x orelse (y == z)`.</span>
+    _ = x <span class="tok-kw">orelse</span> y == z;
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig build-obj ambiguous_precedence_orelse.zig</kbd>
+<span class="sgr-0_1">/home/ci/work/zig-bootstrap/zig/doc/langref/ambiguous_precedence_orelse.zig:9:20: </span><span class="sgr-31_1">error: </span><span class="sgr-39_1">ambiguous operator precedence with operators ... orelse ... == ...; use parentheses to disambiguate
+</span>    _ = x orelse y == z;
+                   <span class="sgr-32_0">^~
+</span><span class="sgr-0_1">/home/ci/work/zig-bootstrap/zig/doc/langref/ambiguous_precedence_orelse.zig:9:11: </span><span class="sgr-36_1">note: </span><span class="sgr-39_1">previous ambiguous operator here
+</span>    _ = x orelse y == z;
+          <span class="sgr-32_0">^~~~~~
+</span><span class="sgr-0_1">/home/ci/work/zig-bootstrap/zig/doc/langref/ambiguous_precedence_orelse.zig:9:20: </span><span class="sgr-36_1">note: </span><span class="sgr-39_1">in zig 0.17.x, this was evaluated as (... orelse ...) == ...
+</span>
+</samp></pre></figure>
+
+    <p>
+    There is a set of operators (prefix operators, suffix operators, etc) that have unambiguously
+    higher precedence than all other operators. That set of operators has the following precedence table:
+    </p>
+
+    <pre><code>x() x[] x.y x.* x.?
+a!b
+x{}
+!x -x -%x ~x &amp;x ?x <span class="tok-kw">try</span>
+<span class="tok-comment">// lower precedence operators omitted</span></code></pre>
+
+    <p>
+    For the other operators, simplified operator precedence tables are provided below, each containing only
+    the information that you'll need to know when reading/writing code that uses that particular category of operators.
+    The operators that have ambiguous precedence or semantic errors with the relevant operators have been omitted,
+    as have the operators with higher precedence (those shown above).
+    </p>
+
+    <p>
+    For arithmetic operators:
+    </p>
+
+    <pre><code>* / *% *| %
++ - +% -% +| -|
+== != &lt; &gt; &lt;= &gt;=
+<span class="tok-kw">and</span> <span class="tok-kw">or</span></code></pre>
+
+    <p>
+    For bitwise operators:
+    </p>
+
+    <pre><code>&lt;&lt; &lt;&lt;| &gt;&gt; &amp; ^ |
+== != &lt; &gt; &lt;= &gt;=
+<span class="tok-kw">and</span> <span class="tok-kw">or</span></code></pre>
+
+    <p>
+    For null and error recovery operators:
+    </p>
+
+    <pre><code><span class="tok-kw">catch</span> <span class="tok-kw">orelse</span></code></pre>
+
+    <p>
+    For error set operators:
+    </p>
+
+    <pre><code>||</code></pre>
+
+    <p>
+    For concatenation operators:
+    </p>
+
+    <pre><code>++</code></pre>
+
+    <p>
+    The full precedence rules can be found in the <a href="#Grammar">Grammar</a>, which also includes an <a href="#Operator-Precedence-Flowchart">Operator Precedence Flowchart</a>.
+    </p>
+
+    
+    
+
+    <h2 id="Arrays"><a href="#toc-Arrays">Arrays</a> <a class="hdr" href="#Arrays">§</a></h2>
+
+    <figure><figcaption class="zig-cap"><cite class="file">test_arrays.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> assert = std.safety.assert;
+<span class="tok-kw">const</span> expectEqual = std.testing.expectEqual;
+<span class="tok-kw">const</span> mem = std.mem;
+
+<span class="tok-comment">// array literal</span>
+<span class="tok-kw">const</span> message = [_]<span class="tok-type">u8</span>{ <span class="tok-str">'h'</span>, <span class="tok-str">'e'</span>, <span class="tok-str">'l'</span>, <span class="tok-str">'l'</span>, <span class="tok-str">'o'</span> };
+
+<span class="tok-comment">// alternative initialization using result location</span>
+<span class="tok-kw">const</span> alt_message: [<span class="tok-number">5</span>]<span class="tok-type">u8</span> = .{ <span class="tok-str">'h'</span>, <span class="tok-str">'e'</span>, <span class="tok-str">'l'</span>, <span class="tok-str">'l'</span>, <span class="tok-str">'o'</span> };
+
+<span class="tok-kw">comptime</span> {
+    assert(mem.eql(<span class="tok-type">u8</span>, &amp;message, &amp;alt_message));
+}
+
+<span class="tok-comment">// get the size of an array</span>
+<span class="tok-kw">comptime</span> {
+    assert(message.len == <span class="tok-number">5</span>);
+}
+
+<span class="tok-comment">// A string literal is a single-item pointer to an array.</span>
+<span class="tok-kw">const</span> same_message = <span class="tok-str">&quot;hello&quot;</span>;
+
+<span class="tok-kw">comptime</span> {
+    assert(mem.eql(<span class="tok-type">u8</span>, &amp;message, same_message));
+}
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;iterate over an array&quot;</span> {
+    <span class="tok-kw">var</span> sum: <span class="tok-type">usize</span> = <span class="tok-number">0</span>;
+    <span class="tok-kw">for</span> (message) |byte| {
+        sum += byte;
+    }
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-str">'h'</span> + <span class="tok-str">'e'</span> + <span class="tok-str">'l'</span> * <span class="tok-number">2</span> + <span class="tok-str">'o'</span>, sum);
+}
+
+<span class="tok-comment">// modifiable array</span>
+<span class="tok-kw">var</span> some_integers: [<span class="tok-number">100</span>]<span class="tok-type">i32</span> = <span class="tok-null">undefined</span>;
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;modify an array&quot;</span> {
+    <span class="tok-kw">for</span> (&amp;some_integers, <span class="tok-number">0</span>..) |*item, i| {
+        item.* = <span class="tok-builtin">@intCast</span>(i);
+    }
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">10</span>, some_integers[<span class="tok-number">10</span>]);
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">99</span>, some_integers[<span class="tok-number">99</span>]);
+}
+
+<span class="tok-comment">// array concatenation works if the values are known</span>
+<span class="tok-comment">// at compile time</span>
+<span class="tok-kw">const</span> part_one = [_]<span class="tok-type">i32</span>{ <span class="tok-number">1</span>, <span class="tok-number">2</span>, <span class="tok-number">3</span>, <span class="tok-number">4</span> };
+<span class="tok-kw">const</span> part_two = [_]<span class="tok-type">i32</span>{ <span class="tok-number">5</span>, <span class="tok-number">6</span>, <span class="tok-number">7</span>, <span class="tok-number">8</span> };
+<span class="tok-kw">const</span> all_of_it = part_one ++ part_two;
+<span class="tok-kw">comptime</span> {
+    assert(mem.eql(<span class="tok-type">i32</span>, &amp;all_of_it, &amp;[_]<span class="tok-type">i32</span>{ <span class="tok-number">1</span>, <span class="tok-number">2</span>, <span class="tok-number">3</span>, <span class="tok-number">4</span>, <span class="tok-number">5</span>, <span class="tok-number">6</span>, <span class="tok-number">7</span>, <span class="tok-number">8</span> }));
+}
+
+<span class="tok-comment">// remember that string literals are arrays</span>
+<span class="tok-kw">const</span> hello = <span class="tok-str">&quot;hello&quot;</span>;
+<span class="tok-kw">const</span> world = <span class="tok-str">&quot;world&quot;</span>;
+<span class="tok-kw">const</span> hello_world = hello ++ <span class="tok-str">&quot; &quot;</span> ++ world;
+<span class="tok-kw">comptime</span> {
+    assert(mem.eql(<span class="tok-type">u8</span>, hello_world, <span class="tok-str">&quot;hello world&quot;</span>));
+}
+
+<span class="tok-comment">// initialize an array to zero</span>
+<span class="tok-kw">const</span> all_zero: [<span class="tok-number">10</span>]<span class="tok-type">u16</span> = <span class="tok-builtin">@splat</span>(<span class="tok-number">0</span>);
+
+<span class="tok-kw">comptime</span> {
+    assert(all_zero.len == <span class="tok-number">10</span>);
+    assert(all_zero[<span class="tok-number">5</span>] == <span class="tok-number">0</span>);
+}
+
+<span class="tok-comment">// use compile-time code to initialize an array</span>
+<span class="tok-kw">var</span> fancy_array = init: {
+    <span class="tok-kw">var</span> initial_value: [<span class="tok-number">10</span>]Point = <span class="tok-null">undefined</span>;
+    <span class="tok-kw">for</span> (&amp;initial_value, <span class="tok-number">0</span>..) |*pt, i| {
+        pt.* = Point{
+            .x = <span class="tok-builtin">@intCast</span>(i),
+            .y = <span class="tok-builtin">@intCast</span>(i * <span class="tok-number">2</span>),
+        };
+    }
+    <span class="tok-kw">break</span> :init initial_value;
+};
+<span class="tok-kw">const</span> Point = <span class="tok-kw">struct</span> {
+    x: <span class="tok-type">i32</span>,
+    y: <span class="tok-type">i32</span>,
+};
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;compile-time array initialization&quot;</span> {
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">4</span>, fancy_array[<span class="tok-number">4</span>].x);
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">8</span>, fancy_array[<span class="tok-number">4</span>].y);
+}
+
+<span class="tok-comment">// call a function to initialize an array</span>
+<span class="tok-kw">var</span> more_points: [<span class="tok-number">10</span>]Point = <span class="tok-builtin">@splat</span>(makePoint(<span class="tok-number">3</span>));
+<span class="tok-kw">fn</span> <span class="tok-fn">makePoint</span>(x: <span class="tok-type">i32</span>) Point {
+    <span class="tok-kw">return</span> Point{
+        .x = x,
+        .y = x * <span class="tok-number">2</span>,
+    };
+}
+<span class="tok-kw">test</span> <span class="tok-str">&quot;array initialization with function calls&quot;</span> {
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">3</span>, more_points[<span class="tok-number">4</span>].x);
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">6</span>, more_points[<span class="tok-number">4</span>].y);
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">10</span>, more_points.len);
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test test_arrays.zig</kbd>
+1/4 test_arrays.test.iterate over an array...OK
+2/4 test_arrays.test.modify an array...OK
+3/4 test_arrays.test.compile-time array initialization...OK
+4/4 test_arrays.test.array initialization with function calls...OK
+All 4 tests passed.
+</samp></pre></figure>
+
+    <p>Related:</p><ul>
+<li><a href="#for">for</a></li>
+<li><a href="#Slices">Slices</a></li>
+</ul>
+
+
+    <h3 id="Multidimensional-Arrays"><a href="#toc-Multidimensional-Arrays">Multidimensional Arrays</a> <a class="hdr" href="#Multidimensional-Arrays">§</a></h3>
+
+    <p>
+    Multidimensional arrays can be created by nesting arrays:
+    </p>
+    <figure><figcaption class="zig-cap"><cite class="file">test_multidimensional_arrays.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> expectEqual = std.testing.expectEqual;
+
+<span class="tok-kw">const</span> mat4x5 = [<span class="tok-number">4</span>][<span class="tok-number">5</span>]<span class="tok-type">f32</span>{
+    [_]<span class="tok-type">f32</span>{ <span class="tok-number">1.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">0.0</span> },
+    [_]<span class="tok-type">f32</span>{ <span class="tok-number">0.0</span>, <span class="tok-number">1.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">1.0</span>, <span class="tok-number">0.0</span> },
+    [_]<span class="tok-type">f32</span>{ <span class="tok-number">0.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">1.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">0.0</span> },
+    [_]<span class="tok-type">f32</span>{ <span class="tok-number">0.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">1.0</span>, <span class="tok-number">9.9</span> },
+};
+<span class="tok-kw">test</span> <span class="tok-str">&quot;multidimensional arrays&quot;</span> {
+    <span class="tok-comment">// mat4x5 itself is a one-dimensional array of arrays.</span>
+    <span class="tok-kw">try</span> expectEqual(mat4x5[<span class="tok-number">1</span>], [_]<span class="tok-type">f32</span>{ <span class="tok-number">0.0</span>, <span class="tok-number">1.0</span>, <span class="tok-number">0.0</span>, <span class="tok-number">1.0</span>, <span class="tok-number">0.0</span> });
+
+    <span class="tok-comment">// Access the 2D array by indexing the outer array, and then the inner array.</span>
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">9.9</span>, mat4x5[<span class="tok-number">3</span>][<span class="tok-number">4</span>]);
+
+    <span class="tok-comment">// Here we iterate with for loops.</span>
+    <span class="tok-kw">for</span> (mat4x5, <span class="tok-number">0</span>..) |row, row_index| {
+        <span class="tok-kw">for</span> (row, <span class="tok-number">0</span>..) |cell, column_index| {
+            <span class="tok-kw">if</span> (row_index == column_index) {
+                <span class="tok-kw">try</span> expectEqual(<span class="tok-number">1.0</span>, cell);
+            }
+        }
+    }
+
+    <span class="tok-comment">// Initialize a multidimensional array to zeros.</span>
+    <span class="tok-kw">const</span> all_zero: [<span class="tok-number">4</span>][<span class="tok-number">5</span>]<span class="tok-type">f32</span> = <span class="tok-builtin">@splat</span>(<span class="tok-builtin">@splat</span>(<span class="tok-number">0</span>));
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">0</span>, all_zero[<span class="tok-number">0</span>][<span class="tok-number">0</span>]);
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test test_multidimensional_arrays.zig</kbd>
+1/1 test_multidimensional_arrays.test.multidimensional arrays...OK
+All 1 tests passed.
+</samp></pre></figure>
+
+    
+
+<h3 id="Sentinel-Terminated-Arrays"><a href="#toc-Sentinel-Terminated-Arrays">Sentinel-Terminated Arrays</a> <a class="hdr" href="#Sentinel-Terminated-Arrays">§</a></h3>
+
+<p>The syntax <code>[N:x]T</code> describes an array which has a sentinel element of value
+<code>x</code> at the index corresponding to the length <code>N</code>.</p>
+<figure><figcaption class="zig-cap"><cite class="file">test_null_terminated_array.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> std = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>);
+<span class="tok-kw">const</span> expectEqual = std.testing.expectEqual;
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;0-terminated sentinel array&quot;</span> {
+    <span class="tok-kw">const</span> array = [_:<span class="tok-number">0</span>]<span class="tok-type">u8</span>{ <span class="tok-number">1</span>, <span class="tok-number">2</span>, <span class="tok-number">3</span>, <span class="tok-number">4</span> };
+
+    <span class="tok-kw">try</span> expectEqual([<span class="tok-number">4</span>:<span class="tok-number">0</span>]<span class="tok-type">u8</span>, <span class="tok-builtin">@TypeOf</span>(array));
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">4</span>, array.len);
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">0</span>, array[<span class="tok-number">4</span>]);
+}
+
+<span class="tok-kw">test</span> <span class="tok-str">&quot;extra 0s in 0-terminated sentinel array&quot;</span> {
+    <span class="tok-comment">// The sentinel value may appear earlier, but does not influence the compile-time 'len'.</span>
+    <span class="tok-kw">const</span> array = [_:<span class="tok-number">0</span>]<span class="tok-type">u8</span>{ <span class="tok-number">1</span>, <span class="tok-number">0</span>, <span class="tok-number">0</span>, <span class="tok-number">4</span> };
+
+    <span class="tok-kw">try</span> expectEqual([<span class="tok-number">4</span>:<span class="tok-number">0</span>]<span class="tok-type">u8</span>, <span class="tok-builtin">@TypeOf</span>(array));
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">4</span>, array.len);
+    <span class="tok-kw">try</span> expectEqual(<span class="tok-number">0</span>, array[<span class="tok-number">4</span>]);
+}</code></pre></figure><figure><figcaption class="shell-cap">Shell</figcaption><pre><samp>$ <kbd>zig test test_null_terminated_array.zig</kbd>
+1/2 test_null_terminated_array.test.0-terminated sentinel array...OK
+2/2 test_null_terminated_array.test.extra 0s in 0-terminated sentinel array...OK
+All 2 tests passed.
+</samp></pre></figure>
+<p>Related:</p><ul>
+<li><a href="#Sentinel-Terminated-Pointers">Sentinel-Terminated Pointers</a></li>
+<li><a href="#Sentinel-Terminated-Slices">Sentinel-Terminated Slices</a></li>
+</ul>
+
+
+
+<h3 id="Destructuring-Arrays"><a href="#toc-Destructuring-Arrays">Destructuring Arrays</a> <a class="hdr" href="#Destructuring-Arrays">§</a></h3>
+
+<p>Arrays can be destructured:</p>
+<figure><figcaption class="zig-cap"><cite class="file">destructuring_arrays.zig</cite></figcaption><pre><code><span class="tok-kw">const</span> print = <span class="tok-builtin">@import</span>(<span class="tok-str">&quot;std&quot;</span>).debug.print;
+
+<span class="tok-kw">fn</span> <span class="tok-fn">swizzleRgbaToBgra</span>(rgba: [<span class="tok-number">4</span>]<span class="tok-type">u8</span>) [<span class="tok-number">4</span>]<span class="tok-type">u8</span> {
+    <span class="tok-comment">// readable swizzling by destructuring</span>
+    <span class="tok-kw">const</span> r, <span class="tok-kw">const</span> g, <span class="tok-kw">const</span> b, <span class="tok-kw">const</span> a = rgba;
+    <span class="tok-kw">return</span> .{ b, g, r, a };
+}
+
+<span class="tok-kw">pub</span> <span class="tok-kw">fn</span> <span class="tok-fn">main</span>() <span class="tok-type">void</span> {
+    <span class="tok-kw">const</span> pos = [_]<span class="tok-type">i32</span>{ <span class="tok-number">1</span>, <span class="tok-number">2</span> };
+    <span class="tok-kw">const</span> x, <span class="tok-kw">const</span> y = pos;
+    print(<span class="tok-str">&quot;x = {}, y = {}\n&quot;</span>, .{ x, y });
+
+    <span class="tok-kw">const</span> orange: [<span class="tok-number">4</span>]<span class="tok-type">u8<

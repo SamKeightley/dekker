@@ -1,0 +1,146 @@
+// Rosetta Program (c): Typestate Escrow Ledger with Linear Handles & SMT Conservation
+module Rosetta.EscrowLedger
+
+policy [
+    .deterministic := true,
+    .dynamic_heap := false,
+    .max_stack := 4_096,
+    .forbid := [Net, Fs, Ffi],
+]
+
+unit usd_cents
+unit epoch_ms
+
+pub type LedgerErr sum {
+    InsufficientFunds,
+    Overflow,
+    SlabFull,
+    NotExpiredYet,
+}
+
+pub protocol EscrowProto {
+    initial state Created {
+        on fund -> Funded,
+        on cancel -> Cancelled,
+    }
+    state Funded {
+        on release -> Released,
+        on dispute -> Disputed,
+        on expire -> Refunded,
+    }
+    state Disputed {
+        on resolve_seller -> Released,
+        on resolve_buyer -> Refunded,
+    }
+    terminal state Released {}
+    terminal state Refunded {}
+    terminal state Cancelled {}
+}
+
+pub table Accounts[1_024] with [Static, Tmr] {
+    avail: u64[usd_cents],
+    locked: u64[usd_cents],
+}
+
+pub table Escrows[4_096] with [Static, Tmr] {
+    buyer: Id[Accounts],
+    seller: Id[Accounts],
+    amount: u64[usd_cents] where self > 0[usd_cents],
+    deadline: u64[epoch_ms],
+}
+
+pub fn total_funds(accounts: Accounts) -> u64[usd_cents]
+    with [Read(Accounts.avail, Accounts.locked)]
+{
+    mut sum_cents : u64[usd_cents] := 0[usd_cents]
+    for acct in accounts {
+        set sum_cents <- sum_cents +% acct.avail +% acct.locked
+    }
+    return sum_cents
+}
+
+pub fn create_escrow(
+    escrows: mut Escrows,
+    buyer: Id[Accounts],
+    seller: Id[Accounts],
+    amount: u64[usd_cents],
+    deadline: u64[epoch_ms],
+) -> linear Id[Escrows @ Created] ! LedgerErr
+    with [Write(Escrows)]
+    requires buyer != seller
+    requires amount > 0[usd_cents]
+{
+    let raw_id := escrows.try_spawn_state(EscrowProto.Created).ok_or(LedgerErr.SlabFull)?
+    set escrows[raw_id].buyer <- buyer
+    set escrows[raw_id].seller <- seller
+    set escrows[raw_id].amount <- amount
+    set escrows[raw_id].deadline <- deadline
+    return ok(raw_id)
+}
+
+pub fn fund_escrow(
+    accounts: mut Accounts,
+    escrows: mut Escrows,
+    handle: linear Id[Escrows @ Created],
+) -> linear Id[Escrows @ Funded] ! LedgerErr
+    with [Write(Accounts.avail, Accounts.locked), Write(Escrows)]
+    ensures total_funds(accounts) = old(total_funds(accounts))
+{
+    let buyer := escrows[handle].buyer
+    let amt := escrows[handle].amount
+    if accounts[buyer].avail < amt {
+        return err(LedgerErr.InsufficientFunds)
+    }
+    if accounts[buyer].locked > MAX_U64_CENTS - amt {
+        return err(LedgerErr.Overflow)
+    }
+    set accounts[buyer].avail <- accounts[buyer].avail - amt
+    set accounts[buyer].locked <- accounts[buyer].locked + amt
+    let funded_handle := escrows.transition(handle, EscrowProto.fund)
+    return ok(funded_handle)
+}
+
+pub fn release_escrow(
+    accounts: mut Accounts,
+    escrows: mut Escrows,
+    handle: linear Id[Escrows @ Funded],
+) -> Id[Escrows @ Released] ! LedgerErr
+    with [Write(Accounts.avail, Accounts.locked), Write(Escrows)]
+    requires accounts[escrows[handle].buyer].locked >= escrows[handle].amount
+    ensures total_funds(accounts) = old(total_funds(accounts))
+{
+    let buyer := escrows[handle].buyer
+    let seller := escrows[handle].seller
+    let amt := escrows[handle].amount
+    if accounts[seller].avail > MAX_U64_CENTS - amt {
+        return err(LedgerErr.Overflow)
+    }
+    set accounts[buyer].locked <- accounts[buyer].locked - amt
+    set accounts[seller].avail <- accounts[seller].avail + amt
+    let released := escrows.transition(handle, EscrowProto.release)
+    return ok(released)
+}
+
+pub fn expire_escrow(
+    accounts: mut Accounts,
+    escrows: mut Escrows,
+    handle: linear Id[Escrows @ Funded],
+    now: u64[epoch_ms],
+) -> Id[Escrows @ Refunded] ! LedgerErr
+    with [Write(Accounts.avail, Accounts.locked), Write(Escrows)]
+    requires accounts[escrows[handle].buyer].locked >= escrows[handle].amount
+    ensures total_funds(accounts) = old(total_funds(accounts))
+{
+    if now < escrows[handle].deadline {
+        return err(LedgerErr.NotExpiredYet)
+    }
+    let buyer := escrows[handle].buyer
+    let amt := escrows[handle].amount
+    if accounts[buyer].avail > MAX_U64_CENTS - amt {
+        return err(LedgerErr.Overflow)
+    }
+    set accounts[buyer].locked <- accounts[buyer].locked - amt
+    set accounts[buyer].avail <- accounts[buyer].avail + amt
+    let refunded := escrows.transition(handle, EscrowProto.expire)
+    return ok(refunded)
+}

@@ -1,0 +1,1551 @@
+URL: https://odin-lang.org/docs/overview/
+STATUS: 200
+LEN: 272308
+
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><link rel=icon href=/favicon.svg><link rel=canonical href=https://odin-lang.org/docs/overview/><meta name=color-scheme content="light dark"><meta property="og:title" content="Overview"><meta property="og:description" content="An overview of the Odin programming language and its features."><meta property="og:type" content="article"><meta property="og:url" content="https://odin-lang.org/docs/overview/"><meta property="og:image" content="https://odin-lang.org/images/social/odin.png"><meta property="og:image:alt" content="Odin — Fall in love with programming, all over again."><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="Overview"><meta name=twitter:description content="An overview of the Odin programming language and its features."><meta name=twitter:image content="https://odin-lang.org/images/social/odin.png"><meta name=twitter:image:alt content="Odin — Fall in love with programming, all over again."><meta name=twitter:site content="@odinlang"><script type=application/ld+json>{"@context":"https://schema.org","@graph":[{"@id":"https://odin-lang.org/#organization","@type":"Organization","logo":{"@type":"ImageObject","url":"https://odin-lang.org/logo.svg"},"name":"Odin Programming Language","sameAs":["https://github.com/odin-lang/Odin","https://odin-lang.org/discord","https://www.twitch.tv/ginger_bill","https://www.youtube.com/channel/UCUSck1dOH7VKmG4lRW7tZXg","https://x.com/odinlang"],"url":"https://odin-lang.org/"},{"@id":"https://odin-lang.org/#website","@type":"WebSite","description":"A data-oriented programming language for modern systems.","name":"Odin Programming Language","publisher":{"@id":"https://odin-lang.org/#organization"},"url":"https://odin-lang.org/"},{"@id":"https://odin-lang.org/#software","@type":"SoftwareSourceCode","author":{"@id":"https://odin-lang.org/#organization"},"codeRepository":"https://github.com/odin-lang/Odin","description":"A data-oriented programming language for modern systems.","license":"https://github.com/odin-lang/Odin/blob/master/LICENSE","name":"Odin","programmingLanguage":"Odin","runtimePlatform":"Windows, macOS, Linux","url":"https://odin-lang.org/"}]}</script><link rel=stylesheet href=/scss/custom.min.css><link rel=stylesheet href=/lib/highlight/styles/github-dark.min.css><script src=/lib/highlight/highlight.min.js></script><script src=/lib/highlight/languages/x86asm.min.js></script><script src=/js/highlight-odin.js></script><script>hljs.highlightAll()</script><script async src="https://www.googletagmanager.com/gtag/js?id=UA-67516878-2"></script><script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag("js",new Date),gtag("config","UA-67516878-2")</script><script src=/js/docs.js></script><script src=/js/docs-page.js defer></script><link href=/css/style.css rel=stylesheet><title>Overview | Odin Programming Language </title><link rel=alternate type=application/rss+xml href=https://odin-lang.org//categories/newsletter/index.xml title="Odin Newsletter"><body data-bs-spy=scroll data-bs-target=#TOC data-bs-offset=0 tabindex=0><script src=/js/theme.js></script><header class=sticky-top><nav class="navbar navbar-expand-lg navbar-dark bg-primary odin-menu"><div class=container-xxl><a class=navbar-brand href=/><img src=/logo.svg height=30 alt=Odin id=navbar-logo>
+</a><button class=navbar-toggler type=button data-bs-toggle=collapse data-bs-target=#odin-navbar-content aria-controls=odin-navbar-content aria-expanded=false aria-label="Toggle navigation">
+<span class=navbar-toggler-icon></span></button><div class="collapse navbar-collapse" id=odin-navbar-content><ul class="navbar-nav ms-md-auto"><li class=nav-item><a class=nav-link href=/>Home</a></li><li class=nav-item><a class="nav-link active" href=/docs aria-current=page>Docs</a></li><li class=nav-item><a class=nav-link href=https://pkg.odin-lang.org/>Packages</a></li><li class=nav-item><a class=nav-link href=/news>News</a></li><li class=nav-item><a class=nav-link href=/showcase>Showcase</a></li><li class=nav-item><a class=nav-link href=/games>Games</a></li><li class=nav-item><a class=nav-link href=https://forum.odin-lang.org>Forum</a></li><li class=nav-item><a class=nav-link href=/community>Community</a></li><li class=nav-item><a class=nav-link href=https://github.com/odin-lang/Odin target=_blank>GitHub</a></li><li class=nav-item><button type=button class="nav-link btn-dark-mode border-0 bg-transparent" onclick=toggleDarkMode() title="Toggle Light/Dark Mode">
+<span class=dark-mode-appearance>Appearance:</span><svg fill="#fff" id="dark-mode-icon" viewBox="0 0 384 512"><path d="M223.5 32C1e2 32 0 132.3.0 256S1e2 480 223.5 480c60.6.0 115.5-24.2 155.8-63.4 5-4.9 6.3-12.5 3.1-18.7s-10.1-9.7-17-8.5c-9.8 1.7-19.8 2.6-30.1 2.6-96.9.0-175.5-78.8-175.5-176 0-65.8 36-123.1 89.3-153.3 6.1-3.5 9.2-10.5 7.7-17.3s-7.3-11.9-14.3-12.5c-6.3-.5-12.6-.8-19-.8z"/></svg><svg fill="#fff" id="light-mode-icon" viewBox="0 0 16 16"><path d="M8 12a4 4 0 100-8 4 4 0 000 8M8 0a.5.5.0 01.5.5v2a.5.5.0 01-1 0v-2A.5.5.0 018 0m0 13a.5.5.0 01.5.5v2a.5.5.0 01-1 0v-2A.5.5.0 018 13m8-5a.5.5.0 01-.5.5h-2a.5.5.0 010-1h2a.5.5.0 01.5.5M3 8a.5.5.0 01-.5.5h-2a.5.5.0 010-1h2A.5.5.0 013 8m10.657-5.657a.5.5.0 010 .707l-1.414 1.415a.5.5.0 11-.707-.708l1.414-1.414a.5.5.0 01.707.0m-9.193 9.193a.5.5.0 010 .707L3.05 13.657a.5.5.0 01-.707-.707l1.414-1.414a.5.5.0 01.707.0m9.193 2.121a.5.5.0 01-.707.0l-1.414-1.414a.5.5.0 01.707-.707l1.414 1.414a.5.5.0 010 .707M4.464 4.465a.5.5.0 01-.707.0L2.343 3.05a.5.5.0 11.707-.707l1.414 1.414a.5.5.0 010 .708"/></svg></button></li></ul></div></div></nav></header><main id=main tabindex=-1><div class=container-xxl><div class="row odin-main odin-docs-layout odin-site-docs"><nav class="col-lg-2 odin-sidebar odin-sidebar-border navbar-light sticky-top odin-below-navbar"><button type=button class=odin-sidebar-toggle data-sidebar=nav-sidebar onclick=toggleSidebar(this) aria-expanded=true title="Toggle Docs"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg><span>Docs</span></button><div class="odin-sidebar-content pb-3"><h4 class=odin-sidebar-title><a href=/docs/>Documentation</a></h4><ul><li class=nav-item><a href=/docs/install/>Getting Started</a></li><li class=nav-item><a class=active aria-current=page href=/docs/overview/>Overview</a></li><li class=nav-item><a href=/docs/packages/>Packages</a></li><li class=nav-item><a href=/docs/examples/>Examples</a></li><li class=nav-item><a href=/docs/demo/>Demo File</a></li><li class=nav-item><a href=/docs/odin-book/>Books [External]</a></li><li class=nav-item><a href=/docs/testing/>Running Tests</a></li><li class=nav-item><a href=/docs/nightly/>Nightly Builds</a></li><li class=nav-item><a href=/docs/faq/>FAQ</a></li><li class=nav-item><a href=/docs/attributes/>Attributes</a></li><li class=nav-item><a href=/docs/directives/>Directives</a></li><li class=nav-item><a href=/docs/inline-asm/>Inline asm Templates Overview</a></li><li class=nav-item><a href=/docs/spec/>Specification</a></li></ul></div></nav><article class="col-lg-8 p-4 documentation"><header><nav aria-label=breadcrumb><ol class=breadcrumb><li class=breadcrumb-item><a href=/docs>Docs</a></li><li class=breadcrumb-item><a href=/docs/overview>Overview</a></li></ol></nav><h1>Overview</h1><div class=odin-search-wrapper><div class=odin-search-field><input type=search id=odin-search autocomplete=off spellcheck=false placeholder="Search this page..." aria-label="Search this page's sections" role=combobox aria-expanded=false aria-controls=odin-search-results aria-autocomplete=list><div class=odin-search-shortcut><div class="odin-search-key key-macos">⌘K</div><div class="odin-search-key key-windows">Ctrl+K</div><span class=odin-search-or>or</span><div class=odin-search-key>/</div></div><ul id=odin-search-results role=listbox aria-label=Sections hidden></ul></div><button type=button class=odin-shortcuts-button title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M9.5 10h.01m2.99.0h.01m2.99.0h.01M18 10h.01M6.5 14h.01M17.5 14h.01M9.5 14h5"/></svg></button></div><details class=odin-mobile-toc><summary>Contents</summary><div><ul><li><a href=#introduction>Introduction</a></li><li><a href=#hellope>Hellope!</a></li><li><a href=#variable-declarations>Variable declarations</a></li><li><a href=#assignment-statements>Assignment statements</a></li><li><a href=#literals>Literals</a><ul><li><a href=#string-and-character-literals>String and character literals</a><ul><li><a href=#multi-line-string-literals>Multi-line string literals</a></li><li><a href=#escape-characters>Escape characters</a></li></ul></li><li><a href=#numbers>Numbers</a></li></ul></li><li><a href=#comments>Comments</a></li><li><a href=#constant-declarations>Constant declarations</a></li><li><a href=#packages>Packages</a><ul><li><a href=#import-statement><code>import</code> statement</a></li><li><a href=#exported-names>Exported names</a></li><li><a href=#authoring-a-package>Authoring a package</a></li><li><a href=#organizing-packages>Organizing packages</a></li></ul></li><li><a href=#control-flow-statements>Control flow statements</a><ul><li><a href=#for-statement><code>for</code> statement</a><ul><li><a href=#basic-for-loop>Basic for loop</a></li><li><a href=#range-based-for-loop>Range-based for loop</a></li><li><a href=#for-reverse-iteration><code>for</code> reverse iteration</a></li><li><a href=#for-loop-unrolling><code>for</code> loop unrolling</a></li></ul></li><li><a href=#if-statement><code>if</code> statement</a></li><li><a href=#switch-statement><code>switch</code> statement</a><ul><li><a href=#partial-switch><code>#partial switch</code></a></li></ul></li><li><a href=#defer-statement><code>defer</code> statement</a></li><li><a href=#when-statement><code>when</code> statement</a></li><li><a href=#branch-statements>Branch statements</a><ul><li><a href=#break-statement><code>break</code> statement</a></li><li><a href=#continue-statement><code>continue</code> statement</a></li><li><a href=#fallthrough-statement><code>fallthrough</code> statement</a></li></ul></li></ul></li><li><a href=#procedures>Procedures</a><ul><li><a href=#parameters>Parameters</a><ul><li><a href=#shadowing-parameters>Shadowing parameters</a></li><li><a href=#variadic-parameters>Variadic parameters</a></li></ul></li><li><a href=#multiple-results>Multiple results</a></li><li><a href=#named-results>Named results</a></li><li><a href=#named-arguments>Named arguments</a></li><li><a href=#default-values>Default values</a></li><li><a href=#explicit-procedure-overloading>Explicit procedure overloading</a><ul><li><a href=#rationale-behind-explicit-overloading>Rationale behind explicit overloading</a></li></ul></li></ul></li><li><a href=#basic-types>Basic types</a><ul><li><a href=#zero-values>Zero values</a></li><li><a href=#type-conversion>Type conversion</a><ul><li><a href=#cast-operator>Cast operator</a></li><li><a href=#transmute-operator>Transmute operator</a></li></ul></li><li><a href=#untyped-types>Untyped types</a></li><li><a href=#auto-cast-operation>Auto cast operation</a></li><li><a href=#built-in-constants-values-and-procedures>Built-in constants, values, and procedures</a><ul><li><a href=#built-in-procedures>Built-in procedures</a></li><li><a href=#expand_values-and-compress_values><code>expand_values</code> and <code>compress_values</code></a></li><li><a href=#intrinsics>Intrinsics</a></li></ul></li><li><a href=#string-type><code>string</code> type</a><ul><li><a href=#string-iteration><code>string</code> iteration</a></li><li><a href=#string-format-printing><code>string</code> format printing</a></li></ul></li><li><a href=#cstring-type><code>cstring</code> type</a></li><li><a href=#string16-and-cstring16-types><code>string16</code> and <code>cstring16</code> types</a></li><li><a href=#string-type-conversions><code>string</code> type conversions</a><ul><li><a href=#from-string-to-x>From <code>string</code> to X</a></li><li><a href=#from-cstring-to-x>From <code>cstring</code> to X</a></li><li><a href=#from-a-string-literal-to-x>From a <em><strong>string literal</strong></em> to X</a></li><li><a href=#from-u8-to-x>From <code>[]u8</code> to X</a></li><li><a href=#from-rune-to-string>From <code>[]rune</code> to <code>string</code></a></li><li><a href=#from-u8-to-cstring>From <code>[^]u8</code> to <code>cstring</code></a></li><li><a href=#from-u8-and-length-int-to-string>From <code>[^]u8</code> and length <code>int</code> to <code>string</code></a></li></ul></li></ul></li><li><a href=#operators>Operators</a><ul><li><a href=#arithmetic-operators>Arithmetic operators</a></li><li><a href=#comparison-operators>Comparison operators</a></li><li><a href=#logical-operators>Logical operators</a></li><li><a href=#compound-binary-operator-and-assign>Compound binary operator and assign</a></li><li><a href=#address-operator>Address operator</a></li><li><a href=#ternary-operators>Ternary operators</a></li><li><a href=#other-operators>Other operators</a></li><li><a href=#operator-precedence>Operator precedence</a></li><li><a href=#integer-operators>Integer operators</a></li><li><a href=#integer-overflow>Integer overflow</a></li><li><a href=#floating-point-operators>Floating-point operators</a></li></ul></li><li><a href=#advanced-types>Advanced types</a><ul><li><a href=#type-alias>Type alias</a></li><li><a href=#distinct-types>Distinct types</a></li><li><a href=#fixed-arrays>Fixed arrays</a><ul><li><a href=#array-programming>Array programming</a></li></ul></li><li><a href=#slices>Slices</a><ul><li><a href=#slice-literals>Slice literals</a></li><li><a href=#slice-shorthand>Slice shorthand</a></li><li><a href=#nil-slices>Nil slices</a></li><li><a href=#sort-slices>Sort slices</a></li></ul></li><li><a href=#dynamic-arrays>Dynamic arrays</a><ul><li><a href=#appending-to-a-dynamic-array>Appending to a dynamic array</a></li><li><a href=#inject--assign-to-a-dynamic-array>Inject / assign to a dynamic array</a></li><li><a href=#removing-from-a-dynamic-array>Removing from a dynamic array</a></li><li><a href=#slice--sort-a-dynamic-array>Slice & sort a dynamic array</a></li><li><a href=#making-and-deleting-slices-and-dynamic-arrays>Making and deleting slices and dynamic arrays</a></li><li><a href=#clearing-a-dynamic-array>Clearing a dynamic array</a></li><li><a href=#resize--reserve-with-a-dynamic-array>Resize / reserve with a dynamic array</a></li></ul></li><li><a href=#dynamic-nt-fixed-capacity-dynamic-array><code>[dynamic; N]T</code> fixed capacity dynamic array</a></li><li><a href=#enumerations>Enumerations</a><ul><li><a href=#implicit-selector-expression>Implicit selector expression</a></li><li><a href=#iterating-an-enumeration>Iterating an enumeration</a></li></ul></li><li><a href=#enumerated-array>Enumerated array</a></li><li><a href=#bit-sets>Bit sets</a></li><li><a href=#pointers>Pointers</a></li><li><a href=#structs>Structs</a><ul><li><a href=#struct-literals>Struct literals</a></li><li><a href=#struct-directives>Struct directives</a></li><li><a href=#all_or_none><code>#all_or_none</code></a></li><li><a href=#struct-field-tags>Struct field tags</a></li></ul></li><li><a href=#unions>Unions</a><ul><li><a href=#type-switch-statement>Type switch statement</a></li><li><a href=#union-tags>Union tags</a></li></ul></li><li><a href=#maps>Maps</a><ul><li><a href=#map-container-calls>Map container calls</a></li></ul></li><li><a href=#bit-fields>Bit fields</a></li><li><a href=#procedure-type>Procedure type</a><ul><li><a href=#calling-conventions>Calling conventions</a></li></ul></li><li><a href=#typeid-type><code>typeid</code> type</a></li><li><a href=#any-type><code>any</code> Type</a></li><li><a href=#multi-pointers>Multi-pointers</a></li><li><a href=#soa-data-types>SOA data types</a><ul><li><a href=#soa-struct-arrays>SOA struct arrays</a></li><li><a href=#soa-struct-slices-and-dynamic-arrays>SOA struct slices and dynamic arrays</a></li><li><a href=#soa-pointers>SOA pointers</a></li><li><a href=#soa_zip-and-soa_unzip><code>soa_zip</code> and <code>soa_unzip</code></a></li></ul></li><li><a href=#matrix-type><code>matrix</code> type</a><ul><li><a href=#submatrix-casting>Submatrix casting</a></li><li><a href=#technical-information-of-matrix-types>Technical information of <code>matrix</code> types</a></li></ul></li><li><a href=#complex-numbers-and-quaternions>Complex numbers and quaternions</a></li><li><a href=#simd-vector-types>SIMD vector types</a></li></ul></li><li><a href=#raw_data-procedure><code>raw_data</code> procedure</a></li><li><a href=#using-statement><code>using</code> statement</a><ul><li><a href=#using-with-struct-fields><code>using</code> with struct fields</a></li><li><a href=#using-as-a-statement><code>using</code> as a statement</a></li><li><a href=#subtype-polymorphism>Subtype polymorphism</a></li></ul></li><li><a href=#or_else-expression><code>or_else</code> expression</a></li><li><a href=#or_return-operator><code>or_return</code> operator</a></li><li><a href=#or_continue-operator><code>or_continue</code> operator</a></li><li><a href=#or_break-operator><code>or_break</code> operator</a></li><li><a href=#conditional-compilation>Conditional compilation</a><ul><li><a href=#file-suffixes>File suffixes</a></li><li><a href=#when-statements><code>when</code> statements</a></li><li><a href=#command-line-defines>Command-line defines</a></li><li><a href=#build-tags>Build tags</a><ul><li><a href=#advanced-build-tags>Advanced build tags</a></li></ul></li><li><a href=#bedrock-mode>Bedrock mode</a></li></ul></li><li><a href=#implicit-context-system>Implicit context system</a><ul><li><a href=#allocators>Allocators</a><ul><li><a href=#tracking-allocator>Tracking allocator</a></li><li><a href=#explicit-context-definition>Explicit <code>context</code> definition</a></li></ul></li><li><a href=#logging-system>Logging system</a></li></ul></li><li><a href=#foreign-system>Foreign system</a><ul><li><a href=#implementing-c-variadic-procedures>Implementing C variadic procedures</a></li></ul></li><li><a href=#inline-assembly>Inline assembly</a></li><li><a href=#using-a-vendor-library>Using a <code>vendor</code> library</a></li><li><a href=#parametric-polymorphism>Parametric polymorphism</a><ul><li><a href=#explicit-parametric-polymorphism>Explicit parametric polymorphism</a><ul><li><a href=#procedures-using-explicit-parametric-polymorphism-parapoly>Procedures using explicit parametric polymorphism (parapoly)</a></li><li><a href=#data-types-using-explicit-parametric-polymorphism-parapoly>Data types using explicit parametric polymorphism (parapoly)</a></li></ul></li><li><a href=#implicit-parametric-polymorphism>Implicit parametric polymorphism</a><ul><li><a href=#procedures-using-implicit-parametric-polymorphism-parapoly>Procedures using implicit parametric polymorphism (parapoly)</a></li><li><a href=#specialization>Specialization</a></li></ul></li><li><a href=#where-clauses><code>where</code> clauses</a></li></ul></li><li><a href=#--operator-selector-call-expressions><code>-></code> operator (selector call expressions)</a></li><li><a href=#attributes>Attributes</a></li><li><a href=#directives>Directives</a></li><li><a href=#useful-idioms>Useful idioms</a><ul><li><a href=#basic-idioms>Basic idioms</a><ul><li><a href=#ternary-operator>Ternary operator</a></li><li><a href=#if-statements-with-initialization>If-statements with initialization</a></li><li><a href=#iterating-through-slices-of-structs-by-value-or-by-reference>Iterating through slices of structs by value or by reference</a></li><li><a href=#defer-if><code>defer if</code></a></li><li><a href=#maybet><code>Maybe(T)</code></a></li></ul></li><li><a href=#advanced-idioms>Advanced idioms</a></li></ul></li><li><a href=#implicit-type-conversions>Implicit type conversions</a></li><li><a href=#what-to-do-if-you-get-stuck>What to do if you get stuck</a></li></ul></div></details></header><div class=odin-article><h2 id=introduction>Introduction <a class="heading-anchor text-decoration-none" href=#introduction aria-label="Link to this section">#</a></h2><p>This article is an introduction to the Odin Programming Language. You&rsquo;re assumed to have basic knowledge of programming concepts such as variables, statements, and types. You will see how familiar things are done in Odin, while also being introduced to new concepts.</p><p>If you haven&rsquo;t already installed Odin, then you can read how in the <a href=/docs/install/>Getting Started with Odin</a> guide.</p><h2 id=hellope>Hellope! <a class="heading-anchor text-decoration-none" href=#hellope aria-label="Link to this section">#</a></h2><p>To begin this tour, let us start with a modified version of the famous &ldquo;hello world&rdquo; program:</p><pre><code class=language-odin>package main
+
+import &quot;core:fmt&quot;
+
+main :: proc() {
+	fmt.println(&quot;Hellope!&quot;)
+}
+</code></pre><p>Save this code to a <code>.odin</code> file, then compile and run it using <code>odin run &lt;dir></code>. For the current directory:</p><pre><code class=language-txt>odin run .
+</code></pre><p>The <code>run</code> command compiles the <code>.odin</code> file to an executable and then runs that executable after compilation. If you do not wish to run the executable after compilation, the <code>build</code> command can be used.</p><pre><code class=language-txt>odin build &lt;dir&gt;
+</code></pre><p>Odin thinks in terms of directory-based packages. The <code>odin build &lt;dir></code> command takes all the files in the directory <code>&lt;dir></code>, compiles them into a package and then turns that into an executable. You can also tell it to treat a single file as a complete package, by adding <code>-file</code>, like so:</p><pre><code class=language-txt>odin run hellope.odin -file
+</code></pre><h2 id=variable-declarations>Variable declarations <a class="heading-anchor text-decoration-none" href=#variable-declarations aria-label="Link to this section">#</a></h2><p>A variable declaration declares a new variable for the current scope.</p><pre><code class=language-odin>x: int // declares `x` to have type `int`
+y, z: int // declares `y` and `z` to have type `int`
+</code></pre><p>Variables are initialized to zero by default unless specified otherwise.</p><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>Declarations have to be <em>unique</em> within a scope.</p></div><pre><code class=language-odin>x := 10
+x := 20 // ERROR: Redeclaration of `x` in this scope
+y, z := 20, 30
+test, z := 20, 30 // ERROR: not allowed since `z` exists already
+</code></pre><h2 id=assignment-statements>Assignment statements <a class="heading-anchor text-decoration-none" href=#assignment-statements aria-label="Link to this section">#</a></h2><p>The assignment statement assigns a new value to a variable/location:</p><pre><code class=language-odin>x: int = 123 // declares a new variable `x` with type `int` and assigns a value to it
+x = 637 // assigns a new value to `x`
+</code></pre><p><code>=</code> is the assignment operator.</p><p>You can assign multiple variables with it:</p><pre><code class=language-odin>x, y := 1, &quot;hello&quot; // declares `x` and `y` and infers the types from the assignments
+y, x = &quot;bye&quot;, 5
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p><code>:=</code> is two tokens, <code>:</code> and <code>=</code>. The following are all equivalent:</p><pre><code class=language-odin>x: int = 123
+x:     = 123 // default type for an integer literal is `int`
+x := 123
+</code></pre></div><h2 id=literals>Literals <a class="heading-anchor text-decoration-none" href=#literals aria-label="Link to this section">#</a></h2><h3 id=string-and-character-literals>String and character literals <a class="heading-anchor text-decoration-none" href=#string-and-character-literals aria-label="Link to this section">#</a></h3><p>String literals are enclosed in double quotes and character literals in single quotes. Special characters are escaped with a backslash <code>\</code>.</p><pre><code class=language-odin>&quot;This is a string&quot;
+'A'
+'\n' // newline character
+&quot;C:\\Windows\\notepad.exe&quot;
+</code></pre><p>Raw string literals are enclosed in single back ticks.</p><pre><code class=language-odin>`C:\Windows\notepad.exe`
+</code></pre><p>The length of a string can be found using the built-in <a href=https://pkg.odin-lang.org/base/builtin/#len><code>len</code></a> proc:</p><pre><code class=language-odin>len(&quot;Foo&quot;)
+len(some_string)
+</code></pre><p>If the string passed to <a href=https://pkg.odin-lang.org/base/builtin/#len><code>len</code></a> is a compile-time constant, the value from <a href=https://pkg.odin-lang.org/base/builtin/#len><code>len</code></a> will be a compile-time constant.</p><h4 id=multi-line-string-literals>Multi-line string literals <a class="heading-anchor text-decoration-none" href=#multi-line-string-literals aria-label="Link to this section">#</a></h4><p>Multi-line string literals are enclosed in triple quotes: <code>"""</code> processes escape sequences like a normal string literal, and <code>```</code> is raw like a back tick string literal.</p><p>The text must begin on the line after the opening delimiter and the closing delimiter must be on its own line. The indentation of the closing delimiter is removed from every line, which allows the literal to be indented along with the surrounding code. The newline before the closing delimiter is not part of the string.</p><pre><code class=language-odin>greeting := &quot;&quot;&quot;
+	Hellope,
+	  &quot;World&quot;!
+	&quot;&quot;&quot;
+assert(greeting == &quot;Hellope,\n  \&quot;World\&quot;!&quot;)
+
+path := ```
+	C:\Windows\notepad.exe
+	```
+assert(path == `C:\Windows\notepad.exe`)
+</code></pre><p>Every non-blank line must start with the same indentation as the closing delimiter, otherwise it is a compile error.</p><h4 id=escape-characters>Escape characters <a class="heading-anchor text-decoration-none" href=#escape-characters aria-label="Link to this section">#</a></h4><ul><li><code>\a</code> - bell (BEL)</li><li><code>\b</code> - backspace (BS)</li><li><code>\e</code> - escape (ESC)</li><li><code>\f</code> - form feed (FF)</li><li><code>\n</code> - newline</li><li><code>\r</code> - carriage return</li><li><code>\t</code> - tab</li><li><code>\v</code> - vertical tab (VT)</li><li><code>\\</code> - backslash</li><li><code>\"</code> - double quote (if needed)</li><li><code>\'</code> - single quote (if needed)</li><li><code>\NNN</code>- octal 6 bit character (3 digits)</li><li><code>\xNN</code> - hexadecimal 8 bit character (2 digits)</li><li><code>\uNNNN</code> - hexadecimal 16-bit Unicode character UTF-8 encoded (4 digits)</li><li><code>\UNNNNNNNN</code> - hexadecimal 32-bit Unicode character UTF-8 encoded (8 digits)</li></ul><h3 id=numbers>Numbers <a class="heading-anchor text-decoration-none" href=#numbers aria-label="Link to this section">#</a></h3><p>Numerical literals are written similar to most other programming languages. A useful feature in Odin is that underscores are allowed for better readability: <code>1_000_000_000</code> (one billion). A number that contains a dot is a floating point literal: <code>1.0e9</code> (one billion). If a number literal is suffixed with <code>i</code>, it is an imaginary number literal: <code>2i</code> (2 multiply the square root of -1). The suffixes <code>j</code> and <code>k</code> are the other two imaginary units of a <a href=#complex-numbers-and-quaternions>quaternion</a>: <code>1 + 2i + 3j + 4k</code>.</p><p>Binary literals are prefixed with <code>0b</code>, octal literals with <code>0o</code>, and hexadecimal literals with <code>0x</code>. A leading zero does not produce an octal constant (unlike C).</p><p>Hexadecimal float literals are prefixed with <code>0h</code> and specify the exact bit pattern of an IEEE-754 floating point value. The number of hexadecimal digits determines how the bits are interpreted: 4 digits for <code>f16</code>, 8 digits for <code>f32</code>, and 16 digits for <code>f64</code>.</p><pre><code class=language-odin>one_f16: f16 = 0h3c00
+one_f32: f32 = 0h3f80_0000
+one_f64: f64 = 0h3ff0_0000_0000_0000
+inf:     f32 = 0h7f80_0000
+</code></pre><p>In Odin, if a number constant can be represented by a type without precision loss, it will automatically convert to that type.</p><pre><code class=language-odin>x: int = 1.0 // A float literal but it can be represented by an integer without precision loss
+</code></pre><p>Constant literals are &ldquo;untyped&rdquo; which means that they can implicitly convert to a type.</p><pre><code class=language-odin>x: int // `x` is typed as being of type `int`
+x = 1 // `1` is an untyped integer literal which can implicitly convert to `int`
+</code></pre><h2 id=comments>Comments <a class="heading-anchor text-decoration-none" href=#comments aria-label="Link to this section">#</a></h2><p>Comments can be anywhere outside of a string or character literal. Single line comments begin with <code>//</code>:</p><pre><code class=language-odin>// A comment
+
+my_integer_variable: int // A comment for documentation
+</code></pre><p>Multi-line comments begin with <code>/*</code> and end with <code>*/</code>. Multi-line comments can also be nested (unlike in C):</p><pre><code class=language-odin>/*
+	You can have any text or code here and
+	have it be commented.
+	/*
+		NOTE: comments can be nested!
+	*/
+*/
+</code></pre><p>Comments are parsed as tokens within the compiler. This allows <code>odin doc</code> to use the comments directly preceding a declaration as its documentation, such as the documentation on <a href=https://pkg.odin-lang.org/>pkg.odin-lang.org</a>.</p><h2 id=constant-declarations>Constant declarations <a class="heading-anchor text-decoration-none" href=#constant-declarations aria-label="Link to this section">#</a></h2><p>Constants are entities (symbols) which have an assigned value. The constant&rsquo;s value cannot be changed. The constant&rsquo;s value must be able to be evaluated at compile time:</p><pre><code class=language-odin>x :: &quot;what&quot; // constant `x` has the untyped string value &quot;what&quot;
+</code></pre><p>Constants can be explicitly typed like a variable declaration:</p><pre><code class=language-odin>y : int : 123
+z :: y + 7 // constant computations are possible
+</code></pre><p>Constants are not limited to numbers, booleans, and strings (like some languages). Compound literals of structs, arrays, and enumerated arrays can be constants too, and they can be accessed, indexed, and sliced at compile time:</p><pre><code class=language-odin>Vector2 :: struct {x, y: f32}
+Entity  :: struct {id: int, using position: Vector2}
+
+PLAYER :: Entity{id = 1, position = {3, 4}}
+#assert(PLAYER.id == 1)
+#assert(PLAYER.y  == 4) // `using` works as expected
+
+Level :: enum {Easy, Normal, Hard, Expert}
+LIVES :: [Level]int{.Easy ..= .Hard = 3, .Expert = 1}
+#assert(LIVES[.Normal] == 3)
+
+GREETING :: &quot;Hellope!&quot;
+#assert(GREETING[0]   == 'H')
+#assert(GREETING[0:5] == &quot;Hello&quot;)
+</code></pre><p>For more information regarding value declarations in general, please see the <a href=/docs/faq>Odin FAQ</a> and Ginger Bill&rsquo;s article <a href=https://www.gingerbill.org/article/2018/03/12/on-the-aesthetics-of-the-syntax-of-declarations/>On the Aesthetics of the Syntax of Declarations</a>.</p><h2 id=packages>Packages <a class="heading-anchor text-decoration-none" href=#packages aria-label="Link to this section">#</a></h2><p>Odin programs consist of packages. A package is a directory of Odin code files, all of which have the same package declaration at the top. The <code>odin build &lt;dir></code> command takes all the files in the directory <code>&lt;dir></code>, compiles them into a package and then turns that into an executable. Execution starts in the package&rsquo;s <code>main</code> procedure.</p><p>You can also tell the compiler to treat a single file as a complete package, by adding <code>-file</code>, like so:</p><pre><code class=language-txt>odin run hellope.odin -file
+</code></pre><h3 id=import-statement><code>import</code> statement <a class="heading-anchor text-decoration-none" href=#import-statement aria-label="Link to this section">#</a></h3><p>The following program imports the <code>fmt</code> and <code>os</code> packages from the <code>core</code> library collection.</p><pre><code class=language-odin>package main
+
+import &quot;core:fmt&quot;
+import &quot;core:os&quot;
+
+main :: proc() {
+}
+</code></pre><p>The <code>core:</code> prefix is used to state where the import is meant to look; this is called a library collection. If no prefix is present, the import will look relative to the current file.</p><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>By convention, the package name is the same as the last element in the import path. The <code>"core:fmt"</code> package comprises files that begin with the statement <code>package fmt</code>. However, this is not enforced by the compiler, which means the default name for the import name will be determined by the last element in the import path if possible.</p></div><p>A different import name can be used over the default package name:</p><pre><code class=language-odin>import &quot;core:fmt&quot;
+import foo &quot;core:fmt&quot; // reference a package by a different name
+</code></pre><h3 id=exported-names>Exported names <a class="heading-anchor text-decoration-none" href=#exported-names aria-label="Link to this section">#</a></h3><p>All declarations in a package are public by default.</p><p>The <code>private</code> attribute can be applied to an entity to prevent it from being exported from a package.</p><pre><code class=language-odin>@(private)
+my_variable: int // cannot be accessed outside this package
+</code></pre><p>You may also make an entity private to <em>the file</em> instead of the package.</p><pre><code class=language-odin>@(private=&quot;file&quot;)
+my_variable: int // cannot be accessed outside this file
+</code></pre><p><code>@(private)</code> is equivalent to <code>@(private="package")</code>.</p><h3 id=authoring-a-package>Authoring a package <a class="heading-anchor text-decoration-none" href=#authoring-a-package aria-label="Link to this section">#</a></h3><p>A package is a directory of Odin code files, all of which have the same package declaration at the top, e.g. <code>package main</code>. Each .odin file <em>must</em> have the same package name. A directory cannot contain more than 1 package.</p><h3 id=organizing-packages>Organizing packages <a class="heading-anchor text-decoration-none" href=#organizing-packages aria-label="Link to this section">#</a></h3><p>Packages may be thematically organized by placing them in subdirectories of another package. For example: <code>core:image/png</code> and <code>core:image/tga</code>, as subdirectories of <code>core:image</code>.
+Nesting these packages is a helpful taxonomy. It does not imply a dependency: <code>core:foo/bar</code> does not need to import <code>core:foo</code> and reference anything from it.</p><h2 id=control-flow-statements>Control flow statements <a class="heading-anchor text-decoration-none" href=#control-flow-statements aria-label="Link to this section">#</a></h2><h3 id=for-statement><code>for</code> statement <a class="heading-anchor text-decoration-none" href=#for-statement aria-label="Link to this section">#</a></h3><p>Odin has only one loop statement, the <code>for</code> loop.</p><h4 id=basic-for-loop>Basic for loop <a class="heading-anchor text-decoration-none" href=#basic-for-loop aria-label="Link to this section">#</a></h4><p>A basic <code>for</code> loop has three components separated by semicolons:</p><ul><li>The initial statement: executed before the first iteration</li><li>The condition expression: evaluated before every iteration</li><li>The post statement: executed at the end of every iteration</li></ul><p>The loop will stop executing when the condition is evaluated to <code>false</code>.</p><pre><code class=language-odin>for i := 0; i &lt; 10; i += 1 {
+	fmt.println(i)
+}
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>Unlike other languages like C, there are no parentheses <code>( )</code> surrounding the three components. Braces <code>{ }</code> or a <code>do</code> are always required.</p><pre><code class=language-odin>for i := 0; i &lt; 10; i += 1 { }
+for i := 0; i &lt; 10; i += 1 do single_statement()
+</code></pre></div><p>The initial and post statements are optional:</p><pre><code class=language-odin>i := 0
+for ; i &lt; 10; {
+	i += 1
+}
+</code></pre><p>These semicolons can be dropped. This <code>for</code> loop is equivalent to C&rsquo;s <code>while</code> loop:</p><pre><code class=language-odin>i := 0
+for i &lt; 10 {
+	i += 1
+}
+</code></pre><p>If the condition is omitted, this produces an infinite loop:</p><pre><code class=language-odin>for {
+}
+</code></pre><h4 id=range-based-for-loop>Range-based for loop <a class="heading-anchor text-decoration-none" href=#range-based-for-loop aria-label="Link to this section">#</a></h4><p>The basic for loop</p><pre><code class=language-odin>for i := 0; i &lt; 10; i += 1 {
+	fmt.println(i)
+}
+</code></pre><p>can also be written</p><pre><code class=language-odin>for i in 0..&lt;10 {
+	fmt.println(i)
+}
+// or
+for i in 0..=9 {
+	fmt.println(i)
+}
+</code></pre><p>where <code>a..=b</code> denotes a closed interval <code>[a,b]</code>, i.e. the upper limit is <em>inclusive</em>, and <code>a..&lt;b</code> denotes a half-open interval <code>[a,b)</code>, i.e. the upper limit is <em>exclusive</em>.</p><p>Certain built-in types can be iterated over:</p><pre><code class=language-odin>some_string := &quot;Hello, 世界&quot;
+for character in some_string {
+	fmt.println(character)
+}
+
+some_array := [3]int{1, 4, 9}
+for value in some_array {
+	fmt.println(value)
+}
+
+some_slice := []int{1, 4, 9}
+for value in some_slice {
+	fmt.println(value)
+}
+
+some_dynamic_array := [dynamic]int{1, 4, 9} // must be enabled with `#+feature dynamic-literals`
+defer delete(some_dynamic_array)
+for value in some_dynamic_array {
+	fmt.println(value)
+}
+
+some_map := map[string]int{&quot;A&quot; = 1, &quot;C&quot; = 9, &quot;B&quot; = 4} // must be enabled with `#+feature dynamic-literals`
+defer delete(some_map)
+for key in some_map {
+	fmt.println(key)
+}
+</code></pre><p>Alternatively a second index value can be added:</p><pre><code class=language-odin>for character, index in some_string {
+	fmt.println(index, character)
+}
+for value, index in some_array {
+	fmt.println(index, value)
+}
+for value, index in some_slice {
+	fmt.println(index, value)
+}
+for value, index in some_dynamic_array {
+	fmt.println(index, value)
+}
+for key, value in some_map {
+	fmt.println(key, value)
+}
+</code></pre><p>The iterated values are <em>copies</em> and cannot be written to.</p><p>When iterating a string, the characters will be <code>rune</code>s and not bytes. <code>for in</code> assumes the string is encoded as UTF-8.</p><pre><code class=language-odin>str: string = &quot;Some text&quot;
+for character in str {
+	assert(type_of(character) == rune)
+	fmt.println(character)
+}
+</code></pre><p>You can iterate arrays and slices by-reference with the <a href=#address-operator>address operator</a>:</p><pre><code class=language-odin>for &amp;value in some_array {
+	value = something
+}
+for &amp;value in some_slice {
+	value = something
+}
+for &amp;value in some_dynamic_array {
+	value = something
+}
+// does not impact the second index value
+for &amp;value, index in some_dynamic_array {
+	value = something
+}
+</code></pre><p>Map values can be iterated by-reference, but their keys cannot since map keys are immutable:</p><pre><code class=language-odin>some_map := map[string]int{&quot;A&quot; = 1, &quot;C&quot; = 9, &quot;B&quot; = 4} // must be enabled with `#+feature dynamic-literals`
+defer delete(some_map)
+
+for key, &amp;value in some_map {
+	value += 1
+}
+
+fmt.println(some_map[&quot;A&quot;]) // 2
+fmt.println(some_map[&quot;C&quot;]) // 10
+fmt.println(some_map[&quot;B&quot;]) // 5
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>It is not possible to iterate a string in a by-reference manner as strings are immutable.</p></div><p>A procedure can be iterated over when the last return type is a <code>bool</code>. The other return values can be assigned to variables in the loop.</p><pre><code class=language-odin>iter_count := 0
+some_procedure :: proc() -&gt; (a, b, c: int, cond: bool) {
+	iter_count += 1
+	if iter_count &lt; 4 {
+		return iter_count, iter_count*2, iter_count*3, true
+	} else {
+		return 0, 0, 0, false
+	}
+}
+
+for a, b, c in some_procedure() {
+	fmt.println(a, b, c)
+	// Prints
+	// 1 2 3
+	// 2 4 6
+	// 3 6 9
+}
+</code></pre><h4 id=for-reverse-iteration><code>for</code> reverse iteration <a class="heading-anchor text-decoration-none" href=#for-reverse-iteration aria-label="Link to this section">#</a></h4><p>The <code>#reverse</code> directive makes a range-based <code>for</code> loop iterate in reverse.</p><pre><code class=language-odin>array := [?]int { 10, 20, 30, 40, 50 }
+
+#reverse for x in array {
+	fmt.println(x) // 50 40 30 20 10
+}
+</code></pre><h4 id=for-loop-unrolling><code>for</code> loop unrolling <a class="heading-anchor text-decoration-none" href=#for-loop-unrolling aria-label="Link to this section">#</a></h4><p>The <code>#unroll</code> directive makes copies of a <code>for</code> loop&rsquo;s body at compile time. Without a count, the loop is unrolled fully: one copy per iteration. The number of iterations must be known at compile time. The loop can be over a constant range, a fixed or enumerated array, a <code>#soa</code> fixed array, a constant string, or an enum type.</p><pre><code class=language-odin>x: [4]u8 = 0xFF
+y: [4]u8 = 0x88
+#unroll for i in 0..&lt;len(x) {
+	x[i] ~= y[i]
+}
+</code></pre><p>With a count, <code>#unroll(N)</code> runs the body in groups of <code>N</code> copies, then handles the iterations that are left. The number of iterations may be known only at run time. The loop can be over a fixed array, a slice, a dynamic array, a fixed-capacity dynamic array, any of their <code>#soa</code> forms, an enumerated array, an enum type, or an integer or enum range.</p><pre><code class=language-odin>scale :: proc(values: []f32, k: f32) {
+	#unroll(4) for &amp;x in values {
+		x *= k
+	}
+}
+</code></pre><p><code>N</code> must be a constant of at least 1, and can be a polymorphic parameter (<code>$N</code>). <code>simd.NATIVE_SIMD_BIT_WIDTH</code> from <code>core:simd</code> gives the size of the target&rsquo;s vector registers in bits, for a count that matches them.</p><p>A third loop value, the lane, is the index modulo <code>N</code>. It is a read-only <code>int</code>. Copy <code>k</code> of every group has lane <code>k</code>. One accumulator per lane breaks the chain of additions into <code>N</code> independent chains, and LLVM can then combine the copies into vector instructions:</p><pre><code class=language-odin>sums: [4]f32
+#unroll(4) for x, _, lane in values {
+	sums[lane] += x
+}
+total := sums[0] + sums[1] + sums[2] + sums[3]
+</code></pre><p>The <code>tail</code> argument decides how the iterations left after the last group run:</p><div class=doc-table-scroll><table class=doc-table><thead><tr><th><code>tail=</code></th><th>Iterations left after the last group</th></tr></thead><tbody><tr><td><code>.Loop</code> (the default)</td><td>Run in a loop, one copy at a time.</td></tr><tr><td><code>.Unrolled</code></td><td>Run as up to <code>N-1</code> more copies, each checking first whether an iteration is left.</td></tr><tr><td><code>.None</code></td><td>Not allowed: the number of iterations must be a multiple of <code>N</code>. A constant count that isn&rsquo;t is a compile-time error. Otherwise the leftovers panic at run time, like a failed bounds check. With bounds checks off they are skipped.</td></tr></tbody></table></div><pre><code class=language-odin>#unroll(4, tail=.None) for x in values { // len(values) must be a multiple of 4
+	process(x)
+}
+</code></pre><p><code>#unroll(1)</code> keeps a loop as it is written: LLVM doesn&rsquo;t unroll it any further, though it may still vectorize it. It also applies to C-style loops, where a larger count is an error:</p><pre><code class=language-odin>#unroll(1) for i := 0; i &lt; n; i += 1 {
+	process(i)
+}
+</code></pre><p>An unrolled loop behaves the same as the plain loop. <code>&amp;x</code>, <code>break</code>, <code>continue</code>, labels, and <code>defer</code> work in every form, and the loop reads its source when the plain loop would. For example, a dynamic array that grows in the body is seen to grow.</p><pre><code class=language-odin>outer: for &amp;row in rows {
+	#unroll(4) for &amp;x in row {
+		if x &lt; 0 {
+			break outer
+		}
+		x *= 2
+	}
+}
+</code></pre><p>Strings, maps, bit sets, iterator procedures, and float ranges can&rsquo;t be unrolled with a count.</p><h3 id=if-statement><code>if</code> statement <a class="heading-anchor text-decoration-none" href=#if-statement aria-label="Link to this section">#</a></h3><p>Odin&rsquo;s <code>if</code> statements do not need to be surrounded by parentheses <code>( )</code> but braces <code>{ }</code> or <code>do</code> are required.</p><pre><code class=language-odin>if x &gt;= 0 {
+	fmt.println(&quot;x is positive&quot;)
+}
+</code></pre><p>Like <code>for</code>, the <code>if</code> statement can start with an initial statement to execute before the condition. Variables declared by the initial statement are only in the scope of that <code>if</code> statement.</p><pre><code class=language-odin>if x := foo(); x &lt; 0 {
+	fmt.println(&quot;x is negative&quot;)
+}
+</code></pre><p>Variables declared inside an <code>if</code> initial statement are also available to any of the <code>else</code> blocks:</p><pre><code class=language-odin>if x := foo(); x &lt; 0 {
+	fmt.println(&quot;x is negative&quot;)
+} else if x == 0 {
+	fmt.println(&quot;x is zero&quot;)
+} else {
+	fmt.println(&quot;x is positive&quot;)
+}
+</code></pre><h3 id=switch-statement><code>switch</code> statement <a class="heading-anchor text-decoration-none" href=#switch-statement aria-label="Link to this section">#</a></h3><p>A switch statement is another way to write a sequence of if-else statements. In Odin, the default case is denoted as a case without any expression.</p><pre><code class=language-odin>switch arch := ODIN_ARCH; arch {
+case .i386, .wasm32, .arm32:
+	fmt.println(&quot;32 bit&quot;)
+case .amd64, .wasm64p32, .arm64, .riscv64:
+	fmt.println(&quot;64 bit&quot;)
+case .Unknown:
+	fmt.println(&quot;Unknown architecture&quot;)
+}
+</code></pre><p>Odin&rsquo;s <code>switch</code> is like the one in C or C++, except that Odin only runs the selected case. This means that a <code>break</code> statement is not needed at the end of each case. Another important difference is that the case values need not be integers nor constants.</p><p>To achieve a C-like fall through into the next case block, the keyword <a href=#fallthrough-statement><code>fallthrough</code></a> can be used.</p><p>Switch cases are evaluated from top to bottom, stopping when a case succeeds. For example:</p><pre><code class=language-odin>switch i {
+case 0:
+case foo():
+}
+</code></pre><p><code>foo()</code> does not get called if <code>i==0</code>. If all the case values are constants, the compiler may optimize the switch statement into a jump table (like C).</p><p>A <code>switch</code> statement without a condition is the same as <code>switch true</code>. This can be used to write a clean and long if-else chain and have the ability to <a href=#fallthrough-statement><code>break</code></a> if needed</p><pre><code class=language-odin>switch {
+case x &lt; 0:
+	fmt.println(&quot;x is negative&quot;)
+case x == 0:
+	fmt.println(&quot;x is zero&quot;)
+case:
+	fmt.println(&quot;x is positive&quot;)
+}
+</code></pre><p>A <code>switch</code> statement can also use ranges like a range-based loop:</p><pre><code class=language-odin>switch c {
+case 'A'..='Z', 'a'..='z', '0'..='9':
+	fmt.println(&quot;c is alphanumeric&quot;)
+}
+
+switch x {
+case 0..&lt;10:
+	fmt.println(&quot;units&quot;)
+case 10..&lt;13:
+	fmt.println(&quot;pre-teens&quot;)
+case 13..&lt;20:
+	fmt.println(&quot;teens&quot;)
+case 20..&lt;30:
+	fmt.println(&quot;twenties&quot;)
+}
+</code></pre><h4 id=partial-switch><code>#partial switch</code> <a class="heading-anchor text-decoration-none" href=#partial-switch aria-label="Link to this section">#</a></h4><p>When switching on an <code>enum</code>, the compiler checks that every named member has an explicit case. This is useful if you add a member later, as the compiler will point out any switches you need to update.</p><pre><code class=language-odin>Light :: enum {
+	Red,
+	Yellow,
+	Green,
+}
+
+light_name :: proc(light: Light) -&gt; string {
+	switch light {
+	case .Red:    return &quot;red&quot;
+	case .Yellow: return &quot;yellow&quot;
+	case .Green:  return &quot;green&quot;
+	case:         return &quot;unknown&quot;
+	}
+}
+
+fmt.println(light_name(.Green))   // green
+fmt.println(light_name(Light(7))) // unknown
+</code></pre><p>Buy why do we need a default case if we have handled every member? <code>Light(7)</code> is a value of type <code>Light</code>, but none of the members have the value <code>7</code>. Without the default case, execution would continue past the <code>switch</code> and reach the end of <code>light_name</code> without returning a string. We could also put <code>return "unknown"</code> after the <code>switch</code> instead.</p><p>The default case matches any value that none of the other cases match. The compiler still checks that we have listed every member, so removing <code>case .Yellow</code> above would be a compile-time error.</p><p>If you only want to handle some of the members, use <code>#partial switch</code>:</p><pre><code class=language-odin>light := Light.Yellow
+#partial switch light {
+case .Red:   fmt.println(&quot;stop&quot;)
+case .Green: fmt.println(&quot;go&quot;)
+}
+</code></pre><p>This prints nothing. If we added a default case, it would also match <code>.Yellow</code>.</p><p>See the <a href=/docs/faq/#why-is-partial-switch-needed-when-there-is-a-catch-all-case>FAQ on why <code>#partial switch</code> is needed even with a catch-all <code>case:</code></a>.</p><p>You can also use <code>#partial</code> with a <a href=#type-switch-statement>type switch</a> on a <code>union</code>:</p><pre><code class=language-odin>Foo :: union {int, bool}
+f: Foo = 123
+switch _ in f {
+case int:  fmt.println(&quot;int&quot;)
+case bool: fmt.println(&quot;bool&quot;)
+case:
+}
+
+#partial switch _ in f {
+case bool: fmt.println(&quot;bool&quot;)
+}
+</code></pre><h3 id=defer-statement><code>defer</code> statement <a class="heading-anchor text-decoration-none" href=#defer-statement aria-label="Link to this section">#</a></h3><p>A defer statement defers the execution of a statement until the end of the scope it is in.</p><p>The following will print <code>4</code> then <code>234</code>:</p><pre><code class=language-odin>package main
+
+import &quot;core:fmt&quot;
+
+main :: proc() {
+	x := 123
+	defer fmt.println(x)
+	{
+		defer x = 4
+		x = 2
+	}
+	fmt.println(x)
+
+	x = 234
+}
+</code></pre><p>You can defer an entire block too:</p><pre><code class=language-odin>{
+	defer {
+		foo()
+		bar()
+	}
+	// This is equivalent to `defer { if cond { bar() } }` because the `if` is
+	// a statement in its own right.
+	defer if cond {
+		bar()
+	}
+}
+</code></pre><p>Defer statements are executed in the reverse order that they were declared:</p><pre><code class=language-odin>defer fmt.println(&quot;1&quot;)
+defer fmt.println(&quot;2&quot;)
+defer fmt.println(&quot;3&quot;)
+</code></pre><p>Will print <code>3</code>, <code>2</code>, and then <code>1</code>.</p><p>A real world use case for <code>defer</code> may be something like the following:</p><pre><code class=language-odin>f, err := os.open(&quot;my_file.txt&quot;)
+if err != nil {
+	// handle error
+}
+defer os.close(f)
+// rest of code
+</code></pre><p>In this case, it acts akin to an explicit C++ destructor however, the error handling is basic control flow.</p><p>It&rsquo;s important to note that <code>defer</code> cannot be used to change a procedure&rsquo;s named return values, as it runs after exit when the values have already been returned.</p><pre><code class=language-odin>foo :: proc() -&gt; (n: int) {
+	defer {
+		n = 456 // This won't affect `n`
+	}
+	n = 123
+	return
+}
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>The <code>defer</code> construct in Odin differs from Go&rsquo;s <code>defer</code>, which is function-exit and relies on a closure stack system.</p></div><h3 id=when-statement><code>when</code> statement <a class="heading-anchor text-decoration-none" href=#when-statement aria-label="Link to this section">#</a></h3><p>The <code>when</code> statement is almost identical to the <code>if</code> statement but with some differences:</p><ul><li>Each condition must be a constant expression as a <code>when</code> statement is evaluated at compile time.</li><li>The statements within a branch do not create a new scope</li><li>The compiler checks the semantics and code <strong>only</strong> for statements that belong to the first condition that is <code>true</code></li><li>An initial statement is not allowed in a <code>when</code> statement</li><li><code>when</code> statements are allowed at file scope</li></ul><p>Example:</p><pre><code class=language-odin>when ODIN_ARCH == .i386 {
+	fmt.println(&quot;32 bit&quot;)
+} else when ODIN_ARCH == .amd64 {
+	fmt.println(&quot;64 bit&quot;)
+} else {
+	fmt.println(&quot;Unsupported architecture&quot;)
+}
+</code></pre><p>The <code>when</code> statement is very useful for writing platform specific code. This is akin to the <code>#if</code> construct in C&rsquo;s preprocessor. However, in Odin, it is type checked.</p><p>See the <a href=#when-statements>Conditional compilation section</a> for examples of built-in constants you can use with <code>when</code> statements.</p><h3 id=branch-statements>Branch statements <a class="heading-anchor text-decoration-none" href=#branch-statements aria-label="Link to this section">#</a></h3><h4 id=break-statement><code>break</code> statement <a class="heading-anchor text-decoration-none" href=#break-statement aria-label="Link to this section">#</a></h4><p>A for loop, conditional, or a switch statement can be left prematurely with a <code>break</code> statement. It leaves the innermost construct, unless a label of a construct is given:</p><pre><code class=language-odin>for cond {
+	switch {
+	case:
+		if cond {
+			break // break out of the `switch` statement
+		}
+	}
+
+	break // break out of the `for` statement
+}
+
+loop: for cond1 {
+	for cond2 {
+		break loop // leaves both loops
+	}
+}
+
+outer: if cond {
+	ok := check_something()
+	if !ok {
+		break outer // label names are required with conditionals
+	}
+}
+
+exit: {
+	if true {
+		break exit // works with labeled blocks too
+	}
+	fmt.println(&quot;This line will never print.&quot;)
+}
+</code></pre><h4 id=continue-statement><code>continue</code> statement <a class="heading-anchor text-decoration-none" href=#continue-statement aria-label="Link to this section">#</a></h4><p>As in many programming languages, a <code>continue</code> statement starts the next iteration of a loop prematurely:</p><pre><code class=language-odin>for cond {
+	if get_foo() {
+		continue
+	}
+	fmt.println(&quot;Hellope&quot;)
+}
+</code></pre><h4 id=fallthrough-statement><code>fallthrough</code> statement <a class="heading-anchor text-decoration-none" href=#fallthrough-statement aria-label="Link to this section">#</a></h4><p>Odin&rsquo;s <code>switch</code> is like the one in C or C++, except that Odin only runs the selected case. This means that a <code>break</code> statement is not needed at the end of each case. Another important difference is that the case values need not be integers nor constants.</p><p><code>fallthrough</code> can be used to explicitly fall through into the next case block:</p><pre><code class=language-odin>switch i {
+case 0:
+	foo()
+	fallthrough
+case 1:
+	bar()
+}
+</code></pre><h2 id=procedures>Procedures <a class="heading-anchor text-decoration-none" href=#procedures aria-label="Link to this section">#</a></h2><p>In Odin, a procedure is something that can do work, which some languages call <em>functions</em> or <em>methods</em>. A procedure literal in Odin is defined with the <code>proc</code> keyword:</p><pre><code class=language-odin>fibonacci :: proc(n: int) -&gt; int {
+	switch {
+	case n &lt; 1:
+		return 0
+	case n == 1:
+		return 1
+	}
+	return fibonacci(n-1) + fibonacci(n-2)
+}
+
+fmt.println(fibonacci(3)) // 2
+</code></pre><p>For more information regarding value declarations in general, please see the <a href=/docs/faq>Odin FAQ</a>.</p><h3 id=parameters>Parameters <a class="heading-anchor text-decoration-none" href=#parameters aria-label="Link to this section">#</a></h3><p>Procedures can take zero or many parameters. The following example is a basic procedure that multiplies two integers together:</p><pre><code class=language-odin>multiply :: proc(x: int, y: int) -&gt; int {
+	return x * y
+}
+fmt.println(multiply(137, 432))
+</code></pre><p>When two or more consecutive parameters share a type, you can omit the other types from previous names, like with variable declarations. In this example: <code>x: int, y: int</code> can be shortened to <code>x, y: int</code>, for example:</p><pre><code class=language-odin>multiply :: proc(x, y: int) -&gt; int {
+	return x * y
+}
+fmt.println(multiply(137, 432))
+</code></pre><p>By default, Odin procedures use the <code>"odin"</code> calling convention. This calling convention is the same as C, however it differs in a couple of ways:</p><ul><li>It promotes values to a pointer if that&rsquo;s more efficient on the target system, and</li><li>It includes a pointer to the current context as an implicit additional argument.</li></ul><p>The promotion is enabled by the fact that all parameters are immutable in Odin, and its rules are consistent for a given type and platform and can be relied on since they are part of the calling convention.</p><p>Passing a pointer value makes a copy of the pointer, not the data it points to. Slices, dynamic arrays, and maps have no special considerations here; they are normal structures with pointer fields, and are passed as such. Their elements will not be copied.</p><h4 id=shadowing-parameters>Shadowing parameters <a class="heading-anchor text-decoration-none" href=#shadowing-parameters aria-label="Link to this section">#</a></h4><p>To mutate the procedure parameter (like in C), an explicit copy is required. This can be done through shadowing the variable declaration:</p><pre><code class=language-odin>foo :: proc(x: int) {
+	x := x // explicit mutation
+	for x &gt; 0 {
+		fmt.println(x)
+		x -= 1
+	}
+}
+</code></pre><h4 id=variadic-parameters>Variadic parameters <a class="heading-anchor text-decoration-none" href=#variadic-parameters aria-label="Link to this section">#</a></h4><p>Procedures can be variadic, taking a varying number of arguments:</p><pre><code class=language-odin>sum :: proc(nums: ..int) -&gt; (result: int) {
+	for n in nums {
+		result += n
+	}
+	return
+}
+fmt.println(sum())              // 0
+fmt.println(sum(1, 2))          // 3
+fmt.println(sum(1, 2, 3, 4, 5)) // 15
+
+odds := []int{1, 3, 5}
+fmt.println(sum(..odds))        // 9, passing a slice as varargs
+</code></pre><h3 id=multiple-results>Multiple results <a class="heading-anchor text-decoration-none" href=#multiple-results aria-label="Link to this section">#</a></h3><p>A procedure in Odin can return any number of results. For example:</p><pre><code class=language-odin>swap :: proc(x, y: int) -&gt; (int, int) {
+	return y, x
+}
+a, b := swap(1, 2)
+fmt.println(a, b) // 2 1
+</code></pre><p>A call that returns multiple values can be passed directly as multiple arguments to another procedure, including into a variadic parameter, or used as multiple elements of a <a href=#struct-literals>compound literal</a>:</p><pre><code class=language-odin>sum :: proc(nums: ..int) -&gt; (result: int) {
+	for n in nums {
+		result += n
+	}
+	return
+}
+fmt.println(sum(swap(1, 2)))    // 3
+fmt.println(sum(swap(1, 2), 3)) // 6
+
+Pair :: struct {x, y: int}
+p := Pair{swap(1, 2)}            // Pair{x = 2, y = 1}
+xs := []int{swap(1, 2), 3}       // [2, 1, 3]
+</code></pre><h3 id=named-results>Named results <a class="heading-anchor text-decoration-none" href=#named-results aria-label="Link to this section">#</a></h3><p>Return values in Odin may be named. If so, they are treated as variables defined at the top of the procedure, like input parameters. A <code>return</code> statement without arguments returns the named return value (or values). &ldquo;Naked&rdquo; return statements should only be used in short procedures as it reduces clarity when reading.</p><pre><code class=language-odin>do_math :: proc(input: int) -&gt; (x, y: int) {
+	x = 2*input + 1
+	y = 3*input / 5
+	return x, y
+}
+do_math_with_naked_return :: proc(input: int) -&gt; (x, y: int) {
+	x = 2*input + 1
+	y = 3*input / 5
+	return // A &quot;naked&quot; return statement, as no values are explicitly specified.
+}
+</code></pre><p>Assigning <a href=#default-values>default values</a> to named results is also possible:</p><pre><code class=language-odin>conditionally_blue :: proc(red: bool) -&gt; (color := &quot;blue&quot;) {
+	if red {
+		return &quot;red&quot;
+	}
+	return
+}
+</code></pre><h3 id=named-arguments>Named arguments <a class="heading-anchor text-decoration-none" href=#named-arguments aria-label="Link to this section">#</a></h3><p>When calling a procedure, it is not clear in which order parameters might appear. Therefore, the arguments can be named, like a struct literal, to make it clear which argument a parameter is for:</p><pre><code class=language-odin>create_window :: proc(title: string, x, y: int, width, height: int, monitor: ^Monitor) -&gt; (^Window, Window_Error) {...}
+
+window, err := create_window(title=&quot;Hellope Title&quot;, monitor=nil, width=854, height=480, x=0, y=0)
+</code></pre><p>Named and positional arguments can be mixed. This is often useful when a procedure has a lot of arguments <em>or</em> you want to customize <a href=#default-values>default values</a>.</p><p><em><strong>Positional</strong></em> arguments are not allowed after <em><strong>named</strong></em> arguments.</p><pre><code class=language-odin>foo :: proc(value: int, name: string, x: bool, y: f32, z := 0) { }
+foo(134, &quot;hellope&quot;, x=true, y=4.5)
+</code></pre><h3 id=default-values>Default values <a class="heading-anchor text-decoration-none" href=#default-values aria-label="Link to this section">#</a></h3><p>The <code>create_window</code> procedure may be easier to use if default values are provided, which will be used if they are not specified:</p><pre><code class=language-odin>create_window :: proc(title: string, x := 0, y := 0, width := 854, height := 480, monitor: ^Monitor = nil) -&gt; (^Window, Window_Error) {...}
+
+window1, err1 := create_window(&quot;Title1&quot;)
+window2, err2 := create_window(title=&quot;Title1&quot;, width=640, height=360)
+</code></pre><p>Default values are assigned at the start of the procedure call and can be <a href=#shadowing-parameters>overwritten</a>. They may also be assigned to <a href=#named-results>named results</a>.</p><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>These default values must be compile time known values, such as a constant value or <code>nil</code> (if the type supports it).</p></div><h3 id=explicit-procedure-overloading>Explicit procedure overloading <a class="heading-anchor text-decoration-none" href=#explicit-procedure-overloading aria-label="Link to this section">#</a></h3><p>Unlike other languages, Odin provides the ability to explicitly overload procedures using procedure groups:</p><pre><code class=language-odin>bool_to_string :: proc(b: bool) -&gt; string {...}
+int_to_string  :: proc(i: int)  -&gt; string {...}
+
+to_string :: proc{
+	bool_to_string,
+	int_to_string,
+}
+</code></pre><h4 id=rationale-behind-explicit-overloading>Rationale behind explicit overloading <a class="heading-anchor text-decoration-none" href=#rationale-behind-explicit-overloading aria-label="Link to this section">#</a></h4><p>The design goals of Odin were explicitness and simplicity. Implicit procedure overloading complicates the scoping system. In C++, you cannot nest procedures within procedures, so all procedure look-ups are done at the global scope. In Odin, procedures can be nested within procedures and, as a result, determining which procedure should be used, in the case of implicit overloading, is complex.</p><p>Explicit overloading has many advantages:</p><ul><li>Explicitness of what is overloaded</li><li>Able to refer to the specific procedure if needed</li><li>Clear which scope the entity name belongs to</li><li>Ability to specialize parametric polymorphic procedures if necessary, which have the same parameter but different bounds (see <a href=#where-clauses><code>where</code> clauses</a>)</li></ul><pre><code class=language-odin>foo :: proc{
+	foo_bar,
+	foo_baz,
+	foo_baz2,
+	another_thing_entirely,
+}
+</code></pre><h2 id=basic-types>Basic types <a class="heading-anchor text-decoration-none" href=#basic-types aria-label="Link to this section">#</a></h2><p>Odin&rsquo;s basic types are:</p><pre><code class=language-odin>bool b8 b16 b32 b64 // booleans
+
+// integers
+int  i8 i16 i32 i64 i128
+uint u8 u16 u32 u64 u128 uintptr
+
+// endian specific integers
+i16le i32le i64le i128le u16le u32le u64le u128le // little endian
+i16be i32be i64be i128be u16be u32be u64be u128be // big endian
+
+f16 f32 f64 // floating point numbers
+
+// endian specific floating point numbers
+f16le f32le f64le // little endian
+f16be f32be f64be // big endian
+
+complex32 complex64 complex128 // complex numbers
+
+quaternion64 quaternion128 quaternion256 // quaternion numbers
+
+rune // signed 32 bit integer
+	 // represents a Unicode code point
+	 // is a distinct type to `i32`
+
+// strings
+string   cstring   // UTF-8 based strings
+string16 cstring16 // UTF-16 based strings
+
+// raw pointer type
+rawptr
+
+// runtime type information specific type
+typeid
+any
+</code></pre><p><code>byte</code> is an alias for <code>u8</code>.</p><p>The <code>uintptr</code> type is pointer sized, and the <code>int</code>, <code>uint</code> types are the &ldquo;natural&rdquo; register size, which is guaranteed to greater than or equal to the size of a pointer (i.e. <code>size_of(uint) >= size_of(uintptr)</code>). When you need an integer value, you should default to using <code>int</code> unless you have a specific reason to use a sized or unsigned integer type</p><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>The Odin <code>string</code> type stores the pointer to the data and the length of the string. <code>cstring</code> is used to interface with foreign libraries written in/for C that use zero-terminated strings. <a href=#string16-and-cstring16-types><code>string16</code> and <code>cstring16</code></a> are their UTF-16 equivalents.</p></div><h3 id=zero-values>Zero values <a class="heading-anchor text-decoration-none" href=#zero-values aria-label="Link to this section">#</a></h3><p>Variables declared without an explicit initial value are given their <em>zero</em> value.</p><p>The zero value is:</p><ul><li><code>0</code> for numeric and rune types</li><li><code>false</code> for boolean types</li><li><code>""</code> (the empty string) for strings</li><li><code>nil</code> for pointer, typeid, and any types.</li></ul><p>The expression <code>{}</code> can be used as the zero value of any type. This is not recommended when a type has a specific zero value shown above, as that is clearer; please prefer that.</p><h3 id=type-conversion>Type conversion <a class="heading-anchor text-decoration-none" href=#type-conversion aria-label="Link to this section">#</a></h3><p>The expression <code>T(v)</code> converts the value <code>v</code> to the type <code>T</code>.</p><pre><code class=language-odin>i: int = 123
+f: f64 = f64(i)
+u: u32 = u32(f)
+</code></pre><p>or with type inference:</p><pre><code class=language-odin>i := 123
+f := f64(i)
+u := u32(f)
+</code></pre><p>Unlike C, assignments between values of a different type require an explicit conversion.</p><h4 id=cast-operator>Cast operator <a class="heading-anchor text-decoration-none" href=#cast-operator aria-label="Link to this section">#</a></h4><p>The <code>cast</code> operator can also be used to do the same thing:</p><pre><code class=language-odin>i := 123
+f := cast(f64)i
+u := cast(u32)f
+</code></pre><p>This is useful in some contexts but has the same semantic meaning.</p><p>Conversions also apply element-wise to fixed length arrays, see <a href=#array-casts>array casts</a>.</p><h4 id=transmute-operator>Transmute operator <a class="heading-anchor text-decoration-none" href=#transmute-operator aria-label="Link to this section">#</a></h4><p>The <code>transmute</code> operator is a bit cast conversion between two types of the same size:</p><pre><code class=language-odin>f := f32(123)
+u := transmute(u32)f
+</code></pre><p>This is akin to doing the following pointer cast manipulations:</p><pre><code class=language-odin>f := f32(123)
+u := (^u32)(&amp;f)^
+</code></pre><p>However, <code>transmute</code> does not require taking the address of the value in question, which may not be possible for many expressions.</p><h3 id=untyped-types>Untyped types <a class="heading-anchor text-decoration-none" href=#untyped-types aria-label="Link to this section">#</a></h3><p>In the Odin type system, certain expressions will have an &ldquo;untyped&rdquo; type. An untyped type can implicitly convert to a &ldquo;typed&rdquo; type.</p><pre><code class=language-odin>I :: 42        // untyped integer, will implicitly convert to any numeric type (int, u32, f64, quaternion128 etc)
+F :: 1.37      // untyped float,  will implicitly convert to any numeric type that can support fractional parts (f64, quaternion128 etc)
+S :: &quot;Hellope&quot; // untyped string,  will implicitly convert to string and cstring
+B :: true      // untyped boolean, will implicitly convert to bool, b8, b16, etc.
+</code></pre><p>(The more formal name for these &ldquo;untyped&rdquo; types is <a href=https://en.wikipedia.org/wiki/Existential_type>existential</a> or <a href=https://en.wikipedia.org/wiki/Abstract_type>abstract</a> types.)</p><h3 id=auto-cast-operation>Auto cast operation <a class="heading-anchor text-decoration-none" href=#auto-cast-operation aria-label="Link to this section">#</a></h3><p>The <code>auto_cast</code> operator automatically casts an expression to the destination&rsquo;s type if possible:</p><pre><code class=language-odin>x: f32 = 123
+y: int = auto_cast x
+</code></pre><p><strong>Note:</strong> This operation is only recommended to be used for prototyping and quick tests. Please do not abuse it.</p><h3 id=built-in-constants-values-and-procedures>Built-in constants, values, and procedures <a class="heading-anchor text-decoration-none" href=#built-in-constants-values-and-procedures aria-label="Link to this section">#</a></h3><p>There are a few built-in constants and values in Odin which have different uses:</p><pre><code class=language-odin>false // untyped boolean constant equivalent to the expression 0!=0
+true  // untyped boolean constant equivalent to the expression 0==0
+nil   // untyped nil value used for certain values
+---   // untyped undefined value used to explicitly not initialize a variable
+</code></pre><p><code>---</code> is useful if you want to explicitly not initialize a variable with any default value:</p><pre><code class=language-odin>x: int // initialized with its zero value
+y: int = --- // uses uninitialized memory
+</code></pre><p>This is the default behaviour in C, whilst the default behaviour in Odin is to zero the memory.</p><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p><code>---</code> is not a contract in that all memory is uninitialized, but that it may be. For example, as a side-effect of an implementation detail, padding in a struct must be zeroed to permit trivial bitwise memory comparison.</p></div><h4 id=built-in-procedures>Built-in procedures <a class="heading-anchor text-decoration-none" href=#built-in-procedures aria-label="Link to this section">#</a></h4><p>For the full list of builtin-procedures, see the documentation for <a href=https://pkg.odin-lang.org/base/builtin/>package builtin</a>.</p><p>There are two kinds of built-in procedures in Odin:</p><ul><li>Compiler defined</li><li>Core library defined</li></ul><p>The compiler defined built-in procedures include:</p><div class=doc-table-scroll><table class=doc-table><thead><tr><th>Procedure</th><th>Description</th></tr></thead><tbody><tr><td><code>len(x)</code></td><td>The length of a string, array, slice, dynamic array, map, etc.</td></tr><tr><td><code>cap(x)</code></td><td>The capacity of an array, slice, dynamic array, map, etc.</td></tr><tr><td><code>size_of(T)</code></td><td>The size of a type in bytes</td></tr><tr><td><code>align_of(T)</code></td><td>The alignment of a type in bytes</td></tr><tr><td><code>offset_of(T, field)</code></td><td>The byte offset of a field within a struct</td></tr><tr><td><code>offset_of(x.field)</code></td><td>The byte offset of a field within a struct, from a value</td></tr><tr><td><code>offset_of_by_string(T, "field")</code></td><td>The byte offset of a field within a struct, by name</td></tr><tr><td><code>type_of(x)</code></td><td>The type of an expression</td></tr><tr><td><code>typeid_of(T)</code></td><td>The <a href=#typeid-type><code>typeid</code></a> of a type</td></tr><tr><td><code>type_info_of(T)</code></td><td>The runtime type information of a type</td></tr><tr><td><code>min(a, b, ...)</code></td><td>The minimum of the values</td></tr><tr><td><code>max(a, b, ...)</code></td><td>The maximum of the values</td></tr><tr><td><code>min(T)</code>, <code>max(T)</code></td><td>The smallest or largest value of a type, e.g. <code>min(i8)</code>, <code>max(My_Enum)</code></td></tr><tr><td><code>clamp(x, lo, hi)</code></td><td>Clamps a value between two bounds</td></tr><tr><td><code>abs(x)</code></td><td>The absolute value</td></tr><tr><td><code>swizzle(x, indices...)</code></td><td>See <a href=#swizzle-operations>swizzle operations</a></td></tr><tr><td><code>complex</code>, <code>quaternion</code></td><td>See <a href=#complex-numbers-and-quaternions>complex numbers and quaternions</a></td></tr><tr><td><code>real</code>, <code>imag</code>, <code>jmag</code>, <code>kmag</code></td><td>See <a href=#complex-numbers-and-quaternions>complex numbers and quaternions</a></td></tr><tr><td><code>conj</code></td><td>See <a href=#complex-numbers-and-quaternions>complex numbers and quaternions</a></td></tr><tr><td><code>expand_values(x)</code></td><td>See <a href=#expand_values-and-compress_values><code>expand_values</code></a></td></tr><tr><td><code>compress_values(...)</code></td><td>See <a href=#expand_values-and-compress_values><code>compress_values</code></a></td></tr><tr><td><code>soa_zip</code>, <code>soa_unzip</code></td><td>See <a href=#soa_zip-and-soa_unzip><code>soa_zip</code> and <code>soa_unzip</code></a></td></tr><tr><td><code>raw_data(x)</code></td><td>See <a href=#raw_data-procedure><code>raw_data</code></a></td></tr><tr><td><code>unreachable()</code></td><td>Marks a point in the code which can never be reached</td></tr></tbody></table></div><p>The core library defined built-in procedures live in <a href=https://pkg.odin-lang.org/base/builtin/><code>base:runtime</code></a> and include the memory and container procedures such as <code>new</code>, <code>make</code>, <code>delete</code>, <code>append</code>, <code>pop</code>, <code>clear</code>, <code>resize</code>, etc. (see <a href=#allocators>allocators</a> and <a href=#dynamic-arrays>dynamic arrays</a>).</p><h4 id=expand_values-and-compress_values><code>expand_values</code> and <code>compress_values</code> <a class="heading-anchor text-decoration-none" href=#expand_values-and-compress_values aria-label="Link to this section">#</a></h4><p><code>expand_values</code> takes a struct or array value and expands it into multiple values, in field or element order. The prefix <code>**</code> operator is shorthand for <code>expand_values</code>:</p><pre><code class=language-odin>Vector3 :: struct {x, y, z: f32}
+v := Vector3{1, 4, 9}
+
+x, y, z := expand_values(v)
+x, y, z  = **v // equivalent
+
+// using `sum` from the multiple results section
+arr := [3]int{7, 8, 9}
+fmt.println(sum(**arr)) // equivalent to `sum(arr[0], arr[1], arr[2])`
+</code></pre><p><code>compress_values</code> does the opposite: it packs multiple values (including the results of multi-valued calls) into a single struct or array value. If there is a type hint, that type is used. Otherwise, if all the values share the same type, the result is a fixed length array, else it is an anonymous struct:</p><pre><code class=language-odin>v: Vector3 = compress_values(1, 4, 9)   // Vector3{1, 4, 9}
+a := compress_values(1, 2, 3)           // [3]int{1, 2, 3}
+s := compress_values(1, &quot;hi&quot;, true)     // struct{v0: int, v1: string, v2: bool}{1, &quot;hi&quot;, true}
+</code></pre><h4 id=intrinsics>Intrinsics <a class="heading-anchor text-decoration-none" href=#intrinsics aria-label="Link to this section">#</a></h4><p>Lower level compiler-specific procedures and types are available in the <a href=https://pkg.odin-lang.org/base/intrinsics/><code>base:intrinsics</code></a> package. They are documented in the <a href=https://pkg.odin-lang.org/base/intrinsics/>package intrinsics</a> documentation, and include:</p><ul><li>Type introspection for use in <a href=#where-clauses><code>where</code> clauses</a> and <code>when</code> statements<ul><li>e.g. <code>type_is_integer(T)</code>, <code>type_elem_type(T)</code>, <code>type_has_field(T, "name")</code>, <code>type_field_bit_offset(T, "name")</code>, <code>type_canonical_name(T)</code></li></ul></li><li>Bit operations<ul><li>e.g. <code>count_ones</code>, <code>count_leading_zeros</code>, <code>reverse_bits</code>, <code>byte_swap</code></li></ul></li><li>Checked and saturating arithmetic<ul><li>e.g. <code>overflow_add</code>, <code>saturating_add</code></li></ul></li><li>Memory operations<ul><li>e.g. <code>mem_copy</code>, <code>mem_zero</code>, <code>volatile_load</code>, <code>unaligned_store</code>, <code>non_temporal_store</code>, <code>prefetch_read_data</code></li></ul></li><li>Atomic operations<ul><li>e.g. <code>atomic_load_explicit</code>, <code>atomic_compare_exchange_strong</code>, <code>atomic_thread_fence</code> (<a href=https://pkg.odin-lang.org/core/sync><code>core:sync</code></a> provides friendlier wrappers)</li></ul></li><li><a href=#simd-vector-types>SIMD</a> operations<ul><li>e.g. <code>simd_add</code>, <code>simd_shuffle</code>, <code>simd_reduce_add_ordered</code> (<a href=https://pkg.odin-lang.org/core/simd><code>core:simd</code></a> provides friendlier wrappers)</li></ul></li><li>Branch hints and miscellaneous procedures<ul><li>e.g. <code>expect</code>, <code>likely</code>, <code>unlikely</code>, <code>trap</code>, <code>debug_trap</code>, <code>cpu_relax</code>, <code>read_cycle_counter</code>, <code>alloca</code></li></ul></li><li>C variadic procedures support<ul><li><code>c_va_start</code>, <code>c_va_arg</code>, <code>c_va_end</code>, <code>c_va_copy</code> (see <a href=#implementing-c-variadic-procedures>Implementing C variadic procedures</a>)</li></ul></li></ul><pre><code class=language-odin>import &quot;base:intrinsics&quot;
+
+Foo :: bit_field u16 {
+	x: i32 | 3,
+	y: u16 | 5,
+}
+#assert(intrinsics.type_field_bit_offset(Foo, &quot;y&quot;) == 3)
+#assert(intrinsics.type_field_bit_size(Foo, &quot;y&quot;)   == 5)
+
+n := intrinsics.count_ones(u32(0b1011)) // 3
+</code></pre><h3 id=string-type><code>string</code> type <a class="heading-anchor text-decoration-none" href=#string-type aria-label="Link to this section">#</a></h3><p>As previously mentioned the odin <code>string</code> type is just a <code>rawptr</code> + <code>len</code>.</p><p>The <code>core:strings</code> library was created to help dealing with string cloning, conversion of <code>string</code>&lt;-><code>cstring</code> and other calls you find in standard libraries.</p><p>All procedures are <a href=https://pkg.odin-lang.org/core/strings/>documented</a> and can be easily understood with code examples.</p><h4 id=string-iteration><code>string</code> iteration <a class="heading-anchor text-decoration-none" href=#string-iteration aria-label="Link to this section">#</a></h4><p>Iterating a <code>string</code> can be done in two ways - by runes or by bytes.</p><pre><code class=language-odin>// by runes
+x := &quot;ABC&quot;
+for codepoint, index in x {
+	fmt.println(index, codepoint)
+	// 0 A
+	// 1 B
+	// 2 C
+}
+
+// by bytes - string length is in bytes
+for index in 0..&lt;len(x) {
+	fmt.println(index, x[index])
+	// 0 65
+	// 1 66
+	// 2 67
+}
+</code></pre><p>Iteration through runes is preferred since Odin strings are UTF-8 encoded. Core library procedures which work with individual bytes rather than runes are usually suffixed with <code>_byte</code>, e.g. <code>strings.index_byte</code> vs <code>strings.index_rune</code>.</p><h4 id=string-format-printing><code>string</code> format printing <a class="heading-anchor text-decoration-none" href=#string-format-printing aria-label="Link to this section">#</a></h4><p>The <code>core:fmt</code> library supports printing strings from byte arrays in structs, when additional tag information is supplied.</p><pre><code class=language-odin>Foo :: struct {
+	a: [L]u8 `fmt:&quot;s&quot;`, // whole buffer is a string
+	b: [N]u8 `fmt:&quot;s,0&quot;`, // 0 terminated string
+	c: [M]u8 `fmt:&quot;q,n&quot;`, // string with length determined by n, and use %q rather than %s
+	n: int `fmt:&quot;-&quot;`, // ignore this from formatting
+}
+</code></pre><h3 id=cstring-type><code>cstring</code> type <a class="heading-anchor text-decoration-none" href=#cstring-type aria-label="Link to this section">#</a></h3><p>The <code>cstring</code> type is a c-style string value, which is zero-terminated. It is equivalent to <code>char const *</code> in C. Its primary purpose is for easy interfacing with C. Please see the <a href=#foreign-system>foreign system</a> for more information.</p><p>A <code>cstring</code> is easily convertible to an Odin <code>string</code>. However, to convert a <code>string</code> to a <code>cstring</code>, it requires allocations if the value is not constant.</p><pre><code class=language-odin>str:  string  = &quot;Hellope&quot;
+cstr: cstring = &quot;Hellope&quot; // constant literal
+cstr2 := string(cstr)     // O(n) conversion as it requires search from the zero-terminator
+nstr  := len(str)  // O(1)
+ncstr := len(cstr) // O(n)
+</code></pre><h3 id=string16-and-cstring16-types><code>string16</code> and <code>cstring16</code> types <a class="heading-anchor text-decoration-none" href=#string16-and-cstring16-types aria-label="Link to this section">#</a></h3><p><code>string16</code> and <code>cstring16</code> are the UTF-16 counterparts of <code>string</code> and <code>cstring</code>. They are primarily useful for interfacing with APIs which use UTF-16 strings, such as the Windows API (where <code>cstring16</code> is equivalent to <code>wchar_t const *</code>).</p><ul><li><code>string16</code> stores a pointer to the <code>u16</code> data and its length. <code>len</code> returns the number of <code>u16</code> code units, not the number of characters.</li><li><code>cstring16</code> is a zero-terminated UTF-16 string.</li></ul><p>A constant string literal implicitly converts to either type, being encoded as UTF-16 at compile time:</p><pre><code class=language-odin>s: string16  = &quot;Hellope&quot;
+c: cstring16 = &quot;Hellope&quot;
+assert(len(s) == 7)
+
+for r, i in s { // iterating a `string16` decodes the UTF-16 into runes
+	fmt.println(i, r)
+}
+
+emoji: string16 = &quot;😀&quot;
+assert(len(emoji) == 2) // encoded as a surrogate pair
+</code></pre><p>Like their UTF-8 equivalents, they can be converted to and from related types without allocation:</p><div class=doc-table-scroll><table class=doc-table><thead><tr><th>From</th><th>To</th><th>Code</th></tr></thead><tbody><tr><td><code>cstring16</code></td><td><code>string16</code></td><td><code>string16(c)</code></td></tr><tr><td><code>string16</code></td><td><code>[]u16</code></td><td><code>transmute([]u16)s</code></td></tr><tr><td><code>[]u16</code></td><td><code>string16</code></td><td><code>string16(x)</code></td></tr><tr><td><code>cstring16</code></td><td><code>[^]u16</code></td><td><code>([^]u16)(c)</code></td></tr><tr><td><code>[^]u16</code></td><td><code>cstring16</code></td><td><code>cstring16(p)</code></td></tr></tbody></table></div><p>Converting between UTF-8 and UTF-16 strings at runtime requires an explicit conversion, e.g. with the procedures in <code>core:unicode/utf16</code> or <code>core:sys/windows</code> (<code>utf8_to_wstring</code>, <code>wstring_to_utf8</code>).</p><h3 id=string-type-conversions><code>string</code> type conversions <a class="heading-anchor text-decoration-none" href=#string-type-conversions aria-label="Link to this section">#</a></h3><p>Here is a short list of possible type conversions - including whether they <em>copy</em> or <em>alias</em>. This is important to understand since <em><strong>Odin</strong></em> gives you the possibility to keep <em>allocations</em> to a low degree.</p><p>If some cases are missing please let us know.</p><p>Legend:</p><ul><li><em><strong>copy</strong></em> = get a freshly allocated copy of the &lsquo;from&rsquo; data</li><li><em><strong>alias</strong></em> = reuse the &lsquo;from&rsquo; data, without allocation</li><li><em><strong>stream</strong></em> = get individual values from the string, without allocation</li><li><em><strong>st</strong></em> = the input string</li></ul><h4 id=from-string-to-x>From <code>string</code> to X <a class="heading-anchor text-decoration-none" href=#from-string-to-x aria-label="Link to this section">#</a></h4><div class=doc-table-scroll><table class=doc-table><thead><tr><th>To</th><th>Action</th><th>Code</th></tr></thead><tbody><tr><td><code>[]u8</code></td><td>alias</td><td><code>transmute([]u8)st</code></td></tr><tr><td><code>string</code></td><td>copy</td><td><code>strings.clone(st)</code></td></tr><tr><td><code>cstring</code></td><td>copy</td><td><code>strings.clone_to_cstring(st)</code></td></tr><tr><td><code>cstring</code></td><td>alias</td><td><code>strings.unsafe_string_to_cstring(st)</code></td></tr><tr><td><code>[]rune</code></td><td>stream</td><td><code>for rune in st { ... }</code></td></tr><tr><td><code>[]rune</code></td><td>copy</td><td><code>utf8.string_to_runes(st)</code></td></tr><tr><td><code>[^]u8</code></td><td>alias</td><td><code>raw_data(st)</code></td></tr></tbody></table></div><h4 id=from-cstring-to-x>From <code>cstring</code> to X <a class="heading-anchor text-decoration-none" href=#from-cstring-to-x aria-label="Link to this section">#</a></h4><div class=doc-table-scroll><table class=doc-table><thead><tr><th>To</th><th>Action</th><th>Code</th></tr></thead><tbody><tr><td><code>string</code></td><td>alias</td><td><code>string(st)</code></td></tr><tr><td><code>[^]u8</code></td><td>alias</td><td><code>transmute([^]u8)st</code></td></tr></tbody></table></div><h4 id=from-a-string-literal-to-x>From a <em><strong>string literal</strong></em> to X <a class="heading-anchor text-decoration-none" href=#from-a-string-literal-to-x aria-label="Link to this section">#</a></h4><div class=doc-table-scroll><table class=doc-table><thead><tr><th>To</th><th>Action</th><th>Code</th></tr></thead><tbody><tr><td><code>string</code></td><td>alias</td><td><code>string(st)</code> or <code>newstr: string = st</code></td></tr><tr><td><code>cstring</code></td><td>alias</td><td><code>cstring(st)</code> or <code>newstr: cstring = st</code></td></tr></tbody></table></div><h4 id=from-u8-to-x>From <code>[]u8</code> to X <a class="heading-anchor text-decoration-none" href=#from-u8-to-x aria-label="Link to this section">#</a></h4><div class=doc-table-scroll><table class=doc-table><thead><tr><th>To</th><th>Action</th><th>Code</th></tr></thead><tbody><tr><td><code>string</code></td><td>alias</td><td><code>transmute(string)st</code></td></tr><tr><td><code>string</code></td><td>alias</td><td><code>string(st)</code> unless a slice literal</td></tr><tr><td><code>[^]u8</code></td><td>alias</td><td><code>raw_data(st)</code></td></tr></tbody></table></div><h4 id=from-rune-to-string>From <code>[]rune</code> to <code>string</code> <a class="heading-anchor text-decoration-none" href=#from-rune-to-string aria-label="Link to this section">#</a></h4><div class=doc-table-scroll><table class=doc-table><thead><tr><th>Action</th><th>Code</th></tr></thead><tbody><tr><td>copy</td><td><code>utf8.runes_to_string(st)</code></td></tr></tbody></table></div><h4 id=from-u8-to-cstring>From <code>[^]u8</code> to <code>cstring</code> <a class="heading-anchor text-decoration-none" href=#from-u8-to-cstring aria-label="Link to this section">#</a></h4><div class=doc-table-scroll><table class=doc-table><thead><tr><th>Action</th><th>Code</th></tr></thead><tbody><tr><td>alias</td><td><code>cstring(st)</code></td></tr></tbody></table></div><h4 id=from-u8-and-length-int-to-string>From <code>[^]u8</code> and length <code>int</code> to <code>string</code> <a class="heading-anchor text-decoration-none" href=#from-u8-and-length-int-to-string aria-label="Link to this section">#</a></h4><div class=doc-table-scroll><table class=doc-table><thead><tr><th>Action</th><th>Code</th></tr></thead><tbody><tr><td>alias</td><td><code>strings.string_from_ptr(ptr, length)</code></td></tr></tbody></table></div><h2 id=operators>Operators <a class="heading-anchor text-decoration-none" href=#operators aria-label="Link to this section">#</a></h2><p>Operators combine operands into expressions. For binary operations, operand types must be identical or implicitly convertible unless the operation involves shifts or untyped constants.</p><h3 id=arithmetic-operators>Arithmetic operators <a class="heading-anchor text-decoration-none" href=#arithmetic-operators aria-label="Link to this section">#</a></h3><p>Unary:</p><pre><code class=language-txt>+                           is 0 + x
+-    negation               is 0 - x
+~    bitwise complement     is m ~ x where m = &quot;all bits set to 1&quot; for unsigned x
+                                     and m = -1 for signed x
+</code></pre><p>Binary:</p><pre><code class=language-txt>+       sum                        integers, enums, floats, complex values, quaternions, arrays of numeric types, matrices, constant strings
+-       subtraction                integers, enums, floats, complex values, quaternions, arrays of numeric types, matrices
+*       multiplication             integers, floats, complex values, quaternions, arrays of numeric types, matrices
+/       division                   integers, floats, complex values, quaternions, arrays of numeric types
+%       modulo (truncated)         integers
+%%      remainder (floored)        integers
+
+|       bitwise or                 integers, enums
+~       bitwise xor                integers, enums
+&amp;       bitwise and                integers, enums
+&amp;~      bitwise and-not            integers, enums
+&lt;&lt;      left shift                 integer &lt;&lt; integer &gt;= 0
+&gt;&gt;      right shift                integer &gt;&gt; integer &gt;= 0
+</code></pre><p>Except for shift operations, if one operand is an untyped constant and the other operand is not, the constant is implicitly converted to the type of the other operand (if possible).</p><p>The right operand in a shift expression must have an unsigned integer type or be an untyped constant representable by a typed unsigned integer. If the left operand of a non-constant shift expression is an untyped constant, it is first implicitly converted to the type it would assume if the shift expression were replaced solely by the left operand alone (with type inference and hinting rules applied).</p><h3 id=comparison-operators>Comparison operators <a class="heading-anchor text-decoration-none" href=#comparison-operators aria-label="Link to this section">#</a></h3><pre><code class=language-txt>==      equal
+!=      not equal
+&lt;       less
+&lt;=      less or equal
+&gt;       greater
+&gt;=      greater or equal
+&amp;&amp;      short-circuiting logical and
+||      short-circuiting logical or
+</code></pre><p>In any comparison, the first operand must be assignable to the type of the second, or vice versa.</p><p>The equality operators <code>==</code> and <code>!=</code> apply to operands that are <em>comparable</em>. The ordering operators <code>&lt;</code>, <code>&lt;=</code>, <code>></code>, and <code>>=</code> apply to operands that are <em>ordered</em>. These terms and the result of the comparisons are defined as follows:</p><ul><li>Boolean values are comparable.</li><li>Integers values are comparable and ordered.</li><li>Floating-point values are comparable and ordered, defined by the IEEE-754 standard.</li><li>Complex values are comparable.</li><li>Quaternion values are comparable.</li><li>Rune values are comparable and ordered.</li><li>String values are comparable and ordered, lexically byte-wise.</li><li>Matrix values are comparable.</li><li>Pointer values are comparable and ordered.</li><li>Multi-pointer values are comparable and ordered.</li><li>SOA pointer values are comparable.</li><li>Enum values are comparable and ordered.</li><li>Bit set values are comparable.</li><li>Struct values are comparable if all their fields are comparable.</li><li>Union values are comparable if all their variants are comparable.</li><li>Array and enumerated array values are comparable if values of the element type are comparable.</li><li><code>typeid</code> is comparable.</li><li>SIMD vectors are comparable.</li></ul><p>Bit set values use different logic compared to integers when comparison operators are used: please see the section on <a href=#bit-sets>bit sets</a>.</p><h3 id=logical-operators>Logical operators <a class="heading-anchor text-decoration-none" href=#logical-operators aria-label="Link to this section">#</a></h3><p>Logical operators apply to boolean values. The right operand is evaluated conditionally</p><pre><code class=language-txt>&amp;&amp;      conditional AND    a &amp;&amp; b  is &quot;b if a else false&quot;
+||      conditional OR     a || b  is &quot;true if a else b&quot;
+!       NOT                !a      is &quot;not a&quot;
+</code></pre><h3 id=compound-binary-operator-and-assign>Compound binary operator and assign <a class="heading-anchor text-decoration-none" href=#compound-binary-operator-and-assign aria-label="Link to this section">#</a></h3><p>Like many other languages, there is a shorthand for performing a binary operation and assigning the result to the first operand e.g. <code>x = x + 5</code>. All arithmetic and logical binary operators have this shorthand</p><pre><code class=language-txt>+=       sum and assign                   a += b is a = a + b
+-=       subtraction and assign           a -= b is a = a - b
+*=       multiplication and assign        a *= b is a = a * b
+/=       division and assign              a /= b is a = a / b
+%=       modulo (truncated) and assign    a %= b is a = a % b
+%%=      remainder (floored) and assign   a %%= b is a = a %% b
+
+|=       bitwise or and assign            a |= b is a = a | b
+~=       bitwise xor and assign           a ~= b is a = a ~ b
+&amp;=       bitwise and and assign           a &amp;= b is a = a &amp; b
+&amp;~=      bitwise and-not and assign       a &amp;~= b is a = a &amp;~ b
+&lt;&lt;=      left shift and assign            a &lt;&lt;= b is a = a &lt;&lt; b
+&gt;&gt;=      right shift and assign           a &gt;&gt;= b is a = a &gt;&gt; b
+
+&amp;&amp;=      conditional AND and assign       a &amp;&amp;= b is a = a &amp;&amp; b
+||=      conditional OR and assign        a ||= b is a = a || b
+</code></pre><h3 id=address-operator>Address operator <a class="heading-anchor text-decoration-none" href=#address-operator aria-label="Link to this section">#</a></h3><p>For an operand <code>x</code> of type <code>T</code>, the address operation <code>&amp;x</code> generates a pointer of <code>^T</code> to <code>x</code>. The operand must be <em>addressable</em>, meaning that either a variable, pointer indirection, or slice/dynamic array indexing operator; or a field selector of an addressable struct operand; or an array index operation of an addressable array; or a type assertion of an addressable union or <code>any</code>; or a compound literal value.</p><p>For an operand <code>x</code> of pointer type <code>^T</code>, the pointer indirection <code>x^</code> denotes the variable of type <code>T</code> pointed to by <code>x</code>. If <code>x</code> is an invalid address, such as <code>nil</code>, an attempt to evaluate <code>x^</code> will result in platform specific behaviour - on most platforms this will be a segmentation fault.</p><pre><code class=language-odin>&amp;x
+&amp;a[foo(123)]
+&amp;Foo{1, 2}
+
+p^
+pproc(a)^
+
+x: ^int = nil
+x^      // causes a runtime panic
+</code></pre><h3 id=ternary-operators>Ternary operators <a class="heading-anchor text-decoration-none" href=#ternary-operators aria-label="Link to this section">#</a></h3><pre><code class=language-odin>x if cond else y    // ternary runtime conditional expression
+x when cond else y  // ternary compile-time conditional expression
+cond ? x : y        // ternary runtime conditional expression, equivalent to &quot;x if cond else y&quot;
+</code></pre><h3 id=other-operators>Other operators <a class="heading-anchor text-decoration-none" href=#other-operators aria-label="Link to this section">#</a></h3><ul><li><code>or_else</code><ul><li>see section on <a href=#or_else-expression><code>or_else</code></a></li></ul></li><li><code>or_return</code><ul><li>see section on <a href=#or_return-operator><code>or_return</code></a></li></ul></li><li><code>or_continue</code><ul><li>see section on <a href=#or_continue-operator><code>or_continue</code></a></li></ul></li><li><code>or_break</code><ul><li>see section on <a href=#or_break-operator><code>or_break</code></a></li></ul></li><li><code>in</code> - set membership (<code>e in A</code>, <code>A</code> contains element <code>e</code>)<ul><li>Used for <code>bit_set</code> types and <code>map</code> types</li></ul></li><li><code>not_in</code> - not set membership (<code>e not_in A</code>, <code>A</code> does not contain <code>e</code>)<ul><li>Used for <code>bit_set</code> types and <code>map</code> types</li></ul></li><li><code>**</code> - prefix unary operator which expands a struct or array value into multiple values (<code>**x</code> is equivalent to <code>expand_values(x)</code>)<ul><li>see section on <a href=#expand_values-and-compress_values><code>expand_values</code></a></li></ul></li><li><code>..=</code> - inclusive range</li><li><code>..&lt;</code> - half open range</li></ul><p>The range operations <code>..=</code> and <code>..&lt;</code> are only possible within certain contexts:</p><pre><code class=language-odin>for x in a..&lt;b {}
+for x in a..=b {}
+
+switch x {
+case a..&lt;b:
+case c..=d:
+}
+
+bit_set[a..&lt;b]
+bit_set[a..=b]
+
+foo := [?]int{0..=3 = 1} // initialises as: [1, 1, 1, 1]
+bar := [?]int{0 = 0, 1..&lt;3 = 1} // initialises as: [0, 1, 1]
+</code></pre><p><code>in</code> and <code>not_in</code> cannot be used directly as a <code>for</code> loop condition, as that would be ambiguous with a range-based loop; wrap the condition in parentheses instead:</p><pre><code class=language-odin>for x in y {}    // range loop
+for (x in y) {}  // condition-only for-loop (while-loop in some other languages)
+</code></pre><h3 id=operator-precedence>Operator precedence <a class="heading-anchor text-decoration-none" href=#operator-precedence aria-label="Link to this section">#</a></h3><p>Unary operators have the highest precedence.</p><p>There are seven precedence levels for binary (and ternary) operators.</p><pre><code class=language-txt>Precedence    Operator
+     7           *   /   %   %%   &amp;   &amp;~  &lt;&lt;   &gt;&gt;
+     6           +   -   |   ~    in  not_in
+     5           ==  !=  &lt;   &gt;    &lt;=  &gt;=
+     4           &amp;&amp;
+     3           ||
+     2           ..=    ..&lt;
+     1           or_else     ?    if  when
+
+</code></pre><p>Binary operators of the same precedence associate from left to right. For instance <code>x / y * z</code> is the same as <code>(x / y) * z</code>.</p><h3 id=integer-operators>Integer operators <a class="heading-anchor text-decoration-none" href=#integer-operators aria-label="Link to this section">#</a></h3><p>For two integers values <code>x</code> and <code>y</code>, the integer quotient <code>q = x/y</code> and remainder <code>r = x%y</code> satisfies the following relationships:</p><pre><code class=language-txt>x = q*y + r   and |r| &lt; |y|
+</code></pre><p>with <code>x/y</code> truncated towards zero (<a href=https://wikipedia.org/wiki/Modulo_operation>truncated division</a>).</p><p>For two integers values <code>x</code> and <code>y</code>, the integer quotient <code>q = x/y</code> and remainder <code>r = x%%y</code> satisfies the following relationships:</p><pre><code class=language-txt>r = x - y*floor(x/y)
+</code></pre><p>The exception to these rules is when the dividend <code>x</code> is the most negative value for the integer type of <code>x</code>, and the quotient <code>q = x/-1</code> is equal to <code>x</code> (and <code>r or m = 0</code>) due to two&rsquo;s complement integer overflow.</p><p>If the divisor is a constant, it must not be zero. If the divisor is zero at runtime, a runtime panic occurs.</p><p>The shift operators shift the left operand by the shift count specified by the right operand, which must be non-negative. The shift operators implement arithmetic shifts if the left operand is a signed integer and logical shifts if the left operand is an unsigned integer. There is not an upper limit on the shift count. Shifts behave as if the left operand is shifted <code>n</code> times by <code>1</code> for a shift count of <code>n</code>. Therefore, <code>x&lt;&lt;1</code> is the same as <code>x*2</code> and <code>x>>1</code> is the same as <code>x/2</code> but truncated towards negative infinity.</p><pre><code class=language-odin>// These are equivalent:
+x &lt;&lt; y
+x &lt;&lt; y if y &lt; 8*size_of(x) else 0
+
+x &gt;&gt; y
+x &gt;&gt; y if y &lt; 8*size_of(x) else 0
+</code></pre><h3 id=integer-overflow>Integer overflow <a class="heading-anchor text-decoration-none" href=#integer-overflow aria-label="Link to this section">#</a></h3><p>For unsigned integers, the operations <code>+</code>, <code>-</code>, <code>*</code>, and <code>&lt;&lt;</code> are computed modulo 2<sup>n</sup>, where <em>n</em> is the bit width of the unsigned integer&rsquo;s type. In a sense, these unsigned integer operations discard the high bits upon overflow, and programs may rely on &ldquo;wrap around&rdquo;.</p><p>For signed integers, the operations <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, and <code>&lt;&lt;</code> may legally overflow and the resulting value exists and is deterministically defined by the signed integer representation. Overflow <strong>does not</strong> cause a runtime panic. A compiler may not optimize code under the assumption that overflow does not occur. For instance, <code>x &lt; x+1</code> may not be assumed to be always true.</p><h3 id=floating-point-operators>Floating-point operators <a class="heading-anchor text-decoration-none" href=#floating-point-operators aria-label="Link to this section">#</a></h3><p>For floating-point, complex numbers, quaternions, and other floating-point embedded types:</p><ul><li><code>+x</code> is the same as <code>x</code></li><li><code>-x</code> is the negation of <code>x</code></li></ul><p>The result of a floating-point related division by zero is not specified beyond the IEEE-754 standard; a runtime panic will occur.</p><p>An implementation may combine multiple floating-point operations into a single fused operation, and produce a result that differs from the value obtained by executing and rounding the instructions individually.</p><h2 id=advanced-types>Advanced types <a class="heading-anchor text-decoration-none" href=#advanced-types aria-label="Link to this section">#</a></h2><h3 id=type-alias>Type alias <a class="heading-anchor text-decoration-none" href=#type-alias aria-label="Link to this section">#</a></h3><p>You can alias a named type with another name:</p><pre><code class=language-odin>My_Int :: int
+#assert(My_Int == int)
+</code></pre><h3 id=distinct-types>Distinct types <a class="heading-anchor text-decoration-none" href=#distinct-types aria-label="Link to this section">#</a></h3><p>A distinct type allows for the creation of a new type with the same underlying semantics.</p><pre><code class=language-odin>My_Int :: distinct int
+#assert(My_Int != int)
+</code></pre><p>Aggregate types (struct, enum, union) will always be distinct even when named.</p><pre><code class=language-odin>Foo :: struct {}
+#assert(Foo != struct{})
+</code></pre><h3 id=fixed-arrays>Fixed arrays <a class="heading-anchor text-decoration-none" href=#fixed-arrays aria-label="Link to this section">#</a></h3><p>An array is a simplified fixed length container. Each element in an array has the same type. An array&rsquo;s index can be any integer, character, or enumeration type.</p><p>An array can be constructed like the following:</p><pre><code class=language-odin>x := [5]int{1, 2, 3, 4, 5}
+for i in 0..=4 {
+	fmt.println(x[i])
+}
+</code></pre><p>Fixed arrays are equivalent to a struct with a field for each element. They are just a number of values in a row in memory.</p><p>The notation <code>x[i]</code> is used to access the i-th element of <code>x</code>; and 0-index based (like C).</p><p>The above array can also be constructed with a question mark (<code>?</code>) to automatically infer its length:</p><pre><code class=language-odin>x := [?]int{1, 2, 3, 4, 5}
+</code></pre><p>Construct an array with designated initializers:</p><pre><code class=language-odin>favorite_animals := [?]string{
+	// Assign by index
+	0 = &quot;Raven&quot;,
+	1 = &quot;Zebra&quot;,
+	2 = &quot;Spider&quot;,
+	// Assign by range of indices
+	3..=5 = &quot;Frog&quot;,
+	6..&lt;8 = &quot;Cat&quot;
+}
+</code></pre><p>The built-in <a href=https://pkg.odin-lang.org/base/builtin/#len><code>len</code></a> proc returns the array&rsquo;s length.</p><pre><code class=language-odin>x: [5]int
+#assert(len(x) == 5)
+</code></pre><p>Array access is bounds checked by default, both at compile-time (with constant indices) and at runtime. This can be disabled and enabled at a per block level with the <code>#no_bounds_check</code> and <code>#bounds_check</code> directives, respectively:</p><pre><code class=language-odin>#no_bounds_check {
+	x[n] = 123 // n could be in or out of range of valid indices
+}
+</code></pre><p><code>#no_bounds_check</code> can be used to improve performance when the bounds are known to not exceed.</p><h4 id=array-programming>Array programming <a class="heading-anchor text-decoration-none" href=#array-programming aria-label="Link to this section">#</a></h4><p>Odin&rsquo;s fixed length arrays support <a href=https://en.wikipedia.org/wiki/Array_programming>array programming</a>.</p><p>Example:</p><pre><code class=language-odin>Vector3 :: [3]f32
+a := Vector3{1, 4, 9}
+b := Vector3{2, 4, 8}
+c := a + b  // {3, 8, 17}
+d := a * b  // {2, 16, 72}
+e := c != d // true
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>Odin also supports <a href=#matrix-type><code>matrix</code> types</a>.</p></div><h5 id=swizzle-operations>Swizzle operations <a class="heading-anchor text-decoration-none" href=#swizzle-operations aria-label="Link to this section">#</a></h5><pre><code class=language-odin>a := [3]f32{10, 20, 30}
+b := swizzle(a, 2, 1, 0)
+assert(b == [3]f32{30, 20, 10})
+
+c := swizzle(a, 0, 0)
+assert(c == [2]f32{10, 10})
+assert(c == 10) // assert all elements == 10
+</code></pre><p>Builtin implicit swizzle fields are available on any array with length &lt;= 4 as <code>xyzw</code> and <code>rgba</code>.</p><pre><code class=language-odin>Vector3 :: distinct [3]f32
+a := Vector3{1, 2, 3}
+b := Vector3{5, 6, 7}
+c := (a * b)/2 + 1
+d := c.x + c.y + c.z
+fmt.printf(&quot;%.1f\n&quot;, d) // 22.0
+
+cross :: proc(a, b: Vector3) -&gt; Vector3 {
+	i := swizzle(a, 1, 2, 0) * swizzle(b, 2, 0, 1)
+	j := swizzle(a, 2, 0, 1) * swizzle(b, 1, 2, 0)
+	return i - j
+}
+
+cross_shorter :: proc(a, b: Vector3) -&gt; Vector3 {
+	i := a.yzx * b.zxy
+	j := a.zxy * b.yzx
+	return i - j
+}
+
+blah :: proc(a: Vector3) -&gt; f32 {
+	return a.x + a.y + a.z
+}
+
+x := cross(a, b)
+fmt.println(x)
+fmt.println(blah(x))
+</code></pre><h5 id=array-casts>Array casts <a class="heading-anchor text-decoration-none" href=#array-casts aria-label="Link to this section">#</a></h5><p>A fixed length array can be converted to another fixed length array of the same length if its element type can be converted. The conversion is applied to each element, and nested arrays of the same depth are converted too:</p><pre><code class=language-odin>a := [4]u32{1, 2, 3, 4}
+b := cast([4]f32)a      // [1.0, 2.0, 3.0, 4.0]
+c := ([4]f64)(b)        // [1.0, 2.0, 3.0, 4.0]
+
+m := [2][2]i32{{1, 2}, {3, 4}}
+n := cast([2][2]f32)m   // [[1.0, 2.0], [3.0, 4.0]]
+</code></pre><h3 id=slices>Slices <a class="heading-anchor text-decoration-none" href=#slices aria-label="Link to this section">#</a></h3><p>Slices look similar to arrays however, their length is not known at compile time. The type <code>[]T</code> is a slice with elements of type <code>T</code>. In practice, slices are much more common than arrays.</p><p>A slice is formed by specifying two indices, a low and high bound, separated by a colon:</p><pre><code class=language-odin>a[low : high]
+</code></pre><p>This selects a half-open range which includes the lower element, but excludes the higher element.</p><pre><code class=language-odin>fibonaccis := [6]int{0, 1, 1, 2, 3, 5}
+s: []int = fibonaccis[1:4] // creates a slice which includes elements 1 through 3
+fmt.println(s) // 1, 1, 2
+</code></pre><p>Slices are like references to arrays; they do not store any data, rather they describe a section, or slice, of underlying data.</p><p>Internally, a slice stores a pointer to the data and an integer to store the length of the slice.</p><p>The built-in <a href=https://pkg.odin-lang.org/base/builtin/#len><code>len</code></a> proc returns the slice&rsquo;s length.</p><pre><code class=language-odin>x: []int = ...
+length_of_x := len(x)
+</code></pre><h4 id=slice-literals>Slice literals <a class="heading-anchor text-decoration-none" href=#slice-literals aria-label="Link to this section">#</a></h4><p>A slice literal is like an array literal without the length.
+This is an array literal:</p><pre><code class=language-odin>[3]int{1, 6, 3}
+</code></pre><p>This is a slice literal which creates the same array as above, and then creates a slice that references it:</p><pre><code class=language-odin>[]int{1, 6, 3}
+</code></pre><h4 id=slice-shorthand>Slice shorthand <a class="heading-anchor text-decoration-none" href=#slice-shorthand aria-label="Link to this section">#</a></h4><p>For the array:</p><pre><code class=language-odin>a: [6]int
+</code></pre><p>these slice expressions are equivalent:</p><pre><code class=language-odin>a[0:6]
+a[:6]
+a[0:]
+a[:]
+</code></pre><p>When grabbing a chunk of a slice:</p><pre><code class=language-odin>a[offset:offset+length]
+</code></pre><p>can also be written:</p><pre><code class=language-odin>a[offset:][:length]
+</code></pre><h4 id=nil-slices>Nil slices <a class="heading-anchor text-decoration-none" href=#nil-slices aria-label="Link to this section">#</a></h4><p>The zero value of a slice is <code>nil</code>. A nil slice has a length of 0 and does not point to any underlying memory. Slices can be compared against <code>nil</code> and nothing else.</p><pre><code class=language-odin>s: []int
+if s == nil {
+	fmt.println(&quot;s is nil!&quot;)
+}
+</code></pre><h4 id=sort-slices>Sort slices <a class="heading-anchor text-decoration-none" href=#sort-slices aria-label="Link to this section">#</a></h4><p>A slice literal can be sorted in ascending order as follows:</p><pre><code class=language-odin>s := []int{1, 6, 3, 5 ,7, 3, 0}
+slice.sort(s)
+</code></pre><p>or in descending order</p><pre><code class=language-odin>r := []int{1, 6, 3, 5 ,7, 3, 0}
+slice.reverse_sort(r)
+</code></pre><h3 id=dynamic-arrays>Dynamic arrays <a class="heading-anchor text-decoration-none" href=#dynamic-arrays aria-label="Link to this section">#</a></h3><p>Dynamic arrays are similar to slices, but their lengths may change during runtime. Dynamic arrays are resizeable and they are allocated using the current <a href=#implicit-context-system>context</a>&rsquo;s allocator.</p><pre><code class=language-odin>x: [dynamic]int
+</code></pre><p>Along with the built-in proc <a href=https://pkg.odin-lang.org/base/builtin/#len><code>len</code></a>, dynamic arrays also have <a href=https://pkg.odin-lang.org/base/builtin/#cap><code>cap</code></a> which can be used to determine the dynamic array&rsquo;s current underlying capacity.</p><h4 id=appending-to-a-dynamic-array>Appending to a dynamic array <a class="heading-anchor text-decoration-none" href=#appending-to-a-dynamic-array aria-label="Link to this section">#</a></h4><p>It is common to append new elements to a dynamic array; this can be done using the built-in <a href=https://pkg.odin-lang.org/base/builtin/#append><code>append</code></a> proc.</p><pre><code class=language-odin>x: [dynamic]int
+append(&amp;x, 123)
+append(&amp;x, 4, 1, 74, 3) // append multiple values at once
+
+y: [dynamic]int
+append(&amp;y, ..x[:]) // append a slice
+</code></pre><h4 id=inject--assign-to-a-dynamic-array>Inject / assign to a dynamic array <a class="heading-anchor text-decoration-none" href=#inject--assign-to-a-dynamic-array aria-label="Link to this section">#</a></h4><p>Injecting into a specific index can be done with <code>inject_at</code>. It will move other elements upwards when inserted below other elements.</p><p>Assigning a value at a specific index can be done with <code>assign_at</code>. It&rsquo;s the same as doing <code>x[index] = 10</code>.</p><p>Both of these procedures will resize the dynamic array <code>len</code> to the wanted index. This can be seen in the example below.</p><pre><code class=language-odin>x := make([dynamic]int, 0, 16)
+inject_at(&amp;x, 0, 10)
+inject_at(&amp;x, 3, 10) // resizes till length
+fmt.eprintln(x[:], len(x), cap(x)) // [10, 0, 0, 10] 4 16
+assign_at(&amp;x, 3, 20)
+assign_at(&amp;x, 4, 30)
+fmt.eprintln(x[:], len(x), cap(x)) // [10, 0, 0, 20, 30] 5, 16
+assign_at(&amp;x, 5, 40, 50, 60)
+fmt.eprintln(x[:], len(x), cap(x)) // [10, 0, 0, 20, 30, 40, 50, 60] 8 16
+</code></pre><h4 id=removing-from-a-dynamic-array>Removing from a dynamic array <a class="heading-anchor text-decoration-none" href=#removing-from-a-dynamic-array aria-label="Link to this section">#</a></h4><p>Removing from a dynamic array can be done in several ways using the built-in procedures:</p><ul><li><a href=https://pkg.odin-lang.org/base/builtin/#pop><code>pop</code></a> pops the last element of the array</li><li><a href=https://pkg.odin-lang.org/base/builtin/#unordered_remove><code>unordered_remove</code></a> removes an element at a specific index. <em>Unordered</em> means it is <code>O(1)</code>, since it swaps the last element to the removed location - making the array be <em>sorted</em> differently.</li><li><a href=https://pkg.odin-lang.org/base/builtin/#ordered_remove><code>ordered_remove</code></a> removes an element at a specific index. <em>Ordered</em> means it will move all elements after the index downwards with a <code>copy</code> - ensuring elements remain in the same order.</li></ul><pre><code class=language-odin>x: [dynamic]int
+append(&amp;x, 1, 2, 3, 4, 5) // [1, 2, 3, 4, 5]
+pop(&amp;x) // [1, 2, 3, 4]
+ordered_remove(&amp;x, 0) // [2, 3, 4]
+unordered_remove(&amp;x, 0) // [4, 3]
+</code></pre><p>Other variants can be found in the <a href=https://pkg.odin-lang.org/base/builtin>built-in procedures</a> documentation.</p><h4 id=slice--sort-a-dynamic-array>Slice & sort a dynamic array <a class="heading-anchor text-decoration-none" href=#slice--sort-a-dynamic-array aria-label="Link to this section">#</a></h4><p>Although dynamic arrays and slices are different concepts, dynamic arrays can be &lsquo;sliced&rsquo;
+and sorted as follows:</p><pre><code class=language-odin>s: [dynamic]int
+append(&amp;s, 1, 6, 3, 5, 7, 3, 0) // [1, 6, 3, 5, 7, 3, 0]
+slice.sort(s[:]) // [0, 1, 3, 3, 5, 6, 7]
+</code></pre><h4 id=making-and-deleting-slices-and-dynamic-arrays>Making and deleting slices and dynamic arrays <a class="heading-anchor text-decoration-none" href=#making-and-deleting-slices-and-dynamic-arrays aria-label="Link to this section">#</a></h4><p>Slices and dynamic arrays can be explicitly allocated with the built-in <a href=https://pkg.odin-lang.org/base/builtin/#make><code>make</code></a> proc.</p><pre><code class=language-odin>a := make([]int, 6)           // len(a) == 6
+b := make([dynamic]int, 6)    // len(b) == 6, cap(b) == 6
+c := make([dynamic]int, 0, 6) // len(c) == 0, cap(c) == 6
+d := []int{1, 2, 3}           // a slice literal, for comparison
+
+// with an explicit allocator:
+e := make([]int, 6, context.allocator)
+f := make([dynamic]int, 0, 6, context.allocator)
+</code></pre><p>Slices and dynamic arrays can be deleted with the built-in <a href=https://pkg.odin-lang.org/base/builtin/#delete><code>delete</code></a> proc.</p><pre><code class=language-odin>delete(a)
+delete(b)
+delete(c)
+// delete(d)                  // no need to clean up slice literals
+delete(e)                     // slices are always deleted from context.allocator
+delete(f)                     // dynamic arrays remember their allocator
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>There is no automatic memory management in Odin.</p></div><h4 id=clearing-a-dynamic-array>Clearing a dynamic array <a class="heading-anchor text-decoration-none" href=#clearing-a-dynamic-array aria-label="Link to this section">#</a></h4><p>Instead of deleting the array you often want to simply <a href=https://pkg.odin-lang.org/base/builtin/#clear>clear</a> the dynamic array. This will set the length <code>len()</code> to be <code>0</code>, while the capacity <code>cap</code> remains the same.</p><pre><code class=language-odin>x: [dynamic]int
+append(&amp;x, 1, 2, 3, 4, 5) // [1, 2, 3, 4, 5]
+fmt.println(len(x)) // 5
+clear(&amp;x) // []
+fmt.println(len(x)) // 0
+</code></pre><h4 id=resize--reserve-with-a-dynamic-array>Resize / reserve with a dynamic array <a class="heading-anchor text-decoration-none" href=#resize--reserve-with-a-dynamic-array aria-label="Link to this section">#</a></h4><p>Often enough we also want to resize or reserve a specific amount for a dynamic array. It&rsquo;s important to understand the difference between the two operations.</p><ul><li><a href=https://pkg.odin-lang.org/base/builtin/#resize>resize</a> will try to resize memory of a passed dynamic array to the requested element count (setting the <code>len</code>, and possibly <code>cap</code>).</li><li><a href=https://pkg.odin-lang.org/base/builtin/#reserve>reserve</a> will try to reserve memory of a passed dynamic array to the requested element count (setting the <code>cap</code>).</li><li><a href=https://pkg.odin-lang.org/base/builtin/#shrink>shrink</a> will shrink the capacity of a dynamic array down to the current length, or the given capacity.</li></ul><pre><code class=language-odin>x: [dynamic]int
+fmt.println(len(x), cap(x)) // 0 0
+append(&amp;x, 1, 2, 3) // [1, 2, 3]
+fmt.println(len(x), cap(x)) // 3 8
+resize(&amp;x, 5)
+fmt.println(x[:]) // [1, 2, 3, 0, 0] other values are zero'd memory
+fmt.println(len(x), cap(x)) // 5 8
+reserve(&amp;x, 32)
+fmt.println(len(x), cap(x)) // 5 32
+shrink(&amp;x)
+fmt.println(len(x), cap(x)) // 5 5
+</code></pre><h3 id=dynamic-nt-fixed-capacity-dynamic-array><code>[dynamic; N]T</code> fixed capacity dynamic array <a class="heading-anchor text-decoration-none" href=#dynamic-nt-fixed-capacity-dynamic-array aria-label="Link to this section">#</a></h3><p>Odin supports a fixed capacity dynamic array <code>[dynamic; N]T</code>. It implements most dynamic array procedures while being able to remain on the stack.</p><p>Short Example:</p><pre><code class=language-odin>x: [dynamic; 8]int
+fmt.println(len(x), cap(x)) // 0 8
+append(&amp;x, 1, 2, 3)
+fmt.println(len(x), cap(x)) // 3 8
+fmt.println(x[:]) // [1, 2, 3]
+</code></pre><p>A fixed capacity dynamic array is a value type: it stores its <code>N</code> elements inline along with its length, and it never allocates, meaning it has no allocator and never needs to be deleted. Its capacity is always <code>N</code>.</p><p>Because it cannot grow, <code>append</code> returns the number of elements actually appended, which is <code>0</code> if there is no room:</p><pre><code class=language-odin>x: [dynamic; 4]int
+n := append(&amp;x, 1, 2, 3) // n == 3
+n  = append(&amp;x, 4, 5)    // n == 1, only `4` fits
+n  = append(&amp;x, 6)       // n == 0, the array is full
+fmt.println(x[:])        // [1, 2, 3, 4]
+</code></pre><p>The following built-in procedures support fixed capacity dynamic arrays: <code>append</code>, <code>non_zero_append</code>, <code>inject_at</code>, <code>assign_at</code>, <code>pop</code>, <code>pop_safe</code>, <code>pop_front</code>, <code>pop_front_safe</code>, <code>unordered_remove</code>, <code>ordered_remove</code>, <code>remove_range</code>, <code>clear</code>, <code>resize</code>, and <code>non_zero_resize</code>. They can also be sliced, iterated with <code>for</code> loops, and initialized with compound literals:</p><pre><code class=language-odin>y := [dynamic; 8]int{1, 2, 3}
+fmt.println(len(y), cap(y)) // 3 8
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>This replaces the <code>core</code> library container dynamic array <a href=https://pkg.odin-lang.org/core/container/small_array/>Small_Array(N, T)</a>.</p></div><h3 id=enumerations>Enumerations <a class="heading-anchor text-decoration-none" href=#enumerations aria-label="Link to this section">#</a></h3><p>Enumeration types define a new type whose values consist of the ones specified. The values are ordered, for example:</p><pre><code class=language-odin>Direction :: enum{North, East, South, West}
+</code></pre><p>The following holds:</p><pre><code class=language-odin>int(Direction.North) == 0
+int(Direction.East)  == 1
+int(Direction.South) == 2
+int(Direction.West)  == 3
+</code></pre><p>Enum fields can be assigned an explicit value:</p><pre><code class=language-odin>Foo :: enum {
+	A,
+	B = 4, // Holes are valid
+	C = 7,
+	D = 1337,
+}
+</code></pre><p>If an enumeration requires a specific size, a backing integer type can be specified. By default, <code>int</code> is used as the backing type for an enumeration.</p><pre><code class=language-odin>Foo :: enum u8 {A, B, C} // Foo will only be 8 bits
+</code></pre><h4 id=implicit-selector-expression>Implicit selector expression <a class="heading-anchor text-decoration-none" href=#implicit-selector-expression aria-label="Link to this section">#</a></h4><p>An <em>implicit selector expression</em> is an abbreviated way to access a member of an enumeration, in a context where type inference can determine the implied type. It has the following form:</p><pre><code class=language-odin>.member_name
+</code></pre><p>For example:</p><pre><code class=language-odin>Foo :: enum{A, B, C}
+f: Foo
+f = Foo.A
+f = .A
+
+switch f {
+case .A:
+	fmt.println(&quot;foo&quot;)
+case .B:
+	fmt.println(&quot;bar&quot;)
+case .C:
+	fmt.println(&quot;baz&quot;)
+}
+</code></pre><p>A <a href=#using-statement><code>using</code> statement</a> can also be used with an enumeration to bring the fields into the current scope, but this requires <code>#+feature using-stmt</code> in the file:</p><pre><code class=language-odin>#+feature using-stmt
+package main
+
+main :: proc() {
+	Foo :: enum {A, B, C}
+	using Foo
+	a := A
+}
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>Implicit selector expression is preferred to <a href=#using-statement><code>using</code></a> an enumeration as <code>using</code> does pollute the current scope.</p></div><h4 id=iterating-an-enumeration>Iterating an enumeration <a class="heading-anchor text-decoration-none" href=#iterating-an-enumeration aria-label="Link to this section">#</a></h4><p>Enums can be trivially <code>for</code> looped in odin. This way we can loop through the entire <code>enum</code> and do things like printing or inserting into an <em>Enumerated Array</em>.</p><pre><code class=language-odin>Direction :: enum{North, East, South, West}
+
+for direction, index in Direction {
+	fmt.println(index, direction)
+	// 0 North
+	// 1 East
+	// 2 South
+	// 3 West
+}
+</code></pre><h3 id=enumerated-array>Enumerated array <a class="heading-anchor text-decoration-none" href=#enumerated-array aria-label="Link to this section">#</a></h3><p>Enumerated arrays allow an <code>enum</code> to be used as the index type of a fixed array.</p><p>We&rsquo;ll extend the <code>Direction</code> enum used previously to add direction vectors.</p><pre><code class=language-odin>Direction :: enum{North, East, South, West}
+
+Direction_Vectors :: [Direction][2]int {
+	.North = {  0, -1 },
+	.East  = { +1,  0 },
+	.South = {  0, +1 },
+	.West  = { -1,  0 },
+}
+
+assert(Direction_Vectors[.North] == { 0, -1 })
+assert(Direction_Vectors[.East] == { 1, 0 })
+assert(Direction_Vectors[cast(Direction) 2] == { 0, 1 })
+</code></pre><p>The <code>#partial</code> directive can be used to initialize an enumerated array <em>partially</em>.</p><p>The <a href=/docs/directives/#sparse><code>#sparse</code></a> directive can be used to initialize an enumerated array with an <code>enum</code> which does not have contiguous values.</p><pre><code class=language-odin>arr: [enum {A, B, C}]int
+arr = #partial { // without partial the compiler would complain
+	.A = 42,
+}
+fmt.println(arr) // [.A = 42, .B = 0, .C = 0]
+</code></pre><h3 id=bit-sets>Bit sets <a class="heading-anchor text-decoration-none" href=#bit-sets aria-label="Link to this section">#</a></h3><p>The <code>bit_set</code> type models the mathematical notion of a set. A bit_set&rsquo;s element type can be either an enumeration or a range:</p><pre><code class=language-odin>Direction :: enum{North, East, South, West}
+
+Direction_Set :: bit_set[Direction]
+
+Char_Set :: bit_set['A'..='Z']
+
+Number_Set :: bit_set[0..&lt;10] // bit_set[0..=9]
+</code></pre><p>Bit sets are implemented as bit vectors internally for high performance. The zero value of a bit set is either <code>nil</code> or <code>{}</code>.</p><pre><code class=language-odin>x: Char_Set
+x = {'A', 'B', 'Y'}
+y: Direction_Set
+y = {.North, .West}
+</code></pre><p>Bit sets support the following operations:</p><ul><li><code>A + B</code> - union of two sets (equivalent to <code>A | B</code>)</li><li><code>A - B</code> - difference of two sets (A without B&rsquo;s elements) (equivalent to <code>A &~ B</code>)</li><li><code>A & B</code> - intersection of two sets</li><li><code>A | B</code> - union of two sets (equivalent to <code>A + B</code>)</li><li><code>A &~ B</code> - difference of two sets (A without B&rsquo;s elements) (equivalent to <code>A - B</code>)</li><li><code>A ~ B</code> - symmetric difference (Elements that are in A and B but not both)</li><li><code>A == B</code> - set equality</li><li><code>A != B</code> - set inequality</li><li><code>A &lt;= B</code> - subset relation (A is a subset of B or equal to B)</li><li><code>A &lt; B</code> - strict subset relation (A is a proper subset of B)</li><li><code>A >= B</code> - superset relation (A is a superset of B or equal to B)</li><li><code>A > B</code> - strict superset relation (A is a proper superset of B)</li><li><code>e in A</code> - set membership (A contains element e)</li><li><code>e not_in A</code> - not set membership (A does not contain element e)</li></ul><p>Bit sets are often used to denote flags. This is much cleaner than defining integer constants that need to be bitwise or-ed together.</p><p>If a bit set requires a specific size, the underlying integer type can be specified:</p><pre><code class=language-odin>Char_Set :: bit_set['A'..='Z'; u64]
+#assert(size_of(Char_Set) == size_of(u64))
+</code></pre><p>The underlying type may also be a fixed length array of integers. Integer backed bit sets are limited to 128 bits; an array backing allows for bit sets with more elements:</p><pre><code class=language-odin>Big :: enum {A = 0, B = 100, C = 200}
+Big_Set :: bit_set[Big; [4]u64] // 256 bits
+#assert(size_of(Big_Set) == 32)
+
+s := Big_Set{.A, .C}
+assert(.C in s)
+assert(card(s) == 2)
+</code></pre><p>To get the number of elements set, its cardinality, of a bit_set, use the built-in card procedure:</p><pre><code class=language-odin>x: Direction_Set
+x = {.North, .West}
+count := card(x)
+assert(count == 2)
+</code></pre><h3 id=pointers>Pointers <a class="heading-anchor text-decoration-none" href=#pointers aria-label="Link to this section">#</a></h3><p>Odin has pointers. A pointer is a memory address of a value. The type <code>^T</code> is a pointer to a <code>T</code> value. Its zero value is <code>nil</code>.</p><pre><code class=language-odin>p: ^int
+</code></pre><p>The <code>&</code> operator takes the address of its operand (if possible):</p><pre><code class=language-odin>i := 123
+p := &amp;i
+</code></pre><p>The <code>^</code> operator dereferences the pointer&rsquo;s underlying value:</p><pre><code class=language-odin>fmt.println(p^) // read `i` through the pointer `p`
+p^ = 1337       // write `i` through the pointer `p`
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>C programmers may be used to using <code>*</code> to denote pointers. In Odin, the <code>^</code> syntax is borrowed from Pascal. This is to keep the convention of the type on the left and its usage on the right:</p><pre><code class=language-odin>p: ^int // ^ on the left
+x := p^ // ^ on the right
+</code></pre></div><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>Unlike C, <code>^T</code> pointers do not support pointer arithmetic. If you need a form of pointer arithmetic, please use a <a href=#multi-pointers>multi-pointer</a> (<code>[^]T</code>) which supports indexing and slicing, or the <code>ptr_offset</code> and <code>ptr_sub</code> procedures in <code>base:intrinsics</code> (also available in the <code>core:mem</code> package).</p></div><h3 id=structs>Structs <a class="heading-anchor text-decoration-none" href=#structs aria-label="Link to this section">#</a></h3><p>A <code>struct</code> is a record type in Odin. It is a collection of fields. Struct fields are accessed by using a dot:</p><pre><code class=language-odin>Vector2 :: struct {
+	x: f32,
+	y: f32,
+}
+v := Vector2{1, 2}
+v.x = 4
+fmt.println(v.x)
+</code></pre><p>Struct fields can be accessed through a struct pointer:</p><pre><code class=language-odin>v := Vector2{1, 2}
+p := &amp;v
+p.x = 1335
+fmt.println(v)
+</code></pre><p>We could write <code>p^.x</code>, however, it is nice to not have to explicitly dereference the pointer. This is very useful when refactoring code to use a pointer rather than a value, and vice versa.</p><h4 id=struct-literals>Struct literals <a class="heading-anchor text-decoration-none" href=#struct-literals aria-label="Link to this section">#</a></h4><p>A struct literal can be denoted by providing the struct&rsquo;s type followed by <code>{}</code>. A struct literal must either provide all the arguments or none:</p><pre><code class=language-odin>Vector3 :: struct {
+	x, y, z: f32,
+}
+v: Vector3
+v = Vector3{} // Zero value
+v = Vector3{1, 4, 9}
+</code></pre><p>You can list just a subset of the fields if you specify the field by name (the order of the named fields does not matter):</p><pre><code class=language-odin>v := Vector3{z=1, y=2}
+assert(v.x == 0)
+assert(v.y == 2)
+assert(v.z == 1)
+</code></pre><p>Structs can be nested by defining a field as a struct.</p><pre><code class=language-odin>Foo :: struct {
+	a, b, c: int,
+
+	bar_1: struct {
+		x, y, z: int,
+	},
+
+	bar_2: struct {
+		x, y, z: int,
+	},
+
+	_: struct {
+		x, y, z: int,
+	},
+}
+</code></pre><h4 id=struct-directives>Struct directives <a class="heading-anchor text-decoration-none" href=#struct-directives aria-label="Link to this section">#</a></h4><p>Structs can be annotated with different memory layout and alignment requirements:</p><pre><code class=language-odin>struct #align(4)           {...} // align to 4 bytes
+struct #raw_union          {...} // all fields share the same offset (0). This is the same as C's union
+struct #packed             {...} // remove padding between fields
+struct #min_field_align(4) {...} // all fields must have a minimum alignment of 4 bytes (equivalent to `#pragma pack(4)` in C extensions)
+struct #max_field_align(4) {...} // all fields must have a maximum alignment of 4 bytes
+struct #simple             {...} // The struct is compared as if with `memcmp`, without needing any other special behaviour
+</code></pre><h4 id=all_or_none><code>#all_or_none</code> <a class="heading-anchor text-decoration-none" href=#all_or_none aria-label="Link to this section">#</a></h4><p>The directive <code>#all_or_none</code> can be applied to a <code>struct</code>. This prevents partial initialization of the struct compound literal, by requiring it is either all or the fields are specified or none of the fields are specified.</p><pre><code class=language-odin>Foo :: struct #all_or_none {
+	a: int,
+	b: int,
+	c: int,
+}
+
+test :: proc() {
+	// No fields set
+	a := Foo{}
+
+	// This is an error.
+	b := Foo{
+		a = 10,
+	}
+
+	// All fields set
+	c := Foo{
+		a = 10,
+		b = 10,
+		c = 10,
+	}
+}
+</code></pre><h4 id=struct-field-tags>Struct field tags <a class="heading-anchor text-decoration-none" href=#struct-field-tags aria-label="Link to this section">#</a></h4><p>Struct fields can be tagged with a string literal to attach meta-information which can be used with runtime-type information. Usually this is used to provide transactional information info on how a struct field is encoded to or decoded from another format, but you can store whatever you want within the string literal</p><pre><code class=language-odin>User :: struct {
+	flag: bool, // untagged field
+	age:  int    &quot;custom whatever information&quot;,
+	name: string `json:&quot;username&quot; xml:&quot;user-name&quot; fmt:&quot;q&quot;`, // `core:reflect` layout
+}
+</code></pre><p>Within Odin&rsquo;s core library, the standard convention is to store a <code>key</code> that denotes the package and then a subsequence <code>"value"</code>. For example, <code>json</code> keys are processed and used by <code>core:encoding/json</code> package, <code>fmt</code> keys are processed by <code>core:fmt</code>.</p><p>If multiple information is to be passed in the <code>"value"</code>, usually it is specified by separating it with a common (<code>,</code>), e.g.</p><pre><code class=language-odin>name: string `json:&quot;username,omitempty&quot;`,
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>Field tags also exist for <a href=#bit-fields><code>bit_field</code> record types</a>.</p></div><h3 id=unions>Unions <a class="heading-anchor text-decoration-none" href=#unions aria-label="Link to this section">#</a></h3><p>A <code>union</code> in Odin is a discriminated union, also known as a tagged union or sum type. The zero value of a union is <code>nil</code>.</p><pre><code class=language-odin>Value :: union {
+	bool,
+	i32,
+	f32,
+	string,
+}
+v: Value
+v = &quot;Hellope&quot;
+
+// type assert that `v` is a `string` and panic otherwise
+s1 := v.(string)
+
+// type assert but with an explicit boolean check. This will not panic
+s2, ok := v.(string)
+</code></pre><h4 id=type-switch-statement>Type switch statement <a class="heading-anchor text-decoration-none" href=#type-switch-statement aria-label="Link to this section">#</a></h4><p>A type switch is a construct that allows several type assertions in series. A type switch is like a regular switch statement, but the cases are types (not values). For a union, the only case types allowed are that of the union.</p><pre><code class=language-odin>value: Value = ...
+switch v in value {
+case string:
+	#assert(type_of(v) == string)
+
+case bool:
+	#assert(type_of(v) == bool)
+
+case i32, f32:
+	// This case allows for multiple types, therefore we cannot know which type to use
+	// `v` remains the original union value
+	#assert(type_of(v) == Value)
+case:
+	// Default case
+	// In this case, it is `nil`
+}
+</code></pre><h4 id=union-tags>Union tags <a class="heading-anchor text-decoration-none" href=#union-tags aria-label="Link to this section">#</a></h4><p>Applying the <code>#no_nil</code> tag to a union type states it does not have a <code>nil</code> value. Unions with <code>#no_nil</code> must have at least two variants and the first variant is its default type:</p><pre><code class=language-odin>Value :: union #no_nil {bool, string}
+v: Value
+_, ok := v.(bool)
+assert(ok)
+</code></pre><p>The <code>#shared_nil</code> tag normalizes each variant&rsquo;s <code>nil</code> value into <code>nil</code> on assignment. If you assign <code>nil</code> or <a href=#zero-values>zero values</a> to a union with <code>#shared_nil</code> the union will be <code>nil</code>. Unions with <code>#shared_nil</code> require all variants to have a <code>nil</code> value.</p><pre><code class=language-odin>Error :: union #shared_nil {
+	File_Error,
+	Memory_Error,
+}
+
+File_Error :: enum {
+	None = 0,
+	File_Not_Found,
+	Cannot_Open_File,
+}
+
+Memory_Error :: enum {
+	None = 0,
+	Allocation_Failed,
+	Resize_Failed,
+}
+
+shared_nil_example :: proc() {
+	an_error: Error
+	an_error = File_Error.None
+
+	assert(an_error == nil)
+}
+</code></pre><p>Unions also have the <code>#align</code> tag, like structures:</p><pre><code class=language-odin>union #align(4) {...} // align to 4 bytes
+</code></pre><h3 id=maps>Maps <a class="heading-anchor text-decoration-none" href=#maps aria-label="Link to this section">#</a></h3><p>A <code>map</code> maps keys to values. The zero value of a map is <code>nil</code>. A <code>nil</code> map has no keys. The built-in <a href=https://pkg.odin-lang.org/base/builtin/#make><code>make</code></a> proc returns an initialized map using the current <a href=#implicit-context-system>context</a>, and <a href=https://pkg.odin-lang.org/base/builtin/#delete><code>delete</code></a> can be used to delete a map.</p><pre><code class=language-odin>m := make(map[string]int)
+defer delete(m)
+m[&quot;Bob&quot;] = 2
+fmt.println(m[&quot;Bob&quot;])
+</code></pre><p>To insert or update an element of a map:</p><pre><code class=language-odin>m[key] = elem
+</code></pre><p>To retrieve an element:</p><pre><code class=language-odin>elem = m[key]
+</code></pre><p>To remove an element:</p><pre><code class=language-odin>delete_key(&amp;m, key)
+</code></pre><p>If an element of a key does not exist, the zero value of the element will be returned. Checking to see if an element exists can be done in two ways:</p><pre><code class=language-odin>elem, ok := m[key] // `ok` is true if the element for that key exists
+</code></pre><p>or</p><pre><code class=language-odin>ok := key in m // `ok` is true if the element for that key exists
+</code></pre><p>The first approach is called the &ldquo;comma ok idiom&rdquo;.</p><p>You can also initialize maps with map literals:</p><pre><code class=language-odin>m := map[string]int{
+	&quot;Bob&quot; = 2,
+	&quot;Chloe&quot; = 5,
+}
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>To enable compound literals for <code>map</code>s, <code>#+feature dynamic-literals</code> must be enabled per file. This is because dynamic literals will use the current <code>context.allocator</code> and thus implicitly allocate. The opt-in feature is there in order for Odin to not implicitly allocate by default and not give the user any surprises.</p></div><p>Modifying existing map slots needs to be done in two steps. However assigning to a struct field is prohibited.</p><pre><code class=language-odin>Test :: struct {
+	x: int,
+	y: int,
+}
+
+m := map[string]Test{
+	&quot;Bob&quot; = { 0, 0 },
+	&quot;Chloe&quot; = { 1, 1 },
+}
+
+value, ok := &amp;m[&quot;Bob&quot;]
+if ok {
+	value^ = { 2, 2 }
+}
+
+fmt.println(m[&quot;Bob&quot;]) // { 2, 2 }
+m[&quot;Bob&quot;] = { 3, 3 }
+fmt.println(m[&quot;Bob&quot;]) // { 3, 3 }
+m[&quot;Chloe&quot;].x = 0 // PROHIBITED
+</code></pre><h4 id=map-container-calls>Map container calls <a class="heading-anchor text-decoration-none" href=#map-container-calls aria-label="Link to this section">#</a></h4><p>The built-in map also supports all the standard container calls that can be found with the <a href=#dynamic-arrays>dynamic array</a>.</p><p>Short:</p><ul><li><code>len(some_map)</code> returns the amount of slots used up</li><li><code>cap(some_map)</code> returns the capacity of the map - the map will reallocate when exceeded</li><li><code>clear(&amp;some_map)</code> clears the entire map - dynamically allocated content needs to be freed manually</li><li><code>reserve(&amp;some_map, capacity)</code> reserves the requested element count</li><li><code>shrink(&amp;some_map)</code> shrink the capacity down to the current length</li></ul><h3 id=bit-fields>Bit fields <a class="heading-anchor text-decoration-none" href=#bit-fields aria-label="Link to this section">#</a></h3><p>A <code>bit_field</code> is a record type in Odin that is akin to a bit-packed struct.</p><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p><code>bit_field</code> is <strong>not</strong> equivalent to <code>bit_set</code> as it has different semantics and use cases.</p></div><p><code>bit_field</code> fields are accessed by using a dot:</p><pre><code class=language-odin>Foo :: bit_field u16 { // backing type must be an integer or array of integers
+	x: i32     | 3, // signed integers will be signed extended on use
+	y: u16     | 2 + 3, // general expressions
+	z: My_Enum | foo.SOME_CONSTANT, // ability to define the bit-width elsewhere
+	w: bool    | 2 when foo.SOME_CONSTANT &gt; 10 else 1,
+}
+
+v := Foo{}
+v.x = 3 // truncates the value to fit into 3 bits
+fmt.println(v.x) // accessing will convert `v.x` to an `i32` and do an appropriate sign extension
+</code></pre><p>A <code>bit_field</code> is different from a <code>struct</code> in that you must specify the backing type. This backing type must be an integer or a fixed-length array of integers. This is useful if there needs to be a specific alignment or access pattern for the record.</p><pre><code class=language-odin>Foo :: bit_field u32 {...}
+Foo :: bit_field [4]u8 {...}
+</code></pre><p>Notes:</p><ul><li>If <em>all</em> of the fields in a <code>bit_field</code> are 1-bit in size and are a boolean, please consider using a <a href=#bit-sets><code>bit_set</code></a> instead.</li><li>Odin&rsquo;s <code>bit_field</code> and C&rsquo;s bit-fields might not be compatible<ul><li>Odin&rsquo;s <code>bit_field</code>s have a well defined layout (Least-Significant-Bit)</li><li>C&rsquo;s bit fields on <code>struct</code>s are undefined and are not portable across targets and compilers</li></ul></li></ul><h3 id=procedure-type>Procedure type <a class="heading-anchor text-decoration-none" href=#procedure-type aria-label="Link to this section">#</a></h3><p>A procedure type is internally a pointer to a procedure in memory. <code>nil</code> is the zero value of a procedure type.</p><p>Examples:</p><pre><code class=language-odin>proc(x: int) -&gt; bool
+proc(c: proc(x: int) -&gt; bool) -&gt; (i32, f32)
+</code></pre><p>You can assign procedures to variables and pass them as arguments like any other value:</p><pre><code class=language-odin>Callback :: proc() -&gt; int
+
+print_result :: proc(f: Callback) {
+	fmt.println(f())
+}
+
+a: Callback // nil
+assert(a == nil)
+a = proc() -&gt; int { return 0 }
+print_result(a) // 0
+a = proc() -&gt; int { return 100 }
+print_result(a) // 100
+</code></pre><p>Here <code>a</code> is the procedure value and <code>a()</code> is the result of calling it. Odin procedures <a href=/docs/faq/#does-odin-have-closures>do not capture local variables</a> from an enclosing procedure. If a callback needs access to that state, pass it as an argument.</p><h4 id=calling-conventions>Calling conventions <a class="heading-anchor text-decoration-none" href=#calling-conventions aria-label="Link to this section">#</a></h4><p>Odin supports the following calling conventions:</p><ul><li><strong>odin</strong> - default convention used for an Odin <strong>proc</strong>. It passes all parameters larger than 16 bytes by reference and passes an implicit <code>context</code> pointer on each call. (<strong>Note:</strong> This is subject to change)</li><li><strong>contextless</strong> - This is the same as <strong>odin</strong> but without the implicit <code>context</code> pointer.</li><li><strong>stdcall</strong> or <strong>std</strong> &ndash; This is the stdcall convention as specified by Microsoft.</li><li><strong>cdecl</strong> or <strong>c</strong> &ndash; This is the default calling convention generated of a procedure in C.</li><li><strong>fastcall</strong> or <strong>fast</strong> - This is a compiler dependent calling convention.</li><li><strong>none</strong> - This is a compiler dependent calling convention which will do nothing to parameters.</li><li><strong>system</strong> - <strong>stdcall</strong> on Windows and <strong>c</strong> on all other platforms. This is the convention generally used for operating system APIs, e.g. throughout <code>core:sys/windows</code>.</li><li><strong>naked</strong> - The procedure has no prologue or epilogue generated by the compiler. This is intended for procedures whose body is entirely written in <a href=/docs/inline-asm/>inline assembly</a>.</li><li><strong>win64</strong> - The Microsoft x64 calling convention, regardless of the target operating system (amd64 only).</li><li><strong>sysv</strong> - The System V AMD64 ABI calling convention, regardless of the target operating system (amd64 only).</li><li><strong>preserve/none</strong> - The callee does not preserve any general purpose registers. This minimizes the cost of calls (especially <a href=/docs/directives/#must_tail><code>#must_tail</code></a> calls), e.g. for the dispatch loop of an interpreter.</li><li><strong>preserve/most</strong> - The callee preserves most registers, minimizing the cost for the caller. This is useful for rarely called procedures.</li><li><strong>preserve/all</strong> - Like <strong>preserve/most</strong> but the callee also preserves the floating point and vector registers.</li></ul><p>Most calling conventions exist only to interface with <code>foreign</code> code.</p><p>The default calling convention is <strong>odin</strong>, unless it is within a <code>foreign</code> block, where it is then <strong>cdecl</strong>.</p><p>A procedure type with a different calling convention can be declared like the following:</p><pre><code class=language-odin>proc &quot;c&quot; (n: i32, data: rawptr)
+proc &quot;contextless&quot; (s: []int)
+</code></pre><p>Procedure types are only compatible with the procedures that have the same calling convention and parameter types.</p><p>When binding to C libraries you&rsquo;ll often end up using <code>proc "c"</code> and also set the current context. For this you&rsquo;ll need to <a href=#explicit-context-definition>explicitly set the context</a>.</p><h3 id=typeid-type><code>typeid</code> type <a class="heading-anchor text-decoration-none" href=#typeid-type aria-label="Link to this section">#</a></h3><p>A <code>typeid</code> is a unique identifier for an Odin type. This construct is used by the <code>any</code> type to denote what the underlying data&rsquo;s type is.</p><pre><code class=language-odin>a := typeid_of(bool)
+i: int = 123
+b := typeid_of(type_of(i))
+</code></pre><p>A <code>typeid</code> can be mapped to relevant type information which can be used in applications such as printing types and editing data:</p><pre><code class=language-odin>import &quot;base:runtime&quot;
+
+main :: proc() {
+	u := u8(123)
+	id := typeid_of(type_of(u))
+	info: ^runtime.Type_Info
+	info = type_info_of(id)
+}
+</code></pre><h3 id=any-type><code>any</code> Type <a class="heading-anchor text-decoration-none" href=#any-type aria-label="Link to this section">#</a></h3><p>An <code>any</code> type can reference any data type. Internally it contains a pointer to the underlying data and its relevant <code>typeid</code>. This is a very useful construct in order to have a runtime type safe printing procedure.</p><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>The <code>any</code> value is only valid for as long as the underlying data is still valid. Passing a literal to an <code>any</code> will allocate the literal in the current stack frame.</p></div><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>It is highly recommended that you <strong>do not</strong> use this unless you know what you are doing. Its primary use is for printing procedures.</p></div><h3 id=multi-pointers>Multi-pointers <a class="heading-anchor text-decoration-none" href=#multi-pointers aria-label="Link to this section">#</a></h3><p>Multi-Pointers in Odin are a way to describe <a href=#foreign-system><code>foreign</code></a> (C-like) pointers which act like arrays (pointers that map to multiple items). The type <code>[^]T</code> is a multi-pointer to T value(s). Its zero value is <code>nil</code>.</p><pre><code class=language-odin>p: [^]int
+</code></pre><p>What multi-pointers support:</p><ul><li>Index (without any bounds checking)</li><li>Slicing (bounds checking on if both the low and high operands are given)</li><li>Implicit conversions between <code>^T</code> and <code>[^]T</code></li><li>Implicit conversion to <code>rawptr</code> (like all pointers)</li></ul><p>What multi-pointers DO NOT SUPPORT:</p><ul><li>Dereferencing (which makes it closer to a slim-slice than a pointer)</li></ul><p>The main purpose of this type is to aid with <code>foreign</code> code and act as a way to auto-document functionality and allow for easier transition to Odin code, especially converting pointers into slices.</p><p>The following are the rules for indexing and slicing for multi-pointers, and what type they produce depending on the operands given:</p><pre><code class=language-odin>x: [^]T = ...
+
+x[i]   -&gt; T
+x[:]   -&gt; [^]T
+x[i:]  -&gt; [^]T
+x[:n]  -&gt; []T
+x[i:n] -&gt; []T
+</code></pre><p>Interacting with Multi-Pointers is easiest using the builtin <code>raw_data()</code> call which can return a Multi-Pointer.</p><pre><code class=language-odin>a: [^]int
+fmt.println(a) // &lt;nil&gt;
+b := [?]int { 10, 20, 30 }
+a = raw_data(b[:])
+fmt.println(a, a[1], b) // 0x7FFCBE9FE688 20 [10, 20, 30]
+</code></pre><h3 id=soa-data-types>SOA data types <a class="heading-anchor text-decoration-none" href=#soa-data-types aria-label="Link to this section">#</a></h3><p><em>Array of Structures (AoS)</em>, <em>Structure of Arrays (SoA)</em>, and <em>Array of Structures of Arrays (AoSoA)</em> refer to differing ways to arrange a sequence of data records in memory, with regard to interleaving. These are of interest in SIMD and SIMT programming.</p><h4 id=soa-struct-arrays>SOA struct arrays <a class="heading-anchor text-decoration-none" href=#soa-struct-arrays aria-label="Link to this section">#</a></h4><pre><code class=language-odin>Vector3 :: struct {x, y, z: f32}
+
+N :: 2
+v_aos: [N]Vector3
+v_aos[0].x = 1
+v_aos[0].y = 4
+v_aos[0].z = 9
+
+fmt.println(len(v_aos))
+fmt.println(v_aos[0])
+fmt.println(v_aos[0].x)
+fmt.println(&amp;v_aos[0].x)
+
+v_aos[1] = {0, 3, 4}
+v_aos[1].x = 2
+fmt.println(v_aos[1])
+fmt.println(v_aos)
+
+v_soa: #soa[N]Vector3
+
+v_soa[0].x = 1
+v_soa[0].y = 4
+v_soa[0].z = 9
+
+
+// Same syntax as AOS and treat as if it was an array
+fmt.println(len(v_soa))
+fmt.println(v_soa[0])
+fmt.println(v_soa[0].x)
+fmt.println(&amp;v_soa[0].x)
+v_soa[1] = {0, 3, 4}
+v_soa[1].x = 2
+fmt.println(v_soa[1])
+
+// Can use SOA syntax if necessary
+v_soa.x[0] = 1
+v_soa.y[0] = 4
+v_soa.z[0] = 9
+fmt.println(v_soa.x[0])
+
+// Same pointer addresses with both syntaxes
+assert(&amp;v_soa[0].x == &amp;v_soa.x[0])
+
+
+// Same fmt printing
+fmt.println(v_aos)
+fmt.println(v_soa)
+</code></pre><p>Works with arrays of length &lt;= 4 which have the implicit fields xyzw/rgba</p><pre><code class=language-odin>Vector3 :: distinct [3]f32
+
+N :: 2
+v_aos: [N]Vector3
+v_aos[0].x = 1
+v_aos[0].y = 4
+v_aos[0].z = 9
+
+v_soa: #soa[N]Vector3
+
+v_soa[0].x = 1
+v_soa[0].y = 4
+v_soa[0].z = 9
+</code></pre><h4 id=soa-struct-slices-and-dynamic-arrays>SOA struct slices and dynamic arrays <a class="heading-anchor text-decoration-none" href=#soa-struct-slices-and-dynamic-arrays aria-label="Link to this section">#</a></h4><p>Fixed-length SOA types can be sliced to produce SOA slices.</p><pre><code class=language-odin>Vector3 :: struct {x: i8, y: i16, z: f32}
+
+N :: 3
+v: #soa[N]Vector3
+v[0].x = 1
+v[0].y = 4
+v[0].z = 9
+
+s: #soa[]Vector3
+s = v[:]
+assert(len(s) == N)
+fmt.println(s)
+fmt.println(s[0].x)
+
+a := s[1:2]
+assert(len(a) == 1)
+fmt.println(a)
+</code></pre><p>To be complete with SOA slices, Odin also supports SOA dynamic arrays.</p><pre><code class=language-odin>d: #soa[dynamic]Vector3
+
+append_soa(&amp;d, Vector3{1, 2, 3}, Vector3{4, 5, 9}, Vector3{-4, -4, 3})
+fmt.println(d)
+fmt.println(len(d))
+fmt.println(cap(d))
+fmt.println(d[:])
+</code></pre><p>The general dynamic array built-in procedures also work with <code>#soa</code> dynamic arrays, including <code>make</code>, <code>delete</code>, <code>append</code>, <code>inject_at</code>, <code>pop</code>, <code>pop_safe</code>, <code>pop_front</code>, <code>pop_front_safe</code>, <code>unordered_remove</code>, <code>ordered_remove</code>, <code>clear</code>, <code>reserve</code>, and <code>resize</code>:</p><pre><code class=language-odin>d: #soa[dynamic]Vector3
+defer delete(d)
+
+append(&amp;d, Vector3{1, 2, 3}, Vector3{4, 5, 6}, Vector3{7, 8, 9})
+last  := pop(&amp;d)       // Vector3{7, 8, 9}
+first := pop_front(&amp;d) // Vector3{1, 2, 3}
+assert(len(d) == 1)
+</code></pre><h4 id=soa-pointers>SOA pointers <a class="heading-anchor text-decoration-none" href=#soa-pointers aria-label="Link to this section">#</a></h4><p>Taking the address of an element of an <code>#soa</code> array, slice, or dynamic array produces an <em>SOA pointer</em>, <code>#soa^#soa[N]T</code>, <code>#soa^#soa[]T</code>, or <code>#soa^#soa[dynamic]T</code> respectively. An SOA pointer refers to a single element (a pointer to the SOA data and an index), and its fields can be accessed and modified like a normal pointer to a struct:</p><pre><code class=language-odin>v: #soa[4]Vector3
+p := &amp;v[2] // p: #soa^#soa[4]Vector3
+p.x = 123
+assert(v[2].x == 123)
+assert(v.x[2] == 123)
+</code></pre><p><code>using</code> can be applied to SOA pointer fields of structs, which allows the same subtyping behaviour as a normal pointer field.</p><h4 id=soa_zip-and-soa_unzip><code>soa_zip</code> and <code>soa_unzip</code> <a class="heading-anchor text-decoration-none" href=#soa_zip-and-soa_unzip aria-label="Link to this section">#</a></h4><p>SOA is not just useful for high performance scenarios but also for everyday tasks which are normally only achievable in higher level languages. <a href=https://pkg.odin-lang.org/base/builtin/#soa_zip><code>soa_zip</code></a> is a built-in procedure which allows the user to treat multiple slices as if they are part of the same data structures, utilizing the power of SOA.</p><pre><code class=language-odin>x := []i32{1, 3, 9}
+y := []f32{2, 4, 16}
+z := []b32{true, false, true}
+
+// produce an #soa slice with the normal slices passed
+s := soa_zip(a=x, b=y, c=z)
+
+// iterate over the #soa slice
+for v, i in s {
+	fmt.println(v, i) // exactly the same as s[i]
+	// NOTE: `v` is NOT a temporary value but has a specialized addressing mode
+	// which means that when accessing v.a etc, it does the correct transformation
+	// internally:
+	//         s[i].a === s.a[i]
+	fmt.println(v.a, v.b, v.c)
+}
+</code></pre><p><a href=https://pkg.odin-lang.org/base/builtin/#soa_unzip><code>soa_unzip</code></a> is a built-in procedure which allows the user to recover the slices from an <code>#soa</code> slice.</p><pre><code class=language-odin>// Recover the slices from the #soa slice
+a, b, c := soa_unzip(s)
+fmt.println(a, b, c)
+</code></pre><h3 id=matrix-type><code>matrix</code> type <a class="heading-anchor text-decoration-none" href=#matrix-type aria-label="Link to this section">#</a></h3><p>A <code>matrix</code> is a <a href=https://wikipedia.org/wiki/Matrix_(mathematics)>mathematical type</a> built into Odin. It is a regular array of numbers, arranged in rows and columns.</p><p>The following represents a matrix that has 2 rows and 3 columns:</p><pre><code class=language-odin>m: matrix[2, 3]f32
+
+m = matrix[2, 3]f32{
+	1, 9, -13,
+	20, 5, -6,
+}
+</code></pre><p>Element types of integers, float, and complex numbers are supported by matrices. There is no support for booleans, quaternions, or any compound type.</p><p>Indexing a matrix can be used with the matrix indexing syntax. This mirrors other type usages: type on the left, usage on the right.</p><pre><code class=language-odin>elem := m[1, 2] // row 1, column 2
+</code></pre><p>Scalars act as if they are scaled identity matrices and can be assigned to matrices as them</p><pre><code class=language-odin>b := matrix[2, 2]f32{}
+f := f32(3)
+b = f
+
+fmt.println(&quot;b&quot;, b)
+fmt.println(&quot;b == f&quot;, b == f)
+</code></pre><p>Matrices support multiplication between matrices:</p><pre><code class=language-odin>a := matrix[2, 3]f32{
+	2, 3, 1,
+	4, 5, 0,
+}
+
+b := matrix[3, 2]f32{
+	1, 2,
+	3, 4,
+	5, 6,
+}
+
+fmt.println(&quot;a&quot;, a)
+fmt.println(&quot;b&quot;, b)
+
+c := a * b
+#assert(type_of(c) == matrix[2, 2]f32)
+fmt.tprintln(&quot;c = a * b&quot;, c)
+</code></pre><p>Matrices support multiplication between matrices and arrays:</p><pre><code class=language-odin>m := matrix[4, 4]f32{
+	1, 2, 3, 4,
+	5, 5, 4, 2,
+	0, 1, 3, 0,
+	0, 1, 4, 1,
+}
+
+v := [4]f32{1, 5, 4, 3}
+
+// treating `v` as a column vector
+fmt.println(&quot;m * v&quot;, m * v)
+
+// treating `v` as a row vector
+fmt.println(&quot;v * m&quot;, v * m)
+
+// Support with non-square matrices
+s := matrix[2, 4]f32{ // [4][2]f32 default layout
+	2, 4, 3, 1,
+	7, 8, 6, 5,
+}
+
+w := [2]f32{1, 2}
+r: [4]f32 = w * s
+fmt.println(&quot;r&quot;, r)
+</code></pre><p>Component-wise operations:</p><pre><code class=language-odin>// if the element type supports it
+// Not support for '/', '%', or '%%' operations
+
+a := matrix[2, 2]i32{
+	1, 2,
+	3, 4,
+}
+
+b := matrix[2, 2]i32{
+	-5,  1,
+	 9, -7,
+}
+
+c0 := a + b
+c1 := a - b
+c2 := a &amp; b
+c3 := a | b
+c4 := a ~ b
+c5 := a &amp;~ b
+
+// component-wise multiplication
+// since a * b would be a standard matrix multiplication
+c6 := hadamard_product(a, b)
+
+fmt.println(&quot;a + b&quot;,  c0)
+fmt.println(&quot;a - b&quot;,  c1)
+fmt.println(&quot;a &amp; b&quot;,  c2)
+fmt.println(&quot;a | b&quot;,  c3)
+fmt.println(&quot;a ~ b&quot;,  c4)
+fmt.println(&quot;a &amp;~ b&quot;, c5)
+fmt.println(&quot;hadamard_product(a, b)&quot;, c6)
+</code></pre><h4 id=submatrix-casting>Submatrix casting <a class="heading-anchor text-decoration-none" href=#submatrix-casting aria-label="Link to this section">#</a></h4><h5 id=submatrix-casting-square-matrices>Submatrix casting square matrices <a class="heading-anchor text-decoration-none" href=#submatrix-casting-square-matrices aria-label="Link to this section">#</a></h5><p>Casting a square matrix to another square matrix with same element type is supported.</p><ul><li>If the cast is to a smaller matrix type, the top-left submatrix is taken.</li><li>If the cast is to a larger matrix type, the matrix is extended with zeros everywhere and ones in the diagonal for the unfilled elements of the extended matrix.</li></ul><pre><code class=language-odin>mat2 :: distinct matrix[2, 2]f32
+mat4 :: distinct matrix[4, 4]f32
+
+m2 := mat2{
+	1, 3,
+	2, 4,
+}
+
+m4 := mat4(m2)
+assert(m4[2, 2] == 1)
+assert(m4[3, 3] == 1)
+fmt.printf(&quot;m2 %#v\n&quot;, m2)
+fmt.println(&quot;m4&quot;, m4)
+fmt.println(&quot;mat2(m4)&quot;, mat2(m4))
+assert(mat2(m4) == m2)
+
+b4 := mat4{
+	1, 2, 0, 0,
+	3, 4, 0, 0,
+	5, 0, 6, 0,
+	0, 7, 0, 8,
+}
+fmt.println(&quot;b4&quot;, matrix_flatten(b4))
+</code></pre><h5 id=casting-non-square-matrices>Casting non-square matrices <a class="heading-anchor text-decoration-none" href=#casting-non-square-matrices aria-label="Link to this section">#</a></h5><p>Casting a matrix to another matrix is allowed as long as they share the same element type and the number of elements (rows*columns). Matrices in Odin are stored in column-major order, which means the casts will preserve this element order.</p><pre><code class=language-odin>mat2x4 :: distinct matrix[2, 4]f32
+mat4x2 :: distinct matrix[4, 2]f32
+
+x := mat2x4{
+	1, 3, 5, 7,
+	2, 4, 6, 8,
+}
+
+y := mat4x2(x)
+fmt.println(&quot;x&quot;, x)
+fmt.println(&quot;y&quot;, y)
+</code></pre><h4 id=technical-information-of-matrix-types>Technical information of <code>matrix</code> types <a class="heading-anchor text-decoration-none" href=#technical-information-of-matrix-types aria-label="Link to this section">#</a></h4><p>The default internal representation of a matrix in Odin is stored in column-major format
+e.g. <code>matrix[2, 3]f32</code> is internally <code>[3][2]f32</code> (with a different alignment requirement).</p><p>Column-major is used in order to utilize (SIMD) vector instructions effectively on modern hardware, if possible.</p><p>If a row-major storage format is required, the <code>#row_major</code> directive can be used.
+e.g. <code>#row_major matrix[2, 3]f32</code> is internally <code>[2][3]f32</code> (with a different alignment requirement).</p><p>Unlike normal arrays, matrices try to maximize alignment to allow for the (SIMD) vectorization properties whilst keeping zero padding (either between columns (assuming default layout) or at the end of the type).</p><p>Zero padding is a compromise for use with third-party libraries, instead of optimizing for performance. Padding between columns (assuming default layout) was not taken even if that would have allowed each column to be loaded individually into a SIMD register with the correct alignment properties.</p><p>Currently, matrices are limited to a maximum of 64 elements (rows*columns), and a minimum of 1 element. This is because matrices are stored as values (not a reference type), and thus operations on them will be stored on the stack. Restricting the maximum element count minimizes the possibility of stack overflows.</p><p>Built-in Procedures (Compiler Level) in <code>base:intrinsics</code> and <code>core:math/linalg</code>:</p><ul><li><code>transpose(m)</code>
+transposes a matrix</li><li><code>outer_product(a, b)</code>
+takes two array-like data types and returns the outer product
+of the values in a matrix</li><li><code>hadamard_product(a, b)</code>
+component-wise multiplication of two matrices of the same type</li><li><code>matrix_flatten(m)</code><ul><li>converts the matrix into a flatten array of elements in column-major order.</li></ul></li><li><code>conj(x)</code><ul><li>conjugates the elements of a matrix for complex element types only</li></ul></li></ul><p>Procedures (Runtime Level) (all square matrix procedures) in <code>core:math/linalg</code>:</p><ul><li><code>determinant(m)</code></li><li><code>adjugate(m)</code></li><li><code>inverse(m)</code></li><li><code>inverse_transpose(m)</code></li><li><code>hermitian_adjoint(m)</code></li><li><code>matrix_trace(m)</code></li><li><code>matrix_minor(m)</code></li></ul><h3 id=complex-numbers-and-quaternions>Complex numbers and quaternions <a class="heading-anchor text-decoration-none" href=#complex-numbers-and-quaternions aria-label="Link to this section">#</a></h3><p>Odin has built-in <a href=https://wikipedia.org/wiki/Complex_number>complex number</a> types (<code>complex32</code>, <code>complex64</code>, <code>complex128</code>) and <a href=https://wikipedia.org/wiki/Quaternion>quaternion</a> types (<code>quaternion64</code>, <code>quaternion128</code>, <code>quaternion256</code>). The number in the type name is the total size in bits, e.g. a <code>complex64</code> is made of two <code>f32</code> values and a <code>quaternion256</code> is made of four <code>f64</code> values.</p><p>Values can be written using the imaginary literal suffixes <code>i</code>, <code>j</code>, and <code>k</code>, or constructed with the built-in procedures <code>complex</code> and <code>quaternion</code>:</p><pre><code class=language-odin>c := 1 + 2i                         // untyped complex, defaults to complex128
+f: f32 = 3
+d := complex(f, 4)                  // complex64, from the type of `f`
+e: complex64 = 3 + 4i
+
+q := 1 + 2i + 3j + 4k               // untyped quaternion, defaults to quaternion256
+r := quaternion(w=1, x=2, y=3, z=4) // `quaternion` requires named arguments
+s := quaternion(real=1, imag=2, jmag=3, kmag=4) // equivalent
+assert(q == r &amp;&amp; r == s)
+</code></pre><p>They support the arithmetic operators <code>+</code>, <code>-</code>, <code>*</code>, and <code>/</code>, and are <a href=#comparison-operators>comparable</a> with <code>==</code> and <code>!=</code>. Floats implicitly convert to complex numbers and quaternions, and complex numbers implicitly convert to quaternions.</p><p>Built-in procedures for complex numbers and quaternions:</p><ul><li><code>real(x)</code> - the real part</li><li><code>imag(x)</code> - the <code>i</code> imaginary part</li><li><code>jmag(q)</code>, <code>kmag(q)</code> - the <code>j</code> and <code>k</code> imaginary parts of a quaternion</li><li><code>conj(x)</code> - the conjugate</li><li><code>abs(x)</code> - the magnitude</li></ul><pre><code class=language-odin>c := 3 + 4i
+fmt.println(real(c), imag(c)) // 3 4
+fmt.println(conj(c))          // 3-4i
+fmt.println(abs(c))           // 5
+</code></pre><p>The components of a quaternion can also be accessed as the fields <code>x</code>, <code>y</code>, <code>z</code> (the imaginary parts), and <code>w</code> (the real part). The vector part can be accessed with <code>xyz</code> as a <code>[3]</code> array of the component type:</p><pre><code class=language-odin>q: quaternion128 = 1 + 2i + 3j + 4k
+assert(q.w == 1 &amp;&amp; q.x == 2 &amp;&amp; q.y == 3 &amp;&amp; q.z == 4)
+v := q.xyz // [3]f32{2, 3, 4}
+q.xyz = {10, 20, 30}
+fmt.println(q) // 1+10i+20j+30k
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p>The memory layout of a quaternion is <code>xyzw</code>, i.e. the real part is stored last.</p></div><p><code>core:math/linalg</code> contains many more procedures for working with quaternions, such as <code>quaternion_angle_axis</code>, <code>quaternion_slerp</code>, and <code>quaternion_mul_vector3</code>.</p><h3 id=simd-vector-types>SIMD vector types <a class="heading-anchor text-decoration-none" href=#simd-vector-types aria-label="Link to this section">#</a></h3><p>The <code>#simd[N]T</code> type is a vector of <code>N</code> elements of type <code>T</code> which maps directly onto the SIMD (Single Instruction, Multiple Data) registers of the target where possible. <code>N</code> must be a power of two (up to 64), and <code>T</code> must be an integer, float, boolean, or <code>rawptr</code> type.</p><pre><code class=language-odin>import &quot;core:simd&quot;
+
+a := #simd[4]f32{1, 2, 3, 4}
+b: #simd[4]f32 = 10  // a scalar is broadcast to every lane
+c := a*b + a         // arithmetic is applied lane-wise: &lt;11, 22, 33, 44&gt;
+
+x := simd.extract(c, 2)          // 33
+total := simd.reduce_add_ordered(c) // 110
+arr := simd.to_array(c)          // [4]f32{11, 22, 33, 44}
+
+mask := simd.lanes_lt(a, 3)      // lane-wise comparison
+d := simd.select(mask, a, b)     // &lt;1, 2, 10, 10&gt;
+e := cast(#simd[4]i32)a          // lane-wise conversion
+</code></pre><p>Unlike fixed arrays, individual lanes of a SIMD vector cannot be indexed directly or accessed with fields like <code>.x</code>. Use <code>simd.extract</code> and <code>simd.replace</code> for single lanes, and <code>swizzle</code> (or <code>simd.shuffle</code>) for rearranging lanes. Conditions (including those of ternary expressions) must be booleans; use <code>simd.select</code> for lane-wise selection.</p><p>The <code>core:simd</code> package (and the architecture-specific <code>core:simd/x86</code> and <code>core:simd/arm</code> packages) provides the full set of operations, along with common vector type aliases such as <code>simd.f32x4</code> and <code>simd.u8x16</code>. The underlying operations are the <code>simd_*</code> procedures in <code>base:intrinsics</code>.</p><h2 id=raw_data-procedure><code>raw_data</code> procedure <a class="heading-anchor text-decoration-none" href=#raw_data-procedure aria-label="Link to this section">#</a></h2><p><a href=https://pkg.odin-lang.org/base/builtin/#raw_data>raw_data</a> is a built-in procedure which returns the underlying data of a built-in data type as a <a href=#multi-pointers>Multi-Pointer</a>.</p><pre><code class=language-odin>raw_data([]$E)              -&gt; [^]E    // slices
+raw_data([dynamic]$E)       -&gt; [^]E    // dynamic arrays
+raw_data(^[$N]$E)           -&gt; [^]E    // fixed array and enumerated arrays
+raw_data(^#simd[$N]$E)      -&gt; [^]E    // simd vectors
+raw_data(^matrix[$I, $J]$E) -&gt; [^]E    // matrices
+raw_data(string)            -&gt; [^]byte //
+</code></pre><h2 id=using-statement><code>using</code> statement <a class="heading-anchor text-decoration-none" href=#using-statement aria-label="Link to this section">#</a></h2><p><code>using</code> can be used to bring entities declared in a scope/namespace into the current scope. It can be applied to struct fields, and (as an opt-in feature) as a statement or to procedure parameters.</p><h3 id=using-with-struct-fields><code>using</code> with struct fields <a class="heading-anchor text-decoration-none" href=#using-with-struct-fields aria-label="Link to this section">#</a></h3><p>Let&rsquo;s take a very simple entity struct:</p><pre><code class=language-odin>Vector3 :: struct{x, y, z: f32}
+Entity :: struct {
+	position: Vector3,
+	orientation: quaternion128,
+}
+</code></pre><p>It can be used like this:</p><pre><code class=language-odin>foo :: proc(entity: ^Entity) {
+	fmt.println(entity.position.x, entity.position.y, entity.position.z)
+}
+</code></pre><p><code>using</code> can be applied to struct fields, making all the fields of <code>position</code> appear as if they are on <code>Entity</code> itself:</p><pre><code class=language-odin>Entity :: struct {
+	using position: Vector3,
+	orientation: quaternion128,
+}
+foo :: proc(entity: ^Entity) {
+	fmt.println(entity.x, entity.y, entity.z)
+}
+</code></pre><h3 id=using-as-a-statement><code>using</code> as a statement <a class="heading-anchor text-decoration-none" href=#using-as-a-statement aria-label="Link to this section">#</a></h3><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p><code>using</code> as a statement, or applied to a procedure parameter, is disallowed by default as it is considered bad practice outside of immediate refactoring. It can be enabled on a per-file basis with <a href=#feature><code>#+feature using-stmt</code></a>. <code>using</code> on struct fields is always allowed.</p></div><pre><code class=language-odin>#+feature using-stmt
+package example
+
+import &quot;core:fmt&quot;
+
+bar :: proc() {
+	// brings all the exported entities from the `fmt` package into this scope
+	using fmt
+	println(&quot;Hellope&quot;)
+}
+</code></pre><p>The entity members can be brought into the procedure scope by <code>using</code> it:</p><pre><code class=language-odin>foo :: proc(entity: ^Entity) {
+	using entity
+	fmt.println(position.x, position.y, position.z)
+}
+</code></pre><p>The <code>using</code> can be applied to the parameter directly:</p><pre><code class=language-odin>foo :: proc(using entity: ^Entity) {
+	fmt.println(position.x, position.y, position.z)
+}
+</code></pre><p>It can also be applied to sub-fields:</p><pre><code class=language-odin>foo :: proc(entity: ^Entity) {
+	using entity.position
+	fmt.println(x, y, z)
+}
+</code></pre><h3 id=subtype-polymorphism>Subtype polymorphism <a class="heading-anchor text-decoration-none" href=#subtype-polymorphism aria-label="Link to this section">#</a></h3><p>It is possible to get subtype polymorphism, similar to inheritance-like functionality in C++, but without the requirement of vtables or unknown struct layout:</p><pre><code class=language-odin>foo :: proc(entity: Entity) {
+	fmt.println(entity.x, entity.y, entity.z)
+}
+
+Frog :: struct {
+	ribbit_volume: f32,
+	using entity: Entity,
+}
+
+frog: Frog
+// Both work
+frog.x = 123
+foo(frog)
+</code></pre><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p><code>using</code> can be applied to arbitrarily many things, which allows the ability to have multiple subtype polymorphism (but also its issues).</p></div><div class="odin-callout odin-callout-note" role=note><p class=odin-callout-title><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>Note</p><p><code>using</code>&rsquo;d fields can still be referred by name.</p></div><p>If the subtyping behaviour is wanted without bringing the field names into the parent struct, the <code>#subtype</code> field directive can be used instead of <code>using</code>:</p><pre><code class=language-odin>Frog :: struct {
+	ribbit_volume: f32,
+	#subtype entity: Entity,
+}
+
+frog: Frog
+frog.entity.x = 123 // the fields of `entity` must be accessed through `entity`
+foo(frog)           // but `Frog` can still be used where an `Entity` is expected
+</code></pre><p>This is commonly used for COM-style interface hierarchies, e.g. in <code>vendor:directx</code>.</p><p>A procedure that takes a pointer to a struct can also be assigned to a procedure type which takes a pointer to one of that struct&rsquo;s subtypes, as long as that subtype field is at offset <code>0</code>. This is useful for implementing vtables:</p><pre><code class=language-odin>IFoo :: struct {
+	foo: proc(self: ^IFoo) -&gt; string,
+}
+
+Foo :: struct {
+	using vtable: IFoo, // at offset 0
+	name: string,
+}
+
+FOO_VTABLE :: IFoo{
+	// `self` is `^Foo` rather than `^IFoo`
+	foo = proc(self: ^Foo) -&gt; string {
+		return self.name
+	},
+}
+
+f := Foo{vtable = FOO_VTABLE, name = &quot;Hellope&quot;}
+fmt.println(f-&gt;foo()) // Hellope
+</code></pre><h2 id=or_else-expression><code>or_else</code> expression <a class="heading-anchor text-decoration-none" href=#or_else-expression aria-label="Link to this section">#</a></h2><p><code>or_else</code> is an infix binary operator that allows the user to define default values for certain expressions with optional-ok semantics.</p><pre><code class=language-odin>m: map[string]int
+i: int
+ok: bool
+
+if i, ok = m[&quot;hellope&quot;]; !ok {
+	i = 123
+}
+// The above can be mapped to `or_else`
+i = m[&quot;hellope&quot;] or_else 123
+
+assert(i == 123)
+</code></pre><p><code>or_else</code> can be used with type assertions too, as they have optional-ok semantics.</p><pre><code class=language-odin>v: union{int, f64}
+i: int
+i = v.(int) or_else 123
+i = v.? or_else 123 // Type inference magic
+assert(i == 123)
+
+m: Maybe(int)
+i = m.? or_else 456
+assert(i == 456)
+</code></pre><h2 id=or_return-operator><code>or_return</code> operator <a class="heading-anchor text-decoration-none" href=#or_return-operator aria-label="Link to this section">#</a></h2><p>The concept of <code>or_return</code> will work by popping off the end value in a multiple valued expression and checking whether it was not <code>nil</code> or was <code>false</code>, and if so, sets the procedure&rsquo;s end return value to that value (if possible) and returns. If the procedure only has one return value, it will do a simple return. If the procedure had multiple return values, <code>or_return</code> will require that all results be named so that the end value could be assigned to by name and then an empty return could be called.</p><pre><code class=language-odin>Error :: enum {
+	Non

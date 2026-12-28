@@ -1,0 +1,29 @@
+@profile(app)
+module escrow.ledger exports [EscrowState, Escrow, EscrowCard, fund, release]
+
+state EscrowState { Created | Funded | Released | Refunded }
+
+schema Escrow {
+    id           : u64
+    balance, fee : i64[aud_cents]
+    @since(2)
+    tax_code     : u16 := 10
+    invariant balance >= 0[aud_cents] and fee >= 0[aud_cents]
+}
+
+// 1-line zero-cost structural DTO projection lens
+schema EscrowCard := Escrow pick [id, balance, fee]
+
+fn fund(e : iso Escrow@Created, deposit : i64[aud_cents], fee : i64[aud_cents]) -> iso Escrow@Funded
+    require deposit > 0[aud_cents] and fee >= 0[aud_cents] and fee < deposit
+    ensure result.balance == deposit - fee
+{
+    return e@Funded(@balance deposit - fee, @fee)
+}
+
+fn release(e : iso Escrow@Funded) -> Pair[iso Escrow@Released, i64[aud_cents]]
+    require e.balance > 0[aud_cents]
+{
+    let payout := e.balance
+    return Pair(e@Released(@balance 0[aud_cents]), payout)
+}

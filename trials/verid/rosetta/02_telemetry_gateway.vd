@@ -1,0 +1,144 @@
+// Rosetta Program (b): Capability-Sandboxed Concurrent Pipeline & Deterministic Effect Replay
+module Rosetta.TelemetryGateway
+
+policy [
+    .deterministic := false,
+    .dynamic_heap := false,
+    .max_stack := 16_384,
+    .forbid := [Ffi, Asm],
+]
+
+unit ms
+
+pub type GatewayErr sum {
+    Timeout,
+    QueueFull,
+    NetClosed,
+    WalWriteFailed,
+}
+
+pub type EpochStats record {
+    ingested: u32,
+    persisted: u32,
+    elapsed: u64[ms],
+}
+
+pub table IngressQueue[64] with [Static] {
+    seq_no: u32,
+    sensor_id: u32,
+    reading_mv: u32,
+    received_at: u64[ms],
+    ready: bool,
+}
+
+pub effect Clock {
+    fn now_ms() -> u64[ms]
+    fn check_deadline(deadline: u64[ms]) -> Unit ! GatewayErr
+}
+
+pub effect Net {
+    fn poll_packet() -> (u32, u32, u32)? ! GatewayErr
+    fn send_backpressure_nack(queue_depth: u32) -> Unit ! GatewayErr
+}
+
+pub effect Store {
+    fn append_wal(seq_no: u32, sensor_id: u32, reading_mv: u32) -> Unit ! GatewayErr
+    fn sync_wal() -> Unit ! GatewayErr
+}
+
+pub fn ingest_batch(queue: mut IngressQueue, deadline: u64[ms], limit: u32) -> u32 ! GatewayErr
+    with [Net, Clock, Write(IngressQueue)]
+    requires limit <= 64
+{
+    mut count : u32 := 0
+    while count < limit
+        invariant count <= limit
+    {
+        Clock.check_deadline(deadline)?
+        if queue.live_count >= 64 {
+            Net.send_backpressure_nack(queue.live_count)?
+            return ok(count)
+        }
+        match Net.poll_packet()? {
+            case some((seq, sensor, mv)) -> {
+                let slot := queue.try_spawn().ok_or(GatewayErr.QueueFull)?
+                set queue[slot].seq_no <- seq
+                set queue[slot].sensor_id <- sensor
+                set queue[slot].reading_mv <- mv
+                set queue[slot].received_at <- Clock.now_ms()
+                set queue[slot].ready <- true
+                set count <- count + 1
+            }
+            case none -> return ok(count)
+        }
+    }
+    return ok(count)
+}
+
+pub fn flush_to_store(queue: mut IngressQueue) -> u32 ! GatewayErr
+    with [Store, Write(IngressQueue)]
+{
+    mut flushed : u32 := 0
+    defer {
+        let _ := Store.sync_wal()
+    }
+    for row in queue {
+        if row.ready {
+            Store.append_wal(row.seq_no, row.sensor_id, row.reading_mv)?
+            set row.ready <- false
+            set flushed <- flushed + 1
+        }
+    }
+    return ok(flushed)
+}
+
+pub fn run_gateway_epoch(queue: mut IngressQueue, budget: u64[ms]) -> EpochStats ! GatewayErr
+    with [Net, Store, Clock, Write(IngressQueue)]
+{
+    let t0 := Clock.now_ms()
+    let deadline := t0 +% budget
+    let (rx_half, tx_half) := queue.split_spsc()
+    nursery(.timeout := budget, .max_tasks := 2) {
+        spawn ingest_batch(rx_half, deadline, 32)
+        spawn flush_to_store(tx_half)
+    }
+    let elapsed := Clock.now_ms() -% t0
+    return ok(EpochStats.{
+        ingested := queue.ingested_count,
+        persisted := queue.flushed_count,
+        elapsed := elapsed,
+    })
+}
+
+pub fn replay_gateway_deterministic(queue: mut IngressQueue) -> EpochStats ! GatewayErr
+    with [Write(IngressQueue)]
+{
+    mut sim_clock : u64[ms] := 1_000[ms]
+    mut sim_seq : u32 := 0
+    mut result := EpochStats.{ ingested := 0, persisted := 0, elapsed := 0[ms] }
+    simulate(.seed := 0x5EED) with {
+        on Clock.now_ms() -> {
+            set sim_clock <- sim_clock +% 1[ms]
+            return sim_clock
+        }
+        on Clock.check_deadline(dl) -> {
+            if sim_clock > dl {
+                return err(GatewayErr.Timeout)
+            }
+            return ok(())
+        }
+        on Net.poll_packet() -> {
+            if sim_seq >= 16 {
+                return ok(none)
+            }
+            set sim_seq <- sim_seq + 1
+            return ok(some((sim_seq, 42, 3_300)))
+        }
+        on Net.send_backpressure_nack(depth) -> ok(())
+        on Store.append_wal(seq, sensor, mv) -> ok(())
+        on Store.sync_wal() -> ok(())
+    } {
+        set result <- run_gateway_epoch(queue, 50[ms])?
+    }
+    return ok(result)
+}
