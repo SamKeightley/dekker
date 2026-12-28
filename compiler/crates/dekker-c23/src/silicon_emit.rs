@@ -19,8 +19,8 @@ use dekker_dir::{
     GuardMode,
 };
 use dekker_front::ast::{
-    ContractKind, Expr, ExprId, FnDecl, MigrateClause, Module, ParamMode, PipelineDecl, StmtId,
-    TypeRef,
+    AstArena, ContractKind, Expr, ExprId, FnDecl, InterpPart, LambdaBody, MigrateClause, Module,
+    ParamMode, PipelineDecl, Stmt, StmtId, SwitchPattern, TypeRef,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_standalone_expr;
@@ -97,7 +97,7 @@ pub(crate) fn region_forbids_stack_promotion(plane: &DirRegion, module: &Module)
 pub(crate) fn col_supports_raw_hoist(plane: &DirRegion, col: &DirColumn) -> bool {
     !plane.is_mte
         && col.physical_index.is_some()
-        && col.derived_expr.is_none()
+        && !col.is_virtual()
         && !col.is_bitpacked
         && col.packed_bits.is_none()
         && col.compress_mode.is_none()
@@ -128,7 +128,7 @@ enum PhysColEntry<'a> {
 fn build_physical_col_slots(plane: &DirRegion) -> Vec<(usize, PhysColEntry<'_>)> {
     let mut slots: BTreeMap<usize, PhysColEntry<'_>> = BTreeMap::new();
     for col in &plane.columns {
-        if col.derived_expr.is_some() || col.fuse_group.is_some() {
+        if col.is_virtual() || col.fuse_group.is_some() {
             continue;
         }
         if let Some(phys_idx) = col.physical_index {
@@ -406,10 +406,7 @@ pub(crate) fn region_has_p27_post_init(plane: &DirRegion) -> bool {
     plane.is_huge_pages
         || plane.is_mpk
         || plane.is_mte
-        || plane
-            .columns
-            .iter()
-            .any(|c| c.is_cold && c.derived_expr.is_none())
+        || plane.columns.iter().any(|c| c.is_cold && !c.is_virtual())
 }
 
 /// Emits P2.7 post-init steps inside `dk_init_<R>` (hugepage advice, `[Cold]` column advice,
@@ -859,7 +856,7 @@ pub(crate) fn emit_custom_spawn_default_helpers(
     out.push_str("    DkId id = dk_region_try_spawn(p);\n");
     out.push_str("    if (id == DK_ID_NONE) { return DK_ID_NONE; }\n");
     out.push_str("    uint32_t slot = (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);\n");
-    for col in plane.columns.iter().filter(|c| c.derived_expr.is_none()) {
+    for col in plane.columns.iter().filter(|c| !c.is_virtual()) {
         let cty = c_type_of(&col.ty, module);
         let _ = writeln!(
             out,
@@ -1772,6 +1769,200 @@ pub(crate) fn emit_migration_header_decls(module: &Module, dir: &DirModule, out:
     out.push('\n');
 }
 
+/// Returns `true` if `expr_id` references any `ghost` column of `src_plane` or any `ghost`
+/// function/method in `module`, meaning the clause is specification-only and must not be
+/// lowered into a runtime C `dk_assert`.
+fn migration_expr_references_ghost(
+    expr_id: ExprId,
+    arena: &AstArena,
+    src_plane: &DirRegion,
+    module: &Module,
+) -> bool {
+    let is_ghost_ident = |name: &str| {
+        src_plane
+            .columns
+            .iter()
+            .any(|c| c.name == name && c.is_ghost)
+            || module
+                .functions
+                .iter()
+                .any(|f| f.is_ghost && f.name == name)
+    };
+    let is_ghost_member = |name: &str| {
+        src_plane
+            .columns
+            .iter()
+            .any(|c| c.name == name && c.is_ghost)
+            || module
+                .implements
+                .iter()
+                .any(|imp| imp.methods.iter().any(|m| m.is_ghost && m.name == name))
+    };
+    match arena.expr(expr_id) {
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::OutVar(_)
+        | Expr::OkVal(None) => false,
+        Expr::Ident(sym) | Expr::GenericInst { name: sym, .. } => {
+            is_ghost_ident(arena.text.resolve(*sym))
+        }
+        Expr::InterpStr(parts) => parts.iter().any(|part| match part {
+            InterpPart::Literal(_) => false,
+            InterpPart::Expr(e) => migration_expr_references_ghost(*e, arena, src_plane, module),
+        }),
+        Expr::Field { base, field } | Expr::OptionalField { base, field } => {
+            is_ghost_member(arena.text.resolve(*field))
+                || migration_expr_references_ghost(*base, arena, src_plane, module)
+        }
+        Expr::NumericConversion { receiver: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::Ref(base)
+        | Expr::Move(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        }
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base) => migration_expr_references_ghost(*base, arena, src_plane, module),
+        Expr::BitIndex { base, bit } => {
+            migration_expr_references_ghost(*base, arena, src_plane, module)
+                || migration_expr_references_ghost(*bit, arena, src_plane, module)
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            migration_expr_references_ghost(*base, arena, src_plane, module)
+                || migration_expr_references_ghost(*hi, arena, src_plane, module)
+                || migration_expr_references_ghost(*lo, arena, src_plane, module)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            migration_expr_references_ghost(*lhs, arena, src_plane, module)
+                || migration_expr_references_ghost(*rhs, arena, src_plane, module)
+        }
+        Expr::Call { callee, args } => {
+            migration_expr_references_ghost(*callee, arena, src_plane, module)
+                || args
+                    .iter()
+                    .any(|&a| migration_expr_references_ghost(a, arena, src_plane, module))
+        }
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|&(_, v)| migration_expr_references_ghost(v, arena, src_plane, module)),
+        Expr::Switch { scrutinee, arms } => {
+            migration_expr_references_ghost(*scrutinee, arena, src_plane, module)
+                || arms.iter().any(|arm| {
+                    let pat_ghost = matches!(arm.pattern, SwitchPattern::Expr(p) if migration_expr_references_ghost(p, arena, src_plane, module));
+                    pat_ghost
+                        || migration_expr_references_ghost(arm.value, arena, src_plane, module)
+                })
+        }
+        Expr::Query { source, stages } => {
+            migration_expr_references_ghost(*source, arena, src_plane, module)
+                || stages.iter().any(|st| {
+                    st.rhs_region.is_some_and(|rhs| {
+                        migration_expr_references_ghost(rhs, arena, src_plane, module)
+                    }) || migration_expr_references_ghost(st.lambda_body, arena, src_plane, module)
+                })
+        }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => migration_expr_references_ghost(*e, arena, src_plane, module),
+            LambdaBody::Block(stmts) => {
+                migration_stmts_reference_ghost(stmts, arena, src_plane, module)
+            }
+        },
+    }
+}
+
+fn migration_stmts_reference_ghost(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    src_plane: &DirRegion,
+    module: &Module,
+) -> bool {
+    stmts.iter().any(|&sid| {
+        if arena.ghost_stmts.contains(&sid) {
+            return true;
+        }
+        match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => true,
+            Stmt::VarDecl { init, .. } | Stmt::ExprStmt(init) | Stmt::Return(Some(init)) => {
+                migration_expr_references_ghost(*init, arena, src_plane, module)
+            }
+            Stmt::Assign { target, value, .. } => {
+                migration_expr_references_ghost(*target, arena, src_plane, module)
+                    || migration_expr_references_ghost(*value, arena, src_plane, module)
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                migration_expr_references_ghost(*cond, arena, src_plane, module)
+                    || migration_stmts_reference_ghost(then_body, arena, src_plane, module)
+                    || migration_stmts_reference_ghost(else_body, arena, src_plane, module)
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                migration_expr_references_ghost(*init, arena, src_plane, module)
+                    || migration_stmts_reference_ghost(body, arena, src_plane, module)
+                    || migration_stmts_reference_ghost(else_body, arena, src_plane, module)
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                migration_expr_references_ghost(*scrutinee, arena, src_plane, module)
+                    || arms.iter().any(|arm| {
+                        let pat_ghost = matches!(arm.pattern, SwitchPattern::Expr(p) if migration_expr_references_ghost(p, arena, src_plane, module));
+                        pat_ghost
+                            || migration_stmts_reference_ghost(&arm.body, arena, src_plane, module)
+                    })
+            }
+            Stmt::While { cond, body } => {
+                migration_expr_references_ghost(*cond, arena, src_plane, module)
+                    || migration_stmts_reference_ghost(body, arena, src_plane, module)
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                init.is_some_and(|i| {
+                    migration_stmts_reference_ghost(&[i], arena, src_plane, module)
+                }) || cond
+                    .is_some_and(|c| migration_expr_references_ghost(c, arena, src_plane, module))
+                    || step.is_some_and(|s| {
+                        migration_stmts_reference_ghost(&[s], arena, src_plane, module)
+                    })
+                    || migration_stmts_reference_ghost(body, arena, src_plane, module)
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                migration_expr_references_ghost(*start, arena, src_plane, module)
+                    || migration_expr_references_ghost(*end, arena, src_plane, module)
+                    || migration_stmts_reference_ghost(body, arena, src_plane, module)
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                migration_stmts_reference_ghost(body, arena, src_plane, module)
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            }
+            | Stmt::Snapshot { region_expr, body } => {
+                migration_expr_references_ghost(*region_expr, arena, src_plane, module)
+                    || migration_stmts_reference_ghost(body, arena, src_plane, module)
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => false,
+        }
+    })
+}
+
 /// Emits `F17` live schema evolution functions `dk_migrate_<Old>_to_<New>`.
 #[inline(never)]
 pub(crate) fn emit_migration_fns(
@@ -1912,70 +2103,85 @@ pub(crate) fn emit_migration_fns(
             if contract.kind != ContractKind::Requires {
                 continue;
             }
-            let mut req_diags = DiagnosticBag::new();
-            if let Some((req_arena, req_expr)) =
-                parse_standalone_expr(&contract.expr_text, &mut req_diags)
-            {
-                if !req_diags.has_errors() {
-                    let mut req_mod = module.clone();
-                    req_mod.arena = req_arena;
-                    let req_ctx = FnGenCtx {
-                        module: &req_mod,
-                        dir,
-                        ret_ty: ctx.ret_ty.clone(),
-                        fn_ret_types,
-                        region_vars: BTreeMap::new(),
-                        stack_array_vars: BTreeMap::new(),
-                        handle_var_regions: BTreeMap::new(),
-                        library_mode,
-                        text_vars: BTreeMap::new(),
-                        arena_vars: BTreeMap::new(),
-                        chunk_pool_vars: BTreeMap::new(),
-                        const_chunk_pools: BTreeSet::new(),
-                        slice_builder_vars: BTreeMap::new(),
-                        const_slice_builders: BTreeSet::new(),
-                        channel_vars: BTreeMap::new(),
-                        const_channels: BTreeSet::new(),
-                        chunk_range_regions: BTreeMap::new(),
-                        active_snapshots: Vec::new(),
-                        derived_col_env: Some((src_plane, false)),
-                        fn_stream_write_cols: None,
-                        fn_vectorizable_loops: None,
-                        fn_inferred_effects: None,
-                        scope_cleanups: Vec::new(),
-                        loop_marks: Vec::new(),
-                        cursors: BTreeMap::new(),
-                        const_regions: BTreeSet::new(),
-                        const_arenas: BTreeSet::new(),
-                        var_c_types: ctx.var_c_types.clone(),
-                        fn_vars: BTreeMap::new(),
-                        ref_vars: BTreeSet::new(),
-                        const_env: ctx.const_env.clone(),
-                        const_types: ctx.const_types.clone(),
-                        optional_vars: ctx.optional_vars.clone(),
-                        hoisted_exprs: BTreeMap::new(),
-                        wire_out_vars: BTreeMap::new(),
-                        coalesce_temps: RefCell::new(BTreeMap::new()),
-                        frozen_regions: BTreeSet::new(),
-                        phase_frozen_vars: BTreeSet::new(),
-                        local_mpk_scopes: BTreeMap::new(),
-                        reassigned_vars: BTreeSet::new(),
-                        verified_handles: BTreeMap::new(),
-                        source_file: None,
-                        last_emitted_line: 0,
-                        in_macro_arg: false,
-                        tmp_counter: 0,
-                        par_next_id: 0,
-                        par_types: String::new(),
-                        par_protos: String::new(),
-                        par_helpers: String::new(),
-                    };
-                    let cond_c = emit_expr(req_expr, &req_ctx);
-                    let _ = writeln!(
-                        out,
-                        "{}dk_assert(({}), \"migrate requires\");",
-                        body_indent, cond_c
-                    );
+            if let Some(req_expr) = contract.expr {
+                if migration_expr_references_ghost(req_expr, &module.arena, src_plane, module) {
+                    continue;
+                }
+                hoist_switch_exprs(req_expr, None, &mut ctx, body_indent, out);
+                let cond_c = emit_expr(req_expr, &ctx);
+                let _ = writeln!(
+                    out,
+                    "{}dk_assert(({}), \"migrate requires\");",
+                    body_indent, cond_c
+                );
+            } else {
+                let mut req_diags = DiagnosticBag::new();
+                if let Some((req_arena, req_expr)) =
+                    parse_standalone_expr(&contract.expr_text, &mut req_diags)
+                {
+                    if !req_diags.has_errors()
+                        && !migration_expr_references_ghost(req_expr, &req_arena, src_plane, module)
+                    {
+                        let mut req_mod = module.clone();
+                        req_mod.arena = req_arena;
+                        let req_ctx = FnGenCtx {
+                            module: &req_mod,
+                            dir,
+                            ret_ty: ctx.ret_ty.clone(),
+                            fn_ret_types,
+                            region_vars: BTreeMap::new(),
+                            stack_array_vars: BTreeMap::new(),
+                            handle_var_regions: BTreeMap::new(),
+                            library_mode,
+                            text_vars: BTreeMap::new(),
+                            arena_vars: BTreeMap::new(),
+                            chunk_pool_vars: BTreeMap::new(),
+                            const_chunk_pools: BTreeSet::new(),
+                            slice_builder_vars: BTreeMap::new(),
+                            const_slice_builders: BTreeSet::new(),
+                            channel_vars: BTreeMap::new(),
+                            const_channels: BTreeSet::new(),
+                            chunk_range_regions: BTreeMap::new(),
+                            active_snapshots: Vec::new(),
+                            derived_col_env: Some((src_plane, false)),
+                            fn_stream_write_cols: None,
+                            fn_vectorizable_loops: None,
+                            fn_inferred_effects: None,
+                            scope_cleanups: Vec::new(),
+                            loop_marks: Vec::new(),
+                            cursors: BTreeMap::new(),
+                            const_regions: BTreeSet::new(),
+                            const_arenas: BTreeSet::new(),
+                            var_c_types: ctx.var_c_types.clone(),
+                            fn_vars: BTreeMap::new(),
+                            ref_vars: BTreeSet::new(),
+                            const_env: ctx.const_env.clone(),
+                            const_types: ctx.const_types.clone(),
+                            optional_vars: ctx.optional_vars.clone(),
+                            hoisted_exprs: BTreeMap::new(),
+                            wire_out_vars: BTreeMap::new(),
+                            coalesce_temps: RefCell::new(BTreeMap::new()),
+                            frozen_regions: BTreeSet::new(),
+                            phase_frozen_vars: BTreeSet::new(),
+                            local_mpk_scopes: BTreeMap::new(),
+                            reassigned_vars: BTreeSet::new(),
+                            verified_handles: BTreeMap::new(),
+                            source_file: None,
+                            last_emitted_line: 0,
+                            in_macro_arg: false,
+                            tmp_counter: 0,
+                            par_next_id: 0,
+                            par_types: String::new(),
+                            par_protos: String::new(),
+                            par_helpers: String::new(),
+                        };
+                        let cond_c = emit_expr(req_expr, &req_ctx);
+                        let _ = writeln!(
+                            out,
+                            "{}dk_assert(({}), \"migrate requires\");",
+                            body_indent, cond_c
+                        );
+                    }
                 }
             }
         }
@@ -2010,7 +2216,11 @@ pub(crate) fn emit_migration_fns(
             match clause {
                 MigrateClause::Drop { .. } => {}
                 MigrateClause::Keep { col, .. } => {
-                    if dst_plane.is_derived_column(col) {
+                    if dst_plane
+                        .columns
+                        .iter()
+                        .any(|c| c.name == *col && c.is_virtual())
+                    {
                         continue;
                     }
                     let _ = writeln!(
@@ -2020,7 +2230,11 @@ pub(crate) fn emit_migration_fns(
                     );
                 }
                 MigrateClause::Rename { from, to, .. } => {
-                    if dst_plane.is_derived_column(to) {
+                    if dst_plane
+                        .columns
+                        .iter()
+                        .any(|c| c.name == *to && c.is_virtual())
+                    {
                         continue;
                     }
                     let _ = writeln!(
@@ -2033,7 +2247,7 @@ pub(crate) fn emit_migration_fns(
                     if let Some(dst_col) = dst_plane
                         .columns
                         .iter()
-                        .find(|c| c.name == *col && c.derived_expr.is_none())
+                        .find(|c| c.name == *col && !c.is_virtual())
                     {
                         hoist_switch_exprs(*expr, Some(&dst_col.ty), &mut ctx, body_indent, out);
                         let val_c = emit_expr_as(*expr, &dst_col.ty, &ctx);
@@ -2048,7 +2262,7 @@ pub(crate) fn emit_migration_fns(
                     if let Some(dst_col) = dst_plane
                         .columns
                         .iter()
-                        .find(|c| c.name == *to && c.derived_expr.is_none())
+                        .find(|c| c.name == *to && !c.is_virtual())
                     {
                         hoist_switch_exprs(*expr, Some(&dst_col.ty), &mut ctx, body_indent, out);
                         let val_c = emit_expr_as(*expr, &dst_col.ty, &ctx);

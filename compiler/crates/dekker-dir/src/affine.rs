@@ -451,11 +451,17 @@ pub fn verify_affine_usage(
 
     // 3. Verify all free functions, `implement` methods, and `pipeline`s
     for func in &module.functions {
+        if func.is_ghost {
+            continue;
+        }
         let mut checker = FnAffineChecker::new(&env, diags);
         checker.check_function(func, None);
     }
     for imp in &module.implements {
         for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
             let mut checker = FnAffineChecker::new(&env, diags);
             checker.check_function(method, Some(imp.target_ty.as_str()));
         }
@@ -996,6 +1002,9 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
     }
 
     fn check_stmt(&mut self, stmt_id: StmtId) -> bool {
+        if self.env.module.arena.ghost_stmts.contains(&stmt_id) {
+            return false;
+        }
         let span = self.env.module.arena.stmt_span(stmt_id);
         match self.env.module.arena.stmt(stmt_id).clone() {
             Stmt::VarDecl {
@@ -1552,6 +1561,7 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
                 }
                 false
             }
+            Stmt::GhostBlock(_) => false,
         }
     }
 
@@ -3348,6 +3358,9 @@ fn collect_ident_refs_stmts(
     moved_out: &mut Vec<String>,
 ) {
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { name, init, .. } => {
                 collect_ident_refs_expr(*init, arena, bound, targets, out, moved_out);
@@ -3449,7 +3462,7 @@ fn collect_ident_refs_stmts(
                 let mut b = bound.clone();
                 collect_ident_refs_stmts(body, arena, &mut b, targets, out, moved_out);
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
 }

@@ -233,6 +233,9 @@ impl Walker<'_> {
     }
 
     fn stmt(&mut self, id: StmtId) {
+        if self.module.arena.ghost_stmts.contains(&id) {
+            return;
+        }
         match self.module.arena.stmt(id) {
             Stmt::VarDecl { ty, init, .. } => {
                 let size = if let Some(&promo_kind) = self.dir.stack_promoted_locals.get(&id) {
@@ -342,7 +345,7 @@ impl Walker<'_> {
                 self.expr(*region_expr);
                 self.stmts(body);
             }
-            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
 
@@ -486,10 +489,12 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     let functions: BTreeMap<String, _> = module
         .functions
         .iter()
+        .filter(|f| !f.is_ghost)
         .map(|f| (f.name.clone(), f))
         .chain(module.implements.iter().flat_map(|imp| {
             imp.methods
                 .iter()
+                .filter(|f| !f.is_ghost)
                 .map(move |f| (format!("{}.{}", imp.target_ty, f.name), f))
         }))
         .collect();
@@ -816,6 +821,9 @@ fn scan_stmts_for_channel_vm_bytes(stmts: &[StmtId], module: &Module, dir: &DirM
     let arena = &module.arena;
     let mut total = 0u64;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { ty, init, .. } => {
                 let cap = ty
@@ -874,7 +882,8 @@ fn scan_stmts_for_channel_vm_bytes(stmts: &[StmtId], module: &Module, dir: &DirM
             | Stmt::Parallel(body) => {
                 total = total.saturating_add(scan_stmts_for_channel_vm_bytes(body, module, dir));
             }
-            Stmt::Assign { .. }
+            Stmt::GhostBlock(_)
+            | Stmt::Assign { .. }
             | Stmt::ExprStmt(_)
             | Stmt::Return(_)
             | Stmt::Break
@@ -887,12 +896,18 @@ fn scan_stmts_for_channel_vm_bytes(stmts: &[StmtId], module: &Module, dir: &DirM
 fn collect_channel_vm_bytes(module: &Module, dir: &DirModule) -> u64 {
     let mut total = 0u64;
     for func in module.functions.iter().chain(module.lattices.iter()) {
+        if func.is_ghost {
+            continue;
+        }
         if let FnBody::Block(stmts) = &func.body {
             total = total.saturating_add(scan_stmts_for_channel_vm_bytes(stmts, module, dir));
         }
     }
     for imp in &module.implements {
         for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
             if let FnBody::Block(stmts) = &method.body {
                 total = total.saturating_add(scan_stmts_for_channel_vm_bytes(stmts, module, dir));
             }
@@ -911,12 +926,18 @@ fn collect_region_init_usage(
     let mut promoted = BTreeSet::new();
     let mut non_promoted = BTreeSet::new();
     for func in module.functions.iter().chain(module.lattices.iter()) {
+        if func.is_ghost {
+            continue;
+        }
         if let FnBody::Block(stmts) = &func.body {
             scan_stmts_for_region_inits(stmts, module, dir, &mut promoted, &mut non_promoted);
         }
     }
     for imp in &module.implements {
         for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
             if let FnBody::Block(stmts) = &method.body {
                 scan_stmts_for_region_inits(stmts, module, dir, &mut promoted, &mut non_promoted);
             }
@@ -937,6 +958,9 @@ fn scan_stmts_for_region_inits(
 ) {
     let arena = &module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { init, .. } => {
                 if let Some(reg_name) = dekker_dir::extract_region_init_name(*init, arena) {
@@ -1035,7 +1059,7 @@ fn scan_stmts_for_region_inits(
             Stmt::Defer { body } | Stmt::Parallel(body) => {
                 scan_stmts_for_region_inits(body, module, dir, promoted, non_promoted);
             }
-            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
 }
@@ -1667,6 +1691,69 @@ void Main() {
         assert_eq!(
             rep128.total_memory_bytes,
             rep128.peak_stack_bytes + rep128.total_region_bytes + 16_384
+        );
+    }
+
+    #[test]
+    fn p31_ghost_columns_locals_blocks_and_functions_contribute_zero_budget() {
+        let base_report = budget(
+            r#"
+[ModulePolicy(MaxStackBytes = 128)]
+namespace Budget.GhostBase;
+region Ledger[64] {
+    u64 Balance;
+}
+void Main(u64 x) {
+    u64 local = x;
+}
+"#,
+        );
+        let ghost_report = budget(
+            r#"
+[ModulePolicy(MaxStackBytes = 128)]
+namespace Budget.GhostWithZeroCost;
+region Ledger[64] {
+    u64 Balance;
+    ghost u64 AuditShadow;
+    ghost u64 AuditEpoch;
+}
+ghost u64 HeavyGhost(u64 a, u64 b, u64 c, u64 d) {
+    u64 t1 = a + b;
+    u64 t2 = c + d;
+    return t1 + t2;
+}
+ghost u64 GhostRecurse(u64 n) {
+    if (n == 0) {
+        return 0;
+    }
+    return GhostRecurse(n - 1);
+}
+void Main(u64 x) {
+    u64 local = x;
+    ghost u64 shadow = local;
+    ghost {
+        u64 extra1 = HeavyGhost(local, shadow, 1, 2);
+        u64 extra2 = GhostRecurse(local);
+        shadow = extra1 + extra2;
+    }
+}
+"#,
+        );
+        assert_eq!(
+            ghost_report.peak_stack_bytes, base_report.peak_stack_bytes,
+            "ghost functions, locals, and blocks must contribute 0 bytes to MaxStackBytes"
+        );
+        assert_eq!(
+            ghost_report.total_region_bytes, base_report.total_region_bytes,
+            "ghost columns must contribute 0 bytes to region memory"
+        );
+        assert_eq!(
+            ghost_report.total_memory_bytes, base_report.total_memory_bytes,
+            "ghost declarations must contribute 0 bytes to MaxMemoryBytes"
+        );
+        assert!(
+            !ghost_report.has_recursion,
+            "ghost recursion must not affect runtime recursion budget"
         );
     }
 }

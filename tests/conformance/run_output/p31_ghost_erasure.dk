@@ -1,0 +1,47 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 15\n42\n
+namespace Conformance.P31GhostErasure;
+
+region Accounts[16] {
+    u64 Balance;
+    ghost u64 AuditTag;
+}
+
+ghost u64 SpecNext(u64 x) {
+    return x + 1;
+}
+
+u64 SumUpTo(u64 n)
+    requires(n <= 100)
+    ensures(result >= n)
+{
+    u64 i = 0;
+    u64 total = 0;
+    ghost u64 ghostSteps = 0;
+    while (i < n)
+        invariant(i <= n)
+        invariant(ghostSteps == i)
+        invariant(total >= i)
+        decreases(n - i)
+    {
+        i += 1;
+        total += i;
+        ghost {
+            ghostSteps = SpecNext(ghostSteps);
+        }
+    }
+    return total;
+}
+
+void Main() {
+    u64 s = SumUpTo(5);
+    Print(s);
+
+    using var accounts = Accounts.Init();
+    var id = accounts.SpawnDefault();
+    accounts[id].Balance = 42;
+    ghost {
+        accounts[id].AuditTag = SpecNext(41);
+    }
+    Print(accounts[id].Balance);
+}

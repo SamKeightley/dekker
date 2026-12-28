@@ -32,14 +32,15 @@ use std::fmt::Write;
 use std::io::Write as IoWrite;
 use std::process::{Command, Stdio};
 
+use dekker_dir::comptime::ConstValue;
 use dekker_dir::refinement::{
     effective_payload_refinement_predicates, effective_refinement_predicates, unwrap_alias_type_ref,
 };
 use dekker_dir::sha256::sha256_hex;
 use dekker_dir::DirModule;
 use dekker_front::ast::{
-    AssignOp, AstArena, BinaryOp, ContractKind, Expr, ExprId, FnBody, FnDecl, Module, ParamMode,
-    Stmt, StmtId, TypeRef, UnaryOp,
+    AssignOp, AstArena, BinaryOp, ContractClause, ContractKind, Expr, ExprId, FnBody, FnDecl,
+    Module, ParamDecl, ParamMode, Stmt, StmtId, TypeRef, UnaryOp,
 };
 use dekker_front::diag::json_escape;
 
@@ -443,13 +444,17 @@ pub fn verify_module_with_external_solver(
         );
     }
 
+    // Precompute module call graph & SCCs once for mutual-recursion `decreases(...)` checks.
+    let call_graph = build_module_call_graph(module, dir);
+
     // 1. Verify every function's arithmetic guards & contracts
     for func in &module.functions {
         let start_len = obligations.len();
-        verify_function(
+        verify_function_with_call_graph(
             func,
             &func.name,
             None,
+            Some(&call_graph),
             module,
             dir,
             solver,
@@ -471,10 +476,11 @@ pub fn verify_module_with_external_solver(
         for method in &imp.methods {
             let subject = format!("{}.{}", imp.target_ty, method.name);
             let start_len = obligations.len();
-            verify_function(
+            verify_function_with_call_graph(
                 method,
                 &subject,
                 Some(imp.target_ty.as_str()),
+                Some(&call_graph),
                 module,
                 dir,
                 solver,
@@ -514,8 +520,10 @@ pub fn verify_module_with_external_solver(
                         verify_requires_clause(
                             &subject,
                             &sig.params,
+                            contract.expr,
                             &contract.expr_text,
                             module,
+                            dir,
                             solver,
                             &mut obligations,
                         );
@@ -525,6 +533,15 @@ pub fn verify_module_with_external_solver(
                             &mut obligations,
                             &subject,
                             "invariant",
+                            &contract.expr_text,
+                            solver,
+                        );
+                    } else if contract.kind == ContractKind::Decreases {
+                        let subject = format!("{}.{}", imp.target_ty, sig.name);
+                        push_unknown_contract(
+                            &mut obligations,
+                            &subject,
+                            "decreases",
                             &contract.expr_text,
                             solver,
                         );
@@ -680,6 +697,31 @@ pub(crate) fn verify_function(
     mode: VerifyMode,
     obligations: &mut Vec<ProofObligation>,
 ) {
+    verify_function_with_call_graph(
+        func,
+        subject,
+        implement_self_region,
+        None,
+        module,
+        dir,
+        solver,
+        mode,
+        obligations,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_function_with_call_graph(
+    func: &FnDecl,
+    subject: &str,
+    implement_self_region: Option<&str>,
+    call_graph: Option<&ModuleCallGraph>,
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) {
     let arena = &module.arena;
     let FnBody::Block(stmts) = &func.body else {
         let smt2 = format!(
@@ -743,10 +785,109 @@ pub(crate) fn verify_function(
         }
     }
 
+    // Pass 3: classify function contracts and assume `requires(P)` premises inside body.
+    let mut fn_ensures: Vec<(ExprId, String, &'static str)> = Vec::new();
+    let mut fn_decreases: Vec<(Vec<ExprId>, String)> = Vec::new();
+    let mut needs_old_snapshots = false;
+    let empty_old = BTreeMap::new();
+    for contract in &func.contracts {
+        if let Some(cid) = contract.expr {
+            if expr_uses_old(cid, arena) {
+                needs_old_snapshots = true;
+            }
+        }
+        match contract.kind {
+            ContractKind::Requires => {
+                if let Some(req_expr) = contract.expr {
+                    let ctx = ContractLowerCtx {
+                        arena,
+                        module,
+                        dir,
+                        var_scalar_types: &ref_env.var_scalar_types,
+                        var_is_bool: &ref_env.var_is_bool,
+                        old_vars: &empty_old,
+                    };
+                    let empty_subst = BTreeMap::new();
+                    let mut req_vars = BTreeSet::new();
+                    if let Some(smt) = lower_contract_bool_expr(
+                        req_expr,
+                        &ctx,
+                        &empty_subst,
+                        false,
+                        0,
+                        &mut req_vars,
+                    ) {
+                        ref_env.premises.push(refinement::RefinementPremise {
+                            smt,
+                            vars: req_vars,
+                        });
+                    }
+                }
+            }
+            ContractKind::Ensures => {
+                let compact = contract.expr_text.replace(' ', "");
+                let is_conservation = parse_conservation_column(&compact).is_some();
+                let is_unsigned_nonneg =
+                    compact == "result>=0" && unsigned_bit_width(&func.ret_ty.name).is_some();
+                if !is_conservation && !is_unsigned_nonneg {
+                    if let Some(ens_expr) = contract.expr {
+                        let kind = if compact == "result>=0" {
+                            "ensures_result"
+                        } else {
+                            "ensures"
+                        };
+                        fn_ensures.push((ens_expr, contract.expr_text.clone(), kind));
+                    }
+                }
+            }
+            ContractKind::Decreases => {
+                let mut comps = Vec::new();
+                if let Some(first) = contract.expr {
+                    comps.push(first);
+                }
+                comps.extend(contract.extra_exprs.iter().copied());
+                fn_decreases.push((comps, contract.expr_text.clone()));
+                needs_old_snapshots = true;
+            }
+            ContractKind::Invariant => {}
+        }
+    }
+    if !needs_old_snapshots && stmts_contracts_use_old(stmts, arena) {
+        needs_old_snapshots = true;
+    }
+
+    let mut old_vars: BTreeMap<String, String> = BTreeMap::new();
+    if needs_old_snapshots {
+        for p in &func.params {
+            if let Some(&is_bool) = ref_env.var_is_bool.get(&p.name) {
+                let old_name = format!("__old_{}", p.name);
+                if let Some(ty) = ref_env.var_scalar_types.get(&p.name).cloned() {
+                    ref_env.var_scalar_types.insert(old_name.clone(), ty);
+                }
+                ref_env.var_is_bool.insert(old_name.clone(), is_bool);
+                let mut pvars = BTreeSet::new();
+                pvars.insert(old_name.clone());
+                pvars.insert(p.name.clone());
+                ref_env.premises.push(refinement::RefinementPremise {
+                    smt: format!(
+                        "(= {} {})",
+                        refinement::smt_var_name(&old_name),
+                        refinement::smt_var_name(&p.name)
+                    ),
+                    vars: pvars,
+                });
+                old_vars.insert(p.name.clone(), old_name);
+            }
+        }
+    }
+
+    let ensures_count = fn_ensures.len();
     let mut walk = FnWalk {
         subject: subject.to_string(),
+        implement_target_ty: implement_self_region.map(str::to_string),
         module,
         ret_ty: &func.ret_ty,
+        fn_params: &func.params,
         param_regions,
         in_params,
         var_types,
@@ -754,6 +895,16 @@ pub(crate) fn verify_function(
         guards: BTreeSet::new(),
         conversion_bounds,
         ref_env,
+        old_vars,
+        fn_ensures,
+        ensures_checked: vec![false; ensures_count],
+        fn_decreases,
+        fn_decreases_checked_any: false,
+        next_ssa_id: 0,
+        ghost_depth: if func.is_ghost { 1 } else { 0 },
+        verified_loop_depth: 0,
+        active_loops: Vec::new(),
+        call_graph,
         col_deltas: BTreeMap::new(),
         conservation_tainted: BTreeSet::new(),
         nest_depth: 0,
@@ -761,7 +912,22 @@ pub(crate) fn verify_function(
         solver,
         mode,
     };
+    // Snapshot entry state BEFORE walking body so post-body dominating guards
+    // (e.g. `if (x < 0) return 0;`) can never falsely discharge entry `decreases(...)`.
+    let entry_walk_snap = if !walk.fn_decreases.is_empty() {
+        Some(walk.snapshot())
+    } else {
+        None
+    };
     walk_stmts(stmts, arena, dir, &mut walk, obligations);
+
+    // Check general typed `ensures(Q)` on implicit fallthrough exit (e.g. `void` functions
+    // without a trailing `return;`) or if any typed `ensures` clause was never hit by a return.
+    if !walk.fn_ensures.is_empty()
+        && (!all_paths_return(stmts, arena) || walk.ensures_checked.iter().any(|&c| !c))
+    {
+        verify_fn_ensures_at_exit(None, arena, dir, &mut walk, obligations);
+    }
 
     // Verify contracts on this function. `requires` are never assumed proved.
     for contract in &func.contracts {
@@ -770,8 +936,10 @@ pub(crate) fn verify_function(
                 verify_requires_clause(
                     subject,
                     &func.params,
+                    contract.expr,
                     &contract.expr_text,
                     module,
+                    dir,
                     solver,
                     obligations,
                 );
@@ -788,9 +956,10 @@ pub(crate) fn verify_function(
                         solver,
                         obligations,
                     );
-                } else if compact == "result>=0" {
+                } else if compact == "result>=0" && unsigned_bit_width(&func.ret_ty.name).is_some()
+                {
                     verify_non_negative_result(subject, &func.ret_ty.name, solver, obligations);
-                } else {
+                } else if contract.expr.is_none() {
                     push_unknown_contract(
                         obligations,
                         subject,
@@ -809,14 +978,38 @@ pub(crate) fn verify_function(
                     solver,
                 );
             }
+            ContractKind::Decreases => {
+                if !walk.fn_decreases_checked_any {
+                    if let Some(ref esnap) = entry_walk_snap {
+                        walk.restore(esnap.clone_snapshot());
+                    }
+                    verify_fn_decreases_entry(contract, arena, dir, &walk, obligations);
+                }
+            }
         }
     }
 }
 
+#[derive(Clone)]
+struct ActiveLoopCtx {
+    invariants: Vec<ContractClause>,
+    dec_snaps: Vec<(ContractClause, Vec<ExprId>, Option<Vec<String>>)>,
+    for_step: Option<StmtId>,
+    for_range_var: Option<(String, String, bool)>,
+    break_inv_failed: bool,
+}
+
+struct ModuleCallGraph {
+    scc_of: BTreeMap<String, usize>,
+    scc_sizes: BTreeMap<usize, usize>,
+}
+
 struct FnWalk<'a> {
     subject: String,
+    implement_target_ty: Option<String>,
     module: &'a Module,
     ret_ty: &'a TypeRef,
+    fn_params: &'a [ParamDecl],
     param_regions: BTreeMap<String, usize>,
     in_params: BTreeSet<String>,
     var_types: BTreeMap<String, String>,
@@ -824,6 +1017,16 @@ struct FnWalk<'a> {
     guards: BTreeSet<GuardFact>,
     conversion_bounds: BTreeMap<String, (i128, i128)>,
     ref_env: refinement::RefinementEnv,
+    old_vars: BTreeMap<String, String>,
+    fn_ensures: Vec<(ExprId, String, &'static str)>,
+    ensures_checked: Vec<bool>,
+    fn_decreases: Vec<(Vec<ExprId>, String)>,
+    fn_decreases_checked_any: bool,
+    next_ssa_id: u32,
+    ghost_depth: u32,
+    verified_loop_depth: u32,
+    active_loops: Vec<Option<ActiveLoopCtx>>,
+    call_graph: Option<&'a ModuleCallGraph>,
     /// Symbolic column deltas along the happy path: col_name -> Vec<(sign, expr_key)>
     col_deltas: BTreeMap<String, Vec<(i8, String)>>,
     /// Conserved columns written by plain `=` or under conditional/loop control.
@@ -835,6 +1038,16 @@ struct FnWalk<'a> {
 }
 
 impl FnWalk<'_> {
+    fn fresh_ssa_var(&mut self, base: &str) -> String {
+        let id = self.next_ssa_id;
+        self.next_ssa_id = self.next_ssa_id.wrapping_add(1);
+        format!("__ssa_{base}_{id}")
+    }
+
+    fn has_active_contracts(&self) -> bool {
+        !self.fn_ensures.is_empty() || !self.fn_decreases.is_empty() || self.verified_loop_depth > 0
+    }
+
     fn snapshot(&self) -> WalkSnapshot {
         WalkSnapshot {
             param_regions: self.param_regions.clone(),
@@ -847,6 +1060,7 @@ impl FnWalk<'_> {
             conservation_tainted: self.conservation_tainted.clone(),
             nest_depth: self.nest_depth,
             parallel_depth: self.parallel_depth,
+            ghost_depth: self.ghost_depth,
         }
     }
 
@@ -861,6 +1075,7 @@ impl FnWalk<'_> {
         self.conservation_tainted = snap.conservation_tainted;
         self.nest_depth = snap.nest_depth;
         self.parallel_depth = snap.parallel_depth;
+        self.ghost_depth = snap.ghost_depth;
     }
 }
 
@@ -875,6 +1090,7 @@ struct WalkSnapshot {
     conservation_tainted: BTreeSet<String>,
     nest_depth: u32,
     parallel_depth: u32,
+    ghost_depth: u32,
 }
 
 fn walk_stmts(
@@ -908,7 +1124,7 @@ fn walk_expr(
             target,
         } => {
             walk_expr(*receiver, arena, dir, walk, obligations);
-            if arena.text.resolve(*method) == "ProvenTo" {
+            if walk.ghost_depth == 0 && arena.text.resolve(*method) == "ProvenTo" {
                 emit_conversion_obligation(
                     *receiver,
                     arena.text.resolve(*target),
@@ -949,21 +1165,26 @@ fn walk_expr(
             match arena.expr(callee_unwrapped) {
                 Expr::Ident(sym) => {
                     let cname = arena.text.resolve(*sym);
+                    if !walk.fn_decreases.is_empty() {
+                        check_decreases_at_call(cname, args, arena, dir, walk, obligations);
+                    }
                     if let Some(&fn_idx) = dir.fn_index.get(cname) {
                         matched_known_fn = true;
                         let callee_fn = &walk.module.functions[dir.functions[fn_idx].ast_index];
-                        refinement::check_call_arg_refinements(
-                            &walk.subject,
-                            cname,
-                            callee_fn,
-                            args,
-                            arena,
-                            &walk.ref_env,
-                            dir,
-                            walk.solver,
-                            walk.mode,
-                            obligations,
-                        );
+                        if !callee_fn.is_ghost {
+                            refinement::check_call_arg_refinements(
+                                &walk.subject,
+                                cname,
+                                callee_fn,
+                                args,
+                                arena,
+                                &walk.ref_env,
+                                dir,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        }
                         for (idx, p) in callee_fn.params.iter().enumerate() {
                             if matches!(p.mode, ParamMode::Ref | ParamMode::Out) {
                                 if let Some(&arg_id) = args.get(idx) {
@@ -1011,6 +1232,20 @@ fn walk_expr(
                 }
                 Expr::Field { base, field } => {
                     let mname = arena.text.resolve(*field);
+                    if !walk.fn_decreases.is_empty() {
+                        if let Some(callee_subject) =
+                            resolve_field_call_subject(*base, mname, arena, dir, walk)
+                        {
+                            check_decreases_at_call(
+                                &callee_subject,
+                                args,
+                                arena,
+                                dir,
+                                walk,
+                                obligations,
+                            );
+                        }
+                    }
                     if matches!(
                         mname,
                         "FlipFrame"
@@ -1670,7 +1905,7 @@ fn collect_mutated_vars_stmts(
                 collect_mutated_vars_expr(*region_expr, arena, &local_bound, out);
                 collect_mutated_vars_stmts(body, arena, &local_bound, out);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
                 collect_mutated_vars_stmts(body, arena, &local_bound, out);
             }
             _ => {}
@@ -2119,6 +2354,23 @@ fn walk_stmt(
     walk: &mut FnWalk<'_>,
     obligations: &mut Vec<ProofObligation>,
 ) {
+    let is_ghost_stmt = arena.ghost_stmts.contains(&stmt_id);
+    if is_ghost_stmt {
+        walk.ghost_depth += 1;
+    }
+    walk_stmt_inner(stmt_id, arena, dir, walk, obligations);
+    if is_ghost_stmt {
+        walk.ghost_depth -= 1;
+    }
+}
+
+fn walk_stmt_inner(
+    stmt_id: StmtId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
     match arena.stmt(stmt_id) {
         Stmt::VarDecl { ty, name, init, .. } => {
             walk_expr(*init, arena, dir, walk, obligations);
@@ -2131,19 +2383,21 @@ fn walk_stmt(
             if let Some(ty) = ty {
                 let preds = effective_refinement_predicates(ty, &dir.type_aliases);
                 let base_ty = unwrap_alias_type_ref(ty, &dir.type_aliases);
-                refinement::check_typed_value_refinements(
-                    &walk.subject,
-                    "refinement_init",
-                    &format!("local `{vname}`"),
-                    ty,
-                    *init,
-                    arena,
-                    &walk.ref_env,
-                    dir,
-                    walk.solver,
-                    walk.mode,
-                    obligations,
-                );
+                if walk.ghost_depth == 0 {
+                    refinement::check_typed_value_refinements(
+                        &walk.subject,
+                        "refinement_init",
+                        &format!("local `{vname}`"),
+                        ty,
+                        *init,
+                        arena,
+                        &walk.ref_env,
+                        dir,
+                        walk.solver,
+                        walk.mode,
+                        obligations,
+                    );
+                }
                 walk.ref_env.record_var_type(&vname, ty, dir);
                 if !base_ty.optional && base_ty.error_ty.is_none() {
                     if let Some(&r_idx) = dir.region_index.get(&base_ty.name) {
@@ -2152,8 +2406,11 @@ fn walk_stmt(
                         walk.var_types.insert(vname.clone(), base_ty.name.clone());
                     }
                 }
+                if walk.ghost_depth > 0 {
+                    walk.ref_env.unbounded_int_vars.insert(vname.clone());
+                }
                 if walk.parallel_depth == 0 {
-                    walk.ref_env.assume_var_eq_expr(&vname, *init, arena, dir);
+                    assume_var_eq_contract_expr(&vname, *init, arena, dir, walk);
                     for pred in &preds {
                         walk.ref_env.assume_predicate_for_var(&vname, pred, dir);
                         if let Some((lo, hi)) =
@@ -2203,8 +2460,11 @@ fn walk_stmt(
                         }
                     }
                 }
+                if walk.ghost_depth > 0 {
+                    walk.ref_env.unbounded_int_vars.insert(vname.clone());
+                }
                 if walk.parallel_depth == 0 {
-                    walk.ref_env.assume_var_eq_expr(&vname, *init, arena, dir);
+                    assume_var_eq_contract_expr(&vname, *init, arena, dir, walk);
                 }
             }
         }
@@ -2214,40 +2474,41 @@ fn walk_stmt(
             handle_assign(*target, *op, *value, arena, dir, walk, obligations);
         }
         Stmt::ExprStmt(expr) => {
-            let is_precise_region_call = matches!(
-                arena.expr(refinement::unwrap_grouped(*expr, arena)),
-                Expr::Call { callee, args }
-                    if !args.iter().any(|&a| expr_has_call(a, arena))
-                        && matches!(
-                            arena.expr(refinement::unwrap_grouped(*callee, arena)),
-                            Expr::Field { base, field }
-                                if matches!(
-                                    arena.text.resolve(*field),
-                                    "Compact"
-                                        | "FreezeBase"
-                                        | "Find"
-                                        | "FlushDeltas"
-                                        | "DiscardDeltas"
-                                        | "SweepOrphans"
-                                        | "Rollback"
-                                        | "Intern"
-                                        | "TryIntern"
-                                        | "Freeze"
-                                        | "AdvancePhase"
-                                        | "Sync"
-                                        | "Commit"
-                                        | "AdviseCold"
-                                        | "Reclaim"
-                                        | "MigrateTo"
-                                ) && (region_index_of_expr(*base, arena, walk).is_some()
-                                    || (arena.text.resolve(*field) == "AdvancePhase"
-                                        && matches!(
-                                            arena.expr(refinement::unwrap_grouped(*base, arena)),
-                                            Expr::Ident(s)
-                                                if dir.phases.contains_key(arena.text.resolve(*s))
-                                        )))
-                        )
-            );
+            let is_precise_region_call = walk.ghost_depth > 0
+                || matches!(
+                    arena.expr(refinement::unwrap_grouped(*expr, arena)),
+                    Expr::Call { callee, args }
+                        if !args.iter().any(|&a| expr_has_call(a, arena))
+                            && matches!(
+                                arena.expr(refinement::unwrap_grouped(*callee, arena)),
+                                Expr::Field { base, field }
+                                    if matches!(
+                                        arena.text.resolve(*field),
+                                        "Compact"
+                                            | "FreezeBase"
+                                            | "Find"
+                                            | "FlushDeltas"
+                                            | "DiscardDeltas"
+                                            | "SweepOrphans"
+                                            | "Rollback"
+                                            | "Intern"
+                                            | "TryIntern"
+                                            | "Freeze"
+                                            | "AdvancePhase"
+                                            | "Sync"
+                                            | "Commit"
+                                            | "AdviseCold"
+                                            | "Reclaim"
+                                            | "MigrateTo"
+                                    ) && (region_index_of_expr(*base, arena, walk).is_some()
+                                        || (arena.text.resolve(*field) == "AdvancePhase"
+                                            && matches!(
+                                                arena.expr(refinement::unwrap_grouped(*base, arena)),
+                                                Expr::Ident(s)
+                                                    if dir.phases.contains_key(arena.text.resolve(*s))
+                                            )))
+                            )
+                );
             walk_expr(*expr, arena, dir, walk, obligations);
             if !is_precise_region_call {
                 // Calls may mutate tracked locations; drop guards fail-closed.
@@ -2256,22 +2517,81 @@ fn walk_stmt(
         }
         Stmt::Return(Some(expr)) => {
             walk_expr(*expr, arena, dir, walk, obligations);
-            refinement::check_typed_value_refinements(
-                &walk.subject,
-                "refinement_return",
-                &format!("return value of `{}`", walk.subject),
-                walk.ret_ty,
-                *expr,
-                arena,
-                &walk.ref_env,
-                dir,
-                walk.solver,
-                walk.mode,
-                obligations,
-            );
+            if walk.ghost_depth == 0 {
+                refinement::check_typed_value_refinements(
+                    &walk.subject,
+                    "refinement_return",
+                    &format!("return value of `{}`", walk.subject),
+                    walk.ret_ty,
+                    *expr,
+                    arena,
+                    &walk.ref_env,
+                    dir,
+                    walk.solver,
+                    walk.mode,
+                    obligations,
+                );
+            }
+            if !walk.fn_ensures.is_empty() {
+                verify_fn_ensures_at_exit(Some(*expr), arena, dir, walk, obligations);
+            }
             walk.guards.clear();
         }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        Stmt::Return(None) => {
+            if !walk.fn_ensures.is_empty() {
+                verify_fn_ensures_at_exit(None, arena, dir, walk, obligations);
+            }
+        }
+        Stmt::Break => {
+            if let Some(ctx) = walk.active_loops.last().and_then(|o| o.as_ref()).cloned() {
+                let inv_refs: Vec<&ContractClause> = ctx.invariants.iter().collect();
+                if !inv_refs.is_empty() {
+                    let all_ok = check_loop_invariants(
+                        &inv_refs,
+                        "loop_invariant_step",
+                        "holds at break exit",
+                        arena,
+                        dir,
+                        walk,
+                        obligations,
+                    );
+                    if !all_ok {
+                        if let Some(Some(top)) = walk.active_loops.last_mut() {
+                            top.break_inv_failed = true;
+                        }
+                    }
+                }
+            }
+        }
+        Stmt::Continue => {
+            if let Some(ctx) = walk.active_loops.last().and_then(|o| o.as_ref()).cloned() {
+                let snap = walk.snapshot();
+                if let Some(step_id) = ctx.for_step {
+                    walk_stmt(step_id, arena, dir, walk, obligations);
+                } else if let Some((ref var_name, ref elem_ty, is_written)) = ctx.for_range_var {
+                    if !is_written {
+                        apply_for_range_increment(var_name, elem_ty, walk);
+                    }
+                }
+                let inv_refs: Vec<&ContractClause> = ctx.invariants.iter().collect();
+                let _ = check_loop_invariants(
+                    &inv_refs,
+                    "loop_invariant_step",
+                    "is preserved at continue",
+                    arena,
+                    dir,
+                    walk,
+                    obligations,
+                );
+                let snap_refs: Vec<DecreasesSnapshot<'_>> = ctx
+                    .dec_snaps
+                    .iter()
+                    .map(|(c, e, p)| (c, e.clone(), p.clone()))
+                    .collect();
+                check_loop_decreases_step(&snap_refs, arena, dir, walk, obligations);
+                walk.restore(snap);
+            }
+        }
         Stmt::If {
             cond,
             then_body,
@@ -2358,11 +2678,17 @@ fn walk_stmt(
             walk.conversion_bounds.clear();
         }
         Stmt::While { cond, body } => {
-            // The condition is evaluated repeatedly, including after body writes.
-            walk.conversion_bounds.clear();
-            walk.ref_env.clear_premises();
-            walk_expr(*cond, arena, dir, walk, obligations);
-            walk_loop(None, None, body, arena, dir, walk, obligations);
+            if let Some(loop_contracts) =
+                arena.loop_contracts.get(&stmt_id).filter(|c| !c.is_empty())
+            {
+                walk_verified_while(*cond, body, loop_contracts, arena, dir, walk, obligations);
+            } else {
+                // The condition is evaluated repeatedly, including after body writes.
+                walk.conversion_bounds.clear();
+                walk.ref_env.clear_premises();
+                walk_expr(*cond, arena, dir, walk, obligations);
+                walk_loop(None, None, body, arena, dir, walk, obligations);
+            }
         }
         Stmt::For {
             init,
@@ -2370,29 +2696,52 @@ fn walk_stmt(
             step,
             body,
         } => {
-            let pre_for = walk.snapshot();
-            if let Some(init) = init {
-                walk_stmt(*init, arena, dir, walk, obligations);
+            if let Some(loop_contracts) =
+                arena.loop_contracts.get(&stmt_id).filter(|c| !c.is_empty())
+            {
+                walk_verified_for(
+                    *init,
+                    *cond,
+                    *step,
+                    body,
+                    loop_contracts,
+                    arena,
+                    dir,
+                    walk,
+                    obligations,
+                );
+            } else {
+                let pre_for = walk.snapshot();
+                let init_decl_name = init.and_then(|init_id| match arena.stmt(init_id) {
+                    Stmt::VarDecl { name, .. } => Some(arena.text.resolve(*name).to_string()),
+                    _ => None,
+                });
+                if let Some(init) = init {
+                    walk_stmt(*init, arena, dir, walk, obligations);
+                }
+                walk.conversion_bounds.clear();
+                walk.ref_env.clear_premises();
+                if let Some(cond) = cond {
+                    walk_expr(*cond, arena, dir, walk, obligations);
+                }
+                walk_loop(None, *step, body, arena, dir, walk, obligations);
+                let mut written = BTreeSet::new();
+                if let Some(i) = init {
+                    collect_written_locations(&[*i], arena, dir, walk, &mut written);
+                }
+                collect_written_locations(body, arena, dir, walk, &mut written);
+                if let Some(s) = step {
+                    collect_written_locations(&[*s], arena, dir, walk, &mut written);
+                }
+                if let Some(ref decl_name) = init_decl_name {
+                    written.remove(decl_name);
+                }
+                let tainted = walk.conservation_tainted.clone();
+                walk.restore(pre_for);
+                walk.conservation_tainted.extend(tainted);
+                invalidate_locations(walk, &written);
+                walk.conversion_bounds.clear();
             }
-            walk.conversion_bounds.clear();
-            walk.ref_env.clear_premises();
-            if let Some(cond) = cond {
-                walk_expr(*cond, arena, dir, walk, obligations);
-            }
-            walk_loop(None, *step, body, arena, dir, walk, obligations);
-            let mut written = BTreeSet::new();
-            if let Some(i) = init {
-                collect_written_locations(&[*i], arena, dir, walk, &mut written);
-            }
-            collect_written_locations(body, arena, dir, walk, &mut written);
-            if let Some(s) = step {
-                collect_written_locations(&[*s], arena, dir, walk, &mut written);
-            }
-            let tainted = walk.conservation_tainted.clone();
-            walk.restore(pre_for);
-            walk.conservation_tainted.extend(tainted);
-            invalidate_locations(walk, &written);
-            walk.conversion_bounds.clear();
         }
         Stmt::ForRange {
             var,
@@ -2400,81 +2749,107 @@ fn walk_stmt(
             end,
             body,
         } => {
-            walk_expr(*start, arena, dir, walk, obligations);
-            walk_expr(*end, arena, dir, walk, obligations);
-            let var_name = arena.text.resolve(*var).to_string();
-            let elem_ty = infer_expr_type_name(*start, arena, dir, walk)
-                .or_else(|| infer_expr_type_name(*end, arena, dir, walk))
-                .unwrap_or_else(|| "u64".to_string());
-            let start_range = conversion_source_range(*start, arena, dir, walk);
-            let end_range = conversion_source_range(*end, arena, dir, walk);
-            let end_key = expr_key(*end, arena);
-
-            let snap = walk.snapshot();
-            let mut written = BTreeSet::new();
-            collect_written_locations(body, arena, dir, walk, &mut written);
-
-            walk.nest_depth = snap.nest_depth + 1;
-            walk.guards.clear();
-            walk.conversion_bounds.clear();
-            walk.ref_env.invalidate_vars(&written);
-            walk.var_types.insert(var_name.clone(), elem_ty.clone());
-            walk.ref_env.record_inferred_type(&var_name, &elem_ty);
-            if !written.contains(&var_name) {
-                let empty = BTreeMap::new();
-                let mut vs = BTreeSet::new();
-                if let Some(s_smt) = refinement::lower_int_expr(
+            if let Some(loop_contracts) =
+                arena.loop_contracts.get(&stmt_id).filter(|c| !c.is_empty())
+            {
+                walk_verified_for_range(
+                    *var,
                     *start,
-                    arena,
-                    dir,
-                    &empty,
-                    &walk.ref_env.var_scalar_types,
-                    &mut vs,
-                ) {
-                    if vs.iter().all(|v| !written.contains(v)) {
-                        let mut pvars = vs;
-                        pvars.insert(var_name.clone());
-                        walk.ref_env.premises.push(refinement::RefinementPremise {
-                            smt: format!("(>= {} {})", refinement::smt_var_name(&var_name), s_smt),
-                            vars: pvars,
-                        });
-                    }
-                }
-                let mut ve = BTreeSet::new();
-                if let Some(e_smt) = refinement::lower_int_expr(
                     *end,
+                    body,
+                    loop_contracts,
                     arena,
                     dir,
-                    &empty,
-                    &walk.ref_env.var_scalar_types,
-                    &mut ve,
-                ) {
-                    if !written.contains(&end_key) && ve.iter().all(|v| !written.contains(v)) {
-                        let mut pvars = ve;
-                        pvars.insert(var_name.clone());
-                        walk.ref_env.premises.push(refinement::RefinementPremise {
-                            smt: format!("(< {} {})", refinement::smt_var_name(&var_name), e_smt),
-                            vars: pvars,
-                        });
+                    walk,
+                    obligations,
+                );
+            } else {
+                walk_expr(*start, arena, dir, walk, obligations);
+                walk_expr(*end, arena, dir, walk, obligations);
+                let var_name = arena.text.resolve(*var).to_string();
+                let elem_ty = infer_expr_type_name(*start, arena, dir, walk)
+                    .or_else(|| infer_expr_type_name(*end, arena, dir, walk))
+                    .unwrap_or_else(|| "u64".to_string());
+                let start_range = conversion_source_range(*start, arena, dir, walk);
+                let end_range = conversion_source_range(*end, arena, dir, walk);
+                let end_key = expr_key(*end, arena);
+
+                let snap = walk.snapshot();
+                let mut written = BTreeSet::new();
+                collect_written_locations(body, arena, dir, walk, &mut written);
+
+                walk.nest_depth = snap.nest_depth + 1;
+                walk.guards.clear();
+                walk.conversion_bounds.clear();
+                walk.ref_env.invalidate_vars(&written);
+                walk.var_types.insert(var_name.clone(), elem_ty.clone());
+                walk.ref_env.record_inferred_type(&var_name, &elem_ty);
+                if !written.contains(&var_name) {
+                    let empty = BTreeMap::new();
+                    let mut vs = BTreeSet::new();
+                    if let Some(s_smt) = refinement::lower_int_expr(
+                        *start,
+                        arena,
+                        dir,
+                        &empty,
+                        &walk.ref_env.var_scalar_types,
+                        &mut vs,
+                    ) {
+                        if vs.iter().all(|v| !written.contains(v)) {
+                            let mut pvars = vs;
+                            pvars.insert(var_name.clone());
+                            walk.ref_env.premises.push(refinement::RefinementPremise {
+                                smt: format!(
+                                    "(>= {} {})",
+                                    refinement::smt_var_name(&var_name),
+                                    s_smt
+                                ),
+                                vars: pvars,
+                            });
+                        }
+                    }
+                    let mut ve = BTreeSet::new();
+                    if let Some(e_smt) = refinement::lower_int_expr(
+                        *end,
+                        arena,
+                        dir,
+                        &empty,
+                        &walk.ref_env.var_scalar_types,
+                        &mut ve,
+                    ) {
+                        if !written.contains(&end_key) && ve.iter().all(|v| !written.contains(v)) {
+                            let mut pvars = ve;
+                            pvars.insert(var_name.clone());
+                            walk.ref_env.premises.push(refinement::RefinementPremise {
+                                smt: format!(
+                                    "(< {} {})",
+                                    refinement::smt_var_name(&var_name),
+                                    e_smt
+                                ),
+                                vars: pvars,
+                            });
+                        }
                     }
                 }
-            }
-            if !written.contains(&end_key) {
-                walk.guards
-                    .insert(GuardFact::Ge(end_key.clone(), var_name.clone()));
-            }
-            if let (Some((s_lo, _)), Some((_, e_hi))) = (start_range, end_range) {
-                if !written.contains(&var_name) && !written.contains(&end_key) && s_lo < e_hi {
-                    walk.conversion_bounds
-                        .insert(var_name.clone(), (s_lo, e_hi - 1));
+                if !written.contains(&end_key) {
+                    walk.guards
+                        .insert(GuardFact::Ge(end_key.clone(), var_name.clone()));
                 }
+                if let (Some((s_lo, _)), Some((_, e_hi))) = (start_range, end_range) {
+                    if !written.contains(&var_name) && !written.contains(&end_key) && s_lo < e_hi {
+                        walk.conversion_bounds
+                            .insert(var_name.clone(), (s_lo, e_hi - 1));
+                    }
+                }
+                walk.active_loops.push(None);
+                walk_stmts(body, arena, dir, walk, obligations);
+                walk.active_loops.pop();
+                let tainted = walk.conservation_tainted.clone();
+                walk.restore(snap);
+                walk.conservation_tainted.extend(tainted);
+                invalidate_locations(walk, &written);
+                walk.conversion_bounds.clear();
             }
-            walk_stmts(body, arena, dir, walk, obligations);
-            let tainted = walk.conservation_tainted.clone();
-            walk.restore(snap);
-            walk.conservation_tainted.extend(tainted);
-            invalidate_locations(walk, &written);
-            walk.conversion_bounds.clear();
         }
         Stmt::Defer { body } => {
             // `defer` executes at scope exit after arbitrary subsequent mutations.
@@ -2499,27 +2874,45 @@ fn walk_stmt(
             body,
             ..
         } => {
-            walk_expr(*region_expr, arena, dir, walk, obligations);
-            let snap = walk.snapshot();
-            forget_binding(*var, arena, walk);
-            walk.cursors.remove(arena.text.resolve(*var));
-            bind_foreach_cursor(*var, *region_expr, arena, walk);
-            walk.nest_depth = snap.nest_depth + 1;
-            if *parallel {
-                walk.parallel_depth += 1;
+            if let Some(loop_contracts) =
+                arena.loop_contracts.get(&stmt_id).filter(|c| !c.is_empty())
+            {
+                walk_verified_foreach(
+                    *parallel,
+                    *var,
+                    *region_expr,
+                    body,
+                    loop_contracts,
+                    arena,
+                    dir,
+                    walk,
+                    obligations,
+                );
+            } else {
+                walk_expr(*region_expr, arena, dir, walk, obligations);
+                let snap = walk.snapshot();
+                forget_binding(*var, arena, walk);
+                walk.cursors.remove(arena.text.resolve(*var));
+                bind_foreach_cursor(*var, *region_expr, arena, walk);
+                walk.nest_depth = snap.nest_depth + 1;
+                if *parallel {
+                    walk.parallel_depth += 1;
+                }
+                // Pre-loop guards do not dominate later iterations.
+                walk.guards.clear();
+                walk.conversion_bounds.clear();
+                walk.ref_env.clear_premises();
+                walk.active_loops.push(None);
+                walk_stmts(body, arena, dir, walk, obligations);
+                walk.active_loops.pop();
+                let mut written = BTreeSet::new();
+                collect_written_locations(body, arena, dir, walk, &mut written);
+                let tainted = walk.conservation_tainted.clone();
+                walk.restore(snap);
+                walk.conservation_tainted.extend(tainted);
+                invalidate_locations(walk, &written);
+                walk.conversion_bounds.clear();
             }
-            // Pre-loop guards do not dominate later iterations.
-            walk.guards.clear();
-            walk.conversion_bounds.clear();
-            walk.ref_env.clear_premises();
-            walk_stmts(body, arena, dir, walk, obligations);
-            let mut written = BTreeSet::new();
-            collect_written_locations(body, arena, dir, walk, &mut written);
-            let tainted = walk.conservation_tainted.clone();
-            walk.restore(snap);
-            walk.conservation_tainted.extend(tainted);
-            invalidate_locations(walk, &written);
-            walk.conversion_bounds.clear();
         }
         Stmt::Parallel(body) => {
             let snap = walk.snapshot();
@@ -2537,6 +2930,9 @@ fn walk_stmt(
             invalidate_locations(walk, &written);
             walk.guards.clear();
             walk.conversion_bounds.clear();
+        }
+        Stmt::GhostBlock(body) => {
+            walk_ghost_block(body, arena, dir, walk, obligations);
         }
         Stmt::Snapshot { region_expr, body } => {
             walk_expr(*region_expr, arena, dir, walk, obligations);
@@ -2581,6 +2977,7 @@ impl WalkSnapshot {
             conservation_tainted: self.conservation_tainted.clone(),
             nest_depth: self.nest_depth,
             parallel_depth: self.parallel_depth,
+            ghost_depth: self.ghost_depth,
         }
     }
 }
@@ -2707,26 +3104,139 @@ fn walk_if(
         return;
     }
 
+    if then_exits && !else_exits && !else_body.is_empty() {
+        let snap = walk.snapshot();
+        refine_conversion_bounds(cond, true, arena, walk);
+        if walk.parallel_depth == 0 {
+            walk.ref_env.assume_cond_expr(cond, true, arena, dir);
+        }
+        walk_stmts(then_body, arena, dir, walk, obligations);
+        let mut then_taint = walk.conservation_tainted.clone();
+        for col in walk.col_deltas.keys() {
+            if walk.col_deltas.get(col) != snap.col_deltas.get(col) {
+                then_taint.insert(col.clone());
+            }
+        }
+        walk.restore(snap);
+        walk.conservation_tainted.extend(then_taint);
+        refine_dominating_guard(cond, arena, walk);
+        refine_conversion_bounds(cond, false, arena, walk);
+        if walk.parallel_depth == 0 {
+            walk.ref_env.assume_cond_expr(cond, false, arena, dir);
+        }
+        walk_scoped_stmts(else_body, arena, dir, walk, obligations);
+        return;
+    }
+
     // General branch: walk both sides, then invalidate writes and drop inner guards.
     let snap = walk.snapshot();
+    let mut pre_written = BTreeSet::new();
+    collect_written_locations(then_body, arena, dir, walk, &mut pre_written);
+    collect_written_locations(else_body, arena, dir, walk, &mut pre_written);
+    let can_join = !then_exits
+        && !else_exits
+        && walk.parallel_depth == 0
+        && walk.has_active_contracts()
+        && walk.ref_env.premises.len() < 32;
+    let written_scalars: Vec<String> = if can_join {
+        pre_written
+            .iter()
+            .filter(|v| snap.ref_env.var_is_bool.contains_key(*v))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let do_branch_join = can_join && !written_scalars.is_empty() && written_scalars.len() <= 8;
+
+    let mut join_base_env = None;
+    let mut join_base_len = 0usize;
+    let mut join_pre_map: Vec<(String, String)> = Vec::new();
+    if do_branch_join {
+        let mut base_env = snap.ref_env.clone();
+        for v in &written_scalars {
+            let pre_v = walk.fresh_ssa_var(&format!("pre_{v}"));
+            if let Some(ty) = base_env.var_scalar_types.get(v).cloned() {
+                base_env.var_scalar_types.insert(pre_v.clone(), ty);
+            }
+            if let Some(&ib) = base_env.var_is_bool.get(v) {
+                base_env.var_is_bool.insert(pre_v.clone(), ib);
+            }
+            if base_env.unbounded_int_vars.contains(v) {
+                base_env.unbounded_int_vars.insert(pre_v.clone());
+            }
+            if base_env.unbounded_upper_vars.contains(v) {
+                base_env.unbounded_upper_vars.insert(pre_v.clone());
+            }
+            rename_var_in_premises(&mut base_env.premises, v, &pre_v);
+            join_pre_map.push((v.clone(), pre_v));
+        }
+        join_base_len = base_env.premises.len();
+        join_base_env = Some(base_env);
+    }
+
+    if let Some(ref base_env) = join_base_env {
+        walk.ref_env = base_env.clone();
+        for (v, pre_v) in &join_pre_map {
+            let mut pvars = BTreeSet::new();
+            pvars.insert(v.clone());
+            pvars.insert(pre_v.clone());
+            walk.ref_env.premises.push(refinement::RefinementPremise {
+                smt: format!(
+                    "(= {} {})",
+                    refinement::smt_var_name(v),
+                    refinement::smt_var_name(pre_v)
+                ),
+                vars: pvars,
+            });
+        }
+    }
     walk.nest_depth = snap.nest_depth + 1;
     refine_conversion_bounds(cond, true, arena, walk);
     if walk.parallel_depth == 0 {
-        walk.ref_env.assume_cond_expr(cond, true, arena, dir);
+        assume_contract_cond_expr(cond, true, arena, dir, walk);
     }
     walk_stmts(then_body, arena, dir, walk, obligations);
     let mut written = BTreeSet::new();
     collect_written_locations(then_body, arena, dir, walk, &mut written);
     let then_deltas = walk.col_deltas.clone();
     let then_taint = walk.conservation_tainted.clone();
+    let then_join_env = if join_base_env.is_some() && walk.ref_env.premises.len() >= join_base_len {
+        Some(walk.ref_env.clone())
+    } else {
+        None
+    };
+
     walk.restore(snap.clone_snapshot());
+    if let Some(ref base_env) = join_base_env {
+        walk.ref_env = base_env.clone();
+        for (v, pre_v) in &join_pre_map {
+            let mut pvars = BTreeSet::new();
+            pvars.insert(v.clone());
+            pvars.insert(pre_v.clone());
+            walk.ref_env.premises.push(refinement::RefinementPremise {
+                smt: format!(
+                    "(= {} {})",
+                    refinement::smt_var_name(v),
+                    refinement::smt_var_name(pre_v)
+                ),
+                vars: pvars,
+            });
+        }
+    }
     walk.nest_depth = snap.nest_depth + 1;
     refine_conversion_bounds(cond, false, arena, walk);
     if walk.parallel_depth == 0 {
-        walk.ref_env.assume_cond_expr(cond, false, arena, dir);
+        assume_contract_cond_expr(cond, false, arena, dir, walk);
     }
     walk_stmts(else_body, arena, dir, walk, obligations);
     collect_written_locations(else_body, arena, dir, walk, &mut written);
+    let else_join_env = if join_base_env.is_some() && walk.ref_env.premises.len() >= join_base_len {
+        Some(walk.ref_env.clone())
+    } else {
+        None
+    };
+
     // Conditional updates do not preserve a unique happy-path delta.
     for col in then_deltas.keys().chain(walk.col_deltas.keys()) {
         if then_deltas.get(col) != walk.col_deltas.get(col) || snap.nest_depth != walk.nest_depth {
@@ -2736,6 +3246,7 @@ fn walk_if(
     for col in then_taint {
         walk.conservation_tainted.insert(col);
     }
+    let snap_ref_env_is_bool = snap.ref_env.var_is_bool.clone();
     walk.restore(WalkSnapshot {
         param_regions: snap.param_regions,
         var_types: snap.var_types,
@@ -2747,9 +3258,114 @@ fn walk_if(
         conservation_tainted: walk.conservation_tainted.clone(),
         nest_depth: snap.nest_depth,
         parallel_depth: snap.parallel_depth,
+        ghost_depth: snap.ghost_depth,
     });
     invalidate_locations(walk, &written);
     walk.conversion_bounds.clear();
+
+    if let (Some(mut base_env), Some(then_env), Some(else_env)) =
+        (join_base_env, then_join_env, else_join_env)
+    {
+        let then_prefix_ok = then_env.premises[..join_base_len]
+            .iter()
+            .zip(&base_env.premises)
+            .all(|(a, b)| a.smt == b.smt);
+        let else_prefix_ok = else_env.premises[..join_base_len]
+            .iter()
+            .zip(&base_env.premises)
+            .all(|(a, b)| a.smt == b.smt);
+        if then_prefix_ok && else_prefix_ok {
+            // Drop any non-scalar written locations from base_env before re-attaching.
+            let non_scalar_written: BTreeSet<String> = written
+                .iter()
+                .filter(|w| !written_scalars.contains(*w))
+                .cloned()
+                .collect();
+            if !non_scalar_written.is_empty() {
+                base_env.invalidate_vars(&non_scalar_written);
+                base_env.premises.retain(|p| {
+                    !p.vars
+                        .iter()
+                        .any(|v| non_scalar_written.iter().any(|k| key_mentions_var(v, k)))
+                });
+            }
+            let mut then_slice = then_env.premises[join_base_len..].to_vec();
+            let mut else_slice = else_env.premises[join_base_len..].to_vec();
+            // Alpha-rename any block-local variables introduced inside a branch so they never
+            // collide with subsequent locals of the same name.
+            alpha_rename_branch_locals(
+                &mut then_slice,
+                &then_env,
+                &snap_ref_env_is_bool,
+                walk,
+                &mut base_env,
+            );
+            alpha_rename_branch_locals(
+                &mut else_slice,
+                &else_env,
+                &snap_ref_env_is_bool,
+                walk,
+                &mut base_env,
+            );
+            if !then_slice.is_empty() && !else_slice.is_empty() {
+                let (then_smt, then_vars) = conjoin_premises(&then_slice);
+                let (else_smt, else_vars) = conjoin_premises(&else_slice);
+                let mut all_vars = then_vars;
+                all_vars.extend(else_vars);
+                for (k, v) in &then_env.var_scalar_types {
+                    if k.starts_with("__ssa_") {
+                        base_env
+                            .var_scalar_types
+                            .entry(k.clone())
+                            .or_insert_with(|| v.clone());
+                    }
+                }
+                for (k, &v) in &then_env.var_is_bool {
+                    if k.starts_with("__ssa_") {
+                        base_env.var_is_bool.entry(k.clone()).or_insert(v);
+                    }
+                }
+                for (k, v) in &else_env.var_scalar_types {
+                    if k.starts_with("__ssa_") {
+                        base_env
+                            .var_scalar_types
+                            .entry(k.clone())
+                            .or_insert_with(|| v.clone());
+                    }
+                }
+                for (k, &v) in &else_env.var_is_bool {
+                    if k.starts_with("__ssa_") {
+                        base_env.var_is_bool.entry(k.clone()).or_insert(v);
+                    }
+                }
+                for k in &then_env.unbounded_int_vars {
+                    if k.starts_with("__ssa_") || written_scalars.contains(k) {
+                        base_env.unbounded_int_vars.insert(k.clone());
+                    }
+                }
+                for k in &else_env.unbounded_int_vars {
+                    if k.starts_with("__ssa_") || written_scalars.contains(k) {
+                        base_env.unbounded_int_vars.insert(k.clone());
+                    }
+                }
+                for k in &then_env.unbounded_upper_vars {
+                    if k.starts_with("__ssa_") || written_scalars.contains(k) {
+                        base_env.unbounded_upper_vars.insert(k.clone());
+                    }
+                }
+                for k in &else_env.unbounded_upper_vars {
+                    if k.starts_with("__ssa_") || written_scalars.contains(k) {
+                        base_env.unbounded_upper_vars.insert(k.clone());
+                    }
+                }
+                base_env.premises.push(refinement::RefinementPremise {
+                    smt: format!("(or {then_smt} {else_smt})"),
+                    vars: all_vars,
+                });
+                walk.ref_env = base_env;
+            }
+        }
+    }
 }
 
 fn walk_loop(
@@ -2770,7 +3386,9 @@ fn walk_loop(
     walk.guards.clear();
     walk.conversion_bounds.clear();
     walk.ref_env.clear_premises();
+    walk.active_loops.push(None);
     walk_stmts(body, arena, dir, walk, obligations);
+    walk.active_loops.pop();
     if let Some(step_id) = step {
         walk_stmt(step_id, arena, dir, walk, obligations);
     }
@@ -2855,72 +3473,76 @@ fn handle_assign(
         Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
         _ => None,
     };
+    let mut is_ghost_col = false;
+    let mut ghost_col_target: Option<(String, String, String, String)> = None;
     if let Some(ref vname) = assign_ident {
-        if let Some(decl_ty) = walk.ref_env.var_declared_tys.get(vname).cloned() {
-            let direct_preds = effective_refinement_predicates(&decl_ty, &dir.type_aliases);
-            let payload_preds =
-                effective_payload_refinement_predicates(&decl_ty, &dir.type_aliases);
-            if !payload_preds.is_empty() {
-                match op {
-                    AssignOp::Assign => {
-                        refinement::check_typed_value_refinements(
-                            &walk.subject,
-                            "refinement_assign",
-                            &format!("assignment to `{vname}`"),
-                            &decl_ty,
-                            value,
-                            arena,
-                            &walk.ref_env,
-                            dir,
-                            walk.solver,
-                            walk.mode,
-                            obligations,
-                        );
-                    }
-                    AssignOp::AddAssign => {
-                        refinement::check_compound_assign_refinements(
-                            &walk.subject,
-                            vname,
-                            Some("+"),
-                            value,
-                            &direct_preds,
-                            arena,
-                            &walk.ref_env,
-                            dir,
-                            walk.solver,
-                            walk.mode,
-                            obligations,
-                        );
-                    }
-                    AssignOp::SubAssign => {
-                        refinement::check_compound_assign_refinements(
-                            &walk.subject,
-                            vname,
-                            Some("-"),
-                            value,
-                            &direct_preds,
-                            arena,
-                            &walk.ref_env,
-                            dir,
-                            walk.solver,
-                            walk.mode,
-                            obligations,
-                        );
-                    }
-                    AssignOp::MulAssign | AssignOp::DivAssign => {
-                        refinement::check_compound_assign_refinements(
-                            &walk.subject,
-                            vname,
-                            None,
-                            value,
-                            &direct_preds,
-                            arena,
-                            &walk.ref_env,
-                            dir,
-                            walk.solver,
-                            walk.mode,
-                            obligations,
-                        );
+        if walk.ghost_depth == 0 {
+            if let Some(decl_ty) = walk.ref_env.var_declared_tys.get(vname).cloned() {
+                let direct_preds = effective_refinement_predicates(&decl_ty, &dir.type_aliases);
+                let payload_preds =
+                    effective_payload_refinement_predicates(&decl_ty, &dir.type_aliases);
+                if !payload_preds.is_empty() {
+                    match op {
+                        AssignOp::Assign => {
+                            refinement::check_typed_value_refinements(
+                                &walk.subject,
+                                "refinement_assign",
+                                &format!("assignment to `{vname}`"),
+                                &decl_ty,
+                                value,
+                                arena,
+                                &walk.ref_env,
+                                dir,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        }
+                        AssignOp::AddAssign => {
+                            refinement::check_compound_assign_refinements(
+                                &walk.subject,
+                                vname,
+                                Some("+"),
+                                value,
+                                &direct_preds,
+                                arena,
+                                &walk.ref_env,
+                                dir,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        }
+                        AssignOp::SubAssign => {
+                            refinement::check_compound_assign_refinements(
+                                &walk.subject,
+                                vname,
+                                Some("-"),
+                                value,
+                                &direct_preds,
+                                arena,
+                                &walk.ref_env,
+                                dir,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        }
+                        AssignOp::MulAssign | AssignOp::DivAssign => {
+                            refinement::check_compound_assign_refinements(
+                                &walk.subject,
+                                vname,
+                                None,
+                                value,
+                                &direct_preds,
+                                arena,
+                                &walk.ref_env,
+                                dir,
+                                walk.solver,
+                                walk.mode,
+                                obligations,
+                            );
+                        }
                     }
                 }
             }
@@ -2936,63 +3558,27 @@ fn handle_assign(
                 .find(|r| r.name == reg_name)
                 .and_then(|r| r.columns.iter().find(|c| c.name == col_name))
             {
-                let preds = effective_payload_refinement_predicates(&col.ty, &dir.type_aliases);
-                if !preds.is_empty() {
-                    if matches!(op, AssignOp::Assign) {
-                        refinement::check_typed_value_refinements(
-                            &walk.subject,
-                            "refinement_assign",
-                            &format!("column `{reg_name}.{col_name}`"),
-                            &col.ty,
-                            value,
-                            arena,
-                            &walk.ref_env,
-                            dir,
-                            walk.solver,
-                            walk.mode,
-                            obligations,
-                        );
-                    } else {
-                        refinement::emit_unlowerable_refinement(
-                            &walk.subject,
-                            "refinement_assign",
-                            &format!("column `{reg_name}.{col_name}`"),
-                            &preds,
-                            walk.solver,
-                            walk.mode,
-                            obligations,
-                        );
+                is_ghost_col = col.is_ghost;
+                if is_ghost_col {
+                    let base_ty = unwrap_alias_type_ref(&col.ty, &dir.type_aliases);
+                    if !base_ty.optional && base_ty.error_ty.is_none() {
+                        ghost_col_target = Some((
+                            reg_name.clone(),
+                            col_name.clone(),
+                            target_key.clone(),
+                            base_ty.name,
+                        ));
                     }
                 }
-                if col.packed_bits.is_some() {
-                    silicon_vc::verify_packed_bits_write(
-                        &reg_name,
-                        col,
-                        op,
-                        &target_key,
-                        value,
-                        arena,
-                        dir,
-                        walk,
-                        obligations,
-                    );
-                }
-            }
-        } else if let Some(bty) = infer_expr_type_name(*base, arena, dir, walk) {
-            if let Some(&s_idx) = dir.struct_index.get(&bty) {
-                if let Some(fld) = walk.module.structs[s_idx]
-                    .fields
-                    .iter()
-                    .find(|f| f.name == fname)
-                {
-                    let preds = effective_payload_refinement_predicates(&fld.ty, &dir.type_aliases);
+                if !is_ghost_col && walk.ghost_depth == 0 {
+                    let preds = effective_payload_refinement_predicates(&col.ty, &dir.type_aliases);
                     if !preds.is_empty() {
                         if matches!(op, AssignOp::Assign) {
                             refinement::check_typed_value_refinements(
                                 &walk.subject,
                                 "refinement_assign",
-                                &format!("field `{bty}.{fname}`"),
-                                &fld.ty,
+                                &format!("column `{reg_name}.{col_name}`"),
+                                &col.ty,
                                 value,
                                 arena,
                                 &walk.ref_env,
@@ -3005,7 +3591,7 @@ fn handle_assign(
                             refinement::emit_unlowerable_refinement(
                                 &walk.subject,
                                 "refinement_assign",
-                                &format!("field `{bty}.{fname}`"),
+                                &format!("column `{reg_name}.{col_name}`"),
                                 &preds,
                                 walk.solver,
                                 walk.mode,
@@ -3013,12 +3599,93 @@ fn handle_assign(
                             );
                         }
                     }
+                    if col.packed_bits.is_some() {
+                        silicon_vc::verify_packed_bits_write(
+                            &reg_name,
+                            col,
+                            op,
+                            &target_key,
+                            value,
+                            arena,
+                            dir,
+                            walk,
+                            obligations,
+                        );
+                    }
+                }
+            }
+        } else if walk.ghost_depth == 0 {
+            if let Some(bty) = infer_expr_type_name(*base, arena, dir, walk) {
+                if let Some(&s_idx) = dir.struct_index.get(&bty) {
+                    if let Some(fld) = walk.module.structs[s_idx]
+                        .fields
+                        .iter()
+                        .find(|f| f.name == fname)
+                    {
+                        let preds =
+                            effective_payload_refinement_predicates(&fld.ty, &dir.type_aliases);
+                        if !preds.is_empty() {
+                            if matches!(op, AssignOp::Assign) {
+                                refinement::check_typed_value_refinements(
+                                    &walk.subject,
+                                    "refinement_assign",
+                                    &format!("field `{bty}.{fname}`"),
+                                    &fld.ty,
+                                    value,
+                                    arena,
+                                    &walk.ref_env,
+                                    dir,
+                                    walk.solver,
+                                    walk.mode,
+                                    obligations,
+                                );
+                            } else {
+                                refinement::emit_unlowerable_refinement(
+                                    &walk.subject,
+                                    "refinement_assign",
+                                    &format!("field `{bty}.{fname}`"),
+                                    &preds,
+                                    walk.solver,
+                                    walk.mode,
+                                    obligations,
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    let resolved = resolve_walk_unsigned_target(unwrapped_target, arena, dir, walk);
+    // Prepare SSA symbolic assignment BEFORE invalidating `walk.ref_env`, so self-referencing
+    // updates (`x = x + 1`, `x += 1`, `ghost_acc += 1`) preserve exact pre-state equalities.
+    let erase_runtime_checks = is_ghost_col || walk.ghost_depth > 0;
+    let ssa_target_name: Option<String> = if let Some(ref vname) = assign_ident {
+        if erase_runtime_checks {
+            walk.ref_env.unbounded_int_vars.insert(vname.clone());
+        }
+        Some(vname.clone())
+    } else if let Some((_, _, ref gkey, ref gty)) = ghost_col_target {
+        walk.ref_env.record_inferred_type(gkey, gty);
+        walk.ref_env.unbounded_int_vars.insert(gkey.clone());
+        Some(gkey.clone())
+    } else {
+        None
+    };
+    let mut pending_ssa = if walk.parallel_depth == 0 {
+        ssa_target_name
+            .as_deref()
+            .and_then(|vname| prepare_ssa_assign(vname, op, value, arena, dir, walk))
+    } else {
+        None
+    };
+
+    let resolved = if erase_runtime_checks {
+        None
+    } else {
+        resolve_walk_unsigned_target(unwrapped_target, arena, dir, walk)
+    };
+    let mut skipped_unchecked_add_one = false;
     if let Some((col_ty, col_name, target_key)) = resolved {
         let val_key = expr_key(value, arena);
         match op {
@@ -3057,6 +3724,8 @@ fn handle_assign(
                         arena,
                         obligations,
                     );
+                } else {
+                    skipped_unchecked_add_one = true;
                 }
                 if let Some(cname) = col_name {
                     if walk.nest_depth > 0 {
@@ -3109,10 +3778,12 @@ fn handle_assign(
         // Even non-unsigned writes can invalidate guards that mention this location.
         let key = expr_key(target, arena);
         invalidate_location(walk, &key);
-        if matches!(
-            op,
-            AssignOp::Assign | AssignOp::MulAssign | AssignOp::DivAssign
-        ) {
+        if !erase_runtime_checks
+            && matches!(
+                op,
+                AssignOp::Assign | AssignOp::MulAssign | AssignOp::DivAssign
+            )
+        {
             if let Some((_, col_name, _)) = resolve_column_target(target, arena, dir, walk) {
                 if matches!(op, AssignOp::Assign) {
                     walk.conservation_tainted.insert(col_name);
@@ -3120,22 +3791,57 @@ fn handle_assign(
             }
         }
     }
-    let written_append_delta_region = if let Some((reg_name, col_name, target_key)) =
-        resolve_column_target(unwrapped_target, arena, dir, walk)
-    {
-        invalidate_dependent_derived_columns(walk, dir, &reg_name, &col_name, &target_key);
-        dir.region_index.get(&reg_name).copied()
-    } else {
-        region_index_of_assign_target(unwrapped_target, arena, walk)
-    };
-    if let Some(r_idx) = written_append_delta_region {
-        invalidate_region_delta_count(walk, dir, r_idx, None);
+    if !erase_runtime_checks {
+        let written_append_delta_region = if let Some((reg_name, col_name, target_key)) =
+            resolve_column_target(unwrapped_target, arena, dir, walk)
+        {
+            invalidate_dependent_derived_columns(walk, dir, &reg_name, &col_name, &target_key);
+            dir.region_index.get(&reg_name).copied()
+        } else {
+            region_index_of_assign_target(unwrapped_target, arena, walk)
+        };
+        if let Some(r_idx) = written_append_delta_region {
+            invalidate_region_delta_count(walk, dir, r_idx, None);
+        }
+    }
+    if let Some((ref reg_name, ref col_name, ref gkey, _)) = ghost_col_target {
+        // Sound aliasing invalidation (A-H2): writing `r[i].G` or `cur.G` may alias any
+        // other indexed or cursor access to column `G` on region `reg_name`.
+        if let Some(&r_idx) = dir.region_index.get(reg_name) {
+            let mut alias_keys = BTreeSet::new();
+            for (alias, &idx) in &walk.param_regions {
+                if idx == r_idx {
+                    alias_keys.insert(format!("{alias}[].{col_name}"));
+                }
+            }
+            for (cur, &idx) in &walk.cursors {
+                if idx == r_idx {
+                    alias_keys.insert(format!("{cur}.{col_name}"));
+                }
+            }
+            if let Some((_, ref rhs_vars)) = pending_ssa {
+                if rhs_vars
+                    .iter()
+                    .any(|v| v != gkey && alias_keys.iter().any(|k| key_mentions_var(v, k)))
+                {
+                    pending_ssa = None;
+                }
+            }
+            invalidate_locations(walk, &alias_keys);
+        }
+    }
+    if let (Some(vname), Some((rhs_smt, mut rhs_vars))) = (ssa_target_name, pending_ssa) {
+        if skipped_unchecked_add_one {
+            walk.ref_env.unbounded_upper_vars.insert(vname.clone());
+        }
+        rhs_vars.insert(vname.clone());
+        walk.ref_env.premises.push(refinement::RefinementPremise {
+            smt: format!("(= {} {})", refinement::smt_var_name(&vname), rhs_smt),
+            vars: rhs_vars,
+        });
     }
     if let Some(ref vname) = assign_ident {
         if walk.parallel_depth == 0 {
-            if matches!(op, AssignOp::Assign) {
-                walk.ref_env.assume_var_eq_expr(vname, value, arena, dir);
-            }
             if let Some(decl_ty) = walk.ref_env.var_declared_tys.get(vname).cloned() {
                 for pred in effective_refinement_predicates(&decl_ty, &dir.type_aliases) {
                     walk.ref_env.assume_predicate_for_var(vname, &pred, dir);
@@ -4109,7 +4815,10 @@ fn collect_written_locations(
                 collect_written_expr_locations(*end, arena, dir, walk, out);
                 collect_written_locations(body, arena, dir, walk, out);
             }
-            Stmt::Defer { body } | Stmt::Foreach { body, .. } | Stmt::Parallel(body) => {
+            Stmt::Defer { body }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Parallel(body)
+            | Stmt::GhostBlock(body) => {
                 collect_written_locations(body, arena, dir, walk, out);
             }
             Stmt::Snapshot { region_expr, body } => {
@@ -4373,19 +5082,25 @@ fn push_unknown_contract(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_requires_clause(
     subject: &str,
     params: &[dekker_front::ast::ParamDecl],
+    contract_expr: Option<ExprId>,
     expr: &str,
     module: &Module,
+    dir: &DirModule,
     solver: SolverCtx<'_>,
     obligations: &mut Vec<ProofObligation>,
 ) {
     let compact = expr.replace(' ', "");
     // Do not claim requires are proved unless they are trivially true or every
-    // in-module call site passes a constant that discharges a simple predicate.
+    // in-module call site passes a constant that discharges the predicate.
     let proven = requires_trivially_true(&compact, params)
-        || requires_proved_at_call_sites(subject, params, &compact, module);
+        || requires_proved_at_call_sites(subject, params, &compact, module, dir)
+        || contract_expr.is_some_and(|req_id| {
+            requires_typed_proved_at_call_sites(subject, params, req_id, module, dir)
+        });
     let smt2 = format!(
         "; Dekker VC: requires({}) on `{}`\n(set-logic QF_UF)\n(declare-const requires_holds Bool)\n(assert (= requires_holds {}))\n(assert (not requires_holds))\n(check-sat)\n",
         sanitize_smt_comment(expr),
@@ -4426,6 +5141,7 @@ fn requires_proved_at_call_sites(
     params: &[dekker_front::ast::ParamDecl],
     compact: &str,
     module: &Module,
+    dir: &DirModule,
 ) -> bool {
     let Some((name, _)) = compact.split_once(">0") else {
         return false;
@@ -4436,50 +5152,193 @@ fn requires_proved_at_call_sites(
     let Some(param_idx) = params.iter().position(|p| p.name == name) else {
         return false;
     };
-    call_sites_pass_positive_literal(module, subject, param_idx)
+    call_sites_pass_positive_literal(module, dir, subject, param_idx)
 }
 
-fn call_sites_pass_positive_literal(module: &Module, subject: &str, param_idx: usize) -> bool {
-    let callee = subject.rsplit('.').next().unwrap_or(subject);
-    let mut saw_call = false;
-    for func in module
-        .functions
+fn param_type_map(params: &[ParamDecl], dir: &DirModule) -> BTreeMap<String, String> {
+    params
         .iter()
-        .chain(module.implements.iter().flat_map(|i| i.methods.iter()))
-    {
+        .map(|p| {
+            let base = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+            (p.name.clone(), base.name)
+        })
+        .collect()
+}
+
+fn call_matches_subject(
+    callee: ExprId,
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    enclosing_params: &BTreeMap<String, String>,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let cu = refinement::unwrap_grouped(callee, arena);
+    if let Some((target_ty, method_name)) = subject.rsplit_once('.') {
+        let Expr::Field { base, field } = arena.expr(cu) else {
+            return false;
+        };
+        if arena.text.resolve(*field) != method_name {
+            return false;
+        }
+        let bu = refinement::unwrap_grouped(*base, arena);
+        if let Expr::Ident(bsym) = arena.expr(bu) {
+            let bname = arena.text.resolve(*bsym);
+            if bname == "self" {
+                return cur_self_ty == Some(target_ty);
+            }
+            if bname == target_ty {
+                return true;
+            }
+            if enclosing_params.get(bname).map(String::as_str) == Some(target_ty) {
+                return true;
+            }
+        }
+        dir.expr_types
+            .get(&bu)
+            .is_some_and(|ty| unwrap_alias_type_ref(ty, &dir.type_aliases).name == target_ty)
+    } else {
+        matches!(arena.expr(cu), Expr::Ident(sym) if arena.text.resolve(*sym) == subject)
+    }
+}
+
+fn call_sites_pass_positive_literal(
+    module: &Module,
+    dir: &DirModule,
+    subject: &str,
+    param_idx: usize,
+) -> bool {
+    let mut saw_call = false;
+    for func in module.functions.iter().chain(module.lattices.iter()) {
+        if func.is_ghost {
+            continue;
+        }
         let FnBody::Block(stmts) = &func.body else {
             continue;
         };
-        if !calls_pass_positive(stmts, module, callee, param_idx, &mut saw_call) {
+        let mut ptypes = param_type_map(&func.params, dir);
+        collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+        if !calls_pass_positive(
+            stmts,
+            module,
+            dir,
+            subject,
+            None,
+            &ptypes,
+            param_idx,
+            &mut saw_call,
+        ) {
+            return false;
+        }
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
+            let FnBody::Block(stmts) = &method.body else {
+                continue;
+            };
+            let mut ptypes = param_type_map(&method.params, dir);
+            collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+            if !calls_pass_positive(
+                stmts,
+                module,
+                dir,
+                subject,
+                Some(imp.target_ty.as_str()),
+                &ptypes,
+                param_idx,
+                &mut saw_call,
+            ) {
+                return false;
+            }
+        }
+    }
+    for pipe in &module.pipelines {
+        let mut ptypes = param_type_map(&pipe.params, dir);
+        collect_local_var_types(&pipe.steps, &module.arena, dir, &mut ptypes);
+        if !calls_pass_positive(
+            &pipe.steps,
+            module,
+            dir,
+            subject,
+            None,
+            &ptypes,
+            param_idx,
+            &mut saw_call,
+        ) {
             return false;
         }
     }
     saw_call
 }
 
+#[allow(clippy::too_many_arguments)]
 fn calls_pass_positive(
     stmts: &[StmtId],
     module: &Module,
-    callee: &str,
+    dir: &DirModule,
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
     param_idx: usize,
     saw_call: &mut bool,
 ) -> bool {
     for &sid in stmts {
+        if module.arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match module.arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { init, .. } => {
-                if !expr_calls_ok(*init, module, callee, param_idx, saw_call) {
+                if !expr_calls_ok(
+                    *init,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
             Stmt::Assign { value, target, .. } => {
-                if !expr_calls_ok(*value, module, callee, param_idx, saw_call)
-                    || !expr_calls_ok(*target, module, callee, param_idx, saw_call)
-                {
+                if !expr_calls_ok(
+                    *value,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !expr_calls_ok(
+                    *target,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
             Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
-                if !expr_calls_ok(*e, module, callee, param_idx, saw_call) {
+                if !expr_calls_ok(
+                    *e,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
@@ -4488,17 +5347,57 @@ fn calls_pass_positive(
                 then_body,
                 else_body,
             } => {
-                if !expr_calls_ok(*cond, module, callee, param_idx, saw_call)
-                    || !calls_pass_positive(then_body, module, callee, param_idx, saw_call)
-                    || !calls_pass_positive(else_body, module, callee, param_idx, saw_call)
-                {
+                if !expr_calls_ok(
+                    *cond,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !calls_pass_positive(
+                    then_body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !calls_pass_positive(
+                    else_body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
             Stmt::While { cond, body } => {
-                if !expr_calls_ok(*cond, module, callee, param_idx, saw_call)
-                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
-                {
+                if !expr_calls_ok(
+                    *cond,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !calls_pass_positive(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
@@ -4509,57 +5408,131 @@ fn calls_pass_positive(
                 body,
             } => {
                 if let Some(i) = init {
-                    if !calls_pass_positive(&[*i], module, callee, param_idx, saw_call) {
+                    if !calls_pass_positive(
+                        &[*i],
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        param_idx,
+                        saw_call,
+                    ) {
                         return false;
                     }
                 }
                 if let Some(c) = cond {
-                    if !expr_calls_ok(*c, module, callee, param_idx, saw_call) {
+                    if !expr_calls_ok(
+                        *c,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        param_idx,
+                        saw_call,
+                    ) {
                         return false;
                     }
                 }
                 if let Some(s) = step {
-                    if !calls_pass_positive(&[*s], module, callee, param_idx, saw_call) {
+                    if !calls_pass_positive(
+                        &[*s],
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        param_idx,
+                        saw_call,
+                    ) {
                         return false;
                     }
                 }
-                if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
+                if !calls_pass_positive(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
             Stmt::ForRange {
                 start, end, body, ..
             } => {
-                if !expr_calls_ok(*start, module, callee, param_idx, saw_call)
-                    || !expr_calls_ok(*end, module, callee, param_idx, saw_call)
-                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
-                {
+                if !expr_calls_ok(
+                    *start,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !expr_calls_ok(
+                    *end,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !calls_pass_positive(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
-            Stmt::Defer { body } => {
-                if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                if !calls_pass_positive(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
             Stmt::Foreach {
                 region_expr, body, ..
-            } => {
-                if !expr_calls_ok(*region_expr, module, callee, param_idx, saw_call)
-                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
-                {
-                    return false;
-                }
             }
-            Stmt::Parallel(body) => {
-                if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
-                    return false;
-                }
-            }
-            Stmt::Snapshot { region_expr, body } => {
-                if !expr_calls_ok(*region_expr, module, callee, param_idx, saw_call)
-                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
-                {
+            | Stmt::Snapshot { region_expr, body } => {
+                if !expr_calls_ok(
+                    *region_expr,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !calls_pass_positive(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
@@ -4569,19 +5542,61 @@ fn calls_pass_positive(
                 else_body,
                 ..
             } => {
-                if !expr_calls_ok(*init, module, callee, param_idx, saw_call)
-                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
-                    || !calls_pass_positive(else_body, module, callee, param_idx, saw_call)
-                {
+                if !expr_calls_ok(
+                    *init,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !calls_pass_positive(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) || !calls_pass_positive(
+                    else_body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
             }
             Stmt::Switch { scrutinee, arms } => {
-                if !expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call) {
+                if !expr_calls_ok(
+                    *scrutinee,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                ) {
                     return false;
                 }
                 for arm in arms {
-                    if !calls_pass_positive(&arm.body, module, callee, param_idx, saw_call) {
+                    if !calls_pass_positive(
+                        &arm.body,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        param_idx,
+                        saw_call,
+                    ) {
                         return false;
                     }
                 }
@@ -4592,40 +5607,77 @@ fn calls_pass_positive(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expr_calls_ok(
     expr_id: ExprId,
     module: &Module,
-    callee: &str,
+    dir: &DirModule,
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
     param_idx: usize,
     saw_call: &mut bool,
 ) -> bool {
     match module.arena.expr(expr_id) {
         Expr::Call { callee: c, args } => {
-            if let Expr::Ident(sym) = module.arena.expr(*c) {
-                if module.arena.text.resolve(*sym) == callee {
-                    *saw_call = true;
-                    if let Some(&amt) = args.get(param_idx) {
-                        if let Expr::IntLit(raw) = module.arena.expr(amt) {
-                            if raw
-                                .replace('_', "")
-                                .parse::<u64>()
-                                .ok()
-                                .is_some_and(|n| n > 0)
-                            {
-                                return args.iter().all(|&a| {
-                                    expr_calls_ok(a, module, callee, param_idx, saw_call)
-                                });
-                            }
+            if call_matches_subject(*c, subject, cur_self_ty, ptypes, &module.arena, dir) {
+                *saw_call = true;
+                if let Some(&amt) = args.get(param_idx) {
+                    if let Expr::IntLit(raw) = module.arena.expr(amt) {
+                        if raw
+                            .replace('_', "")
+                            .parse::<u64>()
+                            .ok()
+                            .is_some_and(|n| n > 0)
+                        {
+                            return expr_calls_ok(
+                                *c,
+                                module,
+                                dir,
+                                subject,
+                                cur_self_ty,
+                                ptypes,
+                                param_idx,
+                                saw_call,
+                            ) && args.iter().all(|&a| {
+                                expr_calls_ok(
+                                    a,
+                                    module,
+                                    dir,
+                                    subject,
+                                    cur_self_ty,
+                                    ptypes,
+                                    param_idx,
+                                    saw_call,
+                                )
+                            });
                         }
-                        return false;
                     }
                     return false;
                 }
+                return false;
             }
-            expr_calls_ok(*c, module, callee, param_idx, saw_call)
-                && args
-                    .iter()
-                    .all(|&a| expr_calls_ok(a, module, callee, param_idx, saw_call))
+            expr_calls_ok(
+                *c,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ) && args.iter().all(|&a| {
+                expr_calls_ok(
+                    a,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    param_idx,
+                    saw_call,
+                )
+            })
         }
         Expr::Field { base, .. }
         | Expr::OptionalField { base, .. }
@@ -4634,45 +5686,195 @@ fn expr_calls_ok(
         | Expr::Ref(base)
         | Expr::Move(base)
         | Expr::NumericConversion { receiver: base, .. }
-        | Expr::Try(base) => expr_calls_ok(*base, module, callee, param_idx, saw_call),
-        Expr::Binary { lhs, rhs, .. } => {
-            expr_calls_ok(*lhs, module, callee, param_idx, saw_call)
-                && expr_calls_ok(*rhs, module, callee, param_idx, saw_call)
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => expr_calls_ok(
+            *base,
+            module,
+            dir,
+            subject,
+            cur_self_ty,
+            ptypes,
+            param_idx,
+            saw_call,
+        ),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            expr_calls_ok(
+                *lhs,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ) && expr_calls_ok(
+                *rhs,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            )
         }
-        Expr::OkVal(Some(e)) | Expr::ErrVal(e) => {
-            expr_calls_ok(*e, module, callee, param_idx, saw_call)
+        Expr::BitSlice { base, hi, lo } => {
+            expr_calls_ok(
+                *base,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ) && expr_calls_ok(
+                *hi,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ) && expr_calls_ok(
+                *lo,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            )
         }
-        Expr::StructLit { fields, .. } => fields
-            .iter()
-            .all(|(_, e)| expr_calls_ok(*e, module, callee, param_idx, saw_call)),
+        Expr::StructLit { fields, .. } => fields.iter().all(|(_, e)| {
+            expr_calls_ok(
+                *e,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            )
+        }),
         Expr::Switch { scrutinee, arms } => {
-            expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call)
-                && arms.iter().all(|arm| {
-                    let pat_ok = match arm.pattern {
-                        dekker_front::ast::SwitchPattern::Expr(p) => {
-                            expr_calls_ok(p, module, callee, param_idx, saw_call)
-                        }
-                        _ => true,
-                    };
-                    pat_ok && expr_calls_ok(arm.value, module, callee, param_idx, saw_call)
-                })
+            expr_calls_ok(
+                *scrutinee,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ) && arms.iter().all(|arm| {
+                let pat_ok = match arm.pattern {
+                    dekker_front::ast::SwitchPattern::Expr(p) => expr_calls_ok(
+                        p,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        param_idx,
+                        saw_call,
+                    ),
+                    _ => true,
+                };
+                pat_ok
+                    && expr_calls_ok(
+                        arm.value,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        param_idx,
+                        saw_call,
+                    )
+            })
         }
-        Expr::IsPattern { scrutinee, .. } => {
-            expr_calls_ok(*scrutinee, module, callee, param_idx, saw_call)
+        Expr::Query { source, stages } => {
+            expr_calls_ok(
+                *source,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ) && stages.iter().all(|st| {
+                let rhs_ok = st.rhs_region.is_none_or(|r| {
+                    expr_calls_ok(
+                        r,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        param_idx,
+                        saw_call,
+                    )
+                });
+                rhs_ok
+                    && expr_calls_ok(
+                        st.lambda_body,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        param_idx,
+                        saw_call,
+                    )
+            })
         }
         Expr::InterpStr(parts) => parts.iter().all(|part| match part {
-            dekker_front::ast::InterpPart::Expr(e) => {
-                expr_calls_ok(*e, module, callee, param_idx, saw_call)
-            }
+            dekker_front::ast::InterpPart::Expr(e) => expr_calls_ok(
+                *e,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ),
             dekker_front::ast::InterpPart::Literal(_) => true,
         }),
         Expr::Lambda { body, .. } => match body {
-            dekker_front::ast::LambdaBody::Expr(e) => {
-                expr_calls_ok(*e, module, callee, param_idx, saw_call)
-            }
-            dekker_front::ast::LambdaBody::Block(stmts) => {
-                calls_pass_positive(stmts, module, callee, param_idx, saw_call)
-            }
+            dekker_front::ast::LambdaBody::Expr(e) => expr_calls_ok(
+                *e,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ),
+            dekker_front::ast::LambdaBody::Block(stmts) => calls_pass_positive(
+                stmts,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                param_idx,
+                saw_call,
+            ),
         },
         _ => true,
     }
@@ -5068,8 +6270,17 @@ fn push_obligation(
 
 fn body_always_exits(stmts: &[StmtId], arena: &AstArena) -> bool {
     stmts.last().is_some_and(|&sid| match arena.stmt(sid) {
-        Stmt::Return(_) => true,
+        Stmt::Return(_) | Stmt::Break | Stmt::Continue => true,
         Stmt::Snapshot { body, .. } => body_always_exits(body, arena),
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            !else_body.is_empty()
+                && body_always_exits(then_body, arena)
+                && body_always_exits(else_body, arena)
+        }
         _ => false,
     })
 }
@@ -5197,8 +6408,9 @@ fn expr_key(expr_id: ExprId, arena: &AstArena) -> String {
 }
 
 fn parse_conservation_column(compact: &str) -> Option<String> {
-    // Matches `ok=>a.Sum(Balance)==old(a.Sum(Balance))` or `a.Sum(Balance)==old(a.Sum(Balance))`
-    let rhs_part = compact.rsplit_once("=>").map_or(compact, |(_, rhs)| rhs);
+    // Matches `ok=>a.Sum(Balance)==old(a.Sum(Balance))` or `a.Sum(Balance)==old(a.Sum(Balance))`.
+    // Only strip a literal `ok=>` prefix; never strip arbitrary antecedents like `!ok=>`.
+    let rhs_part = compact.strip_prefix("ok=>").unwrap_or(compact);
     let (left, right) = rhs_part.split_once("==")?;
     let sum_idx = left.find(".Sum(")?;
     let col_start = sum_idx + ".Sum(".len();
@@ -5253,6 +6465,3990 @@ fn expr_key_to_smt_lia(term: &str) -> String {
         }
     }
     sanitize_smt_ident(t)
+}
+
+// ===========================================================================
+// P3.1 Typed AST Contracts, Ghost Reasoning, Loop Invariants & Termination
+// ===========================================================================
+
+const MAX_GHOST_INLINE_DEPTH: u32 = 4;
+
+#[derive(Debug, Clone)]
+enum ContractSubst {
+    Int(String),
+    Bool(String),
+}
+
+struct ContractLowerCtx<'a> {
+    arena: &'a AstArena,
+    module: &'a Module,
+    dir: &'a DirModule,
+    var_scalar_types: &'a BTreeMap<String, String>,
+    var_is_bool: &'a BTreeMap<String, bool>,
+    old_vars: &'a BTreeMap<String, String>,
+}
+
+fn contract_const_int(id: ExprId, ctx: &ContractLowerCtx<'_>) -> Option<i128> {
+    if let Some(n) = integer_literal(id, ctx.arena) {
+        return Some(n);
+    }
+    match ctx.arena.expr(refinement::unwrap_grouped(id, ctx.arena)) {
+        Expr::Ident(sym) => match ctx.dir.const_values.get(ctx.arena.text.resolve(*sym)) {
+            Some(ConstValue::Int(n)) => Some(*n),
+            _ => None,
+        },
+        Expr::Field { base, field } => {
+            if let Expr::Ident(bsym) = ctx.arena.expr(refinement::unwrap_grouped(*base, ctx.arena))
+            {
+                let bname = ctx.arena.text.resolve(*bsym);
+                let fname = ctx.arena.text.resolve(*field);
+                let (lo, hi) = integer_range(bname)?;
+                match fname {
+                    "MinValue" => Some(lo),
+                    "MaxValue" => Some(hi),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn lower_contract_int_expr(
+    id: ExprId,
+    ctx: &ContractLowerCtx<'_>,
+    subst: &BTreeMap<String, ContractSubst>,
+    in_old: bool,
+    depth: u32,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<String> {
+    if let Some(n) = integer_literal(id, ctx.arena) {
+        return Some(smt_integer(n));
+    }
+    match ctx.arena.expr(id) {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            lower_contract_int_expr(*inner, ctx, subst, in_old, depth, vars_out)
+        }
+        Expr::CharLit(b, _) => Some(smt_integer(i128::from(*b))),
+        Expr::NumericConversion {
+            receiver, method, ..
+        } => {
+            if matches!(
+                ctx.arena.text.resolve(*method),
+                "To" | "ProvenTo" | "WidenTo"
+            ) {
+                lower_contract_int_expr(*receiver, ctx, subst, in_old, depth, vars_out)
+            } else {
+                None
+            }
+        }
+        Expr::Ident(sym) => {
+            let name = ctx.arena.text.resolve(*sym);
+            if in_old {
+                if let Some(old_name) = ctx.old_vars.get(name) {
+                    if ctx
+                        .var_scalar_types
+                        .get(old_name)
+                        .is_some_and(|ty| integer_range(ty).is_some())
+                    {
+                        vars_out.insert(old_name.clone());
+                        return Some(refinement::smt_var_name(old_name));
+                    }
+                }
+                if let Some(ConstValue::Int(n)) = ctx.dir.const_values.get(name) {
+                    return Some(smt_integer(*n));
+                }
+                return None;
+            }
+            if let Some(ContractSubst::Int(rep)) = subst.get(name) {
+                return Some(rep.clone());
+            }
+            if let Some(ConstValue::Int(n)) = ctx.dir.const_values.get(name) {
+                return Some(smt_integer(*n));
+            }
+            if ctx
+                .var_scalar_types
+                .get(name)
+                .is_some_and(|ty| integer_range(ty).is_some())
+                || (name.starts_with("__") && ctx.var_is_bool.get(name) == Some(&false))
+            {
+                vars_out.insert(name.to_string());
+                Some(refinement::smt_var_name(name))
+            } else {
+                None
+            }
+        }
+        Expr::Field { base, field } => {
+            if let Expr::Ident(bsym) = ctx.arena.expr(refinement::unwrap_grouped(*base, ctx.arena))
+            {
+                let bname = ctx.arena.text.resolve(*bsym);
+                let fname = ctx.arena.text.resolve(*field);
+                if let Some((lo, hi)) = integer_range(bname) {
+                    return match fname {
+                        "MinValue" => Some(smt_integer(lo)),
+                        "MaxValue" => Some(smt_integer(hi)),
+                        _ => None,
+                    };
+                }
+            }
+            if !in_old {
+                let key = expr_key(id, ctx.arena);
+                if ctx
+                    .var_scalar_types
+                    .get(&key)
+                    .is_some_and(|ty| integer_range(ty).is_some())
+                {
+                    vars_out.insert(key.clone());
+                    return Some(refinement::smt_var_name(&key));
+                }
+            }
+            None
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            rhs,
+        } => {
+            let inner = lower_contract_int_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+            Some(format!("(- {inner})"))
+        }
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinaryOp::Add => {
+                let l = lower_contract_int_expr(*lhs, ctx, subst, in_old, depth, vars_out)?;
+                let r = lower_contract_int_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+                Some(format!("(+ {l} {r})"))
+            }
+            BinaryOp::Sub => {
+                let l = lower_contract_int_expr(*lhs, ctx, subst, in_old, depth, vars_out)?;
+                let r = lower_contract_int_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+                Some(format!("(- {l} {r})"))
+            }
+            BinaryOp::Mul => {
+                let lc = contract_const_int(*lhs, ctx);
+                let rc = contract_const_int(*rhs, ctx);
+                if lc.is_some() || rc.is_some() {
+                    let l = lower_contract_int_expr(*lhs, ctx, subst, in_old, depth, vars_out)?;
+                    let r = lower_contract_int_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+                    Some(format!("(* {l} {r})"))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        Expr::Call { callee, args } => {
+            let cu = refinement::unwrap_grouped(*callee, ctx.arena);
+            let Expr::Ident(sym) = ctx.arena.expr(cu) else {
+                return None;
+            };
+            let cname = ctx.arena.text.resolve(*sym);
+            if cname == "old" && args.len() == 1 && !in_old {
+                return lower_contract_int_expr(args[0], ctx, subst, true, depth, vars_out);
+            }
+            if depth < MAX_GHOST_INLINE_DEPTH {
+                if let Some(gfn) = ctx
+                    .module
+                    .functions
+                    .iter()
+                    .find(|f| f.is_ghost && f.name == cname && f.params.len() == args.len())
+                {
+                    let ret_base = unwrap_alias_type_ref(&gfn.ret_ty, &ctx.dir.type_aliases);
+                    if !ret_base.optional
+                        && ret_base.error_ty.is_none()
+                        && integer_range(&ret_base.name).is_some()
+                    {
+                        return inline_ghost_int_fn(
+                            gfn,
+                            args,
+                            ctx,
+                            subst,
+                            in_old,
+                            depth + 1,
+                            vars_out,
+                        );
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn lower_contract_bool_expr(
+    id: ExprId,
+    ctx: &ContractLowerCtx<'_>,
+    subst: &BTreeMap<String, ContractSubst>,
+    in_old: bool,
+    depth: u32,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<String> {
+    match ctx.arena.expr(id) {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            lower_contract_bool_expr(*inner, ctx, subst, in_old, depth, vars_out)
+        }
+        Expr::BoolLit(b) => Some(if *b { "true" } else { "false" }.to_string()),
+        Expr::OkVal(None) => match subst.get("ok") {
+            Some(ContractSubst::Bool(rep)) => Some(rep.clone()),
+            _ => None,
+        },
+        Expr::Ident(sym) => {
+            let name = ctx.arena.text.resolve(*sym);
+            if in_old {
+                if let Some(old_name) = ctx.old_vars.get(name) {
+                    if ctx.var_is_bool.get(old_name) == Some(&true) {
+                        vars_out.insert(old_name.clone());
+                        return Some(refinement::smt_var_name(old_name));
+                    }
+                }
+                if let Some(ConstValue::Bool(b)) = ctx.dir.const_values.get(name) {
+                    return Some(if *b { "true" } else { "false" }.to_string());
+                }
+                return None;
+            }
+            if let Some(ContractSubst::Bool(rep)) = subst.get(name) {
+                return Some(rep.clone());
+            }
+            if let Some(ConstValue::Bool(b)) = ctx.dir.const_values.get(name) {
+                return Some(if *b { "true" } else { "false" }.to_string());
+            }
+            if ctx.var_is_bool.get(name) == Some(&true) {
+                vars_out.insert(name.to_string());
+                Some(refinement::smt_var_name(name))
+            } else {
+                None
+            }
+        }
+        Expr::Unary {
+            op: UnaryOp::Not,
+            rhs,
+        } => {
+            let inner = lower_contract_bool_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+            Some(format!("(not {inner})"))
+        }
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinaryOp::And => {
+                let l = lower_contract_bool_expr(*lhs, ctx, subst, in_old, depth, vars_out)?;
+                let r = lower_contract_bool_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+                Some(format!("(and {l} {r})"))
+            }
+            BinaryOp::Or => {
+                let l = lower_contract_bool_expr(*lhs, ctx, subst, in_old, depth, vars_out)?;
+                let r = lower_contract_bool_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+                Some(format!("(or {l} {r})"))
+            }
+            BinaryOp::Implies => {
+                let mut lhs_vars = BTreeSet::new();
+                let l = lower_contract_bool_expr(*lhs, ctx, subst, in_old, depth, &mut lhs_vars)?;
+                if l == "false" {
+                    return Some("true".to_string());
+                }
+                vars_out.extend(lhs_vars);
+                let r = lower_contract_bool_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+                if l == "true" {
+                    Some(r)
+                } else {
+                    Some(format!("(=> {l} {r})"))
+                }
+            }
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                let l = lower_contract_int_expr(*lhs, ctx, subst, in_old, depth, vars_out)?;
+                let r = lower_contract_int_expr(*rhs, ctx, subst, in_old, depth, vars_out)?;
+                let sym = match op {
+                    BinaryOp::Lt => "<",
+                    BinaryOp::Le => "<=",
+                    BinaryOp::Gt => ">",
+                    BinaryOp::Ge => ">=",
+                    _ => unreachable!(),
+                };
+                Some(format!("({sym} {l} {r})"))
+            }
+            BinaryOp::Eq | BinaryOp::Ne => {
+                let mut int_vars = BTreeSet::new();
+                let pair = if let (Some(l), Some(r)) = (
+                    lower_contract_int_expr(*lhs, ctx, subst, in_old, depth, &mut int_vars),
+                    lower_contract_int_expr(*rhs, ctx, subst, in_old, depth, &mut int_vars),
+                ) {
+                    vars_out.extend(int_vars);
+                    Some((l, r))
+                } else {
+                    let mut bool_vars = BTreeSet::new();
+                    match (
+                        lower_contract_bool_expr(*lhs, ctx, subst, in_old, depth, &mut bool_vars),
+                        lower_contract_bool_expr(*rhs, ctx, subst, in_old, depth, &mut bool_vars),
+                    ) {
+                        (Some(l), Some(r)) => {
+                            vars_out.extend(bool_vars);
+                            Some((l, r))
+                        }
+                        _ => None,
+                    }
+                };
+                let (l, r) = pair?;
+                if matches!(op, BinaryOp::Eq) {
+                    Some(format!("(= {l} {r})"))
+                } else {
+                    Some(format!("(not (= {l} {r}))"))
+                }
+            }
+            _ => None,
+        },
+        Expr::Call { callee, args } => {
+            let cu = refinement::unwrap_grouped(*callee, ctx.arena);
+            let Expr::Ident(sym) = ctx.arena.expr(cu) else {
+                return None;
+            };
+            let cname = ctx.arena.text.resolve(*sym);
+            if cname == "old" && args.len() == 1 && !in_old {
+                return lower_contract_bool_expr(args[0], ctx, subst, true, depth, vars_out);
+            }
+            if depth < MAX_GHOST_INLINE_DEPTH {
+                if let Some(gfn) = ctx
+                    .module
+                    .functions
+                    .iter()
+                    .find(|f| f.is_ghost && f.name == cname && f.params.len() == args.len())
+                {
+                    let ret_base = unwrap_alias_type_ref(&gfn.ret_ty, &ctx.dir.type_aliases);
+                    if !ret_base.optional && ret_base.error_ty.is_none() && ret_base.name == "bool"
+                    {
+                        return inline_ghost_bool_fn(
+                            gfn,
+                            args,
+                            ctx,
+                            subst,
+                            in_old,
+                            depth + 1,
+                            vars_out,
+                        );
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn build_ghost_callee_subst(
+    gfn: &FnDecl,
+    args: &[ExprId],
+    ctx: &ContractLowerCtx<'_>,
+    caller_subst: &BTreeMap<String, ContractSubst>,
+    in_old: bool,
+    depth: u32,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<BTreeMap<String, ContractSubst>> {
+    let mut callee_subst = BTreeMap::new();
+    for (p, &arg_id) in gfn.params.iter().zip(args.iter()) {
+        let p_base = unwrap_alias_type_ref(&p.ty, &ctx.dir.type_aliases);
+        if p_base.optional || p_base.error_ty.is_some() {
+            return None;
+        }
+        if p_base.name == "bool" {
+            let a_smt =
+                lower_contract_bool_expr(arg_id, ctx, caller_subst, in_old, depth, vars_out)?;
+            callee_subst.insert(p.name.clone(), ContractSubst::Bool(a_smt));
+        } else if integer_range(&p_base.name).is_some() {
+            let a_smt =
+                lower_contract_int_expr(arg_id, ctx, caller_subst, in_old, depth, vars_out)?;
+            callee_subst.insert(p.name.clone(), ContractSubst::Int(a_smt));
+        } else {
+            return None;
+        }
+    }
+    Some(callee_subst)
+}
+
+fn inline_ghost_int_fn(
+    gfn: &FnDecl,
+    args: &[ExprId],
+    ctx: &ContractLowerCtx<'_>,
+    caller_subst: &BTreeMap<String, ContractSubst>,
+    in_old: bool,
+    depth: u32,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<String> {
+    let FnBody::Block(stmts) = &gfn.body else {
+        return None;
+    };
+    let mut callee_subst =
+        build_ghost_callee_subst(gfn, args, ctx, caller_subst, in_old, depth, vars_out)?;
+    let empty_types = BTreeMap::new();
+    let empty_bools = BTreeMap::new();
+    let empty_old = BTreeMap::new();
+    let callee_ctx = ContractLowerCtx {
+        arena: ctx.arena,
+        module: ctx.module,
+        dir: ctx.dir,
+        var_scalar_types: &empty_types,
+        var_is_bool: &empty_bools,
+        old_vars: &empty_old,
+    };
+    for &sid in stmts {
+        match ctx.arena.stmt(sid) {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                let vname = ctx.arena.text.resolve(*name).to_string();
+                let is_bool = ty.as_ref().is_some_and(|t| {
+                    unwrap_alias_type_ref(t, &ctx.dir.type_aliases).name == "bool"
+                });
+                if is_bool {
+                    let b = lower_contract_bool_expr(
+                        *init,
+                        &callee_ctx,
+                        &callee_subst,
+                        false,
+                        depth,
+                        vars_out,
+                    )?;
+                    callee_subst.insert(vname, ContractSubst::Bool(b));
+                } else if let Some(n) = lower_contract_int_expr(
+                    *init,
+                    &callee_ctx,
+                    &callee_subst,
+                    false,
+                    depth,
+                    vars_out,
+                ) {
+                    callee_subst.insert(vname, ContractSubst::Int(n));
+                } else {
+                    let b = lower_contract_bool_expr(
+                        *init,
+                        &callee_ctx,
+                        &callee_subst,
+                        false,
+                        depth,
+                        vars_out,
+                    )?;
+                    callee_subst.insert(vname, ContractSubst::Bool(b));
+                }
+            }
+            Stmt::Return(Some(ret_expr)) => {
+                return lower_contract_int_expr(
+                    *ret_expr,
+                    &callee_ctx,
+                    &callee_subst,
+                    false,
+                    depth,
+                    vars_out,
+                );
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn inline_ghost_bool_stmts(
+    stmts: &[StmtId],
+    callee_ctx: &ContractLowerCtx<'_>,
+    callee_subst: &mut BTreeMap<String, ContractSubst>,
+    depth: u32,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<String> {
+    for (idx, &sid) in stmts.iter().enumerate() {
+        match callee_ctx.arena.stmt(sid) {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                let vname = callee_ctx.arena.text.resolve(*name).to_string();
+                let is_bool = ty.as_ref().is_some_and(|t| {
+                    unwrap_alias_type_ref(t, &callee_ctx.dir.type_aliases).name == "bool"
+                });
+                if is_bool {
+                    let b = lower_contract_bool_expr(
+                        *init,
+                        callee_ctx,
+                        callee_subst,
+                        false,
+                        depth,
+                        vars_out,
+                    )?;
+                    callee_subst.insert(vname, ContractSubst::Bool(b));
+                } else if let Some(n) =
+                    lower_contract_int_expr(*init, callee_ctx, callee_subst, false, depth, vars_out)
+                {
+                    callee_subst.insert(vname, ContractSubst::Int(n));
+                } else {
+                    let b = lower_contract_bool_expr(
+                        *init,
+                        callee_ctx,
+                        callee_subst,
+                        false,
+                        depth,
+                        vars_out,
+                    )?;
+                    callee_subst.insert(vname, ContractSubst::Bool(b));
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let c = lower_contract_bool_expr(
+                    *cond,
+                    callee_ctx,
+                    callee_subst,
+                    false,
+                    depth,
+                    vars_out,
+                )?;
+                let mut then_sub = callee_subst.clone();
+                let t =
+                    inline_ghost_bool_stmts(then_body, callee_ctx, &mut then_sub, depth, vars_out)?;
+                let e = if !else_body.is_empty() {
+                    let mut else_sub = callee_subst.clone();
+                    inline_ghost_bool_stmts(else_body, callee_ctx, &mut else_sub, depth, vars_out)?
+                } else {
+                    inline_ghost_bool_stmts(
+                        &stmts[idx + 1..],
+                        callee_ctx,
+                        callee_subst,
+                        depth,
+                        vars_out,
+                    )?
+                };
+                return Some(format!("(ite {c} {t} {e})"));
+            }
+            Stmt::Return(Some(ret_expr)) => {
+                return lower_contract_bool_expr(
+                    *ret_expr,
+                    callee_ctx,
+                    callee_subst,
+                    false,
+                    depth,
+                    vars_out,
+                );
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn inline_ghost_bool_fn(
+    gfn: &FnDecl,
+    args: &[ExprId],
+    ctx: &ContractLowerCtx<'_>,
+    caller_subst: &BTreeMap<String, ContractSubst>,
+    in_old: bool,
+    depth: u32,
+    vars_out: &mut BTreeSet<String>,
+) -> Option<String> {
+    let FnBody::Block(stmts) = &gfn.body else {
+        return None;
+    };
+    let mut callee_subst =
+        build_ghost_callee_subst(gfn, args, ctx, caller_subst, in_old, depth, vars_out)?;
+    let empty_types = BTreeMap::new();
+    let empty_bools = BTreeMap::new();
+    let empty_old = BTreeMap::new();
+    let callee_ctx = ContractLowerCtx {
+        arena: ctx.arena,
+        module: ctx.module,
+        dir: ctx.dir,
+        var_scalar_types: &empty_types,
+        var_is_bool: &empty_bools,
+        old_vars: &empty_old,
+    };
+    inline_ghost_bool_stmts(stmts, &callee_ctx, &mut callee_subst, depth, vars_out)
+}
+
+fn expr_uses_old(id: ExprId, arena: &AstArena) -> bool {
+    match arena.expr(id) {
+        Expr::Call { callee, args } => {
+            let cu = refinement::unwrap_grouped(*callee, arena);
+            if matches!(arena.expr(cu), Expr::Ident(s) if arena.text.resolve(*s) == "old") {
+                return true;
+            }
+            expr_uses_old(*callee, arena) || args.iter().any(|&a| expr_uses_old(a, arena))
+        }
+        Expr::Grouped(inner)
+        | Expr::Ref(inner)
+        | Expr::Move(inner)
+        | Expr::Try(inner)
+        | Expr::Field { base: inner, .. }
+        | Expr::OptionalField { base: inner, .. }
+        | Expr::NumericConversion {
+            receiver: inner, ..
+        }
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::OkVal(Some(inner))
+        | Expr::ErrVal(inner) => expr_uses_old(*inner, arena),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => expr_uses_old(*lhs, arena) || expr_uses_old(*rhs, arena),
+        Expr::BitSlice { base, hi, lo } => {
+            expr_uses_old(*base, arena) || expr_uses_old(*hi, arena) || expr_uses_old(*lo, arena)
+        }
+        _ => false,
+    }
+}
+
+fn stmts_contracts_use_old(stmts: &[StmtId], arena: &AstArena) -> bool {
+    for &sid in stmts {
+        if let Some(cs) = arena.loop_contracts.get(&sid) {
+            for c in cs {
+                if c.expr.is_some_and(|e| expr_uses_old(e, arena))
+                    || c.extra_exprs.iter().any(|&e| expr_uses_old(e, arena))
+                {
+                    return true;
+                }
+            }
+        }
+        match arena.stmt(sid) {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if stmts_contracts_use_old(then_body, arena)
+                    || stmts_contracts_use_old(else_body, arena)
+                {
+                    return true;
+                }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                if stmts_contracts_use_old(body, arena) || stmts_contracts_use_old(else_body, arena)
+                {
+                    return true;
+                }
+            }
+            Stmt::Switch { arms, .. } => {
+                if arms.iter().any(|a| stmts_contracts_use_old(&a.body, arena)) {
+                    return true;
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Snapshot { body, .. }
+            | Stmt::GhostBlock(body)
+                if stmts_contracts_use_old(body, arena) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn all_paths_return(stmts: &[StmtId], arena: &AstArena) -> bool {
+    let Some(&last) = stmts.last() else {
+        return false;
+    };
+    match arena.stmt(last) {
+        Stmt::Return(_) => true,
+        Stmt::Snapshot { body, .. } => all_paths_return(body, arena),
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            !else_body.is_empty()
+                && all_paths_return(then_body, arena)
+                && all_paths_return(else_body, arena)
+        }
+        Stmt::Switch { arms, .. } => {
+            if arms.is_empty() || !arms.iter().all(|a| all_paths_return(&a.body, arena)) {
+                return false;
+            }
+            let has_default = arms
+                .iter()
+                .any(|a| matches!(a.pattern, dekker_front::ast::SwitchPattern::Default));
+            let has_some_and_none = arms
+                .iter()
+                .any(|a| matches!(a.pattern, dekker_front::ast::SwitchPattern::Some(_)))
+                && arms
+                    .iter()
+                    .any(|a| matches!(a.pattern, dekker_front::ast::SwitchPattern::None));
+            let has_ok_and_err = arms
+                .iter()
+                .any(|a| matches!(a.pattern, dekker_front::ast::SwitchPattern::Ok(_)))
+                && arms
+                    .iter()
+                    .any(|a| matches!(a.pattern, dekker_front::ast::SwitchPattern::Err(_)));
+            has_default || has_some_and_none || has_ok_and_err
+        }
+        _ => false,
+    }
+}
+
+fn stmts_contain_break(stmts: &[StmtId], arena: &AstArena) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Break => return true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if stmts_contain_break(then_body, arena) || stmts_contain_break(else_body, arena) {
+                    return true;
+                }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                if stmts_contain_break(body, arena) || stmts_contain_break(else_body, arena) {
+                    return true;
+                }
+            }
+            Stmt::Switch { arms, .. } => {
+                if arms.iter().any(|a| stmts_contain_break(&a.body, arena)) {
+                    return true;
+                }
+            }
+            Stmt::Snapshot { body, .. } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
+                if stmts_contain_break(body, arena) {
+                    return true;
+                }
+            }
+            // Do NOT descend into nested loops: an inner `break` only exits the inner loop.
+            Stmt::While { .. }
+            | Stmt::For { .. }
+            | Stmt::ForRange { .. }
+            | Stmt::Foreach { .. } => {}
+            _ => {}
+        }
+    }
+    false
+}
+
+fn assume_var_eq_contract_expr(
+    var_name: &str,
+    init: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+) {
+    let Some(&is_bool) = walk.ref_env.var_is_bool.get(var_name) else {
+        return;
+    };
+    let lowered = {
+        let ctx = ContractLowerCtx {
+            arena,
+            module: walk.module,
+            dir,
+            var_scalar_types: &walk.ref_env.var_scalar_types,
+            var_is_bool: &walk.ref_env.var_is_bool,
+            old_vars: &walk.old_vars,
+        };
+        let empty = BTreeMap::new();
+        let mut vars = BTreeSet::new();
+        let rhs = if is_bool {
+            lower_contract_bool_expr(init, &ctx, &empty, false, 0, &mut vars)
+        } else {
+            lower_contract_int_expr(init, &ctx, &empty, false, 0, &mut vars)
+        };
+        rhs.map(|s| (s, vars))
+    };
+    if let Some((rhs_smt, mut vars)) = lowered {
+        if !vars.contains(var_name) {
+            vars.insert(var_name.to_string());
+            walk.ref_env.premises.push(refinement::RefinementPremise {
+                smt: format!("(= {} {})", refinement::smt_var_name(var_name), rhs_smt),
+                vars,
+            });
+        }
+    }
+}
+
+fn assume_contract_cond_expr(
+    cond: ExprId,
+    truth: bool,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+) {
+    let lowered = {
+        let ctx = ContractLowerCtx {
+            arena,
+            module: walk.module,
+            dir,
+            var_scalar_types: &walk.ref_env.var_scalar_types,
+            var_is_bool: &walk.ref_env.var_is_bool,
+            old_vars: &walk.old_vars,
+        };
+        let empty = BTreeMap::new();
+        let mut vars = BTreeSet::new();
+        lower_contract_bool_expr(cond, &ctx, &empty, false, 0, &mut vars).map(|s| (s, vars))
+    };
+    if let Some((smt, vars)) = lowered {
+        let final_smt = if truth { smt } else { format!("(not {smt})") };
+        walk.ref_env.premises.push(refinement::RefinementPremise {
+            smt: final_smt,
+            vars,
+        });
+    }
+}
+
+fn replace_smt_symbol(smt: &str, old_sym: &str, new_sym: &str) -> String {
+    let bytes = smt.as_bytes();
+    let mut out = String::with_capacity(smt.len() + 16);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let tok = &smt[start..i];
+            if tok == old_sym {
+                out.push_str(new_sym);
+            } else {
+                out.push_str(tok);
+            }
+        } else {
+            let ch = smt[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn rename_var_in_premises(
+    premises: &mut [refinement::RefinementPremise],
+    old_var: &str,
+    new_var: &str,
+) {
+    let old_sym = refinement::smt_var_name(old_var);
+    let new_sym = refinement::smt_var_name(new_var);
+    for p in premises {
+        if p.vars.remove(old_var) {
+            p.vars.insert(new_var.to_string());
+            p.smt = replace_smt_symbol(&p.smt, &old_sym, &new_sym);
+        }
+    }
+}
+
+fn prepare_ssa_assign(
+    vname: &str,
+    op: AssignOp,
+    value: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+) -> Option<(String, BTreeSet<String>)> {
+    let &is_bool = walk.ref_env.var_is_bool.get(vname)?;
+    let (mut rhs_smt, mut rhs_vars) = {
+        let ctx = ContractLowerCtx {
+            arena,
+            module: walk.module,
+            dir,
+            var_scalar_types: &walk.ref_env.var_scalar_types,
+            var_is_bool: &walk.ref_env.var_is_bool,
+            old_vars: &walk.old_vars,
+        };
+        let empty = BTreeMap::new();
+        let mut vars = BTreeSet::new();
+        match op {
+            AssignOp::Assign => {
+                let s = if is_bool {
+                    lower_contract_bool_expr(value, &ctx, &empty, false, 0, &mut vars)?
+                } else {
+                    lower_contract_int_expr(value, &ctx, &empty, false, 0, &mut vars)?
+                };
+                (s, vars)
+            }
+            AssignOp::AddAssign if !is_bool => {
+                let r = lower_contract_int_expr(value, &ctx, &empty, false, 0, &mut vars)?;
+                vars.insert(vname.to_string());
+                (format!("(+ {} {r})", refinement::smt_var_name(vname)), vars)
+            }
+            AssignOp::SubAssign if !is_bool => {
+                let r = lower_contract_int_expr(value, &ctx, &empty, false, 0, &mut vars)?;
+                vars.insert(vname.to_string());
+                (format!("(- {} {r})", refinement::smt_var_name(vname)), vars)
+            }
+            AssignOp::MulAssign if !is_bool => {
+                let c = contract_const_int(value, &ctx)?;
+                vars.insert(vname.to_string());
+                (
+                    format!("(* {} {})", refinement::smt_var_name(vname), smt_integer(c)),
+                    vars,
+                )
+            }
+            _ => return None,
+        }
+    };
+
+    // Rename all pre-assignment occurrences of `vname` in active premises and in `rhs_smt`
+    // to a fresh SSA variable so subsequent `invalidate_location` leaves pre-state facts intact.
+    let needs_rename =
+        rhs_vars.contains(vname) || walk.ref_env.premises.iter().any(|p| p.vars.contains(vname));
+    if needs_rename {
+        let prev = walk.fresh_ssa_var(vname);
+        if let Some(ty) = walk.ref_env.var_scalar_types.get(vname).cloned() {
+            walk.ref_env.var_scalar_types.insert(prev.clone(), ty);
+        }
+        walk.ref_env.var_is_bool.insert(prev.clone(), is_bool);
+        if walk.ref_env.unbounded_int_vars.contains(vname) {
+            walk.ref_env.unbounded_int_vars.insert(prev.clone());
+        }
+        if walk.ref_env.unbounded_upper_vars.contains(vname) {
+            walk.ref_env.unbounded_upper_vars.insert(prev.clone());
+        }
+        rename_var_in_premises(&mut walk.ref_env.premises, vname, &prev);
+        if rhs_vars.remove(vname) {
+            rhs_vars.insert(prev.clone());
+            rhs_smt = replace_smt_symbol(
+                &rhs_smt,
+                &refinement::smt_var_name(vname),
+                &refinement::smt_var_name(&prev),
+            );
+        }
+    }
+    Some((rhs_smt, rhs_vars))
+}
+
+fn alpha_rename_branch_locals(
+    slice: &mut [refinement::RefinementPremise],
+    branch_env: &refinement::RefinementEnv,
+    pre_vars: &BTreeMap<String, bool>,
+    walk: &mut FnWalk<'_>,
+    base_env: &mut refinement::RefinementEnv,
+) {
+    let mut locals_to_rename = BTreeSet::new();
+    for p in slice.iter() {
+        for v in &p.vars {
+            if !pre_vars.contains_key(v) && !v.starts_with("__ssa_") && !v.starts_with("__old_") {
+                locals_to_rename.insert(v.clone());
+            }
+        }
+    }
+    for loc in locals_to_rename {
+        let fresh = walk.fresh_ssa_var(&loc);
+        if let Some(ty) = branch_env.var_scalar_types.get(&loc).cloned() {
+            base_env.var_scalar_types.insert(fresh.clone(), ty);
+        }
+        if let Some(&ib) = branch_env.var_is_bool.get(&loc) {
+            base_env.var_is_bool.insert(fresh.clone(), ib);
+        }
+        if branch_env.unbounded_int_vars.contains(&loc) {
+            base_env.unbounded_int_vars.insert(fresh.clone());
+        }
+        if branch_env.unbounded_upper_vars.contains(&loc) {
+            base_env.unbounded_upper_vars.insert(fresh.clone());
+        }
+        rename_var_in_premises(slice, &loc, &fresh);
+    }
+}
+
+fn conjoin_premises(slice: &[refinement::RefinementPremise]) -> (String, BTreeSet<String>) {
+    let mut vars = BTreeSet::new();
+    for p in slice {
+        vars.extend(p.vars.iter().cloned());
+    }
+    let smt = match slice.len() {
+        0 => "true".to_string(),
+        1 => slice[0].smt.clone(),
+        _ => {
+            let parts: Vec<&str> = slice.iter().map(|p| p.smt.as_str()).collect();
+            format!("(and {})", parts.join(" "))
+        }
+    };
+    (smt, vars)
+}
+
+fn build_nonneg_smt(terms: &[String]) -> String {
+    match terms.len() {
+        0 => "true".to_string(),
+        1 => format!("(>= {} 0)", terms[0]),
+        _ => {
+            let parts: Vec<String> = terms.iter().map(|t| format!("(>= {t} 0)")).collect();
+            format!("(and {})", parts.join(" "))
+        }
+    }
+}
+
+fn build_lex_lt_smt(after: &[String], before: &[String]) -> String {
+    if after.len() == 1 && before.len() == 1 {
+        return format!("(< {} {})", after[0], before[0]);
+    }
+    let mut disjuncts = Vec::with_capacity(after.len());
+    for (i, (a_i, b_i)) in after.iter().zip(before.iter()).enumerate() {
+        if i == 0 {
+            disjuncts.push(format!("(< {a_i} {b_i})"));
+        } else {
+            let mut conj = Vec::with_capacity(i + 1);
+            for (a_j, b_j) in after.iter().zip(before.iter()).take(i) {
+                conj.push(format!("(= {a_j} {b_j})"));
+            }
+            conj.push(format!("(< {a_i} {b_i})"));
+            disjuncts.push(format!("(and {})", conj.join(" ")));
+        }
+    }
+    match disjuncts.len() {
+        0 => "false".to_string(),
+        1 => disjuncts.into_iter().next().unwrap(),
+        _ => format!("(or {})", disjuncts.join(" ")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_contract_lia_vc(
+    subject: &str,
+    kind: &str,
+    description: &str,
+    header_comment: &str,
+    goal_smt: Option<String>,
+    goal_vars: &BTreeSet<String>,
+    extra_premises: &[(String, BTreeSet<String>)],
+    extra_var_types: &BTreeMap<String, String>,
+    extra_var_is_bool: &BTreeMap<String, bool>,
+    walk: &FnWalk<'_>,
+    fail_reason: String,
+    obligations: &mut Vec<ProofObligation>,
+) -> ProofStatus {
+    let mut smt2 = String::new();
+    let _ = writeln!(smt2, "; {}", sanitize_smt_comment(header_comment));
+    smt2.push_str("(set-logic QF_LIA)\n");
+
+    let mut all_vars: BTreeSet<String> = goal_vars.clone();
+    for p in &walk.ref_env.premises {
+        all_vars.extend(p.vars.iter().cloned());
+    }
+    for (_, evars) in extra_premises {
+        all_vars.extend(evars.iter().cloned());
+    }
+
+    let mut declared_smt_names = BTreeSet::new();
+    for v in &all_vars {
+        let sv = refinement::smt_var_name(v);
+        if !declared_smt_names.insert(sv.clone()) {
+            continue;
+        }
+        let is_bool = extra_var_is_bool
+            .get(v)
+            .copied()
+            .or_else(|| walk.ref_env.var_is_bool.get(v).copied())
+            .unwrap_or(false);
+        let sort = if is_bool { "Bool" } else { "Int" };
+        let _ = writeln!(smt2, "(declare-const {sv} {sort})");
+    }
+
+    let mut bounded_smt_names = BTreeSet::new();
+    for v in &all_vars {
+        let sv = refinement::smt_var_name(v);
+        if !bounded_smt_names.insert(sv.clone()) {
+            continue;
+        }
+        let is_bool = extra_var_is_bool
+            .get(v)
+            .copied()
+            .or_else(|| walk.ref_env.var_is_bool.get(v).copied())
+            .unwrap_or(false);
+        if is_bool || walk.ref_env.unbounded_int_vars.contains(v) {
+            continue;
+        }
+        let ty_name = extra_var_types
+            .get(v)
+            .or_else(|| walk.ref_env.var_scalar_types.get(v))
+            .or_else(|| walk.var_types.get(v));
+        if let Some(ty) = ty_name {
+            if let Some((type_lo, type_hi)) = integer_range(ty) {
+                let mut lo = type_lo;
+                let mut hi = type_hi;
+                if let Some(&(g_lo, g_hi)) = walk.conversion_bounds.get(v) {
+                    lo = lo.max(g_lo);
+                    hi = hi.min(g_hi);
+                }
+                if walk.ref_env.unbounded_upper_vars.contains(v) {
+                    let _ = writeln!(
+                        smt2,
+                        "(assert (>= {} {})) ; lower domain of `{}: {}`",
+                        sv,
+                        smt_integer(lo),
+                        sanitize_smt_comment(v),
+                        sanitize_smt_comment(ty)
+                    );
+                } else {
+                    let _ = writeln!(
+                        smt2,
+                        "(assert (and (>= {} {}) (<= {} {}))) ; domain of `{}: {}`",
+                        sv,
+                        smt_integer(lo),
+                        sv,
+                        smt_integer(hi),
+                        sanitize_smt_comment(v),
+                        sanitize_smt_comment(ty)
+                    );
+                }
+            }
+        }
+    }
+
+    for p in &walk.ref_env.premises {
+        let _ = writeln!(smt2, "(assert {})", p.smt);
+    }
+    for (esmt, _) in extra_premises {
+        let _ = writeln!(smt2, "(assert {})", esmt);
+    }
+
+    if let Some(goal) = goal_smt {
+        let _ = writeln!(smt2, "(assert (not {goal})) ; negated contract VC");
+    } else {
+        smt2.push_str("(assert true) ; fail-closed: unlowerable contract expression\n");
+    }
+    smt2.push_str("(check-sat)\n");
+
+    let (status, solver_name, cex) = solve_or_builtin(&smt2, false, walk.solver, || fail_reason);
+    push_obligation(
+        obligations,
+        subject.to_string(),
+        kind.to_string(),
+        description.to_string(),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+    status
+}
+
+fn verify_fn_ensures_at_exit(
+    ret_expr: Option<ExprId>,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let ensures = walk.fn_ensures.clone();
+    let ret_base = unwrap_alias_type_ref(walk.ret_ty, &dir.type_aliases);
+    let mut subst: BTreeMap<String, ContractSubst> = BTreeMap::new();
+    let mut ret_vars: BTreeSet<String> = BTreeSet::new();
+    let mut extra_var_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut extra_var_is_bool: BTreeMap<String, bool> = BTreeMap::new();
+
+    let ctx = ContractLowerCtx {
+        arena,
+        module: walk.module,
+        dir,
+        var_scalar_types: &walk.ref_env.var_scalar_types,
+        var_is_bool: &walk.ref_env.var_is_bool,
+        old_vars: &walk.old_vars,
+    };
+
+    if let Some(expr_id) = ret_expr {
+        let unwrapped = refinement::unwrap_grouped(expr_id, arena);
+        if ret_base.error_ty.is_some() {
+            match arena.expr(unwrapped) {
+                Expr::ErrVal(_) => {
+                    subst.insert("ok".to_string(), ContractSubst::Bool("false".to_string()));
+                }
+                Expr::OkVal(Some(inner)) => {
+                    subst.insert("ok".to_string(), ContractSubst::Bool("true".to_string()));
+                    let empty = BTreeMap::new();
+                    if ret_base.name == "bool" {
+                        if let Some(s) =
+                            lower_contract_bool_expr(*inner, &ctx, &empty, false, 0, &mut ret_vars)
+                        {
+                            subst.insert("result".to_string(), ContractSubst::Bool(s));
+                        }
+                    } else if integer_range(&ret_base.name).is_some() {
+                        if let Some(s) =
+                            lower_contract_int_expr(*inner, &ctx, &empty, false, 0, &mut ret_vars)
+                        {
+                            subst.insert("result".to_string(), ContractSubst::Int(s));
+                        } else {
+                            let fresh = "__result".to_string();
+                            ret_vars.insert(fresh.clone());
+                            extra_var_types.insert(fresh.clone(), ret_base.name.clone());
+                            extra_var_is_bool.insert(fresh.clone(), false);
+                            subst.insert(
+                                "result".to_string(),
+                                ContractSubst::Int(refinement::smt_var_name(&fresh)),
+                            );
+                        }
+                    }
+                }
+                Expr::OkVal(None) => {
+                    subst.insert("ok".to_string(), ContractSubst::Bool("true".to_string()));
+                }
+                _ => {}
+            }
+        } else if !ret_base.optional {
+            let empty = BTreeMap::new();
+            if ret_base.name == "bool" {
+                if let Some(s) =
+                    lower_contract_bool_expr(unwrapped, &ctx, &empty, false, 0, &mut ret_vars)
+                {
+                    subst.insert("result".to_string(), ContractSubst::Bool(s));
+                } else {
+                    let fresh = "__result".to_string();
+                    ret_vars.insert(fresh.clone());
+                    extra_var_is_bool.insert(fresh.clone(), true);
+                    subst.insert(
+                        "result".to_string(),
+                        ContractSubst::Bool(refinement::smt_var_name(&fresh)),
+                    );
+                }
+            } else if integer_range(&ret_base.name).is_some() {
+                if let Some(s) =
+                    lower_contract_int_expr(unwrapped, &ctx, &empty, false, 0, &mut ret_vars)
+                {
+                    subst.insert("result".to_string(), ContractSubst::Int(s));
+                } else {
+                    let fresh = "__result".to_string();
+                    ret_vars.insert(fresh.clone());
+                    extra_var_types.insert(fresh.clone(), ret_base.name.clone());
+                    extra_var_is_bool.insert(fresh.clone(), false);
+                    subst.insert(
+                        "result".to_string(),
+                        ContractSubst::Int(refinement::smt_var_name(&fresh)),
+                    );
+                }
+            }
+        }
+    }
+
+    for (ens_expr, ens_text, kind) in &ensures {
+        let mut goal_vars = ret_vars.clone();
+        let goal_smt = lower_contract_bool_expr(*ens_expr, &ctx, &subst, false, 0, &mut goal_vars);
+        let _ = emit_contract_lia_vc(
+            &walk.subject,
+            kind,
+            &format!("`ensures({ens_text})`"),
+            &format!(
+                "Dekker VC: Postcondition `ensures({ens_text})` on `{}`",
+                walk.subject
+            ),
+            goal_smt,
+            &goal_vars,
+            &[],
+            &extra_var_types,
+            &extra_var_is_bool,
+            walk,
+            format!(
+                "postcondition `ensures({ens_text})` failed on `{}`",
+                walk.subject
+            ),
+            obligations,
+        );
+    }
+    walk.ensures_checked.fill(true);
+}
+
+fn verify_recursive_decreases_call(
+    cname: &str,
+    args: &[ExprId],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let decreases = walk.fn_decreases.clone();
+    let ctx = ContractLowerCtx {
+        arena,
+        module: walk.module,
+        dir,
+        var_scalar_types: &walk.ref_env.var_scalar_types,
+        var_is_bool: &walk.ref_env.var_is_bool,
+        old_vars: &walk.old_vars,
+    };
+
+    let mut param_subst: BTreeMap<String, ContractSubst> = BTreeMap::new();
+    let mut param_vars: BTreeSet<String> = BTreeSet::new();
+    let mut arg_subst: BTreeMap<String, ContractSubst> = BTreeMap::new();
+    let mut arg_vars: BTreeSet<String> = BTreeSet::new();
+    let mut extra_var_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut extra_var_is_bool: BTreeMap<String, bool> = BTreeMap::new();
+    let empty = BTreeMap::new();
+
+    for (idx, p) in walk.fn_params.iter().enumerate() {
+        let p_base = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+        if let Some(old_name) = walk.old_vars.get(&p.name) {
+            param_vars.insert(old_name.clone());
+            if walk.ref_env.var_is_bool.get(old_name) == Some(&true) {
+                param_subst.insert(
+                    p.name.clone(),
+                    ContractSubst::Bool(refinement::smt_var_name(old_name)),
+                );
+            } else {
+                param_subst.insert(
+                    p.name.clone(),
+                    ContractSubst::Int(refinement::smt_var_name(old_name)),
+                );
+            }
+        }
+        if let Some(&arg_id) = args.get(idx) {
+            if !p_base.optional && p_base.error_ty.is_none() {
+                if p_base.name == "bool" {
+                    if let Some(s) =
+                        lower_contract_bool_expr(arg_id, &ctx, &empty, false, 0, &mut arg_vars)
+                    {
+                        arg_subst.insert(p.name.clone(), ContractSubst::Bool(s));
+                    } else {
+                        let fresh = format!("__rec_arg_{idx}");
+                        arg_vars.insert(fresh.clone());
+                        extra_var_is_bool.insert(fresh.clone(), true);
+                        arg_subst.insert(
+                            p.name.clone(),
+                            ContractSubst::Bool(refinement::smt_var_name(&fresh)),
+                        );
+                    }
+                } else if integer_range(&p_base.name).is_some() {
+                    if let Some(s) =
+                        lower_contract_int_expr(arg_id, &ctx, &empty, false, 0, &mut arg_vars)
+                    {
+                        arg_subst.insert(p.name.clone(), ContractSubst::Int(s));
+                    } else {
+                        let fresh = format!("__rec_arg_{idx}");
+                        arg_vars.insert(fresh.clone());
+                        extra_var_types.insert(fresh.clone(), p_base.name.clone());
+                        extra_var_is_bool.insert(fresh.clone(), false);
+                        arg_subst.insert(
+                            p.name.clone(),
+                            ContractSubst::Int(refinement::smt_var_name(&fresh)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    for (comps, dec_text) in &decreases {
+        let mut goal_vars: BTreeSet<String> = BTreeSet::new();
+        let mut param_ms = Vec::with_capacity(comps.len());
+        let mut arg_ms = Vec::with_capacity(comps.len());
+        let mut ok = !comps.is_empty();
+        for &comp in comps {
+            let mut pv = param_vars.clone();
+            let mut av = arg_vars.clone();
+            match (
+                lower_contract_int_expr(comp, &ctx, &param_subst, false, 0, &mut pv),
+                lower_contract_int_expr(comp, &ctx, &arg_subst, false, 0, &mut av),
+            ) {
+                (Some(pm), Some(am)) => {
+                    goal_vars.extend(pv);
+                    goal_vars.extend(av);
+                    param_ms.push(pm);
+                    arg_ms.push(am);
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        let goal_smt = if ok {
+            let nonneg = build_nonneg_smt(&arg_ms);
+            let lt = build_lex_lt_smt(&arg_ms, &param_ms);
+            Some(format!("(and {nonneg} {lt})"))
+        } else {
+            None
+        };
+        let _ = emit_contract_lia_vc(
+            &walk.subject,
+            "fn_decreases",
+            &format!("recursive call `{cname}` satisfies `decreases({dec_text})`"),
+            &format!(
+                "Dekker VC: Recursive termination `decreases({dec_text})` at call `{cname}` in `{}`",
+                walk.subject
+            ),
+            goal_smt,
+            &goal_vars,
+            &[],
+            &extra_var_types,
+            &extra_var_is_bool,
+            walk,
+            format!(
+                "recursive call `{cname}` does not strictly decrease non-negative measure `decreases({dec_text})`"
+            ),
+            obligations,
+        );
+    }
+    walk.fn_decreases_checked_any = true;
+}
+
+fn verify_fn_decreases_entry(
+    contract: &ContractClause,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let mut comps = Vec::new();
+    if let Some(first) = contract.expr {
+        comps.push(first);
+    }
+    comps.extend(contract.extra_exprs.iter().copied());
+    let ctx = ContractLowerCtx {
+        arena,
+        module: walk.module,
+        dir,
+        var_scalar_types: &walk.ref_env.var_scalar_types,
+        var_is_bool: &walk.ref_env.var_is_bool,
+        old_vars: &walk.old_vars,
+    };
+    let mut param_subst = BTreeMap::new();
+    let mut goal_vars = BTreeSet::new();
+    for (p, old_name) in &walk.old_vars {
+        goal_vars.insert(old_name.clone());
+        if walk.ref_env.var_is_bool.get(old_name) == Some(&true) {
+            param_subst.insert(
+                p.clone(),
+                ContractSubst::Bool(refinement::smt_var_name(old_name)),
+            );
+        } else {
+            param_subst.insert(
+                p.clone(),
+                ContractSubst::Int(refinement::smt_var_name(old_name)),
+            );
+        }
+    }
+    let mut ms = Vec::with_capacity(comps.len());
+    let mut ok = !comps.is_empty();
+    for &comp in &comps {
+        if let Some(m) = lower_contract_int_expr(comp, &ctx, &param_subst, false, 0, &mut goal_vars)
+        {
+            ms.push(m);
+        } else {
+            ok = false;
+            break;
+        }
+    }
+    let goal_smt = ok.then(|| build_nonneg_smt(&ms));
+    let empty_ty = BTreeMap::new();
+    let empty_bool = BTreeMap::new();
+    let _ = emit_contract_lia_vc(
+        &walk.subject,
+        "fn_decreases",
+        &format!(
+            "`decreases({})` is well-founded on entry",
+            contract.expr_text
+        ),
+        &format!(
+            "Dekker VC: Entry well-foundedness `decreases({})` on `{}`",
+            contract.expr_text, walk.subject
+        ),
+        goal_smt,
+        &goal_vars,
+        &[],
+        &empty_ty,
+        &empty_bool,
+        walk,
+        format!(
+            "`decreases({})` is not provably non-negative on entry to `{}`",
+            contract.expr_text, walk.subject
+        ),
+        obligations,
+    );
+}
+
+fn check_loop_invariants(
+    invariants: &[&ContractClause],
+    kind: &str,
+    phase_label: &str,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) -> bool {
+    let ctx = ContractLowerCtx {
+        arena,
+        module: walk.module,
+        dir,
+        var_scalar_types: &walk.ref_env.var_scalar_types,
+        var_is_bool: &walk.ref_env.var_is_bool,
+        old_vars: &walk.old_vars,
+    };
+    let empty = BTreeMap::new();
+    let empty_ty = BTreeMap::new();
+    let empty_bool = BTreeMap::new();
+    let mut all_proven = true;
+    for inv in invariants {
+        let mut goal_vars = BTreeSet::new();
+        let goal_smt = inv
+            .expr
+            .and_then(|e| lower_contract_bool_expr(e, &ctx, &empty, false, 0, &mut goal_vars));
+        let status = emit_contract_lia_vc(
+            &walk.subject,
+            kind,
+            &format!("loop invariant `{}` {phase_label}", inv.expr_text),
+            &format!(
+                "Dekker VC: Loop invariant ({kind}) `invariant({})` in `{}`",
+                inv.expr_text, walk.subject
+            ),
+            goal_smt,
+            &goal_vars,
+            &[],
+            &empty_ty,
+            &empty_bool,
+            walk,
+            format!(
+                "loop invariant `{}` failed ({phase_label}) in `{}`",
+                inv.expr_text, walk.subject
+            ),
+            obligations,
+        );
+        if status != ProofStatus::Proven {
+            all_proven = false;
+        }
+    }
+    all_proven
+}
+
+fn apply_for_range_increment(var_name: &str, elem_ty: &str, walk: &mut FnWalk<'_>) {
+    let prev_i = walk.fresh_ssa_var(var_name);
+    walk.ref_env
+        .var_scalar_types
+        .insert(prev_i.clone(), elem_ty.to_string());
+    walk.ref_env.var_is_bool.insert(prev_i.clone(), false);
+    if walk.ref_env.unbounded_int_vars.contains(var_name) {
+        walk.ref_env.unbounded_int_vars.insert(prev_i.clone());
+    }
+    if walk.ref_env.unbounded_upper_vars.contains(var_name) {
+        walk.ref_env.unbounded_upper_vars.insert(prev_i.clone());
+    }
+    rename_var_in_premises(&mut walk.ref_env.premises, var_name, &prev_i);
+    let mut pvars = BTreeSet::new();
+    pvars.insert(var_name.to_string());
+    pvars.insert(prev_i.clone());
+    walk.ref_env.premises.push(refinement::RefinementPremise {
+        smt: format!(
+            "(= {} (+ {} 1))",
+            refinement::smt_var_name(var_name),
+            refinement::smt_var_name(&prev_i)
+        ),
+        vars: pvars,
+    });
+}
+
+fn expr_mentions_ident(expr_id: ExprId, target: &str, arena: &AstArena) -> bool {
+    match arena.expr(expr_id) {
+        Expr::Ident(sym) => arena.text.resolve(*sym) == target,
+        Expr::Grouped(e)
+        | Expr::Ref(e)
+        | Expr::Move(e)
+        | Expr::Try(e)
+        | Expr::Unary { rhs: e, .. }
+        | Expr::Field { base: e, .. }
+        | Expr::OptionalField { base: e, .. }
+        | Expr::NumericConversion { receiver: e, .. }
+        | Expr::OkVal(Some(e))
+        | Expr::ErrVal(e)
+        | Expr::IsPattern { scrutinee: e, .. } => expr_mentions_ident(*e, target, arena),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => expr_mentions_ident(*lhs, target, arena) || expr_mentions_ident(*rhs, target, arena),
+        Expr::BitSlice { base, hi, lo } => {
+            expr_mentions_ident(*base, target, arena)
+                || expr_mentions_ident(*hi, target, arena)
+                || expr_mentions_ident(*lo, target, arena)
+        }
+        Expr::Call { callee, args } => {
+            expr_mentions_ident(*callee, target, arena)
+                || args.iter().any(|&a| expr_mentions_ident(a, target, arena))
+        }
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|(_, e)| expr_mentions_ident(*e, target, arena)),
+        Expr::Switch { scrutinee, arms } => {
+            expr_mentions_ident(*scrutinee, target, arena)
+                || arms.iter().any(|a| {
+                    let pat = match a.pattern {
+                        dekker_front::ast::SwitchPattern::Expr(p) => {
+                            expr_mentions_ident(p, target, arena)
+                        }
+                        _ => false,
+                    };
+                    pat || expr_mentions_ident(a.value, target, arena)
+                })
+        }
+        Expr::Query { source, stages } => {
+            expr_mentions_ident(*source, target, arena)
+                || stages.iter().any(|st| {
+                    st.rhs_region
+                        .is_some_and(|r| expr_mentions_ident(r, target, arena))
+                        || expr_mentions_ident(st.lambda_body, target, arena)
+                })
+        }
+        Expr::InterpStr(parts) => parts.iter().any(|p| match p {
+            dekker_front::ast::InterpPart::Expr(e) => expr_mentions_ident(*e, target, arena),
+            dekker_front::ast::InterpPart::Literal(_) => false,
+        }),
+        _ => false,
+    }
+}
+
+struct SavedBlockShadow {
+    had_outer: bool,
+    outer_ssa: Option<String>,
+    var_type: Option<String>,
+    param_region: Option<usize>,
+    cursor: Option<usize>,
+    conversion_bound: Option<(i128, i128)>,
+    declared_ty: Option<TypeRef>,
+    scalar_ty: Option<String>,
+    is_bool: Option<bool>,
+    fn_ty: Option<TypeRef>,
+    unbounded_int: bool,
+    unbounded_upper: bool,
+}
+
+fn walk_scoped_stmts(
+    body: &[StmtId],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let mut shadowed: BTreeMap<String, SavedBlockShadow> = BTreeMap::new();
+    for &sid in body {
+        if let Stmt::VarDecl { name, .. } = arena.stmt(sid) {
+            let vname = arena.text.resolve(*name).to_string();
+            if !shadowed.contains_key(&vname) {
+                let has_premises = walk
+                    .ref_env
+                    .premises
+                    .iter()
+                    .any(|p| p.vars.contains(&vname));
+                let had_outer = walk.var_types.contains_key(&vname)
+                    || walk.param_regions.contains_key(&vname)
+                    || walk.cursors.contains_key(&vname)
+                    || walk.ref_env.var_scalar_types.contains_key(&vname)
+                    || walk.ref_env.var_is_bool.contains_key(&vname)
+                    || walk.ref_env.var_declared_tys.contains_key(&vname)
+                    || walk.ref_env.var_fn_types.contains_key(&vname)
+                    || has_premises;
+                let outer_ssa = if had_outer && has_premises {
+                    let ssa = walk.fresh_ssa_var(&format!("outer_{vname}"));
+                    if let Some(ty) = walk.ref_env.var_scalar_types.get(&vname).cloned() {
+                        walk.ref_env.var_scalar_types.insert(ssa.clone(), ty);
+                    }
+                    if let Some(&ib) = walk.ref_env.var_is_bool.get(&vname) {
+                        walk.ref_env.var_is_bool.insert(ssa.clone(), ib);
+                    }
+                    if walk.ref_env.unbounded_int_vars.contains(&vname) {
+                        walk.ref_env.unbounded_int_vars.insert(ssa.clone());
+                    }
+                    if walk.ref_env.unbounded_upper_vars.contains(&vname) {
+                        walk.ref_env.unbounded_upper_vars.insert(ssa.clone());
+                    }
+                    rename_var_in_premises(&mut walk.ref_env.premises, &vname, &ssa);
+                    Some(ssa)
+                } else {
+                    None
+                };
+                shadowed.insert(
+                    vname.clone(),
+                    SavedBlockShadow {
+                        had_outer,
+                        outer_ssa,
+                        var_type: walk.var_types.get(&vname).cloned(),
+                        param_region: walk.param_regions.get(&vname).copied(),
+                        cursor: walk.cursors.get(&vname).copied(),
+                        conversion_bound: walk.conversion_bounds.get(&vname).copied(),
+                        declared_ty: walk.ref_env.var_declared_tys.get(&vname).cloned(),
+                        scalar_ty: walk.ref_env.var_scalar_types.get(&vname).cloned(),
+                        is_bool: walk.ref_env.var_is_bool.get(&vname).copied(),
+                        fn_ty: walk.ref_env.var_fn_types.get(&vname).cloned(),
+                        unbounded_int: walk.ref_env.unbounded_int_vars.contains(&vname),
+                        unbounded_upper: walk.ref_env.unbounded_upper_vars.contains(&vname),
+                    },
+                );
+            }
+        }
+        walk_stmt(sid, arena, dir, walk, obligations);
+    }
+
+    for (vname, saved) in shadowed {
+        let inner_has_premises = walk
+            .ref_env
+            .premises
+            .iter()
+            .any(|p| p.vars.contains(&vname));
+        if inner_has_premises {
+            let inner_ssa = walk.fresh_ssa_var(&format!("inner_{vname}"));
+            if let Some(ty) = walk.ref_env.var_scalar_types.get(&vname).cloned() {
+                walk.ref_env.var_scalar_types.insert(inner_ssa.clone(), ty);
+            }
+            if let Some(&ib) = walk.ref_env.var_is_bool.get(&vname) {
+                walk.ref_env.var_is_bool.insert(inner_ssa.clone(), ib);
+            }
+            if walk.ref_env.unbounded_int_vars.contains(&vname) {
+                walk.ref_env.unbounded_int_vars.insert(inner_ssa.clone());
+            }
+            if walk.ref_env.unbounded_upper_vars.contains(&vname) {
+                walk.ref_env.unbounded_upper_vars.insert(inner_ssa.clone());
+            }
+            rename_var_in_premises(&mut walk.ref_env.premises, &vname, &inner_ssa);
+        }
+        walk.var_types.remove(&vname);
+        walk.param_regions.remove(&vname);
+        walk.cursors.remove(&vname);
+        walk.conversion_bounds.remove(&vname);
+        walk.ref_env.var_declared_tys.remove(&vname);
+        walk.ref_env.var_scalar_types.remove(&vname);
+        walk.ref_env.var_is_bool.remove(&vname);
+        walk.ref_env.var_fn_types.remove(&vname);
+        walk.ref_env.unbounded_int_vars.remove(&vname);
+        walk.ref_env.unbounded_upper_vars.remove(&vname);
+
+        if saved.had_outer {
+            if let Some(ty) = saved.var_type {
+                walk.var_types.insert(vname.clone(), ty);
+            }
+            if let Some(r) = saved.param_region {
+                walk.param_regions.insert(vname.clone(), r);
+            }
+            if let Some(c) = saved.cursor {
+                walk.cursors.insert(vname.clone(), c);
+            }
+            if let Some(cb) = saved.conversion_bound {
+                walk.conversion_bounds.insert(vname.clone(), cb);
+            }
+            if let Some(dt) = saved.declared_ty {
+                walk.ref_env.var_declared_tys.insert(vname.clone(), dt);
+            }
+            if let Some(st) = saved.scalar_ty {
+                walk.ref_env.var_scalar_types.insert(vname.clone(), st);
+            }
+            if let Some(ib) = saved.is_bool {
+                walk.ref_env.var_is_bool.insert(vname.clone(), ib);
+            }
+            if let Some(ft) = saved.fn_ty {
+                walk.ref_env.var_fn_types.insert(vname.clone(), ft);
+            }
+            if saved.unbounded_int {
+                walk.ref_env.unbounded_int_vars.insert(vname.clone());
+            }
+            if saved.unbounded_upper {
+                walk.ref_env.unbounded_upper_vars.insert(vname.clone());
+            }
+            if let Some(outer_ssa) = saved.outer_ssa {
+                rename_var_in_premises(&mut walk.ref_env.premises, &outer_ssa, &vname);
+                walk.ref_env.var_scalar_types.remove(&outer_ssa);
+                walk.ref_env.var_is_bool.remove(&outer_ssa);
+                walk.ref_env.unbounded_int_vars.remove(&outer_ssa);
+                walk.ref_env.unbounded_upper_vars.remove(&outer_ssa);
+            }
+        }
+    }
+}
+
+fn walk_ghost_block(
+    body: &[StmtId],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    walk.ghost_depth += 1;
+    walk_scoped_stmts(body, arena, dir, walk, obligations);
+    walk.ghost_depth -= 1;
+}
+
+fn resolve_field_call_subject(
+    base: ExprId,
+    method: &str,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+) -> Option<String> {
+    let bu = refinement::unwrap_grouped(base, arena);
+    if let Expr::Ident(bsym) = arena.expr(bu) {
+        let bname = arena.text.resolve(*bsym);
+        if bname == "self" {
+            if let Some(ref target) = walk.implement_target_ty {
+                return Some(format!("{target}.{method}"));
+            }
+        }
+        if let Some(ty) = walk.var_types.get(bname) {
+            return Some(format!("{ty}.{method}"));
+        }
+        if let Some(&r_idx) = walk.param_regions.get(bname) {
+            return Some(format!("{}.{method}", dir.regions[r_idx].name));
+        }
+        if walk.module.implements.iter().any(|i| i.target_ty == bname) {
+            return Some(format!("{bname}.{method}"));
+        }
+    }
+    dir.expr_types.get(&bu).map(|ty| {
+        format!(
+            "{}.{method}",
+            unwrap_alias_type_ref(ty, &dir.type_aliases).name
+        )
+    })
+}
+
+fn find_fn_decl_by_subject<'a>(module: &'a Module, subject: &str) -> Option<&'a FnDecl> {
+    if let Some((target_ty, method_name)) = subject.rsplit_once('.') {
+        for imp in &module.implements {
+            if imp.target_ty == target_ty {
+                if let Some(m) = imp.methods.iter().find(|m| m.name == method_name) {
+                    return Some(m);
+                }
+            }
+        }
+        None
+    } else {
+        module
+            .functions
+            .iter()
+            .chain(module.lattices.iter())
+            .find(|f| f.name == subject)
+    }
+}
+
+fn check_decreases_at_call(
+    callee_subject: &str,
+    args: &[ExprId],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    if callee_subject == walk.subject {
+        verify_recursive_decreases_call(callee_subject, args, arena, dir, walk, obligations);
+        return;
+    }
+    if let Some(cg) = walk.call_graph {
+        if let (Some(&caller_scc), Some(&callee_scc)) =
+            (cg.scc_of.get(&walk.subject), cg.scc_of.get(callee_subject))
+        {
+            if caller_scc == callee_scc && cg.scc_sizes.get(&caller_scc).copied().unwrap_or(0) > 1 {
+                verify_mutual_decreases_call(callee_subject, args, arena, dir, walk, obligations);
+            }
+        }
+    }
+}
+
+fn verify_mutual_decreases_call(
+    callee_subject: &str,
+    args: &[ExprId],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let caller_decreases = walk.fn_decreases.clone();
+    let callee_fn = find_fn_decl_by_subject(walk.module, callee_subject);
+    let callee_decreases: Vec<(Vec<ExprId>, String)> = callee_fn
+        .map(|f| {
+            f.contracts
+                .iter()
+                .filter(|c| c.kind == ContractKind::Decreases)
+                .map(|c| {
+                    let mut comps = Vec::new();
+                    if let Some(first) = c.expr {
+                        comps.push(first);
+                    }
+                    comps.extend(c.extra_exprs.iter().copied());
+                    (comps, c.expr_text.clone())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let empty_ty = BTreeMap::new();
+    let empty_bool = BTreeMap::new();
+    let empty_vars = BTreeSet::new();
+
+    let Some(callee_fn) = callee_fn else {
+        for (_, caller_text) in &caller_decreases {
+            let _ = emit_contract_lia_vc(
+                &walk.subject,
+                "fn_decreases",
+                &format!(
+                    "mutually recursive call `{callee_subject}` satisfies `decreases({caller_text})`"
+                ),
+                &format!(
+                    "Dekker VC: Mutual recursion termination `decreases({caller_text})` at `{callee_subject}` in `{}`",
+                    walk.subject
+                ),
+                None,
+                &empty_vars,
+                &[],
+                &empty_ty,
+                &empty_bool,
+                walk,
+                format!(
+                    "mutually recursive callee `{callee_subject}` could not be resolved for termination proof"
+                ),
+                obligations,
+            );
+        }
+        walk.fn_decreases_checked_any = true;
+        return;
+    };
+
+    if callee_decreases.is_empty() || callee_decreases.len() != caller_decreases.len() {
+        for (_, caller_text) in &caller_decreases {
+            let _ = emit_contract_lia_vc(
+                &walk.subject,
+                "fn_decreases",
+                &format!(
+                    "mutually recursive call `{callee_subject}` satisfies `decreases({caller_text})`"
+                ),
+                &format!(
+                    "Dekker VC: Mutual recursion termination `decreases({caller_text})` at `{callee_subject}` in `{}`",
+                    walk.subject
+                ),
+                None,
+                &empty_vars,
+                &[],
+                &empty_ty,
+                &empty_bool,
+                walk,
+                format!(
+                    "mutually recursive callee `{callee_subject}` lacks a matching `decreases(...)` clause"
+                ),
+                obligations,
+            );
+        }
+        walk.fn_decreases_checked_any = true;
+        return;
+    }
+
+    let ctx = ContractLowerCtx {
+        arena,
+        module: walk.module,
+        dir,
+        var_scalar_types: &walk.ref_env.var_scalar_types,
+        var_is_bool: &walk.ref_env.var_is_bool,
+        old_vars: &walk.old_vars,
+    };
+    let mut param_subst: BTreeMap<String, ContractSubst> = BTreeMap::new();
+    let mut param_vars: BTreeSet<String> = BTreeSet::new();
+    for p in walk.fn_params {
+        if let Some(old_name) = walk.old_vars.get(&p.name) {
+            param_vars.insert(old_name.clone());
+            if walk.ref_env.var_is_bool.get(old_name) == Some(&true) {
+                param_subst.insert(
+                    p.name.clone(),
+                    ContractSubst::Bool(refinement::smt_var_name(old_name)),
+                );
+            } else {
+                param_subst.insert(
+                    p.name.clone(),
+                    ContractSubst::Int(refinement::smt_var_name(old_name)),
+                );
+            }
+        }
+    }
+
+    let mut arg_subst: BTreeMap<String, ContractSubst> = BTreeMap::new();
+    let mut arg_vars: BTreeSet<String> = BTreeSet::new();
+    let mut extra_var_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut extra_var_is_bool: BTreeMap<String, bool> = BTreeMap::new();
+    let empty = BTreeMap::new();
+    for (idx, p) in callee_fn.params.iter().enumerate() {
+        let p_base = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+        if let Some(&arg_id) = args.get(idx) {
+            if !p_base.optional && p_base.error_ty.is_none() {
+                if p_base.name == "bool" {
+                    if let Some(s) =
+                        lower_contract_bool_expr(arg_id, &ctx, &empty, false, 0, &mut arg_vars)
+                    {
+                        arg_subst.insert(p.name.clone(), ContractSubst::Bool(s));
+                    } else {
+                        let fresh = format!("__mrec_arg_{idx}");
+                        arg_vars.insert(fresh.clone());
+                        extra_var_is_bool.insert(fresh.clone(), true);
+                        arg_subst.insert(
+                            p.name.clone(),
+                            ContractSubst::Bool(refinement::smt_var_name(&fresh)),
+                        );
+                    }
+                } else if integer_range(&p_base.name).is_some() {
+                    if let Some(s) =
+                        lower_contract_int_expr(arg_id, &ctx, &empty, false, 0, &mut arg_vars)
+                    {
+                        arg_subst.insert(p.name.clone(), ContractSubst::Int(s));
+                    } else {
+                        let fresh = format!("__mrec_arg_{idx}");
+                        arg_vars.insert(fresh.clone());
+                        extra_var_types.insert(fresh.clone(), p_base.name.clone());
+                        extra_var_is_bool.insert(fresh.clone(), false);
+                        arg_subst.insert(
+                            p.name.clone(),
+                            ContractSubst::Int(refinement::smt_var_name(&fresh)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    for ((caller_comps, caller_text), (callee_comps, callee_text)) in
+        caller_decreases.iter().zip(callee_decreases.iter())
+    {
+        let mut goal_vars = BTreeSet::new();
+        let mut caller_ms = Vec::with_capacity(caller_comps.len());
+        let mut callee_ms = Vec::with_capacity(callee_comps.len());
+        let mut ok = !caller_comps.is_empty() && caller_comps.len() == callee_comps.len();
+        if ok {
+            for (&c_comp, &e_comp) in caller_comps.iter().zip(callee_comps.iter()) {
+                let mut pv = param_vars.clone();
+                let mut av = arg_vars.clone();
+                match (
+                    lower_contract_int_expr(c_comp, &ctx, &param_subst, false, 0, &mut pv),
+                    lower_contract_int_expr(e_comp, &ctx, &arg_subst, false, 0, &mut av),
+                ) {
+                    (Some(cm), Some(em)) => {
+                        goal_vars.extend(pv);
+                        goal_vars.extend(av);
+                        caller_ms.push(cm);
+                        callee_ms.push(em);
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        let goal_smt = if ok {
+            let nonneg = build_nonneg_smt(&callee_ms);
+            let lt = build_lex_lt_smt(&callee_ms, &caller_ms);
+            Some(format!("(and {nonneg} {lt})"))
+        } else {
+            None
+        };
+        let _ = emit_contract_lia_vc(
+            &walk.subject,
+            "fn_decreases",
+            &format!(
+                "mutually recursive call `{callee_subject}` satisfies `decreases({callee_text}) < decreases({caller_text})`"
+            ),
+            &format!(
+                "Dekker VC: Mutual recursion termination `decreases({callee_text})` < `decreases({caller_text})` at `{callee_subject}` in `{}`",
+                walk.subject
+            ),
+            goal_smt,
+            &goal_vars,
+            &[],
+            &extra_var_types,
+            &extra_var_is_bool,
+            walk,
+            format!(
+                "mutually recursive call `{callee_subject}` does not strictly decrease non-negative measure `decreases({caller_text})`"
+            ),
+            obligations,
+        );
+    }
+    walk.fn_decreases_checked_any = true;
+}
+
+fn collect_local_var_types(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    dir: &DirModule,
+    ptypes: &mut BTreeMap<String, String>,
+) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                let vname = arena.text.resolve(*name).to_string();
+                if let Some(ty) = ty {
+                    let base = unwrap_alias_type_ref(ty, &dir.type_aliases);
+                    ptypes.entry(vname).or_insert(base.name);
+                } else {
+                    let iu = refinement::unwrap_grouped(*init, arena);
+                    if let Expr::StructLit {
+                        ty_name: Some(t), ..
+                    } = arena.expr(iu)
+                    {
+                        ptypes
+                            .entry(vname)
+                            .or_insert_with(|| arena.text.resolve(*t).to_string());
+                    } else if let Some(ety) = dir.expr_types.get(&iu) {
+                        let base = unwrap_alias_type_ref(ety, &dir.type_aliases);
+                        ptypes.entry(vname).or_insert(base.name);
+                    }
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_local_var_types(then_body, arena, dir, ptypes);
+                collect_local_var_types(else_body, arena, dir, ptypes);
+            }
+            Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::GhostBlock(body) => collect_local_var_types(body, arena, dir, ptypes),
+            Stmt::For {
+                init, step, body, ..
+            } => {
+                if let Some(i) = init {
+                    collect_local_var_types(&[*i], arena, dir, ptypes);
+                }
+                if let Some(s) = step {
+                    collect_local_var_types(&[*s], arena, dir, ptypes);
+                }
+                collect_local_var_types(body, arena, dir, ptypes);
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                collect_local_var_types(body, arena, dir, ptypes);
+                collect_local_var_types(else_body, arena, dir, ptypes);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    collect_local_var_types(&arm.body, arena, dir, ptypes);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn build_module_call_graph(module: &Module, dir: &DirModule) -> ModuleCallGraph {
+    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for f in module.functions.iter().chain(module.lattices.iter()) {
+        let mut ptypes = param_type_map(&f.params, dir);
+        let mut edges = BTreeSet::new();
+        if let FnBody::Block(stmts) = &f.body {
+            collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+            collect_cg_calls_stmts(stmts, module, dir, None, &ptypes, &mut edges);
+        }
+        adj.insert(f.name.clone(), edges);
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            let subject = format!("{}.{}", imp.target_ty, m.name);
+            let mut ptypes = param_type_map(&m.params, dir);
+            let mut edges = BTreeSet::new();
+            if let FnBody::Block(stmts) = &m.body {
+                collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+                collect_cg_calls_stmts(
+                    stmts,
+                    module,
+                    dir,
+                    Some(imp.target_ty.as_str()),
+                    &ptypes,
+                    &mut edges,
+                );
+            }
+            adj.insert(subject, edges);
+        }
+    }
+
+    // Deterministic Tarjan SCC over `BTreeMap` keys.
+    struct TarjanState<'a> {
+        adj: &'a BTreeMap<String, BTreeSet<String>>,
+        index: usize,
+        indices: BTreeMap<String, usize>,
+        lowlink: BTreeMap<String, usize>,
+        stack: Vec<String>,
+        on_stack: BTreeSet<String>,
+        scc_of: BTreeMap<String, usize>,
+        scc_sizes: BTreeMap<usize, usize>,
+        next_scc: usize,
+    }
+    fn strongconnect(v: &str, st: &mut TarjanState<'_>) {
+        let idx = st.index;
+        st.index += 1;
+        st.indices.insert(v.to_string(), idx);
+        st.lowlink.insert(v.to_string(), idx);
+        st.stack.push(v.to_string());
+        st.on_stack.insert(v.to_string());
+
+        let neighbors: Vec<String> = st
+            .adj
+            .get(v)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        for w in neighbors {
+            if !st.adj.contains_key(&w) {
+                continue;
+            }
+            if !st.indices.contains_key(&w) {
+                strongconnect(&w, st);
+                let lw = st.lowlink[&w];
+                let lv = st.lowlink[v];
+                if lw < lv {
+                    st.lowlink.insert(v.to_string(), lw);
+                }
+            } else if st.on_stack.contains(&w) {
+                let iw = st.indices[&w];
+                let lv = st.lowlink[v];
+                if iw < lv {
+                    st.lowlink.insert(v.to_string(), iw);
+                }
+            }
+        }
+
+        if st.lowlink[v] == st.indices[v] {
+            let scc_id = st.next_scc;
+            st.next_scc += 1;
+            let mut size = 0usize;
+            while let Some(w) = st.stack.pop() {
+                st.on_stack.remove(&w);
+                st.scc_of.insert(w.clone(), scc_id);
+                size += 1;
+                if w == v {
+                    break;
+                }
+            }
+            st.scc_sizes.insert(scc_id, size);
+        }
+    }
+
+    let nodes: Vec<String> = adj.keys().cloned().collect();
+    let mut state = TarjanState {
+        adj: &adj,
+        index: 0,
+        indices: BTreeMap::new(),
+        lowlink: BTreeMap::new(),
+        stack: Vec::new(),
+        on_stack: BTreeSet::new(),
+        scc_of: BTreeMap::new(),
+        scc_sizes: BTreeMap::new(),
+        next_scc: 0,
+    };
+    for node in &nodes {
+        if !state.indices.contains_key(node) {
+            strongconnect(node, &mut state);
+        }
+    }
+    ModuleCallGraph {
+        scc_of: state.scc_of,
+        scc_sizes: state.scc_sizes,
+    }
+}
+
+fn collect_cg_calls_stmts(
+    stmts: &[StmtId],
+    module: &Module,
+    dir: &DirModule,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
+    out: &mut BTreeSet<String>,
+) {
+    let arena = &module.arena;
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => {
+                collect_cg_calls_expr(*init, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_cg_calls_expr(*target, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_expr(*value, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                collect_cg_calls_expr(*e, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_cg_calls_expr(*cond, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_stmts(then_body, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_stmts(else_body, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::While { cond, body } => {
+                collect_cg_calls_expr(*cond, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_stmts(body, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    collect_cg_calls_stmts(&[*i], module, dir, cur_self_ty, ptypes, out);
+                }
+                if let Some(c) = cond {
+                    collect_cg_calls_expr(*c, module, dir, cur_self_ty, ptypes, out);
+                }
+                if let Some(s) = step {
+                    collect_cg_calls_stmts(&[*s], module, dir, cur_self_ty, ptypes, out);
+                }
+                collect_cg_calls_stmts(body, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_cg_calls_expr(*start, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_expr(*end, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_stmts(body, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            }
+            | Stmt::Snapshot { region_expr, body } => {
+                collect_cg_calls_expr(*region_expr, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_stmts(body, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_cg_calls_expr(*init, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_stmts(body, module, dir, cur_self_ty, ptypes, out);
+                collect_cg_calls_stmts(else_body, module, dir, cur_self_ty, ptypes, out);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_cg_calls_expr(*scrutinee, module, dir, cur_self_ty, ptypes, out);
+                for arm in arms {
+                    collect_cg_calls_stmts(&arm.body, module, dir, cur_self_ty, ptypes, out);
+                }
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
+                collect_cg_calls_stmts(body, module, dir, cur_self_ty, ptypes, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_cg_calls_expr(
+    expr_id: ExprId,
+    module: &Module,
+    dir: &DirModule,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
+    out: &mut BTreeSet<String>,
+) {
+    let arena = &module.arena;
+    match arena.expr(expr_id) {
+        Expr::Call { callee, args } => {
+            let cu = refinement::unwrap_grouped(*callee, arena);
+            match arena.expr(cu) {
+                Expr::Ident(sym) => {
+                    out.insert(arena.text.resolve(*sym).to_string());
+                }
+                Expr::Field { base, field } => {
+                    let mname = arena.text.resolve(*field);
+                    let bu = refinement::unwrap_grouped(*base, arena);
+                    if let Expr::Ident(bsym) = arena.expr(bu) {
+                        let bname = arena.text.resolve(*bsym);
+                        if bname == "self" {
+                            if let Some(st) = cur_self_ty {
+                                out.insert(format!("{st}.{mname}"));
+                            }
+                        } else if let Some(ty) = ptypes.get(bname) {
+                            out.insert(format!("{ty}.{mname}"));
+                        } else if module.implements.iter().any(|i| i.target_ty == bname) {
+                            out.insert(format!("{bname}.{mname}"));
+                        }
+                    } else if let Some(ty) = dir.expr_types.get(&bu) {
+                        let base_ty = unwrap_alias_type_ref(ty, &dir.type_aliases);
+                        out.insert(format!("{}.{mname}", base_ty.name));
+                    }
+                }
+                _ => {}
+            }
+            collect_cg_calls_expr(*callee, module, dir, cur_self_ty, ptypes, out);
+            for &a in args {
+                collect_cg_calls_expr(a, module, dir, cur_self_ty, ptypes, out);
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Ref(base)
+        | Expr::Move(base)
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => collect_cg_calls_expr(*base, module, dir, cur_self_ty, ptypes, out),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            collect_cg_calls_expr(*lhs, module, dir, cur_self_ty, ptypes, out);
+            collect_cg_calls_expr(*rhs, module, dir, cur_self_ty, ptypes, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_cg_calls_expr(*base, module, dir, cur_self_ty, ptypes, out);
+            collect_cg_calls_expr(*hi, module, dir, cur_self_ty, ptypes, out);
+            collect_cg_calls_expr(*lo, module, dir, cur_self_ty, ptypes, out);
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, e) in fields {
+                collect_cg_calls_expr(e, module, dir, cur_self_ty, ptypes, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_cg_calls_expr(*scrutinee, module, dir, cur_self_ty, ptypes, out);
+            for arm in arms {
+                if let dekker_front::ast::SwitchPattern::Expr(p) = arm.pattern {
+                    collect_cg_calls_expr(p, module, dir, cur_self_ty, ptypes, out);
+                }
+                collect_cg_calls_expr(arm.value, module, dir, cur_self_ty, ptypes, out);
+            }
+        }
+        Expr::Query { source, stages } => {
+            collect_cg_calls_expr(*source, module, dir, cur_self_ty, ptypes, out);
+            for st in stages {
+                if let Some(r) = st.rhs_region {
+                    collect_cg_calls_expr(r, module, dir, cur_self_ty, ptypes, out);
+                }
+                collect_cg_calls_expr(st.lambda_body, module, dir, cur_self_ty, ptypes, out);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(e) = part {
+                    collect_cg_calls_expr(*e, module, dir, cur_self_ty, ptypes, out);
+                }
+            }
+        }
+        Expr::Lambda { body, .. } => match body {
+            dekker_front::ast::LambdaBody::Expr(e) => {
+                collect_cg_calls_expr(*e, module, dir, cur_self_ty, ptypes, out);
+            }
+            dekker_front::ast::LambdaBody::Block(stmts) => {
+                collect_cg_calls_stmts(stmts, module, dir, cur_self_ty, ptypes, out);
+            }
+        },
+        _ => {}
+    }
+}
+
+fn assume_loop_invariants(
+    invariants: &[&ContractClause],
+    subst: &BTreeMap<String, ContractSubst>,
+    guard_prefix: Option<&(String, BTreeSet<String>)>,
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+) {
+    let lowered: Vec<(String, BTreeSet<String>)> = {
+        let ctx = ContractLowerCtx {
+            arena,
+            module: walk.module,
+            dir,
+            var_scalar_types: &walk.ref_env.var_scalar_types,
+            var_is_bool: &walk.ref_env.var_is_bool,
+            old_vars: &walk.old_vars,
+        };
+        invariants
+            .iter()
+            .filter_map(|inv| {
+                let mut vars = BTreeSet::new();
+                let smt = inv
+                    .expr
+                    .and_then(|e| lower_contract_bool_expr(e, &ctx, subst, false, 0, &mut vars))?;
+                Some((smt, vars))
+            })
+            .collect()
+    };
+    for (smt, mut vars) in lowered {
+        let final_smt = if let Some((g_smt, g_vars)) = guard_prefix {
+            vars.extend(g_vars.iter().cloned());
+            format!("(=> {g_smt} {smt})")
+        } else {
+            smt
+        };
+        walk.ref_env.premises.push(refinement::RefinementPremise {
+            smt: final_smt,
+            vars,
+        });
+    }
+}
+
+type DecreasesSnapshot<'c> = (&'c ContractClause, Vec<ExprId>, Option<Vec<String>>);
+
+fn snapshot_and_check_loop_decreases_nonneg<'c>(
+    decreases: &[&'c ContractClause],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) -> Vec<DecreasesSnapshot<'c>> {
+    let mut snapshots = Vec::with_capacity(decreases.len());
+    let empty_ty = BTreeMap::new();
+    let empty_bool = BTreeMap::new();
+    for &dec in decreases {
+        let mut comps = Vec::new();
+        if let Some(first) = dec.expr {
+            comps.push(first);
+        }
+        comps.extend(dec.extra_exprs.iter().copied());
+        let lowered: Option<(Vec<String>, BTreeSet<String>)> = {
+            let ctx = ContractLowerCtx {
+                arena,
+                module: walk.module,
+                dir,
+                var_scalar_types: &walk.ref_env.var_scalar_types,
+                var_is_bool: &walk.ref_env.var_is_bool,
+                old_vars: &walk.old_vars,
+            };
+            let empty = BTreeMap::new();
+            let mut vars = BTreeSet::new();
+            let mut terms = Vec::with_capacity(comps.len());
+            let mut ok = !comps.is_empty();
+            for &comp in &comps {
+                if let Some(m) = lower_contract_int_expr(comp, &ctx, &empty, false, 0, &mut vars) {
+                    terms.push(m);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            ok.then_some((terms, vars))
+        };
+        match lowered {
+            Some((terms, vars)) => {
+                let nonneg_goal = build_nonneg_smt(&terms);
+                let _ = emit_contract_lia_vc(
+                    &walk.subject,
+                    "loop_decreases_nonneg",
+                    &format!(
+                        "loop measure `decreases({})` is non-negative",
+                        dec.expr_text
+                    ),
+                    &format!(
+                        "Dekker VC: Loop termination non-negativity `decreases({})` in `{}`",
+                        dec.expr_text, walk.subject
+                    ),
+                    Some(nonneg_goal),
+                    &vars,
+                    &[],
+                    &empty_ty,
+                    &empty_bool,
+                    walk,
+                    format!(
+                        "loop measure `decreases({})` may be negative in `{}`",
+                        dec.expr_text, walk.subject
+                    ),
+                    obligations,
+                );
+                let mut prev_names = Vec::with_capacity(terms.len());
+                for m_smt in terms {
+                    let prev_name = walk.fresh_ssa_var("dec");
+                    walk.ref_env.var_is_bool.insert(prev_name.clone(), false);
+                    let mut pvars = vars.clone();
+                    pvars.insert(prev_name.clone());
+                    walk.ref_env.premises.push(refinement::RefinementPremise {
+                        smt: format!("(= {} {m_smt})", refinement::smt_var_name(&prev_name)),
+                        vars: pvars,
+                    });
+                    prev_names.push(prev_name);
+                }
+                snapshots.push((dec, comps, Some(prev_names)));
+            }
+            None => {
+                let empty_vars = BTreeSet::new();
+                let _ = emit_contract_lia_vc(
+                    &walk.subject,
+                    "loop_decreases_nonneg",
+                    &format!(
+                        "loop measure `decreases({})` is non-negative",
+                        dec.expr_text
+                    ),
+                    &format!(
+                        "Dekker VC: Loop termination non-negativity `decreases({})` in `{}`",
+                        dec.expr_text, walk.subject
+                    ),
+                    None,
+                    &empty_vars,
+                    &[],
+                    &empty_ty,
+                    &empty_bool,
+                    walk,
+                    format!(
+                        "loop measure `decreases({})` could not be lowered to QF_LIA in `{}`",
+                        dec.expr_text, walk.subject
+                    ),
+                    obligations,
+                );
+                snapshots.push((dec, comps, None));
+            }
+        }
+    }
+    snapshots
+}
+
+fn check_loop_decreases_step(
+    snapshots: &[DecreasesSnapshot<'_>],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let ctx = ContractLowerCtx {
+        arena,
+        module: walk.module,
+        dir,
+        var_scalar_types: &walk.ref_env.var_scalar_types,
+        var_is_bool: &walk.ref_env.var_is_bool,
+        old_vars: &walk.old_vars,
+    };
+    let empty = BTreeMap::new();
+    let empty_ty = BTreeMap::new();
+    let empty_bool = BTreeMap::new();
+    for (dec, comps, prev_names_opt) in snapshots {
+        let mut goal_vars = BTreeSet::new();
+        let goal_smt = prev_names_opt.as_ref().and_then(|prev_names| {
+            let mut after_ms = Vec::with_capacity(comps.len());
+            for &comp in comps {
+                let m = lower_contract_int_expr(comp, &ctx, &empty, false, 0, &mut goal_vars)?;
+                after_ms.push(m);
+            }
+            let before_ms: Vec<String> = prev_names
+                .iter()
+                .map(|pn| {
+                    goal_vars.insert(pn.clone());
+                    refinement::smt_var_name(pn)
+                })
+                .collect();
+            Some(build_lex_lt_smt(&after_ms, &before_ms))
+        });
+        let _ = emit_contract_lia_vc(
+            &walk.subject,
+            "loop_decreases_step",
+            &format!(
+                "loop measure `decreases({})` strictly decreases",
+                dec.expr_text
+            ),
+            &format!(
+                "Dekker VC: Loop termination decrease `decreases({})` in `{}`",
+                dec.expr_text, walk.subject
+            ),
+            goal_smt,
+            &goal_vars,
+            &[],
+            &empty_ty,
+            &empty_bool,
+            walk,
+            format!(
+                "loop measure `decreases({})` does not strictly decrease in `{}`",
+                dec.expr_text, walk.subject
+            ),
+            obligations,
+        );
+    }
+}
+
+fn walk_verified_while(
+    cond: ExprId,
+    body: &[StmtId],
+    loop_contracts: &[ContractClause],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let invariants: Vec<&ContractClause> = loop_contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Invariant)
+        .collect();
+    let decreases: Vec<&ContractClause> = loop_contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Decreases)
+        .collect();
+
+    // 1. Entry obligation: prove every `invariant(I)` holds BEFORE the loop.
+    let _ = check_loop_invariants(
+        &invariants,
+        "loop_invariant_entry",
+        "holds on entry",
+        arena,
+        dir,
+        walk,
+        obligations,
+    );
+
+    // 2. Collect loop-modified locations and havoc only those locations.
+    let pre_loop = walk.snapshot();
+    let mut written = BTreeSet::new();
+    collect_written_expr_locations(cond, arena, dir, walk, &mut written);
+    collect_written_locations(body, arena, dir, walk, &mut written);
+
+    walk.nest_depth = pre_loop.nest_depth + 1;
+    walk.verified_loop_depth += 1;
+    walk.guards.clear();
+    walk.conversion_bounds.clear();
+    invalidate_locations(walk, &written);
+    walk_expr(cond, arena, dir, walk, obligations);
+
+    // 3. Establish inductive hypothesis: assume `I && cond`, check `decreases >= 0`.
+    let empty_subst = BTreeMap::new();
+    assume_loop_invariants(&invariants, &empty_subst, None, arena, dir, walk);
+    if walk.parallel_depth == 0 {
+        assume_contract_cond_expr(cond, true, arena, dir, walk);
+    }
+    let dec_snaps =
+        snapshot_and_check_loop_decreases_nonneg(&decreases, arena, dir, walk, obligations);
+
+    // 4. Symbolically step loop body and prove `I'` and `M' < M` (including at `break`/`continue`).
+    let ctx_dec_snaps: Vec<(ContractClause, Vec<ExprId>, Option<Vec<String>>)> = dec_snaps
+        .iter()
+        .map(|(c, comps, prev)| ((*c).clone(), comps.clone(), prev.clone()))
+        .collect();
+    walk.active_loops.push(Some(ActiveLoopCtx {
+        invariants: invariants.iter().map(|c| (*c).clone()).collect(),
+        dec_snaps: ctx_dec_snaps,
+        for_step: None,
+        for_range_var: None,
+        break_inv_failed: false,
+    }));
+    walk_stmts(body, arena, dir, walk, obligations);
+    let popped_ctx = walk.active_loops.pop().flatten();
+    let break_inv_failed = popped_ctx.is_some_and(|c| c.break_inv_failed);
+    if !body_always_exits(body, arena) {
+        let _ = check_loop_invariants(
+            &invariants,
+            "loop_invariant_step",
+            "is preserved by loop body",
+            arena,
+            dir,
+            walk,
+            obligations,
+        );
+        check_loop_decreases_step(&dec_snaps, arena, dir, walk, obligations);
+    }
+
+    for col in walk.col_deltas.keys() {
+        if !pre_loop.col_deltas.contains_key(col)
+            || pre_loop.col_deltas.get(col) != walk.col_deltas.get(col)
+        {
+            walk.conservation_tainted.insert(col.clone());
+        }
+    }
+    let tainted = walk.conservation_tainted.clone();
+    walk.verified_loop_depth -= 1;
+
+    // 5. Post-loop state: havoc modified vars, assume `I` (if all breaks preserved it) and (if no `break`) `!cond`.
+    walk.restore(pre_loop);
+    walk.conservation_tainted.extend(tainted);
+    invalidate_locations(walk, &written);
+    walk.conversion_bounds.clear();
+    if !break_inv_failed {
+        assume_loop_invariants(&invariants, &empty_subst, None, arena, dir, walk);
+    }
+    if walk.parallel_depth == 0 && !stmts_contain_break(body, arena) {
+        assume_contract_cond_expr(cond, false, arena, dir, walk);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_verified_for(
+    init: Option<StmtId>,
+    cond: Option<ExprId>,
+    step: Option<StmtId>,
+    body: &[StmtId],
+    loop_contracts: &[ContractClause],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let invariants: Vec<&ContractClause> = loop_contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Invariant)
+        .collect();
+    let decreases: Vec<&ContractClause> = loop_contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Decreases)
+        .collect();
+
+    let init_decl_name = init.and_then(|id| match arena.stmt(id) {
+        Stmt::VarDecl { name, .. } => Some(arena.text.resolve(*name).to_string()),
+        _ => None,
+    });
+
+    let pre_for = walk.snapshot();
+    if let Some(init_id) = init {
+        walk_stmt(init_id, arena, dir, walk, obligations);
+    }
+
+    // 1. Entry obligation after `init`.
+    let _ = check_loop_invariants(
+        &invariants,
+        "loop_invariant_entry",
+        "holds on entry",
+        arena,
+        dir,
+        walk,
+        obligations,
+    );
+
+    let mut body_written = BTreeSet::new();
+    if let Some(c) = cond {
+        collect_written_expr_locations(c, arena, dir, walk, &mut body_written);
+    }
+    collect_written_locations(body, arena, dir, walk, &mut body_written);
+    if let Some(s) = step {
+        collect_written_locations(&[s], arena, dir, walk, &mut body_written);
+    }
+
+    let post_init_snap = walk.snapshot();
+    walk.nest_depth = pre_for.nest_depth + 1;
+    walk.verified_loop_depth += 1;
+    walk.guards.clear();
+    walk.conversion_bounds.clear();
+    invalidate_locations(walk, &body_written);
+    if let Some(c) = cond {
+        walk_expr(c, arena, dir, walk, obligations);
+    }
+
+    let empty_subst = BTreeMap::new();
+    assume_loop_invariants(&invariants, &empty_subst, None, arena, dir, walk);
+    if walk.parallel_depth == 0 {
+        if let Some(c) = cond {
+            assume_contract_cond_expr(c, true, arena, dir, walk);
+        }
+    }
+    let dec_snaps =
+        snapshot_and_check_loop_decreases_nonneg(&decreases, arena, dir, walk, obligations);
+
+    let ctx_dec_snaps: Vec<(ContractClause, Vec<ExprId>, Option<Vec<String>>)> = dec_snaps
+        .iter()
+        .map(|(c, comps, prev)| ((*c).clone(), comps.clone(), prev.clone()))
+        .collect();
+    walk.active_loops.push(Some(ActiveLoopCtx {
+        invariants: invariants.iter().map(|c| (*c).clone()).collect(),
+        dec_snaps: ctx_dec_snaps,
+        for_step: step,
+        for_range_var: None,
+        break_inv_failed: false,
+    }));
+    walk_stmts(body, arena, dir, walk, obligations);
+    let popped_ctx = walk.active_loops.pop().flatten();
+    let break_inv_failed = popped_ctx.is_some_and(|c| c.break_inv_failed);
+    if !body_always_exits(body, arena) {
+        if let Some(step_id) = step {
+            walk_stmt(step_id, arena, dir, walk, obligations);
+        }
+        let _ = check_loop_invariants(
+            &invariants,
+            "loop_invariant_step",
+            "is preserved by loop body",
+            arena,
+            dir,
+            walk,
+            obligations,
+        );
+        check_loop_decreases_step(&dec_snaps, arena, dir, walk, obligations);
+    }
+
+    for col in walk.col_deltas.keys() {
+        if !post_init_snap.col_deltas.contains_key(col)
+            || post_init_snap.col_deltas.get(col) != walk.col_deltas.get(col)
+        {
+            walk.conservation_tainted.insert(col.clone());
+        }
+    }
+    let mut all_written = body_written;
+    if init_decl_name.is_none() {
+        if let Some(i) = init {
+            collect_written_locations(&[i], arena, dir, walk, &mut all_written);
+        }
+    }
+    if let Some(ref decl_name) = init_decl_name {
+        all_written.remove(decl_name);
+    }
+    let tainted = walk.conservation_tainted.clone();
+    walk.verified_loop_depth -= 1;
+
+    walk.restore(pre_for);
+    walk.conservation_tainted.extend(tainted);
+    invalidate_locations(walk, &all_written);
+    walk.conversion_bounds.clear();
+    // Assume outer-scope-only invariants and `!cond` after the loop (never referencing a shadowed `init` decl).
+    if !break_inv_failed {
+        let outer_invariants: Vec<&ContractClause> = invariants
+            .iter()
+            .copied()
+            .filter(|inv| {
+                init_decl_name
+                    .as_deref()
+                    .is_none_or(|d| !inv.expr.is_some_and(|e| expr_mentions_ident(e, d, arena)))
+            })
+            .collect();
+        assume_loop_invariants(&outer_invariants, &empty_subst, None, arena, dir, walk);
+    }
+    if walk.parallel_depth == 0 && !stmts_contain_break(body, arena) {
+        if let Some(c) = cond {
+            if init_decl_name
+                .as_deref()
+                .is_none_or(|d| !expr_mentions_ident(c, d, arena))
+            {
+                assume_contract_cond_expr(c, false, arena, dir, walk);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_verified_for_range(
+    var: dekker_front::ast::SymId,
+    start: ExprId,
+    end: ExprId,
+    body: &[StmtId],
+    loop_contracts: &[ContractClause],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let invariants: Vec<&ContractClause> = loop_contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Invariant)
+        .collect();
+    let decreases: Vec<&ContractClause> = loop_contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Decreases)
+        .collect();
+
+    walk_expr(start, arena, dir, walk, obligations);
+    walk_expr(end, arena, dir, walk, obligations);
+    let var_name = arena.text.resolve(var).to_string();
+    let elem_ty = infer_expr_type_name(start, arena, dir, walk)
+        .or_else(|| infer_expr_type_name(end, arena, dir, walk))
+        .unwrap_or_else(|| "u64".to_string());
+    let start_range = conversion_source_range(start, arena, dir, walk);
+    let end_range = conversion_source_range(end, arena, dir, walk);
+    let end_key = expr_key(end, arena);
+
+    let snap = walk.snapshot();
+    let mut written = BTreeSet::new();
+    collect_written_locations(body, arena, dir, walk, &mut written);
+
+    // Lower `start` and `end` in pre-loop environment.
+    let (start_lowered, end_lowered) = {
+        let ctx = ContractLowerCtx {
+            arena,
+            module: walk.module,
+            dir,
+            var_scalar_types: &walk.ref_env.var_scalar_types,
+            var_is_bool: &walk.ref_env.var_is_bool,
+            old_vars: &walk.old_vars,
+        };
+        let empty = BTreeMap::new();
+        let mut vs = BTreeSet::new();
+        let s =
+            lower_contract_int_expr(start, &ctx, &empty, false, 0, &mut vs).map(|smt| (smt, vs));
+        let mut ve = BTreeSet::new();
+        let e = lower_contract_int_expr(end, &ctx, &empty, false, 0, &mut ve).map(|smt| (smt, ve));
+        (s, e)
+    };
+
+    // 1. Entry obligation: `var == start` (and `start <= end` when entering non-empty range).
+    if !invariants.is_empty() {
+        let entry_snap = walk.snapshot();
+        walk.var_types.insert(var_name.clone(), elem_ty.clone());
+        walk.ref_env.invalidate_var(&var_name);
+        walk.ref_env.record_inferred_type(&var_name, &elem_ty);
+        if let Some((ref s_smt, ref s_vars)) = start_lowered {
+            let mut pvars = s_vars.clone();
+            pvars.insert(var_name.clone());
+            walk.ref_env.premises.push(refinement::RefinementPremise {
+                smt: format!("(= {} {s_smt})", refinement::smt_var_name(&var_name)),
+                vars: pvars,
+            });
+            if let Some((ref e_smt, ref e_vars)) = end_lowered {
+                let mut rvars = s_vars.clone();
+                rvars.extend(e_vars.iter().cloned());
+                walk.ref_env.premises.push(refinement::RefinementPremise {
+                    smt: format!("(<= {s_smt} {e_smt})"),
+                    vars: rvars,
+                });
+            }
+        }
+        let _ = check_loop_invariants(
+            &invariants,
+            "loop_invariant_entry",
+            "holds on entry",
+            arena,
+            dir,
+            walk,
+            obligations,
+        );
+        walk.restore(entry_snap);
+    }
+
+    // 2. Inductive step: havoc `written`, bind `start <= var && var < end`, assume `I`.
+    walk.nest_depth = snap.nest_depth + 1;
+    walk.verified_loop_depth += 1;
+    walk.guards.clear();
+    walk.conversion_bounds.clear();
+    invalidate_locations(walk, &written);
+    walk.var_types.insert(var_name.clone(), elem_ty.clone());
+    walk.ref_env.invalidate_var(&var_name);
+    walk.ref_env.record_inferred_type(&var_name, &elem_ty);
+
+    if !written.contains(&var_name) {
+        if let Some((ref s_smt, ref s_vars)) = start_lowered {
+            if s_vars.iter().all(|v| !written.contains(v)) {
+                let mut pvars = s_vars.clone();
+                pvars.insert(var_name.clone());
+                walk.ref_env.premises.push(refinement::RefinementPremise {
+                    smt: format!("(>= {} {s_smt})", refinement::smt_var_name(&var_name)),
+                    vars: pvars,
+                });
+            }
+        }
+        if let Some((ref e_smt, ref e_vars)) = end_lowered {
+            if !written.contains(&end_key) && e_vars.iter().all(|v| !written.contains(v)) {
+                let mut pvars = e_vars.clone();
+                pvars.insert(var_name.clone());
+                walk.ref_env.premises.push(refinement::RefinementPremise {
+                    smt: format!("(< {} {e_smt})", refinement::smt_var_name(&var_name)),
+                    vars: pvars,
+                });
+            }
+        }
+    }
+    if !written.contains(&end_key) {
+        walk.guards
+            .insert(GuardFact::Ge(end_key.clone(), var_name.clone()));
+    }
+    if let (Some((s_lo, _)), Some((_, e_hi))) = (start_range, end_range) {
+        if !written.contains(&var_name) && !written.contains(&end_key) && s_lo < e_hi {
+            walk.conversion_bounds
+                .insert(var_name.clone(), (s_lo, e_hi - 1));
+        }
+    }
+
+    let empty_subst = BTreeMap::new();
+    assume_loop_invariants(&invariants, &empty_subst, None, arena, dir, walk);
+    let dec_snaps =
+        snapshot_and_check_loop_decreases_nonneg(&decreases, arena, dir, walk, obligations);
+
+    // 3. Walk body, then apply implicit range increment `var' == var + 1`.
+    let ctx_dec_snaps: Vec<(ContractClause, Vec<ExprId>, Option<Vec<String>>)> = dec_snaps
+        .iter()
+        .map(|(c, comps, prev)| ((*c).clone(), comps.clone(), prev.clone()))
+        .collect();
+    walk.active_loops.push(Some(ActiveLoopCtx {
+        invariants: invariants.iter().map(|c| (*c).clone()).collect(),
+        dec_snaps: ctx_dec_snaps,
+        for_step: None,
+        for_range_var: Some((
+            var_name.clone(),
+            elem_ty.clone(),
+            written.contains(&var_name),
+        )),
+        break_inv_failed: false,
+    }));
+    walk_stmts(body, arena, dir, walk, obligations);
+    let popped_ctx = walk.active_loops.pop().flatten();
+    let break_inv_failed = popped_ctx.is_some_and(|c| c.break_inv_failed);
+    if !body_always_exits(body, arena) {
+        if !written.contains(&var_name) {
+            apply_for_range_increment(&var_name, &elem_ty, walk);
+        }
+
+        let _ = check_loop_invariants(
+            &invariants,
+            "loop_invariant_step",
+            "is preserved by loop body",
+            arena,
+            dir,
+            walk,
+            obligations,
+        );
+        check_loop_decreases_step(&dec_snaps, arena, dir, walk, obligations);
+    }
+
+    let tainted = walk.conservation_tainted.clone();
+    walk.verified_loop_depth -= 1;
+
+    // 4. Post-loop state: havoc `written` (excluding loop-local `var_name`), assume `(start <= end) => I[var := end]` if no break.
+    let mut outer_written = written;
+    outer_written.remove(&var_name);
+    walk.restore(snap);
+    walk.conservation_tainted.extend(tainted);
+    invalidate_locations(walk, &outer_written);
+    walk.conversion_bounds.clear();
+    if !stmts_contain_break(body, arena) {
+        if let (Some((s_smt, s_vars)), Some((e_smt, e_vars))) = (start_lowered, end_lowered) {
+            if !outer_written.contains(&end_key)
+                && s_vars.iter().all(|v| !outer_written.contains(v))
+                && e_vars.iter().all(|v| !outer_written.contains(v))
+            {
+                let mut exit_subst = BTreeMap::new();
+                exit_subst.insert(var_name, ContractSubst::Int(e_smt.clone()));
+                let mut g_vars = s_vars;
+                g_vars.extend(e_vars);
+                let guard = (format!("(<= {s_smt} {e_smt})"), g_vars);
+                assume_loop_invariants(&invariants, &exit_subst, Some(&guard), arena, dir, walk);
+            }
+        }
+    } else if !break_inv_failed {
+        let outer_invariants: Vec<&ContractClause> = invariants
+            .iter()
+            .copied()
+            .filter(|inv| {
+                !inv.expr
+                    .is_some_and(|e| expr_mentions_ident(e, &var_name, arena))
+            })
+            .collect();
+        assume_loop_invariants(&outer_invariants, &empty_subst, None, arena, dir, walk);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_verified_foreach(
+    parallel: bool,
+    var: dekker_front::ast::SymId,
+    region_expr: ExprId,
+    body: &[StmtId],
+    loop_contracts: &[ContractClause],
+    arena: &AstArena,
+    dir: &DirModule,
+    walk: &mut FnWalk<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let invariants: Vec<&ContractClause> = loop_contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Invariant)
+        .collect();
+    let decreases: Vec<&ContractClause> = loop_contracts
+        .iter()
+        .filter(|c| c.kind == ContractKind::Decreases)
+        .collect();
+
+    walk_expr(region_expr, arena, dir, walk, obligations);
+    let _ = check_loop_invariants(
+        &invariants,
+        "loop_invariant_entry",
+        "holds on entry",
+        arena,
+        dir,
+        walk,
+        obligations,
+    );
+
+    let snap = walk.snapshot();
+    let var_name = arena.text.resolve(var).to_string();
+    forget_binding(var, arena, walk);
+    walk.cursors.remove(&var_name);
+    bind_foreach_cursor(var, region_expr, arena, walk);
+    walk.nest_depth = snap.nest_depth + 1;
+    walk.verified_loop_depth += 1;
+    if parallel {
+        walk.parallel_depth += 1;
+    }
+
+    let mut written = BTreeSet::new();
+    collect_written_locations(body, arena, dir, walk, &mut written);
+    walk.guards.clear();
+    walk.conversion_bounds.clear();
+    invalidate_locations(walk, &written);
+
+    let empty_subst = BTreeMap::new();
+    assume_loop_invariants(&invariants, &empty_subst, None, arena, dir, walk);
+    let dec_snaps =
+        snapshot_and_check_loop_decreases_nonneg(&decreases, arena, dir, walk, obligations);
+
+    let ctx_dec_snaps: Vec<(ContractClause, Vec<ExprId>, Option<Vec<String>>)> = dec_snaps
+        .iter()
+        .map(|(c, comps, prev)| ((*c).clone(), comps.clone(), prev.clone()))
+        .collect();
+    walk.active_loops.push(Some(ActiveLoopCtx {
+        invariants: invariants.iter().map(|c| (*c).clone()).collect(),
+        dec_snaps: ctx_dec_snaps,
+        for_step: None,
+        for_range_var: None,
+        break_inv_failed: false,
+    }));
+    walk_stmts(body, arena, dir, walk, obligations);
+    let popped_ctx = walk.active_loops.pop().flatten();
+    let break_inv_failed = popped_ctx.is_some_and(|c| c.break_inv_failed);
+    if !body_always_exits(body, arena) {
+        let _ = check_loop_invariants(
+            &invariants,
+            "loop_invariant_step",
+            "is preserved by loop body",
+            arena,
+            dir,
+            walk,
+            obligations,
+        );
+        check_loop_decreases_step(&dec_snaps, arena, dir, walk, obligations);
+    }
+
+    let tainted = walk.conservation_tainted.clone();
+    walk.verified_loop_depth -= 1;
+    walk.restore(snap);
+    walk.conservation_tainted.extend(tainted);
+    written.remove(&var_name);
+    invalidate_locations(walk, &written);
+    walk.conversion_bounds.clear();
+    if !break_inv_failed {
+        let outer_invariants: Vec<&ContractClause> = invariants
+            .iter()
+            .copied()
+            .filter(|inv| {
+                !inv.expr
+                    .is_some_and(|e| expr_mentions_ident(e, &var_name, arena))
+            })
+            .collect();
+        assume_loop_invariants(&outer_invariants, &empty_subst, None, arena, dir, walk);
+    }
+}
+
+fn requires_typed_proved_at_call_sites(
+    subject: &str,
+    params: &[ParamDecl],
+    req_expr: ExprId,
+    module: &Module,
+    dir: &DirModule,
+) -> bool {
+    let mut saw_call = false;
+    for func in module.functions.iter().chain(module.lattices.iter()) {
+        if func.is_ghost {
+            continue;
+        }
+        let FnBody::Block(stmts) = &func.body else {
+            continue;
+        };
+        let mut ptypes = param_type_map(&func.params, dir);
+        collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+        if !stmts_discharge_typed_requires(
+            stmts,
+            module,
+            dir,
+            subject,
+            None,
+            &ptypes,
+            params,
+            req_expr,
+            &mut saw_call,
+        ) {
+            return false;
+        }
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
+            let FnBody::Block(stmts) = &method.body else {
+                continue;
+            };
+            let mut ptypes = param_type_map(&method.params, dir);
+            collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+            if !stmts_discharge_typed_requires(
+                stmts,
+                module,
+                dir,
+                subject,
+                Some(imp.target_ty.as_str()),
+                &ptypes,
+                params,
+                req_expr,
+                &mut saw_call,
+            ) {
+                return false;
+            }
+        }
+    }
+    for pipe in &module.pipelines {
+        let mut ptypes = param_type_map(&pipe.params, dir);
+        collect_local_var_types(&pipe.steps, &module.arena, dir, &mut ptypes);
+        if !stmts_discharge_typed_requires(
+            &pipe.steps,
+            module,
+            dir,
+            subject,
+            None,
+            &ptypes,
+            params,
+            req_expr,
+            &mut saw_call,
+        ) {
+            return false;
+        }
+    }
+    saw_call
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stmts_discharge_typed_requires(
+    stmts: &[StmtId],
+    module: &Module,
+    dir: &DirModule,
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
+    params: &[ParamDecl],
+    req_expr: ExprId,
+    saw_call: &mut bool,
+) -> bool {
+    for &sid in stmts {
+        if module.arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
+        match module.arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
+            Stmt::VarDecl { init, .. } => {
+                if !expr_discharges_typed_requires(
+                    *init,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if !expr_discharges_typed_requires(
+                    *target,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !expr_discharges_typed_requires(
+                    *value,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                if !expr_discharges_typed_requires(
+                    *e,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if !expr_discharges_typed_requires(
+                    *cond,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !stmts_discharge_typed_requires(
+                    then_body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !stmts_discharge_typed_requires(
+                    else_body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::While { cond, body } => {
+                if !expr_discharges_typed_requires(
+                    *cond,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !stmts_discharge_typed_requires(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    if !stmts_discharge_typed_requires(
+                        &[*i],
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        params,
+                        req_expr,
+                        saw_call,
+                    ) {
+                        return false;
+                    }
+                }
+                if let Some(c) = cond {
+                    if !expr_discharges_typed_requires(
+                        *c,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        params,
+                        req_expr,
+                        saw_call,
+                    ) {
+                        return false;
+                    }
+                }
+                if let Some(s) = step {
+                    if !stmts_discharge_typed_requires(
+                        &[*s],
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        params,
+                        req_expr,
+                        saw_call,
+                    ) {
+                        return false;
+                    }
+                }
+                if !stmts_discharge_typed_requires(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                if !expr_discharges_typed_requires(
+                    *start,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !expr_discharges_typed_requires(
+                    *end,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !stmts_discharge_typed_requires(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            }
+            | Stmt::Snapshot { region_expr, body } => {
+                if !expr_discharges_typed_requires(
+                    *region_expr,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !stmts_discharge_typed_requires(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                if !expr_discharges_typed_requires(
+                    *init,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !stmts_discharge_typed_requires(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) || !stmts_discharge_typed_requires(
+                    else_body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                if !expr_discharges_typed_requires(
+                    *scrutinee,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) {
+                    return false;
+                }
+                for arm in arms {
+                    if !stmts_discharge_typed_requires(
+                        &arm.body,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        params,
+                        req_expr,
+                        saw_call,
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body)
+                if !stmts_discharge_typed_requires(
+                    body,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                ) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expr_discharges_typed_requires(
+    expr_id: ExprId,
+    module: &Module,
+    dir: &DirModule,
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
+    params: &[ParamDecl],
+    req_expr: ExprId,
+    saw_call: &mut bool,
+) -> bool {
+    let arena = &module.arena;
+    match arena.expr(expr_id) {
+        Expr::Call { callee: c, args } => {
+            if call_matches_subject(*c, subject, cur_self_ty, ptypes, arena, dir) {
+                *saw_call = true;
+                if !call_args_discharge_typed_requires(args, params, req_expr, module, dir) {
+                    return false;
+                }
+            }
+            expr_discharges_typed_requires(
+                *c,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ) && args.iter().all(|&a| {
+                expr_discharges_typed_requires(
+                    a,
+                    module,
+                    dir,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    params,
+                    req_expr,
+                    saw_call,
+                )
+            })
+        }
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Ref(base)
+        | Expr::Move(base)
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => expr_discharges_typed_requires(
+            *base,
+            module,
+            dir,
+            subject,
+            cur_self_ty,
+            ptypes,
+            params,
+            req_expr,
+            saw_call,
+        ),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            expr_discharges_typed_requires(
+                *lhs,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ) && expr_discharges_typed_requires(
+                *rhs,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            )
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            expr_discharges_typed_requires(
+                *base,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ) && expr_discharges_typed_requires(
+                *hi,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ) && expr_discharges_typed_requires(
+                *lo,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            )
+        }
+        Expr::StructLit { fields, .. } => fields.iter().all(|(_, e)| {
+            expr_discharges_typed_requires(
+                *e,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            )
+        }),
+        Expr::Switch { scrutinee, arms } => {
+            expr_discharges_typed_requires(
+                *scrutinee,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ) && arms.iter().all(|arm| {
+                let pat_ok = match arm.pattern {
+                    dekker_front::ast::SwitchPattern::Expr(p) => expr_discharges_typed_requires(
+                        p,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        params,
+                        req_expr,
+                        saw_call,
+                    ),
+                    _ => true,
+                };
+                pat_ok
+                    && expr_discharges_typed_requires(
+                        arm.value,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        params,
+                        req_expr,
+                        saw_call,
+                    )
+            })
+        }
+        Expr::Query { source, stages } => {
+            expr_discharges_typed_requires(
+                *source,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ) && stages.iter().all(|st| {
+                let rhs_ok = st.rhs_region.is_none_or(|r| {
+                    expr_discharges_typed_requires(
+                        r,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        params,
+                        req_expr,
+                        saw_call,
+                    )
+                });
+                rhs_ok
+                    && expr_discharges_typed_requires(
+                        st.lambda_body,
+                        module,
+                        dir,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        params,
+                        req_expr,
+                        saw_call,
+                    )
+            })
+        }
+        Expr::InterpStr(parts) => parts.iter().all(|part| match part {
+            dekker_front::ast::InterpPart::Expr(e) => expr_discharges_typed_requires(
+                *e,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ),
+            dekker_front::ast::InterpPart::Literal(_) => true,
+        }),
+        Expr::Lambda { body, .. } => match body {
+            dekker_front::ast::LambdaBody::Expr(e) => expr_discharges_typed_requires(
+                *e,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ),
+            dekker_front::ast::LambdaBody::Block(stmts) => stmts_discharge_typed_requires(
+                stmts,
+                module,
+                dir,
+                subject,
+                cur_self_ty,
+                ptypes,
+                params,
+                req_expr,
+                saw_call,
+            ),
+        },
+        _ => true,
+    }
+}
+
+fn call_args_discharge_typed_requires(
+    args: &[ExprId],
+    params: &[ParamDecl],
+    req_expr: ExprId,
+    module: &Module,
+    dir: &DirModule,
+) -> bool {
+    let empty_types = BTreeMap::new();
+    let empty_bools = BTreeMap::new();
+    let empty_old = BTreeMap::new();
+    let ctx = ContractLowerCtx {
+        arena: &module.arena,
+        module,
+        dir,
+        var_scalar_types: &empty_types,
+        var_is_bool: &empty_bools,
+        old_vars: &empty_old,
+    };
+    let mut subst = BTreeMap::new();
+    for (idx, p) in params.iter().enumerate() {
+        let Some(&arg_id) = args.get(idx) else {
+            return false;
+        };
+        let p_base = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+        if p_base.name == "bool" {
+            let mut vars = BTreeSet::new();
+            let empty = BTreeMap::new();
+            if let Some(s) = lower_contract_bool_expr(arg_id, &ctx, &empty, false, 0, &mut vars) {
+                if vars.is_empty() {
+                    subst.insert(p.name.clone(), ContractSubst::Bool(s));
+                }
+            }
+        } else if integer_range(&p_base.name).is_some() {
+            if let Some(n) = contract_const_int(arg_id, &ctx) {
+                subst.insert(p.name.clone(), ContractSubst::Int(smt_integer(n)));
+            }
+        }
+    }
+    let mut vars = BTreeSet::new();
+    let Some(goal) = lower_contract_bool_expr(req_expr, &ctx, &subst, false, 0, &mut vars) else {
+        return false;
+    };
+    if !vars.is_empty() {
+        return false;
+    }
+    let smt2 = format!("(set-logic QF_LIA)\n(assert (not {goal}))\n(check-sat)\n");
+    matches!(interpret_smt2_with_model(&smt2), (SmtAnswer::Unsat, _))
 }
 
 #[cfg(test)]
@@ -5909,8 +11105,10 @@ u32 Nested(u8 x) {
         };
         let mut walk = FnWalk {
             subject: "Scopes".into(),
+            implement_target_ty: None,
             module: &dummy_module,
             ret_ty: &dummy_ret,
+            fn_params: &[],
             param_regions: BTreeMap::new(),
             in_params: BTreeSet::new(),
             var_types: BTreeMap::from([("x".into(), "u32".into())]),
@@ -5918,6 +11116,16 @@ u32 Nested(u8 x) {
             guards: BTreeSet::new(),
             conversion_bounds: BTreeMap::from([("x".into(), (0, 255))]),
             ref_env: refinement::RefinementEnv::default(),
+            old_vars: BTreeMap::new(),
+            fn_ensures: Vec::new(),
+            ensures_checked: Vec::new(),
+            fn_decreases: Vec::new(),
+            fn_decreases_checked_any: false,
+            next_ssa_id: 0,
+            ghost_depth: 0,
+            verified_loop_depth: 0,
+            active_loops: Vec::new(),
+            call_graph: None,
             col_deltas: BTreeMap::new(),
             conservation_tainted: BTreeSet::new(),
             nest_depth: 0,
@@ -6250,7 +11458,7 @@ claim "forge\n(set-logic QF_UF)\n(assert false)\n(check-sat)\n;" {
         let requires_src = r#"
 namespace Evil;
 
-void F() requires("\n(assert false)\n") {
+void F() requires("\n(assert false)\n" == "ok") {
     return;
 }
 "#;
@@ -7501,8 +12709,10 @@ void ConditionalCompactDepStmt(Nodes n, Edges e, bool flag) {
         }
         let mut walk = FnWalk {
             subject: "ConditionalCompactDepStmt".to_string(),
+            implement_target_ty: None,
             module: &module,
             ret_ty: &cond_fn.ret_ty,
+            fn_params: &cond_fn.params,
             param_regions,
             in_params: BTreeSet::new(),
             var_types: BTreeMap::new(),
@@ -7510,6 +12720,16 @@ void ConditionalCompactDepStmt(Nodes n, Edges e, bool flag) {
             guards,
             conversion_bounds: BTreeMap::new(),
             ref_env: refinement::RefinementEnv::default(),
+            old_vars: BTreeMap::new(),
+            fn_ensures: Vec::new(),
+            ensures_checked: Vec::new(),
+            fn_decreases: Vec::new(),
+            fn_decreases_checked_any: false,
+            next_ssa_id: 0,
+            ghost_depth: 0,
+            verified_loop_depth: 0,
+            active_loops: Vec::new(),
+            call_graph: None,
             col_deltas: BTreeMap::new(),
             conservation_tainted: BTreeSet::new(),
             nest_depth: 0,
@@ -8240,5 +13460,1138 @@ void CursorWritePreservesLiveCountGuard(
             "column write on [AppendDelta] region should not spuriously clear LiveCount guard: {:?}",
             live_ok[0].counterexample
         );
+    }
+
+    #[test]
+    fn p31_typed_ensures_proves_and_refutes() {
+        let ok_src = r#"
+namespace Proof.P31EnsuresOk;
+
+u64 Inc(u64 x)
+    ensures(result == x + 1)
+{
+    return x + 1;
+}
+
+u64 ClampMin(u64 x)
+    ensures(x > 0 => result >= x)
+{
+    if (x > 0) {
+        return x;
+    }
+    return 0;
+}
+
+u64 AddTwoOld(u64 x)
+    ensures(result == old(x) + 2)
+{
+    x = x + 1;
+    return x + 1;
+}
+
+u64 RequiresGuarded(u64 x)
+    requires(x < 100)
+    ensures(result <= 100)
+{
+    return x + 1;
+}
+
+void Driver() {
+    u64 v = RequiresGuarded(42);
+    Print(v);
+}
+"#;
+        let (module, dir) = parse_ok(ok_src);
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            report.overall_status(),
+            "VERIFIED",
+            "expected all valid typed ensures to verify:\n{}",
+            report.to_human("p31_ensures_ok.dk")
+        );
+        for subj in ["Inc", "ClampMin", "AddTwoOld", "RequiresGuarded"] {
+            assert!(
+                report.obligations.iter().any(|o| o.subject == subj
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Proven),
+                "expected PROVEN ensures VC for {subj}:\n{}",
+                report.to_human("p31_ensures_ok.dk")
+            );
+        }
+
+        let bad_src = r#"
+namespace Proof.P31EnsuresBad;
+
+u64 BadInc(u64 x)
+    ensures(result == x + 1)
+{
+    return x + 2;
+}
+
+u64 BadImp(u64 x)
+    ensures(x > 0 => result >= x)
+{
+    return 0;
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        for subj in ["BadInc", "BadImp"] {
+            assert!(
+                bad_report.obligations.iter().any(|o| o.subject == subj
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Failed),
+                "expected FAILED ensures VC for {subj}:\n{}",
+                bad_report.to_human("p31_ensures_bad.dk")
+            );
+        }
+    }
+
+    #[test]
+    fn p31_loop_invariants_and_decreases_prove_and_refute() {
+        let ok_src = r#"
+namespace Proof.P31LoopsOk;
+
+u64 CountWhile(u64 n)
+    ensures(result == n)
+{
+    u64 i = 0;
+    while (i < n)
+        invariant(i <= n)
+        decreases(n - i)
+    {
+        i = i + 1;
+    }
+    return i;
+}
+
+u64 CountForRange(u64 n)
+    ensures(result == n)
+{
+    u64 acc = 0;
+    for (var i in 0..n)
+        invariant(acc == i && i <= n)
+        decreases(n - i)
+    {
+        acc = acc + 1;
+    }
+    return acc;
+}
+
+void LexDrain(u64 a, u64 b) {
+    while (a > 0 || b > 0)
+        decreases(a, b)
+    {
+        if (b > 0) {
+            b = b - 1;
+        } else {
+            a = a - 1;
+        }
+    }
+}
+"#;
+        let (module, dir) = parse_ok(ok_src);
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            report.overall_status(),
+            "VERIFIED",
+            "expected all valid loop invariants & decreases to verify:\n{}",
+            report.to_human("p31_loops_ok.dk")
+        );
+        for kind in [
+            "loop_invariant_entry",
+            "loop_invariant_step",
+            "loop_decreases_nonneg",
+            "loop_decreases_step",
+            "ensures",
+        ] {
+            assert!(
+                report
+                    .obligations
+                    .iter()
+                    .any(|o| o.kind == kind && o.status == ProofStatus::Proven),
+                "expected PROVEN `{kind}` VC:\n{}",
+                report.to_human("p31_loops_ok.dk")
+            );
+        }
+
+        let bad_src = r#"
+namespace Proof.P31LoopsBad;
+
+u64 BrokenEntry(u64 n) {
+    u64 i = 5;
+    while (i < n)
+        invariant(i <= n)
+    {
+        i = i + 1;
+    }
+    return i;
+}
+
+u64 BrokenStep(u64 n) {
+    u64 i = 0;
+    while (i < n)
+        invariant(i <= n)
+    {
+        i = i + 2;
+    }
+    return i;
+}
+
+u64 NonDecreasing(u64 n) {
+    u64 i = 0;
+    while (i < n)
+        invariant(i <= n)
+        decreases(n - i)
+    {
+        i = i;
+    }
+    return i;
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        assert!(bad_report.obligations.iter().any(|o| {
+            o.subject == "BrokenEntry"
+                && o.kind == "loop_invariant_entry"
+                && o.status == ProofStatus::Failed
+        }));
+        assert!(bad_report.obligations.iter().any(|o| {
+            o.subject == "BrokenStep"
+                && o.kind == "loop_invariant_step"
+                && o.status == ProofStatus::Failed
+        }));
+        assert!(bad_report.obligations.iter().any(|o| {
+            o.subject == "NonDecreasing"
+                && o.kind == "loop_decreases_step"
+                && o.status == ProofStatus::Failed
+        }));
+    }
+
+    #[test]
+    fn p31_ghost_vars_blocks_and_helpers_prove_ensures() {
+        let ok_src = r#"
+namespace Proof.P31GhostOk;
+
+ghost u64 Double(u64 v) {
+    return v + v;
+}
+
+u64 ComputeDoubleLoop(u64 n)
+    ensures(result == Double(n))
+{
+    u64 i = 0;
+    u64 acc = 0;
+    ghost u64 shadow = 0;
+    while (i < n)
+        invariant(i <= n && shadow == i && acc == Double(shadow))
+        decreases(n - i)
+    {
+        i = i + 1;
+        acc = acc + 2;
+        ghost {
+            shadow = shadow + 1;
+        }
+    }
+    return acc;
+}
+"#;
+        let (module, dir) = parse_ok(ok_src);
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            report.overall_status(),
+            "VERIFIED",
+            "expected ghost local + ghost block + ghost helper to prove ensures:\n{}",
+            report.to_human("p31_ghost_ok.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "ComputeDoubleLoop"
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Proven
+            }),
+            "expected PROVEN ensures(result == Double(n))"
+        );
+        assert!(
+            !report.obligations.iter().any(|o| o.subject == "Double"
+                && matches!(o.kind.as_str(), "overflow_guard" | "underflow_guard")),
+            "ghost helper must not emit runtime overflow/underflow traps"
+        );
+
+        let bad_src = r#"
+namespace Proof.P31GhostBad;
+
+ghost u64 Double(u64 v) {
+    return v + v;
+}
+
+u64 WrongDouble(u64 x)
+    ensures(result == Double(x))
+{
+    return x + 1;
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        assert!(bad_report.obligations.iter().any(|o| {
+            o.subject == "WrongDouble" && o.kind == "ensures" && o.status == ProofStatus::Failed
+        }));
+    }
+
+    #[test]
+    fn p31_recursive_fn_decreases_proves_and_refutes() {
+        let ok_src = r#"
+namespace Proof.P31RecOk;
+
+u64 SumDown(u64 n)
+    decreases(n)
+{
+    if (n == 0) {
+        return 0;
+    }
+    return n + SumDown(n - 1);
+}
+
+u64 Ack(u64 m, u64 n)
+    decreases(m, n)
+{
+    if (m == 0) {
+        return n + 1;
+    }
+    if (n == 0) {
+        return Ack(m - 1, 1);
+    }
+    return Ack(m - 1, Ack(m, n - 1));
+}
+"#;
+        let (module, dir) = parse_ok(ok_src);
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            report.overall_status(),
+            "VERIFIED",
+            "expected recursive decreases VCs to verify:\n{}",
+            report.to_human("p31_rec_ok.dk")
+        );
+        assert!(report.obligations.iter().any(|o| {
+            o.subject == "SumDown" && o.kind == "fn_decreases" && o.status == ProofStatus::Proven
+        }));
+        assert_eq!(
+            report
+                .obligations
+                .iter()
+                .filter(|o| {
+                    o.subject == "Ack"
+                        && o.kind == "fn_decreases"
+                        && o.status == ProofStatus::Proven
+                })
+                .count(),
+            3,
+            "expected all 3 recursive calls in Ack to prove fn_decreases"
+        );
+
+        let bad_src = r#"
+namespace Proof.P31RecBad;
+
+u64 BadRec(u64 n)
+    decreases(n)
+{
+    if (n == 0) {
+        return 0;
+    }
+    return BadRec(n);
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        assert!(bad_report.obligations.iter().any(|o| {
+            o.subject == "BadRec" && o.kind == "fn_decreases" && o.status == ProofStatus::Failed
+        }));
+    }
+
+    #[test]
+    fn p31_w2_c2_continue_and_break_soundness() {
+        let bad_src = r#"
+namespace Proof.P31W2C2Bad;
+
+u64 Inf(u64 n) {
+    u64 i = 0;
+    while (i < n)
+        invariant(i <= n)
+        decreases(n - i)
+    {
+        if (i == 0) {
+            continue;
+        }
+        i = i + 1;
+    }
+    return i;
+}
+
+u64 BreakExploit(u64 n)
+    ensures(result == 0)
+{
+    u64 i = 0;
+    u64 x = 0;
+    while (i < n)
+        invariant(x == 0)
+    {
+        x = 99;
+        if (i == 0) {
+            break;
+        }
+        x = 0;
+        i = i + 1;
+    }
+    return x;
+}
+
+u64 BreakCondExploit(u64 n)
+    ensures(result == n)
+{
+    u64 i = 0;
+    while (i < n)
+        invariant(i <= n)
+    {
+        if (i == 0) {
+            break;
+        }
+        i = i + 1;
+    }
+    return i;
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        assert!(
+            bad_report.obligations.iter().any(|o| o.subject == "Inf"
+                && o.kind == "loop_decreases_step"
+                && o.status == ProofStatus::Failed),
+            "Inf continue must fail loop_decreases_step:\n{}",
+            bad_report.to_human("c2_bad.dk")
+        );
+        assert!(
+            bad_report
+                .obligations
+                .iter()
+                .any(|o| o.subject == "BreakExploit"
+                    && o.kind == "loop_invariant_step"
+                    && o.status == ProofStatus::Failed),
+            "BreakExploit must fail loop_invariant_step at break:\n{}",
+            bad_report.to_human("c2_bad.dk")
+        );
+        assert!(
+            bad_report
+                .obligations
+                .iter()
+                .any(|o| o.subject == "BreakExploit"
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Failed),
+            "BreakExploit must fail post-loop ensures:\n{}",
+            bad_report.to_human("c2_bad.dk")
+        );
+        assert!(
+            bad_report
+                .obligations
+                .iter()
+                .any(|o| o.subject == "BreakCondExploit"
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Failed),
+            "BreakCondExploit must not assume negated loop condition after break:\n{}",
+            bad_report.to_human("c2_bad.dk")
+        );
+
+        let ok_src = r#"
+namespace Proof.P31W2C2Ok;
+
+u64 ForContinueOk(u64 n) {
+    u64 acc = 0;
+    for (u64 i = 0; i < n; i += 1)
+        invariant(i <= n)
+        decreases(n - i)
+    {
+        if (i == 0) {
+            continue;
+        }
+        acc = acc + 1;
+    }
+    return acc;
+}
+"#;
+        let (ok_mod, ok_dir) = parse_ok(ok_src);
+        let ok_report = verify_module_with_mode(
+            &ok_mod,
+            &ok_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(
+            ok_report.overall_status(),
+            "VERIFIED",
+            "for-loop continue runs step and must verify:\n{}",
+            ok_report.to_human("c2_ok.dk")
+        );
+    }
+
+    #[test]
+    fn p31_w2_c3_ghost_underflow_cannot_forge_ensures() {
+        let bad_src = r#"
+namespace Proof.P31W2C3Bad;
+
+u64 GhostUnderflowExploit()
+    ensures(result == 999)
+{
+    ghost u8 g = 0;
+    ghost g -= 1;
+    return 0;
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        assert!(
+            bad_report
+                .obligations
+                .iter()
+                .any(|o| o.subject == "GhostUnderflowExploit"
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Failed),
+            "ghost integer underflow must not create UNSAT contradiction:\n{}",
+            bad_report.to_human("c3_bad.dk")
+        );
+
+        let ok_src = r#"
+namespace Proof.P31W2C3Ok;
+
+u64 GhostMathOk()
+    ensures(result == 0)
+{
+    ghost u8 g = 0;
+    ghost g -= 1;
+    return 0;
+}
+"#;
+        let (ok_mod, ok_dir) = parse_ok(ok_src);
+        let ok_report = verify_module_with_mode(
+            &ok_mod,
+            &ok_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(
+            ok_report.overall_status(),
+            "VERIFIED",
+            "true ensures with mathematical ghost arithmetic must verify:\n{}",
+            ok_report.to_human("c3_ok.dk")
+        );
+    }
+
+    #[test]
+    fn p31_w2_c4_ghost_block_and_for_shadowing_soundness() {
+        let bad_src = r#"
+namespace Proof.P31W2C4Bad;
+
+u64 GhostShadowExploit()
+    ensures(result == 999)
+{
+    u64 a = 0;
+    ghost {
+        u64 a = 999;
+    }
+    return a;
+}
+
+u64 ForShadowExploit()
+    ensures(result == 5)
+{
+    u64 i = 0;
+    for (u64 i = 0; i < 5; i += 1)
+        invariant(i <= 5)
+        decreases(5 - i)
+    {
+    }
+    return i;
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        for subj in ["GhostShadowExploit", "ForShadowExploit"] {
+            assert!(
+                bad_report.obligations.iter().any(|o| o.subject == subj
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Failed),
+                "{subj} must fail ensures:\n{}",
+                bad_report.to_human("c4_bad.dk")
+            );
+        }
+
+        let ok_src = r#"
+namespace Proof.P31W2C4Ok;
+
+u64 GhostShadowPreservesOuter()
+    ensures(result == 0)
+{
+    u64 a = 0;
+    ghost {
+        u64 a = 999;
+    }
+    return a;
+}
+
+u64 ForShadowPreservesOuter()
+    ensures(result == 0)
+{
+    u64 i = 0;
+    for (u64 i = 0; i < 5; i += 1)
+        invariant(i <= 5)
+        decreases(5 - i)
+    {
+    }
+    return i;
+}
+"#;
+        let (ok_mod, ok_dir) = parse_ok(ok_src);
+        let ok_report = verify_module_with_mode(
+            &ok_mod,
+            &ok_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(
+            ok_report.overall_status(),
+            "VERIFIED",
+            "outer variable equality must survive shadowed ghost/for blocks:\n{}",
+            ok_report.to_human("c4_ok.dk")
+        );
+    }
+
+    #[test]
+    fn p31_w2_c5_non_exhaustive_switch_does_not_bypass_ensures() {
+        let bad_src = r#"
+namespace Proof.P31W2C5Bad;
+
+void SwitchBypass(u64 x)
+    ensures(false)
+{
+    switch (x) {
+        case 0: {
+            return;
+        }
+    }
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        assert!(
+            bad_report
+                .obligations
+                .iter()
+                .any(|o| o.subject == "SwitchBypass"
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Failed),
+            "non-exhaustive switch must check fallthrough ensures:\n{}",
+            bad_report.to_human("c5_bad.dk")
+        );
+
+        let ok_src = r#"
+namespace Proof.P31W2C5Ok;
+
+u64 SwitchExhaustive(u64 x)
+    ensures(result >= 1)
+{
+    switch (x) {
+        case 0: {
+            return 1;
+        }
+        default: {
+            return 2;
+        }
+    }
+}
+"#;
+        let (ok_mod, ok_dir) = parse_ok(ok_src);
+        let ok_report = verify_module_with_mode(
+            &ok_mod,
+            &ok_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(
+            ok_report.overall_status(),
+            "VERIFIED",
+            "exhaustive switch with default must verify:\n{}",
+            ok_report.to_human("c5_ok.dk")
+        );
+    }
+
+    #[test]
+    fn p31_w2_h2_smt_var_name_injective_and_ghost_col_aliasing() {
+        assert_ne!(
+            refinement::smt_var_name("r[a].G"),
+            refinement::smt_var_name("r_a__G"),
+            "smt_var_name must be strictly injective"
+        );
+        assert_ne!(
+            refinement::smt_var_name("a_b"),
+            refinement::smt_var_name("a.b"),
+            "smt_var_name must separate underscore from punctuation"
+        );
+
+        let bad_src = r#"
+namespace Proof.P31W2H2Alias;
+
+[Static]
+region R[16] {
+    u64 Val;
+    ghost u64 G;
+}
+
+u64 AliasExploit(R r, Id<R> i, Id<R> j)
+    ensures(r[i].G == 10)
+{
+    ghost r[i].G = 10;
+    ghost r[j].G = 20;
+    return 0;
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        assert!(
+            bad_report
+                .obligations
+                .iter()
+                .any(|o| o.subject == "AliasExploit"
+                    && o.kind == "ensures"
+                    && o.status == ProofStatus::Failed),
+            "writing r[j].G must invalidate r[i].G:\n{}",
+            bad_report.to_human("h2_alias.dk")
+        );
+    }
+
+    #[test]
+    fn p31_w2_h3_recursive_decreases_entry_self_and_mutual() {
+        let bad_src = r#"
+namespace Proof.P31W2H3Bad;
+
+interface Counter {
+    u64 BadLoop(u64 n);
+}
+
+struct CounterBox {
+    u64 Tag;
+}
+
+i64 BadEntryDec(i64 x)
+    decreases(x)
+{
+    if (x < 0) {
+        return 0;
+    }
+    return x;
+}
+
+implement Counter for CounterBox {
+    u64 BadLoop(u64 n)
+        decreases(n)
+    {
+        if (n == 0) {
+            return 0;
+        }
+        return self.BadLoop(n);
+    }
+}
+
+u64 BadEven(u64 n)
+    decreases(n)
+{
+    if (n == 0) {
+        return 1;
+    }
+    return BadOdd(n);
+}
+
+u64 BadOdd(u64 n)
+    decreases(n)
+{
+    if (n == 0) {
+        return 0;
+    }
+    return BadEven(n - 1);
+}
+
+u64 HalfEven(u64 n)
+    decreases(n)
+{
+    if (n == 0) {
+        return 1;
+    }
+    return HalfOdd(n - 1);
+}
+
+u64 HalfOdd(u64 n) {
+    if (n == 0) {
+        return 0;
+    }
+    return HalfEven(n - 1);
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        for subj in ["BadEntryDec", "CounterBox.BadLoop", "BadEven", "HalfEven"] {
+            assert!(
+                bad_report.obligations.iter().any(|o| o.subject == subj
+                    && o.kind == "fn_decreases"
+                    && o.status == ProofStatus::Failed),
+                "expected FAILED fn_decreases for {subj}:\n{}",
+                bad_report.to_human("h3_bad.dk")
+            );
+        }
+
+        let ok_src = r#"
+namespace Proof.P31W2H3Ok;
+
+interface Counter {
+    u64 CountDown(u64 n);
+}
+
+struct CounterBox {
+    u64 Tag;
+}
+
+implement Counter for CounterBox {
+    u64 CountDown(u64 n)
+        decreases(n)
+    {
+        if (n == 0) {
+            return 0;
+        }
+        return self.CountDown(n - 1);
+    }
+}
+
+u64 Even(u64 n)
+    decreases(n)
+{
+    if (n == 0) {
+        return 1;
+    }
+    return Odd(n - 1);
+}
+
+u64 Odd(u64 n)
+    decreases(n)
+{
+    if (n == 0) {
+        return 0;
+    }
+    return Even(n - 1);
+}
+"#;
+        let (ok_mod, ok_dir) = parse_ok(ok_src);
+        let ok_report = verify_module_with_mode(
+            &ok_mod,
+            &ok_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(
+            ok_report.overall_status(),
+            "VERIFIED",
+            "self-recursive implement method and mutual recursion must verify:\n{}",
+            ok_report.to_human("h3_ok.dk")
+        );
+    }
+
+    #[test]
+    fn p31_w2_h4_call_site_requires_pipelines_and_implement_methods() {
+        let pipe_bad_src = r#"
+namespace Proof.P31W2H4PipeBad;
+
+[Static]
+region Work[16] {
+    u64 Val;
+}
+
+void Step(Work w, u64 x)
+    requires(x > 0)
+{
+    return;
+}
+
+void GoodCaller(Work w) {
+    Step(w, 5);
+}
+
+pipeline Run(Work w) {
+    Step(w, 0);
+}
+"#;
+        let (pipe_mod, pipe_dir) = parse_ok(pipe_bad_src);
+        let pipe_report = verify_module_with_mode(
+            &pipe_mod,
+            &pipe_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(pipe_report.overall_status(), "FAILED");
+        assert!(
+            pipe_report.obligations.iter().any(|o| o.subject == "Step"
+                && o.kind == "requires"
+                && o.status == ProofStatus::Failed),
+            "pipeline call Step(w, 0) must fail requires(x > 0):\n{}",
+            pipe_report.to_human("h4_pipe_bad.dk")
+        );
+
+        let method_mismatch_src = r#"
+namespace Proof.P31W2H4MethodMismatch;
+
+interface Worker {
+    void Method(u64 x);
+}
+
+struct S {
+    u64 Tag;
+}
+
+implement Worker for S {
+    void Method(u64 x)
+        requires(x > 0)
+    {
+        return;
+    }
+}
+
+void Method(u64 x) {
+    return;
+}
+
+void Drive() {
+    Method(5);
+}
+"#;
+        let (mm_mod, mm_dir) = parse_ok(method_mismatch_src);
+        let mm_report = verify_module_with_mode(
+            &mm_mod,
+            &mm_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(mm_report.overall_status(), "FAILED");
+        assert!(
+            mm_report.obligations.iter().any(|o| o.subject == "S.Method"
+                && o.kind == "requires"
+                && o.status == ProofStatus::Failed),
+            "free function Method(5) must NOT discharge S.Method requires:\n{}",
+            mm_report.to_human("h4_method_mismatch.dk")
+        );
+
+        let method_ok_src = r#"
+namespace Proof.P31W2H4MethodOk;
+
+interface Worker {
+    void Method(u64 x);
+}
+
+struct S {
+    u64 Tag;
+}
+
+implement Worker for S {
+    void Method(u64 x)
+        requires(x > 0)
+    {
+        return;
+    }
+}
+
+void Drive(S s) {
+    s.Method(5);
+}
+"#;
+        let (ok_mod, ok_dir) = parse_ok(method_ok_src);
+        let ok_report = verify_module_with_mode(
+            &ok_mod,
+            &ok_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(
+            ok_report.overall_status(),
+            "VERIFIED",
+            "s.Method(5) must discharge S.Method requires(x > 0):\n{}",
+            ok_report.to_human("h4_method_ok.dk")
+        );
+    }
+
+    #[test]
+    fn p31_w2_m1_ensures_ok_implies_result_on_fallible_fn() {
+        let ok_src = r#"
+namespace Proof.P31W2M1Ok;
+
+enum MyErr : u8 { Bad = 1 }
+
+u64 ! MyErr SafeInc(u64 x)
+    ensures(ok => result == x + 1)
+{
+    if (x == 0) {
+        return err MyErr.Bad;
+    }
+    return ok (x + 1);
+}
+"#;
+        let (ok_mod, ok_dir) = parse_ok(ok_src);
+        let ok_report = verify_module_with_mode(
+            &ok_mod,
+            &ok_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(
+            ok_report.overall_status(),
+            "VERIFIED",
+            "ensures(ok => result == x + 1) must verify on both err and ok exits:\n{}",
+            ok_report.to_human("m1_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace Proof.P31W2M1Bad;
+
+enum MyErr : u8 { Bad = 1 }
+
+u64 ! MyErr BadInc(u64 x)
+    ensures(ok => result == x + 1)
+{
+    if (x == 0) {
+        return err MyErr.Bad;
+    }
+    return ok (x + 2);
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
+        assert!(
+            bad_report.obligations.iter().any(|o| o.subject == "BadInc"
+                && o.kind == "ensures"
+                && o.status == ProofStatus::Failed),
+            "BadInc returning ok(x + 2) must fail ensures(ok => result == x + 1):\n{}",
+            bad_report.to_human("m1_bad.dk")
+        );
+    }
+
+    #[test]
+    fn p31_w2_l1_conservation_only_strips_ok_prefix() {
+        assert_eq!(
+            parse_conservation_column("ok=>a.Sum(Balance)==old(a.Sum(Balance))"),
+            Some("Balance".to_string())
+        );
+        assert_eq!(
+            parse_conservation_column("!ok=>a.Sum(Balance)==old(a.Sum(Balance))"),
+            None
+        );
+        assert_eq!(
+            parse_conservation_column("x>0=>a.Sum(Balance)==old(a.Sum(Balance))"),
+            None
+        );
+
+        let bad_src = r#"
+namespace Proof.P31W2L1Bad;
+
+enum TxErr : u8 { Bad = 1 }
+
+[Static]
+region Accounts[16] {
+    u64 Balance;
+}
+
+void ! TxErr BadCons(Accounts a)
+    ensures(!ok => a.Sum(Balance) == old(a.Sum(Balance)))
+{
+    return err TxErr.Bad;
+}
+"#;
+        let (bad_mod, bad_dir) = parse_ok(bad_src);
+        let bad_report = verify_module_with_mode(
+            &bad_mod,
+            &bad_dir,
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+        );
+        assert!(
+            !bad_report
+                .obligations
+                .iter()
+                .any(|o| o.kind == "ensures_conservation"),
+            "!ok => a.Sum(...) must NOT be misclassified as ensures_conservation:\n{}",
+            bad_report.to_human("l1_bad.dk")
+        );
+        assert_eq!(bad_report.overall_status(), "FAILED");
     }
 }

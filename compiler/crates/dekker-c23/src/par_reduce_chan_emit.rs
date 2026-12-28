@@ -854,6 +854,11 @@ fn emit_reduce_body_stmts(
     let saved_hoisted = ctx.hoisted_exprs.clone();
 
     for &sid in stmts {
+        if ctx.module.arena.ghost_stmts.contains(&sid)
+            || matches!(ctx.module.arena.stmt(sid), Stmt::GhostBlock(_))
+        {
+            continue;
+        }
         if let Some((acc_name, red_op, contrib_expr)) =
             match_reduction_update_stmt(sid, &ctx.module.arena, acc_ops)
         {
@@ -2016,7 +2021,7 @@ fn c11_expr_is_simd_trap_free(
                 plane.columns.iter().any(|c| {
                     c.name == col_name
                         && c.physical_index.is_some()
-                        && c.derived_expr.is_none()
+                        && !c.is_virtual()
                         && !c.is_tmr
                         && !c.is_bitpacked
                         && c.packed_bits.is_none()
@@ -2076,7 +2081,11 @@ fn c11_stmts_are_simd_trap_free(
 ) -> bool {
     let arena = &ctx.module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl {
                 is_using: false,
                 init,

@@ -644,7 +644,8 @@ impl<'a> RefinementValidator<'a> {
                 Stmt::While { body, .. }
                 | Stmt::Defer { body }
                 | Stmt::Parallel(body)
-                | Stmt::Snapshot { body, .. } => {
+                | Stmt::Snapshot { body, .. }
+                | Stmt::GhostBlock(body) => {
                     let mut inner = env.clone();
                     self.validate_stmts(body, &mut inner);
                 }
@@ -870,7 +871,7 @@ impl<'a> RefinementValidator<'a> {
                 let lty = self.check_pred_expr(*lhs, arena, env, span);
                 let rty = self.check_pred_expr(*rhs, arena, env, span);
                 match op {
-                    BinaryOp::And | BinaryOp::Or => {
+                    BinaryOp::And | BinaryOp::Or | BinaryOp::Implies => {
                         if !matches!(lty, PredTy::Bool | PredTy::Unknown)
                             || !matches!(rty, PredTy::Bool | PredTy::Unknown)
                         {

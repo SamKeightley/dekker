@@ -207,11 +207,17 @@ pub fn verify_span_escape(
 
     // 2. Lexical Scope-Depth & Owner Invalidation Tracking (`DK-E311`)
     for func in &module.functions {
+        if func.is_ghost {
+            continue;
+        }
         let mut checker = FnSpanChecker::new(&env, diags);
         checker.check_function(func, None);
     }
     for imp in &module.implements {
         for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
             let mut checker = FnSpanChecker::new(&env, diags);
             checker.check_function(method, Some(imp.target_ty.as_str()));
         }
@@ -810,6 +816,9 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
     }
 
     fn check_stmt(&mut self, stmt_id: StmtId) -> bool {
+        if self.arena().ghost_stmts.contains(&stmt_id) {
+            return false;
+        }
         let span = self.arena().stmt_span(stmt_id);
         let stmt = self.arena().stmt(stmt_id).clone();
         match stmt {
@@ -1388,6 +1397,7 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
                 self.pop_scope(!exited);
                 exited
             }
+            Stmt::GhostBlock(_) => false,
             Stmt::Return(opt_val) => {
                 if let Some(val) = opt_val {
                     self.check_expr(val);
@@ -2338,6 +2348,9 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
         shadowed: &mut BTreeSet<String>,
         invs: &mut BTreeMap<OwnerKey, String>,
     ) {
+        if self.arena().ghost_stmts.contains(&stmt_id) {
+            return;
+        }
         match self.arena().stmt(stmt_id) {
             Stmt::VarDecl { name, init, .. } => {
                 self.scan_expr_invalidations(*init, shadowed, invs);
@@ -2480,7 +2493,7 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
                 self.scan_stmts_invalidations(body, &mut inner, invs);
             }
             Stmt::Return(Some(e)) => self.scan_expr_invalidations(*e, shadowed, invs),
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
 
@@ -3000,6 +3013,9 @@ fn collect_direct_param_invalidations(
 ) {
     let arena = ctx.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { name, init, .. } => {
                 collect_expr_param_invalidations(ctx, *init, shadowed, out);
@@ -3115,7 +3131,7 @@ fn collect_direct_param_invalidations(
                 let mut inner = shadowed.clone();
                 collect_direct_param_invalidations(ctx, body, &mut inner, out);
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
 }

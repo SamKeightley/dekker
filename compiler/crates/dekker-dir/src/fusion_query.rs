@@ -411,6 +411,7 @@ fn bind_query_cursor(checker: &Checker<'_>, ctx: &mut FnCtx<'_>, param_name: Str
             mutable_region: false,
             is_constant: false,
             const_value: None,
+            is_ghost: ctx.in_ghost,
         },
     );
     if !region.is_empty() && checker.is_frame_region(region) {
@@ -447,6 +448,7 @@ fn bind_query_stage_params(
                 mutable_region: false,
                 is_constant: false,
                 const_value: None,
+                is_ghost: ctx.in_ghost,
             },
         );
     } else {
@@ -1145,7 +1147,11 @@ fn is_fusible_foreach_stmts(
     comptime_branches: &BTreeMap<StmtId, bool>,
 ) -> bool {
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl {
                 is_using,
                 name,
@@ -2036,6 +2042,9 @@ impl<'a> QueryPlanWalker<'a> {
     }
 
     fn walk_stmt(&mut self, sid: StmtId, var_regions: &mut BTreeMap<String, String>) {
+        if self.module.arena.ghost_stmts.contains(&sid) {
+            return;
+        }
         let stmt = self.module.arena.stmt(sid).clone();
         match stmt {
             Stmt::VarDecl { ty, name, init, .. } => {
@@ -2177,6 +2186,7 @@ impl<'a> QueryPlanWalker<'a> {
                 let mut scoped = var_regions.clone();
                 self.walk_stmts(&body, &mut scoped);
             }
+            Stmt::GhostBlock(_) => {}
         }
     }
 

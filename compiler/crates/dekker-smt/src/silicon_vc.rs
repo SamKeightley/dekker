@@ -14,8 +14,8 @@ use dekker_dir::comptime::ConstValue;
 use dekker_dir::refinement::unwrap_alias_type_ref;
 use dekker_dir::{DirColumn, DirModule, DirRegion};
 use dekker_front::ast::{
-    AssignOp, AstArena, BinaryOp, ContractKind, Expr, ExprId, MigrateClause, MigrateDecl, Module,
-    UnaryOp,
+    AssignOp, AstArena, BinaryOp, ContractClause, ContractKind, Expr, ExprId, MigrateClause,
+    MigrateDecl, Module, UnaryOp,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_standalone_expr;
@@ -578,11 +578,10 @@ pub(crate) fn verify_migrations(
         let new_reg = &dir.regions[new_idx];
 
         // Lower and verify non-vacuity of all `requires(...)` clauses before assuming them.
-        let req_contracts: Vec<&str> = decl
+        let req_contracts: Vec<&ContractClause> = decl
             .contracts
             .iter()
             .filter(|c| c.kind == ContractKind::Requires)
-            .map(|c| c.expr_text.as_str())
             .collect();
 
         let effective_premises: Vec<(String, BTreeSet<String>)> = if req_contracts.is_empty() {
@@ -591,6 +590,7 @@ pub(crate) fn verify_migrations(
             verify_migration_requires_sat(
                 &subject,
                 &req_contracts,
+                &module.arena,
                 old_reg,
                 &decl.from_region,
                 dir,
@@ -710,6 +710,15 @@ pub(crate) fn verify_migrations(
                         solver,
                     );
                 }
+                ContractKind::Decreases => {
+                    push_unknown_contract(
+                        obligations,
+                        &subject,
+                        "decreases",
+                        &contract.expr_text,
+                        solver,
+                    );
+                }
             }
         }
     }
@@ -719,9 +728,11 @@ pub(crate) fn verify_migrations(
 /// to `QF_LIA` and jointly satisfiable (non-vacuous) under source column bounds.
 /// Returns the verified premises only when satisfiability is `Proven`; otherwise returns
 /// an empty list so unsatisfiable/unlowerable `requires` can never vacuously prove `ensures`.
+#[allow(clippy::too_many_arguments)]
 fn verify_migration_requires_sat(
     subject: &str,
-    req_contracts: &[&str],
+    req_contracts: &[&ContractClause],
+    arena: &AstArena,
     old_reg: &DirRegion,
     from_reg: &str,
     dir: &DirModule,
@@ -732,9 +743,23 @@ fn verify_migration_requires_sat(
     let mut all_vars: BTreeSet<String> = BTreeSet::new();
     let mut extra_sub_checks: Vec<MigrationSubCheck> = Vec::new();
 
-    for &expr_text in req_contracts {
-        let mut parse_diags = DiagnosticBag::new();
-        let lowered =
+    for contract in req_contracts {
+        let expr_text = contract.expr_text.as_str();
+        let lowered = if let Some(root) = contract.expr {
+            let mut vars = BTreeSet::new();
+            lower_migration_bool_expr(
+                root,
+                arena,
+                dir,
+                old_reg,
+                from_reg,
+                None,
+                &mut vars,
+                &mut extra_sub_checks,
+            )
+            .map(|smt| (smt, vars))
+        } else {
+            let mut parse_diags = DiagnosticBag::new();
             parse_standalone_expr(expr_text, &mut parse_diags).and_then(|(req_arena, root)| {
                 if parse_diags.has_errors() {
                     return None;
@@ -751,7 +776,8 @@ fn verify_migration_requires_sat(
                     &mut extra_sub_checks,
                 )?;
                 Some((smt, vars))
-            });
+            })
+        };
         match lowered {
             Some((smt, vars)) => {
                 all_vars.extend(vars.iter().cloned());
@@ -783,7 +809,11 @@ fn verify_migration_requires_sat(
     }
 
     let mut smt2 = String::new();
-    let joined = req_contracts.join(" && ");
+    let joined = req_contracts
+        .iter()
+        .map(|c| c.expr_text.as_str())
+        .collect::<Vec<_>>()
+        .join(" && ");
     let _ = writeln!(
         smt2,
         "; Dekker F17 Migration Requires Non-Vacuity Check in `{}`: requires({})",
@@ -1982,6 +2012,29 @@ fn lower_migration_bool_expr(
                     sub_checks,
                 )?;
                 Some(format!("(or {l} {r})"))
+            }
+            BinaryOp::Implies => {
+                let l = lower_migration_bool_expr(
+                    *lhs,
+                    arena,
+                    dir,
+                    old_reg,
+                    from_reg,
+                    default_col,
+                    vars_out,
+                    sub_checks,
+                )?;
+                let r = lower_migration_bool_expr(
+                    *rhs,
+                    arena,
+                    dir,
+                    old_reg,
+                    from_reg,
+                    default_col,
+                    vars_out,
+                    sub_checks,
+                )?;
+                Some(format!("(=> {l} {r})"))
             }
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                 let (l, _) = lower_migration_int_expr(

@@ -864,6 +864,7 @@ impl<'a> ModuleRewriter<'a> {
                     ColumnDecl {
                         attrs: self.rewrite_column_attrs(&c.attrs, &empty_tparams),
                         lattice_spec: self.rewrite_lattice_spec(&c.lattice_spec),
+                        is_ghost: c.is_ghost,
                         ty: self.rewrite_type_ref_with_locals(&c.ty, &empty_tparams, &col_locals),
                         name: c.name.clone(),
                         derived_expr,
@@ -903,7 +904,7 @@ impl<'a> ModuleRewriter<'a> {
                         })
                         .collect();
                     let effects = self.rewrite_effects(&m.effects, &locals);
-                    let contracts = self.rewrite_contracts(&m.contracts, &locals);
+                    let contracts = self.rewrite_contracts(&m.contracts, &locals, &empty_tparams);
                     InterfaceMethodSig {
                         attrs: self.rewrite_transition_attrs(&m.attrs),
                         ret_ty: self.rewrite_type_ref_with_locals(
@@ -1148,7 +1149,10 @@ impl<'a> ModuleRewriter<'a> {
                     }
                 })
                 .collect();
-            let contracts = self.rewrite_contracts(&mig.contracts, &mig_locals);
+            let mut mig_contract_locals = mig_locals.clone();
+            self.collect_region_cols(&mig.to_region, &mut mig_contract_locals);
+            let contracts =
+                self.rewrite_contracts(&mig.contracts, &mig_contract_locals, &empty_tparams);
             out.migrations.push(MigrateDecl {
                 attrs: mig.attrs.clone(),
                 is_pub: mig.is_pub,
@@ -1320,6 +1324,7 @@ impl<'a> ModuleRewriter<'a> {
                     RegionMember::Column(ColumnDecl {
                         attrs: self.rewrite_column_attrs(&c.attrs, tparams),
                         lattice_spec: self.rewrite_lattice_spec(&c.lattice_spec),
+                        is_ghost: c.is_ghost,
                         ty: self.rewrite_type_ref_with_locals(&c.ty, tparams, locals),
                         name: c.name.clone(),
                         derived_expr,
@@ -1428,7 +1433,7 @@ impl<'a> ModuleRewriter<'a> {
             locals.insert("self".to_string());
         }
         let effects = self.rewrite_effects(&f.effects, &locals);
-        let contracts = self.rewrite_contracts(&f.contracts, &locals);
+        let contracts = self.rewrite_contracts(&f.contracts, &locals, &tparams);
 
         let body = match &f.body {
             FnBody::Todo => FnBody::Todo,
@@ -1440,6 +1445,7 @@ impl<'a> ModuleRewriter<'a> {
         FnDecl {
             attrs: self.rewrite_transition_attrs(&f.attrs),
             is_pub: f.is_pub,
+            is_ghost: f.is_ghost,
             ret_ty,
             name,
             type_params: f.type_params.clone(),
@@ -1556,16 +1562,39 @@ impl<'a> ModuleRewriter<'a> {
         &mut self,
         contracts: &[ContractClause],
         locals: &BTreeSet<String>,
+        tparams: &BTreeSet<String>,
     ) -> Vec<ContractClause> {
         contracts
             .iter()
             .map(|c| {
-                let expr_text = self.rewrite_contract_text(&c.expr_text, locals, c.span);
+                let mut contract_locals = locals.clone();
+                contract_locals.insert("old".to_string());
+                contract_locals.insert("result".to_string());
+                contract_locals.insert("decreases".to_string());
+                let expr = c
+                    .expr
+                    .map(|e| self.rewrite_expr(e, &mut contract_locals, tparams));
+                let extra_exprs: Vec<ExprId> = c
+                    .extra_exprs
+                    .iter()
+                    .map(|&e| self.rewrite_expr(e, &mut contract_locals, tparams))
+                    .collect();
+                let expr_text = if let Some(first_id) = expr {
+                    let mut parts = vec![format_expr_canonical(&self.dst_arena, first_id)];
+                    for &extra_id in &extra_exprs {
+                        parts.push(format_expr_canonical(&self.dst_arena, extra_id));
+                    }
+                    parts.join(", ")
+                } else {
+                    self.rewrite_contract_text(&c.expr_text, &contract_locals, c.span)
+                };
                 if expr_text != c.expr_text {
                     self.changed = true;
                 }
                 ContractClause {
                     kind: c.kind,
+                    expr,
+                    extra_exprs,
                     expr_text,
                     span: c.span,
                 }
@@ -1707,7 +1736,7 @@ impl<'a> ModuleRewriter<'a> {
                 if segs.is_empty()
                     || locals.contains(segs[0])
                     || is_builtin_value_name(segs[0])
-                    || matches!(segs[0], "self" | "result" | "old")
+                    || matches!(segs[0], "self" | "result" | "old" | "decreases")
                 {
                     out.push_str(token);
                 } else {
@@ -2597,6 +2626,9 @@ impl<'a> ModuleRewriter<'a> {
         let span = self.src.arena.stmt_span(stmt_id);
         let is_const = self.src.arena.const_stmts.contains(&stmt_id);
         let is_comptime_if = self.src.arena.comptime_if_stmts.contains(&stmt_id);
+        let is_ghost = self.src.arena.ghost_stmts.contains(&stmt_id);
+        let src_loop_contracts = self.src.arena.loop_contracts.get(&stmt_id).cloned();
+        let mut rewritten_loop_contracts: Option<Vec<ContractClause>> = None;
         let mapped = match self.src.arena.stmt(stmt_id) {
             Stmt::VarDecl {
                 is_using,
@@ -2695,6 +2727,10 @@ impl<'a> ModuleRewriter<'a> {
             Stmt::While { cond, body } => {
                 let mut loop_locals = locals.clone();
                 let new_cond = self.rewrite_expr(*cond, &mut loop_locals, tparams);
+                if let Some(cs) = src_loop_contracts.as_deref() {
+                    rewritten_loop_contracts =
+                        Some(self.rewrite_contracts(cs, &loop_locals, tparams));
+                }
                 let new_body = self.rewrite_stmt_block(body, &mut loop_locals, tparams);
                 Stmt::While {
                     cond: new_cond,
@@ -2711,6 +2747,10 @@ impl<'a> ModuleRewriter<'a> {
                 let new_init = init.map(|s| self.rewrite_stmt(s, &mut loop_locals, tparams));
                 let new_cond = cond.map(|e| self.rewrite_expr(e, &mut loop_locals, tparams));
                 let new_step = step.map(|s| self.rewrite_stmt(s, &mut loop_locals, tparams));
+                if let Some(cs) = src_loop_contracts.as_deref() {
+                    rewritten_loop_contracts =
+                        Some(self.rewrite_contracts(cs, &loop_locals, tparams));
+                }
                 let new_body = self.rewrite_stmt_block(body, &mut loop_locals, tparams);
                 Stmt::For {
                     init: new_init,
@@ -2731,6 +2771,10 @@ impl<'a> ModuleRewriter<'a> {
                 let new_var = self.intern(&var_name);
                 let mut loop_locals = locals.clone();
                 loop_locals.insert(var_name);
+                if let Some(cs) = src_loop_contracts.as_deref() {
+                    rewritten_loop_contracts =
+                        Some(self.rewrite_contracts(cs, &loop_locals, tparams));
+                }
                 let new_body = self.rewrite_stmt_block(body, &mut loop_locals, tparams);
                 Stmt::ForRange {
                     var: new_var,
@@ -2785,6 +2829,10 @@ impl<'a> ModuleRewriter<'a> {
                 let new_var = self.intern(&var_name);
                 let mut loop_locals = locals.clone();
                 loop_locals.insert(var_name);
+                if let Some(cs) = src_loop_contracts.as_deref() {
+                    rewritten_loop_contracts =
+                        Some(self.rewrite_contracts(cs, &loop_locals, tparams));
+                }
                 let new_body = self.rewrite_stmt_block(body, &mut loop_locals, tparams);
                 Stmt::Foreach {
                     parallel: *parallel,
@@ -2803,14 +2851,29 @@ impl<'a> ModuleRewriter<'a> {
                     body: new_body,
                 }
             }
+            Stmt::GhostBlock(body) => {
+                let mut ghost_locals = locals.clone();
+                Stmt::GhostBlock(self.rewrite_stmt_block(body, &mut ghost_locals, tparams))
+            }
             Stmt::Return(opt) => Stmt::Return(opt.map(|e| self.rewrite_expr(e, locals, tparams))),
         };
+        let final_loop_contracts = rewritten_loop_contracts.or_else(|| {
+            src_loop_contracts
+                .as_deref()
+                .map(|cs| self.rewrite_contracts(cs, locals, tparams))
+        });
         let new_id = self.dst_arena.alloc_stmt(mapped, span);
         if is_const {
             self.dst_arena.const_stmts.insert(new_id);
         }
         if is_comptime_if {
             self.dst_arena.comptime_if_stmts.insert(new_id);
+        }
+        if is_ghost {
+            self.dst_arena.ghost_stmts.insert(new_id);
+        }
+        if let Some(cs) = final_loop_contracts {
+            self.dst_arena.loop_contracts.insert(new_id, cs);
         }
         new_id
     }
@@ -3010,24 +3073,30 @@ impl<'a> ModuleRewriter<'a> {
                 }
             }
             Expr::Call { callee, args } => {
-                let is_column_span = matches!(
+                let is_column_arg_method = matches!(
                     self.src.arena.expr(*callee),
                     Expr::Field { field, .. }
-                        if self.src.arena.text.resolve(*field) == "ColumnSpan"
+                        if matches!(
+                            self.src.arena.text.resolve(*field),
+                            "ColumnSpan" | "Sum" | "Min" | "Max" | "Avg" | "Count"
+                        )
                 );
                 let new_callee = self.rewrite_expr(*callee, locals, tparams);
                 let new_args = args
                     .iter()
                     .enumerate()
                     .map(|(idx, &a)| {
-                        if is_column_span && idx == 0 {
-                            if let Expr::Ident(sym) = self.src.arena.expr(a) {
+                        match (
+                            is_column_arg_method && idx == 0 && args.len() == 1,
+                            self.src.arena.expr(a),
+                        ) {
+                            (true, Expr::Ident(sym)) => {
                                 let arg_span = self.src.arena.expr_span(a);
                                 let copied = self.copy_sym(*sym);
-                                return self.dst_arena.alloc_expr(Expr::Ident(copied), arg_span);
+                                self.dst_arena.alloc_expr(Expr::Ident(copied), arg_span)
                             }
+                            _ => self.rewrite_expr(a, locals, tparams),
                         }
-                        self.rewrite_expr(a, locals, tparams)
                     })
                     .collect();
                 Expr::Call {
@@ -3373,6 +3442,147 @@ migrate region StoreV1 -> StoreV2 {
         assert_eq!(
             format_expr_canonical(&mig_mod.arena, add_expr),
             "UserId + 1"
+        );
+    }
+
+    #[test]
+    fn resolves_cross_module_typed_contracts_loop_contracts_and_ghost_items() {
+        let lib_src = r#"
+namespace Spec.Lib;
+
+pub const u64 Limit = 100;
+
+pub columns GhostCols {
+    ghost u64 Trace;
+}
+
+pub ghost u64 SpecMax(u64 a, u64 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+ghost u64 SecretSpec(u64 x) {
+    return x;
+}
+"#;
+        let app_src = r#"
+namespace Spec.App;
+
+using Spec.Lib;
+
+region Ledger[16] {
+    include Lib.GhostCols;
+    u64 Val;
+    ghost u64 LocalGhost;
+}
+
+pub u64 BoundedSum(u64 n)
+    requires(n <= Lib.Limit => n < Lib.Limit + 1)
+    ensures(result >= old(n) && result == Lib.SpecMax(result, 0))
+    decreases(n) {
+    ghost u64 seen = 0;
+    u64 i = 0;
+    while (i < n)
+        invariant(i <= Lib.Limit)
+        decreases(n - i) {
+        ghost {
+            seen += 1;
+        }
+        i += 1;
+    }
+    return i;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let m_lib = parse_module(lib_src, &mut diags);
+        let m_app = parse_module(app_src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("parse.dk"));
+
+        let rewritten = resolve_package_visibility(&[(&m_lib, false), (&m_app, false)], &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("vis.dk"));
+
+        let lib_out = &rewritten[0];
+        let app_out = &rewritten[1];
+
+        assert!(lib_out.columns[0].columns[0].is_ghost);
+        assert!(lib_out
+            .functions
+            .iter()
+            .any(|f| f.name == "SpecMax" && f.is_ghost));
+        assert!(app_out.regions[0].members.iter().any(|m| matches!(
+            m,
+            RegionMember::Column(c) if c.name == "LocalGhost" && c.is_ghost
+        )));
+
+        let bounded = app_out
+            .functions
+            .iter()
+            .find(|f| f.name == "BoundedSum")
+            .expect("BoundedSum fn");
+        assert_eq!(bounded.contracts.len(), 3);
+        assert!(bounded.contracts[0].expr.is_some());
+        assert_eq!(
+            bounded.contracts[0].expr_text,
+            "n <= Limit => n < Limit + 1"
+        );
+        assert_eq!(
+            format_expr_canonical(&app_out.arena, bounded.contracts[0].expr.unwrap()),
+            "n <= Limit => n < Limit + 1"
+        );
+        assert_eq!(
+            bounded.contracts[1].expr_text,
+            "result >= old(n) && result == SpecMax(result, 0)"
+        );
+        assert_eq!(bounded.contracts[2].expr_text, "n");
+
+        let FnBody::Block(stmts) = &bounded.body else {
+            panic!("expected block body");
+        };
+        assert!(app_out.arena.ghost_stmts.contains(&stmts[0]));
+        let while_id = stmts[2];
+        let loop_cs = app_out
+            .arena
+            .loop_contracts
+            .get(&while_id)
+            .expect("rewritten loop contracts");
+        assert_eq!(loop_cs.len(), 2);
+        assert_eq!(loop_cs[0].expr_text, "i <= Limit");
+        assert_eq!(
+            format_expr_canonical(&app_out.arena, loop_cs[0].expr.unwrap()),
+            "i <= Limit"
+        );
+        assert_eq!(loop_cs[1].expr_text, "n - i");
+        let Stmt::While {
+            body: while_body, ..
+        } = app_out.arena.stmt(while_id)
+        else {
+            panic!("expected while stmt");
+        };
+        assert!(matches!(
+            app_out.arena.stmt(while_body[0]),
+            Stmt::GhostBlock(_)
+        ));
+
+        // Private ghost function referenced from a typed contract must be rejected with DK-E313.
+        let bad_src = r#"
+namespace Spec.Bad;
+
+using Spec.Lib;
+
+u64 BadCall(u64 n)
+    requires(Lib.SecretSpec(n) > 0) {
+    return n;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let m_bad = parse_module(bad_src, &mut bad_diags);
+        let _ = resolve_package_visibility(&[(&m_lib, false), (&m_bad, false)], &mut bad_diags);
+        assert!(
+            bad_diags.items().iter().any(|d| d.code == "DK-E313"),
+            "expected DK-E313 for private ghost fn in typed contract:\n{}",
+            bad_diags.to_human("bad.dk")
         );
     }
 }

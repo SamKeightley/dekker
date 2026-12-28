@@ -177,6 +177,15 @@ pub struct DirColumn {
     pub is_synthesized_grad_for: Option<String>,
     /// `F22` CRDT semilattice column merge specifier (`lattice(Kind, ...)`).
     pub lattice_spec: Option<LatticeColSpec>,
+    /// `R046` zero-runtime-cost verification-only `ghost` column (`physical_index == None`).
+    pub is_ghost: bool,
+}
+
+impl DirColumn {
+    /// Returns `true` if this column has zero physical storage (`derived` or `ghost`).
+    pub fn is_virtual(&self) -> bool {
+        self.derived_expr.is_some() || self.is_ghost
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -506,6 +515,8 @@ pub struct DirFn {
     pub is_todo: bool,
     /// `F14` reverse-mode differentiable function flag (`[Diff]`).
     pub is_diff_fn: bool,
+    /// `R046` zero-runtime-cost verification-only `ghost` function flag.
+    pub is_ghost: bool,
     pub capabilities: BTreeSet<String>,
     pub inferred_effects: BTreeSet<ColumnEffect>,
     /// U1 write-only streaming columns (`WriteMask \ ReadMask`) per dense `foreach` `StmtId`.
@@ -769,6 +780,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 diff_grad_col: None,
                 is_synthesized_grad_for: None,
                 lattice_spec: None,
+                is_ghost: false,
             });
             next_phys_idx += 1;
         }
@@ -792,7 +804,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 continue;
                             }
                             col_types.insert(c.name.clone(), c.ty.format_dekker());
-                            let phys = if c.derived_expr.is_some() {
+                            let phys = if c.derived_expr.is_some() || c.is_ghost {
                                 None
                             } else {
                                 let i = next_phys_idx;
@@ -803,6 +815,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 name: c.name.clone(),
                                 ty: c.ty.clone(),
                                 is_tmr: c.derived_expr.is_none()
+                                    && !c.is_ghost
                                     && (is_tmr || has_attr(&c.attrs, "Tmr")),
                                 align: parse_align_attr(&c.attrs).unwrap_or(64),
                                 from_schema: Some(schema.clone()),
@@ -824,6 +837,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 diff_grad_col: None,
                                 is_synthesized_grad_for: None,
                                 lattice_spec: c.lattice_spec.clone(),
+                                is_ghost: c.is_ghost,
                             });
                         }
                     } else {
@@ -849,7 +863,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                         continue;
                     }
                     col_types.insert(c.name.clone(), c.ty.format_dekker());
-                    let phys = if c.derived_expr.is_some() {
+                    let phys = if c.derived_expr.is_some() || c.is_ghost {
                         None
                     } else {
                         let i = next_phys_idx;
@@ -859,7 +873,9 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                     flat_cols.push(DirColumn {
                         name: c.name.clone(),
                         ty: c.ty.clone(),
-                        is_tmr: c.derived_expr.is_none() && (is_tmr || has_attr(&c.attrs, "Tmr")),
+                        is_tmr: c.derived_expr.is_none()
+                            && !c.is_ghost
+                            && (is_tmr || has_attr(&c.attrs, "Tmr")),
                         align: parse_align_attr(&c.attrs).unwrap_or(64),
                         from_schema: None,
                         physical_index: phys,
@@ -880,6 +896,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                         diff_grad_col: None,
                         is_synthesized_grad_for: None,
                         lattice_spec: c.lattice_spec.clone(),
+                        is_ghost: c.is_ghost,
                     });
                 }
             }
@@ -923,7 +940,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                         continue;
                                     }
                                     col_types.insert(c.name.clone(), ty_fmt);
-                                    let phys = if c.derived_expr.is_some() {
+                                    let phys = if c.derived_expr.is_some() || c.is_ghost {
                                         None
                                     } else {
                                         let i = next_phys_idx;
@@ -934,6 +951,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                         name: c.name.clone(),
                                         ty: c.ty.clone(),
                                         is_tmr: c.derived_expr.is_none()
+                                            && !c.is_ghost
                                             && (is_tmr || has_attr(&c.attrs, "Tmr")),
                                         align: parse_align_attr(&c.attrs).unwrap_or(64),
                                         from_schema: Some(schema.clone()),
@@ -955,6 +973,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                         diff_grad_col: None,
                                         is_synthesized_grad_for: None,
                                         lattice_spec: c.lattice_spec.clone(),
+                                        is_ghost: c.is_ghost,
                                     });
                                 }
                             } else {
@@ -986,7 +1005,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 continue;
                             }
                             col_types.insert(c.name.clone(), ty_fmt);
-                            let phys = if c.derived_expr.is_some() {
+                            let phys = if c.derived_expr.is_some() || c.is_ghost {
                                 None
                             } else {
                                 let i = next_phys_idx;
@@ -997,6 +1016,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 name: c.name.clone(),
                                 ty: c.ty.clone(),
                                 is_tmr: c.derived_expr.is_none()
+                                    && !c.is_ghost
                                     && (is_tmr || has_attr(&c.attrs, "Tmr")),
                                 align: parse_align_attr(&c.attrs).unwrap_or(64),
                                 from_schema: None,
@@ -1018,6 +1038,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 diff_grad_col: None,
                                 is_synthesized_grad_for: None,
                                 lattice_spec: c.lattice_spec.clone(),
+                                is_ghost: c.is_ghost,
                             });
                         }
                     }
@@ -1259,6 +1280,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             is_seal_logic,
             is_todo,
             is_diff_fn,
+            is_ghost: func.is_ghost,
             capabilities,
             inferred_effects: direct_effects,
             stream_write_cols: BTreeMap::new(),
@@ -1940,11 +1962,14 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
     for schema in &module.columns {
         let _ = writeln!(out, "columns {} {{", schema.name);
         for c in &schema.columns {
-            let lat_pfx = c
-                .lattice_spec
-                .as_ref()
-                .map_or_else(String::new, |lat| format!("lattice({}) ", lat.kind));
-            let _ = writeln!(out, "    {}{} {};", lat_pfx, c.ty.format_dekker(), c.name);
+            let mut pfx = String::new();
+            if c.is_ghost {
+                pfx.push_str("ghost ");
+            }
+            if let Some(lat) = &c.lattice_spec {
+                pfx.push_str(&format!("lattice({}) ", lat.kind));
+            }
+            let _ = writeln!(out, "    {}{} {};", pfx, c.ty.format_dekker(), c.name);
         }
         out.push_str("}\n");
     }
@@ -2105,6 +2130,9 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
             } else {
                 format!("[{}] ", ctags.join(", "))
             };
+            if c.is_ghost {
+                cprefix.push_str("ghost ");
+            }
             if let Some(lat) = &c.lattice_spec {
                 cprefix.push_str(&format!("lattice({}) ", lat.kind));
             }
@@ -2136,7 +2164,12 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
 
     for dfn in &dir.functions {
         let f = &module.functions[dfn.ast_index];
-        let mut sig = format!("{} {}", f.ret_ty.format_dekker(), f.name);
+        let ghost_pfx = if f.is_ghost || dfn.is_ghost {
+            "ghost "
+        } else {
+            ""
+        };
+        let mut sig = format!("{}{} {}", ghost_pfx, f.ret_ty.format_dekker(), f.name);
         if !f.type_params.is_empty() {
             let _ = write!(sig, "<{}>", f.type_params.join(", "));
         }
@@ -2316,7 +2349,11 @@ fn check_parallel_blocks(
 ) {
     let arena = &module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::Parallel(branches) => {
                 let mut branch_effects: Vec<BTreeSet<ColumnEffect>> = Vec::new();
                 for &b in branches {
@@ -2867,6 +2904,9 @@ fn check_stmts_camel_case(
     for &sid in stmts {
         let span = arena.stmt_span(sid);
         match arena.stmt(sid) {
+            Stmt::GhostBlock(body) => {
+                check_stmts_camel_case(body, arena, comptime_branches, diags);
+            }
             Stmt::VarDecl { name, init, .. } => {
                 let vname = arena.text.resolve(*name);
                 let is_constant = arena.const_stmts.contains(&sid);
@@ -3142,6 +3182,16 @@ fn check_builtin_capabilities(
 ) {
     for &sid in stmts {
         match arena.stmt(sid) {
+            Stmt::GhostBlock(body) => {
+                check_builtin_capabilities(
+                    body,
+                    arena,
+                    comptime_branches,
+                    fn_name,
+                    declared_caps,
+                    diags,
+                );
+            }
             Stmt::VarDecl { init, .. } => {
                 check_expr_builtin_caps(*init, arena, fn_name, declared_caps, diags);
             }
@@ -3388,6 +3438,9 @@ pub(crate) fn collect_stmt_builtin_capabilities(
 ) {
     for &sid in stmts {
         match arena.stmt(sid) {
+            Stmt::GhostBlock(body) => {
+                collect_stmt_builtin_capabilities(body, arena, caps);
+            }
             Stmt::VarDecl { init, .. } => {
                 collect_expr_builtin_capabilities(*init, arena, caps);
             }
@@ -4727,7 +4780,11 @@ pub(crate) fn collect_stmt_effects(
     let comptime_branches = ctx.comptime_branches;
     let regions = ctx.regions;
     let arena = &module.arena;
+    if arena.ghost_stmts.contains(&stmt_id) {
+        return;
+    }
     match arena.stmt(stmt_id) {
+        Stmt::GhostBlock(_) => {}
         Stmt::Parallel(branches) => {
             for &s in branches {
                 collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
@@ -5896,7 +5953,11 @@ fn scan_block_for_stack_promotions(
         type_aliases: ctx.type_aliases,
     };
     for (idx, &sid) in stmts.iter().enumerate() {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { name, init, .. } => {
                 if !in_parallel {
                     if let Some(reg_name) = extract_region_init_name(*init, arena) {
@@ -6196,7 +6257,11 @@ fn inspect_stmts_for_local_region(
         if summary.escaped {
             return;
         }
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { name, init, .. } => {
                 inspect_expr_for_local_region(*init, env, summary);
                 if arena.text.resolve(*name) == env.var_name {
@@ -6732,11 +6797,24 @@ fn push_params(out: &mut String, params: &[dekker_front::ast::ParamDecl]) {
     out.push(')');
 }
 
-fn push_contracts(out: &mut String, contracts: &[dekker_front::ast::ContractClause]) {
+fn push_contracts(
+    out: &mut String,
+    arena: &AstArena,
+    contracts: &[dekker_front::ast::ContractClause],
+) {
     let _ = write!(out, "contracts[{}](", contracts.len());
     for clause in contracts {
         let _ = write!(out, "{}:", clause.kind.as_str());
-        push_len_str(out, &clause.expr_text);
+        if let Some(eid) = clause.expr {
+            out.push_str("ast:");
+            push_expr(out, arena, eid);
+            for &extra in &clause.extra_exprs {
+                out.push(',');
+                push_expr(out, arena, extra);
+            }
+        } else {
+            push_len_str(out, &clause.expr_text);
+        }
     }
     out.push(')');
 }
@@ -6779,6 +6857,12 @@ fn push_region_members(out: &mut String, members: &[RegionMember]) {
             }
             RegionMember::Column(col) => {
                 out.push_str("col:");
+                let _ = write!(
+                    out,
+                    "ghost={}:der={}:",
+                    u8::from(col.is_ghost),
+                    u8::from(col.derived_expr.is_some())
+                );
                 push_attrs(out, &col.attrs);
                 push_lattice_spec(out, &col.lattice_spec);
                 push_type_ref(out, &col.ty);
@@ -7051,6 +7135,12 @@ fn push_stmts(out: &mut String, arena: &AstArena, stmts: &[StmtId]) {
 }
 
 fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
+    if arena.ghost_stmts.contains(&stmt_id) {
+        out.push_str("ghost:");
+    }
+    if let Some(lcontracts) = arena.loop_contracts.get(&stmt_id) {
+        push_contracts(out, arena, lcontracts);
+    }
     match arena.stmt(stmt_id) {
         Stmt::VarDecl {
             is_using,
@@ -7209,6 +7299,11 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
             push_stmts(out, arena, body);
             out.push(')');
         }
+        Stmt::GhostBlock(body) => {
+            out.push_str("ghostblk(");
+            push_stmts(out, arena, body);
+            out.push(')');
+        }
         Stmt::Return(opt) => match opt {
             Some(expr) => {
                 out.push_str("ret(1:");
@@ -7221,7 +7316,12 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
 }
 
 fn push_fn_decl(out: &mut String, arena: &AstArena, f: &FnDecl) {
-    let _ = write!(out, "fndecl(pub={}:", u8::from(f.is_pub));
+    let _ = write!(
+        out,
+        "fndecl(pub={}:ghost={}:",
+        u8::from(f.is_pub),
+        u8::from(f.is_ghost)
+    );
     push_attrs(out, &f.attrs);
     push_type_ref(out, &f.ret_ty);
     push_len_str(out, &f.name);
@@ -7247,7 +7347,7 @@ fn push_fn_decl(out: &mut String, arena: &AstArena, f: &FnDecl) {
         out.push(')');
     }
     out.push(')');
-    push_contracts(out, &f.contracts);
+    push_contracts(out, arena, &f.contracts);
     match &f.body {
         FnBody::Todo => out.push_str("body:todo"),
         FnBody::Block(stmts) => {
@@ -7372,6 +7472,12 @@ fn compute_canonical_ast_sha256(
         push_len_str(&mut canonical, &schema.name);
         let _ = write!(canonical, "cols[{}](", schema.columns.len());
         for col in &schema.columns {
+            let _ = write!(
+                canonical,
+                "ghost={}:der={}:",
+                u8::from(col.is_ghost),
+                u8::from(col.derived_expr.is_some())
+            );
             push_attrs(&mut canonical, &col.attrs);
             push_lattice_spec(&mut canonical, &col.lattice_spec);
             push_type_ref(&mut canonical, &col.ty);
@@ -7391,7 +7497,7 @@ fn compute_canonical_ast_sha256(
             push_len_str(&mut canonical, &m.name);
             push_params(&mut canonical, &m.params);
             push_effects(&mut canonical, &m.effects);
-            push_contracts(&mut canonical, &m.contracts);
+            push_contracts(&mut canonical, &module.arena, &m.contracts);
         }
         canonical.push_str(")\n");
     }
@@ -7494,7 +7600,9 @@ fn compute_canonical_ast_sha256(
             push_type_ref(&mut canonical, &c.ty);
             let _ = write!(
                 canonical,
-                "tmr={}:align={}:cold={}:bp={}:pb={:?}:cm={:?}:aosoa={:?}:scr={}:pl2={}:tcm={}:mpk={}:",
+                "ghost={}:der={}:tmr={}:align={}:cold={}:bp={}:pb={:?}:cm={:?}:aosoa={:?}:scr={}:pl2={}:tcm={}:mpk={}:",
+                u8::from(c.is_ghost),
+                u8::from(c.derived_expr.is_some()),
                 u8::from(c.is_tmr),
                 c.align,
                 u8::from(c.is_cold),
@@ -7641,7 +7749,7 @@ fn compute_canonical_ast_sha256(
             }
         }
         canonical.push(')');
-        push_contracts(&mut canonical, &mig.contracts);
+        push_contracts(&mut canonical, &module.arena, &mig.contracts);
         canonical.push('\n');
     }
 

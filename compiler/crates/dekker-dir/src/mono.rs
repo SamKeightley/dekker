@@ -11,10 +11,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::comptime::{evaluate_module_constants, ConstValue};
 use dekker_front::ast::{
-    AstArena, Attr, AttrArg, ColumnDecl, ColumnsDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl,
-    GenericParam, InterpPart, LambdaBody, LambdaParam, MigrateClause, MigrateDecl, Module,
-    ParamDecl, QueryStage, ReduceClause, RegionDecl, RegionMember, Stmt, StmtId, StructDecl,
-    SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
+    format_expr_canonical, AstArena, Attr, AttrArg, ColumnDecl, ColumnsDecl, ContractClause, Expr,
+    ExprId, FieldDecl, FnBody, FnDecl, GenericParam, InterfaceDecl, InterfaceMethodSig, InterpPart,
+    LambdaBody, LambdaParam, MigrateClause, MigrateDecl, Module, ParamDecl, QueryStage,
+    ReduceClause, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm,
+    SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -306,7 +307,7 @@ impl<'a> Monomorphizer<'a> {
             enums: src.enums.clone(),
             structs: Vec::new(),
             columns: Vec::new(),
-            interfaces: src.interfaces.clone(),
+            interfaces: Vec::new(),
             protocols: src.protocols.clone(),
             phases: src.phases.clone(),
             regions: Vec::new(),
@@ -404,6 +405,7 @@ impl<'a> Monomorphizer<'a> {
                 .map(|col| ColumnDecl {
                     attrs: self.rewrite_column_attrs(&col.attrs, &empty),
                     lattice_spec: col.lattice_spec.clone(),
+                    is_ghost: col.is_ghost,
                     ty: self.rewrite_type(&col.ty, &empty),
                     name: col.name.clone(),
                     derived_expr: self.rewrite_derived_expr(col.derived_expr, &col_names, &empty),
@@ -416,6 +418,47 @@ impl<'a> Monomorphizer<'a> {
                 name: schema.name.clone(),
                 columns,
                 span: schema.span,
+            });
+        }
+
+        // 2c. Rewrite `interface` declarations (types and contract expressions into `out.arena`)
+        for iface in &self.src.interfaces {
+            let methods = iface
+                .methods
+                .iter()
+                .map(|m| {
+                    let mut m_env = empty.clone();
+                    m_env.shadowed.insert("self".to_string());
+                    let ret_ty = self.rewrite_type(&m.ret_ty, &m_env);
+                    let params: Vec<ParamDecl> = m
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let mut p2 = p.clone();
+                            p2.ty = self.rewrite_type(&p.ty, &m_env);
+                            m_env.shadowed.insert(p2.name.clone());
+                            m_env.locals.insert(p2.name.clone(), p2.ty.clone());
+                            p2
+                        })
+                        .collect();
+                    let contracts = self.rewrite_contracts(&m.contracts, &m_env);
+                    InterfaceMethodSig {
+                        attrs: m.attrs.clone(),
+                        ret_ty,
+                        name: m.name.clone(),
+                        params,
+                        effects: m.effects.clone(),
+                        contracts,
+                        span: m.span,
+                    }
+                })
+                .collect();
+            self.out.interfaces.push(InterfaceDecl {
+                attrs: iface.attrs.clone(),
+                is_pub: iface.is_pub,
+                name: iface.name.clone(),
+                methods,
+                span: iface.span,
             });
         }
 
@@ -432,10 +475,12 @@ impl<'a> Monomorphizer<'a> {
         // 4. Rewrite implements
         for imp in &self.src.implements {
             let mut imp_out = imp.clone();
+            let mut imp_env = empty.clone();
+            imp_env.shadowed.insert("self".to_string());
             imp_out.methods = imp
                 .methods
                 .iter()
-                .map(|m| self.rewrite_fn_decl(m, m.name.clone(), &empty))
+                .map(|m| self.rewrite_fn_decl(m, m.name.clone(), &imp_env))
                 .collect();
             self.out.implements.push(imp_out);
         }
@@ -539,13 +584,23 @@ impl<'a> Monomorphizer<'a> {
                     }
                 })
                 .collect();
+            let mut contract_env = empty.clone();
+            for cn in &col_names {
+                contract_env.shadowed.insert(cn.clone());
+            }
+            if let Some(dst_reg) = self.src.regions.iter().find(|r| r.name == mig.to_region) {
+                for cn in self.collect_region_col_names(dst_reg) {
+                    contract_env.shadowed.insert(cn);
+                }
+            }
+            let contracts = self.rewrite_contracts(&mig.contracts, &contract_env);
             self.out.migrations.push(MigrateDecl {
                 attrs: mig.attrs.clone(),
                 is_pub: mig.is_pub,
                 from_region,
                 to_region,
                 clauses,
-                contracts: mig.contracts.clone(),
+                contracts,
                 span: mig.span,
             });
         }
@@ -842,6 +897,7 @@ impl<'a> Monomorphizer<'a> {
                     out.push(RegionMember::Column(ColumnDecl {
                         attrs: self.rewrite_column_attrs(&col.attrs, self_env),
                         lattice_spec: col.lattice_spec.clone(),
+                        is_ghost: col.is_ghost,
                         ty: self.rewrite_type(&col.ty, self_env),
                         name: col.name.clone(),
                         derived_expr,
@@ -856,6 +912,7 @@ impl<'a> Monomorphizer<'a> {
                             out.push(RegionMember::Column(ColumnDecl {
                                 attrs: self.rewrite_column_attrs(&col.attrs, self_env),
                                 lattice_spec: col.lattice_spec.clone(),
+                                is_ghost: col.is_ghost,
                                 ty: self.rewrite_type(&col.ty, self_env),
                                 name: col.name.clone(),
                                 derived_expr: self.rewrite_derived_expr(
@@ -918,6 +975,7 @@ impl<'a> Monomorphizer<'a> {
                         RegionMember::Column(ColumnDecl {
                             attrs: self.rewrite_column_attrs(&col.attrs, &self_env),
                             lattice_spec: col.lattice_spec.clone(),
+                            is_ghost: col.is_ghost,
                             ty: self.rewrite_type(&col.ty, &self_env),
                             name: col.name.clone(),
                             derived_expr: self.rewrite_derived_expr(
@@ -1147,12 +1205,51 @@ impl<'a> Monomorphizer<'a> {
             RegionMember::Column(col) => RegionMember::Column(ColumnDecl {
                 attrs: self.rewrite_column_attrs(&col.attrs, env),
                 lattice_spec: col.lattice_spec.clone(),
+                is_ghost: col.is_ghost,
                 ty: self.rewrite_type(&col.ty, env),
                 name: col.name.clone(),
                 derived_expr: self.rewrite_derived_expr(col.derived_expr, col_names, env),
                 span: col.span,
             }),
         }
+    }
+
+    fn rewrite_contracts(
+        &mut self,
+        contracts: &[ContractClause],
+        env: &SubstEnv,
+    ) -> Vec<ContractClause> {
+        contracts
+            .iter()
+            .map(|c| {
+                let mut contract_env = env.clone();
+                contract_env.shadowed.insert("old".to_string());
+                contract_env.shadowed.insert("result".to_string());
+                contract_env.shadowed.insert("decreases".to_string());
+                let expr = c.expr.map(|e| self.rewrite_expr(e, &mut contract_env));
+                let extra_exprs: Vec<ExprId> = c
+                    .extra_exprs
+                    .iter()
+                    .map(|&e| self.rewrite_expr(e, &mut contract_env))
+                    .collect();
+                let expr_text = if let Some(first_id) = expr {
+                    let mut parts = vec![format_expr_canonical(&self.out.arena, first_id)];
+                    for &extra_id in &extra_exprs {
+                        parts.push(format_expr_canonical(&self.out.arena, extra_id));
+                    }
+                    parts.join(", ")
+                } else {
+                    substitute_consts_in_pred(&c.expr_text, &env.consts)
+                };
+                ContractClause {
+                    kind: c.kind,
+                    expr,
+                    extra_exprs,
+                    expr_text,
+                    span: c.span,
+                }
+            })
+            .collect()
     }
 
     fn rewrite_fn_decl(&mut self, f: &FnDecl, name: String, base_env: &SubstEnv) -> FnDecl {
@@ -1169,6 +1266,7 @@ impl<'a> Monomorphizer<'a> {
                 p2
             })
             .collect();
+        let contracts = self.rewrite_contracts(&f.contracts, &env);
         let body = match &f.body {
             FnBody::Todo => FnBody::Todo,
             FnBody::Block(stmts) => {
@@ -1184,6 +1282,7 @@ impl<'a> Monomorphizer<'a> {
         FnDecl {
             attrs: f.attrs.clone(),
             is_pub: f.is_pub,
+            is_ghost: f.is_ghost,
             ret_ty,
             name,
             type_params: if keep_has {
@@ -1199,7 +1298,7 @@ impl<'a> Monomorphizer<'a> {
             params,
             where_preds: f.where_preds.clone(),
             effects: f.effects.clone(),
-            contracts: f.contracts.clone(),
+            contracts,
             body,
             span: f.span,
         }
@@ -1590,6 +1689,9 @@ impl<'a> Monomorphizer<'a> {
         let span = self.src.arena.stmt_span(stmt_id);
         let is_const = self.src.arena.const_stmts.contains(&stmt_id);
         let is_comptime_if = self.src.arena.comptime_if_stmts.contains(&stmt_id);
+        let is_ghost = self.src.arena.ghost_stmts.contains(&stmt_id);
+        let src_loop_contracts = self.src.arena.loop_contracts.get(&stmt_id).cloned();
+        let mut rewritten_loop_contracts: Option<Vec<ContractClause>> = None;
         let mapped = match self.src.arena.stmt(stmt_id).clone() {
             Stmt::VarDecl {
                 is_using,
@@ -1701,6 +1803,9 @@ impl<'a> Monomorphizer<'a> {
             Stmt::While { cond, body } => {
                 let new_cond = self.rewrite_expr(cond, env);
                 let mut body_env = env.clone();
+                if let Some(cs) = src_loop_contracts.as_deref() {
+                    rewritten_loop_contracts = Some(self.rewrite_contracts(cs, &body_env));
+                }
                 let new_body = body
                     .iter()
                     .map(|&s| self.rewrite_stmt(s, &mut body_env))
@@ -1720,6 +1825,9 @@ impl<'a> Monomorphizer<'a> {
                 let new_init = init.map(|s| self.rewrite_stmt(s, &mut loop_env));
                 let new_cond = cond.map(|e| self.rewrite_expr(e, &mut loop_env));
                 let new_step = step.map(|s| self.rewrite_stmt(s, &mut loop_env));
+                if let Some(cs) = src_loop_contracts.as_deref() {
+                    rewritten_loop_contracts = Some(self.rewrite_contracts(cs, &loop_env));
+                }
                 let new_body = body
                     .iter()
                     .map(|&s| self.rewrite_stmt(s, &mut loop_env))
@@ -1747,6 +1855,9 @@ impl<'a> Monomorphizer<'a> {
                     .or_else(|| self.infer_out_expr_type(new_end, env))
                 {
                     body_env.locals.insert(vname, t);
+                }
+                if let Some(cs) = src_loop_contracts.as_deref() {
+                    rewritten_loop_contracts = Some(self.rewrite_contracts(cs, &body_env));
                 }
                 let new_body = body
                     .iter()
@@ -1797,6 +1908,9 @@ impl<'a> Monomorphizer<'a> {
                 let mut body_env = env.clone();
                 let vname = self.src.arena.text.resolve(var).to_string();
                 body_env.shadowed.insert(vname);
+                if let Some(cs) = src_loop_contracts.as_deref() {
+                    rewritten_loop_contracts = Some(self.rewrite_contracts(cs, &body_env));
+                }
                 let new_body = body
                     .iter()
                     .map(|&s| self.rewrite_stmt(s, &mut body_env))
@@ -1821,14 +1935,33 @@ impl<'a> Monomorphizer<'a> {
                     body: new_body,
                 }
             }
+            Stmt::GhostBlock(body) => {
+                let mut body_env = env.clone();
+                Stmt::GhostBlock(
+                    body.iter()
+                        .map(|&s| self.rewrite_stmt(s, &mut body_env))
+                        .collect(),
+                )
+            }
             Stmt::Return(opt) => Stmt::Return(opt.map(|e| self.rewrite_expr(e, env))),
         };
+        let final_loop_contracts = rewritten_loop_contracts.or_else(|| {
+            src_loop_contracts
+                .as_deref()
+                .map(|cs| self.rewrite_contracts(cs, env))
+        });
         let new_id = self.out.arena.alloc_stmt(mapped, span);
         if is_const {
             self.out.arena.const_stmts.insert(new_id);
         }
         if is_comptime_if {
             self.out.arena.comptime_if_stmts.insert(new_id);
+        }
+        if is_ghost {
+            self.out.arena.ghost_stmts.insert(new_id);
+        }
+        if let Some(cs) = final_loop_contracts {
+            self.out.arena.loop_contracts.insert(new_id, cs);
         }
         new_id
     }
@@ -2001,8 +2134,36 @@ impl<'a> Monomorphizer<'a> {
                 rhs: self.rewrite_expr(rhs, env),
             },
             Expr::Call { callee, args } => {
-                let new_args: Vec<ExprId> =
-                    args.iter().map(|&a| self.rewrite_expr(a, env)).collect();
+                let is_column_arg_method = matches!(
+                    self.src.arena.expr(callee),
+                    Expr::Field { field, .. }
+                        if matches!(
+                            self.src.arena.text.resolve(*field),
+                            "ColumnSpan" | "Sum" | "Min" | "Max" | "Avg" | "Count"
+                        )
+                );
+                let new_args: Vec<ExprId> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &a)| {
+                        match (
+                            is_column_arg_method && idx == 0 && args.len() == 1,
+                            self.src.arena.expr(a),
+                        ) {
+                            (true, Expr::Ident(sym))
+                                if !env.consts.contains_key(self.src.arena.text.resolve(*sym))
+                                    && !env
+                                        .locals
+                                        .contains_key(self.src.arena.text.resolve(*sym)) =>
+                            {
+                                let arg_span = self.src.arena.expr_span(a);
+                                let sym_out = self.remap_sym(*sym);
+                                self.out.arena.alloc_expr(Expr::Ident(sym_out), arg_span)
+                            }
+                            _ => self.rewrite_expr(a, env),
+                        }
+                    })
+                    .collect();
                 // Support inferred generic function calls (`Swap(p)`, `Max(a, b)`) without `<...>`.
                 let new_callee = if let Expr::Ident(fn_sym) = self.src.arena.expr(callee) {
                     let fname = self.src.arena.text.resolve(*fn_sym).to_string();
@@ -3210,5 +3371,213 @@ void Main() {
             .expect("expected synthesized OwnedRegion__TemplateReg");
         assert_eq!(wrap_reg.capacity, 32);
         assert!(wrap_reg.attrs.iter().any(|a| a.name == "OwnedIsland"));
+    }
+
+    #[test]
+    fn monomorphizes_typed_contracts_loop_contracts_and_ghost_items() {
+        use super::monomorphize_module;
+        use dekker_front::ast::{format_expr_canonical, FnBody, RegionMember, Stmt};
+
+        let src = r#"namespace Test.MonoP31;
+
+region Ring<T, const N>[N] {
+    T Val;
+    ghost u64 GhostEpoch;
+}
+
+ghost u32 SpecCap<const N>(u32 x)
+    requires(x <= N)
+    ensures(result <= N) {
+    return x;
+}
+
+u32 CountUp<T, const N>(Ring<T, N> r, u32 limit)
+    requires(limit <= N => limit < N + 1)
+    ensures(result <= N && result >= old(limit))
+    decreases(N, limit) {
+    ghost u32 g = N;
+    u32 i = 0;
+    while (i < limit)
+        invariant(i <= N)
+        decreases(limit - i) {
+        ghost {
+            g = SpecCap<N>(i);
+        }
+        i += 1;
+    }
+    return i;
+}
+
+void Main() {
+    using var ring = Ring<u32, 8>.Init();
+    u32 n = CountUp(ring, 4);
+    Print(n);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("mono_p31.dk"));
+
+        let mono = monomorphize_module(&module, &mut diags)
+            .expect("expected monomorphized module for generic contracts & ghost items");
+        assert!(!diags.has_errors(), "{}", diags.to_human("mono_p31.dk"));
+
+        let ring = mono
+            .regions
+            .iter()
+            .find(|r| r.name == "Ring__u32__8")
+            .expect("Ring__u32__8");
+        assert!(ring.members.iter().any(|m| matches!(
+            m,
+            RegionMember::Column(c) if c.name == "GhostEpoch" && c.is_ghost
+        )));
+        assert!(ring.members.iter().any(|m| matches!(
+            m,
+            RegionMember::Column(c) if c.name == "Val" && !c.is_ghost
+        )));
+
+        let spec_fn = mono
+            .functions
+            .iter()
+            .find(|f| f.name == "SpecCap__8")
+            .expect("SpecCap__8");
+        assert!(spec_fn.is_ghost);
+        assert_eq!(spec_fn.contracts.len(), 2);
+        assert_eq!(spec_fn.contracts[0].expr_text, "x <= 8");
+        assert_eq!(
+            format_expr_canonical(&mono.arena, spec_fn.contracts[0].expr.unwrap()),
+            "x <= 8"
+        );
+        assert_eq!(spec_fn.contracts[1].expr_text, "result <= 8");
+
+        let count_fn = mono
+            .functions
+            .iter()
+            .find(|f| f.name == "CountUp__u32__8")
+            .expect("CountUp__u32__8");
+        assert!(!count_fn.is_ghost);
+        assert_eq!(count_fn.contracts.len(), 3);
+        assert_eq!(
+            count_fn.contracts[0].expr_text,
+            "limit <= 8 => limit < 8 + 1"
+        );
+        assert_eq!(
+            format_expr_canonical(&mono.arena, count_fn.contracts[0].expr.unwrap()),
+            "limit <= 8 => limit < 8 + 1"
+        );
+        assert_eq!(
+            count_fn.contracts[1].expr_text,
+            "result <= 8 && result >= old(limit)"
+        );
+        assert_eq!(count_fn.contracts[2].expr_text, "8, limit");
+        assert_eq!(
+            format_expr_canonical(&mono.arena, count_fn.contracts[2].expr.unwrap()),
+            "8"
+        );
+        assert_eq!(count_fn.contracts[2].extra_exprs.len(), 1);
+        assert_eq!(
+            format_expr_canonical(&mono.arena, count_fn.contracts[2].extra_exprs[0]),
+            "limit"
+        );
+
+        let FnBody::Block(stmts) = &count_fn.body else {
+            panic!("expected CountUp__u32__8 body");
+        };
+        assert!(mono.arena.ghost_stmts.contains(&stmts[0]));
+        let while_id = stmts[2];
+        let loop_cs = mono
+            .arena
+            .loop_contracts
+            .get(&while_id)
+            .expect("monomorphized loop contracts");
+        assert_eq!(loop_cs.len(), 2);
+        assert_eq!(loop_cs[0].expr_text, "i <= 8");
+        assert_eq!(
+            format_expr_canonical(&mono.arena, loop_cs[0].expr.unwrap()),
+            "i <= 8"
+        );
+        assert_eq!(loop_cs[1].expr_text, "limit - i");
+        let Stmt::While {
+            body: while_body, ..
+        } = mono.arena.stmt(while_id)
+        else {
+            panic!("expected while stmt");
+        };
+        let Stmt::GhostBlock(ghost_body) = mono.arena.stmt(while_body[0]) else {
+            panic!("expected ghost block inside while");
+        };
+        let Stmt::Assign { value, .. } = mono.arena.stmt(ghost_body[0]) else {
+            panic!("expected assignment in ghost block");
+        };
+        assert_eq!(format_expr_canonical(&mono.arena, *value), "SpecCap__8(i)");
+    }
+
+    #[test]
+    fn substitutes_const_generic_in_method_call_while_preserving_region_column_agg() {
+        use super::monomorphize_module;
+        use dekker_front::ast::{format_expr_canonical, FnBody, Stmt};
+
+        let src = r#"namespace Test.MonoMethodArg;
+
+interface Bound {
+    u32 Max(u32 limit);
+}
+
+struct Meter {
+    u32 Cap;
+}
+
+region Ledger[16] {
+    u64 Balance;
+}
+
+implement Bound for Meter {
+    u32 Max(u32 limit) {
+        if (self.Cap > limit) {
+            return self.Cap;
+        }
+        return limit;
+    }
+}
+
+u32 Check<const N>(Ledger r, Meter obj)
+    ensures(r.Sum(Balance) == old(r.Sum(Balance))) {
+    return obj.Max(N);
+}
+
+void Main() {
+    using var r = Ledger.Init();
+    Meter m = Meter { Cap = 4 };
+    u32 v = Check<16>(r, m);
+    Print(v);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("mono_method.dk"));
+
+        let mono = monomorphize_module(&module, &mut diags).expect("expected monomorphized module");
+        assert!(!diags.has_errors(), "{}", diags.to_human("mono_method.dk"));
+
+        let check_fn = mono
+            .functions
+            .iter()
+            .find(|f| f.name == "Check__16")
+            .expect("Check__16");
+        assert_eq!(
+            check_fn.contracts[0].expr_text,
+            "r.Sum(Balance) == old(r.Sum(Balance))"
+        );
+        assert_eq!(
+            format_expr_canonical(&mono.arena, check_fn.contracts[0].expr.unwrap()),
+            "r.Sum(Balance) == old(r.Sum(Balance))"
+        );
+        let FnBody::Block(stmts) = &check_fn.body else {
+            panic!("expected Check__16 body");
+        };
+        let Stmt::Return(Some(ret_expr)) = mono.arena.stmt(stmts[0]) else {
+            panic!("expected return stmt");
+        };
+        assert_eq!(format_expr_canonical(&mono.arena, *ret_expr), "obj.Max(16)");
     }
 }

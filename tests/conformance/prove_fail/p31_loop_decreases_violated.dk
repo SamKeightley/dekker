@@ -1,0 +1,13 @@
+// EXPECT_PROVE: FAIL
+namespace Conformance.P31LoopDecreasesViolated;
+
+u64 StalledLoop(u64 n) {
+    u64 i = 0;
+    while (i < n)
+        invariant(i <= n)
+        decreases(n - i)
+    {
+        i = i;
+    }
+    return i;
+}

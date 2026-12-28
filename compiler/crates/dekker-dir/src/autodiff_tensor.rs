@@ -1023,6 +1023,21 @@ fn check_einsum_call(
 
     let num_inputs = parsed.lhs.len();
     if !parsed.rhs.is_empty() {
+        if ctx.in_ghost || ctx.contract_mode != crate::check::ContractMode::None {
+            let context = if ctx.contract_mode != crate::check::ContractMode::None {
+                "specification contracts"
+            } else {
+                "`ghost` code"
+            };
+            checker.err(
+                "DK-E326",
+                format!(
+                    "mutating `einsum(\"{spec_raw}\", ...)` writing an output tensor region is forbidden inside {context}"
+                ),
+                span,
+            );
+            return Ty::Unknown;
+        }
         let (out_eid, ref out_info) = operand_infos[num_inputs];
         let out_span = checker.module.arena.expr_span(out_eid);
         if !check_region_arg_mutable(
@@ -1227,6 +1242,7 @@ pub(crate) fn try_check_cursor_grad_field(
         return None;
     }
     let has_disallowed_layout = col_decl.derived_expr.is_some()
+        || col_decl.is_ghost
         || col_decl.attrs.iter().any(|a| {
             matches!(
                 a.name.as_str(),
@@ -1275,6 +1291,7 @@ pub fn apply_region_diff_and_shape_attrs(
             if super::has_attr(&col.attrs, "Diff") {
                 let float_bits = is_plain_float_type_ref(&col.ty, module);
                 let bad_layout = col.derived_expr.is_some()
+                    || col.is_ghost
                     || col.attrs.iter().any(|a| {
                         matches!(
                             a.name.as_str(),
@@ -1339,7 +1356,7 @@ pub fn apply_region_diff_and_shape_attrs(
             }
 
             let float_bits = is_plain_float_type_ref(&dir_reg.columns[c_idx].ty, module);
-            let bad_layout = dir_reg.columns[c_idx].derived_expr.is_some()
+            let bad_layout = dir_reg.columns[c_idx].is_virtual()
                 || dir_reg.columns[c_idx].is_bitpacked
                 || dir_reg.columns[c_idx].packed_bits.is_some()
                 || dir_reg.columns[c_idx].compress_mode.is_some()
@@ -1439,6 +1456,7 @@ pub fn apply_region_diff_and_shape_attrs(
                 diff_grad_col: None,
                 is_synthesized_grad_for: Some(col_name),
                 lattice_spec: None,
+                is_ghost: false,
             });
         }
     }
@@ -1764,7 +1782,7 @@ fn validate_diff_expr(
                             ),
                         ));
                     };
-                    if col.derived_expr.is_some() || col.is_synthesized_grad_for.is_some() {
+                    if col.is_virtual() || col.is_synthesized_grad_for.is_some() {
                         return Err((
                             span,
                             format!(
@@ -1851,7 +1869,8 @@ fn validate_diff_expr(
                 | BinaryOp::BitXor
                 | BinaryOp::Shl
                 | BinaryOp::Shr
-                | BinaryOp::Coalesce => Err((
+                | BinaryOp::Coalesce
+                | BinaryOp::Implies => Err((
                     span,
                     "non-differentiable integer/bitwise/remainder operator is forbidden in `[Diff]` function"
                         .to_string(),
@@ -2004,8 +2023,12 @@ fn validate_diff_stmts(
 ) -> Result<(), (Span, String)> {
     let arena = &vctx.module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         let span = arena.stmt_span(sid);
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl {
                 is_using,
                 ty,
@@ -3223,6 +3246,9 @@ fn walk_stmts_for_einsum_plans(
 ) {
     let arena = &wctx.module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { ty, name, init, .. } => {
                 walk_expr_for_einsum_plans(*init, wctx, local_regions, in_params, state);
@@ -3336,7 +3362,7 @@ fn walk_stmts_for_einsum_plans(
                 let mut b_regs = local_regions.clone();
                 walk_stmts_for_einsum_plans(body, wctx, &mut b_regs, in_params, state);
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
 }
@@ -3469,82 +3495,87 @@ fn stmts_contain_p29d_call(
     arena: &AstArena,
     comptime_branches: &BTreeMap<StmtId, bool>,
 ) -> bool {
-    stmts.iter().any(|&sid| match arena.stmt(sid) {
-        Stmt::VarDecl { init, .. } => expr_contains_p29d_call(*init, arena),
-        Stmt::Assign { target, value, .. } => {
-            expr_contains_p29d_call(*target, arena) || expr_contains_p29d_call(*value, arena)
+    stmts.iter().any(|&sid| {
+        if arena.ghost_stmts.contains(&sid) {
+            return false;
         }
-        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => expr_contains_p29d_call(*e, arena),
-        Stmt::If {
-            cond,
-            then_body,
-            else_body,
-        } => {
-            if arena.comptime_if_stmts.contains(&sid) {
-                let selected = comptime_branches.get(&sid).copied().unwrap_or(false);
-                stmts_contain_p29d_call(
-                    if selected { then_body } else { else_body },
-                    arena,
-                    comptime_branches,
-                )
-            } else {
-                expr_contains_p29d_call(*cond, arena)
-                    || stmts_contain_p29d_call(then_body, arena, comptime_branches)
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => expr_contains_p29d_call(*init, arena),
+            Stmt::Assign { target, value, .. } => {
+                expr_contains_p29d_call(*target, arena) || expr_contains_p29d_call(*value, arena)
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => expr_contains_p29d_call(*e, arena),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if arena.comptime_if_stmts.contains(&sid) {
+                    let selected = comptime_branches.get(&sid).copied().unwrap_or(false);
+                    stmts_contain_p29d_call(
+                        if selected { then_body } else { else_body },
+                        arena,
+                        comptime_branches,
+                    )
+                } else {
+                    expr_contains_p29d_call(*cond, arena)
+                        || stmts_contain_p29d_call(then_body, arena, comptime_branches)
+                        || stmts_contain_p29d_call(else_body, arena, comptime_branches)
+                }
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                expr_contains_p29d_call(*init, arena)
+                    || stmts_contain_p29d_call(body, arena, comptime_branches)
                     || stmts_contain_p29d_call(else_body, arena, comptime_branches)
             }
+            Stmt::Switch { scrutinee, arms } => {
+                expr_contains_p29d_call(*scrutinee, arena)
+                    || arms.iter().any(|a| {
+                        (match a.pattern {
+                            SwitchPattern::Expr(pe) => expr_contains_p29d_call(pe, arena),
+                            _ => false,
+                        }) || stmts_contain_p29d_call(&a.body, arena, comptime_branches)
+                    })
+            }
+            Stmt::While { cond, body } => {
+                expr_contains_p29d_call(*cond, arena)
+                    || stmts_contain_p29d_call(body, arena, comptime_branches)
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                init.is_some_and(|i| stmts_contain_p29d_call(&[i], arena, comptime_branches))
+                    || cond.is_some_and(|c| expr_contains_p29d_call(c, arena))
+                    || step.is_some_and(|s| stmts_contain_p29d_call(&[s], arena, comptime_branches))
+                    || stmts_contain_p29d_call(body, arena, comptime_branches)
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                expr_contains_p29d_call(*start, arena)
+                    || expr_contains_p29d_call(*end, arena)
+                    || stmts_contain_p29d_call(body, arena, comptime_branches)
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                stmts_contain_p29d_call(body, arena, comptime_branches)
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            }
+            | Stmt::Snapshot { region_expr, body } => {
+                expr_contains_p29d_call(*region_expr, arena)
+                    || stmts_contain_p29d_call(body, arena, comptime_branches)
+            }
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => false,
         }
-        Stmt::With {
-            init,
-            body,
-            else_body,
-            ..
-        } => {
-            expr_contains_p29d_call(*init, arena)
-                || stmts_contain_p29d_call(body, arena, comptime_branches)
-                || stmts_contain_p29d_call(else_body, arena, comptime_branches)
-        }
-        Stmt::Switch { scrutinee, arms } => {
-            expr_contains_p29d_call(*scrutinee, arena)
-                || arms.iter().any(|a| {
-                    (match a.pattern {
-                        SwitchPattern::Expr(pe) => expr_contains_p29d_call(pe, arena),
-                        _ => false,
-                    }) || stmts_contain_p29d_call(&a.body, arena, comptime_branches)
-                })
-        }
-        Stmt::While { cond, body } => {
-            expr_contains_p29d_call(*cond, arena)
-                || stmts_contain_p29d_call(body, arena, comptime_branches)
-        }
-        Stmt::For {
-            init,
-            cond,
-            step,
-            body,
-        } => {
-            init.is_some_and(|i| stmts_contain_p29d_call(&[i], arena, comptime_branches))
-                || cond.is_some_and(|c| expr_contains_p29d_call(c, arena))
-                || step.is_some_and(|s| stmts_contain_p29d_call(&[s], arena, comptime_branches))
-                || stmts_contain_p29d_call(body, arena, comptime_branches)
-        }
-        Stmt::ForRange {
-            start, end, body, ..
-        } => {
-            expr_contains_p29d_call(*start, arena)
-                || expr_contains_p29d_call(*end, arena)
-                || stmts_contain_p29d_call(body, arena, comptime_branches)
-        }
-        Stmt::Defer { body } | Stmt::Parallel(body) => {
-            stmts_contain_p29d_call(body, arena, comptime_branches)
-        }
-        Stmt::Foreach {
-            region_expr, body, ..
-        }
-        | Stmt::Snapshot { region_expr, body } => {
-            expr_contains_p29d_call(*region_expr, arena)
-                || stmts_contain_p29d_call(body, arena, comptime_branches)
-        }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue => false,
     })
 }
 
@@ -3637,6 +3668,9 @@ fn collect_stmt_effects_p29d(
     calls: &mut Vec<CallEdge>,
 ) {
     let arena = &rctx.base.module.arena;
+    if arena.ghost_stmts.contains(&stmt_id) {
+        return;
+    }
     match arena.stmt(stmt_id) {
         Stmt::Parallel(branches) => {
             for &s in branches {
@@ -3891,6 +3925,7 @@ fn collect_stmt_effects_p29d(
                 collect_stmt_effects_p29d(s, rctx, param_region, cursor_region, effects, calls);
             }
         }
+        Stmt::GhostBlock(_) => {}
     }
 }
 

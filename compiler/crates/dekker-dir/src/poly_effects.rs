@@ -525,6 +525,9 @@ fn expand_declared_for_coverage(
         if let Some(&r_idx) = region_index.get(&d.region) {
             if let Some(reg) = regions.get(r_idx) {
                 if let Some(col) = reg.columns.iter().find(|c| c.name == d.column) {
+                    if col.is_ghost {
+                        continue;
+                    }
                     if let Some(fg) = &col.fuse_group {
                         expanded.insert(DeclaredEffect {
                             region: d.region.clone(),
@@ -569,6 +572,9 @@ fn expand_column_effect(
         if let Some(&r_idx) = region_index.get(&region) {
             if let Some(reg) = regions.get(r_idx) {
                 if let Some(col) = reg.columns.iter().find(|c| c.name == column) {
+                    if col.is_ghost {
+                        return;
+                    }
                     if let Some(fg) = &col.fuse_group {
                         out.insert(ColumnEffect {
                             region: region.clone(),
@@ -1034,6 +1040,9 @@ impl<'a> PolyScanState<'a> {
 
     fn scan_stmt(&mut self, sid: StmtId) {
         let arena = &self.ctx.module.arena;
+        if arena.ghost_stmts.contains(&sid) {
+            return;
+        }
         match arena.stmt(sid) {
             Stmt::Parallel(branches) => {
                 for &b in branches {
@@ -1175,6 +1184,7 @@ impl<'a> PolyScanState<'a> {
                 self.scan_stmts(body);
                 self.env = saved;
             }
+            Stmt::GhostBlock(_) => {}
         }
     }
 
@@ -1750,6 +1760,7 @@ fn check_poly_parallel_stmts(
             Stmt::VarDecl { .. }
             | Stmt::Assign { .. }
             | Stmt::ExprStmt(_)
+            | Stmt::GhostBlock(_)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Return(_) => {}
@@ -1776,6 +1787,9 @@ impl<'a> InReceiverChecker<'a> {
 
     fn check_stmt(&mut self, sid: StmtId) {
         let arena = &self.ctx.module.arena;
+        if arena.ghost_stmts.contains(&sid) {
+            return;
+        }
         match arena.stmt(sid) {
             Stmt::Parallel(branches) => {
                 for &b in branches {
@@ -1949,6 +1963,7 @@ impl<'a> InReceiverChecker<'a> {
                 self.env = saved_env;
                 self.in_vars = saved_in;
             }
+            Stmt::GhostBlock(_) => {}
         }
     }
 
@@ -2302,6 +2317,9 @@ fn collect_methods_called_on_var(
     out: &mut BTreeSet<String>,
 ) {
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::Parallel(branches) => {
                 collect_methods_called_on_var(branches, var_name, arena, out);
@@ -2385,7 +2403,7 @@ fn collect_methods_called_on_var(
                 collect_methods_in_expr(*region_expr, var_name, arena, out);
                 collect_methods_called_on_var(body, var_name, arena, out);
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
 }
@@ -2725,6 +2743,9 @@ pub fn validate_declared_and_poly_effects(
     // (or fail-closed conservative `Write("*")` for unimplemented `implement` methods with no contract).
     for dfn in functions.iter_mut() {
         let func = &module.functions[dfn.ast_index];
+        if func.is_ghost {
+            continue;
+        }
         if matches!(func.body, FnBody::Todo) && !func.effects.is_empty() {
             let scope = build_effect_scope(
                 &func.params,
@@ -2798,6 +2819,9 @@ pub fn validate_declared_and_poly_effects(
         let func = &module.functions[dfn.ast_index];
         let env = build_receiver_env(&func.params, &func.where_preds, None, &ctx);
         fn_poly_envs.push(env.clone());
+        if func.is_ghost {
+            continue;
+        }
         if let FnBody::Block(stmts) = &func.body {
             let mut scan = PolyScanState {
                 ctx: &ctx,
@@ -2920,7 +2944,7 @@ pub fn validate_declared_and_poly_effects(
     // and `interface` method signatures (`InterfaceMethodSig.effects`) (`DK-E504`).
     for dfn in functions.iter() {
         let func = &module.functions[dfn.ast_index];
-        if func.effects.is_empty() || !matches!(func.body, FnBody::Block(_)) {
+        if func.is_ghost || func.effects.is_empty() || !matches!(func.body, FnBody::Block(_)) {
             continue;
         }
         let scope = build_effect_scope(
@@ -3264,6 +3288,9 @@ pub fn validate_declared_and_poly_effects(
     // whose declared contract contains `writes(...)` or `mutates_layout(...)` (`DK-E306`).
     for (f_idx, dfn) in functions.iter().enumerate() {
         let func = &module.functions[dfn.ast_index];
+        if func.is_ghost {
+            continue;
+        }
         if let FnBody::Block(stmts) = &func.body {
             let in_vars: BTreeSet<String> = func
                 .params
@@ -3308,6 +3335,9 @@ pub fn validate_declared_and_poly_effects(
     // to `lib.rs` Pass 3's concrete/schema-only baseline check.
     for (f_idx, dfn) in functions.iter().enumerate() {
         let func = &module.functions[dfn.ast_index];
+        if func.is_ghost {
+            continue;
+        }
         if let FnBody::Block(stmts) = &func.body {
             let mut baseline_param_region = BTreeMap::new();
             let mut in_params = BTreeSet::new();
@@ -3948,6 +3978,7 @@ void PolyOpaqueRace<T>(T a) where T : OpaqueApi {
                 is_seal_logic: false,
                 is_todo: false,
                 is_diff_fn: false,
+                is_ghost: false,
                 capabilities: BTreeSet::new(),
                 inferred_effects: BTreeSet::new(),
                 stream_write_cols: BTreeMap::new(),
@@ -4083,6 +4114,7 @@ void ParallelFindRace<T>(T a) where T : Syncable {
                 is_seal_logic: false,
                 is_todo: false,
                 is_diff_fn: false,
+                is_ghost: false,
                 capabilities: BTreeSet::new(),
                 inferred_effects: BTreeSet::new(),
                 stream_write_cols: BTreeMap::new(),

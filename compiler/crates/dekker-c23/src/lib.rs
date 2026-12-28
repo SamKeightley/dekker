@@ -24,8 +24,8 @@ use dekker_dir::refinement::unwrap_alias_type_ref;
 use dekker_dir::{DirColumn, DirFn, DirModule, DirPipeline, DirRegion, StackPromotionKind};
 use dekker_front::ast::{
     AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
-    LambdaParam, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm,
-    SwitchPattern, TypeRef, UnaryOp,
+    LambdaParam, MigrateClause, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl,
+    SwitchExprArm, SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::json_escape;
 
@@ -251,14 +251,25 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
 
     // 5. Build function return-type lookup table for `?` and `is ok/err` lowering
     let mut fn_ret_types: BTreeMap<String, &TypeRef> = BTreeMap::new();
-    for f in module.functions.iter().chain(module.lattices.iter()) {
+    for f in module
+        .functions
+        .iter()
+        .filter(|f| !f.is_ghost)
+        .chain(module.lattices.iter())
+    {
         fn_ret_types.insert(f.name.clone(), &f.ret_ty);
     }
 
     // 5a. Emit forward C prototypes for mutual recursion and cross-module call freedom
     for dfn in &dir.functions {
+        if dfn.is_ghost {
+            continue;
+        }
         let f = &module.functions[dfn.ast_index];
-        if matches!(f.body, FnBody::Todo) || (f.name == "Main" && f.type_params.is_empty()) {
+        if f.is_ghost
+            || matches!(f.body, FnBody::Todo)
+            || (f.name == "Main" && f.type_params.is_empty())
+        {
             continue;
         }
         let ret_c = c_return_type(&f.ret_ty, module);
@@ -333,7 +344,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     let mut par_next_id = 0u32;
     for imp in &module.implements {
         for method in &imp.methods {
-            if matches!(method.body, FnBody::Todo) {
+            if method.is_ghost || matches!(method.body, FnBody::Todo) {
                 continue;
             }
             emit_implement_method(
@@ -355,7 +366,13 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     // 6. Emit non-Main functions (monomorphizing generic `where P : has Schema`)
     let mut main_fn: Option<(&FnDecl, usize)> = None;
     for (dir_fn_idx, dfn) in dir.functions.iter().enumerate() {
+        if dfn.is_ghost {
+            continue;
+        }
         let f = &module.functions[dfn.ast_index];
+        if f.is_ghost {
+            continue;
+        }
         if matches!(f.body, FnBody::Todo) {
             let _ = writeln!(
                 out,
@@ -650,7 +667,7 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
 
     for imp in &module.implements {
         for method in &imp.methods {
-            if matches!(method.body, FnBody::Todo) {
+            if method.is_ghost || matches!(method.body, FnBody::Todo) {
                 continue;
             }
             let ret_c = c_return_type(&method.ret_ty, module);
@@ -674,8 +691,14 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     }
 
     for dfn in &dir.functions {
+        if dfn.is_ghost {
+            continue;
+        }
         let f = &module.functions[dfn.ast_index];
-        if matches!(f.body, FnBody::Todo) || (f.name == "Main" && f.type_params.is_empty()) {
+        if f.is_ghost
+            || matches!(f.body, FnBody::Todo)
+            || (f.name == "Main" && f.type_params.is_empty())
+        {
             continue;
         }
         let ret_c = c_return_type(&f.ret_ty, module);
@@ -1903,12 +1926,263 @@ fn consider_span_ty(ty: &TypeRef, module: &Module, out: &mut BTreeSet<(String, S
     }
 }
 
-fn collect_span_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, String)> {
-    let mut out: BTreeSet<(String, String)> = BTreeSet::new();
-    for ty in dir.expr_types.values() {
-        consider_span_ty(ty, module, &mut out);
+/// Statement and expression IDs reachable from runtime (non-ghost, non-contract) AST roots.
+struct RuntimeReachableAst {
+    stmts: BTreeSet<StmtId>,
+    exprs: BTreeSet<ExprId>,
+}
+
+fn collect_runtime_reachable_expr(
+    expr_id: ExprId,
+    arena: &AstArena,
+    out: &mut RuntimeReachableAst,
+) {
+    if !out.exprs.insert(expr_id) {
+        return;
+    }
+    match arena.expr(expr_id) {
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::Ident(_)
+        | Expr::GenericInst { .. }
+        | Expr::OutVar(_)
+        | Expr::OkVal(None) => {}
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(sub) = part {
+                    collect_runtime_reachable_expr(*sub, arena, out);
+                }
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::Ref(base)
+        | Expr::Move(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        }
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base) => collect_runtime_reachable_expr(*base, arena, out),
+        Expr::BitIndex { base, bit } => {
+            collect_runtime_reachable_expr(*base, arena, out);
+            collect_runtime_reachable_expr(*bit, arena, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_runtime_reachable_expr(*base, arena, out);
+            collect_runtime_reachable_expr(*hi, arena, out);
+            collect_runtime_reachable_expr(*lo, arena, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_runtime_reachable_expr(*lhs, arena, out);
+            collect_runtime_reachable_expr(*rhs, arena, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_runtime_reachable_expr(*callee, arena, out);
+            for &arg in args {
+                collect_runtime_reachable_expr(arg, arena, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, val) in fields {
+                collect_runtime_reachable_expr(val, arena, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_runtime_reachable_expr(*scrutinee, arena, out);
+            for arm in arms {
+                if let SwitchPattern::Expr(pat) = arm.pattern {
+                    collect_runtime_reachable_expr(pat, arena, out);
+                }
+                collect_runtime_reachable_expr(arm.value, arena, out);
+            }
+        }
+        Expr::Query { source, stages } => {
+            collect_runtime_reachable_expr(*source, arena, out);
+            for stage in stages {
+                if let Some(rhs) = stage.rhs_region {
+                    collect_runtime_reachable_expr(rhs, arena, out);
+                }
+                collect_runtime_reachable_expr(stage.lambda_body, arena, out);
+            }
+        }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(sub) => collect_runtime_reachable_expr(*sub, arena, out),
+            LambdaBody::Block(stmts) => collect_runtime_reachable_stmts(stmts, arena, out),
+        },
+    }
+}
+
+fn collect_runtime_reachable_stmts(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    out: &mut RuntimeReachableAst,
+) {
+    for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) || matches!(arena.stmt(sid), Stmt::GhostBlock(_)) {
+            continue;
+        }
+        if !out.stmts.insert(sid) {
+            continue;
+        }
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } | Stmt::ExprStmt(init) | Stmt::Return(Some(init)) => {
+                collect_runtime_reachable_expr(*init, arena, out);
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_runtime_reachable_expr(*target, arena, out);
+                collect_runtime_reachable_expr(*value, arena, out);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_runtime_reachable_expr(*cond, arena, out);
+                collect_runtime_reachable_stmts(then_body, arena, out);
+                collect_runtime_reachable_stmts(else_body, arena, out);
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_runtime_reachable_expr(*init, arena, out);
+                collect_runtime_reachable_stmts(body, arena, out);
+                collect_runtime_reachable_stmts(else_body, arena, out);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_runtime_reachable_expr(*scrutinee, arena, out);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pat) = arm.pattern {
+                        collect_runtime_reachable_expr(pat, arena, out);
+                    }
+                    collect_runtime_reachable_stmts(&arm.body, arena, out);
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_runtime_reachable_expr(*cond, arena, out);
+                collect_runtime_reachable_stmts(body, arena, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    collect_runtime_reachable_stmts(&[*i], arena, out);
+                }
+                if let Some(c) = cond {
+                    collect_runtime_reachable_expr(*c, arena, out);
+                }
+                if let Some(s) = step {
+                    collect_runtime_reachable_stmts(&[*s], arena, out);
+                }
+                collect_runtime_reachable_stmts(body, arena, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_runtime_reachable_expr(*start, arena, out);
+                collect_runtime_reachable_expr(*end, arena, out);
+                collect_runtime_reachable_stmts(body, arena, out);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                collect_runtime_reachable_stmts(body, arena, out);
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            }
+            | Stmt::Snapshot { region_expr, body } => {
+                collect_runtime_reachable_expr(*region_expr, arena, out);
+                collect_runtime_reachable_stmts(body, arena, out);
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::GhostBlock(_) => {}
+        }
+    }
+}
+
+fn collect_runtime_reachable_ast(module: &Module, dir: &DirModule) -> RuntimeReachableAst {
+    let mut out = RuntimeReachableAst {
+        stmts: BTreeSet::new(),
+        exprs: BTreeSet::new(),
+    };
+    let arena = &module.arena;
+    for c in &module.consts {
+        collect_runtime_reachable_expr(c.init, arena, &mut out);
+    }
+    for reg in &dir.regions {
+        for col in &reg.columns {
+            if col.is_ghost {
+                continue;
+            }
+            if let Some(derived) = col.derived_expr {
+                collect_runtime_reachable_expr(derived, arena, &mut out);
+            }
+        }
     }
     for f in &module.functions {
+        if f.is_ghost {
+            continue;
+        }
+        if let FnBody::Block(stmts) = &f.body {
+            collect_runtime_reachable_stmts(stmts, arena, &mut out);
+        }
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            if m.is_ghost {
+                continue;
+            }
+            if let FnBody::Block(stmts) = &m.body {
+                collect_runtime_reachable_stmts(stmts, arena, &mut out);
+            }
+        }
+    }
+    for lat in &module.lattices {
+        if let FnBody::Block(stmts) = &lat.body {
+            collect_runtime_reachable_stmts(stmts, arena, &mut out);
+        }
+    }
+    for pipe in &module.pipelines {
+        collect_runtime_reachable_stmts(&pipe.steps, arena, &mut out);
+    }
+    for mig in &module.migrations {
+        for clause in &mig.clauses {
+            match clause {
+                MigrateClause::Add { expr, .. } | MigrateClause::Transform { expr, .. } => {
+                    collect_runtime_reachable_expr(*expr, arena, &mut out);
+                }
+                MigrateClause::Keep { .. }
+                | MigrateClause::Rename { .. }
+                | MigrateClause::Drop { .. } => {}
+            }
+        }
+    }
+    out
+}
+
+fn collect_span_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, String)> {
+    let mut out: BTreeSet<(String, String)> = BTreeSet::new();
+    let reachable = collect_runtime_reachable_ast(module, dir);
+    for (&eid, ty) in &dir.expr_types {
+        if reachable.exprs.contains(&eid) {
+            consider_span_ty(ty, module, &mut out);
+        }
+    }
+    for f in &module.functions {
+        if f.is_ghost {
+            continue;
+        }
         consider_span_ty(&f.ret_ty, module, &mut out);
         for p in &f.params {
             consider_span_ty(&p.ty, module, &mut out);
@@ -1916,6 +2190,9 @@ fn collect_span_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, Str
     }
     for imp in &module.implements {
         for m in &imp.methods {
+            if m.is_ghost {
+                continue;
+            }
             consider_span_ty(&m.ret_ty, module, &mut out);
             for p in &m.params {
                 consider_span_ty(&p.ty, module, &mut out);
@@ -1927,13 +2204,13 @@ fn collect_span_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, Str
             consider_span_ty(&p.ty, module, &mut out);
         }
     }
-    for stmt in &module.arena.stmts {
-        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+    for &sid in &reachable.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = module.arena.stmt(sid) {
             consider_span_ty(ty, module, &mut out);
         }
     }
-    for expr in &module.arena.exprs {
-        match expr {
+    for &eid in &reachable.exprs {
+        match module.arena.expr(eid) {
             Expr::Lambda { params, .. } => {
                 for p in params {
                     if let Some(ty) = &p.ty {
@@ -2245,10 +2522,16 @@ fn collect_fn_types_from_ty(ty: &TypeRef, out: &mut BTreeMap<(usize, String), Ty
 
 fn emit_fn_typedefs(module: &Module, dir: &DirModule, out: &mut String) {
     let mut fn_types: BTreeMap<(usize, String), TypeRef> = BTreeMap::new();
-    for ty in dir.expr_types.values() {
-        collect_fn_types_from_ty(ty, &mut fn_types);
+    let reachable = collect_runtime_reachable_ast(module, dir);
+    for (&eid, ty) in &dir.expr_types {
+        if reachable.exprs.contains(&eid) {
+            collect_fn_types_from_ty(ty, &mut fn_types);
+        }
     }
     for f in &module.functions {
+        if f.is_ghost {
+            continue;
+        }
         collect_fn_types_from_ty(&f.ret_ty, &mut fn_types);
         for p in &f.params {
             collect_fn_types_from_ty(&p.ty, &mut fn_types);
@@ -2256,6 +2539,9 @@ fn emit_fn_typedefs(module: &Module, dir: &DirModule, out: &mut String) {
     }
     for imp in &module.implements {
         for m in &imp.methods {
+            if m.is_ghost {
+                continue;
+            }
             collect_fn_types_from_ty(&m.ret_ty, &mut fn_types);
             for p in &m.params {
                 collect_fn_types_from_ty(&p.ty, &mut fn_types);
@@ -2267,13 +2553,13 @@ fn emit_fn_typedefs(module: &Module, dir: &DirModule, out: &mut String) {
             collect_fn_types_from_ty(&param.ty, &mut fn_types);
         }
     }
-    for stmt in &module.arena.stmts {
-        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+    for &sid in &reachable.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = module.arena.stmt(sid) {
             collect_fn_types_from_ty(ty, &mut fn_types);
         }
     }
-    for expr in &module.arena.exprs {
-        if let Expr::Lambda { params, .. } = expr {
+    for &eid in &reachable.exprs {
+        if let Expr::Lambda { params, .. } = module.arena.expr(eid) {
             for p in params {
                 if let Some(ty) = &p.ty {
                     collect_fn_types_from_ty(ty, &mut fn_types);
@@ -2321,19 +2607,39 @@ fn const_value_c(value: ConstValue, ty: Option<&TypeRef>, module: &Module) -> St
 
 fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    for expr in &module.arena.exprs {
-        if let Expr::NumericConversion { method, target, .. } = expr {
-            if module.arena.text.resolve(*method) == "TryTo" {
-                names.insert(module.arena.text.resolve(*target).to_string());
+    let reachable = collect_runtime_reachable_ast(module, dir);
+    let synthetic_arena_only = module.functions.is_empty()
+        && module.implements.is_empty()
+        && module.lattices.is_empty()
+        && module.pipelines.is_empty()
+        && module.regions.is_empty()
+        && module.consts.is_empty()
+        && module.migrations.is_empty();
+    if synthetic_arena_only {
+        for expr in &module.arena.exprs {
+            if let Expr::NumericConversion { method, target, .. } = expr {
+                if module.arena.text.resolve(*method) == "TryTo" {
+                    names.insert(module.arena.text.resolve(*target).to_string());
+                }
+            }
+        }
+    } else {
+        for &eid in &reachable.exprs {
+            if let Expr::NumericConversion { method, target, .. } = module.arena.expr(eid) {
+                if module.arena.text.resolve(*method) == "TryTo" {
+                    names.insert(module.arena.text.resolve(*target).to_string());
+                }
             }
         }
     }
-    for ty in dir.expr_types.values() {
-        consider_optional_ty(
-            &unwrap_alias_type_ref(ty, &dir.type_aliases),
-            module,
-            &mut names,
-        );
+    for (&eid, ty) in &dir.expr_types {
+        if reachable.exprs.contains(&eid) {
+            consider_optional_ty(
+                &unwrap_alias_type_ref(ty, &dir.type_aliases),
+                module,
+                &mut names,
+            );
+        }
     }
     for st in &module.structs {
         for f in &st.fields {
@@ -2346,6 +2652,9 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
     }
     for reg in &dir.regions {
         for col in &reg.columns {
+            if col.is_ghost {
+                continue;
+            }
             consider_optional_ty(
                 &unwrap_alias_type_ref(&col.ty, &dir.type_aliases),
                 module,
@@ -2354,6 +2663,9 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
         }
     }
     for f in &module.functions {
+        if f.is_ghost {
+            continue;
+        }
         consider_optional_ty(
             &unwrap_alias_type_ref(&f.ret_ty, &dir.type_aliases),
             module,
@@ -2372,6 +2684,9 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
     }
     for imp in &module.implements {
         for m in &imp.methods {
+            if m.is_ghost {
+                continue;
+            }
             consider_optional_ty(
                 &unwrap_alias_type_ref(&m.ret_ty, &dir.type_aliases),
                 module,
@@ -2389,8 +2704,8 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
             }
         }
     }
-    for stmt in &module.arena.stmts {
-        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+    for &sid in &reachable.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = module.arena.stmt(sid) {
             consider_optional_ty(
                 &unwrap_alias_type_ref(ty, &dir.type_aliases),
                 module,
@@ -2406,6 +2721,7 @@ fn collect_optional_names(module: &Module, dir: &DirModule) -> BTreeSet<String> 
 
 fn collect_result_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, String)> {
     let mut result_types = BTreeSet::new();
+    let reachable = collect_runtime_reachable_ast(module, dir);
     fn consider(ty: &TypeRef, module: &Module, result_types: &mut BTreeSet<(String, String)>) {
         let ty = resolve_c23_alias_type_ref(ty, module);
         if let Some(err_ty) = &ty.error_ty {
@@ -2420,10 +2736,15 @@ fn collect_result_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, S
             }
         }
     }
-    for ty in dir.expr_types.values() {
-        consider(ty, module, &mut result_types);
+    for (&eid, ty) in &dir.expr_types {
+        if reachable.exprs.contains(&eid) {
+            consider(ty, module, &mut result_types);
+        }
     }
     for f in &module.functions {
+        if f.is_ghost {
+            continue;
+        }
         consider(&f.ret_ty, module, &mut result_types);
         for p in &f.params {
             consider(&p.ty, module, &mut result_types);
@@ -2431,14 +2752,17 @@ fn collect_result_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, S
     }
     for imp in &module.implements {
         for m in &imp.methods {
+            if m.is_ghost {
+                continue;
+            }
             consider(&m.ret_ty, module, &mut result_types);
             for p in &m.params {
                 consider(&p.ty, module, &mut result_types);
             }
         }
     }
-    for stmt in &module.arena.stmts {
-        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+    for &sid in &reachable.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = module.arena.stmt(sid) {
             consider(ty, module, &mut result_types);
         }
     }
@@ -2468,7 +2792,11 @@ fn consider_optional_ty(ty: &TypeRef, module: &Module, names: &mut BTreeSet<Stri
 
 fn collect_optional_names_stmts(stmts: &[StmtId], module: &Module, names: &mut BTreeSet<String>) {
     for &sid in stmts {
+        if module.arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match module.arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { ty: Some(ty), .. } => {
                 let ty = resolve_c23_alias_type_ref(ty, module);
                 if ty.optional && !is_id_optional(&ty) {
@@ -3297,7 +3625,7 @@ fn emit_region_defs(
     }
 
     // Emit zero-overhead static inline per-column accessors for stored columns
-    for col in plane.columns.iter().filter(|c| c.derived_expr.is_none()) {
+    for col in plane.columns.iter().filter(|c| !c.is_virtual()) {
         if plane.is_append_delta {
             relational_emit::emit_append_delta_col_helpers(plane, col, module, out);
             continue;
@@ -3960,7 +4288,11 @@ fn collect_reassigned_vars(
     out: &mut BTreeSet<String>,
 ) {
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { init, .. } => {
                 collect_reassigned_vars_expr(*init, arena, dir, out);
             }
@@ -4046,41 +4378,53 @@ fn collect_reassigned_vars(
 }
 
 fn stmt_body_exits(stmts: &[StmtId], arena: &AstArena, dir: &DirModule) -> bool {
-    stmts.last().is_some_and(|&sid| match arena.stmt(sid) {
-        Stmt::Return(_) => true,
-        Stmt::If {
-            then_body,
-            else_body,
-            ..
-        } if arena.comptime_if_stmts.contains(&sid) => {
-            let active = dir.comptime_branches.get(&sid).copied().unwrap_or(false);
-            if active {
-                stmt_body_exits(then_body, arena, dir)
-            } else {
-                stmt_body_exits(else_body, arena, dir)
+    stmts
+        .iter()
+        .rev()
+        .find(|&&sid| {
+            !arena.ghost_stmts.contains(&sid) && !matches!(arena.stmt(sid), Stmt::GhostBlock(_))
+        })
+        .is_some_and(|&sid| match arena.stmt(sid) {
+            Stmt::Return(_) => true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } if arena.comptime_if_stmts.contains(&sid) => {
+                let active = dir.comptime_branches.get(&sid).copied().unwrap_or(false);
+                if active {
+                    stmt_body_exits(then_body, arena, dir)
+                } else {
+                    stmt_body_exits(else_body, arena, dir)
+                }
             }
-        }
-        _ => false,
-    })
+            _ => false,
+        })
 }
 
 fn stmt_body_terminates(stmts: &[StmtId], arena: &AstArena, dir: &DirModule) -> bool {
-    stmts.last().is_some_and(|&sid| match arena.stmt(sid) {
-        Stmt::Return(_) | Stmt::Break | Stmt::Continue => true,
-        Stmt::If {
-            then_body,
-            else_body,
-            ..
-        } if arena.comptime_if_stmts.contains(&sid) => {
-            let active = dir.comptime_branches.get(&sid).copied().unwrap_or(false);
-            if active {
-                stmt_body_terminates(then_body, arena, dir)
-            } else {
-                stmt_body_terminates(else_body, arena, dir)
+    stmts
+        .iter()
+        .rev()
+        .find(|&&sid| {
+            !arena.ghost_stmts.contains(&sid) && !matches!(arena.stmt(sid), Stmt::GhostBlock(_))
+        })
+        .is_some_and(|&sid| match arena.stmt(sid) {
+            Stmt::Return(_) | Stmt::Break | Stmt::Continue => true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } if arena.comptime_if_stmts.contains(&sid) => {
+                let active = dir.comptime_branches.get(&sid).copied().unwrap_or(false);
+                if active {
+                    stmt_body_terminates(then_body, arena, dir)
+                } else {
+                    stmt_body_terminates(else_body, arena, dir)
+                }
             }
-        }
-        _ => false,
-    })
+            _ => false,
+        })
 }
 
 fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut String) {
@@ -5140,7 +5484,11 @@ fn collect_free_vars_stmts(
 ) {
     let mut bound = initial_bound.clone();
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { name, init, .. } => {
                 collect_free_vars_expr(*init, arena, &bound, free);
                 collect_out_vars_expr(*init, arena, &mut bound);
@@ -5841,7 +6189,11 @@ fn expr_parallel_foreach_safe(expr_id: ExprId, arena: &AstArena) -> bool {
 }
 
 fn stmt_parallel_foreach_safe(stmt_id: StmtId, arena: &AstArena, cursor_var: &str) -> bool {
+    if arena.ghost_stmts.contains(&stmt_id) {
+        return true;
+    }
     match arena.stmt(stmt_id) {
+        Stmt::GhostBlock(_) => true,
         Stmt::VarDecl {
             is_using: false,
             init,
@@ -5997,8 +6349,11 @@ fn estimate_expr_work_weight(expr_id: ExprId, arena: &AstArena) -> u32 {
 }
 
 fn estimate_stmt_work_weight(stmt_id: StmtId, arena: &AstArena) -> u32 {
+    if arena.ghost_stmts.contains(&stmt_id) {
+        return 0;
+    }
     match arena.stmt(stmt_id) {
-        Stmt::Break | Stmt::Continue | Stmt::Return(None) => 0,
+        Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::GhostBlock(_) => 0,
         Stmt::VarDecl { init: expr, .. } | Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
             estimate_expr_work_weight(*expr, arena)
         }
@@ -6512,6 +6867,11 @@ fn try_emit_region_reassign(
 }
 
 fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut String) {
+    if ctx.module.arena.ghost_stmts.contains(&stmt_id)
+        || matches!(ctx.module.arena.stmt(stmt_id), Stmt::GhostBlock(_))
+    {
+        return;
+    }
     let stmt_line = ctx.module.arena.stmt_span(stmt_id).line;
     ctx.maybe_emit_line_directive(stmt_line, out);
     if autodiff_einsum_emit::try_emit_stmt(stmt_id, ctx, indent, out) {
@@ -8129,6 +8489,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
         Stmt::Snapshot { region_expr, body } => {
             relational_emit::emit_snapshot_stmt(stmt_id, region_expr, &body, ctx, indent, out);
         }
+        Stmt::GhostBlock(_) => {}
         Stmt::Return(None) => {
             ctx.emit_cleanup(indent, out);
             let _ = writeln!(out, "{}return;", indent);
@@ -8815,7 +9176,11 @@ fn collect_mutated_root_vars(
 ) {
     let mut local_bound = bound.clone();
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { name, init, .. } => {
                 collect_mutated_root_vars_expr(*init, arena, &local_bound, out);
                 local_bound.insert(arena.text.resolve(*name).to_string());
@@ -10928,7 +11293,11 @@ fn collect_referenced_cols_stmts(
     out_cols: &mut BTreeSet<String>,
 ) {
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { init, .. } => {
                 collect_referenced_cols_expr(*init, arena, cursor_var, out_cols);
             }
@@ -13006,6 +13375,7 @@ fn emit_binary_expr(
         BinaryOp::Ge => emit_plain_binop(&l, ">=", &r),
         BinaryOp::And => emit_plain_binop(&l, "&&", &r),
         BinaryOp::Or => emit_plain_binop(&l, "||", &r),
+        BinaryOp::Implies => format!("((!({})) || ({}))", l, r),
         BinaryOp::BitAnd => emit_plain_binop(&l, "&", &r),
         BinaryOp::BitOr => emit_plain_binop(&l, "|", &r),
         BinaryOp::BitXor => emit_plain_binop(&l, "^", &r),
@@ -13366,7 +13736,8 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             | BinaryOp::Gt
             | BinaryOp::Ge
             | BinaryOp::And
-            | BinaryOp::Or => "bool".to_string(),
+            | BinaryOp::Or
+            | BinaryOp::Implies => "bool".to_string(),
             BinaryOp::Coalesce => {
                 let lty = infer_expr_c_type(*lhs, ctx);
                 if let Some(inner) = lty.strip_prefix("DkOpt_") {
@@ -18846,5 +19217,270 @@ i32 Main() {
         );
 
         assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p3_1_ghost_erasure_zero_c_footprint_and_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Verify.P31GhostErasure;
+
+region Ledger[32] {
+    u64 Balance;
+    ghost u64 AuditShadow;
+}
+
+ghost u64 GhostSpecHelper(u64 x) {
+    return x + 1;
+}
+
+u64 SumRange(u64 n)
+    requires(n <= 100)
+    ensures(result >= n)
+{
+    u64 i = 0;
+    u64 acc = 0;
+    ghost u64 ghostCounter = 0;
+    while (i < n)
+        invariant(i <= n)
+        invariant(ghostCounter == i)
+        decreases(n - i)
+    {
+        i += 1;
+        acc += i;
+        ghost {
+            ghostCounter = GhostSpecHelper(ghostCounter);
+        }
+    }
+    return acc;
+}
+
+i32 Main() {
+    u64 total = SumRange(5);
+    Assert(total == 15);
+    using var ledger = Ledger.Init();
+    var h = ledger.SpawnDefault();
+    ledger[h].Balance = 77;
+    ghost {
+        ledger[h].AuditShadow = GhostSpecHelper(76);
+    }
+    Assert(ledger[h].Balance == 77);
+    return 0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p3_1_ghost_erasure.dk")
+        );
+
+        let c23 = emit_c23(&module, &dir);
+        let hdr = emit_c_header(&module, &dir, "P31_GHOST_ERASURE_H");
+
+        for (label, emitted) in [("c23", &c23), ("header", &hdr)] {
+            for forbidden in [
+                "GhostSpecHelper",
+                "AuditShadow",
+                "AUDITSHADOW",
+                "AUDIT_SHADOW",
+                "ghostCounter",
+            ] {
+                assert!(
+                    !emitted.contains(forbidden),
+                    "ghost symbol `{forbidden}` leaked into emitted {label}:\n{emitted}"
+                );
+            }
+            assert!(
+                emitted.contains("DK_LEDGER_NCOLS = 1"),
+                "ghost column must consume zero physical column slots in {label}:\n{emitted}"
+            );
+        }
+
+        assert_compiles_and_runs_strict_c11(&c23, "p3_1_ghost_erasure");
+    }
+
+    #[test]
+    fn p3_1_ghost_erasure_regression_sum_migrate_impl_typedefs_and_trailing_block() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Verify.P31GhostRegression;
+
+enum GhostErr : u8 {
+    Failed = 1
+}
+
+struct GhostNote {
+    u32 Code;
+}
+
+interface TouchApi {
+    u64 Touch();
+}
+
+region Ledgers[128] {
+    u64 Balance;
+    ghost u64 GhostBonus;
+}
+
+[Persistent]
+region OldMig[16] {
+    u64 Balance;
+    ghost u64 GhostSeal;
+}
+
+[Persistent]
+region NewMig[16] {
+    u64 Balance;
+}
+
+migrate region OldMig -> NewMig {
+    keep Balance;
+    requires(Balance > 0);
+    requires(GhostSeal == 0);
+    requires(GhostMigCheck(Balance) > 0);
+}
+
+implement TouchApi for Ledgers {
+    u64 Touch() {
+        return self.Sum(Balance);
+    }
+
+    ghost u64 GhostImplMethod() {
+        return 2;
+    }
+}
+
+ghost u64 GhostMigCheck(u64 x) {
+    return x + 1;
+}
+
+ghost u64 SumGhostOnly(in Ledgers l) {
+    return l.Sum(GhostBonus);
+}
+
+ghost GhostNote? GhostOptHelper() {
+    return none;
+}
+
+ghost u32 ! GhostErr GhostResHelper() {
+    return err GhostErr.Failed;
+}
+
+ghost void GhostSpanAndFnHelper(ReadOnlySpan<u16> s, fn(u16) -> u16 cb) {
+    return;
+}
+
+u64 SumRealAndInspectGhost(in Ledgers l) {
+    ghost {
+        u64 ghostTotal = l.Sum(GhostBonus);
+        GhostNote? ghostLocalOpt = none;
+        u32 ! GhostErr ghostLocalRes = err GhostErr.Failed;
+    }
+    return l.Sum(Balance);
+}
+
+u64 ReturnWithTrailingGhost() {
+    if (true) {
+        using var tmp = Ledgers.Init();
+        var h = tmp.SpawnDefault();
+        tmp[h].Balance = 9;
+        u64 val = tmp[h].Balance;
+        return val;
+        ghost {
+            u64 trailingGhost = val;
+        }
+    }
+    return 0;
+}
+
+i32 Main() {
+    using var ledgers = Ledgers.Init();
+    var h = ledgers.SpawnDefault();
+    ledgers[h].Balance = 33;
+    Assert(SumRealAndInspectGhost(ledgers) == 33);
+    Assert(ReturnWithTrailingGhost() == 9);
+    return 0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p3_1_ghost_regression.dk")
+        );
+
+        let c23 = emit_c23(&module, &dir);
+        let hdr = emit_c_header(&module, &dir, "P31_GHOST_REGRESSION_H");
+
+        for (label, emitted) in [("c23", &c23), ("header", &hdr)] {
+            for forbidden in [
+                "GhostBonus",
+                "GHOSTBONUS",
+                "dk_Ledgers_sum_GhostBonus",
+                "GhostSeal",
+                "GHOSTSEAL",
+                "GhostMigCheck",
+                "GhostImplMethod",
+                "SumGhostOnly",
+                "GhostOptHelper",
+                "GhostResHelper",
+                "GhostSpanAndFnHelper",
+                "DkOpt_GhostNote",
+                "DkRes_u32_GhostErr",
+                "DkSpan_u16",
+                "DkROSpan_u16",
+                "DkFn_",
+                "trailingGhost",
+            ] {
+                assert!(
+                    !emitted.contains(forbidden),
+                    "ghost symbol or typedef `{forbidden}` leaked into {label}:\n{emitted}"
+                );
+            }
+        }
+
+        // B-C1: runtime Sum helper for physical Balance is emitted cleanly.
+        assert!(
+            c23.contains("dk_Ledgers_sum_Balance"),
+            "expected physical Balance sum helper:\n{c23}"
+        );
+        // B-C2: runtime migration requires(Balance > 0) stays, ghost requires clauses are omitted.
+        let mig_body = c23
+            .split("dk_migrate_OldMig_to_NewMig(")
+            .nth(1)
+            .expect("expected migration fn")
+            .split("\n}\n")
+            .next()
+            .expect("expected migration fn end");
+        assert_eq!(
+            mig_body.matches("\"migrate requires\"").count(),
+            1,
+            "expected exactly 1 runtime migrate requires assert (non-ghost Balance > 0):\n{mig_body}"
+        );
+        // B-C3: non-ghost implement method is emitted cleanly.
+        assert!(
+            c23.contains("dk_Ledgers_Touch") && hdr.contains("dk_Ledgers_Touch"),
+            "expected non-ghost implement method dk_Ledgers_Touch"
+        );
+        // B-M3: trailing ghost block after `return val;` must not cause duplicate scope cleanup.
+        let ret_fn_body = c23
+            .split("dk_ReturnWithTrailingGhost(void) {")
+            .nth(1)
+            .expect("expected ReturnWithTrailingGhost")
+            .split("\n}\n")
+            .next()
+            .expect("expected ReturnWithTrailingGhost end");
+        assert_eq!(
+            ret_fn_body.matches("dk_region_free(&tmp);").count(),
+            1,
+            "expected single cleanup before return, no dead cleanup after trailing ghost block:\n{ret_fn_body}"
+        );
+
+        assert_compiles_and_runs_strict_c11(&c23, "p3_1_ghost_regression");
     }
 }

@@ -40,6 +40,13 @@ pub(crate) struct RefinementEnv {
     pub var_is_bool: BTreeMap<String, bool>,
     /// Declared `fn(...) -> R` type per local/param for indirect call refinement checking.
     pub var_fn_types: BTreeMap<String, TypeRef>,
+    /// Variables treated as unbounded mathematical `Int` (e.g. erased `ghost` integers whose
+    /// arithmetic skips runtime overflow/underflow checks) so finite bit-width bounds never
+    /// create vacuous UNSAT contradictions.
+    pub unbounded_int_vars: BTreeSet<String>,
+    /// Variables whose upper bit-width bound is omitted (e.g. unchecked `+= 1` idioms) while
+    /// preserving their lower bound (`>= 0`).
+    pub unbounded_upper_vars: BTreeSet<String>,
 }
 
 impl RefinementEnv {
@@ -198,42 +205,6 @@ impl RefinementEnv {
         }
     }
 
-    pub fn assume_var_eq_expr(
-        &mut self,
-        var_name: &str,
-        init: ExprId,
-        arena: &AstArena,
-        dir: &DirModule,
-    ) {
-        let empty = BTreeMap::new();
-        let mut vars = BTreeSet::new();
-        let Some(&is_bool) = self.var_is_bool.get(var_name) else {
-            return;
-        };
-        let rhs = if is_bool {
-            lower_bool_expr(
-                init,
-                arena,
-                dir,
-                &empty,
-                &self.var_scalar_types,
-                &self.var_is_bool,
-                &mut vars,
-            )
-        } else {
-            lower_int_expr(init, arena, dir, &empty, &self.var_scalar_types, &mut vars)
-        };
-        if let Some(rhs_smt) = rhs {
-            if !vars.contains(var_name) {
-                vars.insert(var_name.to_string());
-                self.premises.push(RefinementPremise {
-                    smt: format!("(= {} {})", smt_var_name(var_name), rhs_smt),
-                    vars,
-                });
-            }
-        }
-    }
-
     pub fn invalidate_var(&mut self, name: &str) {
         self.premises.retain(|p| !p.vars.contains(name));
     }
@@ -253,6 +224,8 @@ impl RefinementEnv {
         self.var_scalar_types.remove(name);
         self.var_is_bool.remove(name);
         self.var_fn_types.remove(name);
+        self.unbounded_int_vars.remove(name);
+        self.unbounded_upper_vars.remove(name);
     }
 }
 
@@ -449,19 +422,33 @@ pub(crate) fn verify_refinement_predicates(
         }
 
         for v in &all_vars {
+            if env.unbounded_int_vars.contains(v) {
+                continue;
+            }
             if let Some(ty_name) = env.var_scalar_types.get(v) {
                 if let Some((lo, hi)) = integer_range(ty_name) {
                     let sv = smt_var_name(v);
-                    let _ = writeln!(
-                        smt2,
-                        "(assert (and (>= {} {}) (<= {} {}))) ; domain of `{}: {}`",
-                        sv,
-                        smt_integer(lo),
-                        sv,
-                        smt_integer(hi),
-                        sanitize_smt_comment(v),
-                        sanitize_smt_comment(ty_name)
-                    );
+                    if env.unbounded_upper_vars.contains(v) {
+                        let _ = writeln!(
+                            smt2,
+                            "(assert (>= {} {})) ; lower domain of `{}: {}`",
+                            sv,
+                            smt_integer(lo),
+                            sanitize_smt_comment(v),
+                            sanitize_smt_comment(ty_name)
+                        );
+                    } else {
+                        let _ = writeln!(
+                            smt2,
+                            "(assert (and (>= {} {}) (<= {} {}))) ; domain of `{}: {}`",
+                            sv,
+                            smt_integer(lo),
+                            sv,
+                            smt_integer(hi),
+                            sanitize_smt_comment(v),
+                            sanitize_smt_comment(ty_name)
+                        );
+                    }
                 }
             }
         }
@@ -963,13 +950,22 @@ pub(crate) fn emit_unlowerable_refinement(
     }
 }
 
+/// Strictly injective encoding of arbitrary variable/location keys into valid
+/// SMT-LIB2 simple identifiers (`[A-Za-z0-9_]+`).
+///
+/// Encoding: ASCII alphanumeric bytes pass through verbatim, `_` becomes `__`,
+/// and every other byte `b` becomes `_xHH_`. Because the codeword set is
+/// prefix-free, distinct keys never collide (e.g. `r[a].G` vs `r_a__G`).
 pub(crate) fn smt_var_name(name: &str) -> String {
-    let mut out = String::from("v_");
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            out.push(ch);
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push_str("v_");
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() {
+            out.push(b as char);
+        } else if b == b'_' {
+            out.push_str("__");
         } else {
-            out.push('_');
+            let _ = write!(out, "_x{b:02x}_");
         }
     }
     out
@@ -1090,6 +1086,27 @@ pub(crate) fn lower_bool_expr(
                     vars_out,
                 )?;
                 Some(format!("(or {l} {r})"))
+            }
+            BinaryOp::Implies => {
+                let l = lower_bool_expr(
+                    *lhs,
+                    arena,
+                    dir,
+                    subst,
+                    var_scalar_types,
+                    var_is_bool,
+                    vars_out,
+                )?;
+                let r = lower_bool_expr(
+                    *rhs,
+                    arena,
+                    dir,
+                    subst,
+                    var_scalar_types,
+                    var_is_bool,
+                    vars_out,
+                )?;
+                Some(format!("(=> {l} {r})"))
             }
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                 let l = lower_int_expr(*lhs, arena, dir, subst, var_scalar_types, vars_out)?;

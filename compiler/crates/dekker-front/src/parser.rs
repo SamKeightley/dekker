@@ -33,6 +33,7 @@ pub fn parse_module(source: &str, diags: &mut DiagnosticBag) -> Module {
         module: Module::default(),
         section: FileSection::Header,
         depth: 0,
+        in_contract_expr: false,
     };
     parser.parse_file();
     parser.module
@@ -52,6 +53,7 @@ pub fn parse_standalone_expr(
         module: Module::default(),
         section: FileSection::Exec,
         depth: 0,
+        in_contract_expr: false,
     };
     let expr = parser.parse_expr(0)?;
     if !parser.is_eof() {
@@ -85,6 +87,7 @@ pub fn parse_standalone_type(source: &str, span: Span) -> Option<TypeRef> {
         module: Module::default(),
         section: FileSection::Domain,
         depth: 0,
+        in_contract_expr: false,
     };
     let mut ty = parser.parse_type()?;
     if !parser.is_eof() || parser.diags.has_errors() {
@@ -107,6 +110,7 @@ struct Parser<'a> {
     module: Module,
     section: FileSection,
     depth: usize,
+    in_contract_expr: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -1068,7 +1072,9 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let is_ghost = lattice_spec.is_none() && self.eat(&TokenKind::KwGhost);
         let is_derived = lattice_spec.is_none()
+            && !is_ghost
             && matches!(self.peek(), TokenKind::Ident(s) if s == "derived")
             && !matches!(self.peek_at(1), TokenKind::Semi | TokenKind::Eq);
         if is_derived {
@@ -1087,6 +1093,7 @@ impl<'a> Parser<'a> {
         Some(ColumnDecl {
             attrs,
             lattice_spec,
+            is_ghost,
             ty,
             name,
             derived_expr,
@@ -1693,11 +1700,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_fn_decl(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Option<FnDecl> {
-        // Skip optional modifier keywords (ghost / comptime / async)
+        let mut is_ghost = false;
         while matches!(
             self.peek(),
             TokenKind::KwGhost | TokenKind::KwComptime | TokenKind::KwAsync
         ) {
+            if matches!(self.peek(), TokenKind::KwGhost) {
+                is_ghost = true;
+            }
             self.advance();
         }
         let Some(ret_ty) = self.parse_type() else {
@@ -1754,6 +1764,7 @@ impl<'a> Parser<'a> {
         Some(FnDecl {
             attrs,
             is_pub,
+            is_ghost,
             ret_ty,
             name,
             type_params,
@@ -1843,28 +1854,88 @@ impl<'a> Parser<'a> {
         effects
     }
 
-    fn parse_contract_clauses(&mut self) -> Vec<ContractClause> {
+    fn parse_contract_clauses_filtered(&mut self, loop_only: bool) -> Vec<ContractClause> {
         let mut contracts = Vec::new();
         loop {
             let kind = match self.peek() {
-                TokenKind::KwRequires => ContractKind::Requires,
-                TokenKind::KwEnsures => ContractKind::Ensures,
+                TokenKind::KwRequires if !loop_only => ContractKind::Requires,
+                TokenKind::KwEnsures if !loop_only => ContractKind::Ensures,
                 TokenKind::KwInvariant => ContractKind::Invariant,
+                TokenKind::Ident(s)
+                    if s == "decreases" && matches!(self.peek_at(1), TokenKind::LParen) =>
+                {
+                    ContractKind::Decreases
+                }
                 _ => break,
             };
             let span = self.advance().span;
+            let mut expr = None;
+            let mut extra_exprs = Vec::new();
             let mut expr_text = String::new();
             if self.expect(&TokenKind::LParen, "`(` after contract clause") {
-                expr_text = self.collect_tokens_until(&[TokenKind::RParen]);
+                let prev_mode = self.in_contract_expr;
+                self.in_contract_expr = true;
+                let parsed = self.parse_expr(0);
+                if let Some(first_id) = parsed {
+                    expr = Some(first_id);
+                    if kind == ContractKind::Decreases {
+                        while self.eat(&TokenKind::Comma) {
+                            if matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
+                                break;
+                            }
+                            if let Some(next_id) = self.parse_expr(0) {
+                                extra_exprs.push(next_id);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    let mut parts = vec![format_expr_canonical(&self.module.arena, first_id)];
+                    for &extra_id in &extra_exprs {
+                        parts.push(format_expr_canonical(&self.module.arena, extra_id));
+                    }
+                    expr_text = parts.join(", ");
+                }
+                self.in_contract_expr = prev_mode;
+                if !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
+                    let bad_span = self.peek_span();
+                    let bad_tok = self.peek().clone();
+                    self.diags.error(
+                        "DK-E140",
+                        "parse",
+                        format!(
+                            "unexpected trailing token {:?} inside contract clause; expected `)`",
+                            bad_tok
+                        ),
+                        bad_span,
+                    );
+                    let tail = self.collect_tokens_until(&[TokenKind::RParen]);
+                    if expr.is_none() {
+                        expr_text = tail;
+                    } else {
+                        expr = None;
+                        extra_exprs.clear();
+                    }
+                }
                 self.expect(&TokenKind::RParen, "`)` closing contract expression");
             }
             contracts.push(ContractClause {
                 kind,
+                expr,
+                extra_exprs,
                 expr_text,
                 span,
             });
         }
         contracts
+    }
+
+    fn parse_contract_clauses(&mut self) -> Vec<ContractClause> {
+        self.parse_contract_clauses_filtered(false)
+    }
+
+    fn parse_loop_contracts(&mut self) -> Vec<ContractClause> {
+        self.parse_contract_clauses_filtered(true)
     }
 
     fn parse_claim(&mut self) {
@@ -2018,6 +2089,18 @@ impl<'a> Parser<'a> {
                     let stmt = this.parse_simple_stmt(true, span)?;
                     this.expect(&TokenKind::Semi, "`;` after `using` declaration");
                     Some(stmt)
+                }
+                TokenKind::KwGhost => {
+                    this.advance();
+                    if matches!(this.peek(), TokenKind::LBrace) {
+                        let body = this.parse_block();
+                        Some(this.module.arena.alloc_stmt(Stmt::GhostBlock(body), span))
+                    } else {
+                        let stmt = this.parse_simple_stmt(false, span)?;
+                        this.expect(&TokenKind::Semi, "`;` after `ghost` statement");
+                        this.module.arena.ghost_stmts.insert(stmt);
+                        Some(stmt)
+                    }
                 }
                 _ => {
                     let stmt = this.parse_simple_stmt(false, span)?;
@@ -2389,12 +2472,16 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LParen, "`(` after while");
         let cond = self.parse_expr(0)?;
         self.expect(&TokenKind::RParen, "`)` after while condition");
+        let loop_contracts = self.parse_loop_contracts();
         let body = self.parse_control_body("while");
-        Some(
-            self.module
-                .arena
-                .alloc_stmt(Stmt::While { cond, body }, span),
-        )
+        let sid = self
+            .module
+            .arena
+            .alloc_stmt(Stmt::While { cond, body }, span);
+        if !loop_contracts.is_empty() {
+            self.module.arena.loop_contracts.insert(sid, loop_contracts);
+        }
+        Some(sid)
     }
 
     fn parse_for(&mut self, span: Span) -> Option<StmtId> {
@@ -2412,8 +2499,9 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::DotDot, "`..` in range-for header");
             let end = self.parse_expr(0)?;
             self.expect(&TokenKind::RParen, "`)` closing range-for header");
+            let loop_contracts = self.parse_loop_contracts();
             let body = self.parse_control_body("for");
-            return Some(self.module.arena.alloc_stmt(
+            let sid = self.module.arena.alloc_stmt(
                 Stmt::ForRange {
                     var,
                     start,
@@ -2421,7 +2509,11 @@ impl<'a> Parser<'a> {
                     body,
                 },
                 span,
-            ));
+            );
+            if !loop_contracts.is_empty() {
+                self.module.arena.loop_contracts.insert(sid, loop_contracts);
+            }
+            return Some(sid);
         }
         let init = if matches!(self.peek(), TokenKind::Semi) {
             None
@@ -2443,8 +2535,9 @@ impl<'a> Parser<'a> {
             self.parse_simple_stmt(false, s)
         };
         self.expect(&TokenKind::RParen, "`)` closing for header");
+        let loop_contracts = self.parse_loop_contracts();
         let body = self.parse_control_body("for");
-        Some(self.module.arena.alloc_stmt(
+        let sid = self.module.arena.alloc_stmt(
             Stmt::For {
                 init,
                 cond,
@@ -2452,7 +2545,11 @@ impl<'a> Parser<'a> {
                 body,
             },
             span,
-        ))
+        );
+        if !loop_contracts.is_empty() {
+            self.module.arena.loop_contracts.insert(sid, loop_contracts);
+        }
+        Some(sid)
     }
 
     fn parse_foreach(&mut self, parallel: bool, span: Span) -> Option<StmtId> {
@@ -2517,8 +2614,9 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::RParen, "`)` closing `reduce(...)` clause");
             }
         }
+        let loop_contracts = self.parse_loop_contracts();
         let body = self.parse_control_body("foreach");
-        Some(self.module.arena.alloc_stmt(
+        let sid = self.module.arena.alloc_stmt(
             Stmt::Foreach {
                 parallel,
                 var,
@@ -2527,7 +2625,11 @@ impl<'a> Parser<'a> {
                 body,
             },
             span,
-        ))
+        );
+        if !loop_contracts.is_empty() {
+            self.module.arena.loop_contracts.insert(sid, loop_contracts);
+        }
+        Some(sid)
     }
 
     fn parse_if(&mut self, span: Span) -> Option<StmtId> {
@@ -2736,7 +2838,7 @@ impl<'a> Parser<'a> {
             }
 
             // Pattern check: `expr is ok [var v]` / `expr is err [var e]` / `expr is some [var x]`
-            if min_prec <= 7 && matches!(self.peek(), TokenKind::KwIs) {
+            if min_prec <= 8 && matches!(self.peek(), TokenKind::KwIs) {
                 let is_span = self.advance().span;
                 let kind = match self.peek() {
                     TokenKind::KwOk => {
@@ -2792,7 +2894,12 @@ impl<'a> Parser<'a> {
             if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                 self.advance();
             }
-            let rhs = self.parse_expr(prec + 1)?;
+            let rhs_prec = if op == BinaryOp::Implies {
+                prec
+            } else {
+                prec + 1
+            };
+            let rhs = self.parse_expr(rhs_prec)?;
             self.check_partial_precedence(op, lhs, rhs, op_span);
             lhs = self
                 .module
@@ -2894,21 +3001,26 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KwMove => {
                 self.advance();
-                let inner = self.parse_expr(12)?;
+                let inner = self.parse_expr(13)?;
                 let inner_span = self.module.arena.expr_span(inner);
                 let combined = Span::new(span.start, inner_span.end, span.line, span.col);
                 Some(self.module.arena.alloc_expr(Expr::Move(inner), combined))
             }
             TokenKind::KwOk => {
                 self.advance();
-                let val = if matches!(
+                let bare_ok = matches!(
                     self.peek(),
                     TokenKind::Semi | TokenKind::RParen | TokenKind::Comma
-                ) {
-                    None
-                } else {
-                    self.parse_expr(0)
-                };
+                ) || (self.in_contract_expr
+                    && matches!(
+                        self.peek(),
+                        TokenKind::FatArrow
+                            | TokenKind::AmpAmp
+                            | TokenKind::PipePipe
+                            | TokenKind::EqEq
+                            | TokenKind::BangEq
+                    ));
+                let val = if bare_ok { None } else { self.parse_expr(0) };
                 Some(self.module.arena.alloc_expr(Expr::OkVal(val), span))
             }
             TokenKind::KwErr => {
@@ -2929,7 +3041,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let sym = self.module.arena.text.intern(&name);
                 // Single-parameter lambda shorthand: `x => expr` or `x => { ... }`
-                if self.eat(&TokenKind::FatArrow) {
+                if !self.in_contract_expr && self.eat(&TokenKind::FatArrow) {
                     let body = self.parse_lambda_body()?;
                     return Some(self.module.arena.alloc_expr(
                         Expr::Lambda {
@@ -3064,7 +3176,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Minus => {
                 self.advance();
-                let rhs = self.parse_expr(12)?;
+                let rhs = self.parse_expr(13)?;
                 Some(self.module.arena.alloc_expr(
                     Expr::Unary {
                         op: UnaryOp::Neg,
@@ -3075,7 +3187,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Bang => {
                 self.advance();
-                let rhs = self.parse_expr(12)?;
+                let rhs = self.parse_expr(13)?;
                 Some(self.module.arena.alloc_expr(
                     Expr::Unary {
                         op: UnaryOp::Not,
@@ -3085,7 +3197,7 @@ impl<'a> Parser<'a> {
                 ))
             }
             TokenKind::LParen => {
-                if self.looks_like_lambda_params() {
+                if !self.in_contract_expr && self.looks_like_lambda_params() {
                     return self.parse_lambda_expr(span);
                 }
                 self.advance();
@@ -3317,35 +3429,36 @@ impl<'a> Parser<'a> {
 
     fn peek_binary_op(&self) -> Option<(BinaryOp, u8)> {
         match self.peek() {
-            TokenKind::QuestionQuestion => Some((BinaryOp::Coalesce, 1)),
-            TokenKind::PipePipe => Some((BinaryOp::Or, 2)),
-            TokenKind::AmpAmp => Some((BinaryOp::And, 3)),
-            TokenKind::Pipe => Some((BinaryOp::BitOr, 4)),
-            TokenKind::Caret => Some((BinaryOp::BitXor, 5)),
-            TokenKind::Amp => Some((BinaryOp::BitAnd, 6)),
-            TokenKind::EqEq => Some((BinaryOp::Eq, 7)),
-            TokenKind::BangEq => Some((BinaryOp::Ne, 7)),
+            TokenKind::FatArrow if self.in_contract_expr => Some((BinaryOp::Implies, 1)),
+            TokenKind::QuestionQuestion => Some((BinaryOp::Coalesce, 2)),
+            TokenKind::PipePipe => Some((BinaryOp::Or, 3)),
+            TokenKind::AmpAmp => Some((BinaryOp::And, 4)),
+            TokenKind::Pipe => Some((BinaryOp::BitOr, 5)),
+            TokenKind::Caret => Some((BinaryOp::BitXor, 6)),
+            TokenKind::Amp => Some((BinaryOp::BitAnd, 7)),
+            TokenKind::EqEq => Some((BinaryOp::Eq, 8)),
+            TokenKind::BangEq => Some((BinaryOp::Ne, 8)),
             TokenKind::LAngle if matches!(self.peek_at(1), TokenKind::LAngle) => {
-                Some((BinaryOp::Shl, 9))
+                Some((BinaryOp::Shl, 10))
             }
             TokenKind::RAngle if matches!(self.peek_at(1), TokenKind::RAngle) => {
-                Some((BinaryOp::Shr, 9))
+                Some((BinaryOp::Shr, 10))
             }
-            TokenKind::LAngle => Some((BinaryOp::Lt, 8)),
-            TokenKind::Le => Some((BinaryOp::Le, 8)),
-            TokenKind::RAngle => Some((BinaryOp::Gt, 8)),
-            TokenKind::Ge => Some((BinaryOp::Ge, 8)),
-            TokenKind::Plus => Some((BinaryOp::Add, 10)),
-            TokenKind::Minus => Some((BinaryOp::Sub, 10)),
-            TokenKind::PlusWrap => Some((BinaryOp::AddWrap, 10)),
-            TokenKind::MinusWrap => Some((BinaryOp::SubWrap, 10)),
-            TokenKind::PlusSat => Some((BinaryOp::AddSat, 10)),
-            TokenKind::MinusSat => Some((BinaryOp::SubSat, 10)),
-            TokenKind::Star => Some((BinaryOp::Mul, 11)),
-            TokenKind::Slash => Some((BinaryOp::Div, 11)),
-            TokenKind::Percent => Some((BinaryOp::Rem, 11)),
-            TokenKind::StarWrap => Some((BinaryOp::MulWrap, 11)),
-            TokenKind::StarSat => Some((BinaryOp::MulSat, 11)),
+            TokenKind::LAngle => Some((BinaryOp::Lt, 9)),
+            TokenKind::Le => Some((BinaryOp::Le, 9)),
+            TokenKind::RAngle => Some((BinaryOp::Gt, 9)),
+            TokenKind::Ge => Some((BinaryOp::Ge, 9)),
+            TokenKind::Plus => Some((BinaryOp::Add, 11)),
+            TokenKind::Minus => Some((BinaryOp::Sub, 11)),
+            TokenKind::PlusWrap => Some((BinaryOp::AddWrap, 11)),
+            TokenKind::MinusWrap => Some((BinaryOp::SubWrap, 11)),
+            TokenKind::PlusSat => Some((BinaryOp::AddSat, 11)),
+            TokenKind::MinusSat => Some((BinaryOp::SubSat, 11)),
+            TokenKind::Star => Some((BinaryOp::Mul, 12)),
+            TokenKind::Slash => Some((BinaryOp::Div, 12)),
+            TokenKind::Percent => Some((BinaryOp::Rem, 12)),
+            TokenKind::StarWrap => Some((BinaryOp::MulWrap, 12)),
+            TokenKind::StarSat => Some((BinaryOp::MulSat, 12)),
             _ => None,
         }
     }
@@ -3404,6 +3517,7 @@ enum OpFamily {
     LogAnd,
     LogOr,
     Coalesce,
+    Implies,
 }
 
 fn op_family(op: BinaryOp) -> OpFamily {
@@ -3428,6 +3542,7 @@ fn op_family(op: BinaryOp) -> OpFamily {
         BinaryOp::And => OpFamily::LogAnd,
         BinaryOp::Or => OpFamily::LogOr,
         BinaryOp::Coalesce => OpFamily::Coalesce,
+        BinaryOp::Implies => OpFamily::Implies,
     }
 }
 
@@ -4482,5 +4597,25 @@ lattice u64 ExecSectionJoin(u64 a, u64 b) {
             &mut bad_diags,
         );
         assert!(bad_diags.items().iter().any(|d| d.code == "DK-E140"));
+    }
+
+    #[test]
+    fn rejects_trailing_tokens_inside_contract_clauses_with_dk_e140() {
+        for src in [
+            "namespace T; u64 Bad(u64 x) ensures(result >= 0, result == 999) { return 0; }",
+            "namespace T; u64 Bad(u64 x) ensures(result >= 0 and result == 999) { return 0; }",
+        ] {
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(src, &mut diags);
+            assert!(
+                diags.items().iter().any(|d| d.code == "DK-E140"),
+                "expected DK-E140 for trailing contract tokens in `{src}`:\n{}",
+                diags.to_human("bad_contract.dk")
+            );
+            assert!(
+                module.functions[0].contracts[0].expr.is_none(),
+                "malformed contract must clear expr to fail closed"
+            );
+        }
     }
 }

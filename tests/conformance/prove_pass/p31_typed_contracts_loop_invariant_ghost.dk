@@ -1,0 +1,38 @@
+// EXPECT_PROVE: PASS
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.P31TypedContractsLoopInvariantGhost;
+
+ghost u64 SpecIdentity(u64 x)
+    ensures(result == x)
+{
+    return x;
+}
+
+u64 CountUp(u64 n)
+    requires(n > 0)
+    ensures(result == n)
+{
+    u64 i = 0;
+    ghost u64 tracked = 0;
+    while (i < n)
+        invariant(i <= n)
+        invariant(tracked == i)
+        decreases(n - i)
+    {
+        i += 1;
+        ghost {
+            tracked = i;
+        }
+    }
+    return i;
+}
+
+u64 Drive() {
+    ghost u64 expected = SpecIdentity(5);
+    return CountUp(5);
+}
+
+claim "typed contracts, loop invariant, decreases, and ghost helper verify" {
+    verify static_proof(CountUp);
+    verify policy(Conformance.P31TypedContractsLoopInvariantGhost, Deterministic && NoDynamicGrowth);
+}
