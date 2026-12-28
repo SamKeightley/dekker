@@ -114,9 +114,12 @@ if ((a && b) || c) {
 | `DK-E307` | `implement` does not match the `interface` | Implement every method with the declared signature |
 | `DK-E308` | Unknown field, column, or method | Use a member that exists on the receiver |
 | `DK-E309` | `break` / `continue` outside a loop | Move the jump inside `while` / `for` / `foreach` |
+| `DK-E311` | `Span<T>` / `ReadOnlySpan<T>` escapes its owner's lexical scope or is used after owner invalidation (Law 4) | Keep spans strictly within the owner's lexical scope (do not return, store in structs/columns/consts, assign to outer scopes, or use after `Reset`/`Restore`/`FlipFrame`/`Compact`/`move`/`Drop`/`PageFlip`) |
 | `DK-E312` | Physical unit mismatch, unknown unit, or cyclic unit definition | Match physical unit dimensions or declare the missing `unit` |
 | `DK-E313` | Private cross-module symbol access or ambiguous module qualifier | Mark cross-module exports `pub` or qualify with a full namespace / `using ... as Alias` |
 | `DK-E314` | Invalid `wire struct` layout, endian attribute, padding, or field type | Add `[Endian(Big \| Little)]`, eliminate padding (or add `[Packed]`), and use fixed-width pointer-free fields |
+| `DK-E315` | Use-after-move on an affine `OwnedId<R>`, `OwnedRegion<Schema, Cap>`, or `[PageFlip]` slab | Remove uses after `move`, `Release`, `Drop`, or `PageFlip`, or acquire a fresh handle/region |
+| `DK-E316` | Affine `OwnedId<R>` or `OwnedRegion<Schema, Cap>` leaked on scope exit without consumption | Consume `OwnedId<R>` via `r.Release(move id)` or `move`, and consume `OwnedRegion` via `Drop()`, `move`, or `using var` |
 | `DK-E317` | Invalid `protocol` FSM, illegal state transition, use-after-move, or non-terminal handle leak | Follow declared `[Transition(Proto.Event)]` edges and drive every `OwnedId<R, Proto.State>` to a terminal state |
 | `DK-E318` | Direct `r[id].Col` indexing on an unproven `Id<R>` handle or after an `S-(R)` (`Destroy`) invalidation | Validate with `with (var e = r.Get(id)) { ... }`, `r.Get(id)?.Col ?? fallback`, or `TryGet(id, out var e)` in an `S-`-free scope, accept `ProvenId<R>`, or mark the region `[Monotonic]` |
 | `DK-E319` | Cross-frame `[Frame]` handle leak (using a `[Frame]` handle after `FlipFrame()`, returning it, or storing it in a `struct` field or `region` column) | Consume `[Frame]` handles strictly before `FlipFrame()`, or copy scalar values out instead of persisting `Id<R>` |
