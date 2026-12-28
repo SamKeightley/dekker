@@ -732,6 +732,7 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E324", "resolve conflicting silicon/storage/isolation attributes (`[HardenedGuard]` vs `Deterministic`, pointer-free `[Persistent]`/`[SharedMem]`/`[SharedCap]`, `[Capability(Fs)]`, or `[Tcm]` on `[Static]`)"),
     ("DK-E325", "use valid `[Diff]` float columns/functions, shape-consistent `einsum(...)` contractions, `[Replicated]` `lattice(...)` columns, and valid multi-region `query |>` stages"),
     ("DK-E326", "keep `requires`/`ensures`/`invariant` boolean and pure, `decreases` integer-valued, restrict `result`/`old(...)`/`ok` to `ensures`, and obey `ghost` non-interference"),
+    ("DK-E328", "handles (`Id<R>`, `ProvenId<R>`, `OwnedId<R>`) are unforgeable and cannot be forged from or coerced to integers or used in arithmetic"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E502", "pass distinct region variables when any parameter is mutable, or mark all aliased parameters `in`"),
     ("DK-E503", "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`"),
@@ -913,6 +914,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         }
         "DK-E325" => {
             out.push("annotate CRDT regions with `[Replicated]`, apply `[Diff]` only to physical `f32`/`f64` columns and differentiable functions, and match `[Shape(...)]`/`einsum` ranks and dimensions".to_string());
+        }
+        "DK-E328" => {
+            out.push("obtain handles from region `Spawn()`/`TrySpawn()`/`AcquireOwned()`, or use `Id<R>?` with `none` instead of integer literals or arithmetic".to_string());
         }
         "DK-E501" => {
             out.push("run the conflicting steps sequentially in a `pipeline`".to_string());
