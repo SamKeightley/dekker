@@ -4,19 +4,29 @@
   "importRules": [
     {
       "name": "smt-solver-no-upward-crate-imports",
-      "fromGlob": "compiler/crates/dekker-smt/src/solver/**",
+      "fromGlob": "dekker/compiler/crates/dekker-smt/src/solver/**",
       "forbidImportPattern": "use\\s+crate::|crate::"
+    },
+    {
+      "name": "ulsc-core-leaf-no-upward-crate-imports",
+      "fromGlob": "ulsc/crates/ulsc-core/src/**",
+      "forbidImportPattern": "\\bulsc_(?:condense|infer|verify|lens|codegen_c23|codegen_native|cli)\\b"
+    },
+    {
+      "name": "ulsc-condense-leaf-no-upward-crate-imports",
+      "fromGlob": "ulsc/crates/ulsc-condense/src/**",
+      "forbidImportPattern": "\\bulsc_(?:core|infer|verify|lens|codegen_c23|codegen_native|cli)\\b"
     }
   ],
   "bannedPatterns": [
     {
-      "name": "no-unsafe-in-stage0-crates",
-      "glob": "compiler/crates/**/*.rs",
+      "name": "no-unsafe-in-stage0-and-ulsc-crates",
+      "glob": "{dekker/compiler/crates,ulsc/crates,binchkn/checker,verid/compiler/crates,backend/crates}/**/*.rs",
       "pattern": "^\\s*(?:pub\\s+)?unsafe\\s+(?:fn|impl|trait|\\{)"
     },
     {
       "name": "no-malloc-in-dekker1",
-      "glob": "dekker1/src/**/*.dk",
+      "glob": "dekker/dekker1/src/**/*.dk",
       "pattern": "\\bmalloc\\s*\\("
     }
   ],

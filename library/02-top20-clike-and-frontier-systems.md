@@ -1338,7 +1338,7 @@ fn align_up_verified(val: u64, align: u64) -> (res: Option<u64>)
 } // verus!
 ```
 
-*(Compare `align_up_verified` directly against Dekker's [`Std.Core.Math.AlignUpU64`](../std/core/src/math_int.dk#L53-L66)! They implement the exact same algorithm—and Verus shows how cleanly an isolated `QF_BV` proof certifies it in ~2 milliseconds!)*
+*(Compare `align_up_verified` directly against Dekker's [`Std.Core.Math.AlignUpU64`](../dekker/std/core/src/math_int.dk#L53-L66)! They implement the exact same algorithm—and Verus shows how cleanly an isolated `QF_BV` proof certifies it in ~2 milliseconds!)*
 
 #### 4. Ecosystem, Compiler Architecture & Tooling (2024–2026 Status)
 * **Toolchain (`cargo verus`):** Hooks directly into `rustc`'s HIR/THIR frontend, runs lifetime/linearity + `AIR` VCGen into Z3, and emits 100% standard `rustc`/LLVM binaries with zero runtime verification overhead.

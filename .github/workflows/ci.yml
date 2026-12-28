@@ -12,6 +12,9 @@ jobs:
   stage0-compiler-and-runtime:
     name: Stage 0 Compiler, C23 Region Runtime & E2E (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: dekker
     strategy:
       fail-fast: false
       matrix:
@@ -29,7 +32,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Run Rust formatting check
-        working-directory: compiler
+        working-directory: dekker/compiler
         run: cargo fmt --all -- --check
 
       - name: Run architecture fitness gate
@@ -40,15 +43,15 @@ jobs:
           "$PYTHON" -m unittest scripts/test_arch_fitness.py
 
       - name: Run dekker0 unit tests
-        working-directory: compiler
+        working-directory: dekker/compiler
         run: cargo test --workspace
 
       - name: Run strict Clippy lints
-        working-directory: compiler
+        working-directory: dekker/compiler
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Verify generated agent primer
-        working-directory: compiler
+        working-directory: dekker/compiler
         run: cargo run --bin dekker0 -- spec --agent --check
 
       - name: Run conformance harness and tests
@@ -59,7 +62,7 @@ jobs:
           "$PYTHON" scripts/conformance.py
 
       - name: Run deterministic fuzz smoke
-        working-directory: compiler
+        working-directory: dekker/compiler
         run: cargo test -p dekker-fuzz-smoke
 
       - name: Verify C23 Guard-Paged Region & TMR PoC (Linux)
@@ -93,13 +96,13 @@ jobs:
           rm -rf build/poc_ci
 
       - name: Verify zero-config canonical formatting (dekker0 fmt --check)
-        working-directory: compiler
+        working-directory: dekker/compiler
         shell: bash
         run: |
           cargo run --bin dekker0 -- fmt --check examples/telemetry.dk examples/ledger.dk examples/pipeline_sim.dk examples/ast_arena.dk examples/compiler_core.dk examples/native_x64.dk examples/pkg_demo/dekker.toml examples/pkg_demo/deps/math_safe/dekker.toml ../dekker1/dekker.toml
 
       - name: Run SMT formal verification (dekker0 prove)
-        working-directory: compiler
+        working-directory: dekker/compiler
         shell: bash
         run: |
           cargo run --bin dekker0 -- prove examples/telemetry.dk
@@ -112,7 +115,7 @@ jobs:
           cargo run --bin dekker0 -- prove ../dekker1/dekker.toml --mode=dev
 
       - name: End-to-End dekker0 check, context & native execution
-        working-directory: compiler
+        working-directory: dekker/compiler
         shell: bash
         run: |
           cargo run --bin dekker0 -- check examples/telemetry.dk
@@ -197,7 +200,7 @@ jobs:
           done
 
       - name: Report compile throughput and binary sizes
-        working-directory: compiler
+        working-directory: dekker/compiler
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; else PYTHON=python3; fi
@@ -234,7 +237,7 @@ jobs:
 
       - name: Report Linux instruction counts and Tier-1 sizes
         if: runner.os == 'Linux' && runner.arch == 'X64'
-        working-directory: compiler
+        working-directory: dekker/compiler
         shell: bash
         run: |
           {
@@ -252,7 +255,7 @@ jobs:
           cat build_stage1/budget_report.txt | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Verify C ABI Library Export (--emit=c-lib + .h header)
-        working-directory: compiler
+        working-directory: dekker/compiler
         shell: bash
         run: |
           mkdir -p build_clib
@@ -268,6 +271,9 @@ jobs:
   sanitizers:
     name: Clang emitted C sanitizers
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dekker
     strategy:
       fail-fast: false
       matrix:
@@ -329,6 +335,9 @@ jobs:
   windows-msvc:
     name: Windows MSVC emitted C bootstrap
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: dekker
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -365,3 +374,39 @@ jobs:
           if errorlevel 1 exit /b 1
           build\test_silicon.exe
           if errorlevel 1 exit /b 1
+
+  ulsc-and-sibling-languages:
+    name: ULSC, Sibling Frontends & Library Snippets (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Format, Clippy & test ULSC workspace
+        working-directory: ulsc
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Run ULSC Python prototypes & verifier suite
+        working-directory: ulsc
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; else PYTHON=python3; fi
+          "$PYTHON" scripts/ulsc_verifier_suite.py
+          "$PYTHON" prototypes/m0_transcompiler.py
+          "$PYTHON" prototypes/m1_capability_inference.py
+      - name: Test shared backend, Binchkn checker, Verid compiler & library snippets
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then PYTHON=python; else PYTHON=python3; fi
+          cargo test --manifest-path backend/Cargo.toml --workspace
+          cargo test --manifest-path binchkn/checker/Cargo.toml
+          cargo test --manifest-path verid/compiler/Cargo.toml --workspace
+          "$PYTHON" binchkn/prototype/bck_ll1.py
+          "$PYTHON" library/snippets/run_all_snippets.py

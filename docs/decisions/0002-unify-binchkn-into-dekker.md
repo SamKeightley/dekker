@@ -5,7 +5,7 @@
 
 ## Context
 
-`SamKeightley/dekker` and `SamKeightley/Binchkn` (Freeze 0.1 specification + v2.9 research monograph, archived for reference in [`docs/research/binchkn/README.md`](../research/binchkn/README.md)) were developed in parallel to solve overlapping systems-programming problems: deterministic memory safety without a tracing GC or lifetime-sigil sprawl, zero-ambient-authority capabilities, fail-closed verification, bare-metal predictability, and AI-agent-friendly syntax and tooling.
+`SamKeightley/dekker` and `SamKeightley/Binchkn` (Freeze 0.1 specification + v2.9 research monograph, archived for reference in [`docs/research/binchkn/README.md`](../../dekker/docs/research/binchkn/README.md)) were developed in parallel to solve overlapping systems-programming problems: deterministic memory safety without a tracing GC or lifetime-sigil sprawl, zero-ambient-authority capabilities, fail-closed verification, bare-metal predictability, and AI-agent-friendly syntax and tooling.
 
 Maintaining two separate languages creates three compounding liabilities:
 
@@ -55,7 +55,7 @@ Unify **Binchkn** into **Dekker** so only **one language** exists, adopting Binc
 
 Unification executes incrementally without invalidating Dekker's Milestone reality (`M1`–`M3` Partial, `M4` Blocked):
 
-- **Phase U0 (Foundation — Current):** Record this ADR, archive Binchkn reference materials under `docs/research/binchkn/`, update the unified roadmap ([`docs/IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md)), and close `DK-E328` (`E_LINK_FORGE`) across `dekker0` and conformance tests.
+- **Phase U0 (Foundation — Current):** Record this ADR, archive Binchkn reference materials under `docs/research/binchkn/`, update the unified roadmap ([`docs/IMPLEMENTATION_PLAN.md`](../../dekker/docs/IMPLEMENTATION_PLAN.md)), and close `DK-E328` (`E_LINK_FORGE`) across `dekker0` and conformance tests.
 - **Phase U1 (Unification Bridge — Before P3.2):** Land the dual `.dk`/`.bck` `LL(1)` frontend, Freeze 0.2 semantic laws, agent CLI tools (`outline`, `--hole-json`, `--agent-diag`, `view`), and pass 100% of the Binchkn Rosetta + negative corpus.
 - **Phases U2–U6 (Folded into Phases 3–8):** Integrate Tier-0 `QF_LIA` wire bounds (P3.2), Size-Class Polymorphism & `.bcki`/`.dmeta` (P4), 16B `BCAST` RVSDG + `CF=1` ABI + `--ct-isa` + `Dyn<Proto, @G>` (P5), 3-layer `secret` + `@tail` + `handle ... with` + `verify --flow` (P6), 5-Ring `Std` + 11 Blind-Spot types + `drop_to_residual` `morph` (P7), and `dekker cone` + `dekker synth --fork` (P8).
 
