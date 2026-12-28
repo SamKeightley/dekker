@@ -964,6 +964,280 @@ static bool single_thread_env_value(const char *value) {
     return false;
 }
 
+enum {
+    DK_POOL_OVERFLOW_JOBS = (((DK_PAR_MAX_WORKERS * DK_PAR_DEQUE_CAP) + 116u) > 2048u)
+        ? ((DK_PAR_MAX_WORKERS * DK_PAR_DEQUE_CAP) + 116u)
+        : 2048u,
+    DK_POOL_TRAP_JOBS     = 512u
+};
+
+typedef struct DkPoolSkewArg {
+    uint64_t *results;
+    uint32_t  index;
+    uint32_t  heavy_iters;
+} DkPoolSkewArg;
+
+static void pool_skew_job(void *raw) {
+    DkPoolSkewArg *arg = (DkPoolSkewArg *)raw;
+    uint64_t acc = ((uint64_t)arg->index ^ 0x9E3779B97F4A7C15ULL);
+    for (uint32_t k = 0u; k < arg->heavy_iters; k++) {
+        acc = (acc ^ (acc >> 30)) * 0xBF58476D1CE4E5B9ULL + k;
+    }
+    arg->results[arg->index] = acc;
+}
+
+static bool test_pool_skewed_stealing_and_overflow(void) {
+    const uint32_t count = (uint32_t)DK_POOL_OVERFLOW_JOBS;
+    const size_t gran = dk_os_page_granularity();
+    const size_t jobs_sz = dk_align_up((size_t)count * sizeof(DkParJob), gran);
+    const size_t args_sz = dk_align_up((size_t)count * sizeof(DkPoolSkewArg), gran);
+    const size_t res_sz  = dk_align_up((size_t)count * sizeof(uint64_t), gran);
+    const size_t total_vm = jobs_sz + args_sz + 2u * res_sz;
+
+    uint8_t *slab = (uint8_t *)dk_vm_reserve(total_vm);
+    if (!slab || !dk_vm_commit(slab, total_vm)) {
+        if (slab) dk_vm_release(slab, total_vm);
+        fprintf(stderr, "FAIL: VM commit failed for overflow pool test\n");
+        return false;
+    }
+
+    DkParJob *jobs      = (DkParJob *)(void *)slab;
+    DkPoolSkewArg *args = (DkPoolSkewArg *)(void *)(slab + jobs_sz);
+    uint64_t *ref_out   = (uint64_t *)(void *)(slab + jobs_sz + args_sz);
+    uint64_t *par_out   = (uint64_t *)(void *)(slab + jobs_sz + args_sz + res_sz);
+    bool ok = true;
+
+    for (uint32_t i = 0u; i < count; i++) {
+        /* Skew first 256 jobs heavily so idle workers steal from Worker 0 and drain overflow */
+        args[i].index = i;
+        args[i].heavy_iters = (i < 256u) ? 512u : ((i % 97u == 0u) ? 128u : 1u);
+        args[i].results = ref_out;
+        ref_out[i] = DK_POOL_TEST_UNWRITTEN;
+        jobs[i].fn = pool_skew_job;
+        jobs[i].arg = &args[i];
+    }
+
+    dk_par_set_deterministic(true);
+    dk_par_dispatch(jobs, count);
+
+    dk_par_set_deterministic(false);
+    for (uint32_t round = 0u; round < 3u && ok; round++) {
+        for (uint32_t i = 0u; i < count; i++) {
+            par_out[i] = DK_POOL_TEST_UNWRITTEN;
+            args[i].results = par_out;
+        }
+        dk_par_dispatch(jobs, count);
+        for (uint32_t i = 0u; i < count; i++) {
+            if (par_out[i] == DK_POOL_TEST_UNWRITTEN || par_out[i] != ref_out[i]) {
+                fprintf(stderr, "FAIL: skewed work-stealing/overflow mismatch at job %u/%u\n",
+                        i, count);
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    dk_vm_release(slab, total_vm);
+    if (ok) {
+        printf("  [PASS] Skewed Chase-Lev work-stealing & overflow batching (%u jobs)\n", count);
+    }
+    return ok;
+}
+
+static bool test_pool_optimal_workers_and_numa(void) {
+    dk_par_set_deterministic(true);
+    if (dk_par_optimal_workers(100000u, 64u) != 1u) {
+        fprintf(stderr, "FAIL: dk_par_optimal_workers must return 1 in deterministic mode\n");
+        return false;
+    }
+
+    dk_par_set_deterministic(false);
+    uint32_t avail = dk_par_worker_count();
+    if (dk_par_optimal_workers(0u, 100u) != 1u ||
+        dk_par_optimal_workers(64u, 1000u) != 1u ||
+        dk_par_optimal_workers(100u, 0u) != 1u ||
+        dk_par_optimal_workers(100u, 1u) != 1u) {
+        fprintf(stderr, "FAIL: dk_par_optimal_workers small-batch threshold failed\n");
+        return false;
+    }
+    uint32_t expected_two = (avail >= 2u) ? 2u : 1u;
+    if (dk_par_optimal_workers(128u, (uint32_t)(DK_PAR_MIN_WORK_PER_WORKER / 64u)) != expected_two ||
+        dk_par_optimal_workers(1000000u, 32u) != avail) {
+        fprintf(stderr, "FAIL: dk_par_optimal_workers scaling/clamping failed\n");
+        return false;
+    }
+
+    DkRegion empty_reg = {0};
+    if (dk_par_touch_numa_region(NULL) || dk_par_touch_numa_region(&empty_reg)) {
+        fprintf(stderr, "FAIL: dk_par_touch_numa_region did not fail-closed on invalid region\n");
+        return false;
+    }
+
+    const DkColSpec specs[4] = {
+        { sizeof(uint32_t), DK_COL_NORMAL },
+        { sizeof(uint64_t), DK_COL_TMR    },
+        { sizeof(uint32_t), DK_COL_NORMAL }, /* will be hardware-frozen RO */
+        { sizeof(uint32_t), DK_COL_COLD   }
+    };
+    DkRegion lazy_reg = {0}, numa_reg = {0}, stack_reg = {0};
+    DK_ALIGNAS(64) uint8_t stack_buf[4096];
+    bool ok = false;
+
+    if (!dk_region_init(&lazy_reg, 4096u, specs, 4u, false)) goto cleanup;
+    if (!dk_par_touch_numa_region(&lazy_reg)) {
+        fprintf(stderr, "FAIL: dk_par_touch_numa_region failed on uncommitted lazy region\n");
+        goto cleanup;
+    }
+
+    size_t sb_need = dk_region_stack_bytes_needed(64u, specs, 2u);
+    if (!sb_need || sb_need > sizeof(stack_buf) ||
+        !dk_region_init_stack(&stack_reg, 64u, specs, 2u, stack_buf, sb_need) ||
+        !dk_par_touch_numa_region(&stack_reg)) {
+        fprintf(stderr, "FAIL: dk_par_touch_numa_region failed on stack-backed region\n");
+        goto cleanup;
+    }
+
+    if (!dk_region_init(&numa_reg, 8192u, specs, 4u, true)) goto cleanup;
+    uint32_t *c0 = (uint32_t *)dk_region_col_ptr(&numa_reg, 0u);
+    uint64_t *c1_a = (uint64_t *)dk_region_tmr_bank(&numa_reg, 1u, 0u);
+    uint64_t *c1_b = (uint64_t *)dk_region_tmr_bank(&numa_reg, 1u, 1u);
+    uint64_t *c1_c = (uint64_t *)dk_region_tmr_bank(&numa_reg, 1u, 2u);
+    uint32_t *c2_frozen = (uint32_t *)dk_region_col_ptr(&numa_reg, 2u);
+    uint32_t *c3_cold = (uint32_t *)dk_region_col_ptr(&numa_reg, 3u);
+
+    for (uint32_t i = 0u; i < 8192u; i++) {
+        c0[i] = 0xA5000000u ^ i;
+        c1_a[i] = 0x1111000000000000ULL ^ (uint64_t)i;
+        c1_b[i] = 0x2222000000000000ULL ^ (uint64_t)i;
+        c1_c[i] = 0x3333000000000000ULL ^ (uint64_t)i;
+        c2_frozen[i] = 0xF00D0000u ^ i;
+        c3_cold[i] = 0xC01D0000u ^ i;
+    }
+    if (!dk_region_freeze_col(&numa_reg, 2u)) goto cleanup;
+    if (!dk_par_touch_numa_region(&numa_reg)) {
+        fprintf(stderr, "FAIL: dk_par_touch_numa_region returned false on active region\n");
+        goto cleanup;
+    }
+    for (uint32_t i = 0u; i < 8192u; i++) {
+        if (c0[i] != (0xA5000000u ^ i) ||
+            c1_a[i] != (0x1111000000000000ULL ^ (uint64_t)i) ||
+            c1_b[i] != (0x2222000000000000ULL ^ (uint64_t)i) ||
+            c1_c[i] != (0x3333000000000000ULL ^ (uint64_t)i) ||
+            c2_frozen[i] != (0xF00D0000u ^ i) ||
+            c3_cold[i] != (0xC01D0000u ^ i)) {
+            fprintf(stderr, "FAIL: dk_par_touch_numa_region corrupted pre-populated data at %u\n", i);
+            goto cleanup;
+        }
+    }
+    ok = true;
+    printf("  [PASS] Dynamic worker cost model (dk_par_optimal_workers) & NUMA first-touch\n");
+
+cleanup:
+    dk_region_free(&numa_reg);
+    dk_region_free(&stack_reg);
+    dk_region_free(&lazy_reg);
+    return ok;
+}
+
+typedef struct DkPoolTrapArg {
+    DK_PAR_ATOMIC_U32 *executed;
+    uint32_t           index;
+} DkPoolTrapArg;
+
+static void pool_trap_nested_inner_job(void *raw) {
+    uint32_t idx = *(const uint32_t *)raw;
+    if (idx == 2u) {
+        dk_par_raise_trap(777u, "nested inner trap");
+    }
+}
+
+static void pool_trap_wave_job(void *raw) {
+    DkPoolTrapArg *arg = (DkPoolTrapArg *)raw;
+    if (!dk_par_in_checked_dispatch()) {
+        return;
+    }
+    if (arg->index == 10u) {
+        /* Verify nested dk_par_dispatch_checked preserves outer jmp_buf catch state */
+        uint32_t inner_ids[4] = { 0u, 1u, 2u, 3u };
+        DkParJob inner_jobs[4];
+        for (uint32_t k = 0u; k < 4u; k++) {
+            inner_jobs[k].fn = pool_trap_nested_inner_job;
+            inner_jobs[k].arg = &inner_ids[k];
+        }
+        DkParTrapState inner_trap;
+        if (dk_par_dispatch_checked(inner_jobs, 4u, &inner_trap) ||
+            !inner_trap.trapped || inner_trap.job_index != 2u || inner_trap.trap_code != 777u) {
+            dk_par_raise_trap(9999u, "nested trap capture broken");
+        }
+    }
+    if (arg->index == 37u) {
+        /* Delay slightly so higher-index jobs (129, 260, 411) trap first on other workers */
+        for (uint32_t s = 0u; s < 2048u; s++) {
+            dk_cpu_pause();
+        }
+        dk_par_raise_trap(1037u, "deterministic min trap 37");
+    }
+    if (arg->index == 129u || arg->index == 260u || arg->index == 411u) {
+        dk_par_raise_trap(1000u + arg->index, "higher-index trap");
+    }
+    dk_par_u32_store_seq(&arg->executed[arg->index], 1u);
+}
+
+static bool test_pool_checked_trap_capture(void) {
+    DkParJob jobs[DK_POOL_TRAP_JOBS];
+    DkPoolTrapArg args[DK_POOL_TRAP_JOBS];
+    DK_PAR_ATOMIC_U32 executed[DK_POOL_TRAP_JOBS];
+    DkParTrapState trap;
+
+    if (dk_par_in_checked_dispatch()) {
+        fprintf(stderr, "FAIL: dk_par_in_checked_dispatch true outside dispatch\n");
+        return false;
+    }
+    if (dk_par_dispatch_checked(NULL, 4u, &trap) || !trap.trapped) {
+        fprintf(stderr, "FAIL: dk_par_dispatch_checked accepted NULL jobs with count > 0\n");
+        return false;
+    }
+    if (!dk_par_dispatch_checked(NULL, 0u, &trap) || trap.trapped) {
+        fprintf(stderr, "FAIL: dk_par_dispatch_checked rejected count == 0\n");
+        return false;
+    }
+
+    for (uint32_t mode = 0u; mode < 2u; mode++) {
+        dk_par_set_deterministic(mode == 0u);
+        for (uint32_t round = 0u; round < 6u; round++) {
+            for (uint32_t i = 0u; i < DK_POOL_TRAP_JOBS; i++) {
+                dk_par_u32_store_rlx(&executed[i], 0u);
+                args[i].executed = executed;
+                args[i].index = i;
+                jobs[i].fn = pool_trap_wave_job;
+                jobs[i].arg = &args[i];
+            }
+            bool clean = dk_par_dispatch_checked(jobs, DK_POOL_TRAP_JOBS, &trap);
+            if (clean || !trap.trapped || trap.job_index != 37u ||
+                trap.trap_code != 1037u || trap.message == NULL ||
+                strcmp(trap.message, "deterministic min trap 37") != 0) {
+                fprintf(stderr,
+                        "FAIL: trap capture mismatch (clean=%d trapped=%d idx=%u code=%u)\n",
+                        (int)clean, (int)trap.trapped, trap.job_index, trap.trap_code);
+                return false;
+            }
+            for (uint32_t i = 0u; i < 37u; i++) {
+                if (dk_par_u32_load_seq(&executed[i]) != 1u) {
+                    fprintf(stderr, "FAIL: pre-trap job %u (< 37) was skipped\n", i);
+                    return false;
+                }
+            }
+        }
+    }
+
+    if (dk_par_in_checked_dispatch()) {
+        fprintf(stderr, "FAIL: TLS checked-dispatch frame leaked after trap\n");
+        return false;
+    }
+    printf("  [PASS] Deterministic minimum-job_index trap capture (dk_par_dispatch_checked)\n");
+    return true;
+}
+
 static bool run_pool_verification_tests(void) {
     static const uint32_t batch_sizes[] = { 1u, 2u, 7u, 64u, 257u, DK_POOL_TEST_MAX_JOBS };
     DkParJob jobs[DK_POOL_TEST_MAX_JOBS];
@@ -1099,6 +1373,19 @@ static bool run_pool_verification_tests(void) {
     if (passed) {
         printf("  [PASS] Pool stress, nested dispatch & bit-exact equivalence (single-thread env vs runtime override; %u rounds)\n",
                DK_POOL_TEST_ROUNDS);
+    }
+
+    if (passed && !test_pool_skewed_stealing_and_overflow()) {
+        passed = false;
+    }
+    if (passed && !test_pool_optimal_workers_and_numa()) {
+        passed = false;
+    }
+    if (passed) {
+        dk_par_pool_shutdown();
+        if (!test_pool_checked_trap_capture()) {
+            passed = false;
+        }
     }
 
 cleanup:

@@ -144,8 +144,8 @@ fn print_usage() {
     println!();
     println!("USAGE:");
     println!("    dekker0 check <file.dk|dekker.toml|pkg_dir> [--json]");
-    println!("    dekker0 build <file.dk|dekker.toml|pkg_dir> [--emit=c23|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <dekker.proofs.json>] [--no-line]");
-    println!("    dekker0 run <file.dk|dekker.toml|pkg_dir> [--cc <clang|gcc|cl>] [--runtime-dir <path/to/poc>] [--build-dir <dir>] [--no-line] [-- <program_args...>]");
+    println!("    dekker0 build <file.dk|dekker.toml|pkg_dir> [--emit=c23|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <dekker.proofs.json>] [--no-line] [--single-thread-deterministic]");
+    println!("    dekker0 run <file.dk|dekker.toml|pkg_dir> [--cc <clang|gcc|cl>] [--runtime-dir <path/to/poc>] [--build-dir <dir>] [--no-line] [--single-thread-deterministic] [-- <program_args...>]");
     println!("    dekker0 prove <file.dk|dekker.toml|pkg_dir> [--json] [--emit-smt <dir>] [--solver=auto|builtin|z3] [--mode=dev|release]");
     println!("    dekker0 fmt <file.dk|dekker.toml|pkg_dir>... [--check] [--stdout]");
     println!("    dekker0 inspect <file.dk|dekker.toml> [--layout] [--effects] [--json]");
@@ -2011,6 +2011,7 @@ fn cmd_build(args: &[String]) {
     let mut proofs_path: Option<String> = None;
     let mut emit_mode = "c23";
     let mut no_line = false;
+    let mut single_thread_deterministic = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -2034,6 +2035,7 @@ fn cmd_build(args: &[String]) {
                 }
             }
             "--no-line" => no_line = true,
+            "--single-thread-deterministic" => single_thread_deterministic = true,
             s if s.starts_with("--emit=") => {
                 emit_mode = &s["--emit=".len()..];
             }
@@ -2081,6 +2083,7 @@ fn cmd_build(args: &[String]) {
             target.single_source_file.clone()
         },
         library_mode,
+        single_thread_deterministic,
     };
     let c23 = emit_c23_with_options(&target.module, &dir, &opts);
 
@@ -2174,6 +2177,7 @@ fn cmd_run_inner(args: &[String]) -> i32 {
     let mut runtime_dir_override: Option<PathBuf> = None;
     let mut build_dir_override: Option<PathBuf> = None;
     let mut no_line = false;
+    let mut single_thread_deterministic = false;
     let mut program_args: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -2202,6 +2206,7 @@ fn cmd_run_inner(args: &[String]) -> i32 {
                 }
             }
             "--no-line" => no_line = true,
+            "--single-thread-deterministic" => single_thread_deterministic = true,
             s if !s.starts_with('-') => {
                 file = Some(s);
             }
@@ -2243,6 +2248,7 @@ fn cmd_run_inner(args: &[String]) -> i32 {
             target.single_source_file.clone()
         },
         library_mode: false,
+        single_thread_deterministic,
     };
     let c23 = emit_c23_with_options(&target.module, &dir, &opts);
     let stem = &target.artifact_stem;
