@@ -1,0 +1,6 @@
+// Negative Trap: E_UNTRUSTED_DEREF — Raw indexing on `untrusted Slice[u8]` without sanitization
+module Neg.UntrustedDeref
+
+pub fn read_unvalidated_byte(ingress: untrusted Slice[u8]) -> u8 {
+    return ingress[0]
+}

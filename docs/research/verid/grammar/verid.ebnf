@@ -1,0 +1,775 @@
+(* Verid v0.1 — Mechanically Verified LL(1) (k = 1) Context-Free Grammar *)
+(* Terminals: 114 | Non-Terminals: 186 | Productions: 401 | LL(1) Conflicts: 0 *)
+
+Module ::=
+      ModuleHeader PolicyOpt ImportList TopDeclList "EOF" ;
+
+ModuleHeader ::=
+      "module" QualIdent "NL" ;
+
+PolicyOpt ::=
+      "policy" "[" ArgListOpt "]" "NL"
+    | /* epsilon */ ;
+
+ImportList ::=
+      ImportDecl ImportList
+    | /* epsilon */ ;
+
+ImportDecl ::=
+      "import" "IDENT" ImportTail "NL" ;
+
+ImportTail ::=
+      "." ImportDotTarget
+    | "as" "IDENT"
+    | /* epsilon */ ;
+
+ImportDotTarget ::=
+      "IDENT" ImportTail
+    | "{" IdentList "}" ;
+
+TopDeclList ::=
+      TopDecl TopDeclList
+    | /* epsilon */ ;
+
+TopDecl ::=
+      "pub" ItemDecl
+    | ItemDecl
+    | LawDecl
+    | VerifyDecl ;
+
+ItemDecl ::=
+      UnitDecl
+    | ConstDecl
+    | TypeDecl
+    | TableDecl
+    | EffectDecl
+    | ProtocolDecl
+    | FnDecl
+    | PipelineDecl ;
+
+UnitDecl ::=
+      "unit" "IDENT" UnitDefOpt "NL" ;
+
+UnitDefOpt ::=
+      ":=" UnitExpr
+    | /* epsilon */ ;
+
+UnitExpr ::=
+      UnitFactor UnitChainOpt ;
+
+UnitChainOpt ::=
+      "*" UnitFactor UnitChainOpt
+    | "/" UnitFactor UnitChainOpt
+    | /* epsilon */ ;
+
+UnitFactor ::=
+      QualIdent UnitExpOpt
+    | "INT_LIT" ;
+
+UnitExpOpt ::=
+      "^" "INT_LIT"
+    | /* epsilon */ ;
+
+ConstDecl ::=
+      "const" "IDENT" ":" TypeExpr ":=" Expr "NL" ;
+
+TypeDecl ::=
+      "type" "IDENT" TypeParamsOpt TypeBody ;
+
+TypeParamsOpt ::=
+      "[" IdentList "]"
+    | /* epsilon */ ;
+
+TypeBody ::=
+      ":=" TypeExpr "NL"
+    | "record" "{" RecordFieldListOpt "}" "NL"
+    | "wire" "(" IdentList ")" "{" RecordFieldListOpt "}" "NL"
+    | "sum" "{" VariantListOpt "}" "NL" ;
+
+RecordFieldListOpt ::=
+      RecordField RecordFieldMore
+    | /* epsilon */ ;
+
+RecordField ::=
+      "IDENT" ":" TypeExpr FieldPropsOpt ;
+
+FieldPropsOpt ::=
+      "with" "[" AttrList "]"
+    | /* epsilon */ ;
+
+RecordFieldMore ::=
+      "," RecordFieldTail
+    | "NL" RecordFieldTail
+    | /* epsilon */ ;
+
+RecordFieldTail ::=
+      RecordField RecordFieldMore
+    | /* epsilon */ ;
+
+VariantListOpt ::=
+      VariantItem VariantMore
+    | /* epsilon */ ;
+
+VariantItem ::=
+      "IDENT" VariantPayloadOpt ;
+
+VariantPayloadOpt ::=
+      "(" VariantParamList ")"
+    | /* epsilon */ ;
+
+VariantParamList ::=
+      TypeOrNamedParam VariantParamMore ;
+
+VariantParamMore ::=
+      "," VariantParamTail
+    | /* epsilon */ ;
+
+VariantParamTail ::=
+      TypeOrNamedParam VariantParamMore
+    | /* epsilon */ ;
+
+TypeOrNamedParam ::=
+      TypeExpr ;
+
+VariantMore ::=
+      "," VariantTail
+    | "NL" VariantTail
+    | /* epsilon */ ;
+
+VariantTail ::=
+      VariantItem VariantMore
+    | /* epsilon */ ;
+
+TableDecl ::=
+      "table" "IDENT" TableFlavor ;
+
+TableFlavor ::=
+      "columns" "{" TableEntryListOpt "}" "NL"
+    | "[" Expr "]" FieldPropsOpt "{" TableEntryListOpt "}" "NL" ;
+
+TableEntryListOpt ::=
+      TableEntry TableEntryMore
+    | /* epsilon */ ;
+
+TableEntry ::=
+      "include" QualIdent
+    | "case" "IDENT" "{" RecordFieldListOpt "}"
+    | RecordField ;
+
+TableEntryMore ::=
+      "," TableEntryTail
+    | "NL" TableEntryTail
+    | /* epsilon */ ;
+
+TableEntryTail ::=
+      TableEntry TableEntryMore
+    | /* epsilon */ ;
+
+EffectDecl ::=
+      "effect" "IDENT" "{" EffectOpList "}" "NL" ;
+
+EffectOpList ::=
+      EffectOp EffectOpList
+    | /* epsilon */ ;
+
+EffectOp ::=
+      "fn" "IDENT" "(" ParamListOpt ")" ReturnAnnotOpt "NL" ;
+
+ProtocolDecl ::=
+      "protocol" "IDENT" "{" StateDeclList "}" "NL" ;
+
+StateDeclList ::=
+      StateDecl StateDeclList
+    | /* epsilon */ ;
+
+StateDecl ::=
+      "initial" "state" "IDENT" "{" TransitionListOpt "}" "NL"
+    | "terminal" "state" "IDENT" "{" TransitionListOpt "}" "NL"
+    | "state" "IDENT" "{" TransitionListOpt "}" "NL" ;
+
+TransitionListOpt ::=
+      TransitionItem TransitionMore
+    | /* epsilon */ ;
+
+TransitionItem ::=
+      "on" "IDENT" "->" "IDENT" ;
+
+TransitionMore ::=
+      "," TransitionTail
+    | "NL" TransitionTail
+    | /* epsilon */ ;
+
+TransitionTail ::=
+      TransitionItem TransitionMore
+    | /* epsilon */ ;
+
+FnDecl ::=
+      "fn" "IDENT" TypeParamsOpt "(" ParamListOpt ")" ReturnAnnotOpt EffectClauseOpt ContractList Block "NL" ;
+
+ParamListOpt ::=
+      Param ParamMore
+    | /* epsilon */ ;
+
+Param ::=
+      "IDENT" ":" TypeExpr ;
+
+ParamMore ::=
+      "," ParamTail
+    | /* epsilon */ ;
+
+ParamTail ::=
+      Param ParamMore
+    | /* epsilon */ ;
+
+ReturnAnnotOpt ::=
+      "->" TypeExpr
+    | /* epsilon */ ;
+
+EffectClauseOpt ::=
+      "with" "[" AttrListOpt "]"
+    | /* epsilon */ ;
+
+ContractList ::=
+      ContractClause ContractList
+    | /* epsilon */ ;
+
+ContractClause ::=
+      "requires" Expr
+    | "ensures" Expr ;
+
+PipelineDecl ::=
+      "pipeline" "IDENT" "(" ParamListOpt ")" EffectClauseOpt "{" PipelineStepList "}" "NL" ;
+
+PipelineStepList ::=
+      PipelineStep PipelineStepList
+    | /* epsilon */ ;
+
+PipelineStep ::=
+      "step" "IDENT" "(" ArgListOpt ")" "NL"
+    | "barrier" "NL" ;
+
+LawDecl ::=
+      "law" "IDENT" "{" LawClauseList "}" "NL" ;
+
+LawClauseList ::=
+      LawClause LawClauseList
+    | /* epsilon */ ;
+
+LawClause ::=
+      "forall" QuantParam QuantParamMore WhereClauseOpt Block "NL" ;
+
+QuantParam ::=
+      "IDENT" ":" TypeModified ;
+
+QuantParamMore ::=
+      "," QuantParam QuantParamMore
+    | /* epsilon */ ;
+
+VerifyDecl ::=
+      "verify" "IDENT" "{" VerifyStmtList "}" "NL" ;
+
+VerifyStmtList ::=
+      VerifyStmt VerifyStmtList
+    | /* epsilon */ ;
+
+VerifyStmt ::=
+      "policy" "(" ArgListOpt ")" "NL"
+    | Stmt ;
+
+TypeExpr ::=
+      TypeModified ErrorTypeTail WhereClauseOpt ;
+
+ErrorTypeTail ::=
+      "!" TypeModified
+    | /* epsilon */ ;
+
+WhereClauseOpt ::=
+      "where" Expr
+    | /* epsilon */ ;
+
+TypeModified ::=
+      TypePrefixMod TypePrimary
+    | TypePrimary ;
+
+TypePrefixMod ::=
+      "mut"
+    | "untrusted"
+    | "linear" ;
+
+TypePrimary ::=
+      "fn" "(" TypeListOpt ")" "->" TypeModified
+    | "(" TupleTypeInner
+    | QualIdent TypeBracketOpt OptQuest ;
+
+TupleTypeInner ::=
+      ")"
+    | TypeExpr TupleTypeTail ")" OptQuest ;
+
+TupleTypeTail ::=
+      "," TypeListOpt
+    | /* epsilon */ ;
+
+TypeListOpt ::=
+      TypeExpr TypeListMore
+    | /* epsilon */ ;
+
+TypeListMore ::=
+      "," TypeListOpt
+    | /* epsilon */ ;
+
+TypeBracketOpt ::=
+      "[" TypeArgList "]"
+    | /* epsilon */ ;
+
+TypeArgList ::=
+      TypeArg TypeArgMore ;
+
+TypeArgMore ::=
+      "," TypeArgList
+    | /* epsilon */ ;
+
+TypeArg ::=
+      "INT_LIT" UnitChainOpt
+    | TypePrefixMod QualIdent TypeBracketOpt OptQuest
+    | QualIdent TypeArgTail ;
+
+TypeArgTail ::=
+      "[" TypeArgList "]" OptQuest
+    | "?"
+    | "@" QualIdent
+    | UnitExpOpt UnitChainOpt ;
+
+OptQuest ::=
+      "?"
+    | /* epsilon */ ;
+
+Block ::=
+      "{" StmtList "}" ;
+
+StmtList ::=
+      Stmt StmtList
+    | /* epsilon */ ;
+
+Stmt ::=
+      LetStmt
+    | MutStmt
+    | SetStmt
+    | IfStmt
+    | WhileStmt
+    | ForStmt
+    | ParallelStmt
+    | NurseryStmt
+    | SpawnStmt
+    | SimulateStmt
+    | DeferStmt
+    | ReturnStmt
+    | BreakStmt
+    | ContinueStmt
+    | AssertStmt
+    | ExprStmt ;
+
+LetStmt ::=
+      "let" Pattern TypeAnnotOpt ":=" Expr "NL" ;
+
+MutStmt ::=
+      "mut" "IDENT" TypeAnnotOpt ":=" Expr "NL" ;
+
+TypeAnnotOpt ::=
+      ":" TypeExpr
+    | /* epsilon */ ;
+
+SetStmt ::=
+      "set" PostfixExpr "<-" Expr "NL" ;
+
+IfStmt ::=
+      "if" IfRest "NL" ;
+
+IfRest ::=
+      Expr Block ElseTail ;
+
+ElseTail ::=
+      "else" ElseBody
+    | /* epsilon */ ;
+
+ElseBody ::=
+      "if" IfRest
+    | Block ;
+
+WhileStmt ::=
+      "while" Expr LoopInvList Block "NL" ;
+
+LoopInvList ::=
+      "invariant" Expr LoopInvList
+    | /* epsilon */ ;
+
+ForStmt ::=
+      "for" Pattern "in" Expr RangeTailOpt EffectClauseOpt Block "NL" ;
+
+RangeTailOpt ::=
+      ".." Expr
+    | "..=" Expr
+    | /* epsilon */ ;
+
+ParallelStmt ::=
+      "parallel" ParallelBody ;
+
+ParallelBody ::=
+      ForStmt
+    | Block "NL" ;
+
+NurseryStmt ::=
+      "nursery" NurseryCfgOpt Block "NL" ;
+
+NurseryCfgOpt ::=
+      "(" ArgListOpt ")"
+    | /* epsilon */ ;
+
+SpawnStmt ::=
+      "spawn" Expr "NL" ;
+
+SimulateStmt ::=
+      "simulate" "(" ArgListOpt ")" SimWithOpt Block "NL" ;
+
+SimWithOpt ::=
+      "with" "{" SimArmList "}"
+    | /* epsilon */ ;
+
+SimArmList ::=
+      SimArm SimArmList
+    | /* epsilon */ ;
+
+SimArm ::=
+      "on" QualIdent "(" IdentListOpt ")" "->" ArmBody "NL" ;
+
+DeferStmt ::=
+      "defer" Block "NL" ;
+
+ReturnStmt ::=
+      "return" ReturnTail "NL" ;
+
+ReturnTail ::=
+      Expr
+    | /* epsilon */ ;
+
+BreakStmt ::=
+      "break" "NL" ;
+
+ContinueStmt ::=
+      "continue" "NL" ;
+
+AssertStmt ::=
+      "assert" Expr AssertMsgOpt "NL" ;
+
+AssertMsgOpt ::=
+      "," "STR_LIT"
+    | /* epsilon */ ;
+
+ExprStmt ::=
+      Expr "NL" ;
+
+Expr ::=
+      "fn" "(" LambdaParamListOpt ")" "->" ArmBody
+    | CoalesceExpr ;
+
+CoalesceExpr ::=
+      PipeExpr CoalesceTail ;
+
+CoalesceTail ::=
+      "??" CoalesceExpr
+    | /* epsilon */ ;
+
+PipeExpr ::=
+      LogicExpr PipeTail ;
+
+PipeTail ::=
+      "|>" LogicExpr PipeTail
+    | /* epsilon */ ;
+
+LogicExpr ::=
+      LogicAtom LogicTail ;
+
+LogicTail ::=
+      "and" LogicAtom AndMore
+    | "or" LogicAtom OrMore
+    | /* epsilon */ ;
+
+AndMore ::=
+      "and" LogicAtom AndMore
+    | /* epsilon */ ;
+
+OrMore ::=
+      "or" LogicAtom OrMore
+    | /* epsilon */ ;
+
+LogicAtom ::=
+      "not" LogicAtom
+    | RelOrBitExpr ;
+
+RelOrBitExpr ::=
+      UnaryExpr RelOrBitTail ;
+
+RelOrBitTail ::=
+      BitChain
+    | MulTail AddTail CmpTail ;
+
+BitChain ::=
+      "bit_and" UnaryExpr BitAndMore
+    | "bit_or" UnaryExpr BitOrMore
+    | "bit_xor" UnaryExpr BitXorMore
+    | "shl" UnaryExpr
+    | "shr" UnaryExpr ;
+
+BitAndMore ::=
+      "bit_and" UnaryExpr BitAndMore
+    | /* epsilon */ ;
+
+BitOrMore ::=
+      "bit_or" UnaryExpr BitOrMore
+    | /* epsilon */ ;
+
+BitXorMore ::=
+      "bit_xor" UnaryExpr BitXorMore
+    | /* epsilon */ ;
+
+MulOp ::=
+      "*"
+    | "/"
+    | "%"
+    | "*%"
+    | "*|" ;
+
+AddOp ::=
+      "+"
+    | "-"
+    | "+%"
+    | "-%"
+    | "+|"
+    | "-|" ;
+
+CmpOp ::=
+      "="
+    | "!="
+    | "<"
+    | "<="
+    | ">"
+    | ">=" ;
+
+MulTail ::=
+      MulOp UnaryExpr MulTail
+    | /* epsilon */ ;
+
+AddTail ::=
+      AddOp UnaryExpr MulTail AddTail
+    | /* epsilon */ ;
+
+CmpTail ::=
+      CmpOp UnaryExpr MulTail AddTail
+    | /* epsilon */ ;
+
+UnaryExpr ::=
+      "-" UnaryExpr
+    | PowExpr ;
+
+PowExpr ::=
+      PostfixExpr PowTail ;
+
+PowTail ::=
+      "^" UnaryExpr
+    | /* epsilon */ ;
+
+PostfixExpr ::=
+      PrimaryExpr PostfixTail ;
+
+PostfixTail ::=
+      PostfixOp PostfixTail
+    | /* epsilon */ ;
+
+PostfixOp ::=
+      "." PostfixDotTarget
+    | "?." "IDENT"
+    | "[" Expr RangeTailOpt "]"
+    | "(" ArgListOpt ")"
+    | "?" ;
+
+PostfixDotTarget ::=
+      "IDENT"
+    | "{" FieldInitListOpt "}" ;
+
+PrimaryExpr ::=
+      "IDENT"
+    | "INT_LIT"
+    | "FLOAT_LIT"
+    | "STR_LIT"
+    | "CHAR_LIT"
+    | "true"
+    | "false"
+    | "none"
+    | "ok" "(" Expr ")"
+    | "err" "(" Expr ")"
+    | "some" "(" Expr ")"
+    | "rec" "{" FieldInitListOpt "}"
+    | "(" ParenExprInner
+    | "[" ExprListOpt "]"
+    | "match" Expr "{" MatchArm MatchArmMore "}" ;
+
+ParenExprInner ::=
+      ")"
+    | Expr TupleExprTail ")" ;
+
+TupleExprTail ::=
+      "," ExprListOpt
+    | /* epsilon */ ;
+
+ExprListOpt ::=
+      Expr ExprListMore
+    | /* epsilon */ ;
+
+ExprListMore ::=
+      "," ExprListOpt
+    | /* epsilon */ ;
+
+LambdaParamListOpt ::=
+      LambdaParam LambdaParamMore
+    | /* epsilon */ ;
+
+LambdaParam ::=
+      "IDENT" TypeAnnotOpt ;
+
+LambdaParamMore ::=
+      "," LambdaParamTail
+    | /* epsilon */ ;
+
+LambdaParamTail ::=
+      LambdaParam LambdaParamMore
+    | /* epsilon */ ;
+
+MatchArm ::=
+      "case" Pattern MatchGuardOpt "->" ArmBody ;
+
+MatchGuardOpt ::=
+      "if" Expr
+    | /* epsilon */ ;
+
+ArmBody ::=
+      Block
+    | Expr
+    | "return" ReturnTail
+    | "break"
+    | "continue"
+    | "set" PostfixExpr "<-" Expr ;
+
+MatchArmMore ::=
+      "," MatchArmTail
+    | "NL" MatchArmTail
+    | /* epsilon */ ;
+
+MatchArmTail ::=
+      MatchArm MatchArmMore
+    | /* epsilon */ ;
+
+Pattern ::=
+      "_"
+    | "INT_LIT"
+    | "CHAR_LIT"
+    | "STR_LIT"
+    | "true"
+    | "false"
+    | "none"
+    | "ok" "(" Pattern ")"
+    | "err" "(" Pattern ")"
+    | "some" "(" Pattern ")"
+    | "(" Pattern PatternTupleMore ")"
+    | "IDENT" PatternIdentTail ;
+
+PatternTupleMore ::=
+      "," PatternListOpt
+    | /* epsilon */ ;
+
+PatternListOpt ::=
+      Pattern PatternListMore
+    | /* epsilon */ ;
+
+PatternListMore ::=
+      "," PatternListOpt
+    | /* epsilon */ ;
+
+PatternIdentTail ::=
+      "." "IDENT" PatternIdentTail
+    | "(" PatternListOpt ")"
+    | /* epsilon */ ;
+
+ArgListOpt ::=
+      Arg ArgMore
+    | /* epsilon */ ;
+
+Arg ::=
+      "." "IDENT" ":=" Expr
+    | Expr ;
+
+ArgMore ::=
+      "," ArgTail
+    | /* epsilon */ ;
+
+ArgTail ::=
+      Arg ArgMore
+    | /* epsilon */ ;
+
+FieldInitListOpt ::=
+      FieldInit FieldInitMore
+    | /* epsilon */ ;
+
+FieldInit ::=
+      "IDENT" ":=" Expr ;
+
+FieldInitMore ::=
+      "," FieldInitTail
+    | "NL" FieldInitTail
+    | /* epsilon */ ;
+
+FieldInitTail ::=
+      FieldInit FieldInitMore
+    | /* epsilon */ ;
+
+AttrListOpt ::=
+      AttrList
+    | /* epsilon */ ;
+
+AttrList ::=
+      AttrItem AttrMore ;
+
+AttrItem ::=
+      "IDENT" AttrArgsOpt ;
+
+AttrArgsOpt ::=
+      "(" ArgListOpt ")"
+    | /* epsilon */ ;
+
+AttrMore ::=
+      "," AttrTail
+    | /* epsilon */ ;
+
+AttrTail ::=
+      AttrItem AttrMore
+    | /* epsilon */ ;
+
+QualIdent ::=
+      "IDENT" QualIdentTail ;
+
+QualIdentTail ::=
+      "." "IDENT" QualIdentTail
+    | /* epsilon */ ;
+
+IdentListOpt ::=
+      IdentList
+    | /* epsilon */ ;
+
+IdentList ::=
+      "IDENT" IdentListMore ;
+
+IdentListMore ::=
+      "," IdentListTail
+    | /* epsilon */ ;
+
+IdentListTail ::=
+      "IDENT" IdentListMore
+    | /* epsilon */ ;

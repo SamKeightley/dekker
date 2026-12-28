@@ -1,0 +1,10 @@
+// Negative Trap: E_LINK_FORGERY — Cannot forge unforgeable `Id[Table]` from an integer
+module Neg.LinkForgery
+
+table Accounts[16] {
+    balance: u64,
+}
+
+pub fn forge_handle(raw: u32) -> Id[Accounts] {
+    return raw.as_id()
+}

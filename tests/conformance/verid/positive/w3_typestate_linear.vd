@@ -1,0 +1,71 @@
+// Conformance W3: Linear Protocol Typestate Transitions & Scoped Branded Pool Confinement
+module Conformance.TypestateLinear
+
+policy [
+    .deterministic := true,
+    .dynamic_heap := false,
+    .max_stack := 4_096,
+    .forbid := [Net, Fs, Ffi],
+]
+
+unit cents
+
+pub type LeaseErr sum {
+    PoolExhausted,
+    Underfunded,
+}
+
+pub protocol LeaseProto {
+    initial state Staged {
+        on activate -> Active,
+        on abort -> Aborted,
+    }
+    state Active {
+        on settle -> Settled,
+    }
+    terminal state Settled {}
+    terminal state Aborted {}
+}
+
+pub table Leases[128] with [Static, Tmr] {
+    deposit: u64[cents],
+    fee: u64[cents],
+}
+
+pub fn open_lease(
+    leases: mut Leases,
+    deposit: u64[cents],
+    fee: u64[cents],
+) -> linear Id[Leases @ Staged] ! LeaseErr
+    with [Write(Leases)]
+    requires deposit >= fee
+{
+    let id := leases.try_spawn_state(LeaseProto.Staged).ok_or(LeaseErr.PoolExhausted)?
+    set leases[id].deposit <- deposit
+    set leases[id].fee <- fee
+    return ok(id)
+}
+
+pub fn activate_and_settle(
+    leases: mut Leases,
+    staged: linear Id[Leases @ Staged],
+) -> Id[Leases @ Settled] ! LeaseErr
+    with [Write(Leases)]
+{
+    if leases[staged].deposit < leases[staged].fee {
+        return err(LeaseErr.Underfunded)
+    }
+    let active := leases.transition(staged, LeaseProto.activate)
+    let settled := leases.transition(active, LeaseProto.settle)
+    return ok(settled)
+}
+
+pub fn run_scoped_scratch_net(deposit: u64[cents], fee: u64[cents]) -> u64[cents]
+    requires deposit >= fee
+{
+    mut scratch := Leases.scoped()
+    let h := scratch.mint()
+    set scratch[h].deposit <- deposit
+    set scratch[h].fee <- fee
+    return scratch[h].deposit - scratch[h].fee
+}

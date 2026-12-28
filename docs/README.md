@@ -1,6 +1,6 @@
 # Dekker Documentation
 
-Welcome to the official **Dekker** documentation (Edition `2027`, Compiler `v0.4.1`). Stage 0/1 C23 bootstrap and a Tier 1 integer demo exist. `dekker0` now type-checks, traps overflow, fails closed in `prove`, and lowers working `T?`. Dekker Core remains incomplete: a full SMT solver, a parallel runtime, and `dekker1` `fmt`/`doc`/`DIR`/`T?` parity are still open. The documentation is organized into four distinct tracks following the structure of the Rust and C++ reference ecosystems:
+Welcome to the official **Dekker** documentation (Edition `2027`, Compiler `v0.4.1`). Stage 0/1 C23 bootstrap and a Tier 1 integer demo exist. `dekker0` now type-checks, traps overflow, fails closed in `prove`, and lowers working `T?`. Dekker Core remains incomplete: a full SMT solver, a parallel runtime, and `dekker1` `fmt`/`doc`/`DIR`/`T?` parity are still open. The documentation is organized into five distinct tracks following the structure of the Rust and C++ reference ecosystems:
 
 ## 1. The Dekker Guide (Tutorials)
 Progressive, example-driven chapters for learning Dekker from first principles:
@@ -30,3 +30,11 @@ Command-line reference, package manifests, compiler guides, and code generation 
 - [Language Specification](dekker-v0.1-spec.md) — Normative Core grammar and semantics; Domain Extension Profiles remain architectural sketches
 - [Architecture Rationale Essays](rationale/README.md) — Deep dives into SoA memory, safety without GC/borrow-checking, and systems language design lessons
 - [Agent Bootstrap Primer (`AGENTS.dekker.md`)](../AGENTS.dekker.md) — Compact (`< 2,500` tokens) operational cheat sheet for AI coding agents
+
+## 5. Research Library & Language Unification Baselines
+Empirical language studies, archived clean-slate baselines, and unification blueprints feeding planned Phases `U1`–`U6` (Phase `U0` foundation landed; `U1`–`U6` remain planned):
+- [Research Archive Overview](research/README.md) — Master index of Dekker's empirical language studies and unification baselines
+- [66-Language Empirical & Statistical Study](research/language-study/README.md) — Top 50 general + Top 20 C-like + frontier systems profiles, 1,980-cell syntax dataset, cognitive/fMRI/Clean-Code synthesis, and 8-Gate Change Rubric
+- [Binchkn Unification Baseline (`Freeze 0.1` + `v3.0 Freeze 0.2`)](research/binchkn/README.md) — Reconciled `LL(1)` grammar, 24 architectural monographs (`00`–`23`), v3.0 report PDF, and 200-language census ([ADR 0002](decisions/0002-unify-binchkn-into-dekker.md))
+- [Verid Clean-Slate First-Principles Baseline](research/verid/README.md) — Zero-C-bias `LL(1)` (`k = 1`) grammar, Rosetta specs, and [Verid Unification Delta](research/verid/monographs/01-VERID-UNIFICATION-DELTA.md)
+- [Tri-Unification & Primary Backend Blueprints](research/unification/README.md) — File-and-line engineering maps for folding Binchkn v3.0, Verid, and [`backend/`](../backend/README.md) into Dekker

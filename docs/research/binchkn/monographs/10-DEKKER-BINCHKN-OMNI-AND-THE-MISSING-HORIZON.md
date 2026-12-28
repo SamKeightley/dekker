@@ -1,6 +1,6 @@
 # 10 — Comparing Consensus Designs, Omni-200, the Dekker Lab & Binchkn
 
-← [09 — Language Census & Omni-200 Limits](./09-200-LANGUAGE-META-STUDY-AND-THEORY-MATRIX.md) · [Index](./INDEX.md) · Next: [11 — Popularity Inertia, Pareto Core & Language Regrets →](./11-POPULARITY-WEIGHTS-PARETO-CORE-AND-PAIN-POINTS.md)
+← [09 — Language Census & Omni-200 Limits](./09-200-LANGUAGE-META-STUDY-AND-THEORY-MATRIX.md) · [Index](../INDEX.md) · Next: [11 — Popularity Inertia, Pareto Core & Language Regrets →](./11-POPULARITY-WEIGHTS-PARETO-CORE-AND-PAIN-POINTS.md)
 
 ---
 

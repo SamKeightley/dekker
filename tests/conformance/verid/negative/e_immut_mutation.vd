@@ -1,0 +1,8 @@
+// Negative Trap: E_IMMUT_MUTATION — Cannot mutate an immutable `let` binding via `set`
+module Neg.ImmutMutation
+
+pub fn mutate_immutable() -> u32 {
+    let limit : u32 := 64
+    set limit <- 128
+    return limit
+}

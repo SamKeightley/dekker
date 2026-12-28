@@ -1,0 +1,12 @@
+// Negative Trap: E_BRAND_ESCAPE — Handle from `.scoped()` pool cannot outlive its lexical scope
+module Neg.BrandEscape
+
+table Accounts[16] {
+    balance: u64,
+}
+
+pub fn leak_scoped_handle() -> Id[Accounts] {
+    mut local_pool := Accounts.scoped()
+    let h := local_pool.mint()
+    return h
+}

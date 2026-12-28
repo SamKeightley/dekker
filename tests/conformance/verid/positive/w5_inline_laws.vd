@@ -1,0 +1,65 @@
+// Conformance W5: Inline `law` (`forall` SMT/PBT), Constant-Time `Secret[u64]` & `verify` Harness
+module Conformance.InlineLaws
+
+policy [
+    .deterministic := true,
+    .dynamic_heap := false,
+    .max_stack := 4_096,
+    .forbid := [Net, Fs, Ffi],
+]
+
+unit ms
+
+pub effect Clock {
+    fn now_ms() -> u64[ms]
+}
+
+pub fn mix_tag_ct(key: Secret[u64], msg: u64) -> Secret[u64] {
+    let mixed := (key bit_xor msg) *% 0x9E37_79B9_7F4A_7C15
+    return mixed bit_xor (mixed shr 32)
+}
+
+pub fn encode_pair_u32(hi: u16, lo: u16) -> u32 {
+    return (hi.to_u32() shl 16) bit_or lo.to_u32()
+}
+
+pub fn decode_hi_u16(packed: u32) -> u16 {
+    return (packed shr 16).to_u16()
+}
+
+pub fn decode_lo_u16(packed: u32) -> u16 {
+    return (packed bit_and 0xFFFF).to_u16()
+}
+
+law PackedPairRoundTrip {
+    forall hi: u16, lo: u16 {
+        let word := encode_pair_u32(hi, lo)
+        assert decode_hi_u16(word) = hi
+        assert decode_lo_u16(word) = lo
+    }
+}
+
+law ClampedDeltaMonotonic {
+    forall base: u32, delta: u32
+        where base <= 1_000_000 and delta <= 1_000_000
+    {
+        let total := base + delta
+        assert total >= base
+        assert total - delta = base
+    }
+}
+
+verify DeterministicClockStep {
+    policy(.deterministic := true, .dynamic_heap := false)
+    mut tick : u64[ms] := 0[ms]
+    simulate(.seed := 0xCAFE) with {
+        on Clock.now_ms() -> {
+            set tick <- tick +% 10[ms]
+            return tick
+        }
+    } {
+        let t1 := Clock.now_ms()
+        let t2 := Clock.now_ms()
+        assert t2 > t1
+    }
+}

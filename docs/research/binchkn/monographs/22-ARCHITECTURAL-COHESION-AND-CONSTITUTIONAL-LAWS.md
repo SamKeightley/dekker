@@ -1,6 +1,6 @@
 # 22 — Architectural Cohesion & The Twelve Reconciled Constitutional Laws
 
-← [21 — Core Building Blocks & Honest Repository Map](./21-ATOMIC-BUILDING-BLOCKS-AND-CODEBASE-MAP.md) · [Documentation Index](./INDEX.md)
+← [21 — Core Building Blocks & Honest Repository Map](./21-ATOMIC-BUILDING-BLOCKS-AND-CODEBASE-MAP.md) · [Index](../INDEX.md) · Next: [23 — Freeze 0.2 Semantic Checker Pass →](./23-FREEZE-02-SEMANTIC-CHECKER-PASS.md)
 
 ---
 

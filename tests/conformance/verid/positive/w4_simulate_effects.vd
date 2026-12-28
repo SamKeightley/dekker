@@ -1,0 +1,68 @@
+// Conformance W4: Evidence-Passed Algebraic Effects & Deterministic `simulate` Replay
+module Conformance.SimulateEffects
+
+policy [
+    .deterministic := false,
+    .dynamic_heap := false,
+    .max_stack := 8_192,
+    .forbid := [Ffi, Asm],
+]
+
+unit ms
+
+pub type SyncErr sum {
+    DeadlineExceeded,
+    LinkDown,
+}
+
+pub type SyncSummary record {
+    sent: u32,
+    finished_at: u64[ms],
+}
+
+pub effect Clock {
+    fn now_ms() -> u64[ms]
+}
+
+pub effect Transport {
+    fn send_heartbeat(seq: u32, ts: u64[ms]) -> Unit ! SyncErr
+}
+
+pub fn pump_heartbeats(count: u32, deadline: u64[ms]) -> SyncSummary ! SyncErr
+    with [Clock, Transport]
+{
+    mut seq : u32 := 0
+    while seq < count
+        invariant seq <= count
+    {
+        let now := Clock.now_ms()
+        if now > deadline {
+            return err(SyncErr.DeadlineExceeded)
+        }
+        Transport.send_heartbeat(seq, now)?
+        set seq <- seq + 1
+    }
+    return ok(SyncSummary.{
+        sent := seq,
+        finished_at := Clock.now_ms(),
+    })
+}
+
+pub fn replay_heartbeats_deterministic() -> SyncSummary ! SyncErr {
+    mut fake_now : u64[ms] := 100[ms]
+    mut sent_packets : u32 := 0
+    mut out := SyncSummary.{ sent := 0, finished_at := 0[ms] }
+    simulate(.seed := 0x1234) with {
+        on Clock.now_ms() -> {
+            set fake_now <- fake_now +% 5[ms]
+            return fake_now
+        }
+        on Transport.send_heartbeat(seq, ts) -> {
+            set sent_packets <- sent_packets + 1
+            return ok(())
+        }
+    } {
+        set out <- pump_heartbeats(4, 500[ms])?
+    }
+    return ok(out)
+}

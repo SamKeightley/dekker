@@ -1,6 +1,6 @@
 # 15 — `BCAST` 128-Bit RVSDG Intermediate Representation (Stage-B Research Design)
 
-← [14 — Second-Class Borrows, Compression & Read Views](./14-DUAL-FLAVOUR-COGNITIVE-COMPRESSION.md) · [Index](./INDEX.md) · Next: [16 — Master Implementation Plan →](./16-MASTER-IMPLEMENTATION-PLAN.md)
+← [14 — Second-Class Borrows, Compression & Read Views](./14-DUAL-FLAVOUR-COGNITIVE-COMPRESSION.md) · [Index](../INDEX.md) · Next: [16 — Master Implementation Plan →](./16-MASTER-IMPLEMENTATION-PLAN.md)
 
 ---
 

@@ -1,0 +1,93 @@
+// Rosetta Program (a): Zero-Allocation SIMD Columnar/SoA Kinematics & Biquad DSP Kernel
+module Rosetta.KinematicsDsp
+
+policy [
+    .deterministic := true,
+    .dynamic_heap := false,
+    .max_stack := 4_096,
+    .forbid := [Net, Fs, Ffi],
+]
+
+unit m
+unit s
+unit kg
+unit mps := m / s
+unit mps2 := m / s^2
+unit newton := kg * m / s^2
+
+pub type BiquadCoeffs record {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+}
+
+pub table Kinematics columns {
+    pos_x: f32[m],
+    pos_y: f32[m],
+    vel_x: f32[m / s],
+    vel_y: f32[m / s],
+}
+
+pub table SensorBodies[4_096] with [Static, Aligned64] {
+    include Kinematics,
+    mass: f32[kg] where self > 0.0[kg],
+    force_x: f32[newton],
+    force_y: f32[newton],
+    raw_accel: f32[m / s^2],
+    filt_accel: f32[m / s^2],
+    z1: f32[m / s^2],
+    z2: f32[m / s^2],
+}
+
+pub fn step_kinematics(bodies: mut SensorBodies, dt: f32[s])
+    with [
+        Read(SensorBodies.force_x, SensorBodies.force_y, SensorBodies.mass),
+        Write(SensorBodies.vel_x, SensorBodies.vel_y, SensorBodies.pos_x, SensorBodies.pos_y),
+    ]
+    requires dt > 0.0[s] and dt <= 0.1[s]
+{
+    parallel for b in bodies with [noalias, simd(8)] {
+        let ax := b.force_x / b.mass
+        let ay := b.force_y / b.mass
+        set b.vel_x <- b.vel_x + ax * dt
+        set b.vel_y <- b.vel_y + ay * dt
+        set b.pos_x <- b.pos_x + b.vel_x * dt
+        set b.pos_y <- b.pos_y + b.vel_y * dt
+    }
+}
+
+pub fn step_biquad_df2t(bodies: mut SensorBodies, c: BiquadCoeffs)
+    with [
+        Read(SensorBodies.raw_accel),
+        Write(SensorBodies.filt_accel, SensorBodies.z1, SensorBodies.z2),
+    ]
+{
+    parallel for b in bodies with [noalias, simd(8)] {
+        let x := b.raw_accel
+        let y := c.b0 * x + b.z1
+        let next_z1 := c.b1 * x - c.a1 * y + b.z2
+        let next_z2 := c.b2 * x - c.a2 * y
+        set b.filt_accel <- y
+        set b.z1 <- next_z1
+        set b.z2 <- next_z2
+    }
+}
+
+pub pipeline tick_physics_dsp(bodies: mut SensorBodies, coeffs: BiquadCoeffs, dt: f32[s])
+    with [Deterministic]
+{
+    step step_kinematics(bodies, dt)
+    step step_biquad_df2t(bodies, coeffs)
+}
+
+pub fn peak_kinetic_energy(bodies: SensorBodies) -> f32
+    with [Read(SensorBodies.mass, SensorBodies.vel_x, SensorBodies.vel_y)]
+{
+    return bodies
+        |> filter(fn(b) -> b.mass >= 1.0[kg])
+        |> map(fn(b) -> 0.5 * b.mass * (b.vel_x * b.vel_x + b.vel_y * b.vel_y))
+        |> max()
+        ?? 0.0
+}

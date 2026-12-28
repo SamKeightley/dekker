@@ -1,0 +1,16 @@
+// Negative Trap: E_CAP_ESCALATION — Calling effectful callee without declaring `with [Clock]`
+module Neg.CapEscalation
+
+effect Clock {
+    fn now_ms() -> u64
+}
+
+fn read_timestamp() -> u64
+    with [Clock]
+{
+    return Clock.now_ms()
+}
+
+pub fn undeclared_caller() -> u64 {
+    return read_timestamp()
+}

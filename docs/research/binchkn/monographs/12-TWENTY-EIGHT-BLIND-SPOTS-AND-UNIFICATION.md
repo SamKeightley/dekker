@@ -1,6 +1,6 @@
 # 12 — The 28 Systemic Blind Spots: Partitioned into Language Laws, Library Contracts & Future Tools
 
-← [11 — The Legacy Inertia Gap, Pareto Core & Regrets](./11-POPULARITY-WEIGHTS-PARETO-CORE-AND-PAIN-POINTS.md) · [Index](./INDEX.md) · Next: [13 — Five Frontier Research Theories & Algorithms →](./13-FRONTIER-THEORIES-PARADIGMS-AND-ALGORITHMS.md)
+← [11 — The Legacy Inertia Gap, Pareto Core & Regrets](./11-POPULARITY-WEIGHTS-PARETO-CORE-AND-PAIN-POINTS.md) · [Index](../INDEX.md) · Next: [13 — Five Frontier Research Theories & Algorithms →](./13-FRONTIER-THEORIES-PARADIGMS-AND-ALGORITHMS.md)
 
 ---
 

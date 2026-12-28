@@ -23,6 +23,7 @@ Browse the complete documentation portal in [`docs/README.md`](docs/README.md):
 - **Language Reference ([Normative](docs/reference/lexical-and-grammar.md)):** [Lexical, Grammar & `fmt`](docs/reference/lexical-and-grammar.md) · [Types & Memory Model](docs/reference/types-and-memory.md) · [Effects & Concurrency](docs/reference/effects-and-concurrency.md) · [Verification & Policy](docs/reference/verification-and-policy.md) · [Diagnostics Index](docs/reference/diagnostics.md)
 - **Toolchain ([Manual](docs/toolchain/cli-reference.md)):** [CLI Reference](docs/toolchain/cli-reference.md) · [`dekker.toml` Manifest](docs/toolchain/manifest-format.md) · [Tier 1 & Tier 2 Backends](docs/toolchain/backends.md)
 - **Design & Planning:** [Roadmap](docs/ROADMAP.md) · [Architecture Rationale](docs/rationale/README.md) · [AI Agent Primer (`AGENTS.dekker.md`)](AGENTS.dekker.md) · [Full Spec Draft](docs/dekker-v0.1-spec.md)
+- **Research & Unification ([Archive](docs/research/README.md)):** [66-Language Study & Syntax Dataset](docs/research/language-study/README.md) · [Binchkn v3.0 Baseline](docs/research/binchkn/README.md) · [Verid Clean-Slate Baseline](docs/research/verid/README.md) · [Tri-Unification Blueprints](docs/research/unification/README.md) · [ADR 0002](docs/decisions/0002-unify-binchkn-into-dekker.md)
 
 ---
 
@@ -70,6 +71,9 @@ C23 (`dekker0 run` / `dekker1 build`) is the backend for Core language programs.
 | [`dekker1/`](dekker1/) | Stage 1 self-hosting compiler written 100% in native `.dk` (SoA modules, zero `malloc`, Tier 1 x86-64 integer subset + Tier 2 C23) |
 | [`poc/`](poc/) | Guard-paged SoA Region & `[Tmr]` C23 runtime header (`dekker_region.h`) and AoS vs. SoA benchmark |
 | [`docs/`](docs/) | Guide, Language Reference, Toolchain Manual, Diagnostic Index, Rationale, and Roadmap |
+| [`backend/`](backend/README.md) | Standalone `#![forbid(unsafe_code)]` Rust primary-backend prototype (`primary-ir`, Stage-A `primary-c11`, Stage-B 16-byte `primary-bcast` RVSDG, `tri-bridge`) incubating planned Phases `U1`–`U6` |
+| [`trials/`](trials/README.md) | Isolated clean-slate language design trials (`binchkn/` v3.0 `Freeze 0.1`/`0.2` and `verid/` zero-C-bias `LL(1)`) informing planned unification |
+| [`docs/research/`](docs/research/README.md) | Empirical 66-language study (`1,980`-cell syntax dataset), Binchkn & Verid reference baselines, and tri-unification blueprints |
 
 ## License
 
