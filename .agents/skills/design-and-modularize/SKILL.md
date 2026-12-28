@@ -1,47 +1,48 @@
 ---
 name: design-and-modularize
-description: Use when designing subsystems, picking architecture patterns, or splitting large files via Parnas information hiding and deep modules.
+description: Use when designing subsystems or splitting files via Parnas secrets, simple-vs-easy, and deep modules. Skip cosmetic renames.
 ---
 
 # Design Pattern Selection & Scientific File Splitting
 
-Pick the right paradigm from line 1 and split source files by real architectural boundaries—never by arbitrary line counts or cargo-cult OOP patterns.
+Pick the right paradigm from line 1 and split source files by real architectural boundaries.
 
-## Part 1: Software Pattern Selection Matrix
+## Skip
+Skip when the change is a cosmetic rename, comment, or formatting edit with no new subsystem, pattern choice, or file-split decision.
 
-Match the problem shape to its highest-leverage pattern *before* writing code:
+## Part 0: Simple, Essential, Uncomplected
+- **Essential vs accidental:** Keep domain-required rules. Reject new mutable state, incidental caches, or control flags the invariant does not need.
+- **Simple vs easy:** Choose the construct with one role and one concept. If a familiar shortcut braids two independent change axes, it is complected—untangle before adding code.
+- **Decidable checks:** (1) Can you name the single reason this module changes? (2) Does deleting this state/flag leave the invariant intact? (3) Does changing A force an unrelated edit to B?
+
+## Part 1: Pattern Selection Matrix
 
 | Problem Shape | Optimal Pattern | Avoid Using |
 | :--- | :--- | :--- |
-| Finite states, protocol steps, error variants | **Algebraic Data Types (Enums/Sum Types) + Exhaustive Match / Typestate** | Deep OOP inheritance hierarchies or stringly-typed flags |
-| Network protocols, consensus, storage/WAL engines | **Sans-I/O State Machine + Explicit Effect Queue** | Tangled async callbacks invoking sockets/clocks directly |
-| Business domain rules + external DB/HTTP/UI | **Functional Core, Imperative Shell (Hexagonal / Ports & Adapters)** | Active-record models doing I/O inside domain methods |
-| Thousands of homogeneous entities / real-time hot paths | **Data-Oriented Design / ECS / Struct-of-Arrays (SoA) + Generational Handles** | Pointer-chasing OOP object graphs with per-object heap allocs |
-| Concurrent subsystems with isolated mutable state | **Message Passing / Actor / Bounded Channels (CSP)** | Webs of shared `Arc<Mutex<T>>` locks across threads |
-| Compilers, parsers, codecs, ETL, query planners | **Immutable Multi-Pass Pipeline** (`Parse → Validate → Transform → Emit`) | Mutating one giant shared God-struct in place |
-| Evolving product features & external SDKs | **Vertical Slice Architecture + Anti-Corruption Layer** | Anemic horizontal `controllers/services/managers` layers |
-| Replacing risky legacy subsystems | **Strangler Fig + Immutable Characterization Tests** | Big-bang rewrites |
+| Finite states, protocol steps, error variants | **ADTs + Exhaustive Match / Typestate** | Deep inheritance or stringly-typed flags |
+| Network protocols, consensus, storage/WAL | **Sans-I/O State Machine + Effect Queue** | Async callbacks invoking sockets/clocks |
+| Business rules + external DB/HTTP/UI | **Functional Core, Imperative Shell** | Active-record I/O inside domain methods |
+| Homogeneous entities / real-time hot paths | **Data-Oriented / SoA + Generational Handles** | Pointer-chasing object graphs |
+| Isolated mutable concurrent state | **Message Passing / Bounded Channels** | Shared `Arc<Mutex<T>>` webs |
+| Compilers, parsers, codecs, ETL | **Immutable Multi-Pass Pipeline** | One mutating God-struct |
+| Evolving features & external SDKs | **Vertical Slice + Anti-Corruption Layer** | Anemic `controllers/services` layers |
+| Replacing risky legacy subsystems | **Strangler Fig + Characterization Tests** | Big-bang rewrites |
 
-## Part 2: When to Split Source Files (Parnas + Connascence)
+## Part 2: When to Split (Parnas + Connascence)
 
-Evaluate every split decision against these exact criteria—never split purely to chase an arbitrary line count:
+### Split When (Any Hold)
+1. **Distinct Design Secrets:** Two regions change for different reasons.
+2. **Strong Connascence:** Internal structure or call order leaks across unrelated code—encapsulate and weaken connascence (Identity → Value → Timing → Execution → Algorithm, then static Position → Meaning → Type → Name).
+3. **Trust/Safety Boundary:** `unsafe`/FFI, OS I/O, or `*_attack_tests` vs. safe cores.
+4. **Independent Ownership:** Sub-capabilities that should not collide in parallel work.
 
-### Split When (Any of These Hold)
-1. **Distinct Design Secrets (Parnas's Criterion):** Two regions change for *different reasons* (e.g., wire framing vs. business rules vs. disk persistence vs. UI rendering).
-2. **Information Leakage / Strong Connascence (Page-Jones Refactoring Ladder):** Changing an internal data structure or call order forces edits across unrelated code—encapsulate that secret behind a narrow interface and refactor down the Connascence strength ladder:
-   - *Dynamic (strongest — eliminate or localize first):* **Identity** (shared mutable instance) → **Value** (coupled runtime values) → **Timing** (order-dependent concurrency) → **Execution** (must call A before B) → **Algorithm** (matching encode/decode math).
-   - *Static (weakest — preferred across module boundaries):* **Position** (argument order) → **Meaning** (magic numbers) → **Type** → **Name** (explicit named fields/types).
-3. **Trust, Safety, or Dependency Boundary:** Separating `unsafe`/FFI, OS/socket I/O, platform backends, or adversarial `*_attack_tests` from pure safe/Sans-I/O cores.
-4. **Independent Reasoning & Parallel Ownership:** Distinct domain sub-capabilities (e.g., `handshake` vs. `eclipse_guard` vs. `kademlia_table`) that engineers or parallel agents should own without merge collisions.
+### Keep Together When
+1. **Single Change Vector:** Types always change in lockstep.
+2. **Forced Visibility:** Split would mark internals `pub`.
+3. **Shallow Wrapper:** New public API is nearly as complex as the implementation.
 
-### Keep Together (Do NOT Split) When
-1. **Single Change Vector:** Two types/functions *always* change together in lockstep—splitting them causes shotgun surgery.
-2. **Forced Visibility Expansion:** Splitting forces you to mark private helpers or internal fields `pub` purely to satisfy cross-file access.
-3. **Shallow Pass-Through Wrappers:** The new file's public API is nearly as complex as its implementation (violating Ousterhout's Deep Modules).
-
-## Steps When Splitting an Existing File
-
-1. Identify the distinct **design secrets** and verify splitting will *shrink* (not widen) visibility and connascence.
-2. Pin behavior first with existing or characterization tests (`safe-refactor`).
-3. Extract one cohesive vertical slice at a time in a dedicated `refactor:` commit (zero behavioral changes mixed in), keeping `lib.rs`/`mod.rs` as a clean facade.
-4. Re-run `Single → Affected` tests, complexity/dead-code checks, and verify zero circular dependencies.
+## Steps When Splitting
+1. Name the design secrets; confirm the split shrinks visibility and connascence.
+2. Pin behavior with existing or characterization tests (`safe-refactor`).
+3. Extract one vertical slice per `refactor:` commit; keep `lib.rs`/`mod.rs` as a facade.
+4. Re-run `Single → Affected` tests, complexity/dead-code checks, and cycle checks.

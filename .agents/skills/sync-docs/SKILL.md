@@ -1,6 +1,6 @@
 ---
 name: sync-docs
-description: Use when changing public APIs, CLI flags, or configs before a PR, or writing guides, to sync docs, Diataxis lanes, and links.
+description: Use when public APIs, CLI flags, or configs change, or when writing guides. Skip for internal refactors with no docs surface.
 ---
 
 # Sync & Author Documentation
@@ -9,10 +9,12 @@ Keep documentation and visual diagrams strictly synchronized with live code and 
 
 ## Steps
 
-1. **Detect Public Surface Changes:**
+1. **Detect Public Surface & Git Ancestry Drift:**
    - Inspect `git diff --stat` and `git diff` (or the target module) for any change to public APIs/endpoints, CLI commands/flags, config schemas, `.env.example`, exported types, benchmarks, error messages, or user-visible workflows.
-2. **Map Affected Docs & Diátaxis Lanes:**
+   - **Git Ancestry Drift Check:** For touched modules, compare the module's latest code commit `<code_sha>` against its doc's latest commit `<doc_sha>` via `git merge-base --is-ancestor <code_sha> <doc_sha>`; a non-zero exit flags latent doc drift requiring audit.
+2. **Map Affected Docs, Diátaxis Lanes & 5-State Architecture Drift:**
    - Identify every affected doc (`README.md`, Wiki, Reference, How-To, Tutorial, `docs/architecture.md`, docs site pages, and `llms.txt` / AI references). Treat `AGENTS.md` (root and sharded) and `.agents/` as human-declared constitution—never edit them silently in routine feature/bugfix PRs; instead report stale commands or landmines as a proposed 1-line diff for explicit user approval.
+   - **5-State Epistemic Architecture Drift Check:** Classify every module/boundary edge between `docs/architecture.md` (or architecture diagrams) and `HEAD` imports/calls as `new-undeclared` (drift violation—document or remove), `new-declared`, `previously-observed`, `not-observed-at-head` (prune stale doc edge), or `inconclusive` (unresolved path aliases, macros, or parse errors block sound negation—fix analyzer resolution rather than deleting valid edges).
    - Confirm each doc stays in one **Diátaxis** lane (do not inject architecture essays into Quickstarts or step-by-step commands into Explanations).
    - If a feature or flag was removed, **delete** its corresponding documentation and stale visuals rather than leaving rotting notes.
 3. **Author With Anti-Slop, Typographic & Visual Craft:**
@@ -21,9 +23,10 @@ Keep documentation and visual diagrams strictly synchronized with live code and 
    - **Formatting & stable anchors:** Front-load keywords on the left (F-pattern), cap paragraphs at 2–4 lines, use clean `H1 → H2 → H3` hierarchy with explicit `{#stable-anchor}` IDs on H2/H3, aligned tables, and Inverted Pyramid ordering (working command or answer first).
    - **Negative scope, terminology & reassurance:** Pair *"What X includes"* with *"What X does NOT guarantee"* (partial-failure states, OS/platform support matrices), maintain a `Use | Meaning | Avoid` **Terminology Table** for overloaded terms, and include **Prerequisites**, **Verify / Expected Output**, and verbatim error strings in troubleshooting tables.
    - **Charts & Diagrams (Dual Coding + Tufte):** Add clean Mermaid diagrams or crisp, colorblind-safe vector SVGs for multi-step flows, architectures, and quantitative comparisons—with explicit units, direct labels, captions, and descriptive `alt` text (zero decorative clutter or chartjunk).
-4. **Verify Parity Mechanically:**
+4. **Verify Parity Mechanically & Run Fresh-Context Reader Test:**
    - Run available doctests/example builds (`cargo test --doc`, `pytest --doctest-modules`, Go `Example*`, or CI example suites) and doc linters (`markdownlint`, `Vale`).
    - **Dual HTML + `.md` / `llms.txt` parity:** When updating documentation websites, confirm rendered HTML pages and machine-readable `.md` / `llms.txt` outputs stay synchronized and carry an **Anti-Prompt Boundary** + **Release Scope** header.
    - Confirm every relative link, `{#stable-anchor}`, image/SVG asset path, file path, CLI flag, config key, and command in modified Markdown exists and matches the codebase verbatim.
+   - **Fresh-Context Reader Test:** On new or substantially rewritten guides/architecture docs, pass *only* the written doc to a zero-context subagent to answer **5 concrete discovery questions** (prerequisites, primary command/call, expected verification output, failure/troubleshooting action, and non-guarantees); tighten any section the cold reader misses or misinterprets.
 5. **Commit Alongside Code:**
    - Include doc and visual updates in the same PR (as a clean `docs:` commit or paired with the atomic feature commit) and mark **Code-to-Docs Parity** verified in the PR description.

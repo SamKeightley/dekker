@@ -1,55 +1,47 @@
 {
   "hooks": {
-    "SessionStart": [
+    "PostToolUse": [
       {
-        "_managedBy": "interlinked-managed-hook",
-        "matcher": "",
         "hooks": [
           {
-            "type": "command",
-            "command": "python \".agents/interlinked.py\" hook --runtime claude --event session-start --target .",
-            "timeout": 10
+            "command": "interlinked hook --runtime claude --event post-tool",
+            "type": "command"
           }
-        ]
+        ],
+        "matcher": "*"
       }
     ],
     "PreToolUse": [
       {
-        "_managedBy": "interlinked-managed-hook",
-        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
-            "type": "command",
-            "command": "python \".agents/interlinked.py\" hook --runtime claude --event pre-tool --target .",
-            "timeout": 10
+            "command": "interlinked hook --runtime claude --event pre-tool",
+            "type": "command"
           }
-        ]
+        ],
+        "matcher": "*"
       }
     ],
-    "PostToolUse": [
+    "SessionStart": [
       {
-        "_managedBy": "interlinked-managed-hook",
-        "matcher": "Bash",
         "hooks": [
           {
-            "type": "command",
-            "command": "python \".agents/interlinked.py\" hook --runtime claude --event post-tool --target .",
-            "timeout": 10
+            "command": "interlinked hook --runtime claude --event session-start",
+            "type": "command"
           }
-        ]
+        ],
+        "matcher": "*"
       }
     ],
     "Stop": [
       {
-        "_managedBy": "interlinked-managed-hook",
-        "matcher": "",
         "hooks": [
           {
-            "type": "command",
-            "command": "python \".agents/interlinked.py\" hook --runtime claude --event stop --target .",
-            "timeout": 15
+            "command": "interlinked hook --runtime claude --event stop",
+            "type": "command"
           }
-        ]
+        ],
+        "matcher": "*"
       }
     ]
   }

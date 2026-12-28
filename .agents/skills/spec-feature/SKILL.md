@@ -1,6 +1,6 @@
 ---
 name: spec-feature
-description: Use before coding ambiguous or Tier 3 features to lock actors, non-goals, failure modes, and Given/When/Then criteria in 1 page.
+description: Use before coding ambiguous or Tier 3 features to lock actors, non-goals, and acceptance criteria. Skip for clear Tier 1 fixes.
 ---
 
 # Lean Feature Spec Discovery
@@ -16,7 +16,9 @@ Eliminate silent guesswork before writing a single line of code—without heavy 
 ## Steps
 
 1. **Inspect Existing Constraints First:**
-   - Check `AGENTS.md`, `docs/architecture.md`, and relevant Canonical Examples so you do not ask questions the codebase already answers.
+   - Check `AGENTS.md`, `docs/architecture.md`, `docs/decisions/TOMBSTONES.md`, and relevant Canonical Examples so you do not ask questions the codebase already answers or revive a ruled-out design.
+   - Restate the problem invariant. If the prompt names a mechanism instead of the invariant, treat that as an XY request and spec the invariant first.
+   - Classify irreversible Type-1 doors (public wire, stored schema, crypto format, ABI/MSRV) separately from reversible Type-2 local structure.
 2. **Ask 3–5 High-Leverage Clarifying Questions (Max):**
    Focus strictly on decisions that change architecture or behavior:
    - **Actors & Permissions:** Who/what triggers this and what are the trust boundaries?
@@ -35,7 +37,7 @@ Eliminate silent guesswork before writing a single line of code—without heavy 
    - **`MODIFIED`:** Existing behaviors whose contract, inputs, outputs, or failure modes change (state *before → after* explicitly).
    - **`REMOVED`:** Deprecated flags, paths, or invariants being retired, plus migration/compatibility impact.
 5. **Optional — Seed a Dependency-Aware Task DAG (Multi-Step Tier 2/3):**
-   - For multi-slice features that span fresh sessions or parallel workers, decompose the spec into atomic tasks in `.agents/tasks.json` via `python .agents/interlinked.py tasks add --title "<slice>" --depends ...` so each slice exposes clear dependencies and unblocked execution order.
+   - For multi-slice features that span fresh sessions or parallel workers, decompose the spec into atomic tasks in `.agents/tasks.json` via `interlinked tasks add --title "<slice>" --depends ...` so each slice exposes clear dependencies and unblocked execution order.
 6. **Confirm & Hand Off to Continuous Execution:**
    - For Tier 3 or genuinely irreversible choices, wait for a single upfront sign-off on the acceptance criteria; for reversible details, state your `(Recommended)` default `[ASSUMPTION]` so the user can optionally override without stalling execution.
    - Once signed off (or clearly specified), that single approval authorizes continuous end-to-end execution of all defined slices through verification—do not re-pause between slices to ask permission.

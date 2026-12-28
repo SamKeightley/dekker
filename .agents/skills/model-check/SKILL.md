@@ -1,6 +1,6 @@
 ---
 name: model-check
-description: Use on safety-critical state machines, lock-free code, or protocols to run check_rep invariants, Kani/CBMC harnesses, and TLA+/Alloy.
+description: Use on safety-critical state machines or protocols to run model checks and invariants. Skip for ordinary CRUD.
 ---
 
 # Formal Contract & Model-Checking Workflow

@@ -1,34 +1,36 @@
 ---
 name: orient-codebase
-description: Use at session start, from a handoff, or on unfamiliar repos to map ready tasks, security posture, and active code slices fast.
+description: Use at session start, from a handoff, or on unfamiliar repos to map tasks and slices. Skip when already oriented on the same task.
 ---
 
 # Orient Codebase
 
-Build an accurate mental model quickly—especially on large codebases—without dumping unnecessary files into context.
+Build a short working model. Lost-in-the-Middle: keep always-on context small, load only what the current task needs, and never dump skill bodies or large trees into context.
 
 ## Steps
 
-1. **Check active handoff, orchestration queue & defensive security posture first:**
-   - If `.agents/handoff.md` exists, read it immediately to pick up verified facts, ruled-out hypotheses, and the exact next command.
-   - If `.agents/tasks.json` exists, run `python .agents/interlinked.py orchestrate status --target .` (or `python .agents/interlinked.py tasks ready --target .`) to inspect active worker leases, shard progress, and the exact unblocked task queue before picking work.
-   - If `.agents/interlinked.lock.json` exists, note `multiAgentDefault` (default `true` — Tier 2/3 tasks route through `agent-orchestration` Conductor → parallel disjoint Workers → Two-Stage Verifier whenever subagents are supported) alongside its `posture` field (`standard`, `raised`, or `locked`):
+1. **Handoff, queue, and lockfile posture:**
+   - If `.agents/handoff.md` exists, read it for verified facts, ruled-out hypotheses, and the next command.
+   - If `.agents/tasks.json` exists, run `interlinked orchestrate status --target .` (or `interlinked tasks ready --target .`) before picking work.
+   - If `.agents/interlinked.lock.json` exists, note `multiAgentDefault` (default `false`) and `posture` (`standard`, `raised`, or `locked`):
+     - Orchestrate only when the lockfile enables multi-agent work **and** shards are disjoint. Otherwise stay single-agent and use `plan-and-verify` for Tier 2/3.
      - **`standard`:** Normal `AGENTS.md` Boundaries apply.
-     - **`raised`:** High-assurance mode—ask before adding dependencies, modifying auth/crypto/build/CI/persistence boundaries, or making external network calls; require a fresh-context Verifier on Tier 2+.
-     - **`locked`:** Read-only audit / untrusted PR triage mode—**zero file writes, zero commits, zero mutating shell commands, and zero outbound network calls**; inspect and report only.
-2. **Read high-signal entry points:**
-   - Read root `AGENTS.md` (note **Canonical Examples**, **Legacy Quarantine**, and **Known Landmines**) and `docs/architecture.md` (if present).
-   - Read `docs/decisions/TOMBSTONES.md` (if present) alongside `AGENTS.md` / `.agents/handoff.md` so ruled-out designs and failed optimizations are never repeated.
-   - Check if any subdirectory/package you plan to edit contains a local sharded `AGENTS.md` and read it.
-   - Scan filenames in `docs/decisions/` only if relevant to your task.
-3. **Prefer structural navigation over blind grep:**
-   - Read the primary workspace/package manifest (`Cargo.toml`, `package.json`, `pnpm-workspace.yaml`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`).
-   - Use structural queries first when tracing symbols or dependencies: LSP (`go-to-definition`, `find-references`, call hierarchy), workspace graph commands (`cargo tree`, `nx graph`, `go list -deps`), or local AST/code-graph MCP tools if installed. When LSP or code-graph MCP tools are unavailable, run `python .agents/interlinked.py map --target . --max-tokens 1500` (adding `--changed` when resuming dirty work) for a fast zero-dependency PageRank structural symbol map, falling back to targeted `ripgrep` only for literal lookups.
-   - Skip generated, vendored, and build-artifact directories (respect `.gitignore` / `.cursorignore`). Prefer `git ls-files` or depth-1 directory listings before recursing *(in Windows PowerShell 5.1, `Get-ChildItem -Recurse -Exclude` does not prune excluded directories)*.
-4. **Check recent git momentum:**
-   - Run `git status --short` and `git log -n 10 --oneline` to see active work and conventions.
-5. **Jump straight to the active slice:**
-   - Open the relevant Canonical Example file from `AGENTS.md` and the specific source/test files for the task—never recursively dump large directory trees.
-6. **Flag stale context & upstream `interlinked` updates:**
-   - If `AGENTS.md` commands, canonical examples, quarantine rules, or landmines are out of date, note the drift (or run `audit-context` if widespread).
-   - **Non-blocking upstream version check:** If `.agents/interlinked.lock.json` exists and network access is available, compare its `interlinkedVersion` against `upstreamManifestUrl` (default `https://raw.githubusercontent.com/SamKeightley/interlinked/main/manifest.json`, or run `python .agents/interlinked.py check-update --target .`). If a newer upstream release is available, mention it briefly and offer a **Mode 3 non-destructive upgrade** (`upgrade --dry-run`)—never auto-upgrade mid-task without user approval, and skip silently when offline.
+     - **`raised`:** Ask before adding dependencies, modifying auth/crypto/build/CI/persistence boundaries, or making external network calls; require a fresh-context review on Tier 2+.
+     - **`locked`:** Read-only audit / untrusted PR triage—zero file writes, zero commits, zero mutating shell commands, and zero outbound network calls.
+
+2. **High-signal entry points:**
+   - Read root `AGENTS.md` (Canonical Examples, Legacy Quarantine, Known Landmines) and `docs/architecture.md` if present.
+   - Read `docs/decisions/TOMBSTONES.md` if present.
+   - Read a local sharded `AGENTS.md` only for directories you will edit.
+   - Read `.agents/INDEX.md` as a **catalog** of rule and skill names plus when-to-use lines. Open a `SKILL.md` body only when the current task needs that skill.
+
+3. **Structural navigation:**
+   - Read the primary workspace manifest (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `CMakeLists.txt`).
+   - Prefer LSP, workspace graphs, or `interlinked map --target . --max-tokens 1500` (`--changed` when resuming dirty work). Use targeted `ripgrep` for literal lookups.
+   - Skip generated, vendored, and build-artifact directories. Prefer `git ls-files` or depth-1 listings before recursing.
+
+4. **Git momentum:** Run `git status --short` and `git log -n 10 --oneline`.
+
+5. **Active slice:** Open the Canonical Example and the source/test files for the task. Load only the skill whose description matches this task; do not treat solve-the-prompt as proof the right skill fired.
+
+6. **Stale context:** If commands, examples, quarantine, or landmines drifted, note it (or run `audit-context` if widespread). If lockfile `interlinkedVersion` is behind upstream, mention `interlinked check-update --target .` and offer `upgrade --dry-run`—never auto-upgrade mid-task; skip silently when offline.

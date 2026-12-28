@@ -1,6 +1,6 @@
 ---
 name: protocol-audit
-description: Use when changing crypto, keys, wire codecs, ledgers, or protocols to audit constant-time hygiene, NIST/RFC vectors, and soundness.
+description: Use when changing crypto, keys, codecs, or protocols to audit constant-time hygiene and vectors. Skip for UI-only work.
 ---
 
 # Convergent Cryptography & Protocol Audit

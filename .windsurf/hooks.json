@@ -1,31 +1,23 @@
 {
   "hooks": {
-    "pre_run_command": [
+    "post_agent_response": [
       {
-        "name": "interlinked-pre-run",
-        "command": "python \".agents/interlinked.py\" hook --runtime windsurf --event pre-tool --target .",
-        "enabled": true
-      }
-    ],
-    "post_run_command": [
-      {
-        "name": "interlinked-post-run",
-        "command": "python \".agents/interlinked.py\" hook --runtime windsurf --event post-tool --target .",
-        "enabled": true
-      }
-    ],
-    "pre_write_code": [
-      {
-        "name": "interlinked-pre-write",
-        "command": "python \".agents/interlinked.py\" hook --runtime windsurf --event pre-tool --target .",
-        "enabled": true
+        "command": "interlinked hook --runtime windsurf --event stop"
       }
     ],
     "post_write_code": [
       {
-        "name": "interlinked-post-write",
-        "command": "python \".agents/interlinked.py\" hook --runtime windsurf --event post-tool --target .",
-        "enabled": true
+        "command": "interlinked hook --runtime windsurf --event post-tool"
+      }
+    ],
+    "pre_run_command": [
+      {
+        "command": "interlinked hook --runtime windsurf --event pre-tool"
+      }
+    ],
+    "pre_write_code": [
+      {
+        "command": "interlinked hook --runtime windsurf --event pre-tool"
       }
     ]
   }
