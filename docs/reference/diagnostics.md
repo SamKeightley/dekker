@@ -94,7 +94,7 @@ if ((a && b) || c) {
 }
 ```
 
-## Type, Schema, Phase, Silicon-Layout, Tensor & CRDT Errors (`DK-E211`–`DK-E325`)
+## Type, Schema, Phase, Silicon-Layout, Tensor, CRDT, Contract & Ghost Errors (`DK-E211`–`DK-E326`)
 
 | Code | Meaning | Fix |
 |---|---|---|
@@ -129,6 +129,7 @@ if ((a && b) || c) {
 | `DK-E323` | Invalid `migrate region Old -> New` schema evolution declaration (non-`[Persistent]` endpoint, missing/duplicate source or target physical column coverage, or incompatible clause types) (`F17`) | Migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible `keep`/`rename`/`drop`/`add`/`transform` clauses |
 | `DK-E324` | Silicon, storage, or isolation policy conflict (`[HardenedGuard]` with `Deterministic = true` or `[DeterministicAddr]`, pointer-bearing columns like `str` in `[Persistent]`/`[SharedMem]`/`[SharedCap]`, missing `[Capability(Fs)]`, or `[Tcm]` without `[Static]`) (`M7`/`M10`/`M20`/`M22`/`M23`) | Use `[DeterministicAddr]` under `Deterministic = true`, keep `[Persistent]`/`[SharedMem]`/`[SharedCap]` columns strictly pointer-free, grant required capabilities, and pair `[Tcm]` with `[Static]` |
 | `DK-E325` | Invalid `[Diff]` AutoDiff column/function/call, `[Shape]` / `einsum` tensor rank, dimension, or aliasing violation, multi-region `query |>` stage/predicate error, or `[Replicated]` CRDT / `lattice` contract violation (`lattice(...)` outside `[Replicated]`, unmerged or pointer-bearing column inside `[Replicated]`, impure or non-scalar `lattice` join function, or `Merge` on a non-`[Replicated]` region) (`F7`/`F14`/`F19`/`F22`) | Restrict `lattice(...)` to `[Replicated]` pointer-free regions, match `[Shape]` product capacity and `einsum` dimensions, use valid `query |>` stages (`where`, `map`, `join`, `semi_join`, `group_by`, `count`, `sum`, `min`, `max`), and keep `[Diff]` on physical `f32`/`f64` columns and differentiable kernels |
+| `DK-E326` | Typed contract (`requires`/`ensures`/`invariant`/`decreases`) type, scoping, or purity violation, or `ghost` bidirectional non-interference violation (`R038`/`R039`/`R046`) | Keep `requires`/`ensures`/`invariant` boolean and pure, `decreases` integer-valued, restrict `result`/`old(...)`/`ok` to `ensures`, and obey `ghost` non-interference (never observe `ghost` from runtime code or mutate/escape into runtime state from `ghost` code) |
 
 ## Concurrency, Effect Contracts & Compaction Errors (`DK-E501`–`DK-E504`)
 
