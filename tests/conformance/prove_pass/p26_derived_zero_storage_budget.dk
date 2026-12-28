@@ -1,0 +1,21 @@
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 512)]
+namespace Conformance.P26DerivedZeroStorageBudget;
+
+region Metrics[16] {
+    u64 Raw;
+    derived u64 Doubled = Raw +% Raw;
+    derived u64 Quad = Doubled +% Doubled;
+    derived u64 Oct = Quad +% Quad;
+}
+
+u64 ComputeTotal() {
+    using var metrics = Metrics.Init();
+    var id = metrics.SpawnDefault();
+    metrics[id].Raw = 5;
+    return metrics[id].Oct;
+}
+
+claim "derived columns occupy zero storage and stay within tight stack budget" {
+    verify static_proof(ComputeTotal);
+    verify policy(Conformance.P26DerivedZeroStorageBudget, Deterministic && NoDynamicGrowth);
+}

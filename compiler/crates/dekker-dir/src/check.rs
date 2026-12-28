@@ -95,6 +95,17 @@ impl UnitDim {
         Some(Self(out))
     }
 
+    fn sqrt(&self) -> Option<Self> {
+        let mut out = BTreeMap::new();
+        for (k, &v) in &self.0 {
+            if v % 2 != 0 {
+                return None;
+            }
+            out.insert(k.clone(), v / 2);
+        }
+        Some(Self(out))
+    }
+
     fn display(&self) -> String {
         if self.0.is_empty() {
             return "1".to_string();
@@ -172,6 +183,10 @@ enum Ty {
     SliceRange {
         region: String,
     },
+    ChunkPool(String),
+    ChunkRange(String),
+    SliceBuilder(String),
+    ChunkIter(String),
     Enum(String),
     Struct(String),
     Region(String),
@@ -229,6 +244,10 @@ impl Ty {
                 }
             }
             Self::SliceRange { region } => format!("SliceRange<{region}>"),
+            Self::ChunkPool(region) => format!("ChunkPool<{region}>"),
+            Self::ChunkRange(region) => format!("ChunkRange<{region}>"),
+            Self::SliceBuilder(region) => format!("SliceBuilder<{region}>"),
+            Self::ChunkIter(region) => format!("ChunkIter<{region}>"),
             Self::Enum(n) | Self::Struct(n) | Self::Region(n) => n.clone(),
             Self::Cursor { region } => format!("cursor<{region}>"),
             Self::Optional(t) => format!("{}?", t.display()),
@@ -403,6 +422,7 @@ struct Checker<'a> {
     functions: BTreeMap<String, FnSig>,
     pipelines: BTreeMap<String, FnSig>,
     schemas: BTreeMap<String, BTreeMap<String, Ty>>,
+    schema_derived_columns: BTreeMap<String, BTreeSet<String>>,
     interfaces: BTreeMap<String, Vec<(String, FnSig)>>,
     protocols: BTreeMap<String, crate::protocol::ProtocolInfo>,
     const_types: BTreeMap<String, Ty>,
@@ -438,6 +458,9 @@ type DestroyEdge = (DestroyFnKey, BTreeMap<String, String>);
 struct RegionInfo {
     columns: BTreeMap<String, Ty>,
     column_type_refs: Vec<(String, TypeRef)>,
+    physical_columns: Vec<(String, Ty)>,
+    derived_columns: BTreeSet<String>,
+    cascade_parents: BTreeSet<String>,
     tmr_columns: BTreeSet<String>,
     is_variant: bool,
     is_monotonic: bool,
@@ -446,6 +469,9 @@ struct RegionInfo {
     is_strict_epoch: bool,
     is_page_flip: bool,
     is_owned_island: bool,
+    is_snapshot: bool,
+    is_interned: bool,
+    is_append_delta: bool,
     #[allow(dead_code)]
     is_resizable: bool,
 }
@@ -526,6 +552,8 @@ struct FnCtx<'a> {
     deferred_compacts: Vec<BTreeSet<String>>,
     deferred_compact_uses: Vec<BTreeMap<String, Vec<Span>>>,
     active_foreach_regions: Vec<String>,
+    active_snapshots: Vec<(String, String)>,
+    in_derived_expr: bool,
     loop_exits: Vec<LoopExitState>,
     out_ref_params: Vec<String>,
     reported_out_ref_escape: BTreeSet<String>,
@@ -564,6 +592,8 @@ impl<'a> FnCtx<'a> {
             deferred_compacts: vec![BTreeSet::new()],
             deferred_compact_uses: vec![BTreeMap::new()],
             active_foreach_regions: Vec::new(),
+            active_snapshots: Vec::new(),
+            in_derived_expr: false,
             loop_exits: Vec::new(),
             out_ref_params: Vec::new(),
             reported_out_ref_escape: BTreeSet::new(),
@@ -1206,6 +1236,18 @@ fn contains_proven_id_ty(ty: &Ty) -> bool {
     }
 }
 
+fn contains_non_storable_resource_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::ChunkPool(_) | Ty::SliceBuilder(_) => true,
+        Ty::Optional(inner) => contains_non_storable_resource_ty(inner),
+        Ty::Span { elem, .. } => contains_non_storable_resource_ty(elem),
+        Ty::Result { ok, err } => {
+            contains_non_storable_resource_ty(ok) || contains_non_storable_resource_ty(err)
+        }
+        _ => false,
+    }
+}
+
 fn collect_proven_id_regions(ty: &Ty, out: &mut BTreeSet<String>) {
     match ty {
         Ty::ProvenId { region } if !region.is_empty() => {
@@ -1246,6 +1288,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         functions: BTreeMap::new(),
         pipelines: BTreeMap::new(),
         schemas: BTreeMap::new(),
+        schema_derived_columns: BTreeMap::new(),
         interfaces: BTreeMap::new(),
         protocols: BTreeMap::new(),
         const_types: BTreeMap::new(),
@@ -1266,6 +1309,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
     cx.check_type_aliases();
     cx.check_module_constants();
     cx.check_resizable_regions();
+    cx.check_relational_regions();
     cx.check_implements();
     cx.check_functions();
     cx.check_pipelines();
@@ -1299,6 +1343,17 @@ impl<'a> Checker<'a> {
                     "DK-E318",
                     format!(
                         "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{}`); store `Id<R>` instead",
+                        decl.name
+                    ),
+                    decl.span,
+                );
+            }
+            if contains_non_storable_resource_ty(&ty) {
+                self.err(
+                    "DK-E303",
+                    format!(
+                        "resource handle `{}` cannot be stored in constant `{}`",
+                        ty.display(),
                         decl.name
                     ),
                     decl.span,
@@ -1592,10 +1647,9 @@ impl<'a> Checker<'a> {
 
     fn is_compactable_region(&self, region: &str) -> bool {
         !region.is_empty()
-            && !self
-                .regions
-                .get(region)
-                .is_some_and(|info| info.is_monotonic || info.is_frame)
+            && !self.regions.get(region).is_some_and(|info| {
+                info.is_monotonic || info.is_frame || info.is_interned || info.is_append_delta
+            })
     }
 
     fn frame_handle_regions_of_ty(&self, ty: &Ty) -> BTreeSet<String> {
@@ -1973,6 +2027,16 @@ impl<'a> Checker<'a> {
                 self.collect_stmts_captured_frame_regions(ctx, body, &loop_shadowed, active, stale);
             }
             Stmt::Defer { body } | Stmt::Parallel(body) => {
+                self.collect_stmts_captured_frame_regions(ctx, body, shadowed, active, stale);
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                self.collect_expr_captured_frame_regions(
+                    ctx,
+                    *region_expr,
+                    shadowed,
+                    active,
+                    stale,
+                );
                 self.collect_stmts_captured_frame_regions(ctx, body, shadowed, active, stale);
             }
             Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
@@ -2469,6 +2533,16 @@ impl<'a> Checker<'a> {
             Stmt::Defer { body } | Stmt::Parallel(body) => {
                 self.collect_stmts_captured_compact_regions(ctx, body, shadowed, active, stale);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                self.collect_expr_captured_compact_regions(
+                    ctx,
+                    *region_expr,
+                    shadowed,
+                    active,
+                    stale,
+                );
+                self.collect_stmts_captured_compact_regions(ctx, body, shadowed, active, stale);
+            }
             Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
@@ -2810,6 +2884,613 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_relational_regions(&mut self) {
+        let schemas = self.module.columns.clone();
+        for schema in &schemas {
+            let mut all_cols = self.schemas.get(&schema.name).cloned().unwrap_or_default();
+            let all_col_names: BTreeSet<String> = all_cols.keys().cloned().collect();
+            let mut derived_map: BTreeMap<String, (ExprId, Span)> = BTreeMap::new();
+            for col in &schema.columns {
+                if let Some(expr_id) = col.derived_expr {
+                    if col.attrs.iter().any(|a| a.name == "Tmr") {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`[Tmr]` cannot be applied to `derived` column `{}.{}` (derived columns have no physical storage)",
+                                schema.name, col.name
+                            ),
+                            col.span,
+                        );
+                    }
+                    derived_map.insert(col.name.clone(), (expr_id, col.span));
+                }
+                let _ = self.validate_cascade_from_col(&schema.name, None, col);
+                all_cols
+                    .entry(col.name.clone())
+                    .or_insert_with(|| self.resolve_type(&col.ty));
+            }
+            let cyclic = self.check_derived_cycles(&schema.name, &derived_map, &all_col_names);
+            for col in &schema.columns {
+                if let Some(expr_id) = col.derived_expr {
+                    if !cyclic.contains(&col.name) {
+                        if let Some(col_ty) = all_cols.get(&col.name) {
+                            self.check_derived_column_expr(
+                                &schema.name,
+                                &col.name,
+                                col_ty,
+                                expr_id,
+                                &all_cols,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let regions = self.module.regions.clone();
+        for region in &regions {
+            let is_static = region.attrs.iter().any(|a| a.name == "Static");
+            let is_monotonic = region.attrs.iter().any(|a| a.name == "Monotonic");
+            let is_frame = region.attrs.iter().any(|a| a.name == "Frame");
+            let is_strict_epoch = region.attrs.iter().any(|a| a.name == "StrictEpoch");
+            let is_page_flip = region.attrs.iter().any(|a| a.name == "PageFlip");
+            let is_resizable = region.attrs.iter().any(|a| a.name == "Resizable");
+            let snapshot_attr = region.attrs.iter().find(|a| a.name == "Snapshot");
+            let interned_attr = region.attrs.iter().find(|a| a.name == "Interned");
+            let is_interned = interned_attr.is_some();
+            let append_delta_attr = region.attrs.iter().find(|a| a.name == "AppendDelta");
+            let is_append_delta = append_delta_attr.is_some();
+
+            // `[Snapshot]` attribute validation (M4)
+            for sattr in region.attrs.iter().filter(|a| a.name == "Snapshot") {
+                if !sattr.args.is_empty() {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`[Snapshot]` on region `{}` does not accept arguments",
+                            region.name
+                        ),
+                        sattr.span,
+                    );
+                }
+            }
+            if let Some(sattr) = snapshot_attr {
+                if is_frame {
+                    self.err(
+                        "DK-E319",
+                        format!(
+                            "region `{}` cannot combine `[Snapshot]` and `[Frame]`",
+                            region.name
+                        ),
+                        sattr.span,
+                    );
+                }
+                for (flag, other) in [
+                    (is_monotonic, "Monotonic"),
+                    (is_interned, "Interned"),
+                    (is_append_delta, "AppendDelta"),
+                    (is_resizable, "Resizable"),
+                    (is_static, "Static"),
+                ] {
+                    if flag {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "region `{}` cannot combine `[Snapshot]` and `[{other}]`",
+                                region.name
+                            ),
+                            sattr.span,
+                        );
+                    }
+                }
+            }
+
+            // `[Interned]` attribute validation (M14)
+            for iattr in region.attrs.iter().filter(|a| a.name == "Interned") {
+                if !iattr.args.is_empty() {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`[Interned]` on region `{}` does not accept arguments",
+                            region.name
+                        ),
+                        iattr.span,
+                    );
+                }
+            }
+            if let Some(iattr) = interned_attr {
+                if is_frame {
+                    self.err(
+                        "DK-E319",
+                        format!(
+                            "region `{}` cannot combine `[Interned]` and `[Frame]`",
+                            region.name
+                        ),
+                        iattr.span,
+                    );
+                }
+                for (flag, other) in [
+                    (is_page_flip, "PageFlip"),
+                    (is_append_delta, "AppendDelta"),
+                    (is_resizable, "Resizable"),
+                    (is_strict_epoch, "StrictEpoch"),
+                ] {
+                    if flag {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "region `{}` cannot combine `[Interned]` and `[{other}]`",
+                                region.name
+                            ),
+                            iattr.span,
+                        );
+                    }
+                }
+            }
+
+            // `[AppendDelta]` / `[AppendDelta(Cap)]` attribute validation (M18)
+            for adattr in region.attrs.iter().filter(|a| a.name == "AppendDelta") {
+                match adattr.args.as_slice() {
+                    [] => {}
+                    [arg] => {
+                        let key_ok = matches!(arg.key.as_deref(), None | Some("Capacity"));
+                        let cap_ok =
+                            parse_positive_u32_attr_value(&arg.value, &self.const_values).is_some();
+                        if !key_ok || !cap_ok {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "`[AppendDelta]` on region `{}` expects a positive `u32` capacity literal or `const`, found `{}`",
+                                    region.name,
+                                    match &arg.key {
+                                        Some(k) => format!("{k} = {}", arg.value),
+                                        None => arg.value.clone(),
+                                    }
+                                ),
+                                adattr.span,
+                            );
+                        }
+                    }
+                    _ => {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`[AppendDelta]` on region `{}` accepts at most 1 positive `u32` capacity argument",
+                                region.name
+                            ),
+                            adattr.span,
+                        );
+                    }
+                }
+            }
+            if let Some(adattr) = append_delta_attr {
+                if is_frame {
+                    self.err(
+                        "DK-E319",
+                        format!(
+                            "region `{}` cannot combine `[AppendDelta]` and `[Frame]`",
+                            region.name
+                        ),
+                        adattr.span,
+                    );
+                }
+                for (flag, other) in [
+                    (is_static, "Static"),
+                    (is_monotonic, "Monotonic"),
+                    (is_page_flip, "PageFlip"),
+                    (is_resizable, "Resizable"),
+                ] {
+                    if flag {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "region `{}` cannot combine `[AppendDelta]` and `[{other}]`",
+                                region.name
+                            ),
+                            adattr.span,
+                        );
+                    }
+                }
+            }
+
+            // Column-level `[CascadeFrom(Parent)]` and `derived` validation
+            let mut has_unknown_include = false;
+            let mut has_cascade = false;
+            let mut first_cascade_span = region.span;
+            let mut own_derived: Vec<(String, ExprId)> = Vec::new();
+            let mut all_derived: BTreeMap<String, (ExprId, Span)> = BTreeMap::new();
+            let mut resolved_cascade_parents: BTreeSet<String> = BTreeSet::new();
+
+            let mut all_members: Vec<dekker_front::ast::RegionMember> = region.members.clone();
+            for case in &region.cases {
+                all_members.extend(case.members.iter().cloned());
+            }
+            for member in &all_members {
+                match member {
+                    dekker_front::ast::RegionMember::Column(col) => {
+                        if let Some(expr_id) = col.derived_expr {
+                            if col.attrs.iter().any(|a| a.name == "Tmr") {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "`[Tmr]` cannot be applied to `derived` column `{}.{}` (derived columns have no physical storage)",
+                                        region.name, col.name
+                                    ),
+                                    col.span,
+                                );
+                            }
+                            own_derived.push((col.name.clone(), expr_id));
+                            all_derived.insert(col.name.clone(), (expr_id, col.span));
+                        }
+                        if col.attrs.iter().any(|a| a.name == "CascadeFrom") {
+                            if col.derived_expr.is_none() {
+                                if !has_cascade {
+                                    first_cascade_span = col.span;
+                                }
+                                has_cascade = true;
+                            }
+                            if let Some(parent) = self.validate_cascade_from_col(
+                                &region.name,
+                                Some(&region.name),
+                                col,
+                            ) {
+                                resolved_cascade_parents.insert(parent);
+                            }
+                        }
+                    }
+                    dekker_front::ast::RegionMember::Include { schema, span } => {
+                        if let Some(schema_decl) = self
+                            .module
+                            .columns
+                            .iter()
+                            .find(|s| s.name == *schema)
+                            .cloned()
+                        {
+                            for col in &schema_decl.columns {
+                                if let Some(expr_id) = col.derived_expr {
+                                    all_derived.insert(col.name.clone(), (expr_id, col.span));
+                                }
+                                if let Some(cf_attr) =
+                                    col.attrs.iter().find(|a| a.name == "CascadeFrom")
+                                {
+                                    if !has_cascade {
+                                        first_cascade_span = *span;
+                                    }
+                                    has_cascade = true;
+                                    if cf_attr.args.len() == 1 && cf_attr.args[0].key.is_none() {
+                                        let parent_raw = cf_attr.args[0].value.trim();
+                                        let parent_name = self
+                                            .type_aliases
+                                            .get(parent_raw)
+                                            .map_or(parent_raw, |a| a.base_ty.name.as_str())
+                                            .to_string();
+                                        if parent_name == region.name {
+                                            self.err(
+                                                "DK-E303",
+                                                format!(
+                                                    "`[CascadeFrom({parent_raw})]` included via `{schema}` into region `{}` cannot self-cascade to `{}`",
+                                                    region.name, region.name
+                                                ),
+                                                *span,
+                                            );
+                                        } else if self.regions.contains_key(&parent_name)
+                                            && col.derived_expr.is_none()
+                                        {
+                                            resolved_cascade_parents.insert(parent_name);
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            has_unknown_include = true;
+                        }
+                    }
+                }
+            }
+
+            if let Some(info) = self.regions.get_mut(&region.name) {
+                info.cascade_parents = resolved_cascade_parents;
+            }
+
+            if has_cascade {
+                if is_frame {
+                    self.err(
+                        "DK-E319",
+                        format!(
+                            "region `{}` with `[CascadeFrom]` column cannot be marked `[Frame]`",
+                            region.name
+                        ),
+                        first_cascade_span,
+                    );
+                }
+                for (flag, attr_name) in [
+                    (is_monotonic, "Monotonic"),
+                    (is_interned, "Interned"),
+                    (is_append_delta, "AppendDelta"),
+                ] {
+                    if flag {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "region `{}` with `[CascadeFrom]` column cannot be marked `[{attr_name}]`",
+                                region.name
+                            ),
+                            first_cascade_span,
+                        );
+                    }
+                }
+            }
+
+            if !has_unknown_include
+                && self
+                    .regions
+                    .get(&region.name)
+                    .is_some_and(|info| info.physical_columns.is_empty())
+            {
+                self.err(
+                    "DK-E303",
+                    format!(
+                        "region `{}` must declare at least one physical (non-derived) column",
+                        region.name
+                    ),
+                    region.span,
+                );
+            }
+
+            if !all_derived.is_empty() {
+                let all_cols = self
+                    .regions
+                    .get(&region.name)
+                    .map(|info| info.columns.clone())
+                    .unwrap_or_default();
+                let all_col_names: BTreeSet<String> = all_cols.keys().cloned().collect();
+                let cyclic = self.check_derived_cycles(&region.name, &all_derived, &all_col_names);
+                for (cname, expr_id) in own_derived {
+                    if !cyclic.contains(&cname) {
+                        if let Some(col_ty) = all_cols.get(&cname) {
+                            self.check_derived_column_expr(
+                                &region.name,
+                                &cname,
+                                col_ty,
+                                expr_id,
+                                &all_cols,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn validate_cascade_from_col(
+        &mut self,
+        owner_label: &str,
+        owning_region: Option<&str>,
+        col: &dekker_front::ast::ColumnDecl,
+    ) -> Option<String> {
+        let cf_attrs: Vec<&dekker_front::ast::Attr> = col
+            .attrs
+            .iter()
+            .filter(|a| a.name == "CascadeFrom")
+            .collect();
+        if cf_attrs.is_empty() {
+            return None;
+        }
+        if cf_attrs.len() > 1 {
+            self.err(
+                "DK-E303",
+                format!(
+                    "duplicate `[CascadeFrom]` attribute on column `{owner_label}.{}`",
+                    col.name
+                ),
+                cf_attrs[1].span,
+            );
+        }
+        let attr = cf_attrs[0];
+        if col.derived_expr.is_some() {
+            self.err(
+                "DK-E303",
+                format!(
+                    "`[CascadeFrom]` cannot be applied to `derived` column `{owner_label}.{}`",
+                    col.name
+                ),
+                attr.span,
+            );
+            return None;
+        }
+        if attr.args.len() != 1 || attr.args[0].key.is_some() {
+            self.err(
+                "DK-E303",
+                format!(
+                    "`[CascadeFrom]` on `{owner_label}.{}` expects 1 parent region name (e.g. `[CascadeFrom(Parent)]`)",
+                    col.name
+                ),
+                attr.span,
+            );
+            return None;
+        }
+        let parent_raw = attr.args[0].value.trim();
+        let parent_name = self
+            .type_aliases
+            .get(parent_raw)
+            .map_or(parent_raw, |a| a.base_ty.name.as_str())
+            .to_string();
+        if parent_raw == "Self" || owning_region == Some(parent_name.as_str()) {
+            self.err(
+                "DK-E303",
+                format!(
+                    "`[CascadeFrom({parent_raw})]` on `{owner_label}.{}` cannot self-cascade to its own region",
+                    col.name
+                ),
+                attr.span,
+            );
+            return None;
+        }
+        if !self.regions.contains_key(&parent_name) {
+            self.err(
+                "DK-E303",
+                format!(
+                    "`[CascadeFrom({parent_raw})]` on `{owner_label}.{}` must reference a declared `region`",
+                    col.name
+                ),
+                attr.span,
+            );
+            return None;
+        }
+        let unwrapped = unwrap_alias_type_ref(&col.ty, &self.type_aliases);
+        let unit_target = unwrapped.unit.as_deref().map(|u| {
+            let t = u.trim();
+            self.type_aliases
+                .get(t)
+                .map_or(t, |a| a.base_ty.name.as_str())
+        });
+        let valid_fk = !unwrapped.optional
+            && unwrapped.error_ty.is_none()
+            && unwrapped.name == "Id"
+            && unit_target == Some(parent_name.as_str());
+        if !valid_fk {
+            self.err(
+                "DK-E303",
+                format!(
+                    "`[CascadeFrom({parent_name})]` column `{owner_label}.{}` must have non-optional type `Id<{parent_name}>`, found `{}`",
+                    col.name,
+                    col.ty.format_dekker()
+                ),
+                col.span,
+            );
+            return None;
+        }
+        Some(parent_name)
+    }
+
+    fn check_derived_cycles(
+        &mut self,
+        owner_label: &str,
+        derived_map: &BTreeMap<String, (ExprId, Span)>,
+        all_col_names: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let mut deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (cname, &(expr_id, _)) in derived_map {
+            let mut refs = BTreeSet::new();
+            collect_derived_col_refs(self.module, expr_id, all_col_names, &mut refs);
+            deps.insert(cname.clone(), refs);
+        }
+        let mut color: BTreeMap<String, u8> = BTreeMap::new();
+        let mut cyclic: BTreeSet<String> = BTreeSet::new();
+        let names: Vec<String> = derived_map.keys().cloned().collect();
+        for name in names {
+            if color.get(&name).copied().unwrap_or(0) == 0 {
+                let mut stack = Vec::new();
+                self.dfs_derived_cycle(
+                    owner_label,
+                    &name,
+                    derived_map,
+                    &deps,
+                    &mut color,
+                    &mut stack,
+                    &mut cyclic,
+                );
+            }
+        }
+        cyclic
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dfs_derived_cycle(
+        &mut self,
+        owner_label: &str,
+        node: &str,
+        derived_map: &BTreeMap<String, (ExprId, Span)>,
+        deps: &BTreeMap<String, BTreeSet<String>>,
+        color: &mut BTreeMap<String, u8>,
+        stack: &mut Vec<String>,
+        cyclic: &mut BTreeSet<String>,
+    ) {
+        color.insert(node.to_string(), 1);
+        stack.push(node.to_string());
+        if let Some(neighbors) = deps.get(node) {
+            for next in neighbors {
+                if !derived_map.contains_key(next) {
+                    continue;
+                }
+                match color.get(next).copied().unwrap_or(0) {
+                    1 => {
+                        if let Some(pos) = stack.iter().position(|s| s == next) {
+                            for cyc_node in &stack[pos..] {
+                                if cyclic.insert(cyc_node.clone()) {
+                                    let span = derived_map
+                                        .get(cyc_node)
+                                        .map_or(Span::default(), |&(_, s)| s);
+                                    self.err(
+                                        "DK-E303",
+                                        format!(
+                                            "cyclic `derived` column dependency involving `{owner_label}.{cyc_node}`"
+                                        ),
+                                        span,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    0 => {
+                        self.dfs_derived_cycle(
+                            owner_label,
+                            next,
+                            derived_map,
+                            deps,
+                            color,
+                            stack,
+                            cyclic,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        stack.pop();
+        color.insert(node.to_string(), 2);
+    }
+
+    fn check_derived_column_expr(
+        &mut self,
+        owner_label: &str,
+        col_name: &str,
+        col_ty: &Ty,
+        expr_id: ExprId,
+        all_cols: &BTreeMap<String, Ty>,
+    ) {
+        let mut ctx = FnCtx::new(col_ty.clone(), false, BTreeMap::new());
+        ctx.in_derived_expr = true;
+        for (name, ty) in all_cols {
+            if name == col_name {
+                continue;
+            }
+            ctx.scopes[0].insert(
+                name.clone(),
+                Local {
+                    ty: ty.clone(),
+                    mode: ParamMode::In,
+                    mutable_region: false,
+                    is_constant: true,
+                    const_value: None,
+                },
+            );
+        }
+        let found = self.check_expr_expected(&mut ctx, expr_id, Some(col_ty));
+        if !self.compatible_expr_in_ctx(&ctx, col_ty, &found, expr_id) {
+            let code = self.mismatch_code_expr(&ctx, col_ty, &found, expr_id);
+            self.err(
+                code,
+                format!(
+                    "`derived` column `{owner_label}.{col_name}` expression has type `{}`, expected `{}`",
+                    found.display(),
+                    col_ty.display()
+                ),
+                self.module.arena.expr_span(expr_id),
+            );
+        }
+    }
+
     fn collect_decls(&mut self) {
         self.collect_units();
         self.type_aliases = resolve_type_aliases(self.module, self.diags);
@@ -2877,6 +3558,18 @@ impl<'a> Checker<'a> {
                         f.span,
                     );
                 }
+                if contains_non_storable_resource_ty(&ty) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "resource handle `{}` cannot be stored in struct field `{}.{}`",
+                            ty.display(),
+                            st.name,
+                            f.name
+                        ),
+                        f.span,
+                    );
+                }
                 self.check_no_stored_frame_handle(
                     &ty,
                     &format!("struct field `{}.{}`", st.name, f.name),
@@ -2895,6 +3588,7 @@ impl<'a> Checker<'a> {
 
         for schema in &self.module.columns {
             let mut cols = BTreeMap::new();
+            let mut derived_set = BTreeSet::new();
             for c in &schema.columns {
                 let cty = self.resolve_type(&c.ty);
                 if contains_fn_ty(&cty) {
@@ -2919,14 +3613,33 @@ impl<'a> Checker<'a> {
                         c.span,
                     );
                 }
+                if contains_non_storable_resource_ty(&cty) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "resource handle `{}` cannot be stored in columns schema `{}.{}`",
+                            cty.display(),
+                            schema.name,
+                            c.name
+                        ),
+                        c.span,
+                    );
+                }
                 self.check_no_stored_frame_handle(
                     &cty,
                     &format!("columns schema `{}.{}`", schema.name, c.name),
                     c.span,
                 );
+                if c.derived_expr.is_some() {
+                    derived_set.insert(c.name.clone());
+                }
                 cols.insert(c.name.clone(), cty);
             }
             self.schemas.insert(schema.name.clone(), cols);
+            if !derived_set.is_empty() {
+                self.schema_derived_columns
+                    .insert(schema.name.clone(), derived_set);
+            }
         }
 
         for region in &self.module.regions {
@@ -2939,10 +3652,14 @@ impl<'a> Checker<'a> {
             }
             let mut columns = BTreeMap::new();
             let mut column_type_refs = Vec::new();
+            let mut physical_columns = Vec::new();
+            let mut derived_columns = BTreeSet::new();
             let mut tmr_columns = BTreeSet::new();
             let region_is_tmr = region.attrs.iter().any(|a| a.name == "Tmr");
             if region.is_variant {
-                columns.insert("Tag".into(), Ty::Enum(format!("{}Tag", region.name)));
+                let tag_ty = Ty::Enum(format!("{}Tag", region.name));
+                columns.insert("Tag".into(), tag_ty.clone());
+                physical_columns.push(("Tag".into(), tag_ty));
                 self.enums.insert(format!("{}Tag", region.name));
                 if region_is_tmr {
                     tmr_columns.insert("Tag".into());
@@ -2951,7 +3668,9 @@ impl<'a> Checker<'a> {
             for member in &region.members {
                 match member {
                     dekker_front::ast::RegionMember::Column(col) => {
-                        if region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr") {
+                        if col.derived_expr.is_none()
+                            && (region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr"))
+                        {
                             tmr_columns.insert(col.name.clone());
                         }
                         let cty = self.resolve_type(&col.ty);
@@ -2977,6 +3696,18 @@ impl<'a> Checker<'a> {
                                 col.span,
                             );
                         }
+                        if contains_non_storable_resource_ty(&cty) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "resource handle `{}` cannot be stored in region column `{}.{}`",
+                                    cty.display(),
+                                    region.name,
+                                    col.name
+                                ),
+                                col.span,
+                            );
+                        }
                         self.check_no_stored_frame_handle(
                             &cty,
                             &format!("region column `{}.{}`", region.name, col.name),
@@ -2988,7 +3719,9 @@ impl<'a> Checker<'a> {
                             self.module.columns.iter().find(|s| s.name == *schema)
                         {
                             for col in &schema_decl.columns {
-                                if region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr") {
+                                if col.derived_expr.is_none()
+                                    && (region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr"))
+                                {
                                     tmr_columns.insert(col.name.clone());
                                 }
                             }
@@ -2999,6 +3732,8 @@ impl<'a> Checker<'a> {
                     member,
                     &mut columns,
                     &mut column_type_refs,
+                    &mut physical_columns,
+                    &mut derived_columns,
                     region.span,
                 );
             }
@@ -3006,7 +3741,9 @@ impl<'a> Checker<'a> {
                 for member in &case.members {
                     match member {
                         dekker_front::ast::RegionMember::Column(col) => {
-                            if region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr") {
+                            if col.derived_expr.is_none()
+                                && (region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr"))
+                            {
                                 tmr_columns.insert(col.name.clone());
                             }
                             let cty = self.resolve_type(&col.ty);
@@ -3032,6 +3769,18 @@ impl<'a> Checker<'a> {
                                     col.span,
                                 );
                             }
+                            if contains_non_storable_resource_ty(&cty) {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "resource handle `{}` cannot be stored in variant region column `{}.{}`",
+                                        cty.display(),
+                                        region.name,
+                                        col.name
+                                    ),
+                                    col.span,
+                                );
+                            }
                             self.check_no_stored_frame_handle(
                                 &cty,
                                 &format!("variant region column `{}.{}`", region.name, col.name),
@@ -3043,7 +3792,10 @@ impl<'a> Checker<'a> {
                                 self.module.columns.iter().find(|s| s.name == *schema)
                             {
                                 for col in &schema_decl.columns {
-                                    if region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr") {
+                                    if col.derived_expr.is_none()
+                                        && (region_is_tmr
+                                            || col.attrs.iter().any(|a| a.name == "Tmr"))
+                                    {
                                         tmr_columns.insert(col.name.clone());
                                     }
                                 }
@@ -3054,6 +3806,8 @@ impl<'a> Checker<'a> {
                         member,
                         &mut columns,
                         &mut column_type_refs,
+                        &mut physical_columns,
+                        &mut derived_columns,
                         case.span,
                     );
                 }
@@ -3067,6 +3821,9 @@ impl<'a> Checker<'a> {
             let page_flip_attr = region.attrs.iter().find(|a| a.name == "PageFlip");
             let is_page_flip = page_flip_attr.is_some();
             let is_owned_island = region.attrs.iter().any(|a| a.name == "OwnedIsland");
+            let is_snapshot = region.attrs.iter().any(|a| a.name == "Snapshot");
+            let is_interned = region.attrs.iter().any(|a| a.name == "Interned");
+            let is_append_delta = region.attrs.iter().any(|a| a.name == "AppendDelta");
             let is_resizable = region.attrs.iter().any(|a| a.name == "Resizable");
             for se_attr in region.attrs.iter().filter(|a| a.name == "StrictEpoch") {
                 if !se_attr.args.is_empty() {
@@ -3184,6 +3941,9 @@ impl<'a> Checker<'a> {
                 RegionInfo {
                     columns,
                     column_type_refs,
+                    physical_columns,
+                    derived_columns,
+                    cascade_parents: BTreeSet::new(),
                     tmr_columns,
                     is_variant: region.is_variant,
                     is_monotonic,
@@ -3191,6 +3951,9 @@ impl<'a> Checker<'a> {
                     is_strict_epoch,
                     is_page_flip,
                     is_owned_island,
+                    is_snapshot,
+                    is_interned,
+                    is_append_delta,
                     is_resizable,
                 },
             );
@@ -3605,6 +4368,17 @@ impl<'a> Checker<'a> {
             Stmt::Defer { body } | Stmt::Parallel(body) => {
                 self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                self.scan_expr_effects(
+                    kind,
+                    *region_expr,
+                    var_regions,
+                    lambda_compacts,
+                    direct,
+                    edges,
+                );
+                self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
+            }
             Stmt::Foreach {
                 region_expr, body, ..
             } => {
@@ -3660,6 +4434,8 @@ impl<'a> Checker<'a> {
                                     | "Drop"
                                     | "PageFlip"
                                     | "PageFlipSwap"
+                                    | "SweepOrphans"
+                                    | "Rollback"
                             ),
                             ScanEffectKind::Flip => method == "FlipFrame",
                             ScanEffectKind::Compact => method == "Compact",
@@ -4109,19 +4885,32 @@ impl<'a> Checker<'a> {
         member: &dekker_front::ast::RegionMember,
         columns: &mut BTreeMap<String, Ty>,
         column_type_refs: &mut Vec<(String, TypeRef)>,
+        physical_columns: &mut Vec<(String, Ty)>,
+        derived_columns: &mut BTreeSet<String>,
         span: Span,
     ) {
         match member {
             dekker_front::ast::RegionMember::Include { schema, span } => {
-                if let Some(cols) = self.schemas.get(schema).cloned() {
-                    for (n, t) in cols {
-                        columns.insert(n, t);
-                    }
-                    if let Some(schema_decl) =
-                        self.module.columns.iter().find(|s| s.name == *schema)
-                    {
-                        for c in &schema_decl.columns {
-                            column_type_refs.push((c.name.clone(), c.ty.clone()));
+                if let Some(schema_decl) = self
+                    .module
+                    .columns
+                    .iter()
+                    .find(|s| s.name == *schema)
+                    .cloned()
+                {
+                    let schema_cols = self.schemas.get(schema).cloned().unwrap_or_default();
+                    for c in &schema_decl.columns {
+                        let cty = schema_cols
+                            .get(&c.name)
+                            .cloned()
+                            .unwrap_or_else(|| self.resolve_type(&c.ty));
+                        let is_new = !columns.contains_key(&c.name);
+                        columns.insert(c.name.clone(), cty.clone());
+                        column_type_refs.push((c.name.clone(), c.ty.clone()));
+                        if c.derived_expr.is_some() {
+                            derived_columns.insert(c.name.clone());
+                        } else if is_new {
+                            physical_columns.push((c.name.clone(), cty));
                         }
                     }
                 } else if !schema.contains('.') {
@@ -4133,8 +4922,15 @@ impl<'a> Checker<'a> {
                 }
             }
             dekker_front::ast::RegionMember::Column(col) => {
-                columns.insert(col.name.clone(), self.resolve_type(&col.ty));
+                let cty = self.resolve_type(&col.ty);
+                let is_new = !columns.contains_key(&col.name);
+                columns.insert(col.name.clone(), cty.clone());
                 column_type_refs.push((col.name.clone(), col.ty.clone()));
+                if col.derived_expr.is_some() {
+                    derived_columns.insert(col.name.clone());
+                } else if is_new {
+                    physical_columns.push((col.name.clone(), cty));
+                }
             }
         }
         let _ = span;
@@ -4357,6 +5153,29 @@ impl<'a> Checker<'a> {
                     .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
                 Ty::SliceRange { region: resolved_r }
             }
+            "ChunkPool" | "ChunkRange" | "SliceBuilder" => {
+                if let Some((kind, raw_r)) = ty.split_chunk_or_slice_region() {
+                    let resolved_r = self
+                        .type_aliases
+                        .get(raw_r)
+                        .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
+                    match kind {
+                        "ChunkPool" => Ty::ChunkPool(resolved_r),
+                        "ChunkRange" => Ty::ChunkRange(resolved_r),
+                        _ => Ty::SliceBuilder(resolved_r),
+                    }
+                } else {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`{name}` requires a single region type argument (`{name}<R>`), found `{}`",
+                            ty.format_dekker()
+                        ),
+                        ty.span,
+                    );
+                    Ty::Unknown
+                }
+            }
             "fn" => {
                 if let Some((param_strs, ret_str)) = ty.split_fn_sig() {
                     let params = param_strs
@@ -4451,6 +5270,32 @@ impl<'a> Checker<'a> {
             if let Some((_, elem_raw)) = ty.split_span_elem() {
                 let elem_tr = parse_fn_type_piece(elem_raw, ty.span);
                 self.check_unknown_type(&elem_tr, type_params);
+            }
+        }
+        if matches!(name, "ChunkPool" | "ChunkRange" | "SliceBuilder") {
+            if let Some((_, raw_r)) = ty.split_chunk_or_slice_region() {
+                let resolved = self
+                    .type_aliases
+                    .get(raw_r)
+                    .map_or(raw_r, |a| a.base_ty.name.as_str());
+                if !self.regions.contains_key(resolved) && !type_params.contains(resolved) {
+                    self.err_fix(
+                        "DK-E301",
+                        format!("unknown region `{raw_r}` in `{name}<{raw_r}>`"),
+                        ty.span,
+                        "declare the region, or pass a schema parameter that `has` the columns",
+                        format!("region {raw_r}[1] {{ }}"),
+                    );
+                }
+            } else {
+                self.err(
+                    "DK-E303",
+                    format!(
+                        "`{name}` requires a single region type argument (`{name}<R>`), found `{}`",
+                        ty.format_dekker()
+                    ),
+                    ty.span,
+                );
             }
         }
         if matches!(name, "Id" | "ProvenId" | "OwnedId" | "SliceRange") {
@@ -6230,17 +7075,21 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 let rty = self.check_expr(ctx, region_expr);
-                let region = match rty {
-                    Ty::Region(n) => n,
+                let (region, is_id_iter) = match rty {
+                    Ty::Region(n) => (n, false),
+                    Ty::SliceBuilder(n) | Ty::ChunkIter(n) => (n, true),
                     _ => {
                         self.err_fix(
                             "DK-E303",
-                            format!("`foreach` requires a region, found `{}`", rty.display()),
+                            format!(
+                                "`foreach` requires a region, `SliceBuilder<R>`, or `pool.Iter(range)`, found `{}`",
+                                rty.display()
+                            ),
                             self.module.arena.expr_span(region_expr),
-                            "iterate a `region` value, not a scalar or optional",
+                            "iterate a `region`, `SliceBuilder<R>`, or `pool.Iter(range)`",
                             "foreach (var item in region) { ... }",
                         );
-                        String::new()
+                        (String::new(), false)
                     }
                 };
                 let body_flips = self.stmts_flipped_regions(ctx, &body);
@@ -6259,18 +7108,25 @@ impl<'a> Checker<'a> {
                 });
                 self.pre_invalidate_loop(ctx, None, None, &body);
                 ctx.loop_depth += 1;
-                if !region.is_empty() {
+                if !is_id_iter && !region.is_empty() {
                     ctx.active_foreach_regions.push(region.clone());
                 }
                 ctx.push_scope();
                 let vname = self.module.arena.text.resolve(var).to_string();
-                let mutable_region = self.region_expr_mutable(ctx, region_expr);
+                let mutable_region = !is_id_iter && self.region_expr_mutable(ctx, region_expr);
+                let elem_ty = if is_id_iter {
+                    Ty::Id {
+                        region: region.clone(),
+                    }
+                } else {
+                    Ty::Cursor {
+                        region: region.clone(),
+                    }
+                };
                 ctx.scopes.last_mut().unwrap().insert(
                     vname.clone(),
                     Local {
-                        ty: Ty::Cursor {
-                            region: region.clone(),
-                        },
+                        ty: elem_ty,
                         mode: ParamMode::Default,
                         mutable_region,
                         is_constant: false,
@@ -6295,7 +7151,7 @@ impl<'a> Checker<'a> {
                 }
                 self.check_stmts(ctx, &body);
                 ctx.pop_scope();
-                if !region.is_empty() {
+                if !is_id_iter && !region.is_empty() {
                     ctx.active_foreach_regions.pop();
                 }
                 ctx.loop_depth -= 1;
@@ -6337,6 +7193,82 @@ impl<'a> Checker<'a> {
                         ctx.stale_compact_handles =
                             union_frame_scopes(&ctx.stale_compact_handles, &bcst);
                     }
+                }
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                if ctx.in_parallel {
+                    self.err(
+                        "DK-E501",
+                        "`snapshot` cannot be used inside a `parallel` block".into(),
+                        span,
+                    );
+                }
+                let reg_span = self.module.arena.expr_span(region_expr);
+                let rty = self.check_expr(ctx, region_expr);
+                let mut reg_u = region_expr;
+                while let Expr::Grouped(inner) = self.module.arena.expr(reg_u) {
+                    reg_u = *inner;
+                }
+                let var_name = match self.module.arena.expr(reg_u) {
+                    Expr::Ident(sym) => Some(self.module.arena.text.resolve(*sym).to_string()),
+                    _ => None,
+                };
+                let mut pushed_snapshot = false;
+                match rty {
+                    Ty::Region(rname) => {
+                        self.require_mutable_region(ctx, region_expr, reg_span);
+                        if !self
+                            .regions
+                            .get(&rname)
+                            .is_some_and(|info| info.is_snapshot)
+                        {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "`snapshot` requires a region declared with `[Snapshot]`, found `{rname}`"
+                                ),
+                                reg_span,
+                                format!("annotate `region {rname}` with `[Snapshot]` to enable rollback snapshots"),
+                                format!("add `[Snapshot]` above `region {rname}`"),
+                            );
+                        }
+                        if let Some(vname) = var_name {
+                            if ctx.active_snapshots.iter().any(|(v, _)| v == &vname) {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "nested `snapshot ({vname})` on the same region variable is forbidden"
+                                    ),
+                                    span,
+                                );
+                            } else {
+                                ctx.active_snapshots.push((vname, rname));
+                                pushed_snapshot = true;
+                            }
+                        } else {
+                            self.err(
+                                "DK-E303",
+                                "`snapshot` target must be a mutable `[Snapshot]` region variable"
+                                    .into(),
+                                reg_span,
+                            );
+                        }
+                    }
+                    Ty::Unknown => {}
+                    other => {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`snapshot` requires a mutable `[Snapshot]` region, found `{}`",
+                                other.display()
+                            ),
+                            reg_span,
+                        );
+                    }
+                }
+                self.check_stmts(ctx, &body);
+                if pushed_snapshot {
+                    ctx.active_snapshots.pop();
                 }
             }
             Stmt::Return(None) => {
@@ -7087,6 +8019,22 @@ impl<'a> Checker<'a> {
                     all_written,
                 );
             }
+            Stmt::Snapshot { region_expr, body } => {
+                self.collect_expr_reassigned_handles(
+                    *region_expr,
+                    var_regions,
+                    shadowed,
+                    out,
+                    all_written,
+                );
+                self.collect_stmts_reassigned_handles(
+                    body,
+                    var_regions,
+                    shadowed,
+                    out,
+                    all_written,
+                );
+            }
             Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
@@ -7698,6 +8646,22 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = self.const_types.get(&name) {
                     return ty.clone();
                 }
+                if ctx.in_derived_expr {
+                    if matches!(
+                        name.as_str(),
+                        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
+                    ) {
+                        return Ty::Unknown;
+                    }
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "unknown or non-column identifier `{name}` in `derived` column expression"
+                        ),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 if name == "Text" {
                     return Ty::Text;
                 }
@@ -7825,6 +8789,35 @@ impl<'a> Checker<'a> {
                     Ty::Region(_)
                         if matches!(fname.as_str(), "LiveCount" | "Capacity" | "RetiredCount") =>
                     {
+                        Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        }
+                    }
+                    Ty::Region(rname) if fname == "DeltaCount" => {
+                        if !self
+                            .regions
+                            .get(rname)
+                            .is_some_and(|info| info.is_append_delta)
+                        {
+                            self.err(
+                                "DK-E308",
+                                format!(
+                                    "region `{rname}` has no property `DeltaCount` (requires `[AppendDelta]`)"
+                                ),
+                                span,
+                            );
+                        }
+                        Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        }
+                    }
+                    Ty::ChunkRange(_) if fname == "Len" => Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    },
+                    Ty::SliceBuilder(_) if matches!(fname.as_str(), "Len" | "Capacity") => {
                         Ty::Int {
                             signed: false,
                             bits: 32,
@@ -8354,6 +9347,15 @@ impl<'a> Checker<'a> {
                 self.check_switch_expr(ctx, eid, scrutinee, &arms, expected, span)
             }
             Expr::Try(inner) => {
+                if ctx.in_derived_expr {
+                    self.err(
+                        "DK-E303",
+                        "`?` error propagation is forbidden inside pure `derived` column expressions"
+                            .into(),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 if ctx.defer_base_loop_depth.is_some() {
                     self.err(
                         "DK-E309",
@@ -8376,6 +9378,14 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::OutVar(sym) => {
+                if ctx.in_derived_expr {
+                    self.err(
+                        "DK-E303",
+                        "`out var` is forbidden inside pure `derived` column expressions".into(),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 let name = self.module.arena.text.resolve(sym).to_string();
                 // Bound by the enclosing TryGet if/pattern; type is filled when the
                 // cursor is used. Accept as unknown here.
@@ -8395,6 +9405,14 @@ impl<'a> Checker<'a> {
                 inner_ty
             }
             Expr::Move(inner) => {
+                if ctx.in_derived_expr {
+                    self.err(
+                        "DK-E303",
+                        "`move` is forbidden inside pure `derived` column expressions".into(),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 let inner_ty = self.check_expr_expected(ctx, inner, expected);
                 let mut inner_u = inner;
                 while let Expr::Grouped(g) = self.module.arena.expr(inner_u) {
@@ -8521,6 +9539,14 @@ impl<'a> Checker<'a> {
                 Ty::Bool
             }
             Expr::Query { source, stages } => {
+                if ctx.in_derived_expr {
+                    self.err(
+                        "DK-E303",
+                        "`query(...)` is forbidden inside pure `derived` column expressions".into(),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 let sty = self.check_expr(ctx, source);
                 let region = match sty {
                     Ty::Region(n) => n,
@@ -8568,6 +9594,14 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Lambda { params, body } => {
+                if ctx.in_derived_expr {
+                    self.err(
+                        "DK-E303",
+                        "closures are forbidden inside pure `derived` column expressions".into(),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 self.check_lambda_expr(ctx, eid, &params, &body, expected, span)
             }
             Expr::OkVal(inner) => {
@@ -8698,6 +9732,7 @@ impl<'a> Checker<'a> {
         ctx.deferred_compact_uses.push(BTreeMap::new());
         let saved_loop_exits = std::mem::take(&mut ctx.loop_exits);
         let saved_out_ref_params = std::mem::take(&mut ctx.out_ref_params);
+        let saved_active_snapshots = std::mem::take(&mut ctx.active_snapshots);
         ctx.push_scope();
         for (i, lp) in params.iter().enumerate() {
             let pname = self.module.arena.text.resolve(lp.name).to_string();
@@ -8874,6 +9909,7 @@ impl<'a> Checker<'a> {
         ctx.deferred_compact_uses = saved_deferred_compact_uses;
         ctx.loop_exits = saved_loop_exits;
         ctx.out_ref_params = saved_out_ref_params;
+        ctx.active_snapshots = saved_active_snapshots;
 
         Ty::Fn {
             params: resolved_params,
@@ -9703,11 +10739,48 @@ impl<'a> Checker<'a> {
         args: &[ExprId],
         span: Span,
     ) -> Ty {
-        // Region / Text / Arena / SliceRange / type methods
+        if ctx.in_derived_expr {
+            return self.check_derived_call(ctx, callee, args, span);
+        }
+        // Region / Text / Arena / SliceRange / ChunkPool / ChunkRange / SliceBuilder / type methods
         if let Expr::Field { base, field } = self.module.arena.expr(callee).clone() {
             let method = self.module.arena.text.resolve(field).to_string();
+            if let Expr::GenericInst { name, type_args } = self.module.arena.expr(base).clone() {
+                let gname = self.module.arena.text.resolve(name).to_string();
+                if matches!(gname.as_str(), "ChunkPool" | "ChunkRange" | "SliceBuilder") {
+                    if type_args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{gname}` expects 1 region type argument, found {}",
+                                type_args.len()
+                            ),
+                            self.module.arena.expr_span(base),
+                        );
+                        for &a in args {
+                            self.check_expr(ctx, a);
+                        }
+                        return Ty::Unknown;
+                    }
+                    return self.check_chunk_or_slice_static_call(
+                        ctx,
+                        &gname,
+                        &type_args[0],
+                        &method,
+                        args,
+                        span,
+                    );
+                }
+            }
             if let Expr::Ident(sym) = self.module.arena.expr(base) {
                 let bname = self.module.arena.text.resolve(*sym).to_string();
+                if let Some(alias) = self.type_aliases.get(&bname).cloned() {
+                    if let Some((kind, raw_r)) = alias.base_ty.split_chunk_or_slice_region() {
+                        return self.check_chunk_or_slice_static_call(
+                            ctx, kind, raw_r, &method, args, span,
+                        );
+                    }
+                }
                 if bname == "SliceRange" && method == "New" {
                     for &a in args {
                         self.check_expr(ctx, a);
@@ -9890,6 +10963,20 @@ impl<'a> Checker<'a> {
             let is_region_compact = matches!(bty, Ty::Region(_)) && method == "Compact";
             let is_region_page_flip_swap = matches!(bty, Ty::Region(_)) && method == "PageFlipSwap";
             let is_region_column_span = matches!(bty, Ty::Region(_)) && method == "ColumnSpan";
+            let is_region_sum = matches!(bty, Ty::Region(_)) && method == "Sum";
+            let is_chunk_pool_ref_arg0 =
+                matches!(bty, Ty::ChunkPool(_)) && matches!(method.as_str(), "Push" | "Clear");
+            let interned_expected_cols: Option<Vec<Ty>> = match &bty {
+                Ty::Region(r) if matches!(method.as_str(), "Intern" | "TryIntern" | "Find") => {
+                    self.regions.get(r).map(|info| {
+                        info.physical_columns
+                            .iter()
+                            .map(|(_, ty)| ty.clone())
+                            .collect()
+                    })
+                }
+                _ => None,
+            };
             let impl_sig = match &bty {
                 Ty::Region(target)
                     if !matches!(
@@ -9912,6 +10999,15 @@ impl<'a> Checker<'a> {
                             | "Get"
                             | "TryGet"
                             | "TryGetAt"
+                            | "SweepOrphans"
+                            | "Rollback"
+                            | "Intern"
+                            | "TryIntern"
+                            | "Find"
+                            | "Sum"
+                            | "FreezeBase"
+                            | "FlushDeltas"
+                            | "DiscardDeltas"
                     ) =>
                 {
                     self.implement_method_sig(target, &method)
@@ -9923,8 +11019,8 @@ impl<'a> Checker<'a> {
                 .iter()
                 .enumerate()
                 .map(|(idx, &a)| {
-                    // out var and `r.ColumnSpan(ColName)` column identifier are not value expressions
-                    let ty = if is_region_column_span
+                    // out var and `r.ColumnSpan(ColName)` / `r.Sum(ColName)` column identifier are not value expressions
+                    let ty = if (is_region_column_span || is_region_sum)
                         && idx == 0
                         && matches!(self.module.arena.expr(a), Expr::Ident(_))
                     {
@@ -9946,7 +11042,9 @@ impl<'a> Checker<'a> {
                             } else {
                                 self.check_expr(ctx, a)
                             }
-                        } else if matches!(param_mode, Some(ParamMode::Ref)) {
+                        } else if (is_chunk_pool_ref_arg0 && idx == 0)
+                            || matches!(param_mode, Some(ParamMode::Ref))
+                        {
                             let ref_inner = match self.module.arena.expr(a) {
                                 Expr::Ref(inner) => Some(*inner),
                                 _ => None,
@@ -9967,6 +11065,10 @@ impl<'a> Checker<'a> {
                             } else {
                                 self.check_expr(ctx, a)
                             }
+                        } else if let Some(expected_col) =
+                            interned_expected_cols.as_ref().and_then(|v| v.get(idx))
+                        {
+                            self.check_expr_expected(ctx, a, Some(expected_col))
                         } else {
                             let prev = ctx.allow_interp_expr;
                             let prev_suppress = ctx.suppress_stale_ident;
@@ -10051,6 +11153,7 @@ impl<'a> Checker<'a> {
                             span,
                         );
                     }
+                    let mut closure_arg_pairs: Vec<(ExprId, Ty)> = Vec::with_capacity(args.len());
                     for (i, &a) in args.iter().enumerate() {
                         let expected_arg = params.get(i);
                         let at = self.check_expr_expected(ctx, a, expected_arg);
@@ -10072,7 +11175,9 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                        closure_arg_pairs.push((a, at));
                     }
+                    self.check_mutable_region_aliasing(ctx, &name, None, &closure_arg_pairs, &[]);
                     let regions_to_invalidate: BTreeSet<String> = ctx
                         .proven_handles
                         .iter()
@@ -10134,6 +11239,8 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                                 let t = self.check_expr_expected(ctx, inner, expected_arg);
+                                let a_span = self.module.arena.expr_span(a);
+                                self.check_ref_column_addressable(ctx, inner, a_span);
                                 self.record_expr_type(a, &t);
                                 return t;
                             }
@@ -10152,6 +11259,12 @@ impl<'a> Checker<'a> {
                         }
                         let t = self.check_expr_expected(ctx, a, expected_arg);
                         ctx.suppress_stale_ident = prev_suppress;
+                        if !sig.type_params.is_empty()
+                            && matches!(param_mode, Some(ParamMode::Ref | ParamMode::Out))
+                        {
+                            let a_span = self.module.arena.expr_span(a);
+                            self.check_ref_column_addressable(ctx, a, a_span);
+                        }
                         t
                     })
                     .collect();
@@ -10160,6 +11273,17 @@ impl<'a> Checker<'a> {
                 for &a in args {
                     self.check_no_compacting_closure_arg(ctx, a, &name);
                 }
+                let fn_arg_pairs: Vec<(ExprId, Ty)> =
+                    args.iter().copied().zip(arg_tys.iter().cloned()).collect();
+                let fn_param_modes: Vec<ParamMode> =
+                    sig.params.iter().map(|(_, _, m)| *m).collect();
+                self.check_mutable_region_aliasing(
+                    ctx,
+                    &name,
+                    None,
+                    &fn_arg_pairs,
+                    &fn_param_modes,
+                );
                 if sig.type_params.is_empty() && args.len() != sig.params.len() {
                     let expected_args = sig
                         .params
@@ -10188,7 +11312,11 @@ impl<'a> Checker<'a> {
                     for (i, &a) in args.iter().enumerate() {
                         let at = &arg_tys[i];
                         if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
-                            self.check_writable(ctx, a, self.module.arena.expr_span(a));
+                            let a_span = self.module.arena.expr_span(a);
+                            self.check_writable(ctx, a, a_span);
+                            if !matches!(self.module.arena.expr(a), Expr::Ref(_)) {
+                                self.check_ref_column_addressable(ctx, a, a_span);
+                            }
                         }
                         if !self.compatible_expr_in_ctx(ctx, &sig.params[i].1, at, a) {
                             let code = self.mismatch_code_expr(ctx, &sig.params[i].1, at, a);
@@ -10349,6 +11477,527 @@ impl<'a> Checker<'a> {
         Ty::Unknown
     }
 
+    fn check_derived_call(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        callee: ExprId,
+        args: &[ExprId],
+        span: Span,
+    ) -> Ty {
+        let math_name = match self.module.arena.expr(callee) {
+            Expr::Ident(sym) => Some(self.module.arena.text.resolve(*sym).to_string()),
+            Expr::Field { base, field } => {
+                if let Expr::Ident(bsym) = self.module.arena.expr(*base) {
+                    if self.module.arena.text.resolve(*bsym) == "Math" {
+                        Some(self.module.arena.text.resolve(*field).to_string())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let Some(mname) = math_name.filter(|n| {
+            matches!(
+                n.as_str(),
+                "Sqrt"
+                    | "Abs"
+                    | "Min"
+                    | "Max"
+                    | "Clamp"
+                    | "Floor"
+                    | "Ceil"
+                    | "Round"
+                    | "Sin"
+                    | "Cos"
+                    | "Tan"
+                    | "Exp"
+                    | "Log"
+                    | "Log2"
+                    | "Pow"
+                    | "Fma"
+            )
+        }) else {
+            self.err(
+                "DK-E303",
+                format!(
+                    "impure or unsupported call `{}` is forbidden inside `derived` column expression",
+                    expr_label(self.module, callee)
+                ),
+                span,
+            );
+            return Ty::Unknown;
+        };
+        let arg_tys: Vec<Ty> = args.iter().map(|&a| self.check_expr(ctx, a)).collect();
+        match mname.as_str() {
+            "Sqrt" => {
+                if args.len() != 1 {
+                    self.err(
+                        "DK-E304",
+                        format!("`Sqrt` expects 1 argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                match &arg_tys[0] {
+                    Ty::Float { bits, unit } => match unit.sqrt() {
+                        Some(u) => Ty::Float {
+                            bits: *bits,
+                            unit: u,
+                        },
+                        None => {
+                            self.err(
+                                "DK-E312",
+                                format!(
+                                    "`Sqrt` requires even physical unit exponents, found `{}`",
+                                    arg_tys[0].display()
+                                ),
+                                span,
+                            );
+                            Ty::Float {
+                                bits: *bits,
+                                unit: UnitDim::dimensionless(),
+                            }
+                        }
+                    },
+                    Ty::FloatLit { unit } => match unit.sqrt() {
+                        Some(u) => Ty::FloatLit { unit: u },
+                        None => {
+                            self.err(
+                                "DK-E312",
+                                format!(
+                                    "`Sqrt` requires even physical unit exponents, found `{}`",
+                                    arg_tys[0].display()
+                                ),
+                                span,
+                            );
+                            Ty::FloatLit {
+                                unit: UnitDim::dimensionless(),
+                            }
+                        }
+                    },
+                    Ty::IntLit => Ty::FloatLit {
+                        unit: UnitDim::dimensionless(),
+                    },
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`Sqrt` requires a floating-point argument, found `{}`",
+                                other.display()
+                            ),
+                            self.module.arena.expr_span(args[0]),
+                        );
+                        Ty::Unknown
+                    }
+                }
+            }
+            "Floor" | "Ceil" | "Round" | "Sin" | "Cos" | "Tan" | "Exp" | "Log" | "Log2" => {
+                if args.len() != 1 {
+                    self.err(
+                        "DK-E304",
+                        format!("`{mname}` expects 1 argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                match &arg_tys[0] {
+                    Ty::Float { .. } | Ty::FloatLit { .. } | Ty::Unknown => arg_tys[0].clone(),
+                    Ty::IntLit => Ty::FloatLit {
+                        unit: UnitDim::dimensionless(),
+                    },
+                    other => {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`{mname}` requires a floating-point argument, found `{}`",
+                                other.display()
+                            ),
+                            self.module.arena.expr_span(args[0]),
+                        );
+                        Ty::Unknown
+                    }
+                }
+            }
+            "Abs" => {
+                if args.len() != 1 {
+                    self.err(
+                        "DK-E304",
+                        format!("`Abs` expects 1 argument, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                if !is_arithmetic_numeric(&arg_tys[0]) {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`Abs` requires a numeric argument, found `{}`",
+                            arg_tys[0].display()
+                        ),
+                        self.module.arena.expr_span(args[0]),
+                    );
+                    return Ty::Unknown;
+                }
+                arg_tys[0].clone()
+            }
+            "Min" | "Max" | "Pow" => {
+                if args.len() != 2 {
+                    self.err(
+                        "DK-E304",
+                        format!("`{mname}` expects 2 arguments, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                let is_pow = mname == "Pow";
+                let ok_kind = if is_pow {
+                    matches!(
+                        arg_tys[0],
+                        Ty::Float { .. } | Ty::FloatLit { .. } | Ty::IntLit | Ty::Unknown
+                    ) && matches!(
+                        arg_tys[1],
+                        Ty::Float { .. } | Ty::FloatLit { .. } | Ty::IntLit | Ty::Unknown
+                    )
+                } else {
+                    is_arithmetic_numeric(&arg_tys[0]) && is_arithmetic_numeric(&arg_tys[1])
+                };
+                if !ok_kind {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`{mname}` requires compatible {} arguments, found `{}` and `{}`",
+                            if is_pow { "floating-point" } else { "numeric" },
+                            arg_tys[0].display(),
+                            arg_tys[1].display()
+                        ),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                if !self.compatible_operands_in_ctx(ctx, &arg_tys[0], &arg_tys[1], args[0], args[1])
+                {
+                    self.err(
+                        mismatch_code(&arg_tys[0], &arg_tys[1]),
+                        format!(
+                            "`{mname}` arguments have incompatible types `{}` and `{}`",
+                            arg_tys[0].display(),
+                            arg_tys[1].display()
+                        ),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                if matches!(arg_tys[0], Ty::Float { .. } | Ty::Int { .. }) {
+                    arg_tys[0].clone()
+                } else if matches!(arg_tys[1], Ty::Float { .. } | Ty::Int { .. }) {
+                    arg_tys[1].clone()
+                } else if is_pow {
+                    Ty::FloatLit {
+                        unit: UnitDim::dimensionless(),
+                    }
+                } else {
+                    arg_tys[0].clone()
+                }
+            }
+            "Clamp" | "Fma" => {
+                if args.len() != 3 {
+                    self.err(
+                        "DK-E304",
+                        format!("`{mname}` expects 3 arguments, found {}", args.len()),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
+                let is_fma = mname == "Fma";
+                let mut concrete: Option<Ty> = None;
+                for (i, ty) in arg_tys.iter().enumerate() {
+                    let valid = if is_fma {
+                        matches!(
+                            ty,
+                            Ty::Float { .. } | Ty::FloatLit { .. } | Ty::IntLit | Ty::Unknown
+                        )
+                    } else {
+                        is_arithmetic_numeric(ty)
+                    };
+                    if !valid {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "argument {} of `{mname}` requires a {} value, found `{}`",
+                                i + 1,
+                                if is_fma { "floating-point" } else { "numeric" },
+                                ty.display()
+                            ),
+                            self.module.arena.expr_span(args[i]),
+                        );
+                        return Ty::Unknown;
+                    }
+                    if concrete.is_none() && matches!(ty, Ty::Float { .. } | Ty::Int { .. }) {
+                        concrete = Some(ty.clone());
+                    }
+                }
+                let unified = concrete.unwrap_or_else(|| arg_tys[0].clone());
+                for (i, ty) in arg_tys.iter().enumerate() {
+                    if !self.compatible_expr_in_ctx(ctx, &unified, ty, args[i]) {
+                        self.err(
+                            mismatch_code(&unified, ty),
+                            format!(
+                                "argument {} of `{mname}` has incompatible type `{}` (expected `{}`)",
+                                i + 1,
+                                ty.display(),
+                                unified.display()
+                            ),
+                            self.module.arena.expr_span(args[i]),
+                        );
+                    }
+                }
+                unified
+            }
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn check_chunk_or_slice_static_call(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        kind: &str,
+        raw_r: &str,
+        method: &str,
+        args: &[ExprId],
+        span: Span,
+    ) -> Ty {
+        let trimmed_r = raw_r.trim();
+        let resolved_r = self
+            .type_aliases
+            .get(trimmed_r)
+            .map_or_else(|| trimmed_r.to_string(), |a| a.base_ty.name.clone());
+        if !self.regions.contains_key(&resolved_r) && !ctx.schema_bounds.contains_key(&resolved_r) {
+            self.err_fix(
+                "DK-E301",
+                format!("unknown region `{trimmed_r}` in `{kind}<{trimmed_r}>.{method}`"),
+                span,
+                "declare the region before constructing a chunk pool, chunk range, or slice builder for it",
+                format!("region {trimmed_r}[1] {{ }}"),
+            );
+        }
+        let u32_ty = Ty::Int {
+            signed: false,
+            bits: 32,
+        };
+        match (kind, method) {
+            ("ChunkPool", "Init") => {
+                if args.len() != 1 {
+                    self.err(
+                        "DK-E304",
+                        format!(
+                            "`ChunkPool<{resolved_r}>.Init` expects 1 argument (`maxChunks: u32`), found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                } else {
+                    let at = self.check_expr_expected(ctx, args[0], Some(&u32_ty));
+                    if !self.compatible_expr(&u32_ty, &at, args[0]) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "argument 1 of `ChunkPool<{resolved_r}>.Init` expects `u32`, found `{}`",
+                                at.display()
+                            ),
+                            self.module.arena.expr_span(args[0]),
+                        );
+                    }
+                }
+                Ty::ChunkPool(resolved_r)
+            }
+            ("ChunkRange", "Empty") => {
+                if !args.is_empty() {
+                    self.err(
+                        "DK-E304",
+                        format!(
+                            "`ChunkRange<{resolved_r}>.Empty` expects 0 arguments, found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                    for &a in args {
+                        self.check_expr(ctx, a);
+                    }
+                }
+                Ty::ChunkRange(resolved_r)
+            }
+            ("SliceBuilder", "Init") => {
+                if args.len() != 1 {
+                    self.err(
+                        "DK-E304",
+                        format!(
+                            "`SliceBuilder<{resolved_r}>.Init` expects 1 argument (`cap: u32`), found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                } else {
+                    let at = self.check_expr_expected(ctx, args[0], Some(&u32_ty));
+                    if !self.compatible_expr(&u32_ty, &at, args[0]) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "argument 1 of `SliceBuilder<{resolved_r}>.Init` expects `u32`, found `{}`",
+                                at.display()
+                            ),
+                            self.module.arena.expr_span(args[0]),
+                        );
+                    }
+                }
+                Ty::SliceBuilder(resolved_r)
+            }
+            _ => {
+                for &a in args {
+                    self.check_expr(ctx, a);
+                }
+                self.err(
+                    "DK-E308",
+                    format!("type `{kind}<{resolved_r}>` has no static method `{method}`"),
+                    span,
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn is_region_like_ty(&self, ctx: &FnCtx<'_>, ty: &Ty) -> bool {
+        matches!(
+            ty,
+            Ty::Region(r)
+                if self.regions.contains_key(r)
+                    || ctx.schema_bounds.contains_key(r)
+                    || self.schemas.contains_key(r)
+        ) || matches!(
+            ty,
+            Ty::ChunkPool(_) | Ty::SliceBuilder(_) | Ty::Text | Ty::Arena
+        )
+    }
+
+    fn extract_region_var_arg(
+        &self,
+        ctx: &FnCtx<'_>,
+        mut expr: ExprId,
+        arg_ty: &Ty,
+    ) -> Option<String> {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+            self.module.arena.expr(expr)
+        {
+            expr = *inner;
+        }
+        if let Expr::Ident(sym) = self.module.arena.expr(expr) {
+            let name = self.module.arena.text.resolve(*sym);
+            let ty_is_region = self.is_region_like_ty(ctx, arg_ty)
+                || self
+                    .lookup(ctx, name)
+                    .is_some_and(|l| self.is_region_like_ty(ctx, &l.ty));
+            if ty_is_region {
+                return Some(name.to_string());
+            }
+        }
+        None
+    }
+
+    fn check_mutable_region_aliasing(
+        &mut self,
+        ctx: &FnCtx<'_>,
+        callee_label: &str,
+        receiver: Option<(ExprId, &Ty, bool)>,
+        args: &[(ExprId, Ty)],
+        param_modes: &[ParamMode],
+    ) {
+        let mut seen: BTreeMap<String, (String, bool)> = BTreeMap::new();
+        if let Some((recv_expr, recv_ty, recv_mut)) = receiver {
+            if let Some(vname) = self.extract_region_var_arg(ctx, recv_expr, recv_ty) {
+                seen.insert(vname, ("`self`".to_string(), recv_mut));
+            }
+        }
+        for (i, (arg_expr, arg_ty)) in args.iter().enumerate() {
+            let Some(vname) = self.extract_region_var_arg(ctx, *arg_expr, arg_ty) else {
+                continue;
+            };
+            let arg_mut = param_modes
+                .get(i)
+                .is_none_or(|m| !matches!(m, ParamMode::In));
+            let pos_desc = format!("argument {}", i + 1);
+            if let Some((prev_pos, prev_mut)) = seen.get_mut(&vname) {
+                if *prev_mut || arg_mut {
+                    let prev_pos_str = prev_pos.clone();
+                    *prev_mut = true;
+                    self.err_fix(
+                        "DK-E502",
+                        format!(
+                            "mutable region aliasing in call to `{callee_label}`: region `{vname}` is passed to both {prev_pos_str} and {pos_desc} with mutable access"
+                        ),
+                        self.module.arena.expr_span(*arg_expr),
+                        format!(
+                            "passing the same region `{vname}` to multiple parameters when at least one is mutable violates aliasing safety"
+                        ),
+                        format!(
+                            "pass distinct region variables to `{callee_label}`, or mark all aliased parameters `in`"
+                        ),
+                    );
+                }
+            } else {
+                seen.insert(vname, (pos_desc, arg_mut));
+            }
+        }
+    }
+
+    fn check_interned_args(
+        &mut self,
+        ctx: &FnCtx<'_>,
+        region: &str,
+        method: &str,
+        args: &[(ExprId, Ty)],
+        span: Span,
+    ) {
+        let Some(phys_cols) = self
+            .regions
+            .get(region)
+            .map(|info| info.physical_columns.clone())
+        else {
+            return;
+        };
+        if args.len() != phys_cols.len() {
+            self.err(
+                "DK-E304",
+                format!(
+                    "`{region}.{method}` expects {} argument(s) matching physical columns, found {}",
+                    phys_cols.len(),
+                    args.len()
+                ),
+                span,
+            );
+            return;
+        }
+        for (idx, ((col_name, col_ty), (arg_expr, arg_ty))) in
+            phys_cols.iter().zip(args.iter()).enumerate()
+        {
+            if !self.compatible_expr_in_ctx(ctx, col_ty, arg_ty, *arg_expr) {
+                let code = self.mismatch_code_expr(ctx, col_ty, arg_ty, *arg_expr);
+                self.err(
+                    code,
+                    format!(
+                        "argument {} (`{col_name}`) of `{region}.{method}` expects `{}`, found `{}`",
+                        idx + 1,
+                        col_ty.display(),
+                        arg_ty.display()
+                    ),
+                    self.module.arena.expr_span(*arg_expr),
+                );
+            }
+        }
+    }
+
     fn resolve_range_for_type(
         &mut self,
         sty: &Ty,
@@ -10451,6 +12100,21 @@ impl<'a> Checker<'a> {
                 "Init" => Ty::Region(region.clone()),
                 "Spawn" | "TrySpawn" => {
                     self.require_mutable_region(ctx, base, span);
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `{method}` on `[Interned]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Interned]`; rows must be inserted via `Intern(...)` or `TryIntern(...)`"
+                            ),
+                            format!("use `{region}.Intern(...)` or `{region}.TryIntern(...)`"),
+                        );
+                    }
                     let is_variant = self.regions.get(region).is_some_and(|info| info.is_variant);
                     if is_variant {
                         let tag_name = format!("{region}Tag");
@@ -10503,6 +12167,21 @@ impl<'a> Checker<'a> {
                 }
                 "SpawnDefault" | "TrySpawnDefault" => {
                     self.require_mutable_region(ctx, base, span);
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `{method}` on `[Interned]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Interned]`; rows must be inserted via `Intern(...)` or `TryIntern(...)`"
+                            ),
+                            format!("use `{region}.Intern(...)` or `{region}.TryIntern(...)`"),
+                        );
+                    }
                     if !args.is_empty() {
                         self.err(
                             "DK-E304",
@@ -10538,6 +12217,21 @@ impl<'a> Checker<'a> {
                 }
                 "AcquireOwned" | "TryAcquireOwned" => {
                     self.require_mutable_region(ctx, base, span);
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `{method}` on `[Interned]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Interned]`; rows must be inserted via `Intern(...)` or `TryIntern(...)`"
+                            ),
+                            format!("use `{region}.Intern(...)` or `{region}.TryIntern(...)`"),
+                        );
+                    }
                     if !args.is_empty() {
                         self.err(
                             "DK-E304",
@@ -10587,6 +12281,21 @@ impl<'a> Checker<'a> {
                 }
                 "Release" => {
                     self.require_mutable_region(ctx, base, span);
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `Release` on `[Interned]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Interned]` (append-only deduplicated storage); `Release` is forbidden"
+                            ),
+                            format!("use `Intern(...)` / `TryIntern(...)` / `Find(...)` on `{region}`"),
+                        );
+                    }
                     if self
                         .regions
                         .get(region)
@@ -10703,10 +12412,42 @@ impl<'a> Checker<'a> {
                         );
                         return Ty::Unknown;
                     };
+                    if self.is_derived_column_on(ctx, region, &col_name) {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "cannot create `ColumnSpan` for `derived` column `{region}.{col_name}` (derived column has no physical backing storage)"
+                            ),
+                            span,
+                            "`derived` columns are computed on the fly and have no physical column buffer",
+                            format!("access `{col_name}` through a cursor or create a `ColumnSpan` on a physical column"),
+                        );
+                        return Ty::Unknown;
+                    }
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_append_delta)
+                    {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "cannot create `ColumnSpan` for `[AppendDelta]` region `{region}` (base slab may be read-only and shadowed by delta overlay)"
+                            ),
+                            span,
+                            "`[AppendDelta]` regions overlay deltas onto a frozen base slab and cannot be exposed as a flat contiguous span",
+                            "iterate elements with `foreach` or access slots via `Get`/`TryGet`",
+                        );
+                        return Ty::Unknown;
+                    }
+                    let is_interned = self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned);
                     let is_dense = self
                         .regions
                         .get(region)
-                        .is_some_and(|info| info.is_monotonic || info.is_frame);
+                        .is_some_and(|info| info.is_monotonic || info.is_frame || info.is_interned);
                     if !is_dense {
                         self.err_fix(
                             "DK-E303",
@@ -10735,7 +12476,7 @@ impl<'a> Checker<'a> {
                         );
                         return Ty::Unknown;
                     }
-                    let readonly = !self.region_expr_mutable(ctx, base);
+                    let readonly = !self.region_expr_mutable(ctx, base) || is_interned;
                     Ty::Span {
                         elem: Box::new(col_ty),
                         readonly,
@@ -10994,6 +12735,21 @@ impl<'a> Checker<'a> {
                 }
                 "Destroy" => {
                     self.require_mutable_region(ctx, base, span);
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `Destroy` on `[Interned]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Interned]` (append-only deduplicated storage); `Destroy` is forbidden"
+                            ),
+                            format!("use `Intern(...)` / `TryIntern(...)` / `Find(...)` on `{region}`"),
+                        );
+                    }
                     if let Some((arg_expr, Ty::OwnedId { .. })) = args.first() {
                         let rlabel = expr_label(self.module, base);
                         let inner_expr = match self.module.arena.expr(*arg_expr) {
@@ -11055,7 +12811,21 @@ impl<'a> Checker<'a> {
                             span,
                         );
                     }
-                    if !self.regions.get(region).is_some_and(|info| info.is_frame) {
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `FlipFrame` on `[Interned]` region `{region}`"),
+                            span,
+                            format!("`{region}` is marked `[Interned]`; `FlipFrame` is forbidden"),
+                            format!(
+                                "use `Intern(...)` / `TryIntern(...)` / `Find(...)` on `{region}`"
+                            ),
+                        );
+                    } else if !self.regions.get(region).is_some_and(|info| info.is_frame) {
                         self.err_fix(
                             "DK-E308",
                             format!(
@@ -11069,6 +12839,239 @@ impl<'a> Checker<'a> {
                     self.require_mutable_region(ctx, base, span);
                     ctx.flip_frame_region(region);
                     Ty::Void
+                }
+                "SweepOrphans" => {
+                    self.require_mutable_region(ctx, base, span);
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.SweepOrphans` expects 1 argument (parent region), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let (arg_expr, arg_ty) = &args[0];
+                        match arg_ty {
+                            Ty::Region(parent_reg) => {
+                                let valid_parent = self.regions.contains_key(parent_reg)
+                                    && self.regions.get(region).is_some_and(|info| {
+                                        info.cascade_parents.contains(parent_reg)
+                                    });
+                                if !valid_parent {
+                                    self.err_fix(
+                                        "DK-E303",
+                                        format!(
+                                            "region `{region}` has no `[CascadeFrom({parent_reg})]` column for `SweepOrphans`"
+                                        ),
+                                        self.module.arena.expr_span(*arg_expr),
+                                        format!(
+                                            "annotate an `Id<{parent_reg}>` column on `{region}` with `[CascadeFrom({parent_reg})]`"
+                                        ),
+                                        format!("[CascadeFrom({parent_reg})] Id<{parent_reg}> Parent;"),
+                                    );
+                                }
+                            }
+                            Ty::Unknown => {}
+                            other => {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "argument 1 of `{region}.SweepOrphans` expects a parent `region`, found `{}`",
+                                        other.display()
+                                    ),
+                                    self.module.arena.expr_span(*arg_expr),
+                                );
+                            }
+                        }
+                    }
+                    ctx.invalidate_region(region);
+                    Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    }
+                }
+                "Rollback" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.Rollback` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    if !self.region_expr_mutable(ctx, base) {
+                        self.require_mutable_region(ctx, base, span);
+                        return Ty::Void;
+                    }
+                    let mut base_u = base;
+                    while let Expr::Grouped(inner) = self.module.arena.expr(base_u) {
+                        base_u = *inner;
+                    }
+                    let var_name = match self.module.arena.expr(base_u) {
+                        Expr::Ident(sym) => Some(self.module.arena.text.resolve(*sym).to_string()),
+                        _ => None,
+                    };
+                    let in_active_snapshot = var_name
+                        .as_deref()
+                        .is_some_and(|v| ctx.active_snapshots.iter().any(|(sv, _)| sv == v));
+                    if !in_active_snapshot {
+                        let rlabel = expr_label(self.module, base_u);
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "`{rlabel}.Rollback()` is only allowed inside an active `snapshot ({rlabel}) {{ ... }}` block"
+                            ),
+                            span,
+                            format!("wrap `{rlabel}.Rollback()` inside `snapshot ({rlabel}) {{ ... }}`"),
+                            format!("snapshot ({rlabel}) {{ ... {rlabel}.Rollback(); }}"),
+                        );
+                    }
+                    ctx.invalidate_region(region);
+                    Ty::Void
+                }
+                "Intern" | "TryIntern" => {
+                    if !self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "`{method}` is only available on `[Interned]` regions, not `{region}`"
+                            ),
+                            span,
+                            format!("annotate `region {region}` with `[Interned]` to use `{method}(...)`"),
+                            format!("add `[Interned]` above `region {region}`"),
+                        );
+                    } else {
+                        self.require_mutable_region(ctx, base, span);
+                        self.check_interned_args(ctx, region, method, args, span);
+                    }
+                    let id_ty = Ty::Id {
+                        region: region.clone(),
+                    };
+                    if method == "TryIntern" {
+                        Ty::Optional(Box::new(id_ty))
+                    } else {
+                        id_ty
+                    }
+                }
+                "Find" => {
+                    if !self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "`Find` is only available on `[Interned]` regions, not `{region}`"
+                            ),
+                            span,
+                            format!(
+                                "annotate `region {region}` with `[Interned]` to use `Find(...)`"
+                            ),
+                            format!("add `[Interned]` above `region {region}`"),
+                        );
+                    } else {
+                        self.check_interned_args(ctx, region, "Find", args, span);
+                    }
+                    Ty::Optional(Box::new(Ty::Id {
+                        region: region.clone(),
+                    }))
+                }
+                "Sum" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.Sum` expects 1 argument (column name), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                        return Ty::Unknown;
+                    }
+                    let mut col_expr = args[0].0;
+                    while let Expr::Grouped(inner) = self.module.arena.expr(col_expr) {
+                        col_expr = *inner;
+                    }
+                    let col_sym = match self.module.arena.expr(col_expr) {
+                        Expr::Ident(sym) => Some(*sym),
+                        _ => None,
+                    };
+                    let Some(col_sym) = col_sym else {
+                        self.err(
+                            "DK-E303",
+                            format!("`{region}.Sum` expects a column name identifier"),
+                            self.module.arena.expr_span(args[0].0),
+                        );
+                        return Ty::Unknown;
+                    };
+                    let col_name = self.module.arena.text.resolve(col_sym).to_string();
+                    let Some(col_ty) = self.column_ty(ctx, region, &col_name) else {
+                        self.err_fix(
+                            "DK-E308",
+                            format!("region `{region}` has no column `{col_name}`"),
+                            self.module.arena.expr_span(args[0].0),
+                            format!("use a numeric column declared on `{region}`"),
+                            format!("replace `{col_name}` with a column declared on `{region}`"),
+                        );
+                        return Ty::Unknown;
+                    };
+                    if !is_arithmetic_numeric(&col_ty) {
+                        self.err(
+                            "DK-E303",
+                            format!(
+                                "`{region}.Sum({col_name})` requires a numeric column, found `{}`",
+                                col_ty.display()
+                            ),
+                            self.module.arena.expr_span(args[0].0),
+                        );
+                        return Ty::Unknown;
+                    }
+                    col_ty
+                }
+                "FreezeBase" | "FlushDeltas" | "DiscardDeltas" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.{method}` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    if !self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_append_delta)
+                    {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "`{method}()` is only available on `[AppendDelta]` regions, not `{region}`"
+                            ),
+                            span,
+                            format!("annotate `region {region}` with `[AppendDelta]` to use `{method}()`"),
+                            format!("add `[AppendDelta]` above `region {region}`"),
+                        );
+                    }
+                    self.require_mutable_region(ctx, base, span);
+                    if method == "FlushDeltas" {
+                        Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        }
+                    } else {
+                        Ty::Void
+                    }
                 }
                 "Compact" => {
                     self.check_region_compact(ctx, region, args, span, base);
@@ -11113,6 +13116,16 @@ impl<'a> Checker<'a> {
                 "TryGet" | "TryGetAt" => Ty::Bool,
                 other => {
                     if let Some(sig) = self.implement_method_sig(region, other) {
+                        let impl_modes: Vec<ParamMode> =
+                            sig.params.iter().map(|(_, _, m)| *m).collect();
+                        let recv_mut = self.region_expr_mutable(ctx, base);
+                        self.check_mutable_region_aliasing(
+                            ctx,
+                            &format!("{region}.{other}"),
+                            Some((base, recv, recv_mut)),
+                            args,
+                            &impl_modes,
+                        );
                         let (out_frame_refreshes, out_compact_refreshes) =
                             self.check_implement_method_args(ctx, region, other, &sig, args, span);
                         if let Some(destroyed) = self
@@ -11429,8 +13442,316 @@ impl<'a> Checker<'a> {
                     Ty::Unknown
                 }
             },
+            Ty::ChunkPool(region) => match method {
+                "Push" => {
+                    self.require_mutable_region(ctx, base, span);
+                    if args.len() != 2 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`ChunkPool<{region}>.Push` expects 2 arguments `(ref range, id)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let (r_expr, r_ty) = &args[0];
+                        let r_span = self.module.arena.expr_span(*r_expr);
+                        if let Expr::Ref(inner) = self.module.arena.expr(*r_expr) {
+                            let inner = *inner;
+                            self.check_writable(ctx, inner, r_span);
+                            self.check_ref_column_addressable(ctx, inner, r_span);
+                        } else {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "`ChunkPool<{region}>.Push` requires explicit `ref` on the `ChunkRange<{region}>` argument"
+                                ),
+                                r_span,
+                                "pass the `ChunkRange` by `ref` so its head chunk and length can be updated",
+                                format!("pool.Push(ref {}, id)", expr_label(self.module, *r_expr)),
+                            );
+                        }
+                        let expected_range = Ty::ChunkRange(region.clone());
+                        if !self.compatible_expr_in_ctx(ctx, &expected_range, r_ty, *r_expr) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `ChunkPool<{region}>.Push` expects `ChunkRange<{region}>`, found `{}`",
+                                    r_ty.display()
+                                ),
+                                r_span,
+                            );
+                        }
+                        let (id_expr, id_ty) = &args[1];
+                        let id_ok = match id_ty {
+                            Ty::Id { region: hr } | Ty::ProvenId { region: hr } => {
+                                hr.is_empty() || hr == region
+                            }
+                            Ty::Unknown => true,
+                            _ => false,
+                        };
+                        if !id_ok {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 2 of `ChunkPool<{region}>.Push` expects `Id<{region}>` or `ProvenId<{region}>`, found `{}`",
+                                    id_ty.display()
+                                ),
+                                self.module.arena.expr_span(*id_expr),
+                            );
+                        }
+                    }
+                    Ty::Bool
+                }
+                "Get" => {
+                    if args.len() != 2 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`ChunkPool<{region}>.Get` expects 2 arguments `(range, idx)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let expected_range = Ty::ChunkRange(region.clone());
+                        if !self.compatible_expr_in_ctx(ctx, &expected_range, &args[0].1, args[0].0)
+                        {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `ChunkPool<{region}>.Get` expects `ChunkRange<{region}>`, found `{}`",
+                                    args[0].1.display()
+                                ),
+                                self.module.arena.expr_span(args[0].0),
+                            );
+                        }
+                        let u32_ty = Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        };
+                        if !self.compatible_expr(&u32_ty, &args[1].1, args[1].0) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 2 of `ChunkPool<{region}>.Get` expects `u32`, found `{}`",
+                                    args[1].1.display()
+                                ),
+                                self.module.arena.expr_span(args[1].0),
+                            );
+                        }
+                    }
+                    Ty::Optional(Box::new(Ty::Id {
+                        region: region.clone(),
+                    }))
+                }
+                "Clear" => {
+                    self.require_mutable_region(ctx, base, span);
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`ChunkPool<{region}>.Clear` expects 1 argument `(ref range)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let (r_expr, r_ty) = &args[0];
+                        let r_span = self.module.arena.expr_span(*r_expr);
+                        if let Expr::Ref(inner) = self.module.arena.expr(*r_expr) {
+                            let inner = *inner;
+                            self.check_writable(ctx, inner, r_span);
+                            self.check_ref_column_addressable(ctx, inner, r_span);
+                        } else {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "`ChunkPool<{region}>.Clear` requires explicit `ref` on the `ChunkRange<{region}>` argument"
+                                ),
+                                r_span,
+                                "pass the `ChunkRange` by `ref` to clear it",
+                                format!("pool.Clear(ref {})", expr_label(self.module, *r_expr)),
+                            );
+                        }
+                        let expected_range = Ty::ChunkRange(region.clone());
+                        if !self.compatible_expr_in_ctx(ctx, &expected_range, r_ty, *r_expr) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `ChunkPool<{region}>.Clear` expects `ChunkRange<{region}>`, found `{}`",
+                                    r_ty.display()
+                                ),
+                                r_span,
+                            );
+                        }
+                    }
+                    Ty::Void
+                }
+                "Iter" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`ChunkPool<{region}>.Iter` expects 1 argument `(range)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let expected_range = Ty::ChunkRange(region.clone());
+                        if !self.compatible_expr_in_ctx(ctx, &expected_range, &args[0].1, args[0].0)
+                        {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `ChunkPool<{region}>.Iter` expects `ChunkRange<{region}>`, found `{}`",
+                                    args[0].1.display()
+                                ),
+                                self.module.arena.expr_span(args[0].0),
+                            );
+                        }
+                    }
+                    Ty::ChunkIter(region.clone())
+                }
+                other => {
+                    self.err(
+                        "DK-E308",
+                        format!("type `ChunkPool<{region}>` has no method `{other}`"),
+                        span,
+                    );
+                    Ty::Unknown
+                }
+            },
+            Ty::SliceBuilder(region) => match method {
+                "Push" => {
+                    self.require_mutable_region(ctx, base, span);
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`SliceBuilder<{region}>.Push` expects 1 argument `(id)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let (id_expr, id_ty) = &args[0];
+                        let id_ok = match id_ty {
+                            Ty::Id { region: hr } | Ty::ProvenId { region: hr } => {
+                                hr.is_empty() || hr == region
+                            }
+                            Ty::Unknown => true,
+                            _ => false,
+                        };
+                        if !id_ok {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `SliceBuilder<{region}>.Push` expects `Id<{region}>` or `ProvenId<{region}>`, found `{}`",
+                                    id_ty.display()
+                                ),
+                                self.module.arena.expr_span(*id_expr),
+                            );
+                        }
+                    }
+                    Ty::Bool
+                }
+                "Get" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`SliceBuilder<{region}>.Get` expects 1 argument `(idx)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let u32_ty = Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        };
+                        if !self.compatible_expr(&u32_ty, &args[0].1, args[0].0) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `SliceBuilder<{region}>.Get` expects `u32`, found `{}`",
+                                    args[0].1.display()
+                                ),
+                                self.module.arena.expr_span(args[0].0),
+                            );
+                        }
+                    }
+                    Ty::Optional(Box::new(Ty::Id {
+                        region: region.clone(),
+                    }))
+                }
+                "Reset" => {
+                    self.require_mutable_region(ctx, base, span);
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`SliceBuilder<{region}>.Reset` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    Ty::Void
+                }
+                "AsSliceRange" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`SliceBuilder<{region}>.AsSliceRange` expects 1 argument `(offset)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let u32_ty = Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        };
+                        if !self.compatible_expr(&u32_ty, &args[0].1, args[0].0) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `SliceBuilder<{region}>.AsSliceRange` expects `u32`, found `{}`",
+                                    args[0].1.display()
+                                ),
+                                self.module.arena.expr_span(args[0].0),
+                            );
+                        }
+                    }
+                    Ty::SliceRange {
+                        region: region.clone(),
+                    }
+                }
+                other => {
+                    self.err(
+                        "DK-E308",
+                        format!("type `SliceBuilder<{region}>` has no method `{other}`"),
+                        span,
+                    );
+                    Ty::Unknown
+                }
+            },
             Ty::Struct(target) => {
                 if let Some(sig) = self.implement_method_sig(target, method) {
+                    let impl_modes: Vec<ParamMode> =
+                        sig.params.iter().map(|(_, _, m)| *m).collect();
+                    self.check_mutable_region_aliasing(
+                        ctx,
+                        &format!("{target}.{method}"),
+                        None,
+                        args,
+                        &impl_modes,
+                    );
                     let (out_frame_refreshes, out_compact_refreshes) =
                         self.check_implement_method_args(ctx, target, method, &sig, args, span);
                     if let Some(destroyed) = self
@@ -11594,6 +13915,21 @@ impl<'a> Checker<'a> {
                 format!("move `{callee_label}` after the `foreach` loop over `{region}`"),
             );
         }
+        if ctx
+            .active_snapshots
+            .iter()
+            .any(|(_, r)| r.as_str() == region)
+        {
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "cannot call `{callee_label}` which compacts region `{region}` inside an active `snapshot` block"
+                ),
+                span,
+                "`Compact()` cannot execute inside a `snapshot` scope",
+                format!("move `{callee_label}` outside the `snapshot` block"),
+            );
+        }
         self.check_deferred_compact_uses(ctx, region, span);
         ctx.compact_region(region);
     }
@@ -11615,6 +13951,40 @@ impl<'a> Checker<'a> {
                 span,
                 "`Compact()` must statically verify region attributes (`[Monotonic]`/`[Frame]`) and module-wide foreign-key completeness across all concrete dependent regions",
                 format!("call `Compact(...)` on a concrete `region` instead of generic `{region}`"),
+            );
+            return;
+        }
+        if self
+            .regions
+            .get(region)
+            .is_some_and(|info| info.is_interned)
+        {
+            self.err_fix(
+                "DK-E306",
+                format!("cannot call `Compact` on `[Interned]` region `{region}`"),
+                span,
+                format!(
+                    "`{region}` is marked `[Interned]` (append-only deduplicated storage) and cannot be compacted"
+                ),
+                format!("use `Intern(...)` / `TryIntern(...)` / `Find(...)` on `{region}`"),
+            );
+            return;
+        }
+        if self
+            .regions
+            .get(region)
+            .is_some_and(|info| info.is_append_delta)
+        {
+            self.err_fix(
+                "DK-E306",
+                format!("cannot call `Compact` on `[AppendDelta]` region `{region}`"),
+                span,
+                format!(
+                    "`{region}` is marked `[AppendDelta]` (immutable base slab + delta overlay) and does not support `Compact()`"
+                ),
+                format!(
+                    "use `FlushDeltas()` / `DiscardDeltas()` on `{region}`, or remove `[AppendDelta]`"
+                ),
             );
             return;
         }
@@ -11682,6 +14052,24 @@ impl<'a> Checker<'a> {
                 span,
                 format!("finish iterating `{region}` before calling `{recv_label}.Compact(...)`"),
                 format!("move `{recv_label}.Compact(...)` after the `foreach` loop"),
+            );
+        }
+        if recv_var_name
+            .as_deref()
+            .is_some_and(|v| ctx.active_snapshots.iter().any(|(sv, _)| sv == v))
+            || ctx
+                .active_snapshots
+                .iter()
+                .any(|(_, r)| r.as_str() == region)
+        {
+            self.err_fix(
+                "DK-E503",
+                format!(
+                    "cannot call `Compact` on region `{region}` inside an active `snapshot` block"
+                ),
+                span,
+                "`Compact()` cannot execute inside a `snapshot` scope",
+                format!("move `{recv_label}.Compact(...)` outside the `snapshot` block"),
             );
         }
 
@@ -11760,6 +14148,26 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     passed_dep_regions.insert(dep_region.clone());
+                    if self
+                        .regions
+                        .get(dep_region)
+                        .is_some_and(|info| info.is_append_delta)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!(
+                                "cannot pass `[AppendDelta]` region `{dep_region}` (`{dep_var}`) as `ref` dependent to `{recv_label}.Compact(...)`"
+                            ),
+                            arg_span,
+                            format!(
+                                "`{dep_region}` is marked `[AppendDelta]` (immutable base slab + delta overlay) and cannot be rewritten in place by `Compact()`"
+                            ),
+                            format!(
+                                "remove `[AppendDelta]` from `region {dep_region}` or avoid compacting `{region}`"
+                            ),
+                        );
+                        continue;
+                    }
                     if !self.region_has_direct_fk_to(dep_region, region) {
                         self.err_fix(
                             "DK-E503",
@@ -11939,7 +14347,9 @@ impl<'a> Checker<'a> {
         }
         for (i, &(arg_id, ref arg_ty)) in args.iter().enumerate() {
             if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
-                self.check_writable(ctx, arg_id, self.module.arena.expr_span(arg_id));
+                let arg_span = self.module.arena.expr_span(arg_id);
+                self.check_writable(ctx, arg_id, arg_span);
+                self.check_ref_column_addressable(ctx, arg_id, arg_span);
             }
             if !self.compatible_expr_in_ctx(ctx, &sig.params[i].1, arg_ty, arg_id) {
                 let code = self.mismatch_code_expr(ctx, &sig.params[i].1, arg_ty, arg_id);
@@ -12103,6 +14513,9 @@ impl<'a> Checker<'a> {
             (Ty::SliceRange { region: a }, Ty::SliceRange { region: b }) => {
                 a.is_empty() || b.is_empty() || a == b
             }
+            (Ty::ChunkPool(a), Ty::ChunkPool(b))
+            | (Ty::ChunkRange(a), Ty::ChunkRange(b))
+            | (Ty::SliceBuilder(a), Ty::SliceBuilder(b)) => a.is_empty() || b.is_empty() || a == b,
             (Ty::Region(a), Ty::Region(b)) => a == b || self.schemas.contains_key(a),
             (Ty::Cursor { region: a }, Ty::Cursor { region: b }) => a == b,
             _ => false,
@@ -12151,8 +14564,10 @@ impl<'a> Checker<'a> {
                     if let Expr::Field { base, field } = self.module.arena.expr(*callee) {
                         let method = self.module.arena.text.resolve(*field);
                         let is_try = match method {
-                            "Spawn" | "SpawnDefault" | "AcquireOwned" => false,
-                            "TrySpawn" | "TrySpawnDefault" | "TryAcquireOwned" => true,
+                            "Spawn" | "SpawnDefault" | "AcquireOwned" | "Intern" => false,
+                            "TrySpawn" | "TrySpawnDefault" | "TryAcquireOwned" | "TryIntern" => {
+                                true
+                            }
                             _ => return None,
                         };
                         let region = self.resolve_region_receiver_in_ctx(ctx, *base)?;
@@ -12186,6 +14601,8 @@ impl<'a> Checker<'a> {
                                 | "TrySpawnDefault"
                                 | "AcquireOwned"
                                 | "TryAcquireOwned"
+                                | "Intern"
+                                | "TryIntern"
                         ) {
                             let mut b = *base;
                             while let Expr::Grouped(inner) = self.module.arena.expr(b) {
@@ -12244,7 +14661,11 @@ impl<'a> Checker<'a> {
                 return false;
             }
         }
-        if self.regions.get(region).is_some_and(|r| r.is_monotonic) {
+        if self
+            .regions
+            .get(region)
+            .is_some_and(|r| r.is_monotonic || r.is_interned)
+        {
             return true;
         }
         if ctx.proven_exprs.get(&expr).map(String::as_str) == Some(region) {
@@ -12297,7 +14718,11 @@ impl<'a> Checker<'a> {
         mut expr: ExprId,
         region: &str,
     ) -> bool {
-        if self.regions.get(region).is_some_and(|r| r.is_monotonic) {
+        if self
+            .regions
+            .get(region)
+            .is_some_and(|r| r.is_monotonic || r.is_interned)
+        {
             return true;
         }
         while let Expr::Grouped(inner)
@@ -12496,6 +14921,38 @@ impl<'a> Checker<'a> {
         None
     }
 
+    fn is_derived_column_on(&self, ctx: &FnCtx<'_>, region: &str, col: &str) -> bool {
+        if let Some(info) = self.regions.get(region) {
+            return info.derived_columns.contains(col);
+        }
+        if let Some(schema) = ctx.schema_bounds.get(region) {
+            return self
+                .schema_derived_columns
+                .get(schema)
+                .is_some_and(|cols| cols.contains(col));
+        }
+        false
+    }
+
+    fn cursor_region_of_expr(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> Option<String> {
+        while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
+            expr = *inner;
+        }
+        match self.module.arena.expr(expr) {
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                if let Some(local) = self.lookup(ctx, name) {
+                    if let Ty::Cursor { region } = local.ty {
+                        return Some(region);
+                    }
+                }
+                None
+            }
+            Expr::BitIndex { base, .. } => self.resolve_region_receiver_in_ctx(ctx, *base),
+            _ => None,
+        }
+    }
+
     fn lookup(&self, ctx: &FnCtx<'_>, name: &str) -> Option<Local> {
         for scope in ctx.scopes.iter().rev() {
             if let Some(local) = scope.get(name) {
@@ -12630,13 +15087,111 @@ impl<'a> Checker<'a> {
                 }
                 self.check_writable(ctx, *base, span);
             }
-            Expr::Field { base, .. } => {
-                self.check_writable(ctx, *base, span);
+            Expr::Field { base, field } => {
+                let base = *base;
+                let col_name = self.module.arena.text.resolve(*field).to_string();
+                if let Some(region) = self.cursor_region_of_expr(ctx, base) {
+                    if self
+                        .regions
+                        .get(&region)
+                        .is_some_and(|info| info.is_interned)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!(
+                                "cannot mutate column `{region}.{col_name}`: `[Interned]` rows are immutable after creation"
+                            ),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Interned]`; insert a new row via `Intern(...)` instead of mutating existing rows"
+                            ),
+                            format!("use `{region}.Intern(...)` to create or deduplicate a row"),
+                        );
+                        return;
+                    }
+                    if self.is_derived_column_on(ctx, &region, &col_name) {
+                        self.err_fix(
+                            "DK-E306",
+                            format!(
+                                "cannot assign to `derived` column `{region}.{col_name}`: derived columns are read-only"
+                            ),
+                            span,
+                            format!(
+                                "`{col_name}` is a `derived` virtual column computed from physical columns"
+                            ),
+                            "mutate the underlying physical columns instead",
+                        );
+                        return;
+                    }
+                }
+                self.check_writable(ctx, base, span);
             }
             Expr::Grouped(inner) | Expr::Ref(inner) => {
                 self.check_writable(ctx, *inner, span);
             }
             _ => {}
+        }
+    }
+
+    fn check_ref_column_addressable(&mut self, ctx: &FnCtx<'_>, mut target: ExprId, span: Span) {
+        loop {
+            match self.module.arena.expr(target) {
+                Expr::Grouped(inner) | Expr::Ref(inner) => {
+                    target = *inner;
+                }
+                Expr::BitIndex { base, .. } => {
+                    target = *base;
+                }
+                Expr::Field { base, field } => {
+                    let base = *base;
+                    let col_name = self.module.arena.text.resolve(*field).to_string();
+                    if let Some(region) = self.cursor_region_of_expr(ctx, base) {
+                        let is_append_delta = self
+                            .regions
+                            .get(&region)
+                            .is_some_and(|info| info.is_append_delta);
+                        if is_append_delta {
+                            self.err_fix(
+                                "DK-E306",
+                                format!(
+                                    "cannot take `ref` to column `{region}.{col_name}` on `[AppendDelta]` region `{region}`"
+                                ),
+                                span,
+                                format!(
+                                    "`{region}` is marked `[AppendDelta]`; its base slab may be read-only and shadowed by a delta overlay, so columns cannot be addressed directly by `ref`"
+                                ),
+                                format!(
+                                    "copy `{col_name}` into a local variable, modify it by `ref`, and assign it back to `{region}.{col_name}`"
+                                ),
+                            );
+                            return;
+                        }
+                        let is_tmr = self
+                            .regions
+                            .get(&region)
+                            .is_some_and(|info| info.tmr_columns.contains(&col_name));
+                        if is_tmr {
+                            self.err_fix(
+                                "DK-E306",
+                                format!(
+                                    "cannot take `ref` to `[Tmr]` column `{region}.{col_name}`"
+                                ),
+                                span,
+                                format!(
+                                    "`{region}.{col_name}` uses triple-modular redundancy (`[Tmr]`); taking a raw `ref` pointer would bypass 3-bank voting and replication"
+                                ),
+                                format!(
+                                    "copy `{col_name}` into a local variable, modify it by `ref`, and assign it back to `{region}.{col_name}`"
+                                ),
+                            );
+                            return;
+                        }
+                        return;
+                    }
+                    target = base;
+                }
+                _ => return,
+            }
         }
     }
 
@@ -12777,6 +15332,30 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
             })
         }
         Ty::SliceRange { .. } => Some(simple("SliceRange".into())),
+        Ty::ChunkPool(region) => Some(TypeRef {
+            name: "ChunkPool".into(),
+            unit: (!region.is_empty()).then(|| region.clone()),
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span,
+        }),
+        Ty::ChunkRange(region) => Some(TypeRef {
+            name: "ChunkRange".into(),
+            unit: (!region.is_empty()).then(|| region.clone()),
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span,
+        }),
+        Ty::SliceBuilder(region) => Some(TypeRef {
+            name: "SliceBuilder".into(),
+            unit: (!region.is_empty()).then(|| region.clone()),
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span,
+        }),
         Ty::Enum(n) | Ty::Struct(n) => Some(simple(n.clone())),
         Ty::IntLit => {
             let is_neg = integer_literal_value(module, expr).is_some_and(|v| v < 0);
@@ -12877,6 +15456,7 @@ fn type_help(code: &str) -> &'static str {
         "DK-E317" => "follow declared protocol transitions and consume affine handles exactly once",
         "DK-E318" => "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`",
         "DK-E319" => "consume `[Frame]` handles before calling `FlipFrame()`, and do not store them in structs, columns, constants, or escaping returns",
+        "DK-E502" => "pass distinct region variables when any aliased parameter is mutable, or mark all aliased parameters `in`",
         "DK-E503" => "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`",
         "DK-E707" => "remove `[Resizable]` for fixed-capacity regions, or allow dynamic growth (`NoDynamicGrowth = false`) and drop `[Static]`",
         _ => "fix the type error at the caret",
@@ -12932,6 +15512,7 @@ fn type_repair(code: &str, message: &str) -> String {
         "DK-E317" => "use a valid `[Transition(Proto.Event)]` and drive every `OwnedId<R, Proto.State>` to a terminal state".into(),
         "DK-E318" => "validate with `if (r.TryGet(id, out var e))` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`".into(),
         "DK-E319" => "spawn a fresh handle after `FlipFrame()` or finish using the handle before calling `FlipFrame()`".into(),
+        "DK-E502" => "pass distinct region variables or declare all aliased parameters `in`".into(),
         "DK-E503" => "finish using all `Id<R>`/`Cursor<R>` handles before calling `r.Compact(ref dep, ...)` and pass every dependent region holding `Id<R>` columns uniquely by `ref`".into(),
         "DK-E707" => "remove `[Resizable]` from the region declaration".into(),
         _ => "repair the construct highlighted by the caret".into(),
@@ -13483,10 +16064,85 @@ fn block_returns(
             {
                 return true;
             }
+            Stmt::Snapshot { body, .. } if block_returns(body, module, comptime_branches) => {
+                return true;
+            }
             _ => {}
         }
     }
     false
+}
+
+fn collect_derived_col_refs(
+    module: &Module,
+    eid: ExprId,
+    col_names: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    match module.arena.expr(eid) {
+        Expr::Ident(sym) => {
+            let name = module.arena.text.resolve(*sym);
+            if col_names.contains(name) {
+                out.insert(name.to_string());
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Ref(base)
+        | Expr::Move(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => {
+            collect_derived_col_refs(module, *base, col_names, out);
+        }
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            collect_derived_col_refs(module, *lhs, col_names, out);
+            collect_derived_col_refs(module, *rhs, col_names, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_derived_col_refs(module, *base, col_names, out);
+            collect_derived_col_refs(module, *hi, col_names, out);
+            collect_derived_col_refs(module, *lo, col_names, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_derived_col_refs(module, *callee, col_names, out);
+            for &a in args {
+                collect_derived_col_refs(module, a, col_names, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, v) in fields {
+                collect_derived_col_refs(module, v, col_names, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_derived_col_refs(module, *scrutinee, col_names, out);
+            for arm in arms {
+                if let SwitchPattern::Expr(pe) = arm.pattern {
+                    collect_derived_col_refs(module, pe, col_names, out);
+                }
+                collect_derived_col_refs(module, arm.value, col_names, out);
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    collect_derived_col_refs(module, *e, col_names, out);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -16853,6 +19509,1017 @@ void BadOps(
             1,
             "{}",
             bad_diags.to_human("bad_p25_island_pageflip.dk")
+        );
+    }
+
+    #[test]
+    fn p26_dk_e502_mutable_region_aliasing_checks() {
+        let ok_src = r#"
+namespace P26.AliasOk;
+
+columns Pos {
+    u32 X;
+}
+
+region Accounts[16] {
+    include Pos;
+    u32 Bal;
+}
+
+struct Helper {
+    u32 Dummy;
+}
+
+interface CompareApi {
+    void Compare(in Accounts x, in Accounts y);
+}
+
+interface HelperApi {
+    void ReadBoth(in Accounts x, in Accounts y);
+}
+
+implement CompareApi for Accounts {
+    void Compare(in Accounts x, in Accounts y) {
+        var _a = x.LiveCount + y.LiveCount;
+    }
+}
+
+implement HelperApi for Helper {
+    void ReadBoth(in Accounts x, in Accounts y) {
+        var _a = x.LiveCount + y.LiveCount;
+    }
+}
+
+void ReadOnly(in Accounts a, in Accounts b) {
+    var _n = a.LiveCount + b.LiveCount;
+}
+
+void ReadGeneric<P>(in P a, in P b) where P : has Pos {
+    var _n = a.LiveCount + b.LiveCount;
+}
+
+void MutDistinct(Accounts a, Accounts b) {
+    var _n = a.LiveCount + b.LiveCount;
+}
+
+void OkCaller<Q>(Q q, Accounts a, Accounts b, Helper h) where Q : has Pos {
+    ReadOnly(a, a);
+    ReadGeneric(q, q);
+    MutDistinct(a, b);
+    a.Compare(b, b);
+    h.ReadBoth(a, a);
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p26_alias_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P26.AliasBad;
+
+columns Pos {
+    u32 X;
+}
+
+region Accounts[16] {
+    include Pos;
+    u32 Bal;
+}
+
+interface SelfAliasApi {
+    void CopyFrom(in Accounts other);
+    void MutTwo(Accounts x, in Accounts y);
+}
+
+implement SelfAliasApi for Accounts {
+    void CopyFrom(in Accounts other) {
+        var _n = other.LiveCount;
+    }
+    void MutTwo(Accounts x, in Accounts y) {
+        var _n = x.LiveCount + y.LiveCount;
+    }
+}
+
+void MutBoth(Accounts a, Accounts b) {
+    var _n = a.LiveCount + b.LiveCount;
+}
+
+void MutAndIn(Accounts a, in Accounts b) {
+    var _n = a.LiveCount + b.LiveCount;
+}
+
+void InAndMut(in Accounts a, Accounts b) {
+    var _n = a.LiveCount + b.LiveCount;
+}
+
+void MutGeneric<P>(P a, in P b) where P : has Pos {
+    var _n = a.LiveCount + b.LiveCount;
+}
+
+pipeline TwoStep(Accounts a, Accounts b) {
+    MutBoth(a, b);
+}
+
+void BadCalls<Q>(Q q, Accounts r, Accounts other) where Q : has Pos {
+    MutBoth(r, r);
+    MutAndIn(r, r);
+    InAndMut((r), r);
+    MutGeneric(q, q);
+    TwoStep(r, r);
+    r.CopyFrom(r);
+    r.MutTwo(other, other);
+    var cl = (Accounts x, Accounts y) => {
+        var _n = x.LiveCount + y.LiveCount;
+    };
+    cl(r, r);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e502 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E502")
+            .count();
+        assert_eq!(e502, 8, "{}", bad_diags.to_human("p26_alias_bad.dk"));
+    }
+
+    #[test]
+    fn p26_m3_cascade_from_and_sweep_orphans() {
+        let ok_src = r#"
+namespace P26.CascadeOk;
+
+region Users[16] {
+    u32 Score;
+}
+
+region Orders[32] {
+    [CascadeFrom(Users)]
+    Id<Users> User;
+    u32 Total;
+}
+
+u32 Clean(Orders orders, in Users users) {
+    return orders.SweepOrphans(users);
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p26_cascade_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P26.CascadeBad;
+
+region Parent[8] {
+    u32 Val;
+}
+
+region Other[8] {
+    u32 Val;
+}
+
+region SelfCascade[8] {
+    [CascadeFrom(SelfCascade)]
+    Id<SelfCascade> Me;
+}
+
+region SelfKwCascade[8] {
+    [CascadeFrom(Self)]
+    Id<SelfKwCascade> Me;
+}
+
+region BadTypes[8] {
+    [CascadeFrom(Parent)]
+    Id<Parent>? OptFk;
+    [CascadeFrom(Parent)]
+    Id<Other> WrongFk;
+    [CascadeFrom(Parent)]
+    u32 ScalarFk;
+    [CascadeFrom(Missing)]
+    Id<Parent> MissingParent;
+    u32 OkCol;
+}
+
+[Monotonic]
+region MonoChild[8] {
+    [CascadeFrom(Parent)]
+    Id<Parent> P;
+}
+
+[Frame]
+region FrameChild[8] {
+    [CascadeFrom(Parent)]
+    Id<Parent> P;
+}
+
+[Interned]
+region InternChild[8] {
+    [CascadeFrom(Parent)]
+    Id<Parent> P;
+}
+
+[AppendDelta]
+region DeltaChild[8] {
+    [CascadeFrom(Parent)]
+    Id<Parent> P;
+}
+
+region GoodChild[8] {
+    [CascadeFrom(Parent)]
+    Id<Parent> P;
+    u32 V;
+}
+
+u32 BadSweep(in GoodChild roChild, GoodChild child, Parent parent, Other other) {
+    var a = roChild.SweepOrphans(parent);
+    var b = child.SweepOrphans(other);
+    ProvenId<GoodChild> h = child.Spawn();
+    var c = child.SweepOrphans(parent);
+    var v = child[h].V;
+    return a + b + c + v;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        let e318 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E318")
+            .count();
+        let e319 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E319")
+            .count();
+        assert_eq!(e303, 10, "{}", bad_diags.to_human("p26_cascade_bad.dk"));
+        assert_eq!(e306, 1, "{}", bad_diags.to_human("p26_cascade_bad.dk"));
+        assert_eq!(e318, 1, "{}", bad_diags.to_human("p26_cascade_bad.dk"));
+        assert_eq!(e319, 1, "{}", bad_diags.to_human("p26_cascade_bad.dk"));
+    }
+
+    #[test]
+    fn p26_m4_snapshot_and_rollback() {
+        let ok_src = r#"
+namespace P26.SnapOk;
+
+[Snapshot]
+region World[16] {
+    u32 Hp;
+}
+
+void Run(World w1, World w2, bool fail) {
+    snapshot (w1) {
+        var id = w1.Spawn();
+        w1[id].Hp = 10;
+        snapshot (w2) {
+            if (fail) {
+                w2.Rollback();
+            }
+        }
+        if (fail) {
+            w1.Rollback();
+        }
+    }
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p26_snap_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P26.SnapBad;
+
+[Snapshot, Monotonic]
+region BadMono[8] { u32 X; }
+
+[Snapshot, Frame]
+region BadFrame[8] { u32 X; }
+
+[Snapshot, Interned]
+region BadInterned[8] { u32 X; }
+
+[Snapshot, AppendDelta]
+region BadDelta[8] { u32 X; }
+
+[Snapshot, Resizable]
+region BadResize[8] { u32 X; }
+
+[Snapshot, Static]
+region BadStatic[8] { u32 X; }
+
+region Plain[8] { u32 X; }
+
+[Snapshot]
+region World[8] { u32 X; }
+
+u32 BadOps(World w, in World roW, Plain p) {
+    snapshot (roW) { }
+    snapshot (p) { }
+    snapshot (w) {
+        snapshot (w) { }
+        w.Compact();
+        ProvenId<World> h = w.Spawn();
+        w.Rollback();
+        var stale = w[h].X;
+        Print(stale);
+    }
+    parallel {
+        snapshot (w) { }
+    }
+    w.Rollback();
+    roW.Rollback();
+    return 0;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        let e318 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E318")
+            .count();
+        let e319 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E319")
+            .count();
+        let e501 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E501")
+            .count();
+        let e503 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E503")
+            .count();
+        assert_eq!(e303, 8, "{}", bad_diags.to_human("p26_snap_bad.dk"));
+        assert_eq!(e306, 2, "{}", bad_diags.to_human("p26_snap_bad.dk"));
+        assert_eq!(e318, 1, "{}", bad_diags.to_human("p26_snap_bad.dk"));
+        assert_eq!(e319, 1, "{}", bad_diags.to_human("p26_snap_bad.dk"));
+        assert_eq!(e501, 1, "{}", bad_diags.to_human("p26_snap_bad.dk"));
+        assert_eq!(e503, 1, "{}", bad_diags.to_human("p26_snap_bad.dk"));
+    }
+
+    #[test]
+    fn p26_m5_chunk_pool_chunk_range_slice_builder() {
+        let ok_src = r#"
+namespace P26.ChunkOk;
+
+region Nodes[32] {
+    u32 Weight;
+    ChunkRange<Nodes> Edges;
+}
+
+struct AdjSummary {
+    ChunkRange<Nodes> List;
+}
+
+u32 UseCollections(Nodes nodes, in ChunkPool<Nodes> roPool, in SliceBuilder<Nodes> roSb) {
+    using var pool = ChunkPool<Nodes>.Init(16);
+    using var sb = SliceBuilder<Nodes>.Init(32);
+    var range = ChunkRange<Nodes>.Empty();
+    ProvenId<Nodes> n0 = nodes.Spawn();
+    Id<Nodes> n1 = nodes.Spawn();
+    bool p0 = pool.Push(ref range, n0);
+    bool p1 = pool.Push(ref range, n1);
+    Id<Nodes>? first = pool.Get(range, 0);
+    Id<Nodes>? roFirst = roPool.Get(range, 0);
+    u32 acc = range.Len;
+    foreach (var id in pool.Iter(range)) {
+        with (var e = nodes.Get(id)) {
+            acc += e.Weight;
+        }
+    }
+    pool.Clear(ref range);
+
+    bool s0 = sb.Push(n0);
+    bool s1 = sb.Push(n1);
+    Id<Nodes>? sbFirst = sb.Get(0);
+    Id<Nodes>? roSbFirst = roSb.Get(0);
+    SliceRange<Nodes> sr = sb.AsSliceRange(0);
+    SliceRange<Nodes> roSr = roSb.AsSliceRange(0);
+    acc += sb.Len + sb.Capacity + roSb.Len + roSb.Capacity;
+    foreach (var id in sb) {
+        with (var e = nodes.Get(id)) {
+            acc += e.Weight;
+        }
+    }
+    sb.Reset();
+    var summary = AdjSummary { List = range };
+    var _keep = p0 && p1 && s0 && s1;
+    var _opt = first ?? roFirst ?? sbFirst ?? roSbFirst;
+    var _sr = sr;
+    var _rosr = roSr;
+    return acc + summary.List.Len;
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p26_chunk_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P26.ChunkBad;
+
+region Nodes[16] { u32 Val; }
+region Other[16] { u32 Val; }
+
+struct BadStruct {
+    ChunkPool<Nodes> P;
+    SliceBuilder<Nodes> S;
+}
+
+void BadOps(
+    in ChunkPool<Nodes> roPool,
+    in SliceBuilder<Nodes> roSb,
+    ChunkPool<Nodes> pool,
+    SliceBuilder<Nodes> sb,
+    Id<Nodes> okId,
+    Id<Other> wrongId
+) {
+    var range = ChunkRange<Nodes>.Empty();
+    var badPool = ChunkPool<Missing>.Init(4);
+    pool.Push(range, wrongId);
+    pool.Clear(range);
+    roPool.Push(ref range, okId);
+    roPool.Clear(ref range);
+    roSb.Push(okId);
+    roSb.Reset();
+    sb.Push(wrongId);
+    var _k = badPool;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e301 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E301")
+            .count();
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        assert_eq!(e301, 1, "{}", bad_diags.to_human("p26_chunk_bad.dk"));
+        assert_eq!(e303, 6, "{}", bad_diags.to_human("p26_chunk_bad.dk"));
+        assert_eq!(e306, 4, "{}", bad_diags.to_human("p26_chunk_bad.dk"));
+    }
+
+    #[test]
+    fn p26_m14_interned_regions() {
+        let ok_src = r#"
+namespace P26.InternOk;
+
+[Interned]
+region Points[32] {
+    u32 X;
+    u32 Y;
+    derived u32 Sum = X + Y;
+}
+
+u32 UseInterned(Points pts, in Points roPts) {
+    Id<Points> p0 = pts.Intern(3, 4);
+    Id<Points>? p1 = pts.TryIntern(5, 6);
+    Id<Points>? f0 = pts.Find(3, 4);
+    Id<Points>? f1 = roPts.Find(3, 4);
+    u32 total = pts[p0].X + pts[p0].Y + pts[p0].Sum;
+    if (f1 is some var fid) {
+        total += roPts[fid].Sum;
+    }
+    var _opt = p1 ?? f0;
+    return total;
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p26_intern_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P26.InternBad;
+
+[Interned, Frame]
+region BadFrame[8] { u32 X; }
+
+[Interned, PageFlip]
+region BadFlip[8] { u32 X; }
+
+[Interned, AppendDelta]
+region BadDelta[8] { u32 X; }
+
+[Interned, Resizable]
+region BadResize[8] { u32 X; }
+
+[Interned, StrictEpoch]
+region BadStrict[8] { u32 X; }
+
+[Interned]
+region Syms[16] {
+    u32 Hash;
+    u32 Len;
+}
+
+void BadOps(Syms s, in Syms ro) {
+    var a = s.Spawn();
+    var b = s.SpawnDefault();
+    var c = s.TrySpawn();
+    var d = s.TrySpawnDefault();
+    var e = s.AcquireOwned();
+    var f = s.TryAcquireOwned();
+    s.Destroy(a);
+    s.Release(move e);
+    s.Compact();
+    s.FlipFrame();
+    s[a].Hash = 1;
+    foreach (var cur in s) {
+        cur.Len = 2;
+    }
+    var r = ro.Intern(1, 2);
+    var badArity = s.Intern(1);
+    var badTy = s.Intern("oops", 2);
+    var _keep = (b.Slot + r.Slot + badArity.Slot + badTy.Slot);
+    var _opt = c ?? d;
+    var _f = f;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e304 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E304")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        let e319 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E319")
+            .count();
+        assert_eq!(e303, 5, "{}", bad_diags.to_human("p26_intern_bad.dk"));
+        assert_eq!(e304, 1, "{}", bad_diags.to_human("p26_intern_bad.dk"));
+        assert_eq!(e306, 13, "{}", bad_diags.to_human("p26_intern_bad.dk"));
+        assert_eq!(e319, 1, "{}", bad_diags.to_human("p26_intern_bad.dk"));
+    }
+
+    #[test]
+    fn p26_m15_derived_virtual_columns() {
+        let ok_src = r#"
+namespace P26.DerivedOk;
+
+const u32 Scale = 2;
+
+[Monotonic]
+region Bodies[32] {
+    f32 Vx;
+    f32 Vy;
+    u32 Mass;
+    derived f32 Speed = Sqrt(Vx * Vx + Vy * Vy);
+    derived u32 ScaledMass = Mass * Scale;
+}
+
+f32 ReadDerived(Bodies bodies, Id<Bodies> id) {
+    f32 s = bodies[id].Speed;
+    f32 optS = bodies.Get(id)?.Speed ?? 0.0f;
+    f32 sumS = bodies.Sum(Speed);
+    u32 sumM = bodies.Sum(ScaledMass);
+    foreach (var b in bodies) {
+        s += b.Speed;
+    }
+    var q = query(bodies) |> where(b => b.Speed > 1.0f);
+    var _q = q;
+    return s + optS + sumS + sumM.ClampTo<f32>();
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p26_derived_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P26.DerivedBad;
+
+u32 ImpureHelper(u32 x) {
+    return x + 1;
+}
+
+region Parent[8] { u32 V; }
+
+region OnlyDerived[8] {
+    derived u32 X = 1;
+}
+
+[Monotonic]
+region BadDerived[16] {
+    u32 Base;
+    [Tmr]
+    derived u32 BadTmr = Base + 1;
+    [CascadeFrom(Parent)]
+    derived Id<Parent> BadCascade = 0;
+    derived u32 CycA = CycB + 1;
+    derived u32 CycB = CycA + 1;
+    derived u32 BadType = 1.5f;
+    derived u32 BadCall = ImpureHelper(Base);
+    derived u32 Good = Base * 2;
+}
+
+void BadUses(BadDerived r, Id<BadDerived> id) {
+    r[id].Good = 10;
+    foreach (var e in r) {
+        e.Good = 20;
+    }
+    var sp = r.ColumnSpan(Good);
+    var _s = sp;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        assert_eq!(e303, 8, "{}", bad_diags.to_human("p26_derived_bad.dk"));
+        assert_eq!(e306, 2, "{}", bad_diags.to_human("p26_derived_bad.dk"));
+    }
+
+    #[test]
+    fn p26_m18_append_delta_regions() {
+        let ok_src = r#"
+namespace P26.DeltaOk;
+
+const u32 DeltaCap = 64;
+
+[AppendDelta]
+region BaseA[32] {
+    u32 Val;
+}
+
+[AppendDelta(16)]
+region BaseB[32] {
+    u32 Val;
+}
+
+[AppendDelta(DeltaCap)]
+region BaseC[32] {
+    u32 Val;
+}
+
+u32 UseDelta(BaseA a, in BaseA roA, BaseB b, BaseC c) {
+    a.FreezeBase();
+    u32 flushed = a.FlushDeltas();
+    a.DiscardDeltas();
+    return flushed + a.DeltaCount + roA.DeltaCount + b.DeltaCount + c.DeltaCount;
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p26_delta_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P26.DeltaBad;
+
+[AppendDelta(0)]
+region BadCap[8] { u32 X; }
+
+[AppendDelta, Static]
+region BadStatic[8] { u32 X; }
+
+[AppendDelta, Frame]
+region BadFrame[8] { u32 X; }
+
+[AppendDelta, PageFlip]
+region BadFlip[8] { u32 X; }
+
+[AppendDelta, Resizable]
+region BadResize[8] { u32 X; }
+
+region Plain[8] { u32 X; }
+
+[AppendDelta]
+region Good[16] { u32 X; }
+
+void BadOps(Good g, in Good roG, Plain p) {
+    roG.FreezeBase();
+    var n = roG.FlushDeltas();
+    roG.DiscardDeltas();
+    var sp = g.ColumnSpan(X);
+    p.FreezeBase();
+    var _n = n;
+    var _sp = sp;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        let e319 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E319")
+            .count();
+        assert_eq!(e303, 6, "{}", bad_diags.to_human("p26_delta_bad.dk"));
+        assert_eq!(e306, 3, "{}", bad_diags.to_human("p26_delta_bad.dk"));
+        assert_eq!(e319, 1, "{}", bad_diags.to_human("p26_delta_bad.dk"));
+    }
+
+    #[test]
+    fn p26_fix_wave1_regressions() {
+        let ok_src = r#"
+namespace P26.FixWave1Ok;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+interface ReadAliasApi {
+    u32 Compare(in Nodes other);
+}
+
+implement ReadAliasApi for Nodes {
+    u32 Compare(in Nodes other) {
+        return other.LiveCount;
+    }
+}
+
+u32 ReadPools(in ChunkPool<Nodes> a, in ChunkPool<Nodes> b) {
+    var r = ChunkRange<Nodes>.Empty();
+    var _x = a.Get(r, 0);
+    var _y = b.Get(r, 0);
+    return r.Len;
+}
+
+u32 ReadBuilders(in SliceBuilder<Nodes> a, in SliceBuilder<Nodes> b) {
+    return a.Len + b.Len;
+}
+
+u32 ReadTexts(in Text a, in Text b) {
+    return a.Count + b.Count;
+}
+
+u32 ReadArenas(in Arena a, in Arena b) {
+    return a.UsedBytes + b.UsedBytes;
+}
+
+u32 OkCalls(
+    in Nodes ro,
+    in ChunkPool<Nodes> roPool,
+    in SliceBuilder<Nodes> roSb,
+    in Text roText,
+    in Arena roArena
+) {
+    var a = ro.Compare(ro);
+    var b = ReadPools(roPool, roPool);
+    var c = ReadBuilders(roSb, roSb);
+    var d = ReadTexts(roText, roText);
+    var e = ReadArenas(roArena, roArena);
+    return a + b + c + d + e;
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p26_fix_wave1_ok.dk")
+        );
+
+        let alias_bad_src = r#"
+namespace P26.FixWave1AliasBad;
+
+region Nodes[16] {
+    u32 Val;
+}
+
+void MutPools(ChunkPool<Nodes> a, ChunkPool<Nodes> b) {
+    var r = ChunkRange<Nodes>.Empty();
+    var _x = a.Get(r, 0);
+    var _y = b.Get(r, 0);
+}
+
+void MutBuilders(SliceBuilder<Nodes> a, in SliceBuilder<Nodes> b) {
+    var _n = a.Len + b.Len;
+}
+
+void MutTexts(in Text a, Text b) {
+    var _n = a.Count + b.Count;
+}
+
+void MutArenas(Arena a, Arena b) {
+    var _n = a.UsedBytes + b.UsedBytes;
+}
+
+void BadAlias(
+    ChunkPool<Nodes> pool,
+    SliceBuilder<Nodes> sb,
+    Text text,
+    Arena arena
+) {
+    MutPools(pool, pool);
+    MutBuilders(sb, sb);
+    MutTexts(text, text);
+    MutArenas(arena, arena);
+}
+"#;
+        let mut alias_bad_diags = DiagnosticBag::new();
+        let alias_bad_mod = parse_module(alias_bad_src, &mut alias_bad_diags);
+        typecheck_module(&alias_bad_mod, &mut alias_bad_diags);
+        let e502 = alias_bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E502")
+            .count();
+        assert_eq!(
+            e502,
+            4,
+            "{}",
+            alias_bad_diags.to_human("p26_fix_wave1_alias_bad.dk")
+        );
+        assert_eq!(
+            alias_bad_diags.items().len(),
+            4,
+            "{}",
+            alias_bad_diags.to_human("p26_fix_wave1_alias_bad.dk")
+        );
+
+        let bad_src = r#"
+namespace P26.FixWave1Bad;
+
+[AppendDelta, Monotonic]
+region BadDeltaMono[8] {
+    u32 X;
+}
+
+region Items[16] {
+    u32 V;
+}
+
+region Parents[16] {
+    u32 V;
+}
+
+[AppendDelta]
+region DeltaItems[16] {
+    Id<Parents> Parent;
+    ChunkRange<Items> Children;
+    u32 Val;
+}
+
+region TmrColItems[16] {
+    [Tmr]
+    ChunkRange<Items> Children;
+    [Tmr]
+    u32 Val;
+    u32 Plain;
+}
+
+[Tmr]
+region WholeTmrItems[16] {
+    u32 Val;
+}
+
+void Bump(ref u32 x) {
+    x = x + 1;
+}
+
+void BadOps(
+    Items items,
+    Parents parents,
+    DeltaItems delta,
+    TmrColItems tmrCols,
+    WholeTmrItems wholeTmr,
+    ChunkPool<Items> pool
+) {
+    delta.Compact();
+    parents.Compact(ref delta);
+
+    var iid = items.Spawn();
+    var did = delta.Spawn();
+    foreach (var e in delta) {
+        var _ok = pool.Push(ref e.Children, iid);
+        Bump(ref e.Val);
+    }
+    pool.Clear(ref delta[did].Children);
+
+    var tid = tmrCols.Spawn();
+    foreach (var e in tmrCols) {
+        var _ok = pool.Push(ref e.Children, iid);
+        Bump(ref e.Val);
+        Bump(ref e.Plain);
+    }
+    pool.Clear(ref tmrCols[tid].Children);
+    var wid = wholeTmr.Spawn();
+    Bump(ref wholeTmr[wid].Val);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        assert_eq!(e303, 1, "{}", bad_diags.to_human("p26_fix_wave1_bad.dk"));
+        assert_eq!(e306, 9, "{}", bad_diags.to_human("p26_fix_wave1_bad.dk"));
+        assert_eq!(
+            bad_diags.items().len(),
+            10,
+            "{}",
+            bad_diags.to_human("p26_fix_wave1_bad.dk")
         );
     }
 }

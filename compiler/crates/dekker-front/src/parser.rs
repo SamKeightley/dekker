@@ -997,13 +997,26 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_column_decl(&mut self, attrs: Vec<Attr>) -> Option<ColumnDecl> {
+        let is_derived = matches!(self.peek(), TokenKind::Ident(s) if s == "derived")
+            && !matches!(self.peek_at(1), TokenKind::Semi | TokenKind::Eq);
+        if is_derived {
+            self.advance(); // contextual `derived`
+        }
         let ty = self.parse_type()?;
         let (name, span) = self.expect_ident("column")?;
+        let derived_expr = if is_derived {
+            self.expect(&TokenKind::Eq, "`=` in `derived` column declaration");
+            let expr = self.parse_expr(0)?;
+            Some(expr)
+        } else {
+            None
+        };
         self.expect(&TokenKind::Semi, "`;` after column declaration");
         Some(ColumnDecl {
             attrs,
             ty,
             name,
+            derived_expr,
             span,
         })
     }
@@ -1702,6 +1715,9 @@ impl<'a> Parser<'a> {
                 {
                     this.parse_with(span)
                 }
+                TokenKind::Ident(s) if s == "snapshot" && this.looks_like_snapshot_stmt() => {
+                    this.parse_snapshot(span)
+                }
                 TokenKind::KwComptime => this.parse_comptime_if(span),
                 TokenKind::KwSwitch => this.parse_switch(span),
                 TokenKind::KwWhile => this.parse_while(span),
@@ -1770,6 +1786,41 @@ impl<'a> Parser<'a> {
             },
             span,
         ))
+    }
+
+    fn looks_like_snapshot_stmt(&self) -> bool {
+        if !matches!(self.peek_at(1), TokenKind::LParen) {
+            return false;
+        }
+        let mut depth: u32 = 0;
+        let mut offset: usize = 1;
+        loop {
+            match self.peek_at(offset) {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return matches!(self.peek_at(offset + 1), TokenKind::LBrace);
+                    }
+                }
+                TokenKind::Eof | TokenKind::Semi => return false,
+                _ => {}
+            }
+            offset += 1;
+        }
+    }
+
+    fn parse_snapshot(&mut self, span: Span) -> Option<StmtId> {
+        self.advance(); // contextual `snapshot`
+        self.expect(&TokenKind::LParen, "`(` after snapshot");
+        let region_expr = self.parse_expr(0)?;
+        self.expect(&TokenKind::RParen, "`)` after snapshot target region");
+        let body = self.parse_control_body("snapshot");
+        Some(
+            self.module
+                .arena
+                .alloc_stmt(Stmt::Snapshot { region_expr, body }, span),
+        )
     }
 
     fn parse_switch_pattern(&mut self) -> Option<SwitchPattern> {

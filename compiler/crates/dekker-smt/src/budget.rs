@@ -32,6 +32,15 @@ fn align(value: u64, alignment: u64) -> u64 {
     value.saturating_add(alignment - 1) / alignment * alignment
 }
 
+fn next_pow2_min16(value: u64) -> u64 {
+    let cap_limit = 1u64 << 30;
+    let mut p = 16u64;
+    while p < value && p < cap_limit {
+        p <<= 1;
+    }
+    p
+}
+
 fn type_size(
     ty: &TypeRef,
     module: &Module,
@@ -44,6 +53,9 @@ fn type_size(
         "i16" | "u16" => 2,
         "i32" | "u32" | "f32" | "Id" | "ProvenId" | "TextId" => 4,
         "i64" | "u64" | "f64" | "SliceRange" => 8,
+        "ChunkRange" => 16,
+        "SliceBuilder" => 24,
+        "ChunkPool" => dekker_dir::DK_REGION_STRUCT_BYTES.saturating_add(8),
         "Region" | "Arena" => 32,
         name if dir.region_index.contains_key(name) => 32,
         name if dir.struct_index.contains_key(name) && visiting.insert(name.to_string()) => {
@@ -319,6 +331,12 @@ impl Walker<'_> {
                 self.expr(*region_expr);
                 self.stmts(body);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                // `DkRegionSnapshot` frame footprint on the stack (64 bytes).
+                self.local_bytes = self.local_bytes.saturating_add(64);
+                self.expr(*region_expr);
+                self.stmts(body);
+            }
             Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
@@ -351,15 +369,37 @@ impl Walker<'_> {
                 .get(&id)
                 .map_or(32, |ty| size_of(ty, self.module, self.dir)),
             Expr::Call { callee, .. } => {
-                if let Expr::Ident(name) = arena.expr(*callee) {
-                    if let Some(f) = self
-                        .module
-                        .functions
-                        .iter()
-                        .find(|f| f.name == arena.text.resolve(*name))
-                    {
-                        return size_of(&f.ret_ty, self.module, self.dir);
+                if let Some(ty) = self.dir.expr_types.get(&id) {
+                    if matches!(
+                        ty.name.as_str(),
+                        "ChunkPool" | "ChunkRange" | "SliceBuilder"
+                    ) {
+                        return size_of(ty, self.module, self.dir);
                     }
+                }
+                match arena.expr(*callee) {
+                    Expr::Ident(name) => {
+                        if let Some(f) = self
+                            .module
+                            .functions
+                            .iter()
+                            .find(|f| f.name == arena.text.resolve(*name))
+                        {
+                            return size_of(&f.ret_ty, self.module, self.dir);
+                        }
+                    }
+                    Expr::Field { base, field } if arena.text.resolve(*field) == "Init" => {
+                        if let Expr::GenericInst { name, .. } = arena.expr(*base) {
+                            match arena.text.resolve(*name) {
+                                "ChunkPool" => {
+                                    return dekker_dir::DK_REGION_STRUCT_BYTES.saturating_add(8);
+                                }
+                                "SliceBuilder" => return 24,
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 32
             }
@@ -576,7 +616,8 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
             return total;
         }
         let capacity = u64::from(region.capacity);
-        let columns = region.columns.iter().fold(0u64, |n, col| {
+        // M15: `derived` virtual columns (`physical_index.is_none()`) occupy 0 bytes of RAM.
+        let columns = region.physical_columns().fold(0u64, |n, col| {
             n.saturating_add(size_of(&col.ty, module, dir).saturating_mul(if col.is_tmr {
                 3
             } else {
@@ -586,9 +627,41 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
         let metadata = capacity
             .saturating_mul(2)
             .saturating_add(capacity.div_ceil(64).saturating_mul(16));
+        let intern_bytes = if region.is_interned {
+            // M14 `DkRegionInternIndex`: 64-byte header + next_pow2(cap * 2) * 16-byte buckets.
+            let bcap = next_pow2_min16(capacity.saturating_mul(2));
+            64u64.saturating_add(bcap.saturating_mul(16))
+        } else {
+            0
+        };
+        let delta_bytes = if region.is_append_delta {
+            // M18 `DkRegionDeltaOverlay`: 64-byte header + aligned bucket table + max_d * stride.
+            let raw_d = u64::from(
+                region
+                    .delta_capacity
+                    .unwrap_or_else(|| region.capacity.min(256)),
+            );
+            let max_d = if raw_d == 0 { 16 } else { raw_d };
+            let bcap = next_pow2_min16(max_d.saturating_mul(2));
+            let max_elem = region
+                .physical_columns()
+                .map(|c| size_of(&c.ty, module, dir))
+                .max()
+                .unwrap_or(8)
+                .max(8);
+            let stride = align(max_elem, 8);
+            let ent_bytes = align(bcap.saturating_mul(16), 64);
+            64u64
+                .saturating_add(ent_bytes)
+                .saturating_add(max_d.saturating_mul(stride))
+        } else {
+            0
+        };
         total
             .saturating_add(capacity.saturating_mul(columns))
             .saturating_add(metadata)
+            .saturating_add(intern_bytes)
+            .saturating_add(delta_bytes)
     });
     let total_scratch_arena_bytes = module.arena.exprs.iter().fold(0u64, |sum, expr| {
         if let Expr::Call { callee, args } = expr {
@@ -745,7 +818,8 @@ fn scan_stmts_for_region_inits(
             }
             Stmt::Foreach {
                 region_expr, body, ..
-            } => {
+            }
+            | Stmt::Snapshot { region_expr, body } => {
                 scan_expr_for_non_promoted_inits(*region_expr, module, dir, non_promoted);
                 scan_stmts_for_region_inits(body, module, dir, promoted, non_promoted);
             }
@@ -1039,5 +1113,136 @@ void Main() {
         );
         assert_eq!(vm_report.peak_stack_bytes, 96);
         assert!(vm_report.total_region_bytes > 0);
+    }
+
+    #[test]
+    fn derived_columns_contribute_zero_bytes_to_region_budget() {
+        let base_report = budget(
+            r#"
+namespace Budget.DerivedBase;
+region Items[64] {
+    u64 Price;
+    u64 Qty;
+}
+void Main() {}
+"#,
+        );
+        let derived_report = budget(
+            r#"
+namespace Budget.DerivedWithVirtual;
+region Items[64] {
+    u64 Price;
+    u64 Qty;
+    derived u64 Total = Price * Qty;
+    derived bool Expensive = Total > 100;
+}
+void Main() {}
+"#,
+        );
+        let expected_bytes = 64 * (8 + 8) + 64 * 2 + 16;
+        assert_eq!(base_report.total_region_bytes, expected_bytes);
+        assert_eq!(
+            derived_report.total_region_bytes, base_report.total_region_bytes,
+            "M15 derived virtual columns must contribute 0 bytes to region memory budget"
+        );
+
+        let tmr_derived = budget(
+            r#"
+namespace Budget.TmrDerived;
+[Tmr]
+region Telemetry[64] {
+    u32 Raw;
+    derived u32 Doubled = Raw + Raw;
+}
+void Main() {}
+"#,
+        );
+        assert_eq!(
+            tmr_derived.total_region_bytes,
+            64 * 4 * 3 + 64 * 2 + 16,
+            "derived column on [Tmr] region must contribute 0 bytes"
+        );
+    }
+
+    #[test]
+    fn snapshot_stack_and_p26_types_and_overlays_are_accounted() {
+        let mut parse_diags = DiagnosticBag::new();
+        let snap_src = r#"
+namespace Budget.SnapshotStack;
+[Snapshot]
+region Accounts[128] { u64 Balance; }
+void NoSnap(Accounts a) { u64 x = 1; }
+void WithSnap(Accounts a) {
+    snapshot (a) {
+        u64 x = 1;
+    }
+}
+"#;
+        let snap_mod = parse_module(snap_src, &mut parse_diags);
+        assert!(
+            !parse_diags.has_errors(),
+            "{}",
+            parse_diags.to_human("snap.dk")
+        );
+        let mut lower_diags = DiagnosticBag::new();
+        let snap_dir = lower_to_dir(&snap_mod, &mut lower_diags);
+        let snap_analysis = analyze(&snap_mod, &snap_dir);
+        assert_eq!(
+            snap_analysis.frames["WithSnap"] - snap_analysis.frames["NoSnap"],
+            64,
+            "Stmt::Snapshot must account for 64 bytes of DkRegionSnapshot on stack"
+        );
+
+        // Verify ChunkRange (16 B), SliceBuilder (24 B), and ChunkPool (DK_REGION_STRUCT_BYTES + 8)
+        let dummy_src = r#"
+namespace Budget.P26Types;
+region Items[128] { u64 Val; }
+void Main() {}
+"#;
+        let mut d2 = DiagnosticBag::new();
+        let m2 = parse_module(dummy_src, &mut d2);
+        let dir2 = lower_to_dir(&m2, &mut d2);
+        let mk_ty = |name: &str| TypeRef {
+            name: name.to_string(),
+            unit: Some("Items".to_string()),
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span: dekker_front::diag::Span {
+                start: 0,
+                end: 0,
+                line: 1,
+                col: 1,
+            },
+        };
+        assert_eq!(size_of(&mk_ty("ChunkRange"), &m2, &dir2), 16);
+        assert_eq!(size_of(&mk_ty("SliceBuilder"), &m2, &dir2), 24);
+        assert_eq!(
+            size_of(&mk_ty("ChunkPool"), &m2, &dir2),
+            dekker_dir::DK_REGION_STRUCT_BYTES + 8
+        );
+
+        // Verify [Interned] hash index and [AppendDelta] overlay VM bytes
+        let intern_report = budget(
+            r#"
+namespace Budget.InternedVm;
+[Interned]
+region Symbols[64] { u64 Hash; }
+void Main() {}
+"#,
+        );
+        // Base slab: 64*8 + 64*2 + 16 = 656; Interned index: 64 + next_pow2(128)*16 = 64 + 2048 = 2112.
+        assert_eq!(intern_report.total_region_bytes, 656 + 64 + 128 * 16);
+
+        let delta_report = budget(
+            r#"
+namespace Budget.AppendDeltaVm;
+[AppendDelta(32)]
+region Ledger[64] { u64 Balance; }
+void Main() {}
+"#,
+        );
+        // Base slab: 656; Delta overlay: 64 + align(64*16, 64) + 32*8 = 64 + 1024 + 256 = 1344.
+        assert_eq!(delta_report.total_region_bytes, 656 + 64 + 1024 + 256);
     }
 }

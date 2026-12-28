@@ -1,0 +1,13 @@
+// EXPECT_ERROR: DK-E303
+namespace Test.P26DerivedCycle;
+
+region Cyclic[64] {
+    u64 Base;
+    derived u64 Alpha = Beta + 1;
+    derived u64 Beta = Alpha + 1;
+}
+
+void Main() {
+    using var cyclic = Cyclic.Init();
+    Print(cyclic.LiveCount);
+}

@@ -641,7 +641,10 @@ impl<'a> RefinementValidator<'a> {
                         self.validate_stmts(&arm.body, &mut arm_env);
                     }
                 }
-                Stmt::While { body, .. } | Stmt::Defer { body } | Stmt::Parallel(body) => {
+                Stmt::While { body, .. }
+                | Stmt::Defer { body }
+                | Stmt::Parallel(body)
+                | Stmt::Snapshot { body, .. } => {
                     let mut inner = env.clone();
                     self.validate_stmts(body, &mut inner);
                 }

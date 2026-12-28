@@ -252,6 +252,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E319" => ("A `[Frame]` handle escapes its frame lifetime or `[Frame]` is misused.", "`[Frame]` slabs reset all slots in one instruction on `FlipFrame()`, so handles cannot outlive `FlipFrame()`, be stored in structs or non-frame columns, or combine with `Destroy`/`[Monotonic]`.", "[Frame]\nregion Scratch[64] { u64 Value; }\nu64 Bad(Scratch s) { var h = s.Spawn(); s.FlipFrame(); return s.Get(h)?.Value ?? 0; }", "[Frame]\nregion Scratch[64] { u64 Value; }\nu64 Compute(Scratch s) { var h = s.Spawn(); with (var e = s.Get(h)) { e.Value = 7; } u64 v = s.Get(h)?.Value ?? 0; s.FlipFrame(); return v; }"),
         "DK-E320" => ("A switch is not exhaustive.", "Every possible tag needs a branch so no case is silently missed.", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } } }", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } default: { return; } } }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
+        "DK-E502" => ("Aliased region arguments are passed to a call with a mutable parameter.", "Passing the same region variable more than once when any parameter is mutable violates column-disjoint non-aliasing guarantees (Law 2); pass distinct region variables or mark all aliased parameters `in`.", "region Items[64] { u64 Value; }\nvoid Transfer(Items src, Items dst) { }\nvoid Bad(Items items) { Transfer(items, items); }", "region Items[64] { u64 Value; }\nvoid ReadBoth(in Items a, in Items b) { }\nvoid Good(Items items) { ReadBoth(items, items); }"),
         "DK-E503" => ("A region compaction violates quiescence or foreign-key completeness.", "Quiescent compaction moves live slots and rewrites foreign-key columns, so no handles or cursors may survive `Compact()` and every dependent region holding `Id<R>` columns must be passed uniquely by `ref`.", "region Items[64] { u64 Value; }\nu64 Bad(Items items) { var h = items.Spawn(); items.Compact(); return items.Get(h)?.Value ?? 0; }", "region Items[64] { u64 Value; }\nu64 Good(Items items) { var h = items.Spawn(); with (var e = items.Get(h)) { e.Value = 7; } u64 v = items.Get(h)?.Value ?? 0; items.Compact(); return v; }"),
         "DK-E701" => ("A function requests a forbidden capability.", "Module policy bounds the authority that code can exercise.", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\n[Capability(Fs)]\nvoid F() { }", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\nvoid F() { }"),
         "DK-E702" => ("A dependency exceeds its capability ceiling.", "The root package controls which capabilities dependencies may use.", "# dekker.toml, dependency uses Fs\n[dependencies]\nlib = { path = \"../lib\", allow = [] }", "# dekker.toml, after reviewing the dependency\n[dependencies]\nlib = { path = \"../lib\", allow = [\"Fs\"] }"),
@@ -1230,7 +1231,8 @@ fn collect_local_declarations(
             | Stmt::ForRange { body, .. }
             | Stmt::Defer { body }
             | Stmt::Parallel(body)
-            | Stmt::Foreach { body, .. } => {
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. } => {
                 collect_local_declarations(body, module, source, tokens, out);
             }
             Stmt::For {
@@ -1374,6 +1376,10 @@ fn collect_function_names_and_refs(
                 ..
             } => {
                 bindings.push(module.arena.text.resolve(*var).to_string());
+                collect_expr_names_and_refs(*region_expr, module, bindings, refs);
+                collect_function_names_and_refs(body, module, bindings, refs);
+            }
+            Stmt::Snapshot { region_expr, body } => {
                 collect_expr_names_and_refs(*region_expr, module, bindings, refs);
                 collect_function_names_and_refs(body, module, bindings, refs);
             }
@@ -3179,11 +3185,11 @@ pipeline Tick(Items items) {
                 "DK-E216", "DK-E217", "DK-E220", "DK-E230", "DK-E231", "DK-E301", "DK-E302",
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
                 "DK-E311", "DK-E312", "DK-E313", "DK-E314", "DK-E315", "DK-E316", "DK-E317",
-                "DK-E318", "DK-E319", "DK-E320", "DK-E501", "DK-E503", "DK-E701", "DK-E702",
-                "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707", "DK-E709", "DK-E710",
-                "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911", "DK-P001",
-                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
-                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E318", "DK-E319", "DK-E320", "DK-E501", "DK-E502", "DK-E503", "DK-E701",
+                "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707", "DK-E709",
+                "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911",
+                "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006",
+                "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3208,9 +3214,9 @@ pipeline Tick(Items items) {
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
                 "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E311", "DK-E312",
                 "DK-E315", "DK-E316", "DK-E317", "DK-E318", "DK-E319", "DK-E320", "DK-E501",
-                "DK-E503", "DK-E701", "DK-E706", "DK-E707", "DK-E910", "DK-E911", "DK-T001",
-                "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008",
-                "DK-T009", "DK-T010", "DK-T011",
+                "DK-E502", "DK-E503", "DK-E701", "DK-E706", "DK-E707", "DK-E910", "DK-E911",
+                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
+                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {

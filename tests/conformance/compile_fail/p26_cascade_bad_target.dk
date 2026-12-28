@@ -1,0 +1,21 @@
+// EXPECT_ERROR: DK-E303
+namespace Test.P26CascadeBadTarget;
+
+region Orders[64] {
+    u64 Total;
+}
+
+region Customers[64] {
+    u64 Code;
+}
+
+region LineItems[64] {
+    [CascadeFrom(Orders)]
+    Id<Customers> OrderId;
+    u64 Amount;
+}
+
+void Main() {
+    using var items = LineItems.Init();
+    Print(items.LiveCount);
+}

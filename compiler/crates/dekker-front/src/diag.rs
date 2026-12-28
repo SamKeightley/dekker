@@ -727,6 +727,7 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E319", "do not let `[Frame]` handles escape across `FlipFrame()`, store them in structs or non-frame columns, or combine `[Frame]` with `Destroy`/`[Monotonic]`"),
     ("DK-E320", "add the missing `case` arms or an explicit `default`"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
+    ("DK-E502", "pass distinct region variables when any parameter is mutable, or mark all aliased parameters `in`"),
     ("DK-E503", "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`"),
     ("DK-E701", "remove the forbidden capability, or relax `[ModulePolicy]`"),
     ("DK-E706", "add `[Capability(Fs)]` to the function, and allow `Fs` in `[ModulePolicy]`"),
@@ -890,6 +891,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         "DK-E501" => {
             out.push("run the conflicting steps sequentially in a `pipeline`".to_string());
         }
+        "DK-E502" => {
+            out.push("pass distinct region variables, or mark both aliased parameters `in`".to_string());
+        }
         "DK-E503" => {
             out.push("finish using all `Id<R>`/`Cursor<R>` handles before calling `r.Compact(ref dep, ...)` and pass every dependent region holding `Id<R>` columns uniquely by `ref`".to_string());
         }
@@ -1043,6 +1047,9 @@ pub const BUILTIN_TYPE_NAMES: &[&str] = &[
     "Span",
     "ReadOnlySpan",
     "SliceRange",
+    "ChunkPool",
+    "ChunkRange",
+    "SliceBuilder",
 ];
 
 /// Returns `true` if `name` is a built-in Dekker scalar, text, arena, or handle type name.

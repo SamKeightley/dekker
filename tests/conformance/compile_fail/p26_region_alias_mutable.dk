@@ -1,0 +1,17 @@
+// EXPECT_ERROR: DK-E502
+namespace Test.P26RegionAliasMutable;
+
+region Accounts[64] {
+    u64 Balance;
+}
+
+void Transfer(Accounts src, Accounts dst) {
+    foreach (var e in src) {
+        e.Balance = e.Balance;
+    }
+}
+
+void Main() {
+    using var accounts = Accounts.Init();
+    Transfer(accounts, accounts);
+}

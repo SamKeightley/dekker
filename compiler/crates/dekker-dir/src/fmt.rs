@@ -657,14 +657,27 @@ impl<'a> Formatter<'a> {
         } else {
             format!("[{}] ", render_attrs(&c.attrs))
         };
-        let _ = writeln!(
-            self.out,
-            "{}{}{} {};",
-            indent,
-            prefix,
-            c.ty.format_dekker(),
-            c.name
-        );
+        if let Some(expr_id) = c.derived_expr {
+            let expr_s = format_expr(expr_id, &self.module.arena);
+            let _ = writeln!(
+                self.out,
+                "{}{}derived {} {} = {};",
+                indent,
+                prefix,
+                c.ty.format_dekker(),
+                c.name,
+                expr_s
+            );
+        } else {
+            let _ = writeln!(
+                self.out,
+                "{}{}{} {};",
+                indent,
+                prefix,
+                c.ty.format_dekker(),
+                c.name
+            );
+        }
     }
 
     fn format_interface(&mut self, iface: &InterfaceDecl) {
@@ -1122,6 +1135,20 @@ impl<'a> Formatter<'a> {
                 self.format_stmt_list(body, &inner);
                 let _ = writeln!(self.out, "{}}}", indent);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                let reg_s = format_expr(*region_expr, arena);
+                let single = format!("{}snapshot ({}) {{", indent, reg_s);
+                if single.len() <= MAX_WIDTH {
+                    let _ = writeln!(self.out, "{}", single);
+                } else {
+                    let prefix_len = indent.len() + "snapshot (".len();
+                    let reg_w = format_expr_wrapped(*region_expr, arena, indent, prefix_len, 3);
+                    let _ = writeln!(self.out, "{}snapshot ({}) {{", indent, reg_w);
+                }
+                let inner = format!("{}    ", indent);
+                self.format_stmt_list(body, &inner);
+                let _ = writeln!(self.out, "{}}}", indent);
+            }
         }
     }
 
@@ -1299,6 +1326,13 @@ fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
             best = consume_closing_brace(source, best);
         }
         Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            for &s in body {
+                best = best.max(stmt_end_offset(s, arena, source));
+            }
+            best = consume_closing_brace(source, best);
+        }
+        Stmt::Snapshot { region_expr, body } => {
+            best = best.max(expr_end_offset(*region_expr, arena));
             for &s in body {
                 best = best.max(stmt_end_offset(s, arena, source));
             }
@@ -2099,6 +2133,11 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
         }
         Stmt::Defer { body } => format!("defer {}", format_lambda_block_stmts(body, arena)),
         Stmt::Parallel(body) => format!("parallel {}", format_lambda_block_stmts(body, arena)),
+        Stmt::Snapshot { region_expr, body } => format!(
+            "snapshot ({}) {}",
+            format_expr(*region_expr, arena),
+            format_lambda_block_stmts(body, arena)
+        ),
         _ => format!("{};", format_simple_stmt(stmt_id, arena)),
     }
 }
@@ -2986,6 +3025,87 @@ void Exercise(Buffers dst,Buffers src,move OwnedId<Buffers> h)
         assert!(first.contains("    dst.Release(move moved);\n"));
         assert!(first.contains("    dst.PageFlip(move src);\n"));
         let second = format_source(&first).expect("second p25 format failed");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn formats_derived_cascade_snapshot_interned_append_delta_and_chunks_idempotently() {
+        let messy = r#"
+namespace Demo.P26Fmt;
+
+columns RectCols
+{
+    u32 W;
+    u32 H;
+    derived u32 Area=W*H;
+}
+
+[Snapshot]
+region World[64]
+{
+    include RectCols;
+    u32 Scale;
+    derived u32 ScaledArea=Area*Scale;
+}
+
+region Entities[64]
+{
+    [CascadeFrom(World)]Id<World> Parent;
+    u32 Hp;
+}
+
+[Interned]
+region Symbols[128]
+{
+    u64 Hash;
+    u32 Len;
+}
+
+[AppendDelta(64)]
+region Events[128]
+{
+    u64 Seq;
+}
+
+variant region Shapes[64]
+{
+    u32 TagId;
+    case Box
+    {
+        u32 Side;
+        derived u32 Perim=Side*4;
+    }
+}
+
+void RunSnap(World w)
+{
+    snapshot(w)
+    {
+        foreach (var row in w)
+        {
+            row.Scale+=1;
+        }
+    }
+}
+
+void RunChunks(ChunkPool<Entities> pool,ChunkRange<Entities> range,SliceBuilder<Entities> sb)
+{
+    return;
+}
+"#;
+        let first = format_source(messy).expect("p26 format failed");
+        assert!(first.contains("    derived u32 Area = W * H;\n"));
+        assert!(first.contains("[Snapshot]\nregion World[64] {\n"));
+        assert!(first.contains("    derived u32 ScaledArea = Area * Scale;\n"));
+        assert!(first.contains("    [CascadeFrom(World)] Id<World> Parent;\n"));
+        assert!(first.contains("[Interned]\nregion Symbols[128] {\n"));
+        assert!(first.contains("[AppendDelta(64)]\nregion Events[128] {\n"));
+        assert!(first.contains("        derived u32 Perim = Side * 4;\n"));
+        assert!(first.contains("    snapshot (w) {\n"));
+        assert!(first.contains(
+            "void RunChunks(ChunkPool<Entities> pool, ChunkRange<Entities> range, SliceBuilder<Entities> sb) {\n"
+        ));
+        let second = format_source(&first).expect("second p26 format failed");
         assert_eq!(first, second);
     }
 }

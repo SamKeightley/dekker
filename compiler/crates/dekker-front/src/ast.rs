@@ -327,6 +327,22 @@ impl TypeRef {
         }
         Some((readonly, elem))
     }
+
+    /// If this `TypeRef` is `ChunkPool<R>`, `ChunkRange<R>`, or `SliceBuilder<R>`,
+    /// returns `(kind_name, region_name)`.
+    pub fn split_chunk_or_slice_region(&self) -> Option<(&str, &str)> {
+        if !matches!(
+            self.name.as_str(),
+            "ChunkPool" | "ChunkRange" | "SliceBuilder"
+        ) {
+            return None;
+        }
+        let reg = self.unit.as_deref()?.trim();
+        if reg.is_empty() {
+            return None;
+        }
+        Some((self.name.as_str(), reg))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,6 +443,7 @@ pub struct ColumnDecl {
     pub attrs: Vec<Attr>,
     pub ty: TypeRef,
     pub name: String,
+    pub derived_expr: Option<ExprId>,
     pub span: Span,
 }
 
@@ -893,6 +910,11 @@ pub enum Stmt {
     Foreach {
         parallel: bool,
         var: SymId,
+        region_expr: ExprId,
+        body: Vec<StmtId>,
+    },
+    /// Effect-driven columnar copy-on-write snapshot scope (`M4`): `snapshot (r) { ... }`.
+    Snapshot {
         region_expr: ExprId,
         body: Vec<StmtId>,
     },

@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use dekker_front::ast::{Attr, Module};
+use dekker_front::ast::{format_expr_canonical, Attr, Module};
 use dekker_front::diag::json_escape;
 
 use crate::scan::{
@@ -306,6 +306,7 @@ fn render_module_docs(
 ) {
     let module = src_mod.module;
     let dir = src_mod.dir;
+    let effective_arena = &dir.mono_module.as_ref().unwrap_or(module).arena;
     let ns = &dir.namespace;
     let ns_slug = slugify(ns);
     let links = build_link_index(&ns_slug, module, dir);
@@ -447,6 +448,19 @@ fn render_module_docs(
             if r.is_page_flip {
                 md_attrs.push("`[PageFlip]`".to_string());
             }
+            if r.is_snapshot {
+                md_attrs.push("`[Snapshot]`".to_string());
+            }
+            if r.is_interned {
+                md_attrs.push("`[Interned]`".to_string());
+            }
+            if r.is_append_delta {
+                if let Some(cap) = r.delta_capacity {
+                    md_attrs.push(format!("`[AppendDelta({})]`", cap));
+                } else {
+                    md_attrs.push("`[AppendDelta]`".to_string());
+                }
+            }
             if r.is_resizable {
                 if let Some(max_cap) = r.resizable_max_capacity {
                     md_attrs.push(format!("`[Resizable({})]`", max_cap));
@@ -482,11 +496,18 @@ fn render_module_docs(
             }
             md.push_str("| Column | Type | Backing | Origin |\n|---|---|---|---|\n");
             for col in &r.columns {
-                let backing = if col.is_tmr {
+                let mut backing = if let Some(expr_id) = col.derived_expr {
+                    let expr_s =
+                        format_expr_canonical(effective_arena, expr_id).replace('|', "\\|");
+                    format!("derived (0-byte virtual) `= {}`", expr_s)
+                } else if col.is_tmr {
                     format!("TMR (3-bank), align {}", col.align)
                 } else {
                     format!("SoA, align {}", col.align)
                 };
+                if let Some(parent) = &col.cascade_from {
+                    let _ = write!(backing, ", `[CascadeFrom({})]`", parent);
+                }
                 let origin = col.from_schema.as_deref().unwrap_or("direct");
                 let _ = writeln!(
                     md,
@@ -524,6 +545,23 @@ fn render_module_docs(
             }
             if r.is_page_flip {
                 html.push_str(" <span class=\"badge badge-mem\">PageFlip</span>");
+            }
+            if r.is_snapshot {
+                html.push_str(" <span class=\"badge badge-mem\">Snapshot</span>");
+            }
+            if r.is_interned {
+                html.push_str(" <span class=\"badge badge-mem\">Interned</span>");
+            }
+            if r.is_append_delta {
+                if let Some(cap) = r.delta_capacity {
+                    let _ = write!(
+                        html,
+                        " <span class=\"badge badge-mem\">AppendDelta({})</span>",
+                        cap
+                    );
+                } else {
+                    html.push_str(" <span class=\"badge badge-mem\">AppendDelta</span>");
+                }
             }
             if r.is_resizable {
                 if let Some(max_cap) = r.resizable_max_capacity {
@@ -570,11 +608,24 @@ fn render_module_docs(
             }
             html.push_str("    <table class=\"col-table\"><thead><tr><th>Column</th><th>Type</th><th>Backing</th><th>Schema</th></tr></thead><tbody>");
             for col in &r.columns {
-                let backing = if col.is_tmr {
+                let mut backing = if let Some(expr_id) = col.derived_expr {
+                    let expr_s = format_expr_canonical(effective_arena, expr_id);
+                    format!(
+                        "<span class=\"badge badge-mem\">derived</span> 0-byte virtual <code>= {}</code>",
+                        html_escape(&expr_s)
+                    )
+                } else if col.is_tmr {
                     format!("TMR (3-bank), align {}", col.align)
                 } else {
                     format!("SoA, align {}", col.align)
                 };
+                if let Some(parent) = &col.cascade_from {
+                    let _ = write!(
+                        backing,
+                        " <span class=\"badge badge-sec\">CascadeFrom({})</span>",
+                        html_escape(parent)
+                    );
+                }
                 let origin = col.from_schema.as_deref().unwrap_or("direct");
                 let _ = write!(
                     html,
@@ -773,7 +824,32 @@ fn render_module_docs(
                 let _ = writeln!(md, "{}\n", doc);
             }
             for c in &cols.columns {
-                let _ = writeln!(md, "- `{}`: `{}`", c.name, c.ty.format_dekker());
+                let cascade_md = c
+                    .attrs
+                    .iter()
+                    .find(|a| a.name == "CascadeFrom")
+                    .and_then(|a| a.args.first())
+                    .map(|arg| format!(" `[CascadeFrom({})]`", arg.value))
+                    .unwrap_or_default();
+                if let Some(expr_id) = c.derived_expr {
+                    let expr_s = format_expr_canonical(&module.arena, expr_id);
+                    let _ = writeln!(
+                        md,
+                        "- `{}`: `derived {} = {}` *(0-byte virtual)*{}",
+                        c.name,
+                        c.ty.format_dekker(),
+                        expr_s,
+                        cascade_md
+                    );
+                } else {
+                    let _ = writeln!(
+                        md,
+                        "- `{}`: `{}`{}",
+                        c.name,
+                        c.ty.format_dekker(),
+                        cascade_md
+                    );
+                }
             }
             md.push('\n');
 
@@ -792,12 +868,37 @@ fn render_module_docs(
             }
             html.push_str("    <ul class=\"field-list\">");
             for c in &cols.columns {
-                let _ = write!(
-                    html,
-                    "<li><code>{} {}</code>;</li>",
-                    html_escape(&c.ty.format_dekker()),
-                    html_escape(&c.name)
-                );
+                let cascade_html = c
+                    .attrs
+                    .iter()
+                    .find(|a| a.name == "CascadeFrom")
+                    .and_then(|a| a.args.first())
+                    .map(|arg| {
+                        format!(
+                            " <span class=\"badge badge-sec\">CascadeFrom({})</span>",
+                            html_escape(&arg.value)
+                        )
+                    })
+                    .unwrap_or_default();
+                if let Some(expr_id) = c.derived_expr {
+                    let expr_s = format_expr_canonical(&module.arena, expr_id);
+                    let _ = write!(
+                        html,
+                        "<li><span class=\"badge badge-mem\">derived</span> <code>derived {} {} = {}</code>; <span class=\"meta\">(0-byte virtual)</span>{}</li>",
+                        html_escape(&c.ty.format_dekker()),
+                        html_escape(&c.name),
+                        html_escape(&expr_s),
+                        cascade_html
+                    );
+                } else {
+                    let _ = write!(
+                        html,
+                        "<li><code>{} {}</code>;{}</li>",
+                        html_escape(&c.ty.format_dekker()),
+                        html_escape(&c.name),
+                        cascade_html
+                    );
+                }
             }
             html.push_str("</ul></article>\n");
         }
@@ -2251,5 +2352,105 @@ void Tidy(Nodes n, Edges e) {
             "expected Edges (not Nodes) to remain destroy-free in:\n{}",
             bundle.markdown
         );
+    }
+
+    #[test]
+    fn surfaces_relational_memory_badges_cascade_and_derived_columns_in_docs() {
+        let src = r#"
+namespace Docs.RelationalModes;
+
+/// Reusable rectangle dimensions with a derived virtual column.
+columns RectMetrics {
+    u32 W;
+    u32 H;
+    derived u32 Perim = (W + H) * 2;
+}
+
+/// Parent user slab with copy-on-write snapshot support and a derived column.
+[Snapshot]
+region Users[64] {
+    u32 Width;
+    u32 Height;
+    derived u32 Area = Width * Height;
+}
+
+/// Child sessions cascading from `Users`.
+region Sessions[64] {
+    [CascadeFrom(Users)] Id<Users> Owner;
+    u64 Token;
+}
+
+/// Deduplicated interned symbol table.
+[Interned]
+region Symbols[128] {
+    u64 Hash;
+    u32 Len;
+}
+
+/// Bounded append-delta log.
+[AppendDelta(64)]
+region Events[128] {
+    u64 Seq;
+}
+
+/// Default-capacity append-delta log.
+[AppendDelta]
+region AuditLog[128] {
+    u64 Ts;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("relational_doc.dk")
+        );
+
+        let bundle = generate_docs(
+            "relational_doc_test",
+            &[DocSourceModule {
+                file_path: "relational.dk".to_string(),
+                source: src,
+                module: &module,
+                dir: &dir,
+            }],
+        );
+        // Markdown assertions
+        assert!(bundle.markdown.contains("`[Snapshot]`"));
+        assert!(bundle.markdown.contains("`[Interned]`"));
+        assert!(bundle.markdown.contains("`[AppendDelta(64)]`"));
+        assert!(bundle.markdown.contains("`[AppendDelta]`"));
+        assert!(bundle.markdown.contains("`[CascadeFrom(Users)]`"));
+        assert!(bundle
+            .markdown
+            .contains("derived (0-byte virtual) `= Width * Height`"));
+        assert!(bundle
+            .markdown
+            .contains("`derived u32 = (W + H) * 2` *(0-byte virtual)*"));
+
+        // HTML assertions
+        assert!(bundle
+            .index_html
+            .contains("<span class=\"badge badge-mem\">Snapshot</span>"));
+        assert!(bundle
+            .index_html
+            .contains("<span class=\"badge badge-mem\">Interned</span>"));
+        assert!(bundle
+            .index_html
+            .contains("<span class=\"badge badge-mem\">AppendDelta(64)</span>"));
+        assert!(bundle
+            .index_html
+            .contains("<span class=\"badge badge-mem\">AppendDelta</span>"));
+        assert!(bundle
+            .index_html
+            .contains("<span class=\"badge badge-sec\">CascadeFrom(Users)</span>"));
+        assert!(bundle.index_html.contains(
+            "<span class=\"badge badge-mem\">derived</span> 0-byte virtual <code>= Width * Height</code>"
+        ));
+        assert!(bundle.index_html.contains(
+            "<span class=\"badge badge-mem\">derived</span> <code>derived u32 Perim = (W + H) * 2</code>; <span class=\"meta\">(0-byte virtual)</span>"
+        ));
     }
 }
