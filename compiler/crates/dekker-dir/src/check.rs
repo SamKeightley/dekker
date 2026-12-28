@@ -281,7 +281,7 @@ impl Ty {
         matches!(
             self,
             Self::Int { .. } | Self::IntLit | Self::Enum(_) | Self::TextId
-        ) || matches!(self, Self::Id { .. } | Self::ProvenId { .. })
+        )
     }
 
     pub(crate) fn is_numeric(&self) -> bool {
@@ -400,8 +400,38 @@ fn is_proven_id_mismatch(expected: &Ty, found: &Ty) -> bool {
     }
 }
 
+fn is_handle_ty(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Id { .. } | Ty::ProvenId { .. } | Ty::OwnedId { .. } | Ty::OwnedProto { .. }
+    )
+}
+
+fn is_handle_or_opt_handle(ty: &Ty) -> bool {
+    match ty {
+        Ty::Optional(inner) => is_handle_or_opt_handle(inner),
+        other => is_handle_ty(other),
+    }
+}
+
+fn is_handle_int_mismatch(expected: &Ty, found: &Ty) -> bool {
+    match (expected, found) {
+        (a, b) if is_handle_ty(a) && matches!(b, Ty::Int { .. } | Ty::IntLit) => true,
+        (a, b) if matches!(a, Ty::Int { .. } | Ty::IntLit) && is_handle_ty(b) => true,
+        (Ty::Optional(a), Ty::Optional(b)) => is_handle_int_mismatch(a, b),
+        (Ty::Optional(a), b) => is_handle_int_mismatch(a, b),
+        (a, Ty::Optional(b)) => is_handle_int_mismatch(a, b),
+        (Ty::Result { ok: aok, err: aerr }, Ty::Result { ok: bok, err: berr }) => {
+            is_handle_int_mismatch(aok, bok) || is_handle_int_mismatch(aerr, berr)
+        }
+        _ => false,
+    }
+}
+
 fn mismatch_code(expected: &Ty, found: &Ty) -> &'static str {
-    if is_proto_mismatch(expected, found) {
+    if is_handle_int_mismatch(expected, found) {
+        "DK-E328"
+    } else if is_proto_mismatch(expected, found) {
         "DK-E317"
     } else if is_proven_id_mismatch(expected, found) {
         "DK-E318"
@@ -1682,8 +1712,13 @@ impl<'a> Checker<'a> {
             let found = self.check_expr(&mut ctx, decl.init);
             let expected = self.resolve_type(&decl.ty);
             if !self.compatible_expr_in_ctx(&ctx, &expected, &found, decl.init) {
+                let code = if is_handle_int_mismatch(&expected, &found) {
+                    "DK-E328"
+                } else {
+                    "DK-E303"
+                };
                 self.err(
-                    "DK-E303",
+                    code,
                     format!(
                         "constant `{}` has type `{}` but declares `{}`",
                         decl.name,
@@ -7566,8 +7601,19 @@ impl<'a> Checker<'a> {
                 if let Some(decl) = &declared {
                     if !self.compatible_expr_in_ctx(ctx, decl, &init_ty, init) {
                         let code = self.mismatch_code_expr(ctx, decl, &init_ty, init);
+                        let hint = if code == "DK-E328" {
+                            type_help("DK-E328").to_string()
+                        } else {
+                            format!(
+                                "change the initializer to a `{}`, or change the declared type; {}",
+                                decl.display(),
+                                conversion_guidance(decl)
+                            )
+                        };
                         let repair = if code == "DK-E318" {
                             type_repair("DK-E318", "")
+                        } else if code == "DK-E328" {
+                            type_repair("DK-E328", "")
                         } else {
                             format!("{} {vname} = {};", decl.display(), default_literal(decl))
                         };
@@ -7579,11 +7625,7 @@ impl<'a> Checker<'a> {
                                 init_ty.display()
                             ),
                             init_span,
-                            format!(
-                                "change the initializer to a `{}`, or change the declared type; {}",
-                                decl.display(),
-                                conversion_guidance(decl)
-                            ),
+                            hint,
                             repair,
                         );
                     }
@@ -7847,7 +7889,21 @@ impl<'a> Checker<'a> {
                 self.check_writable(ctx, target, span);
                 let value_span = self.module.arena.expr_span(value);
                 let target_name = expr_label(self.module, target);
-                if !matches!(op, AssignOp::Assign) && !lty.is_numeric() {
+                let compound_involves_handle =
+                    !matches!(op, AssignOp::Assign) && (is_handle_ty(&lty) || is_handle_ty(&rty));
+                if compound_involves_handle {
+                    self.err_fix(
+                        "DK-E328",
+                        format!(
+                            "unforgeable handles do not support compound assignment (`{}` and `{}`)",
+                            lty.display(),
+                            rty.display()
+                        ),
+                        span,
+                        type_help("DK-E328"),
+                        type_repair("DK-E328", ""),
+                    );
+                } else if !matches!(op, AssignOp::Assign) && !lty.is_numeric() {
                     self.err_fix(
                         "DK-E303",
                         format!(
@@ -7863,8 +7919,19 @@ impl<'a> Checker<'a> {
                     && !self.compatible_expr_in_ctx(ctx, &lty, &rty, value)
                 {
                     let code = self.mismatch_code_expr(ctx, &lty, &rty, value);
+                    let hint = if code == "DK-E328" {
+                        type_help("DK-E328").to_string()
+                    } else {
+                        format!(
+                            "assign a `{}` to `{target_name}`, or change the declared type; {}",
+                            lty.display(),
+                            conversion_guidance(&lty)
+                        )
+                    };
                     let repair = if code == "DK-E318" {
                         type_repair("DK-E318", "")
+                    } else if code == "DK-E328" {
+                        type_repair("DK-E328", "")
                     } else {
                         format!("{target_name} = {};", default_literal(&lty))
                     };
@@ -7876,11 +7943,7 @@ impl<'a> Checker<'a> {
                             rty.display()
                         ),
                         value_span,
-                        format!(
-                            "assign a `{}` to `{target_name}`, or change the declared type; {}",
-                            lty.display(),
-                            conversion_guidance(&lty)
-                        ),
+                        hint,
                         repair,
                     );
                 }
@@ -8030,7 +8093,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                if !matches!(op, AssignOp::Assign) {
+                if !matches!(op, AssignOp::Assign) && !compound_involves_handle {
                     if matches!(op, AssignOp::MulAssign | AssignOp::DivAssign)
                         && matches!(lty, Ty::Float { .. })
                     {
@@ -9567,8 +9630,19 @@ impl<'a> Checker<'a> {
                     && !(ctx.in_transition && is_same_proto_region(&ctx.ret, &ety))
                 {
                     let code = self.mismatch_code_expr(ctx, &ctx.ret, &ety, e);
+                    let hint = if code == "DK-E328" {
+                        type_help("DK-E328").to_string()
+                    } else {
+                        format!(
+                            "return a `{}`, or change the function return type; {}",
+                            ctx.ret.display(),
+                            conversion_guidance(&ctx.ret)
+                        )
+                    };
                     let repair = if code == "DK-E318" {
                         type_repair("DK-E318", "")
+                    } else if code == "DK-E328" {
+                        type_repair("DK-E328", "")
                     } else {
                         format!("return {};", default_literal(&ctx.ret))
                     };
@@ -9580,11 +9654,7 @@ impl<'a> Checker<'a> {
                             ctx.ret.display()
                         ),
                         self.module.arena.expr_span(e),
-                        format!(
-                            "return a `{}`, or change the function return type; {}",
-                            ctx.ret.display(),
-                            conversion_guidance(&ctx.ret)
-                        ),
+                        hint,
                         repair,
                     );
                 }
@@ -10810,20 +10880,35 @@ impl<'a> Checker<'a> {
             self.module.arena.stmt_span(sid),
         );
         if !self.compatible_expr(&declared, &init_ty, init) {
+            let code = if is_handle_int_mismatch(&declared, &init_ty) {
+                "DK-E328"
+            } else {
+                "DK-E303"
+            };
+            let hint = if code == "DK-E328" {
+                type_help("DK-E328").to_string()
+            } else {
+                conversion_guidance(&declared)
+            };
+            let repair = if code == "DK-E328" {
+                type_repair("DK-E328", "")
+            } else {
+                format!(
+                    "const {} {name} = {};",
+                    declared.display(),
+                    default_literal(&declared)
+                )
+            };
             self.err_fix(
-                "DK-E303",
+                code,
                 format!(
                     "constant `{name}` has type `{}` but declares `{}`",
                     init_ty.display(),
                     declared.display()
                 ),
                 self.module.arena.expr_span(init),
-                conversion_guidance(&declared),
-                format!(
-                    "const {} {name} = {};",
-                    declared.display(),
-                    default_literal(&declared)
-                ),
+                hint,
+                repair,
             );
         }
         let env = self.constant_env(ctx);
@@ -11495,7 +11580,7 @@ impl<'a> Checker<'a> {
                 let source_ty = self.check_expr(ctx, receiver);
                 let method_name = self.module.arena.text.resolve(method).to_string();
                 let target_name = self.module.arena.text.resolve(target).to_string();
-                let target_ty = self.resolve_named_type(&TypeRef {
+                let target_ty = self.resolve_type(&TypeRef {
                     name: target_name.clone(),
                     unit: None,
                     optional: false,
@@ -11503,7 +11588,27 @@ impl<'a> Checker<'a> {
                     error_ty: None,
                     span,
                 });
-                if !Self::is_numeric_conversion_type(&source_ty) {
+                if is_handle_or_opt_handle(&source_ty) {
+                    self.err(
+                        "DK-E328",
+                        format!(
+                            "unforgeable handle `{}` cannot be converted with `{method_name}<{target_name}>()`",
+                            source_ty.display()
+                        ),
+                        span,
+                    );
+                    Ty::Unknown
+                } else if is_handle_or_opt_handle(&target_ty) {
+                    self.err(
+                        "DK-E328",
+                        format!(
+                            "cannot forge unforgeable handle `{}` via `{method_name}<{target_name}>()`",
+                            target_ty.display()
+                        ),
+                        span,
+                    );
+                    Ty::Unknown
+                } else if !Self::is_numeric_conversion_type(&source_ty) {
                     self.err(
                         "DK-E303",
                         format!(
@@ -11546,8 +11651,13 @@ impl<'a> Checker<'a> {
                         | Ty::OwnedProto { region: hr, .. } => Some(hr.as_str()),
                         Ty::Unknown => None,
                         _ => {
+                            let code = if matches!(idx_ty, Ty::Int { .. } | Ty::IntLit) {
+                                "DK-E328"
+                            } else {
+                                "DK-E303"
+                            };
                             self.err_fix(
-                                "DK-E303",
+                                code,
                                 format!(
                                     "region index on `{region}` requires `Id<{region}>` or `ProvenId<{region}>`, found `{}`",
                                     idx_ty.display()
@@ -11643,7 +11753,17 @@ impl<'a> Checker<'a> {
                         Ty::Bool
                     }
                     UnaryOp::Neg => {
-                        if !is_arithmetic_numeric(&t) {
+                        if is_handle_ty(&t) {
+                            self.err(
+                                "DK-E328",
+                                format!(
+                                    "unforgeable handle `{}` cannot be negated or used in arithmetic",
+                                    t.display()
+                                ),
+                                span,
+                            );
+                            Ty::Unknown
+                        } else if !is_arithmetic_numeric(&t) {
                             self.err(
                                 "DK-E303",
                                 format!(
@@ -11652,8 +11772,10 @@ impl<'a> Checker<'a> {
                                 ),
                                 span,
                             );
+                            t
+                        } else {
+                            t
                         }
-                        t
                     }
                 }
             }
@@ -11719,6 +11841,22 @@ impl<'a> Checker<'a> {
                 let lt = self.check_expr(ctx, lhs);
                 let rt = self.check_expr(ctx, rhs);
                 match op {
+                    BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                        if is_handle_ty(&lt) || is_handle_ty(&rt) =>
+                    {
+                        self.err_fix(
+                            "DK-E328",
+                            format!(
+                                "unforgeable handles do not support ordering comparisons (`{}` and `{}`)",
+                                lt.display(),
+                                rt.display()
+                            ),
+                            span,
+                            type_help("DK-E328"),
+                            "compare handles with `==` or `!=` instead",
+                        );
+                        Ty::Bool
+                    }
                     BinaryOp::Eq
                     | BinaryOp::Ne
                     | BinaryOp::Lt
@@ -11726,16 +11864,25 @@ impl<'a> Checker<'a> {
                     | BinaryOp::Gt
                     | BinaryOp::Ge => {
                         if !self.compatible_operands_in_ctx(ctx, &lt, &rt, lhs, rhs) {
+                            let code = mismatch_code(&lt, &rt);
+                            let (hint, repair) = if code == "DK-E328" {
+                                (type_help("DK-E328").to_string(), type_repair("DK-E328", ""))
+                            } else {
+                                (
+                                    "compare values with matching types; use an explicit numeric conversion when appropriate".to_string(),
+                                    "convert one operand with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()`".to_string(),
+                                )
+                            };
                             self.err_fix(
-                                mismatch_code(&lt, &rt),
+                                code,
                                 format!(
                                     "comparison operands have incompatible types `{}` and `{}`",
                                     lt.display(),
                                     rt.display()
                                 ),
                                 span,
-                                "compare values with matching types; use an explicit numeric conversion when appropriate",
-                                "convert one operand with `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()`",
+                                hint,
+                                repair,
                             );
                         }
                         Ty::Bool
@@ -11795,7 +11942,19 @@ impl<'a> Checker<'a> {
                         } else {
                             is_arithmetic_numeric(&lt) && is_arithmetic_numeric(&rt)
                         };
-                        if !valid_operands {
+                        if is_handle_ty(&lt) || is_handle_ty(&rt) {
+                            self.err(
+                                "DK-E328",
+                                format!(
+                                    "unforgeable handles do not support {} arithmetic (`{}` and `{}`)",
+                                    if bitwise { "bitwise/shift" } else { "integer" },
+                                    lt.display(),
+                                    rt.display()
+                                ),
+                                span,
+                            );
+                            return Ty::Unknown;
+                        } else if !valid_operands {
                             self.err(
                                 "DK-E303",
                                 format!(
@@ -12579,8 +12738,19 @@ impl<'a> Checker<'a> {
                 if let Some(fty) = expected_field {
                     if !self.compatible_expr_in_ctx(ctx, fty, &vty, val) {
                         let code = self.mismatch_code_expr(ctx, fty, &vty, val);
+                        let hint = if code == "DK-E328" {
+                            type_help("DK-E328").to_string()
+                        } else {
+                            format!(
+                                "initialize `{fname}` with a `{}`; {}",
+                                fty.display(),
+                                conversion_guidance(fty)
+                            )
+                        };
                         let repair = if code == "DK-E318" {
                             type_repair("DK-E318", "")
+                        } else if code == "DK-E328" {
+                            type_repair("DK-E328", "")
                         } else {
                             format!("{fname} = {}", default_literal(fty))
                         };
@@ -12592,11 +12762,7 @@ impl<'a> Checker<'a> {
                                 vty.display()
                             ),
                             self.module.arena.expr_span(val),
-                            format!(
-                                "initialize `{fname}` with a `{}`; {}",
-                                fty.display(),
-                                conversion_guidance(fty)
-                            ),
+                            hint,
                             repair,
                         );
                     }
@@ -14327,8 +14493,20 @@ impl<'a> Checker<'a> {
                         let at = &arg_tys[i];
                         if !self.compatible_expr_in_ctx(ctx, &sig.params[i].1, at, a) {
                             let code = self.mismatch_code_expr(ctx, &sig.params[i].1, at, a);
+                            let hint = if code == "DK-E328" {
+                                type_help("DK-E328").to_string()
+                            } else {
+                                format!(
+                                    "pass a `{}` for parameter `{}`; {}",
+                                    sig.params[i].1.display(),
+                                    sig.params[i].0,
+                                    conversion_guidance(&sig.params[i].1)
+                                )
+                            };
                             let repair = if code == "DK-E318" {
                                 type_repair("DK-E318", "")
+                            } else if code == "DK-E328" {
+                                type_repair("DK-E328", "")
                             } else {
                                 default_literal(&sig.params[i].1)
                             };
@@ -14342,12 +14520,7 @@ impl<'a> Checker<'a> {
                                     at.display()
                                 ),
                                 self.module.arena.expr_span(a),
-                                format!(
-                                    "pass a `{}` for parameter `{}`; {}",
-                                    sig.params[i].1.display(),
-                                    sig.params[i].0,
-                                    conversion_guidance(&sig.params[i].1)
-                                ),
+                                hint,
                                 repair,
                             );
                         }
@@ -15412,8 +15585,13 @@ impl<'a> Checker<'a> {
                             _ => false,
                         };
                         if !valid {
+                            let code = if matches!(arg_ty, Ty::Int { .. } | Ty::IntLit) {
+                                "DK-E328"
+                            } else {
+                                "DK-E303"
+                            };
                             self.err_fix(
-                                "DK-E303",
+                                code,
                                 format!(
                                     "argument 1 of `{region}.Release` expects `OwnedId<{region}>`, found `{}`",
                                     arg_ty.display()
@@ -16133,7 +16311,8 @@ impl<'a> Checker<'a> {
                         );
                     }
                     let sum_ok = is_arithmetic_numeric(&col_ty)
-                        || (ctx.contract_mode != ContractMode::None && col_ty.is_numeric());
+                        || (ctx.contract_mode != ContractMode::None
+                            && (col_ty.is_numeric() || matches!(col_ty, Ty::Id { .. })));
                     if !sum_ok {
                         self.err(
                             "DK-E303",
@@ -16552,8 +16731,13 @@ impl<'a> Checker<'a> {
                             _ => false,
                         };
                         if !valid {
+                            let code = if matches!(arg_ty, Ty::Int { .. } | Ty::IntLit) {
+                                "DK-E328"
+                            } else {
+                                "DK-E303"
+                            };
                             self.err_fix(
-                                "DK-E303",
+                                code,
                                 format!(
                                     "argument 1 of `{region}.Get` expects `Id<{region}>`, found `{}`",
                                     arg_ty.display()
@@ -16570,7 +16754,24 @@ impl<'a> Checker<'a> {
                         region: region.clone(),
                     }))
                 }
-                "TryGet" | "TryGetAt" => Ty::Bool,
+                "TryGet" => {
+                    if let Some((arg_expr, arg_ty)) = args.first() {
+                        if matches!(arg_ty, Ty::Int { .. } | Ty::IntLit) {
+                            self.err_fix(
+                                "DK-E328",
+                                format!(
+                                    "argument 1 of `{region}.TryGet` expects `Id<{region}>`, found `{}`",
+                                    arg_ty.display()
+                                ),
+                                self.module.arena.expr_span(*arg_expr),
+                                type_help("DK-E328"),
+                                type_repair("DK-E328", ""),
+                            );
+                        }
+                    }
+                    Ty::Bool
+                }
+                "TryGetAt" => Ty::Bool,
                 "IsAlive" => {
                     if args.len() != 1 {
                         self.err(
@@ -16592,8 +16793,13 @@ impl<'a> Checker<'a> {
                             _ => false,
                         };
                         if !valid {
+                            let code = if matches!(arg_ty, Ty::Int { .. } | Ty::IntLit) {
+                                "DK-E328"
+                            } else {
+                                "DK-E303"
+                            };
                             self.err_fix(
-                                "DK-E303",
+                                code,
                                 format!(
                                     "argument 1 of `{region}.IsAlive` expects `Id<{region}>`, found `{}`",
                                     arg_ty.display()
@@ -17165,8 +17371,13 @@ impl<'a> Checker<'a> {
                             _ => false,
                         };
                         if !id_ok {
+                            let code = if matches!(id_ty, Ty::Int { .. } | Ty::IntLit) {
+                                "DK-E328"
+                            } else {
+                                "DK-E303"
+                            };
                             self.err(
-                                "DK-E303",
+                                code,
                                 format!(
                                     "argument 1 of `SliceBuilder<{region}>.Push` expects `Id<{region}>` or `ProvenId<{region}>`, found `{}`",
                                     id_ty.display()
@@ -17910,8 +18121,20 @@ impl<'a> Checker<'a> {
             }
             if !self.compatible_expr_in_ctx(ctx, &sig.params[i].1, arg_ty, arg_id) {
                 let code = self.mismatch_code_expr(ctx, &sig.params[i].1, arg_ty, arg_id);
+                let hint = if code == "DK-E328" {
+                    type_help("DK-E328").to_string()
+                } else {
+                    format!(
+                        "pass a `{}` for parameter `{}`; {}",
+                        sig.params[i].1.display(),
+                        sig.params[i].0,
+                        conversion_guidance(&sig.params[i].1)
+                    )
+                };
                 let repair = if code == "DK-E318" {
                     type_repair("DK-E318", "")
+                } else if code == "DK-E328" {
+                    type_repair("DK-E328", "")
                 } else {
                     default_literal(&sig.params[i].1)
                 };
@@ -17925,12 +18148,7 @@ impl<'a> Checker<'a> {
                         arg_ty.display()
                     ),
                     self.module.arena.expr_span(arg_id),
-                    format!(
-                        "pass a `{}` for parameter `{}`; {}",
-                        sig.params[i].1.display(),
-                        sig.params[i].0,
-                        conversion_guidance(&sig.params[i].1)
-                    ),
+                    hint,
                     repair,
                 );
             }
@@ -18009,10 +18227,9 @@ impl<'a> Checker<'a> {
             return true;
         }
         match (expected, found) {
-            (Ty::Int { .. }, Ty::IntLit)
-            | (Ty::Enum(_), Ty::IntLit)
-            | (Ty::TextId, Ty::IntLit)
-            | (Ty::Id { .. }, Ty::IntLit) => true,
+            (Ty::Int { .. }, Ty::IntLit) | (Ty::Enum(_), Ty::IntLit) | (Ty::TextId, Ty::IntLit) => {
+                true
+            }
             (Ty::Float { unit: eu, .. }, Ty::FloatLit { unit: fu }) => eu == fu,
             (Ty::Float { unit, .. }, Ty::IntLit) => unit.is_dimensionless(),
             (Ty::Optional(e), Ty::Optional(f)) => self.compatible(e, f),
@@ -18431,7 +18648,9 @@ impl<'a> Checker<'a> {
         found: &Ty,
         expr: ExprId,
     ) -> &'static str {
-        if is_proto_mismatch(expected, found) {
+        if is_handle_int_mismatch(expected, found) {
+            "DK-E328"
+        } else if is_proto_mismatch(expected, found) {
             "DK-E317"
         } else if is_proven_id_mismatch(expected, found)
             || self.is_invalidated_proven_id(ctx, expected, found, expr)
@@ -19255,6 +19474,7 @@ fn type_help(code: &str) -> &'static str {
         "DK-E323" => "migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible clauses",
         "DK-E324" => "resolve conflicting silicon/storage/isolation attributes (`[HardenedGuard]` vs `Deterministic`, pointer-free `[Persistent]`/`[SharedMem]`/`[SharedCap]`, `[Capability(Fs)]`, or `[Tcm]` on `[Static]`)",
         "DK-E326" => "ensure specification contracts are pure and well-typed (`bool` for `requires`/`ensures`/`invariant`, integer for `decreases`), and keep `ghost` verification state non-interfering with runtime code",
+        "DK-E328" => "handles (`Id<R>`, `ProvenId<R>`, `OwnedId<R>`) are unforgeable and cannot be forged from or coerced to integers or used in arithmetic",
         "DK-E502" => "pass distinct region variables when any aliased parameter is mutable, or mark all aliased parameters `in`",
         "DK-E503" => "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`",
         "DK-E706" => "add `[Capability(Fs)]` to the function, and allow `Fs` in `[ModulePolicy]`",
@@ -19317,6 +19537,7 @@ fn type_repair(code: &str, message: &str) -> String {
         "DK-E323" => "mark both regions `[Persistent]` and cover every source and target physical column exactly once with type-compatible `migrate region` clauses".into(),
         "DK-E324" => "remove the conflicting storage/isolation attribute or add `[Static]`/`[Persistent]`/`[SharedMem]`/`[SharedCap]`".into(),
         "DK-E326" => "fix the contract type/purity or move `ghost` accesses into `ghost` / contract scope".into(),
+        "DK-E328" => "obtain handles from region `Spawn()`/`TrySpawn()`/`AcquireOwned()`, or use `Id<R>?` with `none` instead of integer literals or arithmetic".into(),
         "DK-E502" => "pass distinct region variables or declare all aliased parameters `in`".into(),
         "DK-E503" => "finish using all `Id<R>`/`Cursor<R>` handles before calling `r.Compact(ref dep, ...)` and pass every dependent region holding `Id<R>` columns uniquely by `ref`".into(),
         "DK-E707" => "remove `[Resizable]` from the region declaration".into(),
@@ -19426,6 +19647,9 @@ fn conversion_guidance(target: &Ty) -> String {
             target.display()
         ),
         Ty::ProvenId { .. } => "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`".into(),
+        Ty::Id { .. } | Ty::OwnedId { .. } | Ty::OwnedProto { .. } => {
+            "obtain handles from region `Spawn()`/`TrySpawn()`/`AcquireOwned()`, or use `Id<R>?` with `none`".into()
+        }
         _ => "change the value to match the expected type".into(),
     }
 }
@@ -25422,6 +25646,151 @@ void UsePureInContractsAndGhost(Ledger a, in Vec4 v)
                 .any(|d| d.code == "DK-E303" && d.message.contains("non-derived, non-ghost")),
             "expected DK-E303 mentioning `non-derived, non-ghost`, got:\n{}",
             b_diags.to_human("ghost_only.dk")
+        );
+    }
+
+    #[test]
+    fn u0_unforgeable_handles_reject_integer_forgery_and_arithmetic_with_dk_e328() {
+        let e328_cases: &[(&str, &str)] = &[
+            (
+                "forge_zero_lit",
+                "namespace T; region R[8] { u32 Val; } void F() { Id<R> a = 0; }",
+            ),
+            (
+                "forge_nonzero_lit",
+                "namespace T; region R[8] { u32 Val; } void F() { Id<R> b = 42; }",
+            ),
+            (
+                "forge_from_u32",
+                "namespace T; region R[8] { u32 Val; } void F(u32 x) { Id<R> c = x; }",
+            ),
+            (
+                "coerce_handle_to_u32",
+                "namespace T; region R[8] { u32 Val; } void F(Id<R> id) { u32 d = id; }",
+            ),
+            (
+                "forge_optional_handle_from_zero",
+                "namespace T; region R[8] { u32 Val; } void F() { Id<R>? opt = 0; }",
+            ),
+            (
+                "forge_proven_handle_from_int",
+                "namespace T; region R[8] { u32 Val; } void F() { ProvenId<R> p = 0; }",
+            ),
+            (
+                "forge_owned_handle_from_int",
+                "namespace T; region R[8] { u32 Val; } void F() { OwnedId<R> o = 0; }",
+            ),
+            (
+                "forge_const_handle_from_int",
+                "namespace T; region R[8] { u32 Val; } const Id<R> Bad = 0;",
+            ),
+            (
+                "return_int_as_handle",
+                "namespace T; region R[8] { u32 Val; } Id<R> F() { return 0; }",
+            ),
+            (
+                "return_handle_as_int",
+                "namespace T; region R[8] { u32 Val; } u32 F(Id<R> id) { return id; }",
+            ),
+            (
+                "call_arg_int_for_handle",
+                "namespace T; region R[8] { u32 Val; } void Take(Id<R> id) { } void F() { Take(0); }",
+            ),
+            (
+                "assign_int_to_handle",
+                "namespace T; region R[8] { u32 Val; } void F(Id<R> id) { Id<R> cur = id; cur = 7; }",
+            ),
+            (
+                "handle_add_int",
+                "namespace T; region R[8] { u32 Val; } void F(Id<R> id) { var next = id + 1; }",
+            ),
+            (
+                "handle_wrap_add_int",
+                "namespace T; region R[8] { u32 Val; } void F(Id<R> id) { var next = id +% 1; }",
+            ),
+            (
+                "handle_bit_and_int",
+                "namespace T; region R[8] { u32 Val; } void F(Id<R> id) { var masked = id & 1; }",
+            ),
+            (
+                "handle_unary_neg",
+                "namespace T; region R[8] { u32 Val; } void F(Id<R> id) { var neg = -id; }",
+            ),
+            (
+                "handle_compound_add_assign",
+                "namespace T; region R[8] { u32 Val; } void F(Id<R> id) { Id<R> cur = id; cur += 1; }",
+            ),
+            (
+                "handle_eq_int",
+                "namespace T; region R[8] { u32 Val; } bool F(Id<R> id) { return id == 0; }",
+            ),
+            (
+                "handle_lt_int",
+                "namespace T; region R[8] { u32 Val; } bool F(Id<R> id) { return id < 10; }",
+            ),
+            (
+                "handle_proven_to_u32",
+                "namespace T; region R[8] { u32 Val; } void F(Id<R> id) { var raw = id.ProvenTo<u32>(); }",
+            ),
+            (
+                "u32_proven_to_handle_alias",
+                "namespace T; region R[8] { u32 Val; } type RId = Id<R>; void F(u32 x) { var forged = x.ProvenTo<RId>(); }",
+            ),
+            (
+                "u32_clamp_to_handle",
+                "namespace T; region R[8] { u32 Val; } void F(u32 x) { var forged = x.ClampTo<Id>(); }",
+            ),
+            (
+                "u32_try_to_handle_alias",
+                "namespace T; region R[8] { u32 Val; } type RId = Id<R>; void F(u32 x) { var forged = x.TryTo<RId>(); }",
+            ),
+        ];
+
+        for &(label, src) in e328_cases {
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(src, &mut diags);
+            assert!(
+                !diags.has_errors(),
+                "handle forgery case `{label}` failed to parse:\n{}",
+                diags.to_human(label)
+            );
+            typecheck_module(&module, &mut diags);
+            assert!(
+                diags.items().iter().any(|d| d.code == "DK-E328"),
+                "handle forgery case `{label}` must emit DK-E328, got:\n{}",
+                diags.to_human(label)
+            );
+        }
+
+        let valid_src = r#"namespace Test.U0HandleValid;
+
+region R[8] {
+    u32 Val;
+}
+
+bool CheckValid(R r, Id<R> id1, Id<R> id2) {
+    Id<R>? opt = none;
+    bool same = id1 == id2;
+    bool diff = id1 != id2;
+    u32 val = r.Get(id1)?.Val ?? 0;
+    bool alive = r.IsAlive(id2);
+    if (r.TryGet(id1, out var cur)) {
+        val = val +% cur.Val;
+    }
+    if (opt is some var existing) {
+        return existing == id1;
+    }
+    Print(val);
+    return same || diff || alive;
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(valid_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "valid handle operations must typecheck cleanly:\n{}",
+            ok_diags.to_human("u0_handle_valid.dk")
         );
     }
 }

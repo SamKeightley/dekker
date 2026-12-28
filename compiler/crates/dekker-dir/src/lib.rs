@@ -8140,9 +8140,14 @@ region Nodes[8] { u32 Value; }
             .iter()
             .filter(|d| d.code == "DK-E303")
             .collect();
+        let handle_errors: Vec<_> = invalid
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E328")
+            .collect();
         assert!(
-            conversion_errors.len() >= 3,
-            "expected invalid receiver/target/Id diagnostics, got: {}",
+            conversion_errors.len() >= 2 && !handle_errors.is_empty(),
+            "expected invalid receiver/target DK-E303 and Id DK-E328 diagnostics, got: {}",
             invalid.to_human("bad_conversions.dk")
         );
         assert!(conversion_errors

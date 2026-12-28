@@ -260,6 +260,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E324" => ("Silicon, storage, or isolation attributes conflict with module policy or column types.", "`[HardenedGuard]` conflicts with `Deterministic = true`, `[Persistent]`/`[SharedMem]`/`[SharedCap]` require pointer-free columns and permitted capabilities, and `[Tcm]` requires `[Static]`.", "[ModulePolicy(Deterministic = true)]\nnamespace Example;\n[HardenedGuard]\nregion Items[64] { u64 Value; }", "[ModulePolicy(Deterministic = true)]\nnamespace Example;\n[DeterministicAddr]\nregion Items[64] { u64 Value; }"),
         "DK-E325" => ("An AutoDiff `[Diff]`, tensor `[Shape]`/`einsum`, CRDT `[Replicated]`/`lattice`, or multi-region `query |>` contract is invalid.", "`[Diff]` requires physical `f32`/`f64` columns and differentiable kernels, `[Shape]` dimensions must multiply to region capacity, `lattice(...)` columns require `[Replicated]` regions, and multi-region `query |>` stages must target valid regions and predicates.", "region Items[64] { lattice(Max) u64 Score; }", "[Replicated]\nregion Items[64] { lattice(Max) u64 Score; }"),
         "DK-E326" => ("A typed contract (`requires`/`ensures`/`invariant`/`decreases`) or `ghost` non-interference rule was violated.", "`requires`/`ensures`/`invariant` clauses must be pure `bool` expressions, `decreases(...)` clauses must be integer-valued, `result`/`old(...)`/`ok` are valid only inside `ensures`, and `ghost` declarations cannot influence runtime control flow or mutate runtime state.", "u64 Bad(u64 x) requires(x + 1) { return x; }", "u64 Good(u64 x) requires(x > 0) { return x; }"),
+        "DK-E328" => ("An unforgeable handle was forged from or coerced to an integer, or used in arithmetic.", "Handles (`Id<R>`, `ProvenId<R>`, `OwnedId<R>`) carry region and generation identity and can only be obtained from region operations (`Spawn`, `TrySpawn`, `AcquireOwned`); use `Id<R>?` with `none` for an absent handle instead of integer literals or arithmetic.", "region Items[8] { u64 Value; }\nvoid Bad() { Id<Items> forged = 42; }", "region Items[8] { u64 Value; }\nvoid Good() { Id<Items>? empty = none; }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
         "DK-E502" => ("Aliased region arguments are passed to a call with a mutable parameter.", "Passing the same region variable more than once when any parameter is mutable violates column-disjoint non-aliasing guarantees (Law 2); pass distinct region variables or mark all aliased parameters `in`.", "region Items[64] { u64 Value; }\nvoid Transfer(Items src, Items dst) { }\nvoid Bad(Items items) { Transfer(items, items); }", "region Items[64] { u64 Value; }\nvoid ReadBoth(in Items a, in Items b) { }\nvoid Good(Items items) { ReadBoth(items, items); }"),
         "DK-E503" => ("A region compaction violates quiescence or foreign-key completeness.", "Quiescent compaction moves live slots and rewrites foreign-key columns, so no handles or cursors may survive `Compact()` and every dependent region holding `Id<R>` columns must be passed uniquely by `ref`.", "region Items[64] { u64 Value; }\nu64 Bad(Items items) { var h = items.Spawn(); items.Compact(); return items.Get(h)?.Value ?? 0; }", "region Items[64] { u64 Value; }\nu64 Good(Items items) { var h = items.Spawn(); with (var e = items.Get(h)) { e.Value = 7; } u64 v = items.Get(h)?.Value ?? 0; items.Compact(); return v; }"),
@@ -3854,12 +3855,12 @@ region Accounts[64] {
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
                 "DK-E311", "DK-E312", "DK-E313", "DK-E314", "DK-E315", "DK-E316", "DK-E317",
                 "DK-E318", "DK-E319", "DK-E320", "DK-E321", "DK-E322", "DK-E323", "DK-E324",
-                "DK-E325", "DK-E326", "DK-E501", "DK-E502", "DK-E503", "DK-E504", "DK-E701",
-                "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707", "DK-E709",
-                "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911",
-                "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006",
-                "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011", "DK-W801", "DK-W802",
-                "DK-W803", "DK-W804",
+                "DK-E325", "DK-E326", "DK-E328", "DK-E501", "DK-E502", "DK-E503", "DK-E504",
+                "DK-E701", "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707",
+                "DK-E709", "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910",
+                "DK-E911", "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005",
+                "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011", "DK-W801",
+                "DK-W802", "DK-W803", "DK-W804",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3884,10 +3885,10 @@ region Accounts[64] {
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
                 "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E311", "DK-E312",
                 "DK-E315", "DK-E316", "DK-E317", "DK-E318", "DK-E319", "DK-E320", "DK-E321",
-                "DK-E322", "DK-E323", "DK-E324", "DK-E325", "DK-E326", "DK-E501", "DK-E502",
-                "DK-E503", "DK-E504", "DK-E701", "DK-E706", "DK-E707", "DK-E910", "DK-E911",
-                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
-                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E322", "DK-E323", "DK-E324", "DK-E325", "DK-E326", "DK-E328", "DK-E501",
+                "DK-E502", "DK-E503", "DK-E504", "DK-E701", "DK-E706", "DK-E707", "DK-E910",
+                "DK-E911", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006",
+                "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {
