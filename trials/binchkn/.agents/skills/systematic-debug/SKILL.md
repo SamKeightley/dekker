@@ -26,7 +26,7 @@ Isolate root causes methodically without thrashing or introducing speculative pa
 
 1. State one clear, falsifiable hypothesis that maximizes information gain across remaining suspects: *"If X is the root cause, then probing/changing Y will produce Z (eliminating half the search space)."*
 2. Test that single hypothesis cleanly (never bundle three speculative fixes at once).
-3. **Stop Condition:** If **two consecutive hypotheses fail**, stop editing. Summarize:
+3. **Stop Condition:** If **two consecutive hypotheses fail**, or the same gate fails three times in a row, stop speculative edits. Summarize:
    - What is verified true,
    - Which hypotheses were ruled out and why,
    - The most likely remaining suspects or missing diagnostic info—and ask the user before continuing.

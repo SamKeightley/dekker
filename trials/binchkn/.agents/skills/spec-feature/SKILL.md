@@ -16,7 +16,9 @@ Eliminate silent guesswork before writing a single line of code—without heavy 
 ## Steps
 
 1. **Inspect Existing Constraints First:**
-   - Check `AGENTS.md`, `docs/architecture.md`, and relevant Canonical Examples so you do not ask questions the codebase already answers.
+   - Check `AGENTS.md`, `docs/architecture.md`, `docs/decisions/TOMBSTONES.md`, and relevant Canonical Examples so you do not ask questions the codebase already answers or revive a ruled-out design.
+   - Restate the problem invariant. If the prompt names a mechanism instead of the invariant, treat that as an XY request and spec the invariant first.
+   - Classify irreversible Type-1 doors (public wire, stored schema, crypto format, ABI/MSRV) separately from reversible Type-2 local structure.
 2. **Ask 3–5 High-Leverage Clarifying Questions (Max):**
    Focus strictly on decisions that change architecture or behavior:
    - **Actors & Permissions:** Who/what triggers this and what are the trust boundaries?
