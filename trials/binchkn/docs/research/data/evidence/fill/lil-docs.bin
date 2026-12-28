@@ -1,0 +1,739 @@
+<meta charset="utf-8"/>
+<style>
+body{margin:1em 5em 5em 3em;}
+h1,h2,figcaption{font-family:Helvetica Neue,Arial,sans-serif;}
+h1{color:#21183c;font-weight:700;}
+h2{color:#21183c;font-weight:300;margin-top:1.5em;}
+pre,code{background-color:Gainsboro;tab-size:2;font-size:large;}
+pre{margin:0 .5em;padding:.5em;border:1px solid #aaa;border-radius:5px;}
+li{margin:1em 0;}
+table{margin:0 .5em;border-collapse:collapse;border:1px solid #aaa;}
+td{padding:5px;}th{padding:10px;border-bottom:1px solid #aaa;background-color:Gainsboro;}
+td,th:not(:first-child){border-left:1px solid #aaa;}
+figure{display:block;text-align:center;}
+.TOC li{margin:0;}
+
+pre.lil{background:#272822;color:#f8f8f2;padding:.5em;border:1px;}
+pre.lil .comment {color:#75715e;}
+pre.lil .string  {color:#e6db74;}
+pre.lil .escape  {color:#ae81ff;}
+pre.lil .keyword {color:#f92672;}
+pre.lil .verb    {color:#66d9ef;}
+pre.lil .call    {color:#66d9ef;}
+pre.lil .funcname{color:#a6e22e;}
+</style>
+<title>Lil: A Scripting Language</title><h1 id="lil:ascriptinglanguage">Lil: A Scripting Language</h1><p>Lil is part of the technology that powers <em>Decker</em>, a multimedia creative tool inspired by <em>HyperCard</em>. Decker uses Lil for adding custom behavior to decks and the widgets within. Lil is designed to be learned in layers, but it is a richly multi-paradigm language which incorporates ideas from imperative, functional, declarative, and vector-oriented languages.</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">mode</span> a <span class="keyword">do</span>   <span class="comment"># line comment</span>
+ r:()
+ <span class="keyword">each</span> x <span class="verb">in</span> a
+  <span class="call">r</span>[x]:1+<span class="call">r</span>[x]
+ <span class="keyword">end</span>
+ <span class="verb">first</span> <span class="keyword">extract</span> key <span class="keyword">orderby</span> value <span class="keyword">desc</span> <span class="keyword">from</span> r
+<span class="keyword">end</span>
+
+<span class="call">mode</span>[1,2,2,3,4,2,1]</pre><p><figure><image src="images/logo.png"/><figcaption></figcaption></figure></p><p>Lil&apos;s implementation needs to be fairly small, as an interpreter is shipped with every standalone Decker document along with the rest of the runtime. At the same time, Lil should be prepared for the everyday needs of Decker users, with primitives to handle common use-cases and a minimum of boilerplate.</p><p>The language therefore tries to thread the needle between a design which is simple and a design which is ergonomically pleasant. There are a small number of datatypes, features and primitives which compose in many useful ways. The query syntax generalizes to manipulation of dictionaries, lists, and strings, and replaces many individual primitive operations in other languages with a single algorithmic framework. Simple things are easy, and complex things are possible.</p><ul class="TOC"><li><a href="#lilaprimer">Lil, A Primer</a></li><li><a href="#typesandconversions">Types and Conversions</a></li><li><a href="#liltheimperativelanguage">Lil, the Imperative Language</a></li><li><a href="#lilthefunctionallanguage">Lil, the Functional Language</a></li><li><a href="#lilthequerylanguage">Lil, the Query Language</a></li><li><a href="#liltheformattinglanguage">Lil, the Formatting Language</a></li><li><a href="#lilthevectorlanguage">Lil, the Vector Language</a></li><li><a href="#lilthedeckerlanguage">Lil, the Decker Language</a></li><li><a href="#appendix1:unaryprimitives">Appendix 1: Unary Primitives</a></li><li><a href="#appendix2:binaryprimitives">Appendix 2: Binary Primitives</a></li><li><a href="#appendix3:languagegrammar">Appendix 3: Language Grammar</a></li></ul><h2 id="lilaprimer">Lil, A Primer</h2><p>Let&apos;s begin by looking at a few practical examples of Lil scripts you might encounter or compose while using Decker, to give you a loose impression of the language. Consider the following script on a button widget:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">click</span> <span class="keyword">do</span>
+ <span class="comment"># adventure awaits!</span>
+ <span class="call">go</span>[<span class="string">&quot;DungeonEntrance&quot;</span> <span class="string">&quot;BoxIn&quot;</span> 15]
+<span class="keyword">end</span></pre><p>The <code>on NAME do ... end</code> structure is how you define a function. Buttons in Decker call a function named &quot;click&quot; when they&apos;re clicked. The octothorpe (<code>#</code>) indicates a line-comment: the remainder of the line <code># adventure awaits!</code> is a hint for human readers, but has no significance to Lil. The function <code>go</code> is built into Decker; it moves to a different card. The square brackets (<code>[]</code>) indicate that we&apos;re calling <code>go</code> and providing arguments. The arguments to <code>go</code> are the name of a destination card represented as a string, a second string indicating a transition animation, and a number indicating how many frames the transition lasts. Lil strings are enclosed in double-quotes (<code>&quot;&quot;</code>). The arguments within the brackets are separated by whitespace, not commas!</p><p>In another button script, clicking the button is only meant to navigate to another card if the user has previously found a &quot;key&quot;, represented as a checkbox widget named <code>haskey</code> on a card named <code>inventory</code>:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">click</span> <span class="keyword">do</span>
+ <span class="keyword">if</span> inventory.widgets.haskey.value
+  <span class="call">play</span>[<span class="string">&quot;DoorSqueak&quot;</span>]
+  <span class="call">go</span>[<span class="string">&quot;TheCrypt&quot;</span>]
+ <span class="keyword">else</span>
+  <span class="call">alert</span>[<span class="string">&quot;The door is locked!&quot;</span>]
+ <span class="keyword">end</span>
+<span class="keyword">end</span></pre><p>The <code>if CONDITION ... else ... end</code> structure is how Lil handles conditional logic. You can omit the <code>else</code> or add extra clauses with <code>elseif</code>. The &quot;dot-notation&quot; sequence (<code>inventory.widgets.haskey.value</code>) is how we access the hierarchical parts of a deck: the value of the <code>haskey</code> checkbox of the <code>widgets</code> contained in the <code>inventory</code>.</p><p>For more elaborate conditions you can form expressions using <code>&amp;</code> (logical AND), <code>|</code> (logical OR), <code>!</code> (logical NOT) and the familiar arithmetic comparison operators <code>=</code>, <code>&lt;</code> and <code>&gt;</code>. Note that Lil <em>does not</em> have &quot;combined&quot; operators like <code>!=</code>, <code>&gt;=</code> or <code>&lt;=</code>. Expressions in Lil are always carried out with uniform right-to-left operator precedence; use parentheses to group subexpressions:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">click</span> <span class="keyword">do</span>
+ i:inventory.widgets
+ goldCoins:i.money
+ hasPass:i.trollPass.value
+ <span class="keyword">if</span> hasPass &amp; (goldCoins.value&gt;5)
+  <span class="call">alert</span>[<span class="string">&quot;The troll charges you 5 gold coins.&quot;</span>]
+  goldCoins.value:goldCoins.value-1
+  <span class="call">go</span>[<span class="string">&quot;TrollTavern&quot;</span>]
+ <span class="keyword">else</span>
+  <span class="call">alert</span>[<span class="string">&quot;The troll gruffly refuses you entry.&quot;</span>]
+ <span class="keyword">end</span>
+<span class="keyword">end</span></pre><p>The colon <code>:</code> is Lil&apos;s assignment operator. You can stash numbers, strings, or even references to widgets in variables like <code>i</code>, <code>goldCoins</code> and <code>hasPass</code> to avoid repeating yourself. You can also modify the fields of widgets, like <code>inventory.widgets.money</code>, using assignments.</p><p>If you&apos;re looking to add simple interactive behaviors to your decks, you may already know enough to get started. The rest of this reference manual will focus on Lil itself, separately from its usage within Decker. You can find more practical examples and scripting tutorials among the <code>.deck</code> files packaged with Decker.</p><h2 id="typesandconversions">Types and Conversions</h2><p>There are 8 types of value in Lil: numbers, strings, lists, dictionaries, tables, functions, interfaces, and the nil value.</p><ul><li><em>Numbers</em> are floating-point values, possibly with a sign: <code>42 37.5 -29999</code>.</li><li><em>Strings</em> are a sequence of characters, written enclosed in double-quotes. The special characters backslash, double-quote, and the newline character (<code>\n</code>) are preceded with a backslash escape: <code>&quot;apple&quot; &quot;foo\nbar&quot;</code>. The binary <code>fuse</code> and <code>format</code> operators can both be used for concatenating strings.</li><li><em>Lists</em> are ordered sequences of values which can be indexed by numbers. The empty list is written as <code>()</code>, and the unary operator <code>list</code> constructs a single-element list from any value. Lists can be joined with the <code>,</code> operator.</li><li><em>Dictionaries</em> are ordered sequences of pairings between <em>keys</em> and <em>values</em>, both of which can be any type. Dictionaries can be made by the binary operator <code>dict</code>, or a list can be promoted to a dictionary by assigning at non-numeric keys. Dictionaries can be unioned together with the <code>,</code> operator. The <code>keys</code> operator gets the keys of a dictionary, and the <code>range</code> operator gets the values of a dictionary.</li><li><em>Tables</em> are a rectangular array of values for which every column has a string as its <em>key</em>. Tables can be made with the unary operator <code>table</code> or with the <code>insert</code> statement. The binary operators <code>,</code> (append), <code>join</code> (natural join), and <code>cross</code> (cartesian join) offer a selection of tabular joins.</li><li><em>Functions</em> have a name, take arguments, and return a result. They are declared with <code>on</code>, and may be freely passed around or stored in variables. <code>first</code> of a function gives its name, and <code>keys</code> of a function gives a list of its named arguments.</li><li><em>Interfaces</em> are opaque dictionary-like values used to represent system resources or Input/Output devices. Accessing or writing to an interface may produce side-effects.</li><li><code>nil</code> represents the <em>absence</em> of a value: an undefined variable, an out-of-bounds index (<em>outdex</em>), a failed attempt at parsing a value. The <code>unless</code> and <code>fill</code> operators can be used to substitue a default value for a <em>nil</em>. Otherwise, <em>nil</em> will happily coerce to contextual &quot;empty&quot; values.</li></ul><p>Lil has a soft, spongy, dynamic type system in which values do their best to convert to a more relevant type as the need arises.</p><ul><li>When a number is required, nil becomes <code>0</code>, strings are parsed, and lists or dictionaries attempt to convert their first <em>element</em>. Otherwise, the number 0 is used.</li><li>When a string is required, nil becomes <code>&quot;&quot;</code>, numbers are formatted, and lists are recursively converted to strings and joined. Otherwise, the empty string is used.</li><li>When a list is required, nil becomes <code>()</code>, strings are treated as a list of their characters (each a length-1 string), dictionaries are treated as their value list, tables are treated as the list of their rows (each a dictionary), and anything else (number, function, interface) is enclosed in a length-1 list.</li><li>When a dictionary is required, nil becomes the empty dictionary, strings and lists become dictionaries from their indices to their <em>elements</em>, tables become dictionaries of their columns, and otherwise an empty dictionary is used.</li><li>When a table is required, nil becomes the empty table, lists become a single-column &quot;value&quot; table, and dictionaries become two-column &quot;key&quot; and &quot;value&quot; tables. Anything else is interpreted as if it were a list.</li></ul><p>When indexing into values, we will uniformly refer to <em>elements</em>:</p><ul><li>An <em>element</em> of a number is itself.</li><li>An <em>element</em> of a string is a character, which itself is a length-1 string.</li><li>An <em>element</em> of a list is one of its items.</li><li>An <em>element</em> of a dictionary is one of its values.</li><li>An <em>element</em> of a table is one of its rows, as a dictionary.</li><li>An <em>element</em> of an <em>empty</em> string, list, dictionary, or table is nil.</li></ul><p>The number zero (<code>0</code>), nil, and the empty string (<code>&quot;&quot;</code>), empty list (<code>()</code>), or empty dictionary are all <em>falsey</em>, and any other value (including <em>any</em> table, function, or interface) is <em>truthy</em>.</p><h2 id="liltheimperativelanguage">Lil, the Imperative Language</h2><p>Lil scripts are a sequence of expressions, including literal values, references or assignments to variables, conditionals (<code>if</code>), <code>each</code> and <code>while</code> loops, and function declarations (<code>on</code>).</p><p>Variable and function names may contain any alphanumeric characters (as well as <code>?</code> and <code>_</code>), but must not start with a digit. Variable assignments use the symbol <code>:</code>, read as &quot;gets&quot; or &quot;becomes&quot;:</p><pre class="lil">a: 23
+longer_name: <span class="string">&quot;a string&quot;</span></pre><p>If a value has never been explicitly placed in a variable, it contains <em>nil</em>. You can access or assign to elements of a list or dictionary by subscripting with brackets:</p><pre class="lil">(11,22,33)[1]
+<span class="string">&quot;String&quot;</span>[2]
+<span class="call">l</span>[4]:2
+<span class="call">d</span>[<span class="string">&quot;fruit&quot;</span>]:<span class="string">&quot;apple&quot;</span></pre><p>For convenience, indexing may also be performed with &quot;dot notation&quot;, where a name after the dot is treated as a string index. These expressions are equivalent:</p><pre class="lil"><span class="call">d</span>[<span class="string">&quot;fruit&quot;</span>]:<span class="string">&quot;cherry&quot;</span>
+d.fruit:<span class="string">&quot;cherry&quot;</span></pre><p>If you index a list with integers within range of its <code>count</code> it will act like a list. If you index a list like a dictionary- with keys that are <em>not</em> integers within range of its <code>count</code>- it will become a dictionary.</p><pre class="lil">b: 5              <span class="comment"># b contains the number 5</span>
+<span class="call">b</span>[0]: 5           <span class="comment"># b becomes a length-1 list containing the number 5</span>
+c                 <span class="comment"># c contains nil</span>
+c.fruit: <span class="string">&quot;yes&quot;</span>    <span class="comment"># c now contains a dictionary with the key &quot;fruit&quot; and the value &quot;yes&quot;</span></pre><p>When the leftmost part of an assignment expression is an expression- not just a variable name- the value of that expression is <em>amended</em> and a new value with appropriate changes is returned:</p><pre class="lil">(11,22,33)[1]:44  <span class="comment"># produces the list (11,44,33)</span>
+<span class="string">&quot;Cat&quot;</span>[1]:<span class="string">&quot;ive&quot;</span>    <span class="comment"># produces the string &quot;Civet&quot;</span>
+().baz:99         <span class="comment"># amend the empty list at index &quot;baz&quot; (promoting it to a dictionary) with the value 99,</span>
+                  <span class="comment"># producing the single-element dictionary {&quot;baz&quot;:99}</span>
+(11,22).baz:33    <span class="comment"># extend (11,22) into a dictionary, and bind &quot;baz&quot;, giving {0:11,1:22,&quot;baz&quot;:33}</span></pre><p>Note the important distinctions between these similar-looking cases:</p><pre class="lil">foo:11,22,33
+
+<span class="call">foo</span>[1]:44     <span class="comment"># get the value in &quot;foo&quot;, amend it at index 1, and store the amended list in &quot;foo&quot; again.</span>
+
+(foo)[1]:44   <span class="comment"># the parenthesized portion is a subexpression which gets the value in &quot;foo&quot;.</span>
+              <span class="comment"># amend it at index 1, and return the amended list, leaving &quot;foo&quot; unchanged.</span>
+
+(<span class="call">foo</span>[1]):44   <span class="comment"># this is not syntactically valid!</span>
+              <span class="comment"># assignment to a subexpression must have a dotted or bracketed index.</span></pre><p>If you index with a dot followed immediately by another dot or open-bracket it means &quot;each element&quot;. Use this for drilling into nested lists or dictionaries:</p><pre class="lil">t:(<span class="string">&quot;AB&quot;</span>,<span class="string">&quot;CD&quot;</span>,<span class="string">&quot;EFG&quot;</span>)
+
+<span class="call">t</span>[1]        <span class="comment"># &quot;CD&quot;             # the 1st element of t</span>
+t.[1]       <span class="comment"># (&quot;B&quot;,&quot;D&quot;,&quot;F&quot;)    # the 1st element of each element of t</span>
+
+d.a.key:<span class="string">&quot;apple&quot;</span>
+d.b.key:<span class="string">&quot;pear&quot;</span>
+
+d           <span class="comment"># {&quot;a&quot;:{&quot;key&quot;:&quot;apple&quot;},&quot;b&quot;:{&quot;key&quot;:&quot;pear&quot;}}</span>
+d.a         <span class="comment"># {&quot;key&quot;:&quot;apple&quot;}</span>
+d.a.key     <span class="comment"># &quot;apple&quot;</span>
+d..key      <span class="comment"># {&quot;a&quot;:&quot;apple&quot;,&quot;b&quot;:&quot;pear&quot;}</span></pre><hr/><p>Lil has a number of unary and binary operators- see <a href="#appendix1:unaryprimitives">appendix 1</a> and <a href="#appendix2:binaryprimitives">2</a> for details. Many, like <code>+</code> and <code>*</code>, should be familiar from mathematics or other programming langugages. The most important thing to remember in Lil is that expressions have uniform operator precedence: expressions are always carried out right-to-left, unless explicitly parenthesized:</p><pre class="lil">3*2+5    <span class="comment"># 21</span>
+3*(2+5)  <span class="comment"># 21</span>
+(3*2)+5  <span class="comment"># 11</span></pre><p>You can make decisions with <code>if</code>. The keyword <code>if</code> is followed by a conditional expression, one or more statements, and finally the keyword <code>end</code>. The statements inside the <code>if ... end</code> will only be executed if the conditional expression has a truthy value. You can also optionally include an <code>elseif</code> keyword (followed by a conditional expression) or just an <code>else</code> keyword to divide the body of the <code>if</code> into multiple cases.</p><pre class="lil"><span class="keyword">if</span> 1&gt;2
+ <span class="string">&quot;narp&quot;</span>  <span class="comment"># this doesn&apos;t happen</span>
+<span class="keyword">end</span>
+
+<span class="keyword">if</span> 5
+ <span class="string">&quot;yarp&quot;</span>  <span class="comment"># 5 is truthy, so this does happen!</span>
+<span class="keyword">end</span>
+
+<span class="keyword">if</span> 5
+ <span class="string">&quot;also yarp&quot;</span>  <span class="comment"># this happens...</span>
+<span class="keyword">else</span>
+ <span class="string">&quot;also narp&quot;</span>  <span class="comment"># but this does not!</span>
+<span class="keyword">end</span>
+
+<span class="keyword">if</span> 1&gt;2
+ <span class="string">&quot;narp&quot;</span>    <span class="comment"># this doesn&apos;t happen</span>
+<span class="keyword">elseif</span> 1&lt;2
+ <span class="string">&quot;yarp&quot;</span>    <span class="comment"># but this does,</span>
+<span class="keyword">else</span>
+ <span class="string">&quot;narp&quot;</span>    <span class="comment"># so this doesn&apos;t</span>
+<span class="keyword">end</span></pre><p>You can iterate over the elements of a value with an <code>each</code> loop. The keyword <code>each</code> is followed by zero or more variable names, the keyword <code>in</code>, an expression giving the <em>source</em> to iterate over, one or more statements forming the &quot;body&quot; of the loop, and finally the keyword <code>end</code>. The <em>source</em> is always treated as a dictionary, and for each iteration of the loop the variable names provided are assigned to the <em>value</em>, <em>key</em>, and <em>index</em> of the current pairing in that dictionary. For a list, <em>key</em> and <em>index</em> will naturally be identical. Here are a few examples of <code>each</code> loops:</p><pre class="lil"><span class="keyword">each</span> x <span class="verb">in</span> 3,5,7
+ x
+<span class="keyword">end</span>
+
+<span class="keyword">each</span> val key <span class="verb">in</span> d
+ val,key
+<span class="keyword">end</span>
+
+r:0
+<span class="keyword">each</span> x <span class="verb">in</span> <span class="verb">range</span> 10
+ r:r+x
+<span class="keyword">end</span></pre><p>You can also repeat a body of code an indefinite number of times with a <code>while</code> loop. The keyword <code>while</code> is followed by a conditional expression, one or more statements forming the &quot;body&quot; of the loop, and finally the keyword <code>end</code>. The conditional expression is evaluated before each iteration of the loop, and the loop stops if this ever results in a falsey value. Here&apos;s an example:</p><pre class="lil">a:5
+<span class="keyword">while</span> a&gt;3
+ <span class="call">print</span>[a]     <span class="comment"># prints 5, then 4, then stops.</span>
+ a:a-1
+<span class="keyword">end</span></pre><p>To declare a function, use the keyword <code>on</code> followed by a name, zero or more argument names, the keyword <code>do</code>, one or more statements comprising the &quot;body&quot; of the function, and finally the keyword <code>end</code>. To call a function, use its name and a set of bracketed expressions corresponding to the arguments it takes. Extra arguments are ignored, and missing arguments are bound as nil:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">pair</span> x y <span class="keyword">do</span>
+ x,y
+<span class="keyword">end</span>
+
+<span class="call">pair</span>[3 5]    <span class="comment"># returns a list of 3 and 5</span>
+<span class="call">pair</span>[3]      <span class="comment"># returns a list of 3 and nil</span>
+<span class="call">pair</span>[3 5 7]  <span class="comment"># returns a list of 3 and 5</span>
+
+<span class="call">pair</span>[3,5]    <span class="comment"># careful: &apos;,&apos; joins items into lists- it is not an argument separator!</span>
+pair 3 5     <span class="comment"># wrong: this is three separate statements, not a function call!</span></pre><p>If you want to define a function that takes a variable number of arguments- a so-called <em>variadic</em> or <em>ambivalent</em> function- declare the function with a single named argument prefaced with <code>...</code>. When the function is called, this argument will contain a list of every argument provided to the function:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">several</span> ...x <span class="keyword">do</span> 1-x <span class="keyword">end</span>
+<span class="call">several</span>[11 22 33]
+<span class="comment"># (-10,-21,-32)</span></pre><p>You may also occasionally want to <em>call</em> a function with a varying number of arguments. The <code>$</code> operator applies a function on the left to a list of arguments on the right:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">add</span> x y <span class="keyword">do</span> x+y <span class="keyword">end</span>
+add $ 2,3   <span class="comment"># returns 5</span></pre><h2 id="lilthefunctionallanguage">Lil, the Functional Language</h2><p>As we&apos;ve seen above, thinking about Lil as an everyday garden-variety imperative language is perfectly sufficient for writing scripts. Some characteristics, though, make it well-suited to the <em>functional</em> style of programming, in which we aim to minimize mutation, compose our program from functions which do not have &quot;side-effects&quot;, and make use of so-called &quot;higher-order&quot; functions- functions which take functions as arguments.</p><p>Values in Lil are truly <em>values</em>. They have copy-on-write semantics: an assignment to part of a value creates an entirely new value, leaving any other references to the original value unchanged:</p><pre class="lil">a:1,2,3
+b:a
+<span class="call">b</span>[1]:5
+<span class="call">show</span>[a]  <span class="comment"># 1,2,3</span>
+<span class="call">show</span>[b]  <span class="comment"># 1,5,3</span></pre><p>Statements in Lil are always <em>expressions</em>. That is, they always return a value and can be composed within larger expressions. Assignments evaluate to the value being assigned. <code>if</code> returns the value of the last statement in its taken half. (A missing <code>else</code> just means the falsey half evaluates to nil.) <code>while</code> likewise evaluates to the last statement on the last iteration of its body:</p><pre class="lil">x:y:z                           <span class="comment"># assign both x and y the value of z</span>
+a: <span class="keyword">if</span> x&gt;5 99 <span class="keyword">else</span> 33 <span class="keyword">end</span>        <span class="comment"># assign a to either 99 or 33</span>
+b:1  c: <span class="keyword">while</span> b&lt;100 b:b*2 <span class="keyword">end</span>   <span class="comment"># assign c to 128</span></pre><p>The <code>each</code> loop collects together the results of <em>each</em> iteration of the loop and returns them. If the input was a dictionary, the output will be a dictionary with the same keys. Otherwise, the output will be a list. Some other languages call this operation <em>map</em>:</p><pre class="lil"><span class="keyword">each</span> x <span class="verb">in</span> 3,5,7   <span class="comment"># (300,500,700)</span>
+ x*100
+<span class="keyword">end</span>
+
+t.foo:<span class="string">&quot;one&quot;</span>
+t.bar:<span class="string">&quot;three&quot;</span>
+
+<span class="keyword">each</span> v <span class="verb">in</span> t       <span class="comment"># {&quot;foo&quot;:3,&quot;bar&quot;:5}</span>
+ <span class="verb">count</span> v
+<span class="keyword">end</span></pre><p>You can pass functions to other functions by name:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">apply</span> func <span class="keyword">do</span>
+ <span class="call">func</span>[<span class="string">&quot;two&quot;</span>]
+<span class="keyword">end</span>
+<span class="keyword">on</span> <span class="funcname">twice</span> x <span class="keyword">do</span>
+ x,x
+<span class="keyword">end</span>
+<span class="call">apply</span>[twice]    <span class="comment"># (&quot;two&quot;,&quot;two&quot;)</span></pre><p>Since <code>on...end</code> is an expression, you can also directly substitute it into the call, just as with &quot;anonymous&quot; or &quot;lambda&quot; functions in other languages.</p><pre class="lil"><span class="call">apply</span>[<span class="keyword">on</span> <span class="funcname">thrice</span> x <span class="keyword">do</span> x,x,x <span class="keyword">end</span>]</pre><p>One advantage of functions always having a bound name is that there&apos;s no special combinator plumbing required for anonymous recursion. If the name never matters, consider using the name <code>_</code> to signal your intent.</p><p>Lil uses <em>lexical scope</em>: variables will resolve to the closest nested binding available, and the local variables of a caller to a function will not be visible or modified by the callee (unless the callee&apos;s definition is nested in the caller):</p><pre class="lil">global:333
+<span class="keyword">on</span> <span class="funcname">quux</span> x <span class="keyword">do</span>
+ v:99
+ <span class="call">x</span>[77]
+ <span class="call">print</span>[v]           <span class="comment"># 99</span>
+<span class="keyword">end</span>
+<span class="keyword">on</span> <span class="funcname">zami</span> x <span class="keyword">do</span>
+ v:23
+ <span class="call">print</span>[global,v,x]  <span class="comment"># 333,23,77</span>
+<span class="keyword">end</span>
+<span class="call">quux</span>[zami]</pre><p>Furthermore, functions close over variables in their lexical scope, allowing for encapsulated &quot;objects&quot; with their own mutable state:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">counter</span> x <span class="keyword">do</span>
+ <span class="keyword">on</span> <span class="funcname">inc</span> <span class="keyword">do</span>
+  x:x+1
+ <span class="keyword">end</span>
+<span class="keyword">end</span>
+a:<span class="call">counter</span>[100]
+b:<span class="call">counter</span>[200]
+<span class="call">print</span>[<span class="call">a</span>[]]        <span class="comment"># 101</span>
+<span class="call">print</span>[<span class="call">a</span>[]]        <span class="comment"># 102</span>
+<span class="call">print</span>[<span class="call">b</span>[]]        <span class="comment"># 201</span>
+<span class="call">print</span>[<span class="call">a</span>[]]        <span class="comment"># 103</span>
+<span class="call">show</span>[<span class="verb">list</span> x]      <span class="comment"># (nil)</span></pre><p>Whenever an assignment is carried out, if the variable name in question has been assigned to in any surrounding lexical scope, the assignment will update the <em>closest</em> definition. If the name has never been assigned to before, a new local variable will be created at the current scope. The <code>on</code>, <code>each</code>, and query (<code>select</code>, <code>update</code>, <code>extract</code>) statements always create new local variables for their arguments, loop variables, or columns, and can thus <em>shadow</em> (take precedence over) outer local variables of the same name. When in doubt, use unique names; it&apos;s much less confusing!</p><p>It is also possible to <em>explicitly</em> define a local variable by using the keyword <code>local</code>, a name, a colon (<code>:</code>), and an expression giving the local&apos;s initial value:</p><pre class="lil">duplicate:<span class="string">&quot;Alpha&quot;</span>
+<span class="keyword">on</span> <span class="funcname">func</span> <span class="keyword">do</span>
+ <span class="keyword">local</span> duplicate:<span class="string">&quot;Beta&quot;</span>
+ <span class="call">show</span>[duplicate] <span class="comment"># &quot;Beta&quot;</span>
+<span class="keyword">end</span>
+<span class="call">func</span>[]
+<span class="call">show</span>[duplicate] <span class="comment"># &quot;Alpha&quot;</span></pre><p>Finally, if you&apos;re mentally wed to the idea of expressing algorithms recursively, you may be pleased to discover that Lil supports <em>tail-call elimination</em>. If a recursive function calls itself (or another function) as the final operation in the function, it will not consume extra stack space:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">addrec</span> x y <span class="keyword">do</span>
+ <span class="keyword">if</span> x&gt;0
+  1+<span class="call">addrec</span>[x-1 y]  <span class="comment"># addition happens after call returns. not tail-recursive!</span>
+ <span class="keyword">else</span>
+  y
+ <span class="keyword">end</span>
+<span class="keyword">end</span>
+
+<span class="keyword">on</span> <span class="funcname">addtail</span> x y <span class="keyword">do</span>
+ <span class="keyword">if</span> x&gt;0
+  <span class="call">addtail</span>[x-1 y+1]  <span class="comment"># tail-recursive call.</span>
+ <span class="keyword">else</span>
+  y
+ <span class="keyword">end</span>
+<span class="keyword">end</span>
+<span class="call">addtail</span>[80000 5]  <span class="comment"># this won&apos;t blow the stack.</span></pre><h2 id="lilthequerylanguage">Lil, the Query Language</h2><p>So far, we haven&apos;t looked much at tables. While one can operate on tables by indexing them or iterate over their contents with an <code>each</code> loop, the real power of tables comes from Lil&apos;s query syntax, which resembles a simplified version of SQL. Unlike some of their SQL counterparts, <code>select</code>, <code>extract</code>, <code>update</code>, and <code>insert</code> are all pure operations which strictly return a <em>new</em> value as a result.</p><p>A query consists of an operation, a sequence of column expressions (possibly with names), any number of <code>where</code>, <code>by</code>, and/or <code>orderby</code> clauses, the keyword <code>from</code>, and then finally an expression giving the source table. If the source is non-tabular, it will be converted into its table equivalent automatically. The operations are:</p><ul><li><code>select</code>: query a table and obtain a table of results.</li><li><code>extract</code>: query a table and obtain a list or dictionary of results.</li><li><code>update</code>: produce an amended version of a table, preserving its overall structure and order.</li></ul><p>If a query has multiple clauses, they&apos;re carried out right-to-left, just like Lil expressions. You can think of each clause as taking a table and a column expression, evaluating the expression within the context of the table (binding each table column as a variable), and using the resulting column to transform the input table into a different table. The clauses are:</p><ul><li><code>where x</code>: filter the table to only the rows of <code>x</code> which are truthy.</li><li><code>orderby x dir</code>: sort the rows of the table such that they would put the values of <code>x</code> in order; <code>dir</code> can either be <code>asc</code> (ascending) or <code>desc</code> (descending). Lists are sorted lexicographically, numbers are sorted by value, and anything else is sorted lexicographically by its string equivalent.</li><li><code>by x</code>: group the rows of the table by the dictinct values of <code>x</code>, producing 1 or more &quot;subtables&quot;. Once the source table has been grouped, all subsequent clauses and result column expressions are applied to the subtables individually. If more than one <code>by</code> clause appears in a query, the subtables will be &quot;ungrouped&quot; into a single table before re-grouping.</li></ul><p>When column expressions are evaluated, several &quot;magic&quot; columns and variables are automatically defined:</p><ul><li><code>index</code>: integer list; the <em>original</em> row number in the input table for each row in the current table.</li><li><code>gindex</code>: integer list; the row number for each row in the current group (subtable); this is &quot;reset&quot; after each clause is carried out.</li><li><code>group</code>: integer list; the group number for each row in the current group (subtable); this is <code>0</code> for all rows in an ungrouped query.</li><li><code>column</code>: dictionary; all of the columns in the current table or subtable, keyed by name.</li></ul><p>When &quot;ungrouping&quot; or collecting the final result columns, the table is <em>rectangularized</em>: each group will have as many result rows as the column of maximum <code>count</code>. Grouping may change the order of rows- see <code>update</code> if you want to preserve it.</p><p>Given a simple table:</p><pre class="lil">people.name:<span class="string">&quot;Alice&quot;</span>,<span class="string">&quot;Sam&quot;</span>,<span class="string">&quot;Thomas&quot;</span>,<span class="string">&quot;Sara&quot;</span>,<span class="string">&quot;Walter&quot;</span>
+people.age:25,28,40,34,43
+people.job:<span class="string">&quot;Developer&quot;</span>,<span class="string">&quot;Sales&quot;</span>,<span class="string">&quot;Developer&quot;</span>,<span class="string">&quot;Developer&quot;</span>,<span class="string">&quot;Accounting&quot;</span>
+people:<span class="verb">table</span> people</pre><p>Let&apos;s perform some selections:</p><pre class="lil"><span class="keyword">select</span> <span class="keyword">from</span> people       <span class="comment"># select all columns, like &quot;select *&quot; in SQL</span>
+<span class="comment"># +----------+-----+--------------+</span>
+<span class="comment"># | name     | age | job          |</span>
+<span class="comment"># +----------+-----+--------------+</span>
+<span class="comment"># | &quot;Alice&quot;  | 25  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Sam&quot;    | 28  | &quot;Sales&quot;      |</span>
+<span class="comment"># | &quot;Thomas&quot; | 40  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Sara&quot;   | 34  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Walter&quot; | 43  | &quot;Accounting&quot; |</span>
+<span class="comment"># +----------+-----+--------------+</span>
+
+<span class="keyword">select</span> name <span class="keyword">from</span> people      <span class="comment"># select a specific column</span>
+<span class="comment"># +----------+</span>
+<span class="comment"># | name     |</span>
+<span class="comment"># +----------+</span>
+<span class="comment"># | &quot;Alice&quot;  |</span>
+<span class="comment"># | &quot;Sam&quot;    |</span>
+<span class="comment"># | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Sara&quot;   |</span>
+<span class="comment"># | &quot;Walter&quot; |</span>
+<span class="comment"># +----------+</span>
+
+<span class="keyword">select</span> firstName:name dogYears:7*age <span class="keyword">from</span> people     <span class="comment"># compute and rename columns</span>
+<span class="comment"># +-----------+----------+</span>
+<span class="comment"># | firstName | dogYears |</span>
+<span class="comment"># +-----------+----------+</span>
+<span class="comment"># | &quot;Alice&quot;   | 175      |</span>
+<span class="comment"># | &quot;Sam&quot;     | 196      |</span>
+<span class="comment"># | &quot;Thomas&quot;  | 280      |</span>
+<span class="comment"># | &quot;Sara&quot;    | 238      |</span>
+<span class="comment"># | &quot;Walter&quot;  | 301      |</span>
+<span class="comment"># +-----------+----------+</span>
+
+<span class="keyword">select</span> name <span class="keyword">where</span> name <span class="verb">like</span> <span class="string">&quot;S*&quot;</span> <span class="keyword">from</span> people     <span class="comment"># where takes a boolean (0/1) column</span>
+<span class="comment"># +--------+</span>
+<span class="comment"># | name   |</span>
+<span class="comment"># +--------+</span>
+<span class="comment"># | &quot;Sam&quot;  |</span>
+<span class="comment"># | &quot;Sara&quot; |</span>
+<span class="comment"># +--------+</span>
+
+<span class="keyword">select</span> name index <span class="keyword">orderby</span> name <span class="keyword">asc</span> <span class="keyword">from</span> people     <span class="comment"># orderby takes a column of values and &quot;asc&quot; or &quot;desc&quot;</span>
+<span class="comment"># +----------+-------+</span>
+<span class="comment"># | name     | index |</span>
+<span class="comment"># +----------+-------+</span>
+<span class="comment"># | &quot;Alice&quot;  | 0     |</span>
+<span class="comment"># | &quot;Sam&quot;    | 1     |</span>
+<span class="comment"># | &quot;Sara&quot;   | 3     |</span>
+<span class="comment"># | &quot;Thomas&quot; | 2     |</span>
+<span class="comment"># | &quot;Walter&quot; | 4     |</span>
+<span class="comment"># +----------+-------+</span>
+
+<span class="keyword">select</span> name job <span class="keyword">by</span> job <span class="keyword">orderby</span> name <span class="keyword">asc</span> <span class="keyword">from</span> people     <span class="comment"># sort names within each group</span>
+<span class="comment"># +----------+--------------+</span>
+<span class="comment"># | name     | job          |</span>
+<span class="comment"># +----------+--------------+</span>
+<span class="comment"># | &quot;Alice&quot;  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Sara&quot;   | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Thomas&quot; | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Sam&quot;    | &quot;Sales&quot;      |</span>
+<span class="comment"># | &quot;Walter&quot; | &quot;Accounting&quot; |</span>
+<span class="comment"># +----------+--------------+</span>
+
+<span class="keyword">select</span> name job <span class="keyword">orderby</span> (job <span class="verb">join</span> name) <span class="keyword">asc</span> <span class="keyword">from</span> people     <span class="comment"># sort by multiple columns</span>
+<span class="comment"># +----------+--------------+</span>
+<span class="comment"># | name     | job          |</span>
+<span class="comment"># +----------+--------------+</span>
+<span class="comment"># | &quot;Walter&quot; | &quot;Accounting&quot; |</span>
+<span class="comment"># | &quot;Alice&quot;  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Sara&quot;   | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Thomas&quot; | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Sam&quot;    | &quot;Sales&quot;      |</span>
+<span class="comment"># +----------+--------------+</span></pre><p>All result columns will be repeated to match the <code>count</code> of the longest result. Thus, if all the new columns yield a non-listy result, the group is effectively collapsed into a summary row:</p><pre class="lil"><span class="keyword">select</span> employed:(<span class="verb">count</span> name) job <span class="keyword">by</span> job <span class="keyword">from</span> people
+<span class="comment"># +----------+--------------+</span>
+<span class="comment"># | employed | job          |</span>
+<span class="comment"># +----------+--------------+</span>
+<span class="comment"># | 3        | &quot;Developer&quot;  |</span>
+<span class="comment"># | 3        | &quot;Developer&quot;  |</span>
+<span class="comment"># | 3        | &quot;Developer&quot;  |</span>
+<span class="comment"># | 1        | &quot;Sales&quot;      |</span>
+<span class="comment"># | 1        | &quot;Accounting&quot; |</span>
+<span class="comment"># +----------+--------------+</span>
+
+<span class="keyword">select</span> employed:(<span class="verb">count</span> name) job:(<span class="verb">first</span> job) <span class="keyword">by</span> job <span class="keyword">from</span> people
+<span class="comment"># +----------+--------------+</span>
+<span class="comment"># | employed | job          |</span>
+<span class="comment"># +----------+--------------+</span>
+<span class="comment"># | 3        | &quot;Developer&quot;  |</span>
+<span class="comment"># | 1        | &quot;Sales&quot;      |</span>
+<span class="comment"># | 1        | &quot;Accounting&quot; |</span>
+<span class="comment"># +----------+--------------+</span></pre><p>When computing columns, you&apos;re working with lists of elements, and taking advantage of the fact that primitives like <code>&lt;</code> and <code>+</code> automatically &quot;spread&quot; to lists. When performing comparisons, be sure to use <code>=</code> rather than <code>~</code>! If you want to call your own functions- say, to average within a grouped column- write them to accept a list like so:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">avg</span> x <span class="keyword">do</span> (<span class="verb">sum</span> x) / <span class="verb">count</span> x <span class="keyword">end</span>
+
+<span class="keyword">select</span> job:(<span class="verb">first</span> job) avg_age:<span class="call">avg</span>[age] <span class="keyword">by</span> job <span class="keyword">from</span> people
+<span class="comment"># +--------------+---------+</span>
+<span class="comment"># | job          | avg_age |</span>
+<span class="comment"># +--------------+---------+</span>
+<span class="comment"># | &quot;Developer&quot;  | 33      |</span>
+<span class="comment"># | &quot;Sales&quot;      | 28      |</span>
+<span class="comment"># | &quot;Accounting&quot; | 43      |</span>
+<span class="comment"># +--------------+---------+</span></pre><p>The same applies to any functions called in a <code>where</code>, <code>by</code>, or <code>orderby</code> expression. The predefined aggregation functions <code>sum</code>, <code>prod</code>, <code>raze</code>, <code>min</code>, and <code>max</code> may come in handy!</p><hr/><p>The <code>update</code> statement has the same syntax and clauses as <code>select</code>, but behaves differently: results are merged with the original table, and the original order of rows is preserved. <code>orderby</code> can be used with <code>update</code>, but will only impact the inputs to column expressions, not the order of the result rows.</p><pre class="lil"><span class="keyword">update</span> job:<span class="string">&quot;Engineer&quot;</span> <span class="keyword">where</span> job=<span class="string">&quot;Developer&quot;</span> <span class="keyword">from</span> people
+<span class="comment"># +----------+-----+--------------+</span>
+<span class="comment"># | name     | age | job          |</span>
+<span class="comment"># +----------+-----+--------------+</span>
+<span class="comment"># | &quot;Alice&quot;  | 35  | &quot;Engineer&quot;   |</span>
+<span class="comment"># | &quot;Sam&quot;    | 28  | &quot;Sales&quot;      |</span>
+<span class="comment"># | &quot;Thomas&quot; | 50  | &quot;Engineer&quot;   |</span>
+<span class="comment"># | &quot;Sara&quot;   | 44  | &quot;Engineer&quot;   |</span>
+<span class="comment"># | &quot;Walter&quot; | 43  | &quot;Accounting&quot; |</span>
+<span class="comment"># +----------+-----+--------------+</span></pre><p>As with <code>select</code> you can compute new named columns- values will be filled in with nil for rows masked off by a <code>where</code> clause.</p><pre class="lil"><span class="keyword">update</span> manager:<span class="call">random</span>[name] <span class="keyword">where</span> job=<span class="string">&quot;Developer&quot;</span> <span class="keyword">from</span> people
+<span class="comment"># +----------+-----+--------------+---------+</span>
+<span class="comment"># | name     | age | job          | manager |</span>
+<span class="comment"># +----------+-----+--------------+---------+</span>
+<span class="comment"># | &quot;Alice&quot;  | 25  | &quot;Developer&quot;  | &quot;Sara&quot;  |</span>
+<span class="comment"># | &quot;Sam&quot;    | 28  | &quot;Sales&quot;      | nil     |</span>
+<span class="comment"># | &quot;Thomas&quot; | 40  | &quot;Developer&quot;  | &quot;Sara&quot;  |</span>
+<span class="comment"># | &quot;Sara&quot;   | 34  | &quot;Developer&quot;  | &quot;Sara&quot;  |</span>
+<span class="comment"># | &quot;Walter&quot; | 43  | &quot;Accounting&quot; | nil     |</span>
+<span class="comment"># +----------+-----+--------------+---------+</span></pre><p>The <code>fill</code> primitive can be useful for substituting default values into the nil elements of columns or entire tables at once:</p><pre class="lil">t:<span class="keyword">update</span> manager:<span class="call">random</span>[name] <span class="keyword">where</span> job=<span class="string">&quot;Developer&quot;</span> <span class="keyword">from</span> people
+
+<span class="keyword">select</span> name <span class="string">&quot;manager&quot;</span>:<span class="string">&quot;Julia&quot;</span> <span class="verb">fill</span> manager <span class="keyword">from</span> t
+<span class="comment"># +----------+----------+</span>
+<span class="comment"># | name     | manager  |</span>
+<span class="comment"># +----------+----------+</span>
+<span class="comment"># | &quot;Alice&quot;  | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Sam&quot;    | &quot;Julia&quot;  |</span>
+<span class="comment"># | &quot;Thomas&quot; | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Sara&quot;   | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Walter&quot; | &quot;Julia&quot;  |</span>
+<span class="comment"># +----------+----------+</span>
+
+<span class="string">&quot;n/a&quot;</span> <span class="verb">fill</span> t
+<span class="comment"># +----------+-----+--------------+----------+</span>
+<span class="comment"># | name     | age | job          | manager  |</span>
+<span class="comment"># +----------+-----+--------------+----------+</span>
+<span class="comment"># | &quot;Alice&quot;  | 25  | &quot;Developer&quot;  | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Sam&quot;    | 28  | &quot;Sales&quot;      | &quot;n/a&quot;    |</span>
+<span class="comment"># | &quot;Thomas&quot; | 40  | &quot;Developer&quot;  | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Sara&quot;   | 34  | &quot;Developer&quot;  | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Walter&quot; | 43  | &quot;Accounting&quot; | &quot;n/a&quot;    |</span>
+<span class="comment"># +----------+-----+--------------+----------+</span></pre><hr/><p>When mixing queries with other types of code, it may be very useful to execute a query and get back simple lists, strings, or numbers. The <code>extract</code> statement is another variation on <code>select</code> which unpacks its result directly into a value, instead of a result column in a table:</p><pre class="lil">jobs:<span class="keyword">extract</span> <span class="verb">first</span> job <span class="keyword">by</span> job <span class="keyword">from</span> people
+<span class="comment"># (&quot;Developer&quot;,&quot;Sales&quot;,&quot;Accounting&quot;)</span></pre><p><code>extract</code> gives you access to a variety of useful operations for tables, dictionaries, or even lists:</p><pre class="lil"><span class="keyword">extract</span> value <span class="keyword">orderby</span> value <span class="keyword">asc</span> <span class="keyword">from</span> jobs              <span class="comment"># sort a list</span>
+<span class="comment"># (&quot;Accounting&quot;,&quot;Developer&quot;,&quot;Sales&quot;)</span>
+
+<span class="keyword">extract</span> index <span class="keyword">orderby</span> value <span class="keyword">asc</span> <span class="keyword">from</span> jobs              <span class="comment"># grade a list</span>
+<span class="comment"># (2,0,1)</span>
+
+<span class="keyword">extract</span> value <span class="keyword">orderby</span> index <span class="keyword">desc</span> <span class="keyword">from</span> jobs             <span class="comment"># reverse a list (see &apos;rev&apos;)</span>
+<span class="comment"># (&quot;Accounting&quot;,&quot;Sales&quot;,&quot;Developer&quot;)</span>
+
+<span class="keyword">extract</span> <span class="verb">list</span> index <span class="keyword">by</span> value <span class="keyword">from</span> <span class="string">&quot;ABBAAC&quot;</span>              <span class="comment"># group a list</span>
+<span class="comment"># ((0,3,4),(1,2),(5))</span>
+
+<span class="keyword">extract</span> <span class="verb">list</span> value <span class="keyword">by</span> <span class="verb">floor</span> index/3 <span class="keyword">from</span> <span class="string">&quot;ABCDEFGHI&quot;</span>   <span class="comment"># partition a list (see &apos;window&apos;)</span>
+<span class="comment"># ((&quot;A&quot;,&quot;B&quot;,&quot;C&quot;),(&quot;D&quot;,&quot;E&quot;,&quot;F&quot;),(&quot;G&quot;,&quot;H&quot;,&quot;I&quot;))</span>
+
+<span class="keyword">extract</span> <span class="verb">first</span> value <span class="keyword">by</span> value <span class="keyword">from</span> <span class="string">&quot;ABBAAC&quot;</span>             <span class="comment"># unique items in a list (see &apos;distinct&apos;)</span>
+<span class="comment"># (&quot;A&quot;,&quot;B&quot;,&quot;C&quot;)</span></pre><p>If names are specified, all results are collected into a dictionary:</p><pre class="lil"><span class="keyword">extract</span> a:<span class="verb">first</span> age b:<span class="verb">last</span> age <span class="keyword">orderby</span> age <span class="keyword">asc</span> <span class="keyword">from</span> people
+<span class="comment"># {&quot;a&quot;:(25),&quot;b&quot;:(43)}</span></pre><p>If no columns are specified, the result will be the first column of the table:</p><pre class="lil"><span class="keyword">extract</span> <span class="keyword">orderby</span> value <span class="keyword">asc</span> <span class="keyword">from</span> <span class="string">&quot;BEDAC&quot;</span>
+<span class="comment"># (&quot;A&quot;,&quot;B&quot;,&quot;C&quot;,&quot;D&quot;,&quot;E&quot;)</span></pre><hr/><p>The <code>insert</code> statement adds new rows to a table. It is followed by a sequence of one or more column names terminated by the <code>with</code> keyword, and then a series of expressions supplying the values of each row. The insert statement concludes with <code>end</code>, when creating a new table from scratch, or <code>into</code> followed by an expression evaluating to a &quot;source&quot; table when appending to an existing table.</p><pre class="lil"><span class="keyword">insert</span> name job age <span class="keyword">with</span> <span class="string">&quot;John&quot;</span> <span class="string">&quot;Writer&quot;</span> 32 <span class="keyword">end</span>
+<span class="comment"># +--------+----------+-----+</span>
+<span class="comment"># | name   | job      | age |</span>
+<span class="comment"># +--------+----------+-----+</span>
+<span class="comment"># | &quot;John&quot; | &quot;Writer&quot; | 32  |</span>
+<span class="comment"># +--------+----------+-----+</span>
+
+<span class="keyword">insert</span> name job age <span class="keyword">with</span> <span class="string">&quot;John&quot;</span> <span class="string">&quot;Writer&quot;</span> 32 <span class="keyword">into</span> people
+<span class="comment"># +----------+-----+--------------+</span>
+<span class="comment"># | name     | age | job          |</span>
+<span class="comment"># +----------+-----+--------------+</span>
+<span class="comment"># | &quot;Alice&quot;  | 25  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Sam&quot;    | 28  | &quot;Sales&quot;      |</span>
+<span class="comment"># | &quot;Thomas&quot; | 40  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Sara&quot;   | 34  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Walter&quot; | 43  | &quot;Accounting&quot; |</span>
+<span class="comment"># | &quot;John&quot;   | 32  | &quot;Writer&quot;     |</span>
+<span class="comment"># +----------+-----+--------------+</span></pre><p>As a special case, if the value to insert into is a number, treat it as an empty table; <code>insert ... into 0</code> is equivalent to <code>insert ... end</code>.</p><hr/><p>Lil also offers two basic joining operations: <code>join</code> (natural join), and <code>cross</code> (cartesian/cross join):</p><pre class="lil">jobs:<span class="keyword">insert</span> job salary <span class="keyword">with</span>
+ <span class="string">&quot;Sales&quot;</span>      85000
+ <span class="string">&quot;Developer&quot;</span>  75000
+ <span class="string">&quot;Accounting&quot;</span> 60000
+ <span class="string">&quot;Facilities&quot;</span> 50000
+<span class="keyword">end</span>
+<span class="comment"># +--------------+--------+</span>
+<span class="comment"># | job          | salary |</span>
+<span class="comment"># +--------------+--------+</span>
+<span class="comment"># | &quot;Sales&quot;      | 85000  |</span>
+<span class="comment"># | &quot;Developer&quot;  | 75000  |</span>
+<span class="comment"># | &quot;Accounting&quot; | 60000  |</span>
+<span class="comment"># | &quot;Facilities&quot; | 50000  |</span>
+<span class="comment"># +--------------+--------+</span>
+
+people <span class="verb">join</span> jobs
+<span class="comment"># +----------+-----+--------------+--------+</span>
+<span class="comment"># | name     | age | job          | salary |</span>
+<span class="comment"># +----------+-----+--------------+--------+</span>
+<span class="comment"># | &quot;Alice&quot;  | 25  | &quot;Developer&quot;  | 75000  |</span>
+<span class="comment"># | &quot;Sam&quot;    | 28  | &quot;Sales&quot;      | 85000  |</span>
+<span class="comment"># | &quot;Thomas&quot; | 40  | &quot;Developer&quot;  | 75000  |</span>
+<span class="comment"># | &quot;Sara&quot;   | 34  | &quot;Developer&quot;  | 75000  |</span>
+<span class="comment"># | &quot;Walter&quot; | 43  | &quot;Accounting&quot; | 60000  |</span>
+<span class="comment"># +----------+-----+--------------+--------+</span>
+
+guests:<span class="keyword">insert</span> name <span class="keyword">with</span> <span class="string">&quot;Alice&quot;</span> <span class="string">&quot;Joan&quot;</span> <span class="string">&quot;Oscar&quot;</span> <span class="string">&quot;Thomas&quot;</span> <span class="keyword">end</span>
+<span class="comment"># +----------+</span>
+<span class="comment"># | name     |</span>
+<span class="comment"># +----------+</span>
+<span class="comment"># | &quot;Alice&quot;  |</span>
+<span class="comment"># | &quot;Joan&quot;   |</span>
+<span class="comment"># | &quot;Oscar&quot;  |</span>
+<span class="comment"># | &quot;Thomas&quot; |</span>
+<span class="comment"># +----------+</span>
+
+<span class="keyword">select</span> a:name b:name_ <span class="keyword">where</span> name &lt; name_ <span class="keyword">from</span> guests <span class="verb">cross</span> guests
+<span class="comment"># +---------+----------+</span>
+<span class="comment"># | a       | b        |</span>
+<span class="comment"># +---------+----------+</span>
+<span class="comment"># | &quot;Alice&quot; | &quot;Joan&quot;   |</span>
+<span class="comment"># | &quot;Alice&quot; | &quot;Oscar&quot;  |</span>
+<span class="comment"># | &quot;Joan&quot;  | &quot;Oscar&quot;  |</span>
+<span class="comment"># | &quot;Alice&quot; | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Joan&quot;  | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Oscar&quot; | &quot;Thomas&quot; |</span>
+<span class="comment"># +---------+----------+</span></pre><p>For a row-wise join- concatenating tables with the same columns- you can use <code>,</code>. You can likewise <code>take</code> or <code>drop</code> rows or columns from a table. If the left argument to <code>take</code> is a list of numbers, it picks out those rows very much like a generalization of <code>select</code>:</p><pre class="lil"><span class="string">&quot;name&quot;</span> <span class="verb">take</span> people
+<span class="comment"># +----------+</span>
+<span class="comment"># | name     |</span>
+<span class="comment"># +----------+</span>
+<span class="comment"># | &quot;Alice&quot;  |</span>
+<span class="comment"># | &quot;Sam&quot;    |</span>
+<span class="comment"># | &quot;Thomas&quot; |</span>
+<span class="comment"># | &quot;Sara&quot;   |</span>
+<span class="comment"># | &quot;Walter&quot; |</span>
+<span class="comment"># +----------+</span>
+
+(<span class="string">&quot;age&quot;</span>,<span class="string">&quot;job&quot;</span>) <span class="verb">take</span> people
+<span class="comment"># +-----+--------------+</span>
+<span class="comment"># | age | job          |</span>
+<span class="comment"># +-----+--------------+</span>
+<span class="comment"># | 25  | &quot;Developer&quot;  |</span>
+<span class="comment"># | 28  | &quot;Sales&quot;      |</span>
+<span class="comment"># | 40  | &quot;Developer&quot;  |</span>
+<span class="comment"># | 34  | &quot;Developer&quot;  |</span>
+<span class="comment"># | 43  | &quot;Accounting&quot; |</span>
+<span class="comment"># +-----+--------------+</span>
+
+3 <span class="verb">drop</span> people
+<span class="comment"># +----------+-----+--------------+</span>
+<span class="comment"># | name     | age | job          |</span>
+<span class="comment"># +----------+-----+--------------+</span>
+<span class="comment"># | &quot;Sara&quot;   | 34  | &quot;Developer&quot;  |</span>
+<span class="comment"># | &quot;Walter&quot; | 43  | &quot;Accounting&quot; |</span>
+<span class="comment"># +----------+-----+--------------+</span>
+
+(0,2,3) <span class="verb">take</span> people
+<span class="comment"># +----------+-----+-------------+</span>
+<span class="comment"># | name     | age | job         |</span>
+<span class="comment"># +----------+-----+-------------+</span>
+<span class="comment"># | &quot;Alice&quot;  | 25  | &quot;Developer&quot; |</span>
+<span class="comment"># | &quot;Thomas&quot; | 40  | &quot;Developer&quot; |</span>
+<span class="comment"># | &quot;Sara&quot;   | 34  | &quot;Developer&quot; |</span>
+<span class="comment"># +----------+-----+-------------+</span></pre><p>The <code>flip</code> of a table transposes its data, promoting the first column (or, if it exists, a column named <code>key</code>) from the original table to column keys for the result:</p><pre class="lil">expenses:<span class="keyword">insert</span> kind jan feb <span class="keyword">with</span>
+ <span class="string">&quot;tax&quot;</span>   11 55
+ <span class="string">&quot;gas&quot;</span>   22 66
+ <span class="string">&quot;power&quot;</span> 33 77
+ <span class="string">&quot;food&quot;</span>  44 88
+<span class="keyword">end</span>
+<span class="comment"># +---------+-----+-----+</span>
+<span class="comment"># | kind    | jan | feb |</span>
+<span class="comment"># +---------+-----+-----+</span>
+<span class="comment"># | &quot;tax&quot;   | 11  | 55  |</span>
+<span class="comment"># | &quot;gas&quot;   | 22  | 66  |</span>
+<span class="comment"># | &quot;power&quot; | 33  | 77  |</span>
+<span class="comment"># | &quot;food&quot;  | 44  | 88  |</span>
+<span class="comment"># +---------+-----+-----+</span>
+
+<span class="verb">flip</span> expenses
+<span class="comment"># +-------+-----+-----+-------+------+</span>
+<span class="comment"># | key   | tax | gas | power | food |</span>
+<span class="comment"># +-------+-----+-----+-------+------+</span>
+<span class="comment"># | &quot;jan&quot; | 11  | 22  | 33    | 44   |</span>
+<span class="comment"># | &quot;feb&quot; | 55  | 66  | 77    | 88   |</span>
+<span class="comment"># +-------+-----+-----+-------+------+</span></pre><p>The <code>key</code> column makes the <code>flip</code> of a table a reversible operation. If you don&apos;t need the original keys, you can discard them with <code>drop</code>:</p><pre class="lil"><span class="string">&quot;key&quot;</span> <span class="verb">drop</span> <span class="verb">flip</span> expenses
+<span class="comment"># +-----+-----+-------+------+</span>
+<span class="comment"># | tax | gas | power | food |</span>
+<span class="comment"># +-----+-----+-------+------+</span>
+<span class="comment"># | 11  | 22  | 33    | 44   |</span>
+<span class="comment"># | 55  | 66  | 77    | 88   |</span>
+<span class="comment"># +-----+-----+-------+------+</span></pre><hr/><p>In some situations you may wish to construct or query tables containing columns which have names that are reserved keywords (like <code>count</code> or <code>range</code>) or are not valid Lil identifiers (like <code>a name with spaces</code>). To define such a column, enclose the name in double-quotes:</p><pre class="lil">denormal: <span class="keyword">select</span> <span class="string">&quot;with </span><span class="escape">\&quot;</span><span class="string">escapes&quot;</span>:index <span class="string">&quot;count&quot;</span>:value <span class="keyword">from</span> <span class="string">&quot;ABC&quot;</span>
+<span class="comment"># +---------------+-------+</span>
+<span class="comment"># | with &quot;escapes | count |</span>
+<span class="comment"># +---------------+-------+</span>
+<span class="comment"># | 0             | &quot;A&quot;   |</span>
+<span class="comment"># | 1             | &quot;B&quot;   |</span>
+<span class="comment"># | 2             | &quot;C&quot;   |</span>
+<span class="comment"># +---------------+-------+</span>
+
+<span class="keyword">insert</span> <span class="string">&quot;pet name&quot;</span> <span class="string">&quot;pet species&quot;</span> <span class="keyword">with</span>
+ <span class="string">&quot;Galena&quot;</span>  <span class="string">&quot;Chicken&quot;</span>
+ <span class="string">&quot;Pippi&quot;</span>   <span class="string">&quot;Chicken&quot;</span>
+ <span class="string">&quot;Chester&quot;</span> <span class="string">&quot;Toad&quot;</span>
+<span class="keyword">end</span>
+<span class="comment"># +-----------+-------------+</span>
+<span class="comment"># | pet name  | pet species |</span>
+<span class="comment"># +-----------+-------------+</span>
+<span class="comment"># | &quot;Galena&quot;  | &quot;Chicken&quot;   |</span>
+<span class="comment"># | &quot;Pippi&quot;   | &quot;Chicken&quot;   |</span>
+<span class="comment"># | &quot;Chester&quot; | &quot;Toad&quot;      |</span>
+<span class="comment"># +-----------+-------------+</span></pre><p>To <em>reference</em> these columns in a query, every column expression has the variable <code>column</code> bound to the entire table (or subtable, when grouping) within column expressions. As usual, you can access specific columns by indexing this table with a string:</p><pre class="lil"><span class="keyword">select</span> <span class="keyword">where</span> <span class="call">column</span>[<span class="string">&quot;with </span><span class="escape">\&quot;</span><span class="string">escapes&quot;</span>]&gt;0 <span class="keyword">from</span> denormal
+<span class="comment"># +---------------+-------+</span>
+<span class="comment"># | with &quot;escapes | count |</span>
+<span class="comment"># +---------------+-------+</span>
+<span class="comment"># | 1             | &quot;B&quot;   |</span>
+<span class="comment"># | 2             | &quot;C&quot;   |</span>
+<span class="comment"># +---------------+-------+</span>
+
+<span class="verb">first</span> <span class="keyword">extract</span> column <span class="keyword">from</span> denormal
+<span class="comment"># +---------------+-------+-------+--------+-------+</span>
+<span class="comment"># | with &quot;escapes | count | index | gindex | group |</span>
+<span class="comment"># +---------------+-------+-------+--------+-------+</span>
+<span class="comment"># | 0             | &quot;A&quot;   | 0     | 0      | 0     |</span>
+<span class="comment"># | 1             | &quot;B&quot;   | 1     | 1      | 0     |</span>
+<span class="comment"># | 2             | &quot;C&quot;   | 2     | 2      | 0     |</span>
+<span class="comment"># +---------------+-------+-------+--------+-------+</span></pre><p>Extracting <code>column</code> may occasionally be useful for debugging complex queries!</p><hr/><p>In general, use <code>select</code> for narrowing down or summarizing tables, <code>update</code> for making changes to a table while preserving or extending its existing structure, <code>extract</code> for pulling data out of a table for use elsewhere, and <code>insert</code> to make new tables or append to existing ones.</p><p>It may also be helpful to think in terms of how the shape of output tables relates to input tables for various table operations:</p><table><thead><tr><th> Query Statement </th><th> Output Rows </th><th> Output Columns  </th></tr></thead><tbody><tr><td> <code>select</code>        </td><td> &lt;= input    </td><td> any number      </td></tr><tr><td> <code>update</code>        </td><td>  = input    </td><td> &gt;= input        </td></tr><tr><td> <code>insert</code>        </td><td> &gt;= input    </td><td> =  input        </td></tr><tr><td> <code>extract</code>       </td><td> &lt;= input    </td><td> n/a             </td></tr><tr><td> <code>join</code>          </td><td> &lt;= x * y    </td><td> &lt; x + y         </td></tr><tr><td> <code>cross</code>         </td><td>  = x * y    </td><td> = x + y         </td></tr><tr><td> <code>flip</code>          </td><td> x columns   </td><td> x rows          </td></tr></tbody></table><h2 id="liltheformattinglanguage">Lil, the Formatting Language</h2><p>The <code>parse</code> and <code>format</code> primitives are used for breaking strings apart into Lil values, and formatting Lil values into a customizable string representation, respectively. Both take as their left argument a <em>format string</em> with a concise notation for controlling these processes. In many cases, these format strings are symmetrical: the <code>parse</code> of the <code>format</code> under the same Format string will be an identity operation, and vice versa:</p><pre class="lil">f: <span class="string">&quot;0x%04h&quot;</span>       <span class="comment"># a four-digit zero-padded lowercase hexadecimal number with an &apos;0x&apos; prefix</span>
+f <span class="verb">format</span> 123      <span class="comment"># &quot;0x007b&quot;</span>
+f <span class="verb">parse</span> <span class="string">&quot;0x007b&quot;</span>  <span class="comment"># 123</span></pre><p>Format strings consist of a sequence of <em>patterns</em> and <em>literals</em>. Patterns always begin with a <code>%</code> character, may contain several optional <em>flags</em>, and end in an alphabetic character. Pattern <em>flags</em> configure the details of how each pattern behaves, and may appear in the structure <code>%[name]*-0N.DX</code>, where <code>N</code> and <code>D</code> may be 1 or more digits 0-9, and <code>X</code> is a pattern type. All flags are optional. If present, their meanings are as follows:</p><ul><li><code>name</code> may contain any number of non-<code>]</code> characters. If any pattern in a format string has an explicit name, any other patterns without an explicit name are assigned a default name corresponding to their index, starting from <code>0</code>.</li><li><code>*</code> this pattern will be validated, but will not produce output values. When formatting, instead of consuming an input value, these patterns will use nil.</li><li><code>-</code> specifies left-justification for <code>N</code>, as decribed below. The default is right-justification. The <code>%r</code>/<code>%o</code> patterns use <code>-</code> to invert the set of valid characters.</li><li><code>0</code> specifies padding with <code>0</code> for <code>N</code>, as described below. The default is padding with spaces.</li><li><code>N</code> indicates that the value will be padded to at least <code>N</code> characters, using the justification and padding character selected with <code>-</code> and <code>0</code>.</li><li><code>.D</code> for <code>%f</code>/<code>%c</code>, the value should be formatted with exactly <code>D</code> decimal places. The <code>%r</code>/<code>%o</code> patterns use <code>D</code> to indicate a number of valid characters. For any other type, the formatted string will be truncated at <code>D</code> characters, respecting justification.</li></ul><p>Pattern types are as follows:</p><table><thead><tr><th> Type </th><th> Parsed                                                         </th><th> Formatted                                            </th></tr></thead><tbody><tr><td> <code>%</code>  </td><td> literal <code>%</code> character. <code>*</code> is implied.                         </td><td> <code>%</code>                                                  </td></tr><tr><td> <code>n</code>  </td><td> number of chars that have been read.                           </td><td> nothing.                                             </td></tr><tr><td> <code>m</code>  </td><td> matched? value is <code>1</code> iff the format has matched so far.       </td><td> nothing.                                             </td></tr><tr><td> <code>z</code>  </td><td> value is <code>1</code> iff the format matches and read the whole input.  </td><td> nothing.                                             </td></tr><tr><td> <code>s</code>  </td><td> string. read N chars or until next literal.                    </td><td> any string, up to <code>D</code> chars.                         </td></tr><tr><td> <code>u</code>  </td><td> uppercase string. just like <code>s</code>, but converts to uppercase.    </td><td> any string, up to <code>D</code> chars, converted to uppercase. </td></tr><tr><td> <code>l</code>  </td><td> lowercase string. just like <code>s</code>, but converts to lowercase.    </td><td> any string, up to <code>D</code> chars, converted to lowercase. </td></tr><tr><td> <code>r</code>  </td><td> repeat. 0 or more (or <code>N</code>) characters within a valid set.      </td><td> any string, exactly <code>N</code> chars if specified.          </td></tr><tr><td> <code>o</code>  </td><td> optional. 0 or 1 (or <code>N</code>) characters within a valid set.       </td><td> any string, exactly <code>N</code> chars if specified.          </td></tr><tr><td> <code>a</code>  </td><td> ASCII. reads like <code>s</code>; value is list of DeckRoman ordinals.    </td><td> list of DeckRoman ordinals converted to a string.    </td></tr><tr><td> <code>b</code>  </td><td> reads like <code>s</code>; value is <code>1</code> iff first char is in <code>tTyYx1</code>.    </td><td> any value to <code>true</code> or <code>false</code> based on truthiness.  </td></tr><tr><td> <code>f</code>  </td><td> Lil float. allows any number of decimals.                      </td><td> show <code>D</code> decimal places or however many are needed.  </td></tr><tr><td> <code>c</code>  </td><td> currency. parses values like <code>-$1.23</code> to Lil floats.           </td><td> show <code>D</code> or 2 decimal places, like <code>-$1.23</code>.         </td></tr><tr><td> <code>C</code>  </td><td> plain currency. parses values like <code>-1.23</code> to Lil floats.      </td><td> show <code>D</code> or 2 decimal places, like <code>-1.23</code>.          </td></tr><tr><td> <code>i</code>  </td><td> signed integer.                                                </td><td> signed integer.                                      </td></tr><tr><td> <code>h</code>  </td><td> hexadecimal integer. parses lower- or uppercase.               </td><td> format int as hexadecimal in lowercase.              </td></tr><tr><td> <code>H</code>  </td><td> hexadecimal integer. parses lower- or uppercase.               </td><td> format int as hexadecimal in uppercase.              </td></tr><tr><td> <code>j</code>  </td><td> a <a href="https://www.json.org">JSON</a> value.                          </td><td> any value to a JSON string.                          </td></tr><tr><td> <code>J</code>  </td><td> a superset of JSON (LOVE) that supports any Lil value.         </td><td> any value to a LOVE string.                          </td></tr><tr><td> <code>q</code>  </td><td> quoted. a Lil string literal, like <code>&quot;foo\nbar&quot;</code>.               </td><td> any string to a Lil string literal.                  </td></tr><tr><td> <code>v</code>  </td><td> variable. a Lil variable name, like <code>ice_9</code>.                   </td><td> any string.                                          </td></tr><tr><td> <code>e</code>  </td><td> read ISO-8601 date-time into a unix epoch int.                 </td><td> format unix epoch int as ISO-8601 date-time.         </td></tr><tr><td> <code>p</code>  </td><td> read ISO-8601 date-time as a dictionary of time parts.         </td><td> format dict as ISO-8601.                             </td></tr></tbody></table><p>When parsing, each pattern will be matched against input in sequence, consuming some number of input characters and producing output values, and literals will be expected; if at any point a pattern or literal fails to match against input, parsing will cease, and any subsequent patterns in the format string will yield nil. Thus, a given format string will always yield a fixed number of results, no matter the input. In the case where there is <em>exactly one</em> value-yielding pattern in the format string, <code>parse</code> output will simply be that value instead of a list.</p><pre class="lil"><span class="string">&quot;%f %s %i&quot;</span> <span class="verb">parse</span> <span class="string">&quot;12 apples&quot;</span>                        <span class="comment"># (12,&quot;apples&quot;,nil)</span>
+<span class="string">&quot;%f %ss&quot;</span> <span class="verb">parse</span> <span class="string">&quot;12 apples&quot;</span>                          <span class="comment"># (12,&quot;apple&quot;)</span>
+(<span class="string">&quot;amount&quot;</span>,<span class="string">&quot;noun&quot;</span>) <span class="verb">dict</span> <span class="string">&quot;%f %ss&quot;</span> <span class="verb">parse</span> <span class="string">&quot;12 apples&quot;</span>   <span class="comment"># {&quot;amount&quot;:12,&quot;noun&quot;:&quot;apple&quot;}</span>
+<span class="string">&quot;[%s]&quot;</span> <span class="verb">parse</span> <span class="string">&quot;[something]&quot;</span>                          <span class="comment"># &quot;something&quot;</span></pre><p>The right argument to <code>parse</code> may be list of strings; in this case the output will be a list of <em>rows</em>, where each row contains the values from parsing one input string. The <code>flip</code> of this would give <em>columns</em> instead. Here&apos;s an example of parsing a table of fixed-width records:</p><pre class="lil">form: <span class="string">&quot;%6s%6c%2i&quot;</span>
+data: <span class="string">&quot;apple  $1.00 1</span><span class="escape">\n</span><span class="string">cherry $0.3515</span><span class="escape">\n</span><span class="string">banana $0.75 2&quot;</span>
+
+r: form <span class="verb">parse</span> <span class="string">&quot;</span><span class="escape">\n</span><span class="string">&quot;</span> <span class="verb">split</span> data
+<span class="comment">#((&quot;apple &quot;,1,1),(&quot;cherry&quot;,0.35,15),(&quot;banana&quot;,0.75,2))</span>
+
+<span class="verb">table</span> r
+<span class="comment">#+----------+------+----+</span>
+<span class="comment">#| c0       | c1   | c2 |</span>
+<span class="comment">#+----------+------+----+</span>
+<span class="comment">#| &quot;apple &quot; | 1    | 1  |</span>
+<span class="comment">#| &quot;cherry&quot; | 0.35 | 15 |</span>
+<span class="comment">#| &quot;banana&quot; | 0.75 | 2  |</span>
+<span class="comment">#+----------+------+----+</span>
+
+<span class="verb">flip</span> r
+<span class="comment">#((&quot;apple &quot;,&quot;cherry&quot;,&quot;banana&quot;),(1,0.35,0.75),(1,15,2))</span>
+
+t: <span class="verb">table</span> (<span class="string">&quot;name&quot;</span>,<span class="string">&quot;price&quot;</span>,<span class="string">&quot;amt&quot;</span>) <span class="verb">dict</span> <span class="verb">flip</span> r
+<span class="comment">#+----------+-------+-----+</span>
+<span class="comment">#| name     | price | amt |</span>
+<span class="comment">#+----------+-------+-----+</span>
+<span class="comment">#| &quot;apple &quot; | 1     | 1   |</span>
+<span class="comment">#| &quot;cherry&quot; | 0.35  | 15  |</span>
+<span class="comment">#| &quot;banana&quot; | 0.75  | 2   |</span>
+<span class="comment">#+----------+-------+-----+</span>
+
+(<span class="string">&quot;</span><span class="escape">\n</span><span class="string">&quot;</span>,form) <span class="verb">format</span> t              <span class="comment"># round-trip</span>
+<span class="comment">#&quot;apple  $1.00 1\ncherry $0.3515\nbanana $0.75 2&quot;</span></pre><p>When formatting, literals will be included in the output string and each pattern will control conversion of one value from the input list, with a few exceptions as explained below. Missing arguments will be interpreted as nil.</p><pre class="lil"><span class="string">&quot;%i,%a,%i&quot;</span> <span class="verb">format</span> 1,(<span class="verb">list</span> 65,66,67)  <span class="comment"># &quot;1,ABC,0&quot;</span></pre><p>The left argument to <code>format</code> may be a list of strings; in this case it is a series of alternating delimiters and format strings, with the last item always being a format string. Each format string is &quot;pushed&quot; one layer deeper into the right argument of <code>format</code>, and (if present), the delimiter will be used to <code>fuse</code> these intermediate strings, allowing a simple statement to recursively format a complex structure:</p><pre class="lil">                    ()  <span class="verb">format</span> 11,22                   <span class="comment"># (11,22)                # (identity)</span>
+                <span class="string">&quot;%03i&quot;</span>  <span class="verb">format</span> 11,22                   <span class="comment"># &quot;011&quot;                  # format the first item and discard unused(!)</span>
+          (<span class="verb">list</span> <span class="string">&quot;%03i&quot;</span>) <span class="verb">format</span> 11,22                   <span class="comment"># (&quot;011&quot;,&quot;022&quot;)          # format each</span>
+           (<span class="string">&quot;:&quot;</span>,<span class="string">&quot;%03i&quot;</span>) <span class="verb">format</span> 11,22                   <span class="comment"># &quot;011:022&quot;              # fuse (format each)</span>
+    (<span class="string">&quot;&lt;%s&gt;&quot;</span>,<span class="string">&quot;:&quot;</span>,<span class="string">&quot;%03i&quot;</span>) <span class="verb">format</span> (<span class="verb">list</span> 11,22),(<span class="verb">list</span> 33)  <span class="comment"># (&quot;&lt;011:022&gt;&quot;,&quot;&lt;033&gt;&quot;)  # format each (fuse (format each))</span>
+(<span class="string">&quot;@&quot;</span>,<span class="string">&quot;&lt;%s&gt;&quot;</span>,<span class="string">&quot;:&quot;</span>,<span class="string">&quot;%03i&quot;</span>) <span class="verb">format</span> (<span class="verb">list</span> 11,22),(<span class="verb">list</span> 33)  <span class="comment"># &quot;&lt;011:022&gt;@&lt;033&gt;&quot;      # fuse (format each (fuse (format each)))</span></pre><p>Recursive formats will &quot;explode&quot; tables into lists of row-lists:</p><pre class="lil">t: <span class="keyword">insert</span> alpha beta <span class="keyword">with</span> <span class="string">&quot;one&quot;</span> 11 <span class="string">&quot;two&quot;</span> 22 <span class="keyword">end</span>
+<span class="comment">#+-------+------+</span>
+<span class="comment">#| alpha | beta |</span>
+<span class="comment">#+-------+------+</span>
+<span class="comment">#| &quot;one&quot; | 11   |</span>
+<span class="comment">#| &quot;two&quot; | 22   |</span>
+<span class="comment">#+-------+------+</span>
+
+(<span class="verb">list</span> <span class="string">&quot;%u - %i&quot;</span>) <span class="verb">format</span> t
+<span class="comment">#(&quot;ONE - 11&quot;,&quot;TWO - 22&quot;)</span></pre><p>If <code>N</code> is specified, the <code>%s</code>,<code>%a</code> and <code>%b</code> patterns will read up to <code>N</code> characters of input when parsing. Otherwise, the next character in the format string will be interpreted as a delimiter, and input characters will be read until that delimiter is encountered. (Note that if <code>%s</code>/<code>%a</code>/<code>%b</code> is immediately followed by a pattern, the delimiter will be <code>%</code>!) If <code>%s</code> appears at the end of the format string, it will simply read the remainder of the input string.</p><p>The <code>%p</code> pattern operates on a dictionary with numeric fields for <code>year</code>, <code>month</code>, <code>day</code>, <code>hour</code>, <code>minute</code>, <code>second</code>:</p><pre class="lil"><span class="string">&quot;%p&quot;</span> <span class="verb">parse</span>  <span class="string">&quot;2021-02-03T04:05:58Z&quot;</span>  <span class="comment"># {&quot;year&quot;:2021,&quot;month&quot;:2,&quot;day&quot;:3,&quot;hour&quot;:4,&quot;minute&quot;:5,&quot;second&quot;:58}</span>
+<span class="string">&quot;%p&quot;</span> <span class="verb">format</span> ().year:1984            <span class="comment"># &quot;1984-00-00T00:00:00Z&quot;</span></pre><p>The <code>%n</code> pattern can be used for progressive parsing. It also offers a way of finding the first index of a given character in a string:</p><pre class="lil">data: <span class="string">&quot;one,two,three&quot;</span>
+<span class="string">&quot;%s,%n&quot;</span> <span class="verb">parse</span> data         <span class="comment"># (&quot;one&quot;,4)</span>
+<span class="string">&quot;%s,%n&quot;</span> <span class="verb">parse</span> 4 <span class="verb">drop</span> data  <span class="comment"># (&quot;two&quot;,4)</span>
+
+<span class="string">&quot;%*sA%n&quot;</span> <span class="verb">parse</span> <span class="string">&quot;BBCABA&quot;</span>    <span class="comment"># the index of the first &apos;A&apos; is 4</span></pre><p>The <code>%m</code> and <code>%z</code> patterns can be used to identify the success or failure of an entire pattern.</p><pre class="lil"><span class="string">&quot;%i%m&quot;</span> <span class="verb">parse</span> <span class="string">&quot;23&quot;</span>                      <span class="comment"># (23,1)  # successful parse</span>
+<span class="string">&quot;%i%m&quot;</span> <span class="verb">parse</span> <span class="string">&quot;0&quot;</span>                       <span class="comment"># (0,1)   # successful parse of 0</span>
+<span class="string">&quot;%i%m&quot;</span> <span class="verb">parse</span> <span class="string">&quot;orange&quot;</span>                  <span class="comment"># (nil,0) # mismatch</span></pre><p>The <code>%r</code> pattern is followed by one or more &quot;valid&quot; characters, the count given by <code>D</code> (or 1 by default). This pattern matches and collects input if and only if the input characters are within this set of valid characters. The <code>-</code> flag inverts this behavior, such that the pattern matches and collects only characters which are <em>not</em> in the valid set. If <code>N</code> is specified, exactly N characters must be matched; otherwise <code>%r</code> will accept zero or more valid characters. The <code>%o</code> pattern is exactly like <code>%r</code>, but if <code>N</code> is unspecified it will accept zero or <em>one</em> valid characters:</p><pre class="lil"><span class="string">&quot;%.2r01&quot;</span>     <span class="verb">parse</span> <span class="string">&quot;01110201&quot;</span>     <span class="comment"># &quot;01110&quot;          # grab any leading number of binary digits</span>
+<span class="string">&quot;%*.2r01%z&quot;</span>  <span class="verb">parse</span> <span class="string">&quot;010&quot;</span>,<span class="string">&quot;012&quot;</span>    <span class="comment"># (1,0)            # string consists only of binary digits?</span>
+<span class="string">&quot;%r-%i&quot;</span>      <span class="verb">parse</span> <span class="string">&quot;----45&quot;</span>       <span class="comment"># (&quot;----&quot;,45)      # grab any prefix of minus signs</span>
+<span class="string">&quot;%o-&quot;</span>        <span class="verb">parse</span> <span class="string">&quot;A&quot;</span>,<span class="string">&quot;-A&quot;</span>,<span class="string">&quot;--A&quot;</span> <span class="comment"># (&quot;&quot;,&quot;-&quot;,&quot;-&quot;)     # grab at most one minus sign</span>
+<span class="string">&quot;%*o-%i&quot;</span>     <span class="verb">parse</span> <span class="string">&quot;-45&quot;</span>          <span class="comment"># 45               # discard any sign, and read an unsigned int</span>
+<span class="string">&quot;#%-r</span><span class="escape">\n\n</span><span class="string">%s&quot;</span> <span class="verb">parse</span> <span class="string">&quot;# comment</span><span class="escape">\n</span><span class="string">A&quot;</span> <span class="comment"># (&quot; comment&quot;,&quot;A&quot;) # read a Lil-style line comment until a newline</span></pre><p>The <code>%q</code> and <code>%v</code> patterns are useful for manipulating Lil source code, parsing/matching and formatting Lil string literals and Lil variable names, respectively:</p><pre class="lil"><span class="string">&quot;%v[%q]%m&quot;</span> <span class="verb">parse</span> <span class="string">&quot;func[</span><span class="escape">\&quot;</span><span class="string">foo</span><span class="escape">\&quot;</span><span class="string">]&quot;</span>    <span class="comment"># (&quot;func&quot;,&quot;foo&quot;,1)</span>
+<span class="string">&quot;%q&quot;</span> <span class="verb">format</span> <span class="string">&quot;a string&quot;</span>              <span class="comment"># &quot;\&quot;a string\&quot;&quot;</span></pre><p>The <code>%j</code> pattern can be used to format or parse data as JSON. When formatting JSON, Lil dictionary keys will be cast to strings, tables will be cast to their rows (as by <code>rows</code>), and anything other than a number, string, list, or dictionary will become a JSON <code>null</code>:</p><pre class="lil"><span class="string">&quot;%j&quot;</span> <span class="verb">format</span> (11,22) <span class="verb">dict</span> (33,44)    <span class="comment"># &quot;{\&quot;11\&quot;:33,\&quot;22\&quot;:44}&quot;</span>
+<span class="string">&quot;%j&quot;</span> <span class="verb">format</span> <span class="verb">list</span> 11,22              <span class="comment"># &quot;[11,22]&quot;</span>
+<span class="string">&quot;%j&quot;</span> <span class="verb">format</span> <span class="verb">table</span> 11,22             <span class="comment"># &quot;[{\&quot;value\&quot;:11},{\&quot;value\&quot;:22}]&quot;</span>
+<span class="string">&quot;%j&quot;</span> <span class="verb">format</span> <span class="keyword">on</span> <span class="funcname">x</span> <span class="keyword">do</span> 2+x <span class="keyword">end</span>         <span class="comment"># &quot;null&quot;</span></pre><p>When parsing JSON, the value <code>true</code> will become the number <code>1</code>, <code>false</code> will become the number <code>0</code>, and <code>null</code> will become nil. This JSON parser is highly tolerant and will among other things accept non-string JSON values as dictionary keys, single-quoted strings, missing <code>,</code> and <code>:</code> delimiters, and some missing trailing delimiters. <a href="https://en.wikipedia.org/wiki/Robustness_principle">Postel&apos;s Law</a>, baby!</p><pre class="lil"><span class="string">&quot;%j&quot;</span> <span class="verb">parse</span> <span class="string">&quot;[true,false,null,1]&quot;</span>   <span class="comment"># (1,0,nil,1)</span>
+<span class="string">&quot;%j&quot;</span> <span class="verb">parse</span> <span class="string">&quot;{11:22,33:44&quot;</span>          <span class="comment"># {11:22,33:44}</span>
+<span class="string">&quot;%j&quot;</span> <span class="verb">parse</span> <span class="string">&quot;{&apos;foo&apos;:22}&quot;</span>            <span class="comment"># {&quot;foo&quot;:22}</span></pre><p>The <code>%J</code> pattern handles a <em>superset</em> of JSON called Lil Object-Value Encoding (LOVE) which can represent all of Lil&apos;s basic datatypes and certain Interface types losslessly. Beyond the behavior of <code>%j</code>, <code>%J</code> supports dictionaries with keys of any Lil type, represents tables in <code>&lt;&gt;</code> (otherwise like a string-keyed dictionary of columns), and recognizes &quot;Data Block&quot; encodings for <em>Images</em>, <em>Sounds</em>, and <em>Arrays</em>, as described in <em>The Decker File Format</em>:</p><pre class="lil"><span class="string">&quot;%J&quot;</span> <span class="verb">format</span> ((<span class="verb">list</span> 11,22),(<span class="verb">list</span> 33,44)) <span class="verb">dict</span> <span class="string">&quot;one&quot;</span>,<span class="string">&quot;two&quot;</span> <span class="comment"># &quot;{[11,22]:\&quot;one\&quot;,[33,44]:\&quot;two\&quot;}&quot;</span>
+<span class="string">&quot;%J&quot;</span> <span class="verb">format</span> <span class="keyword">insert</span> a b <span class="keyword">with</span> 11 22 33 44 <span class="keyword">end</span>              <span class="comment"># &quot;&lt;\&quot;a\&quot;:[11,33],\&quot;b\&quot;:[22,44]&gt;&quot;</span>
+<span class="string">&quot;%J&quot;</span> <span class="verb">format</span> <span class="call">image</span>[3,4]                                   <span class="comment"># &quot;%%IMG0AAMABAAAAAA=&quot;</span></pre><p>If any patterns specify names, the result of <code>parse</code> will be a dictionary, and <code>format</code> will likewise expect a dictionary as its right argument:</p><pre class="lil"><span class="string">&quot;%[one]i %[two]i&quot;</span> <span class="verb">parse</span> <span class="string">&quot;34 56&quot;</span>                     <span class="comment"># {&quot;one&quot;:34,&quot;two&quot;:56}</span>
+<span class="string">&quot;%[one]i %[two]i&quot;</span> <span class="verb">format</span> (<span class="string">&quot;one&quot;</span>,<span class="string">&quot;two&quot;</span>) <span class="verb">dict</span> 34,56   <span class="comment"># &quot;34 56&quot;</span></pre><hr/><p>The <code>like</code> operator offers another way of performing string matching, based on so-called <em>glob patterns</em>, which are a simplified subset of regular expressions. A Lil glob pattern is a string which may contain the special characters <code>.</code>, <code>*</code>, <code>#</code> or backticks. In a Lil glob pattern, a dot (<code>.</code>) matches any single character, an octothorpe (<code>#</code>) matches any single digit (0-9), a star (<code>*</code>) matches zero or more of any character, a backtick &quot;escapes&quot; a subsequent special character, treating it like a normal character, and any other character matches exactly itself. (You may find that SQL engines you&apos;re familiar with offer similar features with their own set of special characters.)</p><p>For example, we can use <code>.</code> and <code>#</code> to describe a &quot;mask&quot; of characters to accept within a broader pattern:</p><pre class="lil"><span class="string">&quot;Apple&quot;</span> <span class="verb">like</span> <span class="string">&quot;A..le&quot;</span>                       <span class="comment"># 1</span>
+<span class="string">&quot;(555)-867-5309&quot;</span> <span class="verb">like</span> <span class="string">&quot;(###)-###-####&quot;</span>     <span class="comment"># 1</span></pre><p>We can use backtick escapes when we need to match against a special character:</p><pre class="lil"><span class="string">&quot;2*3&quot;</span> <span class="verb">like</span> <span class="string">&quot;#`*#&quot;</span>                          <span class="comment"># 1</span></pre><p>And we can use <code>*</code> to perform prefix, infix, or postfix matches for fuzzy searching:</p><pre class="lil"><span class="string">&quot;The Best Orange&quot;</span> <span class="verb">like</span> <span class="string">&quot;The*&quot;</span>      <span class="comment"># prefix</span>
+<span class="string">&quot;The Best Orange&quot;</span> <span class="verb">like</span> <span class="string">&quot;*Best*&quot;</span>    <span class="comment"># infix</span>
+<span class="string">&quot;The Best Orange&quot;</span> <span class="verb">like</span> <span class="string">&quot;*Orange&quot;</span>   <span class="comment"># suffix</span></pre><p>If the left argument to <code>like</code> is a list of strings, it will produce a list of results indicating whether each string matched the pattern. This allows it to be used conveniently in queries:</p><pre class="lil">t:(<span class="string">&quot;widget&quot;</span>,<span class="string">&quot;plastic dingus&quot;</span>,<span class="string">&quot;whatsit&quot;</span>,<span class="string">&quot;extruded plastic dingus&quot;</span>,<span class="string">&quot;dingus&quot;</span>)
+
+t <span class="verb">like</span> <span class="string">&quot;*dingus&quot;</span>
+<span class="comment"># (0,1,0,1,1)</span>
+
+<span class="keyword">select</span> <span class="keyword">where</span> value <span class="verb">like</span> <span class="string">&quot;*dingus&quot;</span> <span class="keyword">from</span> t
+<span class="comment"># +---------------------------+</span>
+<span class="comment"># | value                     |</span>
+<span class="comment"># +---------------------------+</span>
+<span class="comment"># | &quot;plastic dingus&quot;          |</span>
+<span class="comment"># | &quot;extruded plastic dingus&quot; |</span>
+<span class="comment"># | &quot;dingus&quot;                  |</span>
+<span class="comment"># +---------------------------+</span></pre><p>If the right argument to <code>like</code> is a list of patterns, the result will match if <em>any</em> of the provided patterns match:</p><pre class="lil">t:(<span class="string">&quot;apple pie&quot;</span>,<span class="string">&quot;key lime pie&quot;</span>,<span class="string">&quot;banana cream pie&quot;</span>,<span class="string">&quot;apple computer&quot;</span>)
+
+t <span class="verb">like</span> (<span class="string">&quot;apple*&quot;</span>,<span class="string">&quot;banana*&quot;</span>)
+<span class="comment"># (1,0,1,1)</span>
+
+<span class="keyword">select</span> <span class="keyword">where</span> value <span class="verb">like</span> (<span class="string">&quot;apple*&quot;</span>,<span class="string">&quot;banana*&quot;</span>) <span class="keyword">from</span> t
+<span class="comment"># +--------------------+</span>
+<span class="comment"># | value              |</span>
+<span class="comment"># +--------------------+</span>
+<span class="comment"># | &quot;apple pie&quot;        |</span>
+<span class="comment"># | &quot;banana cream pie&quot; |</span>
+<span class="comment"># | &quot;apple computer&quot;   |</span>
+<span class="comment"># +--------------------+</span></pre><h2 id="lilthevectorlanguage">Lil, the Vector Language</h2><p>Lil has a number of features influenced by &quot;Vector-oriented&quot; languages like APL, J, K, and Q. The essence of vector-oriented languages is thinking about manipulating entire data structures <em>at once</em>, rather than manipulating their elements serially.</p><p>The most obvious vector-oriented feature in Lil is <em>conforming</em>, in which a number of primitive operators like <code>+</code> and <code>-</code> can be applied either to single numbers or entire lists. This functionality is essential to how Lil manipulates columns within queries.</p><p>Let&apos;s start with a unary operator. Applied to a list, <code>-</code> &quot;penetrates&quot; to each list element:</p><pre class="lil">-(5)                <span class="comment"># -5</span>
+-(10,-35)           <span class="comment"># (-10,35)</span></pre><p>With a binary operator, a non-list item will &quot;spread&quot; and be paired with each element in a list. Given two lists, corresponding element from each list are &quot;paired up&quot;:</p><pre class="lil">100+10              <span class="comment"># 110</span>
+100+(10,20)         <span class="comment"># (110,120)</span>
+(100,200)+10        <span class="comment"># (110,210)</span>
+(100,200)+(10,20)   <span class="comment"># (110,220)</span></pre><p>The same pattern is carried out recursively; you can operate on arbitrarily high-dimensional data this way. Sometimes you may still need an <code>each</code> or <code>flip</code> to get your operands to line up the way you want:</p><pre class="lil">2*(<span class="verb">list</span> 1,2,3),(<span class="verb">list</span> 3,4)
+<span class="comment"># ((2,4,6),(6,8))</span>
+
+2 <span class="verb">cross</span> 3
+<span class="comment"># ((0,0),(1,0),(0,1),(1,1),(0,2),(1,2))</span>
+
+<span class="keyword">each</span> x <span class="verb">in</span> 2 <span class="verb">cross</span> 3 (27,19)+x <span class="keyword">end</span>
+<span class="comment"># ((27,19),(28,19),(27,20),(28,20),(27,21),(28,21))</span>
+
+<span class="verb">flip</span>(27,19)+<span class="verb">flip</span> 2 <span class="verb">cross</span> 3
+<span class="comment"># ((27,19),(28,19),(27,20),(28,20),(27,21),(28,21))</span>
+
+(2 <span class="verb">cross</span> 3)+<span class="verb">list</span>(27,19)        <span class="comment"># (see below)</span>
+<span class="comment"># ((27,19),(28,19),(27,20),(28,20),(27,21),(28,21))</span></pre><p>Conforming is why Lil has two different equality operators: <code>=</code> (equals) conforms, and <code>~</code> (match) does not. Consider these cases:</p><pre class="lil">22=11,22,33          <span class="comment"># (0,1,0)</span>
+22~11,22,33          <span class="comment"># 0</span>
+
+(11,22,33)=11,22,33  <span class="comment"># (1,1,1)</span>
+(11,22,33)~11,22,33  <span class="comment"># 1</span>
+
+()=11,22             <span class="comment"># ()</span>
+()~11,22             <span class="comment"># 0</span></pre><p>In many situations, <code>=</code> and <code>~</code> are equivalent. Prefer <code>~</code> when you don&apos;t <em>need</em> conforming behavior; it signals your intent more clearly to a reader, since it is easy to tell without context that the result will be a single number.</p><p>If two lists do not have the same length, Lil will truncate or repeat the right argument (<code>y</code>) to correspond to the length of the left argument (<code>x</code>), as if by <code>(count x) take y</code>:</p><pre class="lil">(11,22,33,44)+(100,200)               <span class="comment"># (111,222,133,244)</span>
+(11,22,33,44)+(100,200,300,400,500)   <span class="comment"># (111,222,333,444)</span>
+(100,200)+(11,22,33,44)               <span class="comment"># (111,222)</span></pre><p>This behavior can be useful for finding relative relationships in a list, comparing it to a &quot;shifted&quot; copy of itself:</p><pre class="lil">v:1,2,2,5,3,6,7,7
+
+(1 <span class="verb">drop</span> v)=v                          <span class="comment"># (0,1,0,0,0,0,1)    # same as previous?</span>
+(1 <span class="verb">drop</span> v)&gt;v                          <span class="comment"># (1,0,1,0,1,1,0)    # strictly increasing?</span>
+(1 <span class="verb">drop</span> v)-v                          <span class="comment"># (1,0,3,-2,3,1,0)   # relative change</span></pre><p>If you&apos;re familiar with Q or K, you might recognize this pattern as similar to the applications of the <a href="https://code.kx.com/q/ref/maps/#each-prior">eachprior</a> adverb.</p><p>Another application is applying a &quot;mask&quot; pattern to an entire list:</p><pre class="lil">(11,22,33,44,55)*(0,1)                <span class="comment"># (0,22,0,44,0)      # mask off odd items</span>
+(11,22,33,44,55)*(1,0)                <span class="comment"># (11,0,33,0,55)     # mask off even items</span></pre><p>Yet another useful consequence of this behavior is that enlisting the right argument when conforming two lists can be used to compute a matrix giving the <em>cartesian product</em>: every combination of the elements of the left and right lists. Compare this with <code>cross</code>, which produces a flat list of pairings:</p><pre class="lil">(11,22,33) +      100,200             <span class="comment"># (111,222,133)</span>
+(11,22,33) + <span class="verb">list</span> 100,200             <span class="comment"># ((111,211),(122,222),(133,233))</span>
+      (100,200) <span class="verb">cross</span> 11,22,33        <span class="comment"># ((100,11),(200,11),(100,22),(200,22),(100,33),(200,33))</span>
+<span class="verb">sum</span> @ (100,200) <span class="verb">cross</span> 11,22,33        <span class="comment"># (111,211,122,222,133,233)</span></pre><p>You can also conform dictionaries. Lil takes the union of keys in the dictionaries and applies the operator between dictionary elements (or nil if the entry is missing). As when taking the union of dictionaries with <code>,</code>, conforming &quot;prefers&quot; the order of keys in the left argument:</p><pre class="lil">x:(<span class="string">&quot;White&quot;</span>,<span class="string">&quot;Brown&quot;</span>,<span class="string">&quot;Speckled&quot;</span>) <span class="verb">dict</span> 10,34,27
+y:(<span class="string">&quot;Brown&quot;</span>,<span class="string">&quot;White&quot;</span>,<span class="string">&quot;Blue&quot;</span>    ) <span class="verb">dict</span>  9,13,35
+
+x+y  <span class="comment"># {&quot;White&quot;:23,&quot;Brown&quot;:43,&quot;Speckled&quot;:27,&quot;Blue&quot;:35}</span>
+y+x  <span class="comment"># {&quot;Brown&quot;:43,&quot;White&quot;:23,&quot;Blue&quot;:35,&quot;Speckled&quot;:27}</span></pre><p>If you use a conforming operator between a dictionary and non-dictionary value, the non-dictionary value will be spread to every element of the dictionary and then conformed recursively as usual. Thus, if <em>either</em> argument is a dictionary, the result will be a dictionary:</p><pre class="lil">d: (<span class="string">&quot;Alpha&quot;</span>,<span class="string">&quot;Beta&quot;</span>) <span class="verb">dict</span> (<span class="verb">list</span> 5,7),(<span class="verb">list</span> 3)
+
+d+100      <span class="comment"># {&quot;Alpha&quot;:(105,107),&quot;Beta&quot;:103}</span>
+(10,20)*d  <span class="comment"># {&quot;Alpha&quot;:(50,140),&quot;Beta&quot;:(30,60)}</span></pre><p>Combining conforming operators with reducing operators like <code>sum</code> and <code>raze</code> offers many elegant and direct solutions to problems. Compare each of these approaches to counting how many times a value <code>needle</code> can be found in a list <code>haystack</code>:</p><pre class="lil">needle:   <span class="string">&quot;apple&quot;</span>
+haystack: (<span class="string">&quot;frog&quot;</span>,<span class="string">&quot;apple&quot;</span>,<span class="string">&quot;chicken&quot;</span>,<span class="string">&quot;toadstool&quot;</span>,<span class="string">&quot;apple&quot;</span>,<span class="string">&quot;rice&quot;</span>,<span class="string">&quot;fish&quot;</span>)
+
+c:0 <span class="keyword">each</span> x <span class="verb">in</span> haystack <span class="keyword">if</span> x~needle c:c+1 <span class="keyword">end</span> <span class="keyword">end</span> c     <span class="comment"># imperative</span>
+
+c:0 <span class="keyword">each</span> x <span class="verb">in</span> haystack c:c+x~needle <span class="keyword">end</span> c              <span class="comment"># imperative, without a conditional</span>
+
+<span class="verb">count</span> <span class="keyword">extract</span> value <span class="keyword">where</span> value=needle <span class="keyword">from</span> haystack   <span class="comment"># query</span>
+
+<span class="verb">count</span> needle <span class="verb">take</span> haystack                             <span class="comment"># functional (filter)</span>
+
+<span class="verb">sum</span> needle=haystack                                    <span class="comment"># vector-oriented (spread-conforming =)</span></pre><p>Transforming iterative code into parallel, vector-oriented algorithms makes Lil <em>much</em> faster and more efficient, and may result in simpler and clearer code. Consider the following two approaches for replacing values in an array that are less than 5 with the number &quot;99&quot;:</p><pre class="lil"><span class="keyword">each</span> v <span class="verb">in</span> x                <span class="comment"># iterative loop</span>
+ <span class="keyword">if</span> v&lt;5 99 <span class="keyword">else</span> v <span class="keyword">end</span>
+<span class="keyword">end</span>
+
+m:x&lt;5                      <span class="comment"># compute a &quot;mask&quot; of 0 or 1</span>
+(99*m) + x*!m              <span class="comment"># multiply and add to combine masked and unmasked values</span></pre><p>The <code>@</code> operator is another powerful tool. Given a data structure on the left and a list of indices on the right it picks the element at each index. This operation can be used to replicate, filter, or permute the elements of the source:</p><pre class="lil"><span class="string">&quot;ABC&quot;</span> @ 0,0,1,2,1,2,0
+<span class="comment"># (&quot;A&quot;,&quot;A&quot;,&quot;B&quot;,&quot;C&quot;,&quot;B&quot;,&quot;C&quot;,&quot;A&quot;)</span>
+
+(<span class="string">&quot;AB&quot;</span> <span class="verb">dict</span> 11,22) @ <span class="string">&quot;BAAB&quot;</span>
+<span class="comment"># (22,11,11,22)</span></pre><p>If the left argument is a function, it is applied to each element of the right argument, like a more concise <code>each</code> loop:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">triple</span> x <span class="keyword">do</span> x,x,x <span class="keyword">end</span>
+
+<span class="keyword">each</span> x <span class="verb">in</span> 11,22,33 <span class="call">triple</span>[x] <span class="keyword">end</span>
+<span class="comment"># ((11,11,11),(22,22,22),(33,33,33))</span>
+
+triple @ 11,22,33
+<span class="comment"># ((11,11,11),(22,22,22),(33,33,33))</span></pre><p>This also works if the &quot;left argument&quot; is a primitive unary operator, &quot;pushing&quot; the operator onto each element of a list or dictionary:</p><pre class="lil"><span class="verb">first</span> <span class="string">&quot;Cherry&quot;</span>,<span class="string">&quot;Olive&quot;</span>,<span class="string">&quot;Orange&quot;</span>,<span class="string">&quot;Lime&quot;</span>
+<span class="comment"># &quot;Cherry&quot;</span>
+
+<span class="verb">first</span> @ <span class="string">&quot;Cherry&quot;</span>,<span class="string">&quot;Olive&quot;</span>,<span class="string">&quot;Orange&quot;</span>,<span class="string">&quot;Lime&quot;</span>
+<span class="comment"># (&quot;C&quot;,&quot;O&quot;,&quot;O&quot;,&quot;L&quot;)</span>
+
+<span class="verb">count</span> (<span class="string">&quot;Alpha&quot;</span>,<span class="string">&quot;Beta&quot;</span>) <span class="verb">dict</span> (<span class="verb">list</span> 11,22,33),(<span class="verb">list</span> 44,55)
+<span class="comment"># 2</span>
+
+<span class="verb">count</span> @ (<span class="string">&quot;Alpha&quot;</span>,<span class="string">&quot;Beta&quot;</span>) <span class="verb">dict</span> (<span class="verb">list</span> 11,22,33),(<span class="verb">list</span> 44,55)
+<span class="comment"># {&quot;Alpha&quot;:3,&quot;Beta&quot;:2}</span></pre><p>You can use multiple <code>@</code>s when you wish to &quot;push&quot; down multiple levels of nested structure:</p><pre class="lil">a:<span class="string">&quot;%J&quot;</span> <span class="verb">parse</span> <span class="string">&quot;[[[1,2],[3,4]],[[5,6],[7,9,10]]&quot;</span>
+<span class="verb">count</span> a        <span class="comment"># 2</span>
+<span class="verb">count</span> @ a      <span class="comment"># (2,2)</span>
+<span class="verb">count</span> @ @ a    <span class="comment"># ((2,2),(2,3))</span>
+<span class="verb">count</span> @ @ @ a  <span class="comment"># (((1,1),(1,1)),((1,1),(1,1,1)))</span></pre><h2 id="lilthedeckerlanguage">Lil, the Decker Language</h2><p>Lil contains a number of language features and builtins specifically intended for interaction with the Decker environment.</p><p>The <code>send</code> statement is followed by the name of a function, and then a set of arguments in brackets, just as if the function were being called. Instead of calling the named function directly, <code>send</code> finds the <em>next closest</em> binding (or the most recently <em>shadowed</em> binding, if you like) for the name and calls <em>that</em> function. This is particularly useful for event handlers which need to &quot;bubble&quot; events up to a more general handler, like a card&apos;s <code>link</code> definition deferring to the deck&apos;s <code>link</code> definition.</p><p>The <code>send</code> statement can also be handy to <em>override</em> built-in functions like <code>go[]</code> with your own code, so that you have a chance to perform some work before, after, or instead of their default behavior. Defining these overrides in the deck&apos;s script will make them apply for events triggered from any card or widget:</p><pre class="lil"><span class="keyword">on</span> <span class="funcname">go</span> x <span class="keyword">do</span>
+ <span class="comment"># provide our own novel &apos;special name&apos;:</span>
+ <span class="keyword">if</span> x~<span class="string">&quot;Random&quot;</span>
+  x:<span class="call">random</span>[deck.cards]
+ <span class="keyword">end</span>
+
+ <span class="comment"># use &apos;send&apos; to call the original definition:</span>
+ <span class="keyword">send</span> <span class="call">go</span>[x]
+<span class="keyword">end</span></pre><p>An <em>interface</em> appears similar to a dictionary, but indexing or assignment through an interface may have side-effects, and the values in fields may change over time:</p><pre class="lil">sys                  <span class="comment"># &lt;system&gt;</span>
+<span class="string">&quot;%e&quot;</span> <span class="verb">format</span> sys.now  <span class="comment"># &quot;2021-11-12T02:00:59Z&quot;</span>
+<span class="string">&quot;%e&quot;</span> <span class="verb">format</span> sys.now  <span class="comment"># &quot;2021-11-12T02:01:07Z&quot;</span>
+
+time:sys             <span class="comment"># &lt;system&gt;</span>
+time.now             <span class="comment"># 1636682495</span></pre><p>Interfaces cannot be defined from Lil programs- they are furnished by a host application like Decker. Consult Decker&apos;s manual for a description of the interfaces you can use in your scripts. Many &quot;utility&quot; interfaces offer considerably more efficient ways of performing operations than with raw Lil alone:</p><ul><li>The <em>Array</em> interface provides mutable, sliceable data structures for manipulating and parsing binary data.</li><li>The <em>KeyStore</em> interface provides mutable dictionaries.</li><li>The <em>Image</em> interface provides mutable two-dimensional arrays and a variety of ways to manipulate them in bulk.</li><li>The <em>Bits</em> interface provides functions for performing bitwise arithmetic.</li><li>The <em>RText</em> interface provides functions for searching, altering, and otherwise manipulating plain strings and &quot;rich-text&quot; tables.</li></ul><p>It is not possible to enumerate the keys of an interface; they may have infinitely many keys, populated on the fly. Thus, the <code>in</code> operator will always return <code>0</code> when an interface is its right argument, and the <code>keys</code> operator will always return <code>()</code>.</p><p>Interfaces can be compared with <code>~</code> and <code>=</code> using <em>reference equality</em> and concatenated into lists using <code>,</code> like any other datatype:</p><pre class="lil">sys~sys              <span class="comment"># 1</span>
+sys=(sys,sys,123)    <span class="comment"># (1,1,0)</span></pre><p>All interfaces will accept the <code>&quot;type&quot;</code> index, which behaves like <code>typeof</code>. This is handy if you ever have a list, dictionary, or table containing interfaces:</p><pre class="lil">sys.type             <span class="comment"># &quot;system&quot;</span>
+(sys,sys,sys)..type  <span class="comment"># (&quot;system&quot;,&quot;system&quot;,&quot;system&quot;)</span></pre><p>Accessing an invalid index will return nil, and attempting to write to an invalid (or read-only) index will return the expression to the right, like any other indexed assignment:</p><pre class="lil">sys.bogus            <span class="comment"># nil</span>
+sys.bogus:123        <span class="comment"># 123</span></pre><h2 id="appendix1:unaryprimitives">Appendix 1: Unary Primitives</h2><p>The unary arithmetic primitives <code>-</code> (negation), <code>!</code> (logical not), <code>floor</code>, <code>ceil</code>, <code>cos</code>, <code>sin</code>, <code>tan</code>, <code>exp</code> (the exponential function), <code>ln</code> (natural log), and <code>sqrt</code> (square root) <em>conform</em>, and generalize to dictionaries, lists, and numbers.</p><p><code>trim</code> removes whitespace (spaces and newline characters) from the beginning and end of strings. It likewise <em>conforms</em> and will trim all the strings within lists or dictionaries.</p><p>The unary aggregation primitives <code>sum</code>, <code>prod</code>, <code>raze</code>, <code>min</code>, and <code>max</code> take a list and collapse it into a single result as if by combining every element of the list with the binary primitives <code>+</code>, <code>*</code>, <code>,</code>, <code>&amp;</code> and <code>|</code>, respectively.</p><p>The <code>raze</code> of a table <code>x</code> will convert it into a dictionary as if by <code>x[(keys x)[0]] dict x[(keys x)[1]]</code>.</p><p><code>typeof</code> gives the name of the type of the argument; one of the strings { <code>&quot;number&quot;</code>, <code>&quot;string&quot;</code>, <code>&quot;list&quot;</code>, <code>&quot;dict&quot;</code>, <code>&quot;table&quot;</code>, <code>&quot;function&quot;</code>, <code>&quot;nil&quot;</code> }, or, in the case of an <em>interface</em>, the name of that interface type.</p><p><code>count</code> gives the number of elements in a value. The <code>count</code> of a number is always 1. The <code>count</code> of nil (per its listy interpretation) is always 0.</p><p><code>first</code> and <code>last</code> pick the first or last elements of a value. The <code>first</code> of a function is the function&apos;s name.</p><p><code>range</code> of a number produces a list of the integers <code>[0,x)</code>. Applied to anything else, it will produce a list of the <em>values</em> of its dictionary equivalent.</p><p><code>rev</code> reverses the order of the <em>elements</em> of a list, string (characters), or table (rows). For a dictionary, <code>rev</code> produces a reverse-lookup dictionary. If the values of a reversed dictionary are not distinct, Lil will preserve the association which appears last. Thus, <code>rev &quot;ABC&quot; dict &quot;DFD&quot;</code> is equivalent to <code>&quot;DF&quot; dict &quot;CB&quot;</code>.</p><p><code>distinct</code> dereplicates the characters of a string, elements of a list, or rows of a table, leaving unique elements in their original order of appearance. Put another way, ensure that none of the elements of a string, list, or table <code>x</code> match any other element in <code>x</code>.</p><p><code>keys</code> produces a list of the <em>keys</em> of a value&apos;s dictionary equivalent. The <code>keys</code> of a function are a list of its argument names.</p><p><code>list</code> of anything produces a list of length 1 containing that value.</p><p><code>flip</code> will <em>transpose</em> the elements of a list of lists- swap the x and y axes. For example, <code>flip (list 1,2,3),(list 4,5,6)</code> is <code>((1,4),(2,5),(3,6))</code>. The result will always be rectangular: sublists that are too short will be padded with nil, and any non-list values will be <em>spread</em> to take up an entire column in the result. Applied to a table <code>x</code>, <code>flip</code> will produce a new table using a column named <code>key</code> (or the first column) as new column keys, and all other columns will become rows. The original keys will become a column named <code>key</code> in the resulting table. This operation can be useful for &quot;pivoting&quot; categorical data.</p><p><code>rows</code> converts a table into a list of dictionaries, each representing a row of the table.</p><p><code>cols</code> converts a table into a dictionary of uniform-length lists, each representing a column of the table.</p><p><code>table</code> constructs a table. Given a list-of-dictionaries (as produced by <code>rows</code>) or a dictionary, it will reconstitute a table, taking the union of any dictionary keys as columns and extending any short columns as with <code>take</code>. A list of lists will be interpreted as a list of <em>rows</em>, padded to rectangularity with nil if needed, using default column names {<code>c0</code>, <code>c1</code>... <code>cn</code>}. A list containing non-dictionary and non-list values will be converted into a table with a single <code>value</code> column.</p><p><code>mag</code> computes the magnitude of a vector, or the euclidean distance between a point and the origin. If its argument is anything except a number or list of numbers it will descend recursively through the argument before computing a magnitude, similar to how other unary primitives conform. For example, <code>mag ((list 9,0),(list 3,4),(list 0,7))</code> is <code>(9,5,7)</code>. The magnitude of a single number is its absolute value.</p><p><code>heading</code> computes the angle in radians from the origin toward a point. This is similar to the <code>atan2(y,x)</code> quandrant-disambiguating arctangent provided in many math libraries. Like <code>mag</code>, <code>heading</code> will descend recursively through any non list-of-number arguments, so it can be applied to points, lists of points, and so on.</p><p><code>unit</code> computes a unit vector (with <code>mag</code> of 1) pointing toward an angle in radians. This operation conforms. If the angle is between 0 and 2 pi and the original <code>mag</code> was 1, <code>unit</code> is the inverse of <code>heading</code>.</p><h2 id="appendix2:binaryprimitives">Appendix 2: Binary Primitives</h2><p>The binary arithmetic and comparison primitives <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, <code>%</code> (modulus), <code>^</code> (exponentiation/power), <code>&lt;</code>, <code>&gt;</code>, <code>=</code>, <code>&amp;</code> (minimum), and <code>|</code> (maximum) <em>conform</em>, and generalize to dictionaries, lists, and numbers.</p><p>The modulus operator <code>%</code> takes its arguments in the opposite order of common notation- the divisor is the left operand. Thus, <code>5 % 3,4,5,6,7</code> is <code>(3,4,0,1,2)</code>. In common usage, this order will require fewer parentheses given Lil&apos;s right-to-left precedence rule.</p><p>The <code>=</code> comparison operator always produces the number 1 or 0 as a result. If <em>either</em> operand is an interface or a nil value, they are equal only if both are identical. If <em>both</em> arguments are numbers, they are compared numerically, and otherwise they are converted to strings and compared.</p><p>The <code>&lt;</code> and <code>&gt;</code> comparison operators always produce the number 1 or 0 as a result. If <em>either</em> operand is a number, they are compared numerically. Otherwise, the arguments are treated as strings and compared lexicographically. Note the differences between how these operators handle <code>nil</code> or mixed-type operands and the behavior of <code>=</code>!</p><p>The <code>&amp;</code> and <code>|</code> operators calculate the minimum or maximum of their arguments. As a consequence, for the numbers 0 and 1 they are equivalent to logical &quot;AND&quot; and logical &quot;OR&quot;- thus their notation. Applied to strings, they compare values lexicographically in the same fashion as <code>&lt;</code> and <code>&gt;</code>.</p><p><code>x ~ y</code> is the match operator. It produces the number 1 if <code>x</code> and <code>y</code> are identical values. Unlike <code>=</code>, match does <em>not</em> convert arguments or automatically &quot;spread&quot; to list elements; <code>x</code> and <code>y</code> must have identical types to begin with. This is particularly important if you want to e.g. check whether an item is the empty list: <code>()=1,2</code> yields <code>()</code>, but <code>()~1,2</code> yields <code>0</code>.</p><p><code>x , y</code> is the concatenation operator. It is used for joining items together into lists. If <code>x</code> is a dictionary, <code>y</code> will be converted to a dictionary, and the operator will take the union of their key-value mappings, preferring any bindings in <code>y</code> over <code>x</code> when both are present. If applied to two tables, their rows will be concatenated, with any missing columns supplied as nil. Note that using <code>,</code> on two strings will result in a list of two strings, whereas <code>&quot;&quot; fuse x,y</code> will concatenate the strings together.</p><p><code>x @ y</code> is spread-indexing: <code>x</code> is indexed with each element of <code>y</code>. For example, <code>(11,22,33) @ 0,1,0,1,0</code> is <code>(11,22,11,22,11)</code>. With an appropriate index <code>y</code>, this operator can be used to reorder, duplicate, or filter elements of a list <code>x</code>. The expression <code>x @ y</code> is essentially equivalent to <code>each v in y x[v] end</code>, and so it can also be used as shorthand for any <code>each</code> loop that would otherwise simply be applying a function to each element of its source. This also works if <code>x</code> is a unary primitive: <code>count @ &quot;one&quot;,&quot;two&quot;,&quot;three&quot;,&quot;four&quot;</code> is <code>(3,3,5,4)</code>.</p><p><code>x $ y</code> is application: the function <code>x</code> is called with the list of arguments <code>y</code>; each sequential element of the list <code>y</code> is bound to the corresponding named argument of the function <code>x</code>. This differs from calling the function with bracket notation (<code>x[y]</code>) because <code>y</code> can vary in length at runtime. This can be particularly useful when calling <em>ambivalent</em> functions that can accept a variable number of arguments.</p><p><code>x split y</code> breaks a string <code>y</code> apart on any instance of the string <code>x</code>, resulting in a list of strings.</p><p><code>x fuse y</code> conversely combines the strings in the list <code>y</code> with the string <code>x</code>, resulting in a string. Combining <code>split</code> and <code>fuse</code> can allow one to replace instances of one substring with another.</p><p><code>x like y</code> returns a truthy result if a string <code>x</code> matches a glob pattern <code>y</code>. If <code>y</code> is a list of patterns, the result will be truthy if any of the patterns match. If <code>x</code> is a list, the pattern or patterns will be applied to each string of <code>x</code> and return a list of <code>0</code> or <code>1</code> values.</p><p><code>x dict y</code> constructs a dictionary from a list of keys <code>x</code> and a list of values <code>y</code>. If <code>y</code> isn&apos;t long enough, trailing keys will be associated with nil: <code>&quot;ABC&quot; dict 11,22&quot;</code> is <code>{&quot;A&quot;:11,&quot;B&quot;:22,&quot;C&quot;:nil}</code>.</p><p><code>x take y</code> and <code>x drop y</code> are very general operators for filtering and reshaping data. Their behaviors depend on the type of the left and right arguments, as summarized in the table below. When <code>x</code> is a number, <code>take</code> will repeat elements from <code>y</code> if it isn&apos;t long enough. For non-numeric <code>x</code> values, <code>take</code> can be thought of as <em>set intersection</em>, while <code>drop</code> can be thought of as <em>set difference</em>.</p><table><thead><tr><th> <code>x</code>             </th><th> <code>y</code>    </th><th> <code>take</code>                            </th><th> <code>drop</code>                                      </th></tr></thead><tbody><tr><td> number          </td><td> string </td><td> first x characters from y         </td><td> remove first x characters from y            </td></tr><tr><td> number          </td><td> list   </td><td> first x elements from y           </td><td> remove first x elements from y              </td></tr><tr><td> number          </td><td> dict   </td><td> first x key/value pairs from y    </td><td> remove first x key/value pairs from y       </td></tr><tr><td> number          </td><td> table  </td><td> first x rows from y               </td><td> remove first x rows from y                  </td></tr><tr><td> negative number </td><td> string </td><td> last  x characters from y         </td><td> remove last  x characters from y            </td></tr><tr><td> negative number </td><td> list   </td><td> last  x elements from y           </td><td> remove last  x elements from y              </td></tr><tr><td> negative number </td><td> dict   </td><td> last  x key/value pairs from y    </td><td> remove last  x key/value pairs from y       </td></tr><tr><td> negative number </td><td> table  </td><td> last  x rows from y               </td><td> remove last  x rows from y                  </td></tr><tr><td> non-number/list </td><td> string </td><td> only characters in x of y         </td><td> remove instances of characters in x from y  </td></tr><tr><td> non-number/list </td><td> list   </td><td> only elements in x of y           </td><td> remove instances of elements in x from y    </td></tr><tr><td> non-number/list </td><td> dict   </td><td> only keys in x of y               </td><td> remove keys in x from y                     </td></tr><tr><td> string          </td><td> table  </td><td> only column x of y                </td><td> remove column x from y                      </td></tr><tr><td> string list     </td><td> table  </td><td> only columns in x of y            </td><td> remove columns in x from y                  </td></tr><tr><td> number list     </td><td> table  </td><td> only rows x of y, in order        </td><td> remove rows in x from y                     </td></tr></tbody></table><p>Note that if you represent sets as dictionaries, the <code>take</code>, <code>drop</code> and <code>,</code> operators can provide set intersection, disjunction, and union, respectively:</p><pre class="lil">x:<span class="string">&quot;AB&quot;</span> <span class="verb">dict</span> ()    <span class="comment"># {&quot;A&quot;:nil,&quot;B&quot;:nil}</span>
+y:<span class="string">&quot;BC&quot;</span> <span class="verb">dict</span> ()    <span class="comment"># {&quot;B&quot;:nil,&quot;C&quot;:nil}</span>
+
+(<span class="verb">keys</span> x) <span class="verb">take</span> y  <span class="comment"># {&quot;B&quot;:nil}                 (intersection)</span>
+(<span class="verb">keys</span> x) <span class="verb">drop</span> y  <span class="comment"># {&quot;C&quot;:nil}                 (disjunction)</span>
+x,y              <span class="comment"># {&quot;A&quot;:nil,&quot;B&quot;:nil,&quot;C&quot;:nil} (union)</span></pre><p><code>x limit y</code> returns up to <code>x</code> items from <code>y</code>. Equivalent to <code>if x&lt;count y x take y else y end</code>.</p><p><code>x window y</code> divides a list or string <code>y</code> into slices of length <code>mag x</code>. If <code>x</code> is a negative number, the slices will overlap. For example, <code>3 window &quot;ABCDEF&quot;</code> is <code>(&quot;ABC&quot;,&quot;DEF&quot;)</code>, while <code>-3 window &quot;ABCDEF&quot;</code> is <code>(&quot;ABC&quot;,&quot;BCD&quot;,&quot;CDE&quot;,&quot;DEF&quot;)</code>. If there aren&apos;t enough elements in <code>y</code>, a positive <code>x</code> may result in a final slice with fewer than <code>x</code> elements.</p><p><code>x in y</code> returns the number 1 or 0 depending upon whether <code>y</code> appears in <code>x</code>. If <code>y</code> is a string, look for the string <code>x</code> anywhere in <code>y</code>. If <code>y</code> is a list, look for <code>x</code> as an element of <code>y</code>. If <code>y</code> is a dictionary, <code>x</code> must be a <em>key</em> of that dictionary. If <code>y</code> is a table, it must likewise be a <em>key</em> (column name) of that table. In all other cases, <code>in</code> returns 0. If <code>x</code> is a list, consider each element of x and return a list of 1 or 0.</p><p><code>x unless y</code> returns <code>x</code> unless <code>y</code> is not <em>nil</em>; otherwise it returns <code>y</code>. This &quot;nil-coalescing operator&quot; is handy for providing default values when indexing into dictionaries or lists. For example, <code>() unless foo[x]</code> will evaluate to the empty list if <code>foo</code> contains no value with the key <code>x</code>.</p><p><code>x fill y</code> recursively replaces <em>nil</em> elements within <code>y</code> with <code>x</code>. You can think of this as a more general version of <code>unless</code> in many cases; bulk-replacing missing or invalid elements from a list, dictionary, or table with an appropriate default value.</p><p><code>x join y</code> performs a <em>natural join</em> upon the tables <code>x</code> and <code>y</code>. The intersection between column names in <code>x</code> and <code>y</code> are used as the <em>matching key</em>. For any combination of rows in <code>x</code> and <code>y</code> where the matching key is identical, the result will contain a row containing the union of the values in that row. The resulting table&apos;s column names will be the union of the names in <code>x</code> and <code>y</code>. Natural joins neatly capture foreign-key relationships between tables, provided that column names are consistent. If <code>join</code> is applied to non-table arguments, it produces a list by pairing adjacent elements from <code>x</code> and <code>y</code>. If either argument is a number, it is considered <code>range</code> of that argument, and otherwise it is interpreted as a list. For example, <code>&quot;ABC&quot; join 3</code> gives <code>((&quot;A&quot;,0),(&quot;B&quot;,1),(&quot;C&quot;,2))</code>.</p><p><code>x cross y</code> performs a <em>cartesian product</em> (or <em>cross join</em>) of the tables <code>x</code> and <code>y</code>. Every row from <code>x</code> is concatenated with every row in <code>y</code>, producing <code>(count x)*(count y)</code> resulting rows. The resulting table will contain all the columns of both <code>x</code> and <code>y</code>, with any collisions in <code>y</code> gaining an underscore (<code>_</code>) suffix to disambiguate. A cross product filtered by a query can be used to perform inner joins. If <code>cross</code> is applied to non-table arguments, it produces a list of all pairings of elements from <code>x</code> and <code>y</code>. If either argument is a number, it is considered <code>range</code> of that argument, and otherwise it is interpreted as a list. Thus, <code>2 cross &quot;ABC&quot;</code> gives <code>((0,&quot;A&quot;),(1,&quot;A&quot;),(0,&quot;B&quot;),(1,&quot;B&quot;),(0,&quot;C&quot;),(1,&quot;C&quot;))</code>.</p><p><code>x parse y</code> breaks apart a string or list of strings <code>y</code> based on a format string <code>x</code>. <code>x format y</code> constructs a formatted string from a value or list of values <code>y</code> based on a format string <code>y</code>. The <code>parse</code> and <code>format</code> primitives are generally (but not strictly) inverses, given the same format string.</p><h2 id="appendix3:languagegrammar">Appendix 3: Language Grammar</h2><p>The following is a slightly hand-waved EBNF description of Lil&apos;s syntax. The production <code>ALPHA</code> is taken as any alphabetic character (upper- or lowercase), and the production <code>NON_ESC</code> is any <a href="format.html#deckroman">DeckRoman</a> character (except backslash). All whitespace is interchangeable in Lil, any amount of whitespace may appear between tokens, and line comments begin with <code>#</code>.</p><pre>MONAD   := &apos;-&apos;|&apos;!&apos;|&apos;floor&apos;|&apos;ceil&apos;|&apos;cos&apos;|&apos;sin&apos;|&apos;tan&apos;|&apos;exp&apos;|&apos;ln&apos;|&apos;sqrt&apos;|&apos;count&apos;|&apos;first&apos;|&apos;last&apos;|&apos;sum&apos;|&apos;min&apos;|&apos;max&apos;|
+           &apos;raze&apos;|&apos;prod&apos;|&apos;range&apos;|&apos;keys&apos;|&apos;list&apos;|&apos;rows&apos;|&apos;cols&apos;|&apos;table&apos;|&apos;typeof&apos;|&apos;flip&apos;|&apos;mag&apos;|&apos;unit&apos;|&apos;heading&apos;|
+           &apos;trim&apos;|&apos;rev&apos;|&apos;distinct&apos;
+DYAD    := &apos;+&apos;|&apos;-&apos;|&apos;*&apos;|&apos;/&apos;|&apos;%&apos;|&apos;^&apos;|&apos;&lt;&apos;|&apos;&gt;&apos;|&apos;=&apos;|&apos;&amp;&apos;|&apos;|&apos;|&apos;,&apos;|&apos;~&apos;|&apos;@&apos;|&apos;$&apos;|&apos;split&apos;|&apos;fuse&apos;|&apos;dict&apos;|&apos;take&apos;|&apos;drop&apos;|
+           &apos;in&apos;|&apos;join&apos;|&apos;cross&apos;|&apos;parse&apos;|&apos;format&apos;|&apos;unless&apos;|&apos;limit&apos;|&apos;like&apos;|&apos;window&apos;|&apos;fill&apos;
+DIGIT   := &apos;0&apos;|&apos;1&apos;|&apos;2&apos;|&apos;3&apos;|&apos;4&apos;|&apos;5&apos;|&apos;6&apos;|&apos;7&apos;|&apos;8&apos;|&apos;9&apos;
+NUMBER  := &apos;-&apos;? DIGIT+ &apos;.&apos;? | DIGIT* &apos;.&apos; DIGIT+
+STRING  := &apos;&quot;&apos; (NON_ESC|&apos;\\&apos;|&apos;\&quot;&apos;|&apos;\n&apos;)* &apos;&quot;&apos;
+LITERAL := NUMBER | STRING | &apos;(&apos; &apos;)&apos;
+NAME    := (ALPHA|&apos;_&apos;|&apos;?&apos;) (ALPHA|&apos;_&apos;|&apos;?&apos;|DIGIT)*
+ITER    := (( each&apos; NAME* &apos;in&apos; ) | &apos;while&apos;) EXPR* &apos;end&apos;
+ON      := &apos;on&apos; ( &apos;...&apos; NAME |  NAME+ ) &apos;do&apos; EXPR* &apos;end&apos;
+IF      := &apos;if&apos; EXPR* (&apos;elseif&apos; EXPR*)* ( &apos;else&apos; EXPR* )? &apos;end&apos;
+CLAUSE  := (&apos;where&apos; EXPR) | (&apos;by&apos; EXPR) | (&apos;orderby&apos; EXPR (&apos;asc&apos;|&apos;desc&apos;))
+QUERY   := (&apos;select&apos;|&apos;extract&apos;|&apos;update&apos;)((NAME|STRING &apos;:&apos;)?EXPR)* CLAUSE* &apos;from&apos; EXPR
+INSERT  := &apos;insert&apos; (NAME|STRING)* &apos;with&apos; EXPR* ((&apos;into&apos; EXPR) | &apos;end&apos;)
+SEND    := &apos;send&apos; NAME &apos;[&apos; EXPR* &apos;]&apos;
+INDEX   := (&apos;.&apos; NAME? | &apos;[&apos; EXPR* &apos;]&apos;)*
+ACCESS  := NAME INDEX ( &apos;:&apos; EXPR )?
+LOCAL   := &apos;local&apos; NAME &apos;:&apos; EXPR
+TERM    := LITERAL | ITER | ON | IF | QUERY | INSERT | SEND | &apos;(&apos; EXPR &apos;)&apos; | MONAD EXPR | ACCESS | LOCAL
+EXPR    := TERM ( INDEX ( &apos;:&apos; EXPR )? | DYAD EXPR )?
+PROGRAM := EXPR*</pre>

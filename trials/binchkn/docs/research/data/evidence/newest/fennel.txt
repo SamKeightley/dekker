@@ -1,0 +1,1857 @@
+URL: https://fennel-lang.org/reference
+STATUS: 200
+LEN: 119210
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta http-equiv="content-type" content="text/html; charset=utf-8" />
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+    <link rel="stylesheet" href="fennel.css">
+    <link rel="stylesheet" href="https://code.cdn.mozilla.net/fonts/fira.css"/>
+    <link rel="shortcut icon" href="https://fennel-lang.org/logo.svg">
+    <title>the Fennel programming language</title>
+    <style type="text/css">
+      pre {
+      border-radius: 3px;
+      border: 1px solid #ddd;
+      padding: 0.7em;
+      }
+    </style>
+</head>
+<body>
+
+<h1>Fennel Reference</h1>
+
+<p>This document covers the syntax, built-in macros, and special forms
+recognized by the Fennel compiler. It does not include built-in Lua
+functions; see the <a href="https://www.lua.org/manual/5.1/">Lua reference manual</a> or the <a href="https://fennel-lang.org/lua-primer">Lua primer</a>
+for that. This is not an introductory text; see the <a href="https://fennel-lang.org/tutorial">tutorial</a> for
+that. If you already have a piece of Lua code you just want
+to see translated to Fennel, use <a href="https://fennel-lang.org/see">antifennel</a>.</p>
+
+<p>A macro is a function which runs at compile time and transforms some
+Fennel code into different Fennel. A special form (or special) is a
+primitive construct which emits Lua code directly. When you are
+coding, you don't need to care about the difference between built-in
+macros and special forms; it is an implementation detail.</p>
+
+<p>Remember that Fennel relies completely on Lua for its runtime.
+Everything Fennel does happens at compile-time, so you will need to
+familiarize yourself with Lua's standard library functions. Thankfully
+it's much smaller than almost any other language.</p>
+
+<p>The one exception to this compile-time rule is the <code>fennel.view</code>
+function which returns a string representation of any Fennel data
+suitable for printing. But this is not part of the language itself; it
+is a library function which can be used from Lua just as easily.</p>
+
+<p>Fennel source code should be UTF-8-encoded text.</p>
+
+<h2>Syntax</h2>
+
+<p><code>(parentheses)</code>: used to delimit lists, which are primarily used to
+denote calls to functions, macros, and specials. Lists are a
+compile-time construct; they are not used at runtime. For example:
+<code>(print "hello world")</code></p>
+
+<p><code>{curly brackets}</code>: used to denote key/value table literals, also
+known as dictionaries. For example: <code>{:a 1 :b 2}</code> In a table if you
+have a string key followed by a symbol of the same name as the string,
+you can use <code>:</code> as the key and it will be expanded to a string
+containing the name of the following symbol.</p>
+
+<pre><code>{<span class="symbol special">:</span> <span class="symbol">this</span>} <span class="comment">; is shorthand for {:this this}<span>
+</code></pre>
+
+<p><code>[square brackets]</code>: used to denote sequential
+tables, which can be used for literal data structures and also in
+specials and macros to delimit where new identifiers are introduced,
+such as argument lists or let bindings. For example: <code>[1 2 3]</code></p>
+
+<p>The syntax for numbers is the <a href="https://www.lua.org/manual/5.4/manual.html#3.1">same as Lua's</a>, except that underscores
+may be used to separate digits for readability. Non-ASCII digits are
+not yet supported. Infinity and negative infinity are represented as
+<code>.inf</code> and <code>-.inf</code>. NaN and negative Nan are <code>.nan</code> and <code>-.nan</code>.</p>
+
+<p>The syntax for strings uses double-quotes <code>"</code> around the
+string's contents. Double quotes inside a string must be escaped with
+backslashes. The syntax for these is <a href="https://www.lua.org/manual/5.4/manual.html#3.1">the same as Lua's</a>, except
+that strings may contain newline characters. Single-quoted or long
+bracket strings are not supported.</p>
+
+<p>Fennel has a lot fewer restrictions on identifiers than Lua.
+Identifiers are represented by symbols, but identifiers are not
+exactly the same as symbols; some symbols are used by macros for
+things other than identifiers. Symbols may not begin with digits or a
+colon, but may have digits anywhere else. Beyond that, any unicode characters are
+accepted as long as they are not unprintable or whitespace, one of the
+delimiter characters mentioned above, one of the a prefix characters
+listed below, or one of these reserved characters:</p>
+
+<ul>
+    <li>single quote: <code>'</code></li>
+    <li>tilde: <code>~</code></li>
+    <li>semicolon: <code>;</code></li>
+    <li>at: <code>@</code></li>
+</ul>
+
+<p>Underscores are allowed in identifier names, but dashes are preferred
+as word separators. By convention, identifiers starting with
+underscores are used to indicate that a local is bound but not meant
+to be used.</p>
+
+<p>The ampersand character <code>&amp;</code> is allowed in symbols but not in
+identifiers. This allows it to be reserved for macros, like the
+behavior of <code>&amp;as</code> in destructuring.</p>
+
+<p>Symbols that contain a dot <code>.</code> or colon <code>:</code> are considered
+"multi symbols". The part of the symbol before the first dot or colon is
+used as an identifier, and the part after the dot or colon is a field
+looked up on the local identified. A colon is only allowed before the
+final segment of a multi symbol, so <code>x.y:z</code> is valid but <code>a:b.c</code> is
+not. Colon multi symbols can only be used for method calls.</p>
+
+<p>Fennel also supports certain kinds of strings that begin with a colon
+as long as they don't contain any characters which wouldn't be allowed
+in a symbol, for example <code>:fennel-lang.org</code> is another way of writing
+the string "fennel-lang.org".</p>
+
+<p>Spaces, tabs, newlines, vertical tabs, form feeds, and carriage
+returns are counted as whitespace. Non-ASCII whitespace characters are
+not yet supported.</p>
+
+<p>Certain prefixes are expanded by the parser into longhand equivalents:</p>
+
+<ul>
+    <li><code>#foo</code> expands to <code>(hashfn foo)</code></li>
+    <li><code>`foo</code>   expands to <code>(quote foo)</code></li>
+    <li><code>,foo</code> expands to <code>(unquote foo)</code></li>
+</ul>
+
+<p>A semicolon and everything following it up to the end of the line is a
+comment.</p>
+
+<h2>Functions</h2>
+
+<h3><code>fn</code> function</h3>
+
+<p>Creates a function which binds the arguments given inside the square
+brackets. Will accept any number of arguments; ones in excess of the
+declared ones are ignored, and if not enough arguments are supplied to
+cover the declared ones, the remaining ones are given values of <code>nil</code>.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">pxy</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+  (<span class="symbol global">print</span> (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="symbol">y</span>)))
+</code></pre>
+
+<p>Giving it a name is optional; if one is provided it will be bound to
+it as a local. The following mean exactly the same thing; the first is
+preferred mostly for indentation reasons, but also because it allows
+recursion:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">pxy</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+  (<span class="symbol global">print</span> (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="symbol">y</span>)))
+
+(<span class="symbol special">local</span> <span class="symbol">pxy</span> (<span class="symbol special">fn</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+             (<span class="symbol global">print</span> (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="symbol">y</span>))))
+</code></pre>
+
+
+<p>Providing a name that's a table field will cause it to be inserted in
+a table instead of bound as a local:</p>
+
+<pre><code>(<span class="symbol special">local</span> <span class="symbol">functions</span> {})
+
+(<span class="symbol special">fn</span> <span class="symbol">functions.p</span> [<span class="symbol">x</span> <span class="symbol">y</span> <span class="symbol">z</span>]
+  (<span class="symbol global">print</span> (<span class="symbol special">*</span> <span class="symbol">x</span> (<span class="symbol special">+</span> <span class="symbol">y</span> <span class="symbol">z</span>))))
+
+<span class="comment">;; equivalent to:
+</span>(<span class="symbol special">set</span> <span class="symbol">functions.p</span> (<span class="symbol special">fn</span> [<span class="symbol">x</span> <span class="symbol">y</span> <span class="symbol">z</span>]
+                   (<span class="symbol global">print</span> (<span class="symbol special">*</span> <span class="symbol">x</span> (<span class="symbol special">+</span> <span class="symbol">y</span> <span class="symbol">z</span>)))))
+</code></pre>
+
+<p>Like Lua, functions in Fennel support tail-call optimization, allowing
+(among other things) functions to recurse indefinitely without overflowing
+the stack, provided the call is in a tail position.</p>
+
+<p>The final form in this and all other function forms is used as the
+return value.</p>
+
+<h3><code>lambda</code>/<code>λ</code> nil-checked function</h3>
+
+<p>Creates a function like <code>fn</code> does, but throws an error at runtime if
+any of the listed arguments are nil, unless its identifier begins with <code>?</code>.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">lambda</span> [<span class="symbol">x</span> <span class="symbol">?y</span> <span class="symbol">z</span>]
+  (<span class="symbol global">print</span> (<span class="symbol special">-</span> <span class="symbol">x</span> (<span class="symbol special">*</span> (<span class="symbol special">or</span> <span class="symbol">?y</span> <span class="number">1</span>) <span class="symbol">z</span>))))
+</code></pre>
+
+<p>Note that the Lua runtime will fill in missing arguments with nil when
+they are not provided by the caller, so an explicit nil argument is usually
+no different than omitting an argument.</p>
+
+<p>Programmers coming from other languages in which it is an error to
+call a function with a different number of arguments than it is
+defined with often get tripped up by the behavior of <code>fn</code>. This is
+where <code>lambda</code> is most useful.</p>
+
+<p>The <code>lambda</code>, <code>case</code>, <code>case-try</code>, <code>match</code> and <code>match-try</code> forms are the only
+place where the <code>?foo</code> notation is used by the compiler to indicate that a nil
+value is allowed, but it is a useful notation elsewhere to communicate intent
+anywhere a new local is introduced.</p>
+
+<p>The <code>λ</code> form is an alias for <code>lambda</code> and behaves identically.</p>
+
+<h3>Docstrings and metadata</h3>
+
+<p>The <code>fn</code>, <code>lambda</code>, <code>λ</code> and <code>macro</code> forms accept an optional docstring.</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">pxy</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+  <span class="string">"Print the sum of x and y"</span>
+  (<span class="symbol global">print</span> (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="symbol">y</span>)))
+
+(λ <span class="symbol">pxyz</span> [<span class="symbol">x</span> <span class="symbol">?y</span> <span class="symbol">z</span>]
+  <span class="string">"Print the sum of x, y, and z. If y is not provided, defaults to 0."</span>
+  (<span class="symbol global">print</span> (<span class="symbol special">+</span> <span class="symbol">x</span> (<span class="symbol special">or</span> <span class="symbol">?y</span> <span class="number">0</span>) <span class="symbol">z</span>)))
+</code></pre>
+
+<p>These are ignored by default outside of the REPL, unless metadata
+is enabled from the CLI (<code>---metadata</code>) or compiler options <code>{useMetadata=true}</code>,
+in which case they are stored in a metadata table along with the arglist,
+enabling viewing function docs via the <code>doc</code> macro.</p>
+
+<pre><code>;; this only works in the repl
+>> ,doc pxy
+(pxy x y)
+  Print the sum of x and y
+</code></pre>
+
+<p>Docstrings and other metadata can also be accessed via functions on the fennel
+API with <code>fennel.doc</code> and <code>fennel.metadata</code>.</p>
+
+<p><em>(Since 1.1.0)</em></p>
+
+<p>All forms that accept a docstring will also accept a metadata table in
+the same place:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">add</span> [<span class="symbol">...</span>]
+  {<span class="keyword">:fnl/docstring</span> <span class="string">"Add arbitrary amount of numbers."</span>
+   <span class="keyword">:fnl/arglist</span> [<span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">&amp;</span> <span class="symbol">more</span>]}
+  (<span class="symbol macro">case</span> (<span class="symbol special">values</span> (<span class="symbol global">select</span> <span class="keyword">:#</span> <span class="symbol">...</span>) <span class="symbol">...</span>)
+    (<span class="number">0</span>) <span class="number">0</span>
+    (<span class="number">1</span> <span class="symbol">a</span>) <span class="symbol">a</span>
+    (<span class="number">2</span> <span class="symbol">a</span> <span class="symbol">b</span>) (<span class="symbol special">+</span> <span class="symbol">a</span> <span class="symbol">b</span>)
+    (<span class="symbol">_</span> <span class="symbol">a</span> <span class="symbol">b</span>) (<span class="symbol">add</span> (<span class="symbol special">+</span> <span class="symbol">a</span> <span class="symbol">b</span>) (<span class="symbol global">select</span> <span class="number">3</span> <span class="symbol">...</span>))))
+</code></pre>
+
+<p>Here the arglist is overridden by that in the metadata table (note
+that the contents of the table are implicitly quoted). Calling <code>,doc</code>
+command in the REPL prints specified argument list of the next form:</p>
+
+<pre><code>>> ,doc add
+(add a b & more)
+  Add arbitrary amount of numbers.
+</code></pre>
+
+<p><em>(Since 1.3.0)</em></p>
+
+<p>Arbitrary metadata keys are allowed in the metadata table syntax:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">foo</span> []
+  {<span class="keyword">:deprecated</span> <span class="string">"v1.9.0"</span>
+   <span class="keyword">:fnl/docstring</span> <span class="string">"*DEPRECATED* use foo2"</span>}
+  <span class="comment">;; old way to do stuff
+</span>  )
+
+(<span class="symbol special">fn</span> <span class="symbol">foo2</span> [<span class="symbol">x</span>]
+  {<span class="keyword">:added</span> <span class="string">"v2.0.0"</span>
+   <span class="keyword">:fnl/docstring</span> <span class="string">"Incompatible but better version of foo!"</span>}
+  <span class="comment">;; do stuff better, now with x!
+</span>  <span class="symbol">x</span>)
+</code></pre>
+
+<p>In this example, the <code>deprecated</code> and <code>added</code> keys are used to store a
+version of a hypothetical library on which the functions were
+deprecated or added.  External tooling then can leverage this
+information by using Fennel's metadata API:</p>
+
+<pre><code>>> (local {: metadata} (require :fennel))
+>> (metadata:get foo :deprecated)
+"v1.9.0"
+>> (metadata:get foo2 :added)
+"v2.0.0"
+</code></pre>
+
+<p>Such metadata can be any data literal, including tables, with the only
+restriction that there are no side effects. Fennel's lists are
+disallowed as metadata values.</p>
+
+<p><em>(Since 1.3.1)</em></p>
+
+<p>For editing convenience, the metadata table literals are allowed after docstrings:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">some-function</span> [<span class="symbol">x</span> <span class="symbol">...</span>]
+  <span class="string">"Docstring for some-function."</span>
+  {<span class="keyword">:fnl/arglist</span> [<span class="symbol">x</span> <span class="symbol">&amp;</span> <span class="symbol">xs</span>]
+   <span class="keyword">:other</span> <span class="keyword">:metadata</span>}
+  (<span class="symbol special">let</span> [<span class="symbol">xs</span> [<span class="symbol">...</span>]]
+    <span class="comment">;; ...
+</span>    ))
+</code></pre>
+
+<p>In this case, the documentation string is automatically inserted to
+the metadata table by the compiler.</p>
+
+<p>The whole metadata table can be obtained by calling <code>metadata:get</code>
+without the <code>key</code> argument:</p>
+
+<pre><code>>> (local {: metadata} (require :fennel))
+>> (metadata:get some-function)
+{:fnl/arglist ["x" "&" "xs"]
+ :fnl/docstring "Docstring for some-function."
+ :other "metadata"}
+</code></pre>
+
+<p>Fennel itself only uses the <code>fnl/docstring</code> and <code>fnl/arglist</code> metadata
+keys but third-party code can make use of arbitrary keys.</p>
+
+<h3>Hash function literal shorthand</h3>
+
+<p>It's pretty easy to create function literals, but Fennel provides
+an even shorter form of functions. Hash functions are anonymous
+functions of one form, with implicitly named arguments. All
+of the below functions are functionally equivalent:</p>
+
+<pre><code>(<span class="symbol special">fn</span> [<span class="symbol">a</span> <span class="symbol">b</span>] (<span class="symbol special">+</span> <span class="symbol">a</span> <span class="symbol">b</span>))
+</code></pre>
+
+<pre><code>(<span class="symbol special">hashfn</span> (<span class="symbol special">+</span> <span class="symbol">$1</span> <span class="symbol">$2</span>)) <span class="comment">; implementation detail; don't use directly<span>
+</code></pre>
+
+<pre><code><span class="symbol special">#</span>(<span class="symbol special">+</span> <span class="symbol">$1</span> <span class="symbol">$2</span>)
+</code></pre>
+
+<p>This style of anonymous function is useful as a parameter to higher
+order functions. It's recommended only for simple one-line functions
+that get passed as arguments to other functions.</p>
+
+<p>The current implementation only allows for hash functions to use up to
+9 arguments, each named <code>$1</code> through <code>$9</code>, or those with varargs,
+delineated by <code>$...</code> instead of the usual <code>...</code>. A lone <code>$</code> in a hash
+function is treated as an alias for <code>$1</code>.</p>
+
+<p>Hash functions are defined with the <code>hashfn</code> macro or special character <code>#</code>,
+which wraps its single argument in a function literal. For example,</p>
+
+<pre><code><span class="symbol">#$3</span>               <span class="comment">; same as (fn [x y z] z)
+</span><span class="symbol special">#</span>[<span class="symbol">$1</span> <span class="symbol">$2</span> <span class="symbol">$3</span>]       <span class="comment">; same as (fn [a b c] [a b c])
+</span><span class="symbol special">#</span>{<span class="keyword">:a</span> <span class="symbol">$1</span> <span class="keyword">:b</span> <span class="symbol">$2</span>}    <span class="comment">; same as (fn [a b] {:a a :b b})
+</span><span class="symbol">#$</span>                <span class="comment">; same as (fn [x] x) (aka the identity function)
+</span><span class="symbol">#val</span>              <span class="comment">; same as (fn [] val)
+</span><span class="symbol special">#</span>[<span class="keyword">:one</span> <span class="keyword">:two</span> <span class="symbol">$...</span>] <span class="comment">; same as (fn [...] ["one" "two" ...])<span>
+</code></pre>
+
+<p>Hash arguments can also be used as parts of multisyms. For instance,
+<code>#$.foo</code> is a function which will return the value of the "foo" key in
+its first argument.</p>
+
+<p>Unlike regular functions, there is no implicit <code>do</code> in a hash
+function, and thus it cannot contain multiple forms without an
+explicit <code>do</code>. The body itself is directly used as the return value
+rather than the last element in the body.</p>
+
+<h3><code>partial</code> partial application</h3>
+
+<p>Returns a new function which works like its first argument, but fills
+the first few arguments in place with the given ones. This is related
+to currying but different because calling it will call the underlying
+function instead of waiting till it has the "correct" number of args.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">add-print</span> [<span class="symbol">x</span> <span class="symbol">y</span>] (<span class="symbol global">print</span> (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="symbol">y</span>)))
+(<span class="symbol macro">partial</span> <span class="symbol">add-print</span> <span class="number">2</span>)
+</code></pre>
+
+<p>This example returns a function which will print a number that is 2
+greater than the argument it is passed.</p>
+
+
+<h2>Binding</h2>
+
+<h3><code>let</code> scoped locals</h3>
+
+<p>Introduces a new scope in which a given set of local bindings are used.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">x</span> <span class="number">89</span>
+      <span class="symbol">y</span> <span class="number">198</span>]
+  (<span class="symbol global">print</span> (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="symbol">y</span> <span class="number">12</span>))) <span class="comment">; => 299<span>
+</code></pre>
+
+<p>These locals cannot be changed with <code>set</code> but they can be shadowed by
+an inner <code>let</code> or <code>local</code>. Outside the body of the <code>let</code>, the bindings
+it introduces are no longer visible. The last form in the body is used
+as the return value.</p>
+
+<p>Any time you bind a local, you can destructure it if the value is a table:</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [[<span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">c</span>] [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span>]]
+  (<span class="symbol special">+</span> <span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">c</span>)) <span class="comment">; => 6<span>
+</code></pre>
+
+<p><em>(Since 1.5.0)</em>: If the left-hand side and the right-hand side are
+both table literals, the actual table allocation will be optimized
+away, and <code>a</code> will be bound directly to 1 without any allocation.</p>
+
+<p>If a table key is a string with the same name as the local you want to
+bind to, you can use shorthand of just <code>:</code> for the key name followed
+by the local name. This works for both creating tables and destructuring them.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [{<span class="keyword">:msg</span> <span class="symbol">message</span> <span class="symbol special">:</span> <span class="symbol">val</span>} {<span class="keyword">:msg</span> <span class="string">"hello there"</span> <span class="keyword">:val</span> <span class="number">19</span>}]
+  (<span class="symbol global">print</span> <span class="symbol">message</span>)
+  <span class="symbol">val</span>) <span class="comment">; prints "hello there" and returns 19<span>
+</code></pre>
+
+<p>When destructuring a sequential table, you can capture all the remainder
+of the table in a local by using <code>&amp;</code>:</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [[<span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">&amp;</span> <span class="symbol">c</span>] [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span> <span class="number">4</span> <span class="number">5</span> <span class="number">6</span>]]
+  (<span class="symbol global">table.concat</span> <span class="symbol">c</span> <span class="string">","</span>)) <span class="comment">; => "3,4,5,6"<span>
+</code></pre>
+<p><em>(Since 1.3.0)</em>: This also works with function argument lists, but it
+has a small performance cost, so it's recommended to use <code>...</code> instead
+in cases that are sensitive to overhead.</p>
+
+<p>When destructuring a non-sequential table, you can capture the
+original table along with the destructuring by using <code>&amp;as</code>:</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [{<span class="keyword">:a</span> <span class="symbol">a</span> <span class="keyword">:b</span> <span class="symbol">b</span> <span class="symbol">&amp;as</span> <span class="symbol">all</span>} {<span class="keyword">:a</span> <span class="number">1</span> <span class="keyword">:b</span> <span class="number">2</span> <span class="keyword">:c</span> <span class="number">3</span> <span class="keyword">:d</span> <span class="number">4</span>}]
+  (<span class="symbol special">+</span> <span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">all.c</span> <span class="symbol">all.d</span>)) <span class="comment">; => 10<span>
+</code></pre>
+
+<p>For backwards-compatibility, you can also bind multiple values with
+parentheses in any context that supports destructuring. This is not necessary
+in current versions of Fennel, but older versions before 1.5.0 did not
+optimize away tables in destructuring, so this was required for efficient
+binding.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [(<span class="symbol">x</span> <span class="symbol">y</span> <span class="symbol">z</span>) (<span class="symbol global">table.unpack</span> [<span class="number">10</span> <span class="number">9</span> <span class="number">8</span>])]
+  (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="symbol">y</span> <span class="symbol">z</span>)) <span class="comment">; => 27<span>
+</code></pre>
+
+<h3><code>local</code> declare local</h3>
+
+<p>Introduces a new local inside an existing scope. Similar to <code>let</code> but
+without a body argument. Recommended for use at the top-level of a
+file for locals which will be used throughout the file.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">local</span> <span class="symbol">tau-approx</span> <span class="number">6.2</span><span class="number">8318</span>)
+</code></pre>
+
+<p>Supports destructuring.</p>
+
+<h3><code>case</code> pattern matching</h3>
+
+<p><em>(Since 1.3.0)</em></p>
+
+<p>Evaluates its first argument, then searches thru the subsequent
+pattern/body clauses to find one where the pattern matches the value,
+and evaluates the corresponding body. Pattern matching can be thought
+of as a combination of destructuring and conditionals.</p>
+
+<p><strong>Note</strong>: Lua also has "patterns" which are matched against strings
+similar to how regular expressions work in other languages; these are
+two distinct concepts with similar names.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">case</span> <span class="symbol">mytable</span>
+  <span class="number">59</span>      <span class="keyword">:will-never-match-hopefully</span>
+  [<span class="number">9</span> <span class="symbol">q</span> <span class="number">5</span>] (<span class="symbol global">print</span> <span class="keyword">:q</span> <span class="symbol">q</span>)
+  [<span class="number">1</span> <span class="symbol">a</span> <span class="symbol">b</span>] (<span class="symbol special">+</span> <span class="symbol">a</span> <span class="symbol">b</span>))
+</code></pre>
+
+<p>In the example above, we have a <code>mytable</code> value followed by three
+pattern/body clauses.</p>
+
+<p>The first clause will only match if <code>mytable</code> is 59.</p>
+
+<p>The second clause will match if <code>mytable</code> is a table with 9 as its first
+element, any non-nil value as its second value and 5 as its third element; if
+it matches, then it evaluates <code>(print :q q)</code> with <code>q</code> bound to the second
+element of <code>mytable</code>.</p>
+
+<p>The final clause will only match if <code>mytable</code> has 1 as its first element and
+two non-nil values after it; if so then it will add up the second and third
+elements.</p>
+
+<p>If no clause matches, the form evaluates to nil.</p>
+
+<p>Patterns can be tables, literal values, or symbols. Any symbol that
+doesn't start with <code>_</code> or <code>?</code> is implicitly checked to be not <code>nil</code>.
+Symbols can be repeated in an expression to check for the same value.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">case</span> <span class="symbol">mytable</span>
+  <span class="comment">;; the first and second values of mytable are the same non-nil value
+</span>  [<span class="symbol">a</span> <span class="symbol">a</span>] (<span class="symbol special">*</span> <span class="symbol">a</span> <span class="number">2</span>)
+  <span class="comment">;; the first and second values are not nil and are not the same value
+</span>  [<span class="symbol">a</span> <span class="symbol">b</span>] (<span class="symbol special">+</span> <span class="symbol">a</span> <span class="symbol">b</span>))
+</code></pre>
+
+<p>It's important to note that expressions are checked <em>in order!</em> In the above
+example, since <code>[a a]</code> is checked first, we can be confident that when <code>[a b]</code>
+is checked, the two values must be different. Had the order been reversed,
+<code>[a b]</code> would always match as long as they're not <code>nil</code> - even if they have the
+same value!</p>
+
+<p>You may allow a symbol to optionally be <code>nil</code> by prefixing it with <code>?</code>.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">case</span> <span class="symbol">mytable</span>
+  <span class="comment">;; not-nil, maybe-nil
+</span>  [<span class="symbol">a</span> <span class="symbol">?b</span>] <span class="keyword">:maybe-one-maybe-two-values</span>
+  <span class="comment">;; maybe-nil == maybe-nil, both are nil or both are the same value
+</span>  [<span class="symbol">?a</span> <span class="symbol">?a</span>] <span class="keyword">:maybe-none-maybe-two-same-values</span>
+  <span class="comment">;; maybe-nil, maybe-nil
+</span>  [<span class="symbol">?a</span> <span class="symbol">?b</span>] <span class="keyword">:maybe-none-maybe-one-maybe-two-values</span>)
+</code></pre>
+
+<p>Symbols prefixed by an <code>_</code> are ignored and may stand in as positional
+placeholders or markers for "any" value - including a <code>nil</code> value. A single <code>_</code>
+is also often used at the end of a <code>case</code> expression to define an "else" style
+fall-through value to indicate that local needs to be non-nil but its value is
+not used other than that.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">case</span> <span class="symbol">mytable</span>
+  <span class="comment">;; not-nil, anything
+</span>  [<span class="symbol">a</span> <span class="symbol">_b</span>] <span class="keyword">:maybe-one-maybe-two-values</span>
+  <span class="comment">;; anything, anything (different to the previous ?a example!)
+</span>  <span class="comment">;; note this is effectively the same as []
+</span>  [<span class="symbol">_a</span> <span class="symbol">_a</span>] <span class="keyword">:maybe-none-maybe-one-maybe-two-values</span>
+  <span class="comment">;; anything, anything
+</span>  <span class="comment">;; this is identical to [_a _a] and in this example would never actually match.
+</span>  [<span class="symbol">_a</span> <span class="symbol">_b</span>] <span class="keyword">:maybe-none-maybe-one-maybe-two-values</span>
+  <span class="comment">;; when no other clause matched, in this case any non-table value
+</span>  <span class="symbol">_</span> <span class="keyword">:no-match</span>)
+</code></pre>
+
+<p>Tables can be nested, and they may be either sequential (<code>[]</code> style) or
+key/value (<code>{}</code> style) tables. Sequential tables will match if they have at
+least as many elements as the pattern. (To allow an element to be nil, see <code>?</code>
+and <code>_</code> as above.) Tables will <em>never</em> fail to match due to having too many
+elements - this means <code>[]</code> matches <em>any</em> table, not just an <em>empty</em> table. You can
+use <code>&amp;</code> to  capture all the remaining elements of a sequential table, just like
+<code>let</code>.</p>
+
+<pre><code>(<span class="symbol macro">case</span> <span class="symbol">mytable</span>
+  {<span class="keyword">:subtable</span> [<span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">?c</span>] <span class="keyword">:depth</span> <span class="symbol">depth</span>} (<span class="symbol special">*</span> <span class="symbol">b</span> <span class="symbol">depth</span>)
+  <span class="symbol">_</span> <span class="keyword">:unknown</span>)
+</code></pre>
+
+<p>You can also match against multiple return values using
+parentheses. (These cannot be nested, but they can contain tables.)
+This can be useful for error checking.</p>
+
+<pre><code>(<span class="symbol macro">case</span> (<span class="symbol global">io.open</span> <span class="string">"/some/file"</span>)
+  (<span class="nil">nil</span> <span class="symbol">msg</span>) (<span class="symbol">report-error</span> <span class="symbol">msg</span>)
+  <span class="symbol">f</span> (<span class="symbol">read-file</span> <span class="symbol">f</span>))
+</code></pre>
+
+<h4>Guard Clauses</h4>
+
+<p>Sometimes you need to match on something more general than a structure
+or specific value. In these cases you can use guard clauses:</p>
+
+<pre><code>(<span class="symbol macro">case</span> [<span class="number">91</span> <span class="number">12</span> <span class="number">53</span>]
+  (<span class="symbol">where</span> [<span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">c</span>] (<span class="symbol special">=</span> <span class="number">5</span> <span class="symbol">a</span>)) <span class="keyword">:will-not-match</span>
+  (<span class="symbol">where</span> [<span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">c</span>] (<span class="symbol special">=</span> <span class="number">0</span> (<span class="symbol global">math.fmod</span> (<span class="symbol special">+</span> <span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">c</span>) <span class="number">2</span>)) (<span class="symbol special">=</span> <span class="number">91</span> <span class="symbol">a</span>)) <span class="symbol">c</span>) <span class="comment">; -> 53<span>
+</code></pre>
+
+<p>In this case the pattern should be wrapped in parentheses but the
+first thing in the parentheses is the <code>where</code> symbol. Each form after
+the pattern is a condition; all the conditions must evaluate to true
+for that pattern to match.</p>
+
+<p>If several patterns share the same body and guards, such patterns can
+be combined with <code>or</code> special in the <code>where</code> clause:</p>
+
+<pre><code>(<span class="symbol macro">case</span> [<span class="number">5</span> <span class="number">1</span> <span class="number">2</span>]
+  (<span class="symbol">where</span> (<span class="symbol special">or</span> [<span class="symbol">a</span> <span class="number">3</span> <span class="number">9</span>] [<span class="symbol">a</span> <span class="number">1</span> <span class="number">2</span>]) (<span class="symbol special">=</span> <span class="number">5</span> <span class="symbol">a</span>)) <span class="string">"Either [5 3 9] or [5 1 2]"</span>
+  <span class="symbol">_</span> <span class="string">"anything else"</span>)
+</code></pre>
+
+<p>This is essentially equivalent to:</p>
+
+<pre><code>(<span class="symbol macro">case</span> [<span class="number">5</span> <span class="number">1</span> <span class="number">2</span>]
+  (<span class="symbol">where</span> [<span class="symbol">a</span> <span class="number">3</span> <span class="number">9</span>] (<span class="symbol special">=</span> <span class="number">5</span> <span class="symbol">a</span>)) <span class="string">"Either [5 3 9] or [5 1 2]"</span>
+  (<span class="symbol">where</span> [<span class="symbol">a</span> <span class="number">1</span> <span class="number">2</span>] (<span class="symbol special">=</span> <span class="number">5</span> <span class="symbol">a</span>)) <span class="string">"Either [5 3 9] or [5 1 2]"</span>
+  <span class="symbol">_</span> <span class="string">"anything else"</span>)
+</code></pre>
+
+<p>However, patterns which bind variables should not be combined with
+<code>or</code> if different variables are bound in different patterns or some
+variables are missing:</p>
+
+<pre><code><span class="comment">;; bad
+</span>(<span class="symbol macro">case</span> [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span>]
+  <span class="comment">;; Will fail to compile because `b' is not present in the first
+</span>  <span class="comment">;; pattern but the guard still uses it.
+</span>  (<span class="symbol">where</span> (<span class="symbol special">or</span> [<span class="symbol">a</span> <span class="number">1</span> <span class="number">2</span>] [<span class="symbol">a</span> <span class="symbol">b</span> <span class="number">3</span>]) (<span class="symbol special">&lt;</span> <span class="symbol">a</span> <span class="number">0</span>) (<span class="symbol special">&lt;</span> <span class="symbol">b</span> <span class="number">1</span>))
+  <span class="keyword">:body</span>)
+
+<span class="comment">;; ok
+</span>(<span class="symbol macro">case</span> [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span>]
+  (<span class="symbol">where</span> (<span class="symbol special">or</span> [<span class="symbol">a</span> <span class="symbol">b</span> <span class="number">2</span>] [<span class="symbol">a</span> <span class="symbol">b</span> <span class="number">3</span>]) (<span class="symbol special">&lt;</span> <span class="symbol">a</span> <span class="number">0</span>) (<span class="symbol special">&lt;=</span> <span class="symbol">b</span> <span class="number">1</span>))
+  <span class="keyword">:body</span>)
+</code></pre>
+
+<h4>Binding Pinning</h4>
+
+<p>Symbols bound inside a <code>case</code> pattern are independent from any existing
+symbols in the current scope, that is - names may be re-used without
+consequence.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">x</span> <span class="number">1</span>]
+  (<span class="symbol macro">case</span> [<span class="keyword">:hello</span>]
+    <span class="comment">;; `x` is simply bound to the first value of [:hello]
+</span>    [<span class="symbol">x</span>] <span class="symbol">x</span>)) <span class="comment">; -> :hello<span>
+</code></pre>
+
+<p>Sometimes it may be desirable to match against an existing value in the outer
+scope. To do this we can "pin" a binding inside the pattern with an existing
+outer binding with the unary <code>(= binding-name)</code> form. The unary <code>(= binding-name)</code>
+form is <em>only</em> valid in a <code>case</code> pattern and <em>must</em> be inside a <code>(where)</code>
+guard.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">x</span> <span class="number">1</span>]
+  (<span class="symbol macro">case</span> [<span class="keyword">:hello</span>]
+    <span class="comment">;; 1 != :hello
+</span>    (<span class="symbol">where</span> [(<span class="symbol special">=</span> <span class="symbol">x</span>)]) <span class="symbol">x</span>
+    <span class="symbol">_</span> <span class="keyword">:no-match</span>)) <span class="comment">; -> no-match
+</span>
+(<span class="symbol special">let</span> [<span class="symbol">x</span> <span class="number">1</span>]
+  (<span class="symbol macro">case</span> [<span class="number">1</span>]
+    <span class="comment">;; 1 == 1
+</span>    (<span class="symbol">where</span> [(<span class="symbol special">=</span> <span class="symbol">x</span>)]) <span class="symbol">x</span>
+    <span class="symbol">_</span> <span class="keyword">:no-match</span>)) <span class="comment">; -> 1
+</span>
+(<span class="symbol special">let</span> [<span class="symbol">pass</span> <span class="keyword">:hunter2</span>]
+  (<span class="symbol macro">case</span> (<span class="symbol">user-input</span>)
+    (<span class="symbol">where</span> (<span class="symbol special">=</span> <span class="symbol">pass</span>)) <span class="keyword">:login</span>
+    <span class="symbol">_</span> <span class="keyword">:try-again!</span>))
+</code></pre>
+
+<p>Pinning is only required inside the pattern. Outer bindings are automatically
+available inside guards and bodies as long as the name has not been rebound in
+the pattern.</p>
+
+<p><strong>Note:</strong> The <code>case</code> macro can be used in place of the <code>if-let</code> macro
+from Clojure. The reason Fennel doesn't have <code>if-let</code> is that <code>case</code>
+makes it redundant.</p>
+
+<h3><code>match</code> pattern matching</h3>
+
+<p><code>match</code> is conceptually equivalent to <code>case</code>, except symbols in the patterns are
+always pinned with outer-scope symbols if they exist.</p>
+
+<p>It supports all the same syntax as described in <code>case</code> except the pin
+(<code>(= binding-name)</code>) expression, as it is always performed.</p>
+
+<blockquote>
+    <p>Be careful when using <code>match</code> that your symbols are not accidentally the same
+    as any existing symbols! If you know you don't intend to pin any existing
+    symbols you should use the <code>case</code> expression.</p>
+</blockquote>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">x</span> <span class="number">95</span>]
+ (<span class="symbol macro">match</span> [<span class="number">52</span> <span class="number">85</span> <span class="number">95</span>]
+   [<span class="symbol">b</span> <span class="symbol">a</span> <span class="symbol">a</span>] <span class="keyword">:no</span> <span class="comment">; because a=85 and a=95
+</span>   [<span class="symbol">x</span> <span class="symbol">y</span> <span class="symbol">z</span>] <span class="keyword">:no</span> <span class="comment">; because x=95 and x=52
+</span>   [<span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">x</span>] <span class="keyword">:yes</span>)) <span class="comment">; a and b are fresh values while x=95 and x=95<span>
+</code></pre>
+
+<p>Unlike in <code>case</code>, if an existing binding has the value <code>nil</code>, the <code>?</code> prefix is
+not necessary - it would instead create a new un-pinned binding!</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">name</span> <span class="nil">nil</span>
+      <span class="symbol">get-input</span> (<span class="symbol special">fn</span> [] <span class="string">"Dave"</span>)]
+  (<span class="symbol macro">match</span> (<span class="symbol">get-input</span>)
+    <span class="comment">;; name already exists as nil, "Dave" != nil so this *wont* match
+</span>    <span class="symbol">name</span> (<span class="symbol special">..</span> <span class="string">"Hello "</span> <span class="symbol">name</span>)
+    <span class="symbol">?no-input</span> (<span class="symbol special">..</span> <span class="string">"Hello anonymous"</span>))) <span class="comment">; -> "Hello anonymous"<span>
+</code></pre>
+
+<p><strong>Note:</strong> Prior to Fennel 0.9.0 the <code>match</code> macro used infix <code>?</code>
+operator to test patterns against the guards. While this syntax is
+still supported, <code>where</code> should be preferred instead:</p>
+
+<pre><code>(<span class="symbol macro">match</span> [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span>]
+  (<span class="symbol">where</span> [<span class="symbol">a</span> <span class="number">2</span> <span class="number">3</span>] (<span class="symbol special">&lt;</span> <span class="number">0</span> <span class="symbol">a</span>)) <span class="string">"new guard syntax"</span>
+  ([<span class="symbol">a</span> <span class="number">2</span> <span class="number">3</span>] <span class="symbol">?</span> (<span class="symbol special">&lt;</span> <span class="number">0</span> <span class="symbol">a</span>)) <span class="string">"obsolete guard syntax"</span>)
+</code></pre>
+
+<h3><code>case-try</code> for matching multiple steps</h3>
+
+<p>Evaluates a series of pattern matching steps. The value from the first
+expression is matched against the first pattern. If it matches, the first
+body is evaluated and its value is matched against the second pattern, etc.</p>
+
+<p>If there is a <code>(catch pat1 body1 pat2 body2 ...)</code> form at the end, any mismatch
+from the steps will be tried against these patterns in sequence as a fallback
+just like a normal <code>case</code>. If no <code>catch</code> pattern matches, nil is returned.</p>
+
+<p>If there is no catch, the mismatched value will be returned as the value of the
+entire expression.</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">handle</span> [<span class="symbol">conn</span> <span class="symbol">token</span>]
+  (<span class="symbol macro">case-try</span> (<span class="symbol">conn:receive</span> <span class="keyword">:*l</span>)
+    <span class="symbol">input</span> (<span class="symbol">parse</span> <span class="symbol">input</span>)
+    (<span class="symbol">where</span> (<span class="symbol">command-name</span> <span class="symbol">params</span> (<span class="symbol special">=</span> <span class="symbol">token</span>))) (<span class="symbol">commands.get</span> <span class="symbol">command-name</span>)
+    <span class="symbol">command</span> (<span class="symbol global">pcall</span> <span class="symbol">command</span> (<span class="symbol global">table.unpack</span> <span class="symbol">params</span>))
+    (<span class="symbol">catch</span>
+     (<span class="symbol">_</span> <span class="keyword">:timeout</span>) <span class="nil">nil</span>
+     (<span class="symbol">_</span> <span class="keyword">:closed</span>) (<span class="symbol global">pcall</span> <span class="symbol">disconnect</span> <span class="symbol">conn</span> <span class="string">"connection closed"</span>)
+     (<span class="symbol">_</span> <span class="symbol">msg</span>) (<span class="symbol global">print</span> <span class="string">"Error handling input"</span> <span class="symbol">msg</span>))))
+</code></pre>
+
+<p>This is useful when you want to perform a series of steps, any of which could
+fail. The <code>catch</code> clause lets you keep all your error handling in one
+place. Note that there are two ways to indicate failure in Fennel and Lua:
+using the <code>assert</code>/<code>error</code> functions or returning nil followed by some data
+representing the failure. This form only works on the latter, but you can use
+<code>pcall</code> to transform <code>error</code> calls into values.</p>
+
+<h3><code>match-try</code> for matching multiple steps</h3>
+
+<p>Equivalent to <code>case-try</code> but uses <code>match</code> internally. See <code>case</code> and <code>match</code>
+for details on the differences between these two forms.</p>
+
+<p>Unlike <code>case-try</code>, <code>match-try</code> will pin values in a given <code>catch</code> block with
+those in the original steps.</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">handle</span> [<span class="symbol">conn</span> <span class="symbol">token</span>]
+  (<span class="symbol macro">match-try</span> (<span class="symbol">conn:receive</span> <span class="keyword">:*l</span>)
+    <span class="symbol">input</span> (<span class="symbol">parse</span> <span class="symbol">input</span>)
+    (<span class="symbol">command-name</span> <span class="symbol">params</span> <span class="symbol">token</span>) (<span class="symbol">commands.get</span> <span class="symbol">command-name</span>)
+    <span class="symbol">command</span> (<span class="symbol global">pcall</span> <span class="symbol">command</span> (<span class="symbol global">table.unpack</span> <span class="symbol">params</span>))
+    (<span class="symbol">catch</span>
+      (<span class="symbol">_</span> <span class="keyword">:timeout</span>) <span class="nil">nil</span>
+      (<span class="symbol">_</span> <span class="keyword">:closed</span>) (<span class="symbol global">pcall</span> <span class="symbol">disconnect</span> <span class="symbol">conn</span> <span class="string">"connection closed"</span>)
+      (<span class="symbol">_</span> <span class="symbol">msg</span>) (<span class="symbol global">print</span> <span class="string">"Error handling input"</span> <span class="symbol">msg</span>))))
+</code></pre>
+
+<h3><code>var</code> declare local variable</h3>
+
+<p>Introduces a new local inside an existing scope which may have its
+value changed. Identical to <code>local</code> apart from allowing <code>set</code> to work
+on it.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">var</span> <span class="symbol">x</span> <span class="number">83</span>)
+</code></pre>
+
+
+<p>Supports destructuring.</p>
+
+<h3><code>set</code> set local variable or table field</h3>
+
+<p>Changes the value of a variable introduced with <code>var</code>. Will not work
+on globals or <code>let</code>/<code>local</code>-bound locals. Can also be used to change a
+field of a table, even if the table is bound with <code>let</code> or <code>local</code>. If
+the table field name is static, use <code>tbl.field</code>; if the field name is
+dynamic, use <code>(. tbl field)</code>.</p>
+
+<p>Examples:</p>
+
+<pre><code>(<span class="symbol special">set</span> <span class="symbol">x</span> (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="number">91</span>)) <span class="comment">; var
+</span>
+(<span class="symbol special">let</span> [<span class="symbol">t</span> {<span class="keyword">:a</span> <span class="number">4</span> <span class="keyword">:b</span> <span class="number">8</span>}] <span class="comment">; static table field
+</span>  (<span class="symbol special">set</span> <span class="symbol">t.a</span> <span class="number">2</span>) <span class="symbol">t</span>) <span class="comment">; => {:a 2 :b 8}
+</span>
+(<span class="symbol special">let</span> [<span class="symbol">t</span> {<span class="keyword">:supported-chars</span> {<span class="keyword">:x</span> <span class="boolean">true</span>}}
+      <span class="symbol">field1</span> <span class="keyword">:supported-chars</span>
+      <span class="symbol">field2</span> <span class="keyword">:y</span>] <span class="comment">; dynamic table field
+</span>  (<span class="symbol special">set</span> (<span class="symbol special">.</span> <span class="symbol">t</span> <span class="symbol">field1</span> <span class="symbol">field2</span>) <span class="boolean">true</span>) <span class="symbol">t</span>) <span class="comment">; => {:supported-chars {:x true :y true}}<span>
+</code></pre>
+
+<p>This supports destructuring too.</p>
+
+<h3><code>tset</code> set table field</h3>
+
+<p>Sets the field of a given table to a new value.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">tbl</span> {<span class="keyword">:d</span> <span class="number">32</span>} <span class="symbol">field</span> <span class="keyword">:d</span>]
+  (<span class="symbol special">tset</span> <span class="symbol">tbl</span> <span class="symbol">field</span> <span class="number">19</span>) <span class="symbol">tbl</span>) <span class="comment">; => {:d 19}<span>
+</code></pre>
+
+<p>You can provide multiple successive field names to perform nested
+sets. For example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">tbl</span> {<span class="keyword">:a</span> {<span class="keyword">:b</span> {}}} <span class="symbol">field</span> <span class="keyword">:c</span>]
+  (<span class="symbol special">tset</span> <span class="symbol">tbl</span> <span class="keyword">:a</span> <span class="keyword">:b</span> <span class="symbol">field</span> <span class="string">"d"</span>) <span class="symbol">tbl</span>) <span class="comment">; => {:a {:b {:c "d"}}}<span>
+</code></pre>
+
+<p>Since 1.5.0, <code>tset</code> is mostly redundant because <code>set</code> can be used for
+table fields. The main exception is that <code>tset</code> works with <code>doto</code> and
+<code>set</code> does not.</p>
+
+<h3><code>with-open</code> bind and auto-close file handles</h3>
+
+<p>While Lua will automatically close an open file handle when it's garbage collected,
+GC may not run right away; <code>with-open</code> ensures handles are closed immediately, error
+or no, without boilerplate.</p>
+
+<p>The usage is similar to <code>let</code>, except:
+- destructuring is disallowed (symbols only on the left-hand side)
+- every binding should be a file handle or other value with a <code>:close</code> method.</p>
+
+<p>After executing the body, or upon encountering an error, <code>with-open</code>
+will invoke <code>(value:close)</code> on every bound variable before returning the results.</p>
+
+<p>Normally the body is implicitly wrapped in a function and run with <code>xpcall</code> so
+that all bound handles are closed before it re-raises the error. However you
+can use <code>--to-be-closed</code> to make it use the native functionality in Lua 5.4+
+which will do the same thing without <code>xpcall</code> interfering with stack traces.</p>
+
+<p>Example:</p>
+
+<pre><code><span class="comment">;; Basic usage
+</span>(<span class="symbol macro">with-open</span> [<span class="symbol">fout</span> (<span class="symbol global">io.open</span> <span class="keyword">:output.txt</span> <span class="keyword">:w</span>) <span class="symbol">fin</span> (<span class="symbol global">io.open</span> <span class="keyword">:input.txt</span>)]
+  (<span class="symbol">fout:write</span> <span class="string">"Here is some text!\n"</span>)
+  ((<span class="symbol">fin:lines</span>))) <span class="comment">; => first line of input.txt
+</span>
+<span class="comment">;; This demonstrates that the file will also be closed upon error.
+</span>(<span class="symbol special">var</span> <span class="symbol">fh</span> <span class="nil">nil</span>)
+(<span class="symbol special">local</span> [<span class="symbol">ok</span> <span class="symbol">err</span>]
+  [(<span class="symbol global">pcall</span> <span class="symbol special">#</span>(<span class="symbol macro">with-open</span> [<span class="symbol">file</span> (<span class="symbol global">io.open</span> <span class="keyword">:test.txt</span> <span class="keyword">:w</span>)]
+             (<span class="symbol special">set</span> <span class="symbol">fh</span> <span class="symbol">file</span>) <span class="comment">; you would normally never do this
+</span>             (<span class="symbol global">error</span> <span class="keyword">:whoops!</span>)))])
+(<span class="symbol global">io.type</span> <span class="symbol">fh</span>) <span class="comment">; => "closed file"
+</span>[<span class="symbol">ok</span> <span class="symbol">err</span>]     <span class="comment">; => [false "&lt;error message and stacktrace>"]<span>
+</code></pre>
+
+
+<h3><code>pick-values</code> emit exactly n values</h3>
+
+<p>Discards all values after the first n when dealing with multi-values (<code>...</code>)
+and multiple returns. Useful for composing functions that return multiple values
+with variadic functions. Expands to a <code>let</code> expression that binds and re-emits
+exactly n values, e.g.</p>
+
+<pre><code>(<span class="symbol special">pick-values</span> <span class="number">2</span> (<span class="symbol">func</span>))
+</code></pre>
+<p>expands to</p>
+<pre><code>(<span class="symbol special">let</span> [[<span class="symbol">_0_</span> <span class="symbol">_1_</span>] [(<span class="symbol">func</span>)]] (<span class="symbol special">values</span> <span class="symbol">_0_</span> <span class="symbol">_1_</span>))
+</code></pre>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">pick-values</span> <span class="number">0</span> <span class="keyword">:a</span> <span class="keyword">:b</span> <span class="keyword">:c</span> <span class="keyword">:d</span> <span class="keyword">:e</span>) <span class="comment">; => nil
+</span>[(<span class="symbol special">pick-values</span> <span class="number">2</span> (<span class="symbol global">table.unpack</span> [<span class="keyword">:a</span> <span class="keyword">:b</span> <span class="keyword">:c</span>]))] <span class="comment">;-> ["a" "b"]
+</span>
+(<span class="symbol special">fn</span> <span class="symbol">add</span> [<span class="symbol">x</span> <span class="symbol">y</span> <span class="symbol">...</span>]
+  (<span class="symbol special">let</span> [<span class="symbol">sum</span> (<span class="symbol special">+</span> (<span class="symbol special">or</span> <span class="symbol">x</span> <span class="number">0</span>) (<span class="symbol special">or</span> <span class="symbol">y</span> <span class="number">0</span>))]
+    (<span class="symbol special">if</span> (<span class="symbol special">=</span> <span class="symbol">...</span> <span class="nil">nil</span>)
+      <span class="symbol">sum</span>
+      (<span class="symbol">add</span> <span class="symbol">sum</span> <span class="symbol">...</span>))))
+
+(<span class="symbol">add</span> (<span class="symbol special">pick-values</span> <span class="number">2</span> <span class="number">10</span> <span class="number">10</span> <span class="number">10</span> <span class="number">10</span>)) <span class="comment">; => 20
+</span>(<span class="symbol macro">->></span> [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span> <span class="number">4</span> <span class="number">5</span>] (<span class="symbol global">table.unpack</span>) (<span class="symbol special">pick-values</span> <span class="number">3</span>) (<span class="symbol">add</span>)) <span class="comment">; => 6<span>
+</code></pre>
+
+<p><strong>Note:</strong> If n is greater than the number of values supplied, n values will still be emitted.
+This is reflected when using <code>(select "#" ...)</code> to count varargs, but tables <code>[...]</code>
+ignore trailing nils:</p>
+
+<pre><code>(<span class="symbol global">select</span> <span class="keyword">:#</span> (<span class="symbol special">pick-values</span> <span class="number">5</span> <span class="string">"one"</span> <span class="string">"two"</span>)) <span class="comment">; => 5
+</span>[(<span class="symbol special">pick-values</span> <span class="number">5</span> <span class="string">"one"</span> <span class="string">"two"</span>)]           <span class="comment">; => ["one" "two"]<span>
+</code></pre>
+
+<h2>Flow Control</h2>
+
+<h3><code>if</code> conditional</h3>
+
+<p>Checks a condition and evaluates a corresponding body. Accepts any
+number of condition/body pairs; if an odd number of arguments is
+given, the last value is treated as a catch-all "else". Similar to
+<code>cond</code> in other lisps.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">x</span> (<span class="symbol global">math.random</span> <span class="number">64</span>)]
+  (<span class="symbol special">if</span> (<span class="symbol special">=</span> <span class="number">0</span> (% <span class="symbol">x</span> <span class="number">10</span>))
+      <span class="string">"multiple of ten"</span>
+      (<span class="symbol special">=</span> <span class="number">0</span> (% <span class="symbol">x</span> <span class="number">2</span>))
+      <span class="string">"even"</span>
+      <span class="string">"I dunno, something else"</span>))
+</code></pre>
+
+<p>All values other than nil or false are treated as true.</p>
+
+<h3><code>when</code> single side-effecting conditional</h3>
+
+<p>Takes a single condition and evaluates the rest as a body if it's not
+nil or false. This is intended for side-effects. The last form in the
+body is used as the return value.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">when</span> <span class="symbol">launch-missiles?</span>
+  (<span class="symbol">power-on</span>)
+  (<span class="symbol">open-doors</span>)
+  (<span class="symbol">fire</span>))
+</code></pre>
+
+<h3><code>each</code> general iteration</h3>
+
+<p>Runs the body once for each value provided by the iterator. Commonly
+used with <code>ipairs</code> (for sequential tables) or <code>pairs</code> (for any table
+in undefined order) but can be used with any iterator. Returns nil.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">each</span> [<span class="symbol">key</span> <span class="symbol">value</span> (<span class="symbol global">pairs</span> <span class="symbol">mytbl</span>)]
+  (<span class="symbol global">print</span> <span class="string">"executing key"</span>)
+  (<span class="symbol global">print</span> (<span class="symbol">f</span> <span class="symbol">value</span>)))
+</code></pre>
+
+<p>Any loop can be terminated early by placing an <code>&amp;until</code> clause at the
+end of the bindings:</p>
+
+<pre><code>(<span class="symbol special">local</span> <span class="symbol">out</span> [])
+(<span class="symbol special">each</span> [<span class="symbol">_</span> <span class="symbol">value</span> (<span class="symbol global">pairs</span> <span class="symbol">tbl</span>) <span class="symbol">&amp;until</span> (<span class="symbol special">&lt;</span> <span class="symbol">max-len</span> (<span class="symbol special">length</span> <span class="symbol">out</span>))]
+  (<span class="symbol global">table.insert</span> <span class="symbol">out</span> <span class="symbol">value</span>))
+</code></pre>
+
+<p><strong>Note:</strong> prior to fennel version 1.2.0, <code>:until</code> was used instead of <code>&amp;until</code>;
+the old syntax is still supported for backwards compatibility.</p>
+
+<p>Most iterators return two values, but <code>each</code> will bind any number. See
+<a href="https://www.lua.org/pil/7.1.html">Programming in Lua</a> for details about how iterators work.</p>
+
+<h3><code>for</code> numeric loop</h3>
+
+<p>Counts a number from a start to stop point (inclusive), evaluating the
+body once for each value. Accepts an optional step. Returns nil.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">for</span> [<span class="symbol">i</span> <span class="number">1</span> <span class="number">10</span> <span class="number">2</span>]
+  (<span class="symbol">log-number</span> <span class="symbol">i</span>)
+  (<span class="symbol global">print</span> <span class="symbol">i</span>))
+</code></pre>
+
+<p>This example will print all odd numbers under ten.</p>
+
+<p>Like <code>each</code>, loops using <code>for</code> can also be terminated early with an
+<code>&amp;until</code> clause. The clause is checked before each iteration of the
+body; if it is true at the beginning then the body will not run at all.</p>
+
+<pre><code>(<span class="symbol special">var</span> <span class="symbol">x</span> <span class="number">0</span>)
+(<span class="symbol special">for</span> [<span class="symbol">i</span> <span class="number">1</span> <span class="number">128</span> <span class="symbol">&amp;until</span> (<span class="symbol">maxed-out?</span> <span class="symbol">x</span>)]
+  (<span class="symbol special">set</span> <span class="symbol">x</span> (<span class="symbol special">+</span> <span class="symbol">x</span> <span class="symbol">i</span>)))
+</code></pre>
+
+<h3><code>while</code> good old while loop</h3>
+
+<p>Loops over a body until a condition is met. Uses a native Lua <code>while</code>
+loop. Returns nil.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">var</span> <span class="symbol">done?</span> <span class="boolean">false</span>)
+(<span class="symbol special">while</span> (<span class="symbol special">not</span> <span class="symbol">done?</span>)
+  (<span class="symbol global">print</span> <span class="keyword">:not-done</span>)
+  (<span class="symbol macro">when</span> (<span class="symbol special">&lt;</span> <span class="number">0.9</span><span class="number">5</span> (<span class="symbol global">math.random</span>))
+    (<span class="symbol special">set</span> <span class="symbol">done?</span> <span class="boolean">true</span>)))
+</code></pre>
+
+<h3><code>do</code> evaluate multiple forms returning last value</h3>
+
+<p>Accepts any number of forms and evaluates all of them in order,
+returning the last value. This is used for inserting side-effects into
+a form which accepts only a single value, such as in a body of an <code>if</code>
+when multiple clauses make it so you can't use <code>when</code>. Some lisps call
+this <code>begin</code> or <code>progn</code>.</p>
+
+<pre><code>(<span class="symbol special">if</span> <span class="symbol">launch-missiles?</span>
+    (<span class="symbol special">do</span>
+      (<span class="symbol">power-on</span>)
+      (<span class="symbol">open-doors</span>)
+      (<span class="symbol">fire</span>))
+    <span class="symbol">false-alarm?</span>
+    (<span class="symbol">promote</span> <span class="symbol">lt-petrov</span>))
+</code></pre>
+
+<p>Some other forms like <code>fn</code> and <code>let</code> have an implicit <code>do</code>.</p>
+
+<h2>Data</h2>
+
+<h3>operators</h3>
+
+<ul>
+    <li><code>and</code>, <code>or</code>, <code>not</code>: boolean</li>
+    <li><code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, <code>//</code>, <code>%</code>, <code>^</code>: arithmetic</li>
+    <li><code>&gt;</code>, <code>&lt;</code>, <code>&gt;=</code>, <code>&lt;=</code>, <code>=</code>, <code>not=</code>: comparison</li>
+    <li><code>lshift</code>, <code>rshift</code>, <code>band</code>, <code>bor</code>, <code>bxor</code>, <code>bnot</code>: bitwise operations</li>
+</ul>
+
+<p>These all work as you would expect, with a few caveats. The bitwise operators
+are only available in Lua 5.3+, unless you use the <code>--use-bit-lib</code> flag or
+the <code>useBitLib</code> flag in the options table, which lets them be used in
+LuaJIT. The integer division operator (<code>//</code>) is only available in Lua 5.3+.</p>
+
+<p>They all take any number of arguments, as long as that number is fixed
+at compile-time. For instance, <code>(= 2 2 (table.unpack [2 5]))</code> will evaluate
+to <code>true</code> because the compile-time number of values being compared is 3.
+Multiple values at runtime will not be taken into account.</p>
+
+<p>Note that these are all special forms which cannot be used as
+higher-order functions.</p>
+
+<h3><code>..</code> string concatenation</h3>
+
+<p>Concatenates its arguments into one string. Will coerce numbers into
+strings, but not other types.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">..</span> <span class="string">"Hello"</span> <span class="string">" "</span> <span class="string">"world"</span> <span class="number">7</span> <span class="string">"!!!"</span>) <span class="comment">; => "Hello world7!!!"<span>
+</code></pre>
+
+<p>String concatenation is subject to the same compile-time limit as the
+operators above; it is not aware of multiple values at runtime.</p>
+
+<h3><code>length</code> string or table length</h3>
+
+<p>Returns the length of a string or table. Note that the length of a
+table with gaps (nils) in it is undefined; it can return a number
+corresponding to any of the table's "boundary" positions between nil
+and non-nil values. If a table has nils and you want to know the last
+consecutive numeric index starting at 1, you must calculate it
+yourself with <code>ipairs</code>; if you want to know the maximum numeric key in
+a table with nils, you can use <code>table.maxn</code> on Lua &lt;= 5.2.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">+</span> (<span class="symbol special">length</span> [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span> <span class="nil">nil</span> <span class="number">8</span>]) (<span class="symbol special">length</span> <span class="string">"abc"</span>)) <span class="comment">; => 6 or 8<span>
+</code></pre>
+
+
+<h3><code>.</code> table lookup</h3>
+
+<p>Looks up a given key in a table. Multiple arguments will perform
+nested lookup.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">.</span> <span class="symbol">mytbl</span> <span class="symbol">myfield</span>)
+</code></pre>
+
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">t</span> {<span class="keyword">:a</span> [<span class="number">2</span> <span class="number">3</span> <span class="number">4</span>]}] (<span class="symbol special">.</span> <span class="symbol">t</span> <span class="keyword">:a</span> <span class="number">2</span>)) <span class="comment">; => 3<span>
+</code></pre>
+
+
+<p>Note that if the field name is a string known at compile time, you
+don't need this and can just use <code>mytbl.field</code>.</p>
+
+<h3>Nil-safe <code>?.</code> table lookup</h3>
+
+<p>Looks up a given key in a table. Multiple arguments will perform
+nested lookup. If any of subsequent keys is not present, will
+short-circuit to <code>nil</code>.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">?.</span> <span class="symbol">mytbl</span> <span class="symbol">myfield</span>)
+</code></pre>
+
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">t</span> {<span class="keyword">:a</span> [<span class="number">2</span> <span class="number">3</span> <span class="number">4</span>]}] (<span class="symbol macro">?.</span> <span class="symbol">t</span> <span class="keyword">:a</span> <span class="number">4</span> <span class="keyword">:b</span>)) <span class="comment">; => nil
+</span>(<span class="symbol special">let</span> [<span class="symbol">t</span> {<span class="keyword">:a</span> [<span class="number">2</span> <span class="number">3</span> <span class="number">4</span> {<span class="keyword">:b</span> <span class="number">42</span>}]}] (<span class="symbol macro">?.</span> <span class="symbol">t</span> <span class="keyword">:a</span> <span class="number">4</span> <span class="keyword">:b</span>)) <span class="comment">; => 42<span>
+</code></pre>
+
+<h3><code>icollect</code>, <code>collect</code> table comprehension macros</h3>
+
+<p>The <code>icollect</code> macro takes a "iterator binding table" in the format that <code>each</code>
+takes, and returns a sequential table containing all the values produced by
+each iteration of the macro's body. This is similar to how <code>map</code> works in
+several other languages, but it is a macro, not a function.</p>
+
+<p>If the value is nil, it is omitted from the return table. This is analogous to
+<code>filter</code> in other languages.</p>
+
+<pre><code>(<span class="symbol macro">icollect</span> [<span class="symbol">_</span> <span class="symbol">v</span> (<span class="symbol global">ipairs</span> [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span> <span class="number">4</span> <span class="number">5</span> <span class="number">6</span>])]
+  (<span class="symbol special">if</span> (<span class="symbol special">&lt;</span> <span class="number">2</span> <span class="symbol">v</span>) (<span class="symbol special">*</span> <span class="symbol">v</span> <span class="symbol">v</span>)))
+<span class="comment">;; -> [9 16 25 36]
+</span>
+<span class="comment">;; equivalent to:
+</span>(<span class="symbol special">let</span> [<span class="symbol">tbl</span> []]
+  (<span class="symbol special">each</span> [<span class="symbol">_</span> <span class="symbol">v</span> (<span class="symbol global">ipairs</span> [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span> <span class="number">4</span> <span class="number">5</span> <span class="number">6</span>])]
+    (<span class="symbol special">tset</span> <span class="symbol">tbl</span> (<span class="symbol special">+</span> (<span class="symbol special">length</span> <span class="symbol">tbl</span>) <span class="number">1</span>) (<span class="symbol special">if</span> (<span class="symbol special">&lt;</span> <span class="number">2</span> <span class="symbol">v</span>) (<span class="symbol special">*</span> <span class="symbol">v</span> <span class="symbol">v</span>))))
+  <span class="symbol">tbl</span>)
+</code></pre>
+
+<p>The <code>collect</code> macro is almost identical, except that the
+body should return two things: a key and a value.</p>
+
+<pre><code>(<span class="symbol macro">collect</span> [<span class="symbol">k</span> <span class="symbol">v</span> (<span class="symbol global">pairs</span> {<span class="keyword">:apple</span> <span class="string">"red"</span> <span class="keyword">:orange</span> <span class="string">"orange"</span> <span class="keyword">:lemon</span> <span class="string">"yellow"</span>})]
+  (<span class="symbol special">if</span> (<span class="symbol special">not=</span> <span class="symbol">v</span> <span class="string">"yellow"</span>)
+      (<span class="symbol special">values</span> (<span class="symbol special">..</span> <span class="string">"color-"</span> <span class="symbol">v</span>) <span class="symbol">k</span>)))
+<span class="comment">;; -> {:color-orange "orange" :color-red "apple"}
+</span>
+<span class="comment">;; equivalent to:
+</span>(<span class="symbol special">let</span> [<span class="symbol">tbl</span> {}]
+  (<span class="symbol special">each</span> [<span class="symbol">k</span> <span class="symbol">v</span> (<span class="symbol global">pairs</span> {<span class="keyword">:apple</span> <span class="string">"red"</span> <span class="keyword">:orange</span> <span class="string">"orange"</span>})]
+    (<span class="symbol special">if</span> (<span class="symbol special">not=</span> <span class="symbol">v</span> <span class="string">"yellow"</span>)
+      (<span class="symbol macro">match</span> [(<span class="symbol special">..</span> <span class="string">"color-"</span> <span class="symbol">v</span>) <span class="symbol">k</span>]
+        [<span class="symbol">key</span> <span class="symbol">value</span>] (<span class="symbol special">tset</span> <span class="symbol">tbl</span> <span class="symbol">key</span> <span class="symbol">value</span>))))
+  <span class="symbol">tbl</span>)
+</code></pre>
+
+<p>If the key and value are given directly in the body of <code>collect</code> and
+not nested in an outer form, then the <code>values</code> can be omitted for brevity:</p>
+
+<pre><code>(<span class="symbol macro">collect</span> [<span class="symbol">k</span> <span class="symbol">v</span> (<span class="symbol global">pairs</span> {<span class="keyword">:a</span> <span class="number">85</span> <span class="keyword">:b</span> <span class="number">52</span> <span class="keyword">:c</span> <span class="number">621</span> <span class="keyword">:d</span> <span class="number">44</span>})]
+  <span class="symbol">k</span> (<span class="symbol special">*</span> <span class="symbol">v</span> <span class="number">5</span>))
+</code></pre>
+
+<p>Like <code>each</code> and <code>for</code>, the table comprehensions support an <code>&amp;until</code>
+clause for early termination.</p>
+
+<p>Both <code>icollect</code> and <code>collect</code> take an <code>&amp;into</code> clause which allows you
+put your results into an existing table instead of starting with an
+empty one:</p>
+
+<pre><code>(<span class="symbol macro">icollect</span> [<span class="symbol">_</span> <span class="symbol">x</span> (<span class="symbol global">ipairs</span> [<span class="number">2</span> <span class="number">3</span>]) <span class="symbol">&amp;into</span> [<span class="number">9</span>]]
+  (<span class="symbol special">*</span> <span class="symbol">x</span> <span class="number">11</span>))
+<span class="comment">;; -> [9 22 33]<span>
+</code></pre>
+
+<p><strong>Note:</strong> Prior to fennel version 1.2.0, <code>:into</code> was used instead of <code>&amp;into</code>;
+the old syntax is still supported for backwards compatibility.</p>
+
+
+<h3><code>accumulate</code> iterator accumulation</h3>
+
+<p>Runs through an iterator and performs accumulation, similar to <code>fold</code>
+and <code>reduce</code> commonly used in functional programming languages.
+Like <code>collect</code> and <code>icollect</code>, it takes an iterator binding table
+and an expression as its arguments. The difference is that in
+<code>accumulate</code>, the first two items in the binding table are used as
+an "accumulator" variable and its initial value.
+For each iteration step, it evaluates the given expression and
+its value becomes the next accumulator variable.
+<code>accumulate</code> returns the final value of the accumulator variable.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">accumulate</span> [<span class="symbol">sum</span> <span class="number">0</span>
+             <span class="symbol">i</span> <span class="symbol">n</span> (<span class="symbol global">ipairs</span> [<span class="number">10</span> <span class="number">20</span> <span class="number">30</span> <span class="number">40</span>])]
+    (<span class="symbol special">+</span> <span class="symbol">sum</span> <span class="symbol">n</span>)) <span class="comment">; -> 100<span>
+</code></pre>
+
+<p>The <code>&amp;until</code> clause is also supported here for early termination.</p>
+
+<h3><code>faccumulate</code> range accumulation</h3>
+<p><em>(Since 1.3.0)</em></p>
+
+<p>Identical to accumulate, but instead of taking an iterator and the same bindings
+as <code>each</code>, it accepts the same bindings as <code>for</code> and will iterate the numerical range.
+Accepts <code>&amp;until</code> just like <code>for</code> and <code>accumulate</code>.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">faccumulate</span> [<span class="symbol">n</span> <span class="number">0</span> <span class="symbol">i</span> <span class="number">1</span> <span class="number">5</span>] (<span class="symbol special">+</span> <span class="symbol">n</span> <span class="symbol">i</span>)) <span class="comment">; => 15<span>
+</code></pre>
+
+<h3><code>fcollect</code> range comprehension macro</h3>
+
+<p><em>(Since 1.1.1)</em></p>
+
+<p>Similarly to <code>icollect</code>, <code>fcollect</code> provides a way of building a
+sequential table. Unlike <code>icollect</code>, instead of an iterator it
+traverses a range, as accepted by the <code>for</code> special.  The <code>&amp;into</code> and
+<code>&amp;until</code> clauses work the same as in <code>icollect</code>.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">fcollect</span> [<span class="symbol">i</span> <span class="number">0</span> <span class="number">10</span> <span class="number">2</span>]
+  (<span class="symbol special">if</span> (<span class="symbol special">></span> <span class="symbol">i</span> <span class="number">2</span>) (<span class="symbol special">*</span> <span class="symbol">i</span> <span class="symbol">i</span>)))
+<span class="comment">;; -> [16 36 64 100]
+</span>
+<span class="comment">;; equivalent to:
+</span>(<span class="symbol special">let</span> [<span class="symbol">tbl</span> {}]
+  (<span class="symbol special">for</span> [<span class="symbol">i</span> <span class="number">0</span> <span class="number">10</span> <span class="number">2</span>]
+    (<span class="symbol special">if</span> (<span class="symbol special">></span> <span class="symbol">i</span> <span class="number">2</span>)
+        (<span class="symbol global">table.insert</span> <span class="symbol">tbl</span> (<span class="symbol special">*</span> <span class="symbol">i</span> <span class="symbol">i</span>))))
+  <span class="symbol">tbl</span>)
+</code></pre>
+
+<h3><code>values</code> multi-valued return</h3>
+
+<p>Returns multiple values from a function. Usually used to signal
+failure by returning nil followed by a message.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">fn</span> [<span class="symbol">filename</span>]
+  (<span class="symbol special">if</span> (<span class="symbol">valid-file-name?</span> <span class="symbol">filename</span>)
+      (<span class="symbol">open-file</span> <span class="symbol">filename</span>)
+      (<span class="symbol special">values</span> <span class="nil">nil</span> (<span class="symbol special">..</span> <span class="string">"Invalid filename: "</span> <span class="symbol">filename</span>))))
+</code></pre>
+
+<h2>Other</h2>
+
+<h3><code>:</code> method call</h3>
+
+<p>Looks up a function in a table and calls it with the table as its
+first argument. This is a common idiom in many Lua APIs, including
+some built-in ones.</p>
+
+<p>Just like Lua, you can perform a method call by calling a function
+name where <code>:</code> separates the table variable and method name.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">f</span> (<span class="symbol global">assert</span> (<span class="symbol global">io.open</span> <span class="string">"hello"</span> <span class="string">"w"</span>))]
+  (<span class="symbol">f:write</span> <span class="string">"world"</span>)
+  (<span class="symbol">f:close</span>))
+</code></pre>
+
+<p>In the example above, <code>f:write</code> is a single multisym. If the name of
+the method or the table containing it isn't fixed, you can use <code>:</code>
+followed by the table and then the method's name to allow it to be a
+dynamic string instead:</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">f</span> (<span class="symbol global">assert</span> (<span class="symbol global">io.open</span> <span class="string">"hello"</span> <span class="string">"w"</span>))
+      <span class="symbol">method1</span> <span class="keyword">:write</span>
+      <span class="symbol">method2</span> <span class="keyword">:close</span>]
+  (<span class="symbol special">:</span> <span class="symbol">f</span> <span class="symbol">method1</span> <span class="string">"world"</span>)
+  (<span class="symbol special">:</span> <span class="symbol">f</span> <span class="symbol">method2</span>))
+</code></pre>
+
+<p>Both of these examples are equivalent to the following:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">f</span> (<span class="symbol global">assert</span> (<span class="symbol global">io.open</span> <span class="string">"hello"</span> <span class="string">"w"</span>))]
+  (<span class="symbol">f.write</span> <span class="symbol">f</span> <span class="string">"world"</span>)
+  (<span class="symbol">f.close</span> <span class="symbol">f</span>))
+</code></pre>
+
+<p>Unlike Lua, there's nothing special about defining functions that get
+called this way; typically it is given an extra argument called <code>self</code>
+but this is just a convention; you can name it anything.</p>
+
+<pre><code>(<span class="symbol special">local</span> <span class="symbol">t</span> {})
+
+(<span class="symbol special">fn</span> <span class="symbol">t.enable</span> [<span class="symbol">self</span>]
+  (<span class="symbol special">set</span> <span class="symbol">self.enabled?</span> <span class="boolean">true</span>))
+
+(<span class="symbol">t:enable</span>)
+</code></pre>
+
+<h3><code>-&gt;</code>, <code>-&gt;&gt;</code>, <code>-?&gt;</code> and <code>-?&gt;&gt;</code> threading macros</h3>
+
+<p>The <code>-&gt;</code> macro takes its first value and splices it into the second
+form as the first argument. The result of evaluating the second form
+gets spliced into the first argument of the third form, and so on.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol macro">-></span> <span class="number">52</span>
+    (<span class="symbol special">+</span> <span class="number">91</span> <span class="number">2</span>) <span class="comment">; (+ 52 91 2)
+</span>    (<span class="symbol special">-</span> <span class="number">8</span>)    <span class="comment">; (- (+ 52 91 2) 8)
+</span>    (<span class="symbol global">print</span> <span class="string">"is the answer"</span>)) <span class="comment">; (print (- (+ 52 91 2) 8) "is the answer")<span>
+</code></pre>
+
+<p>The <code>-&gt;&gt;</code> macro works the same, except it splices it into the last
+position of each form instead of the first.</p>
+
+<p><code>-?&gt;</code> and <code>-?&gt;&gt;</code>, the thread maybe macros, are similar to <code>-&gt;</code> &amp; <code>-&gt;&gt;</code>
+but they also do checking after the evaluation of each threaded
+form. If the result is false or nil then the threading stops and the result
+is returned. <code>-?&gt;</code> splices the threaded value as the first argument,
+like <code>-&gt;</code>, and <code>-?&gt;&gt;</code> splices it into the last position, like <code>-&gt;&gt;</code>.</p>
+
+<p>This example shows how to use them to avoid accidentally indexing a
+nil value:</p>
+
+<pre><code>(<span class="symbol macro">-?></span> {<span class="keyword">:a</span> {<span class="keyword">:b</span> {<span class="keyword">:c</span> <span class="number">42</span>}}}
+     (<span class="symbol special">.</span> <span class="keyword">:a</span>)
+     (<span class="symbol special">.</span> <span class="keyword">:missing</span>)
+     (<span class="symbol special">.</span> <span class="keyword">:c</span>)) <span class="comment">; -> nil
+</span>(<span class="symbol macro">-?>></span> <span class="keyword">:a</span>
+      (<span class="symbol special">.</span> {<span class="keyword">:a</span> <span class="keyword">:b</span>})
+      (<span class="symbol special">.</span> {<span class="keyword">:b</span> <span class="keyword">:missing</span>})
+      (<span class="symbol special">.</span> {<span class="keyword">:c</span> <span class="number">42</span>})) <span class="comment">; -> nil<span>
+</code></pre>
+
+<p>While <code>-&gt;</code> and <code>-&gt;&gt;</code> pass multiple values thru without any trouble,
+the checks in <code>-?&gt;</code> and <code>-?&gt;&gt;</code> prevent the same from happening there
+without performance overhead, so these pipelines are limited to a
+single value.</p>
+
+<blockquote>
+    <p>Note that these have nothing to do with "threads" used for
+    concurrency; they are named after the thread which is used in
+    sewing. This is similar to the way that <code>|&gt;</code> works in OCaml and Elixir.</p>
+</blockquote>
+
+<h3><code>doto</code></h3>
+
+<p>Similarly, the <code>doto</code> macro splices the first value into subsequent
+forms. However, it keeps the same value and continually splices the
+same thing in rather than using the value from the previous form for
+the next form.</p>
+
+<pre><code>(<span class="symbol macro">doto</span> (<span class="symbol global">io.open</span> <span class="string">"/tmp/err.log"</span>)
+  (<span class="symbol special">:</span> <span class="keyword">:write</span> <span class="symbol">contents</span>)
+  (<span class="symbol special">:</span> <span class="keyword">:close</span>))
+
+<span class="comment">;; equivalent to:
+</span>(<span class="symbol special">let</span> [<span class="symbol">x</span> (<span class="symbol global">io.open</span> <span class="string">"/tmp/err.log"</span>)]
+  (<span class="symbol special">:</span> <span class="symbol">x</span> <span class="keyword">:write</span> <span class="symbol">contents</span>)
+  (<span class="symbol special">:</span> <span class="symbol">x</span> <span class="keyword">:close</span>)
+  <span class="symbol">x</span>)
+</code></pre>
+
+<p>The first form becomes the return value for the whole expression, and
+subsequent forms are evaluated solely for side-effects.</p>
+
+<h3><code>tail!</code></h3>
+
+<p>Tail calls will be optimized automatically. However, the <code>tail!</code> form
+asserts that its argument is called in a tail position. You can use
+this when the code depends on tail call optimization; that way if the
+code is changed so that the recursive call is no longer in the tail position,
+it will cause a compile error instead of overflowing the stack later on
+large data sets.</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">process-all</span> [<span class="symbol">data</span> <span class="symbol">i</span>]
+  (<span class="symbol macro">case</span> (<span class="symbol">process</span> (<span class="symbol special">.</span> <span class="symbol">data</span> <span class="symbol">i</span>))
+    <span class="keyword">:done</span> (<span class="symbol global">print</span> <span class="string">"Process completed."</span>)
+    <span class="keyword">:next</span> (<span class="symbol">process-all</span> <span class="symbol">data</span> (<span class="symbol special">+</span> <span class="symbol">i</span> <span class="number">1</span>))
+    <span class="keyword">:skip</span> (<span class="symbol special">do</span> (<span class="symbol special">tail!</span> (<span class="symbol">process-all</span> <span class="symbol">data</span> (<span class="symbol special">+</span> <span class="symbol">i</span> <span class="number">2</span>)))
+<span class="comment">;;             ^^^^^ Compile error: Must be in tail position
+</span>              (<span class="symbol global">print</span> <span class="string">"Skipped"</span> (<span class="symbol special">+</span> <span class="symbol">i</span> <span class="number">1</span>)))))
+</code></pre>
+
+<h3><code>include</code></h3>
+
+<pre><code>(<span class="symbol special">include</span> <span class="keyword">:my.embedded.module</span>)
+</code></pre>
+
+<p>Loads Fennel/Lua module code at compile time and embeds it in the
+compiled output. The module name must resolve to a string literal
+during compilation.  The bundled code will be wrapped in a function
+invocation in the emitted Lua and set on
+<code>package.preload[modulename]</code>; a normal <code>require</code> is then emitted
+where <code>include</code> was used to load it on demand as a normal module.</p>
+
+<p>In most cases it's better to use <code>require</code> in your code and use the
+<code>requireAsInclude</code> option in the API documentation and the
+<code>--require-as-include</code> CLI flag (<code>fennel --help</code>) to accomplish this.</p>
+
+<p>The <code>require</code> function is not part of Fennel; it comes from
+Lua. However, it works to load Fennel code. See the <a href="tutorial#modules-and-multiple-files">Modules and
+multiple files</a> section in the
+tutorial and <a href="https://www.lua.org/pil/8.1.html">Programming in Lua</a> for details about <code>require</code>.</p>
+
+<p>The <code>include</code> macro and hence <code>--require-as-include</code> support
+semi-dynamic compile-time resolution of module paths similarly to
+<code>import-macros</code>.  See the <a href="tutorial#relative-require">relative
+require</a> section in the tutorial for more
+information.</p>
+
+<h3><code>assert-repl</code></h3>
+
+<p><em>(Since 1.4.0)</em></p>
+
+<p>Sometimes it's helpful for debugging purposes to drop a repl right
+into the middle of your code to see what's really going on. You can
+use the <code>assert-repl</code> macro to do this:</p>
+
+<pre><code>(<span class="symbol special">let</span> [<span class="symbol">input</span> (<span class="symbol">get-input</span>)
+      <span class="symbol">value</span> []]
+  (<span class="symbol special">fn</span> <span class="symbol">helper</span> [<span class="symbol">x</span>]
+    (<span class="symbol global">table.insert</span> <span class="symbol">value</span> (<span class="symbol">calculate</span> <span class="symbol">x</span>)))
+  (<span class="symbol macro">assert-repl</span> (<span class="symbol">transform</span> <span class="symbol">helper</span> <span class="symbol">value</span>) <span class="string">"could not transform"</span>))
+</code></pre>
+
+<p>This works as a drop-in replacement for the built-in <code>assert</code> function, but
+when the condition is false or nil, instead of an error, it drops into a repl
+which has access to all the locals that are in scope (<code>input</code>, <code>value</code>, and
+<code>helper</code> in the example above).</p>
+
+<p>Note that this is meant for use in development and will not work with
+ahead-of-time compilation unless your build also includes Fennel as a
+library.</p>
+
+<p>If you use the <code>--assert-as-repl</code> flag when running Fennel, calls to
+<code>assert</code> will be replaced with <code>assert-repl</code> automatically.</p>
+
+<p><strong>Note:</strong> In Fennel 1.4.0, <code>assert-repl</code> accepted an options table for
+<code>fennel.repl</code> as an optional third argument. This was removed as a bug in
+1.4.1, as it broke compatibility with <code>assert</code>.</p>
+
+<p>The REPL spawned by <code>assert-repl</code> applies the same default options as
+<code>fennel.repl</code>, which as of Fennel 1.4.1 can be configured from the API. See the
+<a href="api.md#customize-repl-default-options">Fennel API reference</a> for details.</p>
+
+<h4>Recovering from failed assertions</h4>
+
+<p>You can <code>,return EXPRESSION</code> from the repl to replace the original
+failing condition with a different arbitrary value. Returning false or
+nil will trigger a regular <code>assert</code> failure.</p>
+
+<p><strong>Note:</strong> Currently, only a single value can be returned from the REPL this
+way. While <code>,return</code> can be used to make a failed assertion recover, if the
+calling code expects multiple return values, it may cause unexpected
+behavior.</p>
+
+<h2>Macros</h2>
+
+<p>All forms which introduce macros do so inside the current scope. This
+is usually the top level for a given file, but you can introduce
+macros into nested scopes as well. Note that macros are a
+compile-time construct; they do not exist at runtime. As such macros
+cannot be exported at the bottom of a module like functions and other values.</p>
+
+<h3><code>import-macros</code> load macros from a separate module</h3>
+
+<p>Loads a module at compile-time and binds its functions as local macros.</p>
+
+<p>A macro module exports any number of functions which take code forms
+as arguments at compile time and emit lists which are fed back into
+the compiler as code. Macro modules are searched for in filenames
+ending in <code>.fnl</code> <em>or</em> <code>.fnlm</code>. The module calling <code>import-macros</code> gets
+whatever functions have been exported to use as macros. For instance,
+here is a macro module which implements <code>when2</code> in terms of <code>if</code> and <code>do</code>:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">when2</span> [<span class="symbol">condition</span> <span class="symbol">body1</span> <span class="symbol">&amp;</span> <span class="symbol">rest-body</span>]
+  (<span class="symbol global">assert</span> <span class="symbol">body1</span> <span class="string">"expected body"</span>)
+  `(<span class="symbol special">if</span> ,<span class="symbol">condition</span>
+     (<span class="symbol special">do</span> ,<span class="symbol">body1</span> ,(<span class="symbol">unpack</span> <span class="symbol">rest-body</span>))))
+
+{<span class="keyword">:when2</span> <span class="symbol">when2</span>}
+</code></pre>
+
+<p>For a full explanation of how this works see <a href="/macros.md">the macro guide</a>.
+All forms in Fennel are normal tables you can use <code>table.insert</code>,
+<code>ipairs</code>, destructuring, etc on. The backtick on the third line
+creates a template list for the code emitted by the macro, and the
+comma serves as "unquote" which splices values into the
+template.</p>
+
+<p>Assuming the code above is in the file "my-macros.fnl" then it turns this input:</p>
+
+<pre><code>(<span class="symbol macro">import-macros</span> {<span class="symbol special">:</span> <span class="symbol">when2</span>} <span class="keyword">:my-macros</span>)
+
+(<span class="symbol">when2</span> (<span class="symbol special">=</span> <span class="number">3</span> (<span class="symbol special">+</span> <span class="number">2</span> <span class="symbol">a</span>))
+  (<span class="symbol global">print</span> <span class="string">"yes"</span>)
+  (<span class="symbol">finish-calculation</span>))
+</code></pre>
+
+<p>and transforms it into this code at compile time by splicing the arguments
+into the backtick template:</p>
+
+<pre><code>(<span class="symbol special">if</span> (<span class="symbol special">=</span> <span class="number">3</span> (<span class="symbol special">+</span> <span class="number">2</span> <span class="symbol">a</span>))
+  (<span class="symbol special">do</span>
+    (<span class="symbol global">print</span> <span class="string">"yes"</span>)
+    (<span class="symbol">finish-calculation</span>)))
+</code></pre>
+
+<p>The <code>import-macros</code> macro can take any number of binding/module-name
+pairs. It can also bind the entire macro module to a single name
+rather than destructuring it. In this case you can use a dot to call
+the individual macros inside the module:</p>
+
+<pre><code>(<span class="symbol macro">import-macros</span> <span class="symbol">mine</span> <span class="keyword">:my-macros</span>)
+
+(<span class="symbol">mine.when2</span> (<span class="symbol special">=</span> <span class="number">3</span> (<span class="symbol special">+</span> <span class="number">2</span> <span class="symbol">a</span>))
+  (<span class="symbol global">print</span> <span class="string">"yes"</span>)
+  (<span class="symbol">finish-calculation</span>))
+</code></pre>
+
+<p>Note that all macro code runs at compile time, which happens before
+runtime. Locals which are in scope at runtime are not visible during
+compile-time. So this code will not work:</p>
+
+<pre><code>(<span class="symbol special">local</span> (<span class="symbol">module-name</span> <span class="symbol">file-name</span>) <span class="symbol">...</span>)
+(<span class="symbol macro">import-macros</span> <span class="symbol">mymacros</span> (<span class="symbol special">..</span> <span class="symbol">module-name</span> <span class="string">".macros"</span>))
+</code></pre>
+
+<p>However, this code will work, provided the module in question exists:</p>
+
+<pre><code>(<span class="symbol macro">import-macros</span> <span class="symbol">mymacros</span> (<span class="symbol special">..</span> <span class="symbol">...</span> <span class="string">".macros"</span>))
+</code></pre>
+
+<p>See "Compiler API" below for details about additional functions visible
+inside compiler scope which macros run in.</p>
+
+<h3>Macro module searching</h3>
+
+<p>By default, Fennel will search for macro modules similarly to how it
+searches for normal runtime modules: by walking thru entries on
+<code>fennel.macro-path</code> and checking the filesystem for matches. However,
+in some cases this might not be suitable, for instance if your Fennel
+program is packaged in some kind of archive file and the modules do
+not exist as distinct files on disk.</p>
+
+<p>To support this case you can add your own searcher function to the
+<code>fennel.macro-searchers</code> table. For example, assuming <code>find-in-archive</code>
+is a function which can look up strings from the archive given a path:</p>
+
+<pre><code>(<span class="symbol special">local</span> <span class="symbol">fennel</span> (<span class="symbol global">require</span> <span class="keyword">:fennel</span>))
+
+(<span class="symbol special">fn</span> <span class="symbol">my-searcher</span> [<span class="symbol">module-name</span>]
+  (<span class="symbol special">let</span> [<span class="symbol">filename</span> (<span class="symbol special">..</span> <span class="string">"src/"</span> <span class="symbol">module-name</span> <span class="string">".fnl"</span>)]
+    (<span class="symbol macro">match</span> (<span class="symbol">find-in-archive</span> <span class="symbol">filename</span>)
+      <span class="symbol">code</span> (<span class="symbol special">values</span> (<span class="symbol macro">partial</span> <span class="symbol">fennel.eval</span> <span class="symbol">code</span> {<span class="keyword">:env</span> <span class="keyword">:_COMPILER</span>})
+                   <span class="symbol">filename</span>))))
+
+(<span class="symbol global">table.insert</span> <span class="symbol">fennel.macro-searchers</span> <span class="symbol">my-searcher</span>)
+</code></pre>
+
+<p>The searcher function should take a module name as a string and return
+two values if it can find the macro module: a loader function which will
+return the macro table when called, and an optional filename. The
+loader function will receive the module name and the filename as arguments.</p>
+
+<h3><code>macros</code> define several macros</h3>
+
+<p>Defines a table of macros. Note that inside the macro definitions, you
+cannot access variables and bindings from the surrounding code. The
+macros are essentially compiled in their own compiler
+environment. Again, see the "Compiler API" section for more details
+about the functions available here.</p>
+
+<pre><code>(<span class="symbol special">macros</span> {<span class="keyword">:my-max</span> (<span class="symbol special">fn</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+                   `(<span class="symbol special">let</span> [<span class="symbol">x#</span> ,<span class="symbol">x</span> <span class="symbol">y#</span> ,<span class="symbol">y</span>]
+                      (<span class="symbol special">if</span> (<span class="symbol special">&lt;</span> <span class="symbol">x#</span> <span class="symbol">y#</span>) <span class="symbol">y#</span> <span class="symbol">x#</span>)))})
+
+(<span class="symbol global">print</span> (<span class="symbol">my-max</span> <span class="number">10</span> <span class="number">20</span>))
+(<span class="symbol global">print</span> (<span class="symbol">my-max</span> <span class="number">20</span> <span class="number">10</span>))
+(<span class="symbol global">print</span> (<span class="symbol">my-max</span> <span class="number">20</span> <span class="number">20</span>))
+</code></pre>
+
+<h3><code>macro</code> define a single macro</h3>
+
+<pre><code>(<span class="symbol macro">macro</span> <span class="symbol">my-max</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+  `(<span class="symbol special">let</span> [<span class="symbol">x#</span> ,<span class="symbol">x</span> <span class="symbol">y#</span> ,<span class="symbol">y</span>]
+     (<span class="symbol special">if</span> (<span class="symbol special">&lt;</span> <span class="symbol">x#</span> <span class="symbol">y#</span>) <span class="symbol">y#</span> <span class="symbol">x#</span>)))
+</code></pre>
+
+<p>If you are only defining a single macro, this is equivalent to the
+previous example. The syntax mimics <code>fn</code>.</p>
+
+<h3><code>macrodebug</code> print the expansion of a macro</h3>
+
+<pre><code>(<span class="symbol macro">macrodebug</span> (<span class="symbol macro">-></span> <span class="symbol">abc</span>
+                (<span class="symbol special">+</span> <span class="number">99</span>)
+                (<span class="symbol special">&lt;</span> <span class="number">0</span>)
+                (<span class="symbol macro">when</span> (<span class="symbol global">os.exit</span>))))
+<span class="comment">; -> (if (&lt; (+ abc 99) 0) (do (os.exit)))<span>
+</code></pre>
+
+<p>Call the <code>macrodebug</code> macro with a form and it will repeatedly expand
+top-level macros in that form and print out the resulting form. Note
+that the resulting form will usually not be sensibly indented, so you
+might need to copy it and reformat it into something more readable.</p>
+
+<p>Note that this prints at compile-time since <code>macrodebug</code> is a macro.</p>
+
+<h3>Macro gotchas</h3>
+
+<p>It's easy to make macros which accidentally evaluate their arguments
+more than once. This is fine if they are passed literal values, but if
+they are passed a form which has side-effects, the result will be unexpected:</p>
+
+<pre><code>(<span class="symbol special">var</span> <span class="symbol">v</span> <span class="number">1</span>)
+(<span class="symbol special">macros</span> {<span class="keyword">:my-max</span> (<span class="symbol special">fn</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+                   `(<span class="symbol special">if</span> (<span class="symbol special">&lt;</span> ,<span class="symbol">x</span> ,<span class="symbol">y</span>) ,<span class="symbol">y</span> ,<span class="symbol">x</span>))})
+
+(<span class="symbol special">fn</span> <span class="symbol">f</span> [] (<span class="symbol special">set</span> <span class="symbol">v</span> (<span class="symbol special">+</span> <span class="symbol">v</span> <span class="number">1</span>)) <span class="symbol">v</span>)
+
+(<span class="symbol global">print</span> (<span class="symbol">my-max</span> (<span class="symbol">f</span>) <span class="number">2</span>)) <span class="comment">; -> 3 since (f) is called twice in the macro body above<span>
+</code></pre>
+
+<p>In order to prevent <a href="https://gist.github.com/nimaai/2f98cc421c9a51930e16#variable-capture">accidental symbol capture</a>, you may not bind a
+bare symbol inside a backtick as an identifier. Appending a <code>#</code> on
+the end of the identifier name as above invokes "auto gensym" which
+guarantees the local name is unique.</p>
+
+<pre><code>(<span class="symbol special">macros</span> {<span class="keyword">:my-max</span> (<span class="symbol special">fn</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+                   `(<span class="symbol special">let</span> [<span class="symbol">x2</span> ,<span class="symbol">x</span> <span class="symbol">y2</span> ,<span class="symbol">y</span>]
+                      (<span class="symbol special">if</span> (<span class="symbol special">&lt;</span> <span class="symbol">x2</span> <span class="symbol">y2</span>) <span class="symbol">y2</span> <span class="symbol">x2</span>)))})
+
+(<span class="symbol global">print</span> (<span class="symbol">my-max</span> <span class="number">10</span> <span class="number">20</span>))
+<span class="comment">; Compile error in 'x2' unknown:?: macro tried to bind x2 without gensym; try x2# instead<span>
+</code></pre>
+
+<p><code>macros</code> is useful for one-off, quick macros, or even some more complicated
+macros, but be careful. It may be tempting to try and use some function
+you have previously defined,  but if you need such functionality, you
+should probably use <code>import-macros</code>.</p>
+
+<p>For example, this will not compile in strict mode! Even when it does
+allow the macro to be called, it will fail trying to call a global
+<code>my-fn</code> when the code is run:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">my-fn</span> [] (<span class="symbol global">print</span> <span class="string">"hi!"</span>))
+
+(<span class="symbol special">macros</span> {<span class="keyword">:my-max</span> (<span class="symbol special">fn</span> [<span class="symbol">x</span> <span class="symbol">y</span>]
+                   (<span class="symbol">my-fn</span>)
+                   `(<span class="symbol special">let</span> [<span class="symbol">x#</span> ,<span class="symbol">x</span> <span class="symbol">y#</span> ,<span class="symbol">y</span>]
+                      (<span class="symbol special">if</span> (<span class="symbol special">&lt;</span> <span class="symbol">x#</span> <span class="symbol">y#</span>) <span class="symbol">y#</span> <span class="symbol">x#</span>)))})
+<span class="comment">; Compile error in 'my-max': attempt to call global '__fnl_global__my_2dfn' (a nil value)<span>
+</code></pre>
+
+<p>See the <a href="https://fennel-lang.org/macros">macro guide</a> for more details about writing macros.</p>
+
+<h3><code>eval-compiler</code></h3>
+
+<p>Evaluate a block of code during compile-time with access to compiler
+scope. This gives you a superset of the features you can get with
+macros, but you should use macros if you can.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">eval-compiler</span>
+  (<span class="symbol special">each</span> [<span class="symbol">name</span> (<span class="symbol global">pairs</span> <span class="symbol">_G</span>)]
+    (<span class="symbol global">print</span> <span class="symbol">name</span>)))
+</code></pre>
+
+<p>This prints all the functions available in compiler scope.</p>
+
+<h3>Compiler Environment</h3>
+
+<p>Inside <code>eval-compiler</code>, <code>macros</code>, or <code>macro</code> blocks, as well as
+<code>import-macros</code> modules, the functions listed below are visible to
+your code.</p>
+
+<ul>
+    <li><p><code>list</code> - return a list, which is a special kind of table used for code.</p></li>
+    <li><p><code>sym</code> - turn a string into a symbol.</p></li>
+    <li><p><code>gensym</code> - generates a unique symbol for use in macros, accepts an optional prefix string.</p></li>
+    <li><p><code>list?</code> - is the argument a list? Returns the argument or <code>false</code>.</p></li>
+    <li><p><code>sym?</code> - is the argument a symbol? Returns the argument or <code>false</code>.</p></li>
+    <li><p><code>table?</code> - is the argument a non-list table? Returns the argument or <code>false</code>.</p></li>
+    <li><p><code>sequence?</code> - is the argument a non-list <em>sequential</em> table (created
+    with <code>[]</code>, as opposed to <code>{}</code>)? Returns the argument or <code>false</code>.</p></li>
+    <li><p><code>varg?</code> - is this a <code>...</code> symbol which indicates var args? Returns a special
+    table describing the type or <code>false</code>.</p></li>
+    <li><p><code>multi-sym?</code> - a multi-sym is a dotted symbol which refers to a table's
+    field. Returns a table containing each separate symbol, or <code>false</code>.</p></li>
+    <li><p><code>comment?</code> - is the argument a comment? Comments are only included
+    when <code>opts.comments</code> is truthy.</p></li>
+    <li><p><code>view</code> - <code>fennel.view</code> table serializer.</p></li>
+    <li><p><code>assert-compile</code> - works like <code>assert</code> but takes a list/symbol as its third
+    argument in order to provide pinpointed error messages.</p></li>
+</ul>
+
+<p>The following functions standardize Lua globals that change between 5.1-5.4. To
+limit common Lua-compatibility boilerplate such as
+<code>(local unpack (or _G.unpack table.unpack))</code> from macro
+code, the following helpers are present in the macro environment:</p>
+
+<ul>
+    <li><code>unpack</code> - <code>_G.unpack</code> in Lua 5.1/LuaJit, <code>table.unpack</code> in Lua >= 5.2</li>
+    <li><code>pack</code> -  Equivalent to <code>table.pack</code> available in Lua 5.2 and up.
+    <code>(pack :a nil :c nil nil)</code> -> <code>{1 :a 3 :c :n 5}</code>. Useful for reliably storing
+    and correctly reproducing multi-values that contain <code>nil</code>.</li>
+</ul>
+
+<p>These functions can be used from within macros only, not from any
+<code>eval-compiler</code> call:</p>
+
+<ul>
+    <li><code>in-scope?</code> - does the symbol refer to an in-scope local? Returns the symbol or <code>nil</code>.</li>
+    <li><code>macroexpand</code> - performs macroexpansion on its argument form; returns an AST.</li>
+</ul>
+
+<h4>Note: Compile-time List implementation</h4>
+
+<p>Note that lists are compile-time concepts that don't exist at runtime; they
+are implemented as tables which have a special metatable to distinguish them
+from regular tables defined with square or curly brackets. Similarly symbols
+are tables with a string entry for their name and a marker metatable. You
+can use <code>tostring</code> to get the name of a symbol.</p>
+
+<h4>Sandboxing</h4>
+
+<p>Inside macros or <code>eval-compiler</code>, by default there are only two ways that
+code can interact with "the outside world"; you can call <code>print</code> in order to
+debug, and you can call <code>io.open</code> in <em>read</em> mode on files inside the current
+directory or its subdirectories. The rest of the <code>io</code> table and the entire
+<code>os</code> table is not accessible.</p>
+
+<p>You can loosen these restrictions by passing <code>{:compiler-env _G}</code> in the
+options table when using the compiler API or setting <code>--no-compiler-sandbox</code>
+on the command line to get full access.</p>
+
+<p>Please note that the sandbox is not suitable to be used as a robust
+security mechanism.  It has not been audited and should not be relied
+upon to protect you from running untrusted code.</p>
+
+<p>Note that other internals of the compiler exposed in compiler scope
+but not listed above are subject to change.</p>
+
+<h2><code>lua</code> Escape Hatch</h2>
+
+<p>There are some cases when you need to emit Lua output from Fennel in
+ways that don't match Fennel's semantics. For instance, if you are
+porting an algorithm from Lua that uses early returns, you may want
+to do the port as literally as possible first, and then come back to
+it later to make it idiomatic. You can use the <code>lua</code> special form to
+accomplish this:</p>
+
+<pre><code>(<span class="symbol special">fn</span> <span class="symbol">find</span> [<span class="symbol">tbl</span> <span class="symbol">pred</span>]
+  (<span class="symbol special">each</span> [<span class="symbol">key</span> <span class="symbol">val</span> (<span class="symbol global">pairs</span> <span class="symbol">tbl</span>)]
+    (<span class="symbol macro">when</span> (<span class="symbol">pred</span> <span class="symbol">val</span>)
+      (<span class="symbol special">lua</span> <span class="string">"return key"</span>))))
+</code></pre>
+
+<p>Lua code inside the string can refer to locals which are in scope;
+however note that it must refer to the names after mangling has been
+done, because the identifiers must be valid Lua. The Fennel compiler
+will change <code>foo-bar</code> to <code>foo_bar</code> in the Lua output in order for it
+to be valid, as well as other transformations. When in doubt, inspect
+the compiler output to see what it looks like. For example the
+following Fennel code:</p>
+
+<pre><code>(<span class="symbol special">local</span> <span class="symbol">foo-bar</span> <span class="number">3</span>)
+(<span class="symbol special">let</span> [<span class="symbol">foo-bar</span> <span class="keyword">:hello</span>]
+  (<span class="symbol special">lua</span> <span class="string">"print(foo_bar0 .. \" world\")"</span>))
+</code></pre>
+
+<p>will produce this Lua code:</p>
+
+<pre><code><span class="symbol special">local</span> <span class="symbol">foo_bar</span> <span class="symbol special">=</span> <span class="number">3</span>
+<span class="symbol special">local</span> <span class="symbol">foo_bar0</span> <span class="symbol special">=</span> <span class="string">"hello"</span>
+<span class="symbol global">print</span>(<span class="symbol">foo_bar0</span> <span class="symbol special">..</span> <span class="string">" world"</span>)
+<span class="symbol special">return</span> <span class="nil">nil</span>
+</code></pre>
+
+<p>Normally in these cases you would want to emit a statement, in which
+case you would pass a string of Lua code as the first argument. But
+you can also use it to emit an expression if you pass in a string as
+the second argument.</p>
+
+<p>Note that this should only be used in exceptional or temporary circumstances,
+and if you are able to avoid it, you should.</p>
+
+<h2>Deprecated Forms</h2>
+
+<p>The <code>#</code> form is a deprecated alias for <code>length</code>, and <code>~=</code> is a
+deprecated alias for <code>not=</code>, kept for backwards compatibility.</p>
+
+<h3><code>require-macros</code> load macros with less flexibility</h3>
+
+<p><em>(Deprecated in 0.4.0)</em></p>
+
+<p>The <code>require-macros</code> form is like <code>import-macros</code>, except it imports
+all macros without making it clear what new identifiers are brought
+into scope. It is strongly recommended to use <code>import-macros</code> instead.</p>
+
+<h3><code>pick-args</code> create a function of fixed arity</h3>
+
+<p><em>(Deprecated 0.10.0)</em></p>
+
+<p>Like <code>pick-values</code>, but takes an integer <code>n</code> and a function/operator
+<code>f</code>, and creates a new function that applies exactly <code>n</code> arguments to <code>f</code>.</p>
+
+<h3><code>global</code> set global variable</h3>
+
+<p><em>(Deprecated in 1.1.0)</em></p>
+
+<p>Sets a global variable to a new value. Note that there is no
+distinction between introducing a new global and changing the value of
+an existing one. This supports destructuring.</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">global</span> <span class="symbol">prettyprint</span> (<span class="symbol special">fn</span> [<span class="symbol">x</span>] (<span class="symbol global">print</span> (<span class="symbol">fennel.view</span> <span class="symbol">x</span>))))
+</code></pre>
+
+<p>Using <code>global</code> adds the identifier in question to the list of allowed
+globals so that referring to it later on will not cause a compiler error.
+However, globals are also available in the <code>_G</code> table, and accessing
+them that way instead is recommended for clarity.</p>
+
+<h3>Rest destructuring metamethod</h3>
+
+<p><em>(Deprecated in 1.4.1, will be removed in future versions)</em></p>
+
+<p>If a table implements <code>__fennelrest</code> metamethod it is used to capture the
+remainder of the table. It can be used with custom data structures
+implemented in terms of tables, which wish to provide custom rest
+destructuring. The metamethod receives the table as the first
+argument, and the amount of values it needs to drop from the beginning
+of the table, much like table.unpack</p>
+
+<p>Example:</p>
+
+<pre><code>(<span class="symbol special">local</span> <span class="symbol">t</span> [<span class="number">1</span> <span class="number">2</span> <span class="number">3</span> <span class="number">4</span> <span class="number">5</span> <span class="number">6</span>])
+(<span class="symbol global">setmetatable</span>
+ <span class="symbol">t</span>
+ {<span class="keyword">:__fennelrest</span> (<span class="symbol special">fn</span> [<span class="symbol">t</span> <span class="symbol">k</span>]
+                  (<span class="symbol special">let</span> [<span class="symbol">res</span> {}]
+                    (<span class="symbol special">for</span> [<span class="symbol">i</span> <span class="symbol">k</span> (<span class="symbol special">length</span> <span class="symbol">t</span>)]
+                      (<span class="symbol special">tset</span> <span class="symbol">res</span> (<span class="symbol global">tostring</span> (<span class="symbol special">.</span> <span class="symbol">t</span> <span class="symbol">i</span>)) (<span class="symbol special">.</span> <span class="symbol">t</span> <span class="symbol">i</span>)))
+                  <span class="symbol">res</span>))})
+(<span class="symbol special">let</span> [[<span class="symbol">a</span> <span class="symbol">b</span> <span class="symbol">&amp;</span> <span class="symbol">c</span>] <span class="symbol">t</span>]
+  <span class="symbol">c</span>) <span class="comment">;; => {:3 3 :4 4 :5 5 :6 6}<span>
+</code></pre>
+
+
+  <footer>
+    <hr />
+    <p><a href="/">Home</a></p>
+    <p><a href="https://git.sr.ht/~technomancy/fennel-lang.org">source for this
+        site</a></p>
+  </footer>
+</body>
+</html>
+

@@ -1,0 +1,3791 @@
+URL: https://ballerina.io/spec/lang/master/
+STATUS: 200
+LEN: 687178
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>Ballerina Language Specification</title>
+  <meta charset="utf-8">
+  <style type="text/css">
+    body { font-family: sans-serif; line-height: 1.38;  }
+    pre.grammar code, code.grammar { background-color: #D0D0D0; }
+    pre, code { font-family: Consolas, monospace; }
+    table { border: solid thin; border-collapse: collapse; }
+    td, th { border: solid thin; padding: 0.5em; }
+    p.status { font-size: large; font-weight: bold; }
+  </style>
+<link rel="stylesheet" href="../../../css/roboto.css">
+<link rel="stylesheet" href="style/ballerina-language-specification.css">
+<script src="https://code.jquery.com/jquery-2.2.4.min.js"></script><script src="style/ballerina-language-specification.js"></script>
+</head>
+<body>
+<h1>Ballerina Language Specification, 2022R4 preview 2022-09-15</h1>
+<p>
+Primary contributors:
+</p>
+<ul>
+<li>James Clark, <a href="mailto:jjc@jclark.com">jjc@jclark.com</a>
+</li>
+<li>Sanjiva Weerawarana, <a href="mailto:sanjiva@weerawarana.org">sanjiva@weerawarana.org</a>
+</li>
+<li>Sameera Jayasoma, <a href="mailto:sameera@wso2.com">sameera@wso2.com</a>
+</li>
+<li>Hasitha Aravinda, <a href="mailto:hasitha@wso2.com">hasitha@wso2.com</a>
+</li>
+</ul>
+<p>
+(Other contributors are listed in <a href="#contributors">Appendix D</a>.)
+</p>
+<p>
+Copyright © 2018-2022 <a href="https://wso2.com/">WSO2</a>
+</p>
+<p>
+Licensed under the <a href="https://creativecommons.org/licenses/by-nd/4.0/">Creative Commons
+Attribution-NoDerivatives 4.0 International</a> license
+</p>
+<p class="status">
+Language and document status
+</p>
+<p>
+The language described in this specification is now stable. We do not plan to
+make changes that introduce significant incompatibilities.
+</p>
+<p>
+Comments on this document are welcome and should be made by creating an issue in
+<code><a href="https://github.com/ballerina-platform/ballerina-spec">https://github.com/ballerina-platform/ballerina-spec</a></code>, which is the
+GitHub repository where this specification is maintained.
+</p>
+<section class="toc"><h2>Table of contents</h2>
+<ul>
+<li>1. <a href="#introduction">Introduction</a>
+</li>
+<li>2. <a href="#notation">Notation</a>
+</li>
+<li>3. <a href="#program_structure">Program structure</a>
+</li>
+<li>4. <a href="#lexical_structure">Lexical structure</a>
+</li>
+<li>5. <a href="#values_types">Values, types and variables</a><ul>
+<li>5.1 <a href="#section_5.1">Overview</a><ul>
+<li>5.1.1 <a href="#section_5.1.1">Type system fundamentals</a>
+</li>
+<li>5.1.2 <a href="#section_5.1.2">Mutation</a>
+</li>
+<li>5.1.3 <a href="#section_5.1.3">Isolation</a>
+</li>
+<li>5.1.4 <a href="#section_5.1.4">Type descriptors</a>
+</li>
+<li>5.1.5 <a href="#section_5.1.5">Type-ids</a>
+</li>
+<li>5.1.6 <a href="#section_5.1.6">Iterability</a>
+</li>
+</ul>
+</li>
+<li>5.2 <a href="#section_5.2">Simple values</a><ul>
+<li>5.2.1 <a href="#section_5.2.1">Nil</a>
+</li>
+<li>5.2.2 <a href="#section_5.2.2">Boolean</a>
+</li>
+<li>5.2.3 <a href="#section_5.2.3">Int</a>
+</li>
+<li>5.2.4 <a href="#section_5.2.4">Floating point types</a><ul>
+<li>5.2.4.1 <a href="#section_5.2.4.1">Float</a>
+</li>
+<li>5.2.4.2 <a href="#section_5.2.4.2">Decimal</a>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>5.3 <a href="#section_5.3">Sequence values</a><ul>
+<li>5.3.1 <a href="#section_5.3.1">Strings</a>
+</li>
+<li>5.3.2 <a href="#XML">XML</a><ul><li>5.3.2.1 <a href="#section_5.3.2.1">XML namespaces</a>
+</li></ul>
+</li>
+</ul>
+</li>
+<li>5.4 <a href="#section_5.4">Structured values</a><ul>
+<li>5.4.1 <a href="#section_5.4.1">Lists</a><ul>
+<li>5.4.1.1 <a href="#section_5.4.1.1">Array types</a>
+</li>
+<li>5.4.1.2 <a href="#section_5.4.1.2">Tuple types</a>
+</li>
+</ul>
+</li>
+<li>5.4.2 <a href="#section_5.4.2">Mappings</a><ul>
+<li>5.4.2.1 <a href="#section_5.4.2.1">Map types</a>
+</li>
+<li>5.4.2.2 <a href="#section_5.4.2.2">Record types</a>
+</li>
+</ul>
+</li>
+<li>5.4.3 <a href="#tables">Tables</a>
+</li>
+</ul>
+</li>
+<li>5.5 <a href="#section_5.5">Tagged data values</a>
+</li>
+<li>5.6 <a href="#section_5.6">Behavioral values</a><ul>
+<li>5.6.1 <a href="#section_5.6.1">Errors</a>
+</li>
+<li>5.6.2 <a href="#functions">Functions</a>
+</li>
+<li>5.6.3 <a href="#section_5.6.3">Objects</a><ul>
+<li>5.6.3.1 <a href="#section_5.6.3.1">Network interaction</a>
+</li>
+<li>5.6.3.2 <a href="#section_5.6.3.2">Fields</a>
+</li>
+<li>5.6.3.3 <a href="#section_5.6.3.3">Methods</a>
+</li>
+<li>5.6.3.4 <a href="#section_5.6.3.4">Remote methods</a>
+</li>
+<li>5.6.3.5 <a href="#section_5.6.3.5">Resources</a>
+</li>
+<li>5.6.3.6 <a href="#section_5.6.3.6">Visibility</a>
+</li>
+<li>5.6.3.7 <a href="#section_5.6.3.7">Typing</a>
+</li>
+<li>5.6.3.8 <a href="#section_5.6.3.8">Inclusion and type-ids</a>
+</li>
+</ul>
+</li>
+<li>5.6.4 <a href="#section_5.6.4">Futures</a>
+</li>
+<li>5.6.5 <a href="#section_5.6.5">Type descriptors</a>
+</li>
+<li>5.6.6 <a href="#section_5.6.6">Handles</a>
+</li>
+<li>5.6.7 <a href="#section_5.6.7">Streams</a>
+</li>
+</ul>
+</li>
+<li>5.7 <a href="#section_5.7">Other type descriptors</a><ul>
+<li>5.7.1 <a href="#section_5.7.1">Type reference</a>
+</li>
+<li>5.7.2 <a href="#section_5.7.2">Singleton types</a>
+</li>
+<li>5.7.3 <a href="#section_5.7.3">Any type</a>
+</li>
+<li>5.7.4 <a href="#section_5.7.4">Never type</a>
+</li>
+<li>5.7.5 <a href="#section_5.7.5">Readonly type</a>
+</li>
+<li>5.7.6 <a href="#distinct_types">Distinct types</a>
+</li>
+<li>5.7.7 <a href="#section_5.7.7">Union types</a>
+</li>
+<li>5.7.8 <a href="#section_5.7.8">Intersection types</a>
+</li>
+<li>5.7.9 <a href="#section_5.7.9">Optional types</a>
+</li>
+<li>5.7.10 <a href="#anydata">Anydata type</a>
+</li>
+<li>5.7.11 <a href="#section_5.7.11">JSON types</a>
+</li>
+<li>5.7.12 <a href="#byte_type">Byte type</a>
+</li>
+</ul>
+</li>
+<li>5.8 <a href="#built-in_object_types">Built-in object types</a><ul>
+<li>5.8.1 <a href="#section_5.8.1">Iterator</a>
+</li>
+<li>5.8.2 <a href="#section_5.8.2">Iterable</a>
+</li>
+<li>5.8.3 <a href="#StreamImplementor">StreamImplementor</a>
+</li>
+<li>5.8.4 <a href="#section_5.8.4">Listener</a>
+</li>
+<li>5.8.5 <a href="#section_5.8.5">RawTemplate</a>
+</li>
+<li>5.8.6 <a href="#section_5.8.6">RetryManager</a>
+</li>
+</ul>
+</li>
+<li>5.9 <a href="#section_5.9">Abstract operations</a><ul>
+<li>5.9.1 <a href="#FillMember">FillMember</a>
+</li>
+<li>5.9.2 <a href="#Cloning">Cloning</a><ul>
+<li>5.9.2.1 <a href="#Clone">Clone</a>
+</li>
+<li>5.9.2.2 <a href="#ImmutableClone">ImmutableClone</a>
+</li>
+</ul>
+</li>
+<li>5.9.3 <a href="#DeepEquals">DeepEquals</a>
+</li>
+<li>5.9.4 <a href="#section_5.9.4">NumericConvert</a>
+</li>
+<li>5.9.5 <a href="#ToString">ToString</a>
+</li>
+<li>5.9.6 <a href="#ordering">Ordering</a>
+</li>
+</ul>
+</li>
+<li>5.10 <a href="#section_5.10">Binding patterns and variables</a><ul>
+<li>5.10.1 <a href="#section_5.10.1">Binding patterns</a>
+</li>
+<li>5.10.2 <a href="#section_5.10.2">Typed binding patterns</a>
+</li>
+<li>5.10.3 <a href="#section_5.10.3">Variable and identifier scoping</a>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>6. <a href="#expressions">Expressions</a><ul>
+<li>6.1 <a href="#section_6.1">Expression evaluation</a>
+</li>
+<li>6.2 <a href="#section_6.2">Static typing of expressions</a><ul>
+<li>6.2.1 <a href="#lax_static_typing">Lax static typing</a>
+</li>
+<li>6.2.2 <a href="#section_6.2.2">Contextually expected type</a>
+</li>
+<li>6.2.3 <a href="#section_6.2.3">Precise and broad types</a>
+</li>
+<li>6.2.4 <a href="#singleton_typing">Singleton typing</a>
+</li>
+<li>6.2.5 <a href="#nil_lifting">Nil lifting</a>
+</li>
+<li>6.2.6 <a href="#isolated_expressions">Isolated expressions</a>
+</li>
+</ul>
+</li>
+<li>6.3 <a href="#section_6.3">Casting and conversion</a>
+</li>
+<li>6.4 <a href="#section_6.4">Constant expressions</a>
+</li>
+<li>6.5 <a href="#section_6.5">Literals</a>
+</li>
+<li>6.6 <a href="#section_6.6">Template expressions</a><ul>
+<li>6.6.1 <a href="#section_6.6.1">String template expression</a>
+</li>
+<li>6.6.2 <a href="#section_6.6.2">XML template expression</a>
+</li>
+<li>6.6.3 <a href="#section_6.6.3">Tagged data template expression</a>
+</li>
+<li>6.6.4 <a href="#section_6.6.4">Raw template expression</a>
+</li>
+</ul>
+</li>
+<li>6.7 <a href="#section_6.7">Structural constructors</a><ul>
+<li>6.7.1 <a href="#section_6.7.1">List constructor</a>
+</li>
+<li>6.7.2 <a href="#section_6.7.2">Mapping constructor</a>
+</li>
+<li>6.7.3 <a href="#section_6.7.3">Table constructor</a>
+</li>
+</ul>
+</li>
+<li>6.8 <a href="#section_6.8">Object construction</a><ul>
+<li>6.8.1 <a href="#section_6.8.1">Object constructor</a><ul>
+<li>6.8.1.1 <a href="#section_6.8.1.1">Fields</a>
+</li>
+<li>6.8.1.2 <a href="#section_6.8.1.2">Methods</a>
+</li>
+<li>6.8.1.3 <a href="#section_6.8.1.3">Remote methods</a>
+</li>
+<li>6.8.1.4 <a href="#resources_defn">Resources</a>
+</li>
+<li>6.8.1.5 <a href="#section_6.8.1.5">Initialization</a>
+</li>
+</ul>
+</li>
+<li>6.8.2 <a href="#section_6.8.2">New expression</a>
+</li>
+</ul>
+</li>
+<li>6.9 <a href="#section_6.9">Variable reference expression</a>
+</li>
+<li>6.10 <a href="#section_6.10">Field access expression</a>
+</li>
+<li>6.11 <a href="#section_6.11">Optional field access expression</a>
+</li>
+<li>6.12 <a href="#section_6.12">XML attribute access expression</a>
+</li>
+<li>6.13 <a href="#section_6.13">Annotation access expression</a>
+</li>
+<li>6.14 <a href="#section_6.14">Member access expression</a>
+</li>
+<li>6.15 <a href="#function_call">Function call expression</a>
+</li>
+<li>6.16 <a href="#section_6.16">Method call expression</a>
+</li>
+<li>6.17 <a href="#section_6.17">Error constructor</a>
+</li>
+<li>6.18 <a href="#section_6.18">Anonymous function expression</a>
+</li>
+<li>6.19 <a href="#section_6.19">Let expression</a>
+</li>
+<li>6.20 <a href="#section_6.20">Type cast expression</a>
+</li>
+<li>6.21 <a href="#section_6.21">Typeof expression</a>
+</li>
+<li>6.22 <a href="#section_6.22">Unary expression</a><ul>
+<li>6.22.1 <a href="#section_6.22.1">Unary numeric expression</a>
+</li>
+<li>6.22.2 <a href="#section_6.22.2">Unary logical expression</a>
+</li>
+</ul>
+</li>
+<li>6.23 <a href="#section_6.23">Multiplicative expression</a>
+</li>
+<li>6.24 <a href="#section_6.24">Additive expression</a>
+</li>
+<li>6.25 <a href="#section_6.25">Shift expression</a>
+</li>
+<li>6.26 <a href="#section_6.26">Range expression</a>
+</li>
+<li>6.27 <a href="#section_6.27">Relational expression</a>
+</li>
+<li>6.28 <a href="#section_6.28">Type test expression</a>
+</li>
+<li>6.29 <a href="#section_6.29">Equality expression</a>
+</li>
+<li>6.30 <a href="#section_6.30">Binary bitwise expression</a>
+</li>
+<li>6.31 <a href="#section_6.31">Logical expression</a>
+</li>
+<li>6.32 <a href="#section_6.32">Conditional expression</a>
+</li>
+<li>6.33 <a href="#section_6.33">Checking expression</a>
+</li>
+<li>6.34 <a href="#section_6.34">Trap expression</a>
+</li>
+<li>6.35 <a href="#section_6.35">Query expression</a><ul>
+<li>6.35.1 <a href="#section_6.35.1">From clause</a>
+</li>
+<li>6.35.2 <a href="#section_6.35.2">Where clause</a>
+</li>
+<li>6.35.3 <a href="#section_6.35.3">Let clause</a>
+</li>
+<li>6.35.4 <a href="#section_6.35.4">Join clause</a>
+</li>
+<li>6.35.5 <a href="#section_6.35.5">Order by clause</a>
+</li>
+<li>6.35.6 <a href="#section_6.35.6">Limit clause</a>
+</li>
+<li>6.35.7 <a href="#section_6.35.7">Select clause</a>
+</li>
+<li>6.35.8 <a href="#section_6.35.8">On conflict clause</a>
+</li>
+</ul>
+</li>
+<li>6.36 <a href="#section_6.36">XML navigation expression</a><ul>
+<li>6.36.1 <a href="#section_6.36.1">XML name pattern</a>
+</li>
+<li>6.36.2 <a href="#section_6.36.2">XML filter expression</a>
+</li>
+<li>6.36.3 <a href="#section_6.36.3">XML step expression</a>
+</li>
+</ul>
+</li>
+<li>6.37 <a href="#section_6.37">Transactional expression</a>
+</li>
+</ul>
+</li>
+<li>7. <a href="#actions_statements">Actions and statements</a><ul>
+<li>7.1 <a href="#section_7.1">Actions</a>
+</li>
+<li>7.2 <a href="#section_7.2">Threads and strands</a>
+</li>
+<li>7.3 <a href="#section_7.3">Function bodies</a><ul>
+<li>7.3.1 <a href="#section_7.3.1">Function parameters</a>
+</li>
+<li>7.3.2 <a href="#section_7.3.2">Workers</a>
+</li>
+<li>7.3.3 <a href="#section_7.3.3">Expression-bodied functions</a>
+</li>
+<li>7.3.4 <a href="#section_7.3.4">External functions</a>
+</li>
+<li>7.3.5 <a href="#isolated_functions">Isolated functions</a>
+</li>
+</ul>
+</li>
+<li>7.4 <a href="#section_7.4">Statements</a><ul>
+<li>7.4.1 <a href="#section_7.4.1">Statement execution</a>
+</li>
+<li>7.4.2 <a href="#section_7.4.2">Statement blocks</a>
+</li>
+<li>7.4.3 <a href="#section_7.4.3">Unreachability</a>
+</li>
+</ul>
+</li>
+<li>7.5 <a href="#section_7.5">Fork statement</a>
+</li>
+<li>7.6 <a href="#section_7.6">Start action</a>
+</li>
+<li>7.7 <a href="#section_7.7">Wait action</a><ul>
+<li>7.7.1 <a href="#section_7.7.1">Single wait action</a>
+</li>
+<li>7.7.2 <a href="#section_7.7.2">Multiple wait action</a>
+</li>
+<li>7.7.3 <a href="#section_7.7.3">Alternate wait action </a>
+</li>
+</ul>
+</li>
+<li>7.8 <a href="#section_7.8">Worker message passing</a><ul>
+<li>7.8.1 <a href="#section_7.8.1">Send action</a>
+</li>
+<li>7.8.2 <a href="#section_7.8.2">Receive action</a><ul>
+<li>7.8.2.1 <a href="#section_7.8.2.1">Single receive action</a>
+</li>
+<li>7.8.2.2 <a href="#section_7.8.2.2">Multiple receive action</a>
+</li>
+</ul>
+</li>
+<li>7.8.3 <a href="#section_7.8.3">Flush action</a>
+</li>
+<li>7.8.4 <a href="#section_7.8.4">Send-receive correspondence</a>
+</li>
+</ul>
+</li>
+<li>7.9 <a href="#section_7.9">Outbound network interaction</a><ul>
+<li>7.9.1 <a href="#section_7.9.1">Remote methods</a>
+</li>
+<li>7.9.2 <a href="#section_7.9.2">Resources</a>
+</li>
+</ul>
+</li>
+<li>7.10 <a href="#section_7.10">Query action</a>
+</li>
+<li>7.11 <a href="#section_7.11">Local variable declaration statements</a>
+</li>
+<li>7.12 <a href="#conditional_variable_type_narrowing">Conditional variable type narrowing</a>
+</li>
+<li>7.13 <a href="#XML_namespace_declaration_statement">XML namespace declaration statement</a>
+</li>
+<li>7.14 <a href="#client_declaration_statement">Client declaration statement</a>
+</li>
+<li>7.15 <a href="#section_7.15">Assignment</a><ul>
+<li>7.15.1 <a href="#section_7.15.1">Lvalues</a>
+</li>
+<li>7.15.2 <a href="#section_7.15.2">Assignment statement</a>
+</li>
+<li>7.15.3 <a href="#section_7.15.3">Compound assignment statement</a>
+</li>
+<li>7.15.4 <a href="#section_7.15.4">Destructuring assignment statement</a>
+</li>
+</ul>
+</li>
+<li>7.16 <a href="#section_7.16">Action statement</a>
+</li>
+<li>7.17 <a href="#section_7.17">Call statement</a>
+</li>
+<li>7.18 <a href="#section_7.18">Checking statement</a>
+</li>
+<li>7.19 <a href="#section_7.19">Conditional statement</a>
+</li>
+<li>7.20 <a href="#section_7.20">Do statement</a>
+</li>
+<li>7.21 <a href="#match_statement">Match statement</a><ul>
+<li>7.21.1 <a href="#section_7.21.1">Match patterns</a>
+</li>
+<li>7.21.2 <a href="#section_7.21.2">Match clause reachability and narrowing</a>
+</li>
+</ul>
+</li>
+<li>7.22 <a href="#section_7.22">Loops</a><ul>
+<li>7.22.1 <a href="#section_7.22.1">Foreach statement</a>
+</li>
+<li>7.22.2 <a href="#section_7.22.2">While statement</a>
+</li>
+<li>7.22.3 <a href="#section_7.22.3">Continue statement</a>
+</li>
+<li>7.22.4 <a href="#section_7.22.4">Break statement</a>
+</li>
+</ul>
+</li>
+<li>7.23 <a href="#lock_statement">Lock statement</a>
+</li>
+<li>7.24 <a href="#section_7.24">Fail and retry</a><ul>
+<li>7.24.1 <a href="#section_7.24.1">Fail statement</a>
+</li>
+<li>7.24.2 <a href="#section_7.24.2">On fail clause</a>
+</li>
+<li>7.24.3 <a href="#section_7.24.3">Retry statement</a>
+</li>
+</ul>
+</li>
+<li>7.25 <a href="#transactions">Transactions</a><ul>
+<li>7.25.1 <a href="#section_7.25.1">Transaction manager</a><ul>
+<li>7.25.1.1 <a href="#section_7.25.1.1">Begin operation</a>
+</li>
+<li>7.25.1.2 <a href="#section_7.25.1.2">Commit operation</a>
+</li>
+<li>7.25.1.3 <a href="#section_7.25.1.3">Rollback operation</a>
+</li>
+</ul>
+</li>
+<li>7.25.2 <a href="#section_7.25.2">Transaction statement</a>
+</li>
+<li>7.25.3 <a href="#section_7.25.3">Retry transaction statement</a>
+</li>
+<li>7.25.4 <a href="#section_7.25.4">Commit action</a>
+</li>
+<li>7.25.5 <a href="#section_7.25.5">Rollback statement</a>
+</li>
+</ul>
+</li>
+<li>7.26 <a href="#section_7.26">Panic statement</a>
+</li>
+<li>7.27 <a href="#section_7.27">Return statement</a>
+</li>
+</ul>
+</li>
+<li>8. <a href="#module_level">Module-level declarations</a><ul>
+<li>8.1 <a href="#section_8.1">Import declaration</a>
+</li>
+<li>8.2 <a href="#section_8.2">Module and program execution</a>
+</li>
+<li>8.3 <a href="#listeners_and_services">Listeners and services</a><ul>
+<li>8.3.1 <a href="#section_8.3.1">Listener declaration</a>
+</li>
+<li>8.3.2 <a href="#section_8.3.2">Service declaration</a>
+</li>
+<li>8.3.3 <a href="#section_8.3.3">Isolated inference</a>
+</li>
+</ul>
+</li>
+<li>8.4 <a href="#section_8.4">Function definition</a>
+</li>
+<li>8.5 <a href="#section_8.5">Module type definition</a>
+</li>
+<li>8.6 <a href="#section_8.6">Module class definition</a>
+</li>
+<li>8.7 <a href="#section_8.7">Module variable declaration</a>
+</li>
+<li>8.8 <a href="#section_8.8">Module constant declaration</a>
+</li>
+<li>8.9 <a href="#section_8.9">Module enumeration declaration</a>
+</li>
+<li>8.10 <a href="#section_8.10">Module XML namespace declaration</a>
+</li>
+<li>8.11 <a href="#section_8.11">Module client declaration</a>
+</li>
+</ul>
+</li>
+<li>9. <a href="#metadata">Metadata</a><ul>
+<li>9.1 <a href="#section_9.1">Annotations</a>
+</li>
+<li>9.2 <a href="#section_9.2">Documentation</a>
+</li>
+<li>9.3 <a href="#section_9.3">Ballerina Flavored Markdown</a>
+</li>
+</ul>
+</li>
+<li>10. <a href="#data_tags">Data tags</a><ul><li>10.1 <a href="#section_10.1">Regular expressions</a>
+</li></ul>
+</li>
+<li>11. <a href="#lang_library">Lang library</a><ul>
+<li>11.1 <a href="#section_11.1">Generic types</a>
+</li>
+<li>11.2 <a href="#built-in_subtypes">Built-in subtypes</a>
+</li>
+<li>11.3 <a href="#section_11.3">Lang library modules</a><ul>
+<li>11.3.1 <a href="#lang.array"><code>lang.array</code> module</a>
+</li>
+<li>11.3.2 <a href="#lang.boolean"><code>lang.boolean</code> module</a>
+</li>
+<li>11.3.3 <a href="#lang.decimal"><code>lang.decimal</code> module</a>
+</li>
+<li>11.3.4 <a href="#lang.error"><code>lang.error</code> module</a>
+</li>
+<li>11.3.5 <a href="#lang.float"><code>lang.float</code> module</a>
+</li>
+<li>11.3.6 <a href="#lang.function"><code>lang.function</code> module</a>
+</li>
+<li>11.3.7 <a href="#lang.future"><code>lang.future</code> module</a>
+</li>
+<li>11.3.8 <a href="#lang.int"><code>lang.int</code> module</a>
+</li>
+<li>11.3.9 <a href="#lang.map"><code>lang.map</code> module</a>
+</li>
+<li>11.3.10 <a href="#lang.object"><code>lang.object</code> module</a>
+</li>
+<li>11.3.11 <a href="#lang.regexp"><code>lang.regexp</code> module</a>
+</li>
+<li>11.3.12 <a href="#lang.stream"><code>lang.stream</code> module</a>
+</li>
+<li>11.3.13 <a href="#lang.string"><code>lang.string</code> module</a>
+</li>
+<li>11.3.14 <a href="#lang.table"><code>lang.table</code> module</a>
+</li>
+<li>11.3.15 <a href="#lang.typedesc"><code>lang.typedesc</code> module</a>
+</li>
+<li>11.3.16 <a href="#lang.xml"><code>lang.xml</code> module</a>
+</li>
+<li>11.3.17 <a href="#lang.transaction"><code>lang.transaction</code> module</a>
+</li>
+<li>11.3.18 <a href="#lang.runtime"><code>lang.runtime</code> module</a>
+</li>
+<li>11.3.19 <a href="#lang.value"><code>lang.value</code> module</a>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>A. <a href="#references">References</a>
+</li>
+<li>B. <a href="#changes">Changes since previous releases</a><ul>
+<li>B.1 <a href="#section_B.1">Summary of changes from 2022R3 to 2022R4</a>
+</li>
+<li>B.2 <a href="#section_B.2">Summary of changes from 2022R2 to 2022R3</a>
+</li>
+<li>B.3 <a href="#section_B.3">Summary of changes from 2022R1 to 2022R2</a>
+</li>
+<li>B.4 <a href="#section_B.4">Summary of changes from 2021R1 to 2022R1</a>
+</li>
+<li>B.5 <a href="#section_B.5">Summary of changes from 2020R1 to 2021R1</a>
+</li>
+<li>B.6 <a href="#section_B.6">Summary of changes from 2019R3 to 2020R1</a>
+</li>
+<li>B.7 <a href="#section_B.7">Summary of changes from 2019R2 to 2019R3</a>
+</li>
+<li>B.8 <a href="#section_B.8">Summary of changes from 2019R1 to 2019R2</a>
+</li>
+<li>B.9 <a href="#section_B.9">Summary of changes from 0.990 to 2019R1</a>
+</li>
+<li>B.10 <a href="#section_B.10">Summary of changes from 0.980 to 0.990</a>
+</li>
+<li>B.11 <a href="#section_B.11">Summary of changes from 0.970 to 0.980</a>
+</li>
+</ul>
+</li>
+<li>C. <a href="#planned_future_functionality">Planned future functionality</a>
+</li>
+<li>D. <a href="#contributors">Other contributors</a>
+</li>
+</ul></section>
+<section>
+<h2 id="introduction">1. Introduction</h2>
+<p>
+Ballerina is a statically typed, concurrent programming language, focusing on
+network interaction and structured data. It is intended to be the core of a
+language-centric middleware platform. It has all the general-purpose
+functionality expected of a modern programming language, but it also has several
+unusual aspects that make it particularly suitable for its intended purpose.
+</p>
+<p>
+First, it provides language constructs specifically for consuming and providing
+network services. Future versions of Ballerina will add language constructs for
+other middleware functionality such as event stream processing and reliable
+messaging; this is described in more detail in <a href="#planned_future_functionality">Appendix C</a>.
+</p>
+<p>
+Second, its abstractions and syntax for concurrency and network interaction have
+been designed so that there is a close correspondence with sequence diagrams.
+This enables a bidirectional mapping for any Ballerina function between its
+textual representation in the syntax described in this specification and its
+graphical representation as a sequence diagram, such that the sequence diagram
+fully shows the aspects of the behavior of that function that relate to
+concurrency and network interaction.
+</p>
+<p>
+Third, it has a type system that is more flexible and allows for looser coupling
+than traditional statically typed languages. The type system is structural:
+instead of requiring the program to explicitly say which types are compatible
+with each other, compatibility of types and values is determined automatically
+based on their structure; this is particularly useful when combining data from
+multiple, independently-designed systems. In addition, the type system provides
+union types and open records. This flexibility allows the type system to be used
+as a schema for the data that is exchanged in distributed applications.
+Ballerina's data types are designed to work particularly well with JSON; any
+JSON value has a direct, natural representation as a Ballerina value. Ballerina
+also provides support for XML and tabular data.
+</p>
+<p>
+Ballerina is not a research language. It is intended to be a pragmatic language
+suitable for mass-market commercial adoption. It tries to feel familiar to
+programmers who are used to popular, modern C-family languages, notably Java, C#
+and JavaScript. It also gets ideas and inspiration from many other existing
+programming languages including TypeScript, Go, Rust, D, Kotlin, Swift, Python
+and Perl.
+</p>
+<p>
+The Ballerina language has been designed in conjunction with the Ballerina
+platform, which provides comprehensive support for a module-based software
+development model, including versioning, dependency management, testing,
+documentation, building and sharing. Modules are organized into repositories;
+there is a globally-shared, central repository, but repositories can also be
+local.
+</p>
+<p>
+The Ballerina language includes a small library, the lang library, which
+provides fundamental operations on the data types defined by the language; the
+lang library is defined by this specification. The Ballerina platform includes
+an extensive standard library, which includes not only the usual low-level,
+general-purpose functionality, but also support for a wide variety of network
+protocols, interface standards, data formats and authentication/authorization
+standards, which make writing secure, resilient distributed applications
+significantly easier than with other languages. The standard library is not
+specified in this document.
+</p>
+</section>
+<section>
+<h2 id="notation">2. Notation</h2>
+<p>
+Productions are written in the form:
+</p>
+
+<pre>symbol := rhs
+</pre>
+<p>
+where symbol is the name of a nonterminal, and <code>rhs</code> is as follows:
+</p>
+<ul>
+<li>
+<code>0xX</code> means the single character whose Unicode code point is
+denoted by the hexadecimal numeral X</li>
+<li>
+<code>^x</code> means any single Unicode code point that does not match x
+and is not a disallowed character;</li>
+<li>
+<code>x..y</code> means any single Unicode character whose code point is
+greater than or equal to that of x and less than or equal to that of y</li>
+<li>
+<code class="grammar">str</code> means the characters <code>str</code> literally</li>
+<li>
+<code>symbol </code>means a reference to production for the nonterminal
+<code>symbol</code>
+</li>
+<li>
+<code>x|y</code> means x or y</li>
+<li>
+<code>x&amp;y</code> means x and y, interleaved in any order</li>
+<li>
+<code>[x]</code> means zero or one times</li>
+<li>
+<code>x?</code> means x zero or one times</li>
+<li>
+<code>x*</code> means x zero or more times</li>
+<li>
+<code>x+</code> means x one or more times</li>
+<li>
+<code>(x)</code> means x (grouping)</li>
+</ul>
+<p>
+The <code>rhs</code> of a symbol that starts with a lower-case letter implicitly allows white
+space and comments, as defined by the production <code>TokenWhiteSpace</code>,
+between the terminals and nonterminals that it references.
+</p>
+</section>
+<section>
+<h2 id="program_structure">3. Program structure</h2>
+<p>
+A Ballerina program is divided into modules. A module has a source form and a
+binary form. The source form of a module consists of an ordered collection of
+one or more source parts; each source part is a sequence of bytes that is the
+UTF-8 encoding of part of the source code for the module. The format of a source
+part is defined by this specification. The format of a binary module is
+specified by the Ballerina platform.
+</p>
+<p>
+A source module can reference other modules. Each source module can be
+separately compiled into a binary module: compilation of a source module needs
+access only to the binary form of other modules referenced from the source
+module. A source module identifies each module that it references using an
+organization name and a module name, which is divided into one or more parts.
+Both the organization name and each part of the module name are Unicode strings.
+Any organization name starting with the string <code>ballerina</code> is
+reserved for use by the Ballerina platform.
+</p>
+<p>
+The Ballerina platform defines a packaging system for Ballerina modules, which
+allows one or more modules to be combined into a package. The packaging system
+treats the first part of each module's name as being a package name. All the
+modules combined into a package share the same package name. Packages have both
+a source and a binary format. The source format stores the source form of a
+package's modules in a hierarchical filesystem. The binary format stores the
+binary form of a package's module as a sequence of bytes.
+</p>
+<p>
+Binary packages can be stored in a package repository. Packages are versioned;
+versions are semantic, as described in the SemVer specification. A package
+repository can store multiple versions of the same package. Thus, within a
+repository, binary packages are organized into a three-level hierarchy:
+</p>
+<ol>
+<li>organization;</li>
+<li>package name;</li>
+<li>version.</li>
+</ol>
+<p>
+The source format of a package includes a <code>Ballerina.toml</code> file that
+allows control over the package versions used for referenced modules.
+</p>
+<p>
+The packaging system also allows control over which modules are exported from a
+package; modules that are not exported from a package are visible only to
+modules within the package.
+</p>
+</section>
+<section>
+<h2 id="lexical_structure">4. Lexical structure</h2>
+<p>
+The grammar in this document specifies how a sequence of Unicode code points is
+interpreted as part of the source of a Ballerina module. A Ballerina module part
+is a sequence of octets (8-bit bytes); this sequence of octets is interpreted as
+the UTF-8 encoding of a sequence of code points and must comply with the
+requirements of RFC 3629.
+</p>
+<p>
+After the sequence of octets is decoded from UTF-8, the following two
+transformations must be performed before it is parsed using the grammar in this
+document:
+</p>
+<ul>
+<li>if the sequence starts with a byte order mark (code point 0xFEFF), it must
+be removed</li>
+<li>newlines are normalized as follows:
+<ul>
+<li>the two character sequence 0xD 0xA is replaced by 0xA</li>
+<li>a single 0xD character that is not followed by 0xD is replaced by 0xA</li>
+</ul>
+</li>
+</ul>
+<p>
+The sequence of code points must not contain any of the following disallowed
+code points:
+</p>
+<ul>
+<li>surrogates (0xD800 to 0xDFFF)</li>
+<li>non-characters (the 66 code points that Unicode designates as
+non-characters)</li>
+<li>C0 control characters (0x0 to 0x1F and 0x1F) other than white space (0x9,
+0xA, 0xC, 0xD)</li>
+<li>C1 control characters (0x80 to 0x9F)</li>
+</ul>
+<p>
+Note that the grammar notation ^X does not allow the above disallowed code
+points.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="identifier">identifier</span> := <a href="#UnquotedIdentifier"><span class="ntref">UnquotedIdentifier</span></a> | <a href="#QuotedIdentifier"><span class="ntref">QuotedIdentifier</span></a>
+<span class="ntdfn" id="UnquotedIdentifier">UnquotedIdentifier</span> := (<a href="#IdentifierInitialChar"><span class="ntref">IdentifierInitialChar</span></a> | <a href="#IdentifierEscape"><span class="ntref">IdentifierEscape</span></a>) (<a href="#IdentifierFollowingChar"><span class="ntref">IdentifierFollowingChar</span></a> | <a href="#IdentifierEscape"><span class="ntref">IdentifierEscape</span></a>)*
+<span class="ntdfn" id="QuotedIdentifier">QuotedIdentifier</span> := <code>'</code> (<a href="#IdentifierFollowingChar"><span class="ntref">IdentifierFollowingChar</span></a> | <a href="#IdentifierEscape"><span class="ntref">IdentifierEscape</span></a>)+
+<span class="ntdfn" id="IdentifierInitialChar">IdentifierInitialChar</span> :=  <a href="#AsciiLetter"><span class="ntref">AsciiLetter</span></a> | <code>_</code> | <a href="#UnicodeIdentifierChar"><span class="ntref">UnicodeIdentifierChar</span></a>
+<span class="ntdfn" id="IdentifierFollowingChar">IdentifierFollowingChar</span> := <a href="#IdentifierInitialChar"><span class="ntref">IdentifierInitialChar</span></a> | <a href="#Digit"><span class="ntref">Digit</span></a>
+<span class="ntdfn" id="IdentifierEscape">IdentifierEscape</span> := <a href="#IdentifierSingleEscape"><span class="ntref">IdentifierSingleEscape</span></a> | <a href="#NumericEscape"><span class="ntref">NumericEscape</span></a>
+<span class="ntdfn" id="IdentifierSingleEscape">IdentifierSingleEscape</span> := <code>\</code> ^ ( <a href="#AsciiLetter"><span class="ntref">AsciiLetter</span></a> | 0x9 | 0xA | 0xD | <a href="#UnicodePatternWhiteSpaceChar"><span class="ntref">UnicodePatternWhiteSpaceChar</span></a> )
+<span class="ntdfn" id="NumericEscape">NumericEscape</span> := <code>\u{</code> <a href="#CodePoint"><span class="ntref">CodePoint</span></a> <code>}</code>
+<span class="ntdfn" id="CodePoint">CodePoint</span> := <a href="#HexDigit"><span class="ntref">HexDigit</span></a>+
+<span class="ntdfn" id="AsciiLetter">AsciiLetter</span> := <code>A</code> .. <code>Z</code> | <code>a</code> .. <code>z</code>
+<span class="ntdfn" id="UnicodeIdentifierChar">UnicodeIdentifierChar</span> := ^ ( <a href="#AsciiChar"><span class="ntref">AsciiChar</span></a> | <a href="#UnicodeNonIdentifierChar"><span class="ntref">UnicodeNonIdentifierChar</span></a> )
+<span class="ntdfn" id="AsciiChar">AsciiChar</span> := 0x0 .. 0x7F
+<span class="ntdfn" id="UnicodeNonIdentifierChar">UnicodeNonIdentifierChar</span> :=
+   <a href="#UnicodePrivateUseChar"><span class="ntref">UnicodePrivateUseChar</span></a>
+   | <a href="#UnicodePatternWhiteSpaceChar"><span class="ntref">UnicodePatternWhiteSpaceChar</span></a>
+   | <a href="#UnicodePatternSyntaxChar"><span class="ntref">UnicodePatternSyntaxChar</span></a>
+<span class="ntdfn" id="UnicodePrivateUseChar">UnicodePrivateUseChar</span> :=
+   0xE000 .. 0xF8FF
+   | 0xF0000 .. 0xFFFFD
+   | 0x100000 .. 0x10FFFD
+<span class="ntdfn" id="UnicodePatternWhiteSpaceChar">UnicodePatternWhiteSpaceChar</span> := 0x200E | 0x200F | 0x2028 | 0x2029
+<span class="ntdfn" id="UnicodePatternSyntaxChar">UnicodePatternSyntaxChar</span> := <em>character with Unicode property Pattern_Syntax=True</em>
+<span class="ntdfn" id="Digit">Digit</span> := <code>0</code> .. <code>9</code>
+</pre>
+<p>
+Note that the set of characters allowed in identifiers follows the requirements
+of Unicode TR31 for immutable identifiers; the set of characters is immutable in
+the sense that it does not change between Unicode versions.
+</p>
+<p>
+The <code>QuotedIdentifier</code> syntax allows a reserved keyword
+<code><var>K</var></code> can be used as an identifier by preceding it with a
+single quote i.e. <code>'<var>K</var></code>. The <code>IdentifierEscape</code>
+syntax allows an arbitrary non-empty string to be treated as an identifier. In a
+<code>NumericEscape</code>, <code>CodePoint</code> must valid Unicode code
+point; more precisely, it must be a hexadecimal numeral denoting an integer
+<em>n</em> where 0 ≤ <em>n</em> &lt; 0xD800 or 0xDFFF &lt; n ≤
+0x10FFFF.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="RestrictedIdentifier">RestrictedIdentifier</span> := <a href="#AsciiLetter"><span class="ntref">AsciiLetter</span></a> <a href="#RestrictedFollowingChar"><span class="ntref">RestrictedFollowingChar</span></a>* <a href="#RestrictedIdentifierWord"><span class="ntref">RestrictedIdentifierWord</span></a>*
+<span class="ntdfn" id="RestrictedIdentifierWord">RestrictedIdentifierWord</span> := <code>_</code> <a href="#RestrictedFollowingChar"><span class="ntref">RestrictedFollowingChar</span></a>+
+<span class="ntdfn" id="RestrictedFollowingChar">RestrictedFollowingChar</span> := <a href="#AsciiLetter"><span class="ntref">AsciiLetter</span></a> | <a href="#Digit"><span class="ntref">Digit</span></a>
+</pre>
+
+<p>
+Identifiers used for the names of organizations and modules are restricted to
+<code>RestrictedIdentifier</code>.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="TokenWhiteSpace">TokenWhiteSpace</span> := (<a href="#Comment"><span class="ntref">Comment</span></a> | <a href="#WhiteSpaceChar"><span class="ntref">WhiteSpaceChar</span></a>)*
+<span class="ntdfn" id="Comment">Comment</span> := <code>//</code> <a href="#AnyCharButNewline"><span class="ntref">AnyCharButNewline</span></a>*
+<span class="ntdfn" id="AnyCharButNewline">AnyCharButNewline</span> := ^ 0xA
+<span class="ntdfn" id="WhiteSpaceChar">WhiteSpaceChar</span> := 0x9 | 0xA | 0xD | 0x20
+</pre>
+<p>
+<code>TokenWhiteSpace</code> is implicitly allowed on the right hand side of
+productions for non-terminals whose names start with a lower-case letter.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="NoSpaceColon">NoSpaceColon</span> := <code>:</code>
+</pre>
+<p>
+When <code>NoSpaceColon</code> is used in a production,
+<code>TokenWhiteSpace</code> is not allowed immediately before or after the
+colon. When a literal <code>:</code> is used in a production, white space is
+handled in the same was as for any other character.
+</p>
+
+</section>
+<section>
+<h2 id="values_types">5. Values, types and variables</h2>
+
+<section>
+<h3 id="section_5.1">5.1 Overview</h3>
+
+<section>
+<h4 id="section_5.1.1">5.1.1 Type system fundamentals</h4>
+<p>
+Ballerina programs operate on a rich universe of values. This universe of values
+is partitioned into a number of <em>basic types</em>; every value belongs to
+exactly one basic type.
+</p>
+<p>
+Values are of four kinds, each corresponding to a kind of basic type:
+</p>
+<ul>
+<li>simple values, like booleans and floating point numbers, which are not
+constructed from other values;</li>
+<li>structured values, like mappings and lists, which contain values of arbitrary basic types;</li>
+<li>sequence values, which consists of sequences of values of the same basic type;</li>
+<li>tagged data values, used for well-known data types with their own
+specialized string syntax;</li>
+<li>behavioral values, like functions and objects, which are not just data.</li>
+</ul>
+<p>
+There is a fundamental distinction between values that have a <em>storage
+identity</em> and values that do not. A value that has storage identity has an
+identity that comes from the location where the value is stored. All structural
+and behavioural values have a storage identity, whereas all simple values and tagged data values
+do not. Storage identity for sequence values is more complicated and will be
+explained in the section on sequence values.
+</p>
+<p>
+Values can be stored in variables or as members of structures or in constituents
+of sequences. When a value has no storage identity, it can be stored directly in
+the variable, structure or sequence. However, when a value has storage identity,
+what is stored in the variable, structure or sequence is a reference to the
+location where the value is stored rather than the value itself. Storage
+identity allows values in Ballerina to represent not just trees but graphs.
+</p>
+<p>
+Ballerina provides the ability to test whether two values have the same storage
+identity, but does not expose the specific storage location of a value. For
+values with storage identity, there is the concept of creating a <em>new</em>
+value: this means creating a value that has a storage identity that is different
+from any existing value. For values with storage identity, there is also the
+concept of <em>copying</em>: it means to create a value that is the same, except
+for having a new storage identity. The concept of having storage identity is
+similar to the concept of a reference type in some other programming languages,
+but also accomodates the concept of a sequence value.
+</p>
+<p>
+Ballerina programs use types to categorize values both at compile-time and
+runtime. Types deal with an abstraction of values that does not consider storage
+identity. This abstraction is called a <em>shape</em>. A type denotes a set of
+shapes. Subtyping in Ballerina is <em>semantic</em>: a type S is a subtype of
+type T if the set of shapes denoted by S is a subset of the set of shapes
+denoted by T. Every value has a corresponding shape. A shape is specific to a
+basic type: if two values have different basic types, then they have different
+shapes. The shape of the values contained in a structured value are part of the
+shape of the structured value. Since shapes do not deal with storage identity,
+they represent trees rather graphs. For simple values, there is no difference
+between a shape and a value, with the exception of floating point values where
+the shape does not consider representation details that do not affect the
+mathematical value being represented.
+</p>
+<p>
+A value is <em>plain data</em> if it is a simple value, a sequence value,
+a tagged data value or a
+structured value that does not contain a behavioral value at any depth.
+More precisely, a value is defined to be <em>plain data</em> if it is
+</p>
+<ul>
+<li>a simple value,</li>
+<li>a sequence value,</li>
+<li>a tagged data value, or</li>
+<li>a structured value, all of whose members are also plain data.</li>
+</ul>
+<p>
+Plain data values can in general contain cycles of references, but in some
+contexts are restricted to be acyclic. Plain data values, including values with
+cycles, can be compared for equality.
+</p>
+<p>
+The two most important kinds of behavioural values are functions and objects. A
+function value can be executed by calling it; when a function is called, it is
+passed values and arguments and returns a value. An object encapsulates data
+with functions that operate on the data: an object's members are divided into
+fields, which hold the data, and methods, which are the functions that operate
+on the data.
+</p>
+</section>
+
+<section>
+<h4 id="section_5.1.2">5.1.2 Mutation</h4>
+<p>
+There are two kinds of things that can be mutated in Ballerina: variables and
+values. Mutation of values is tied to storage identity: mutation is only
+possible for values with storage identity. When a value stored in some storage
+location is mutated, the change will be visible through all variables referring
+to the value in that location. But not all values with storage identity can be
+mutated: a value may not support mutation even though it has a storage identity.
+</p>
+<p>
+The possibility of mutation gives rise to two relations between a value and a
+type:
+</p>
+<ul>
+<li>a value <em>looks like</em> a type at a particular point in the execution of
+a program if its shape at that point is a member of the type;</li>
+<li>a value <em>belongs to</em> a type if it looks like the type, and it will
+necessarily continue to look like the type no matter how the value is mutated.</li>
+</ul>
+<p>
+If a value cannot be mutated, looking like a type and belonging to a type are
+the same thing.
+</p>
+<p>
+When a Ballerina program declares a variable to have a compile-time type, this
+means that the Ballerina compiler together with the runtime system will ensure
+that the variable will only ever hold a value that belongs to the type.
+Ballerina also provides mechanisms that take a value that looks like a type and
+use it to create a value that belongs to a type.
+</p>
+<p>
+Every value has a read-only bit. If the read-only bit is on, it means that the
+value is immutable. A value's read-only bit is fixed when the value is
+constructed, and cannot be changed thereafter. Ballerina maintains the invariant
+that immutability is deep: any value reachable from a value with its read-only
+bit set is guaranteed to have its read-only bit set. Here <em>reachable</em>
+means reachable through read operations: every member of a structure value is
+reachable from the structure value; every constituent of a sequence value is
+reachable from the sequence value; every member of an object value is reachable
+from the object value. Reachability is transitive: if <var>t</var> is reachable
+from <var>s</var>, and <var>s</var> is reachable from <var>r</var>, then
+<var>t</var> is reachable from <var>r</var>. Reachability is also considered
+reflexive: a value is reachable from itself.
+</p>
+<p>
+Some basic types are inherently immutable: the read-only bit is always on for a
+value that belongs to an inherently immutable basic type. All simple types are
+inherently immutable as are functions. Some basic types are selectively
+immutable: a type is selectively immutable if it is possible to construct both
+values of the type that have the read-only bit on and values that do not have
+the read-only bit on. All structured types are selectively immutable as are
+objects. Finally, some basic types are inherently mutable: the read-only bit is
+never on for a value belonging to an inherently mutable basic type.
+</p>
+<p>
+Each selectively immutable basic type can be partitioned into two
+<em>uniform</em> types, one containing values with the read-only bit on, and one
+containing values where the read-only bit is off. For every other basic type,
+there is a single uniform type. Every uniform type is thus either completely
+readonly or completely mutable; every value thus belongs to exactly one uniform
+type, and mutation cannot change the uniform type to which a value belongs.
+</p>
+<p>
+It is also possible to limit the mutability of variables, by making them final.
+This means that the value that a variable holds cannot be changed after the
+variable has been initialized. Unlike immutability of variables, this is not
+deep. A final variable can hold a mutable value.
+</p>
+</section>
+
+<section>
+<h4 id="section_5.1.3">5.1.3 Isolation</h4>
+<p>
+There are three possible operations on storage: read, write and execute. The
+concept of immutability relates to reading and writing storage, and provides
+limited information about execution: execution cannot lead to mutation of an
+immutable value. For functions and objects, it is useful to have more
+information about how execution may lead to mutation. Ballerina has a concept of
+<em>isolation</em> that provides this.
+</p>
+<p>
+In addition to defining when a value is reachable from a value, we can define
+when a value is reachable from a variable: a value is reachable from a variable
+if the value is reachable from the value that the variable holds. We
+can also define when mutable state is reachable from a value or variable: the
+mutable state of a value v is reachable from a value or variable, if v is
+reachable from the value or variable; the mutable state of a variable v is
+reachable only from the variable v.
+</p>
+<p>
+Objects have an isolated bit in addition to a read-only bit; an object value is
+isolated if its isolated bit is set. Mutable state is defined to be <em>freely
+reachable</em> from a value or variable if it is reachable without following a
+reference to an isolated object. A variable or value is an <em>isolated
+root</em> if its mutable state is isolated from the rest of the program's
+mutable state: any mutable state that is freely reachable from the isolated root
+is reachable from outside only through the isolated root. More precisely, if
+some mutable state <var>s</var> is freely reachable from an isolated root value
+<var>r</var>, then <var>s</var> is not freely reachable from a variable or value
+that is not reachable from <var>r</var> except by following a reference through
+<var>r</var>; similarly, if some mutable state <var>s</var> is freely reachable
+from an isolated root variable <var>r</var>, then <var>s</var> is not freely
+reachable from a value that is not reachable from <var>r</var> and is not freely
+reachable from any variable other than <var>r</var>. A variable can also be
+declared to be isolated. Ballerina maintains the invariant that isolated objects
+and isolated variables are isolated roots. Ballerina also guarantees that any
+mutable state freely reachable from an isolated object or isolated variable is
+accessed only within the scope of a <a href="#lock_statement">lock
+statement</a>, which ensures that there is no data race in accessing that
+mutable state. This implies that there will be no data race accessing any
+mutable state that is reachable (not just freely reachable) from an isolated
+object or isolated variable.
+</p>
+<p>
+Functions and methods have an isolated bit in addition to a read-only bit; a
+function or method is isolated if its isolated bit is set. Ballerina guarantees
+that a call an isolated method or function will only result in access to mutable
+state if at least one of the following conditions applies:
+</p>
+<ul>
+<li>the mutable state is freely reachable from an argument passed to the
+function or method and the access happens on the strand on which the function is
+called; the object on which a method is invoked is considered as an argument for
+this purpose;</li>
+<li>the mutable state is freely reachable from an isolated variable or an
+isolated object;</li>
+<li>the mutable state is part of a new value created by the call.</li>
+</ul>
+<p>
+The caller of a function can thus ensure that a function call will not lead to a
+data race by ensuring that no data race is possible for the mutable state freely
+reachable from the arguments that it passes to the function, for example by
+passing only immutable values or isolated objects.
+</p>
+
+</section>
+<section>
+<h4 id="section_5.1.4">5.1.4 Type descriptors</h4>
+<p>
+Ballerina provides a rich variety of type descriptors, which programs use to
+describe types. For example, there is a type descriptor for each simple basic
+type; there is a type descriptor that describes a type as a union of two types;
+there is a type descriptor that uses a single value to describe a type that
+contains a single shape. This means that values can look like and belong to
+arbitrarily many types, even though they look like or belong to exactly one
+<em>basic</em> type.
+</p>
+<p>
+The following table summarizes the type descriptors provided by Ballerina.
+</p>
+<table>
+  <tr>
+   <td><strong>Kind</strong></td>
+   <td><strong>Name</strong></td>
+   <td><strong>Set of values denoted by type descriptor</strong></td>
+  </tr>
+  <tr>
+   <td rowspan="5">basic, simple</td>
+   <td>nil</td>
+   <td>()</td>
+  </tr>
+  <tr>
+   <td>boolean</td>
+   <td>true, false</td>
+  </tr>
+  <tr>
+   <td>int</td>
+   <td>64-bit signed integers</td>
+  </tr>
+  <tr>
+   <td>float</td>
+   <td>64-bit IEEE 754-2008 binary floating point numbers</td>
+  </tr>
+  <tr>
+   <td>decimal</td>
+   <td>decimal floating point numbers</td>
+  </tr>
+  <tr>
+   <td rowspan="2">basic, sequence</td>
+   <td>string</td>
+   <td>a sequence of Unicode scalar values</td>
+  </tr>
+  <tr>
+   <td>XML</td>
+   <td>a sequence of zero or more elements, processing instructions, comments or
+text items</td>
+  </tr>
+  <tr>
+   <td rowspan="5">basic, structured</td>
+   <td>array</td>
+   <td>an ordered list of values, optionally with a specific length, where a
+single type is specified for all members of the list</td>
+  </tr>
+  <tr>
+   <td>tuple</td>
+   <td>an ordered list of values, where a type is specified separately for each
+member of the list</td>
+  </tr>
+  <tr>
+   <td>map</td>
+   <td>a mapping from keys, which are strings, to values; specifies mappings in
+terms of a single type to which all keys are mapped</td>
+  </tr>
+  <tr>
+   <td>record</td>
+   <td>a mapping from keys, which are strings, to values; specifies maps in
+terms of names of fields (required keys) and value for each field</td>
+  </tr>
+  <tr>
+   <td>table</td>
+   <td>a ordered collection of mappings, where a mapping is uniquely identified
+within the table by a key derived from the mapping</td>
+  </tr>
+  <tr>
+   <td rowspan="7">basic, behavioral</td>
+   <td>error</td>
+   <td>an indication that there has been an error, with a string identifying the
+reason for the error, and a mapping giving additional details about the error</td>
+  </tr>
+  <tr>
+   <td>function</td>
+   <td>a function with 0 or more specified parameter types and a single return
+type</td>
+  </tr>
+  <tr>
+   <td>future</td>
+   <td>a value to be returned by a function execution</td>
+  </tr>
+  <tr>
+   <td>object</td>
+   <td>a combination of named fields and named methods</td>
+  </tr>
+  <tr>
+   <td>typedesc</td>
+   <td>a type descriptor</td>
+  </tr>
+  <tr>
+   <td>handle</td>
+   <td>reference to externally managed storage</td>
+  </tr>
+  <tr>
+   <td>stream</td>
+   <td>a sequence of values that can be generated lazily</td>
+  </tr>
+  <tr>
+   <td rowspan="11">other</td>
+   <td>singleton</td>
+   <td>a single value described by a literal</td>
+  </tr>
+  <tr>
+   <td>readonly</td>
+   <td>any value whose read-only bit is on</td>
+  </tr>
+  <tr>
+   <td>any</td>
+   <td>any value other than an error</td>
+  </tr>
+  <tr>
+   <td>never</td>
+   <td>no value</td>
+  </tr>
+  <tr>
+   <td>optional</td>
+   <td>a value that is either () or belongs to a type</td>
+  </tr>
+  <tr>
+   <td>union</td>
+   <td>a value that belongs to at least one of a number of types</td>
+  </tr>
+  <tr>
+   <td>intersection</td>
+   <td>a value that belongs to all of a number of types</td>
+  </tr>
+  <tr>
+   <td>distinct</td>
+   <td></td>
+  </tr>
+  <tr>
+   <td>anydata</td>
+   <td>plain data (a simple value, sequence value or structured value that
+   does not contain behavioral members at any depth)</td>
+  </tr>
+  <tr>
+   <td>json</td>
+   <td>the union of (), int, float, decimal, string, and maps and arrays whose
+values are, recursively, json</td>
+  </tr>
+  <tr>
+   <td>byte</td>
+   <td>int in the range 0 to 255 inclusive</td>
+  </tr>
+</table>
+<p>
+A shape is divided into two <em>aspects</em>: the <em>primary aspect</em> and
+the <em>read-only aspect</em>. A value's read-only bit is a part of the
+<em>read-only aspect</em> of the value's shape. The read-only bit of values
+contained in a structured value is part of the read-only aspect of those values
+and of the read-only aspect of the structured value. Everything about a shape
+except the read-only bits constitutes the primary aspect of the shape. If two
+plain data values compare equal, then the primary aspect of their shapes is the
+same, but there may be differences in the read-only aspect.
+</p>
+<p>
+Type descriptors other than <code>readonly</code> describes types using only the
+primary aspect of shape: whether a value belongs to the type is not affected by
+the read-only aspect of the value's shape. The <code>readonly</code> type uses
+only the read-only aspect: whether a value belongs to the <code>readonly</code>
+type depends only on the read-only aspect of the value's shape.
+</p>
+<p>
+In addition to describing a type, a type descriptor may also include information
+used to construct a value of the type, as well as metadata. Whereas the type
+described by a type descriptor is known at compile time, this additional
+information may need to be resolved at runtime. The typedesc basic type
+represents a type descriptor that has been resolved.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="type-descriptor">type-descriptor</span> :=
+   <a href="#simple-type-descriptor"><span class="ntref">simple-type-descriptor</span></a>
+   | <a href="#sequence-type-descriptor"><span class="ntref">sequence-type-descriptor</span></a>
+   | <a href="#structured-type-descriptor"><span class="ntref">structured-type-descriptor</span></a>
+   | <a href="#tagged-data-type-descriptor"><span class="ntref">tagged-data-type-descriptor</span></a>
+   | <a href="#behavioral-type-descriptor"><span class="ntref">behavioral-type-descriptor</span></a>
+   | <a href="#other-type-descriptor"><span class="ntref">other-type-descriptor</span></a>
+</pre>
+<p>
+For simplicity, the type-descriptor grammar is ambiguous. The following table
+shows the various types of type descriptor in decreasing order of precedence,
+together with associativity.
+</p>
+<table>
+  <tr>
+   <td><strong>Operator</strong></td>
+   <td><strong>Associativity</strong></td>
+  </tr>
+  <tr>
+   <td><code>distinct T</code></td>
+   <td></td>
+  </tr>
+  <tr>
+   <td>
+<code>T[]</code><br><code>T?</code>
+</td>
+   <td></td>
+  </tr>
+  <tr>
+   <td><code>T1 &amp; T2</code></td>
+   <td>left</td>
+  </tr>
+  <tr>
+   <td><code>T1 | T2</code></td>
+   <td>left</td>
+  </tr>
+  <tr>
+   <td><code>function(args) returns T</code></td>
+   <td>right</td>
+  </tr>
+</table>
+
+
+</section>
+<section>
+<h4 id="section_5.1.5">5.1.5 Type-ids</h4>
+<p>
+Ballerina has a feature, called <em>distinct types</em>, which provides
+functionality similar to that provided by nominal types, but which works within
+Ballerina's structural type system. Distinct types are similar to the branded
+types found in some other structurally typed languages, such as Modula-3.
+</p>
+<p>
+The semantics of distinct types are based on type-ids. These are similar to the
+brands used by branded types. A distinct type is created by the use of the
+<code>distinct</code> keyword in either a <a href="#distinct-types">distinct-type-descriptor</a> or the
+<code>class-type-quals</code> of a <code>module-class-defn</code>. Each such
+occurrence of the <code>distinct</code> keyword has a distinct type-id, which
+uniquely identifies it within a Ballerina program. A type-id has three parts:
+</p>
+<ol>
+<li>a module id, which identifies the module within which the
+distinct-type-descriptor occurs; this consists of an organization, a module
+name, and an array of platform-specified strings, which could include
+information about, for example, the repository or version of the package the
+module comes from;</li>
+<li>a local id, which identifies the occurrence of the
+<code>distinct</code> within the module; this takes one of two forms:
+<ul>
+<li>named - 
+<ul>
+<li>if the <code>distinct</code> keyword is part of a distinct-type-descriptor
+that is the only distinct-type-descriptor occurring within a module-type-defn,
+then the local id is the name of the type defined by the module-type-defn;</li>
+<li>if the <code>distinct</code> keyword is part of the class-type-quals
+of a module-class-defn, then the local id is the name of the class defined
+by the module-class-defn;</li>
+</ul>
+</li>
+<li>anonymous - otherwise, the local id is a compiler-generated integer;</li>
+</ul>
+</li>
+<li>a boolean flag saying whether the type-id is public; this flag is on if and
+only if the local id part is named and is the name of a module-type-defn that is
+public.</li>
+</ol>
+<p>
+Distinct types can be used with only the object or error basic types. An object
+value or error value has a set of type-ids. These type-ids are fixed at the
+time of construction and are immutable thereafter. A value's set of type-ids may
+be empty. The type-ids of a value are part of the value's shape and so can
+affect when an object belongs to a type. The set of type-ids of an object or
+error value are divided into primary type-ids and secondary type-ids: the
+secondary type-ids could be inferred from the primary type-ids using the
+program's source.
+</p>
+<p>
+An object or error value is always constructed using a specific type descriptor.
+A type descriptor for objects and errors thus performs a dual role: it denotes a
+type and it defines a mechanism to construct a value of the type. A type
+descriptor is <em>definite</em> if it induces a specific set of type-ids. The
+set of type-ids of an object or error value are those induced by the
+type-descriptor used to construct it; such a type descriptor must therefore be
+definite. A type descriptor that denotes a type that does not allow object or
+error values induces an empty set of type-ids and so is vacuously definite. For
+other type descriptors, the section that specifies that type descriptor will say
+when it is definite, the set of type-ids that it induces when it is, and which
+of those are primary.
+</p>
+
+</section>
+<section>
+<h4 id="section_5.1.6">5.1.6 Iterability</h4>
+<p>
+Values of some basic types are <em>iterable</em>. An iterable value supports an
+iteration operation, which treats the iterable value as consisting of a sequence
+of zero or more simpler values, which are in some sense a part of the iterable
+value; the iteration operation provides the values in the sequence, one after
+another. The sequence of values that an iteration operation on a value provides
+is the <em>iteration sequence</em> of the value. Each iterable basic type
+defines the iteration sequence for a value of that basic type. There is also a
+value associated with the completion of the iteration operation, which is nil if
+the iteration completed successfully and an error otherwise. The iteration
+operation thus determines two associated types for an iterable type: the value
+type, which is the type of the values in the iteration sequence, and the
+completion type, which is the type of the iteration completion value.
+</p>
+<p>
+The following tables summarizes the iterable basic types.
+</p>
+<table>
+<tr>
+<th>Basic type</th>
+<th>Iteration sequence</th>
+<th>Type descriptor</th>
+<th>Value type</th>
+<th>Completion type</th>
+</tr>
+<tr>
+<td>string</td>
+<td>length 1 substrings</td>
+<td><code>string</code></td>
+<td><code>string:Char</code></td>
+<td><code>()</code></td>
+</tr>
+<tr>
+<td>xml</td>
+<td>singleton xml values</td>
+<td><code>xml&lt;T&gt;</code></td>
+<td><code>T</code></td>
+<td><code>()</code></td>
+</tr>
+<tr>
+<td>list</td>
+<td>members in order</td>
+<td><code>T[]</code></td>
+<td><code>T</code></td>
+<td><code>()</code></td>
+</tr>
+<tr>
+<td>mapping</td>
+<td>members</td>
+<td><code>map&lt;T&gt;</code></td>
+<td><code>T</code></td>
+<td><code>()</code></td>
+</tr>
+<tr>
+<td>table</td>
+<td>members in order</td>
+<td><code>table&lt;T&gt;</code></td>
+<td><code>T</code></td>
+<td><code>()</code></td>
+</tr>
+<tr>
+<td>stream</td>
+<td>items</td>
+<td><code>stream&lt;T,C&gt;</code></td>
+<td><code>T</code></td>
+<td><code>C</code></td>
+</tr>
+</table>
+</section>
+</section>
+
+<section>
+<h3 id="section_5.2">5.2 Simple values</h3>
+<p>
+A simple value belongs to exactly one of the following basic types:
+</p>
+<ul>
+<li>nil</li>
+<li>boolean</li>
+<li>int</li>
+<li>float</li>
+<li>decimal</li>
+</ul>
+<p>
+The type descriptor for each simple basic type contains all the values of the
+basic type.
+</p>
+<p>
+All simple basic types are inherently immutable.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="simple-type-descriptor">simple-type-descriptor</span> :=
+   <a href="#nil-type-descriptor"><span class="ntref">nil-type-descriptor</span></a>
+   | <a href="#boolean-type-descriptor"><span class="ntref">boolean-type-descriptor</span></a>
+   | <a href="#int-type-descriptor"><span class="ntref">int-type-descriptor</span></a>
+   | <a href="#floating-point-type-descriptor"><span class="ntref">floating-point-type-descriptor</span></a>
+</pre>
+<section>
+<h4 id="section_5.2.1">5.2.1 Nil</h4>
+
+<pre class="grammar"><span class="ntdfn" id="nil-type-descriptor">nil-type-descriptor</span> := <a href="#nil-literal"><span class="ntref">nil-literal</span></a>
+<span class="ntdfn" id="nil-literal">nil-literal</span> :=  <code>(</code> <code>)</code> | <code>null</code>
+</pre>
+<p>
+The nil type contains a single value, called nil, which is used to represent the
+absence of any other value. The nil value is written <code>()</code>. The nil
+value can also be written <code>null</code>, for compatibility with JSON; the
+use of null should be restricted to JSON-related contexts.
+</p>
+<p>
+The nil type is special, in that it is the only basic type that consists of a
+single value. 
+</p>
+</section>
+<section>
+<h4 id="section_5.2.2">5.2.2 Boolean</h4>
+
+<pre class="grammar"><span class="ntdfn" id="boolean-type-descriptor">boolean-type-descriptor</span> := <code>boolean</code>
+<span class="ntdfn" id="boolean-literal">boolean-literal</span> := <code>true</code> | <code>false</code>
+</pre>
+<p>
+The boolean type consists of the values true and false.
+</p>
+</section>
+<section>
+<h4 id="section_5.2.3">5.2.3 Int</h4>
+
+<pre class="grammar"><span class="ntdfn" id="int-type-descriptor">int-type-descriptor</span> := <code>int</code>
+<span class="ntdfn" id="int-literal">int-literal</span> := <a href="#DecimalNumber"><span class="ntref">DecimalNumber</span></a> | <a href="#HexIntLiteral"><span class="ntref">HexIntLiteral</span></a>
+<span class="ntdfn" id="DecimalNumber">DecimalNumber</span> := <code>0</code> | <a href="#NonZeroDigit"><span class="ntref">NonZeroDigit</span></a> <a href="#Digit"><span class="ntref">Digit</span></a>*
+<span class="ntdfn" id="HexIntLiteral">HexIntLiteral</span> := <a href="#HexIndicator"><span class="ntref">HexIndicator</span></a> <a href="#HexNumber"><span class="ntref">HexNumber</span></a>
+<span class="ntdfn" id="HexNumber">HexNumber</span> := <a href="#HexDigit"><span class="ntref">HexDigit</span></a>+
+<span class="ntdfn" id="HexIndicator">HexIndicator</span> := <code>0x</code> | <code>0X</code>
+<span class="ntdfn" id="HexDigit">HexDigit</span> := <a href="#Digit"><span class="ntref">Digit</span></a> | <code>a</code> .. <code>f</code> | <code>A</code> .. <code>F</code>
+<span class="ntdfn" id="NonZeroDigit">NonZeroDigit</span> := <code>1</code> .. <code>9</code>
+</pre>
+<p>
+The int type consists of integers between -9,223,372,036,854,775,808 and
+9,223,372,036,854,775,807 (i.e. signed integers than can fit into 64 bits using
+a two's complement representation).
+</p>
+<p>
+The <a href="#byte_type"><code>byte</code> type</a> is a subtype of
+<code>int</code>. The <code>lang.int</code> lang library module also
+provides <a href="#built-in_subtypes">built-in subtypes</a> for signed and
+unsigned integers representable in 8, 16 and 32 bits.
+</p>
+
+</section>
+<section>
+<h4 id="section_5.2.4">5.2.4 Floating point types</h4>
+
+<pre class="grammar"><span class="ntdfn" id="floating-point-type-descriptor">floating-point-type-descriptor</span> := <code>float</code> | <code>decimal</code>
+<span class="ntdfn" id="floating-point-literal">floating-point-literal</span> :=
+   <a href="#DecimalFloatingPointNumber"><span class="ntref">DecimalFloatingPointNumber</span></a> | <a href="#HexFloatingPointLiteral"><span class="ntref">HexFloatingPointLiteral</span></a>
+<span class="ntdfn" id="DecimalFloatingPointNumber">DecimalFloatingPointNumber</span> :=
+   <a href="#DecimalNumber"><span class="ntref">DecimalNumber</span></a> <a href="#Exponent"><span class="ntref">Exponent</span></a> [<a href="#FloatingPointTypeSuffix"><span class="ntref">FloatingPointTypeSuffix</span></a>]
+   | <a href="#DottedDecimalNumber"><span class="ntref">DottedDecimalNumber</span></a> [<a href="#Exponent"><span class="ntref">Exponent</span></a>] [<a href="#FloatingPointTypeSuffix"><span class="ntref">FloatingPointTypeSuffix</span></a>]
+   | <a href="#DecimalNumber"><span class="ntref">DecimalNumber</span></a> <a href="#FloatingPointTypeSuffix"><span class="ntref">FloatingPointTypeSuffix</span></a>
+<span class="ntdfn" id="DottedDecimalNumber">DottedDecimalNumber</span> :=
+   <a href="#DecimalNumber"><span class="ntref">DecimalNumber</span></a> <code>.</code> <a href="#Digit"><span class="ntref">Digit</span></a>+
+   | <code>.</code> <a href="#Digit"><span class="ntref">Digit</span></a>+
+<span class="ntdfn" id="Exponent">Exponent</span> := <a href="#ExponentIndicator"><span class="ntref">ExponentIndicator</span></a> [<a href="#Sign"><span class="ntref">Sign</span></a>] <a href="#Digit"><span class="ntref">Digit</span></a>+
+<span class="ntdfn" id="ExponentIndicator">ExponentIndicator</span> := <code>e</code> | <code>E</code>
+<span class="ntdfn" id="HexFloatingPointLiteral">HexFloatingPointLiteral</span> := <a href="#HexIndicator"><span class="ntref">HexIndicator</span></a> <a href="#HexFloatingPointNumber"><span class="ntref">HexFloatingPointNumber</span></a>
+<span class="ntdfn" id="HexFloatingPointNumber">HexFloatingPointNumber</span> :=
+   <a href="#HexNumber"><span class="ntref">HexNumber</span></a> <a href="#HexExponent"><span class="ntref">HexExponent</span></a>
+   | <a href="#DottedHexNumber"><span class="ntref">DottedHexNumber</span></a> [<a href="#HexExponent"><span class="ntref">HexExponent</span></a>]
+<span class="ntdfn" id="DottedHexNumber">DottedHexNumber</span> :=
+   <a href="#HexDigit"><span class="ntref">HexDigit</span></a>+ <code>.</code> <a href="#HexDigit"><span class="ntref">HexDigit</span></a>+
+   | <code>.</code> <a href="#HexDigit"><span class="ntref">HexDigit</span></a>+
+<span class="ntdfn" id="HexExponent">HexExponent</span> := <a href="#HexExponentIndicator"><span class="ntref">HexExponentIndicator</span></a> [<a href="#Sign"><span class="ntref">Sign</span></a>] <a href="#Digit"><span class="ntref">Digit</span></a>+
+<span class="ntdfn" id="HexExponentIndicator">HexExponentIndicator</span> := <code>p</code> | <code>P</code>
+<span class="ntdfn" id="Sign">Sign</span> := <code>+</code> | <code>-</code>
+<span class="ntdfn" id="FloatingPointTypeSuffix">FloatingPointTypeSuffix</span> := <a href="#DecimalTypeSuffix"><span class="ntref">DecimalTypeSuffix</span></a> | <a href="#FloatTypeSuffix"><span class="ntref">FloatTypeSuffix</span></a>
+<span class="ntdfn" id="DecimalTypeSuffix">DecimalTypeSuffix</span> := <code>d</code> | <code>D</code>
+<span class="ntdfn" id="FloatTypeSuffix">FloatTypeSuffix</span> :=  <code>f</code> | <code>F</code>
+</pre>
+
+<section>
+<h5 id="section_5.2.4.1">5.2.4.1 Float</h5>
+
+<p>
+The float type corresponds to IEEE 754-2008 64-bit binary (radix 2) floating
+point numbers. A float value can be represented by either a
+DecimalFloatingPointNumber with an optional FloatTypeSuffix, or by a
+HexFloatingPointLiteral.
+</p>
+<p>
+The multiple bit patterns that IEEE 754 treats as NaN are considered to be the
+same value in Ballerina. Positive and negative zero of a floating point basic
+type are distinct values, following IEEE 754, but are defined to have the same
+shape, so that they will usually be treated as being equal.
+</p>
+<p>
+IEEE-defined operations on float values must be performed using a
+rounding-direction attribute of roundTiesToEven (which is the default IEEE
+rounding direction, sometimes called <em>round to nearest</em>). All float
+values, including the intermediate results of expressions, must use the value
+space defined for the float type; implementations must not use extended
+precision for intermediate results. This ensures that all implementations will
+produce identical results. (This is the same as what is required by strictfp in
+Java.)
+</p>
+</section>
+<section>
+<h5 id="section_5.2.4.2">5.2.4.2 Decimal</h5>
+
+<p>
+The decimal type corresponds to a subset of IEEE 754-2008 128-bit decimal (radix
+10) floating point numbers. Any decimal value can be represented by a
+DecimalFloatingPointNumber with an optional DecimalTypeSuffix.
+</p>
+<p>
+A decimal value is a triple (<var>s</var>, <var>c</var>, <var>e</var>) where
+</p>
+<ul>
+<li>
+<var>s</var> is sign, either 0 or -1</li>
+<li>
+<var>c</var> is the coefficient, an unsigned integer that can be exactly
+represented in 34 decimal digits</li>
+<li>
+<var>e</var> is the exponent, a signed integer</li>
+</ul>
+<p>
+representing the mathematical value -1<sup><var>s</var></sup> ×
+<var>c</var> × 10<sup><var>e</var></sup>. The range for the exponent
+<var>e</var> is implementation dependent, but must be at least the range
+supported by the IEEE 754-2008 decimal128 format (which is -6176 to 6111
+inclusive).
+</p>
+<p>
+The decimal type corresponds to the ANSI X3.274 subset of IEEE 754-2008, which
+has the following simplifications:
+</p>
+<ul>
+<li>+0 and -0 are not distinguished; if the coefficent is zero, then the sign is
+also constrained to be zero;</li>
+<li>NaN, infinities and subnormals are not supported; operations that would
+result in one of these values according to the normal rules of IEEE 754-2008
+instead result in a panic.</li>
+</ul>
+<p>
+Operations on the decimal type use the roundTiesToEven rounding mode, like the
+float type.
+</p>
+<p>
+The shape of a decimal value is its mathematical value. Thus two decimal values
+have the same shape if they represent the same mathematical value, even if they
+do so using different exponents.
+</p>
+</section>
+</section>
+</section>
+<section>
+<h3 id="section_5.3">5.3 Sequence values</h3>
+
+<pre class="grammar"><span class="ntdfn" id="sequence-type-descriptor">sequence-type-descriptor</span> :=
+   <a href="#string-type-descriptor"><span class="ntref">string-type-descriptor</span></a>
+   | <a href="#xml-type-descriptor"><span class="ntref">xml-type-descriptor</span></a>
+</pre>
+<p>
+A sequence value belongs to one of the following two basic types:
+</p>
+<ul>
+<li>string</li>
+<li>xml</li>
+</ul>
+<p>
+A sequence value consists of an ordered sequence of zero or more constituent
+items, where the constituent items belong to the same basic type as the sequence
+value itself. The <em>length</em> of a sequence value is the number of its
+constituent items. Each constituent of a sequence value has an integer index
+≥ 0 and &lt; length. A sequence value is a <em>singleton</em> if its
+length is 1. For each sequence basic type, there is an <em>empty</em> value,
+which has length 0. As with other basic types, the sequence basic types are
+disjoint with themselves and with other basic types. Thus the empty value for
+string is distinct from the empty value for xml, and these are both distinct
+from nil.
+</p>
+<p>
+The values belonging to a sequence basic type B can be defined in terms of its
+singleton values and a concatenation operation, by the following rules:
+</p>
+<ul>
+<li>
+the singleton values of B belong to B;
+</li>
+<li>
+the empty value of B belongs to B;
+</li>
+<li>
+if v<sub>1</sub> and v<sub>2</sub> belong to B, then the concatenation of
+v<sub>1</sub> and v<sub>2</sub> belongs to B.
+</li>
+</ul>
+<p>
+The concatenation of any value v belonging to B with the empty sequence of B in
+either order is v.
+</p>
+<p>
+Note that for a sequence consisting of a single item v is the same thing as v. A
+single item <em>is a</em> sequence. The type of the constituent items of a
+sequence of basic type B is thus a subtype of B. This is a fundamental
+difference between sequences and lists.
+</p>
+<p>
+Only singleton values of a sequence type can have storage identity. When a
+constituent of a sequence value has storage identity, what is stored in the
+sequence value is a reference to the location where the constituent value is
+stored rather than the constituent value itself.
+</p>
+<p>
+A sequence value is iterable: the iteration sequence consists of the singleton
+items of the sequence value in order and the iteration completion value is
+always nil.
+</p>
+
+<section>
+<h4 id="section_5.3.1">5.3.1 Strings</h4>
+
+<pre class="grammar"><span class="ntdfn" id="string-type-descriptor">string-type-descriptor</span> := <code>string</code>
+<span class="ntdfn" id="string-literal">string-literal</span> := <a href="#DoubleQuotedStringLiteral"><span class="ntref">DoubleQuotedStringLiteral</span></a>
+<span class="ntdfn" id="DoubleQuotedStringLiteral">DoubleQuotedStringLiteral</span> := <code>"</code> (<a href="#StringChar"><span class="ntref">StringChar</span></a> | <a href="#StringEscape"><span class="ntref">StringEscape</span></a>)* <code>"</code>
+<span class="ntdfn" id="StringChar">StringChar</span> := ^ ( 0xA | 0xD | <code>\</code> | <code>"</code> )
+<span class="ntdfn" id="StringEscape">StringEscape</span> := <a href="#StringSingleEscape"><span class="ntref">StringSingleEscape</span></a> | <a href="#NumericEscape"><span class="ntref">NumericEscape</span></a>
+<span class="ntdfn" id="StringSingleEscape">StringSingleEscape</span> := <code>\t</code> | <code>\n</code> | <code>\r</code> | <code>\\</code> | <code>\"</code>
+</pre>
+<p>
+A string is an sequence of zero or more Unicode characters. More precisely, it
+is a sequence whose singleton values represent Unicode scalar values, where a
+Unicode scalar value is any code point in the Unicode range of 0x0 to 0x10FFFF
+inclusive, other than surrogate code points, which are 0xD800 to 0xDFFF
+inclusive. Note that a string may include Unicode noncharacters, such as 0xFFFE
+and 0xFFFF.
+</p>
+<p>
+String values do not have storage identity and so the string basic type is
+inherently immutable.
+</p>
+<p>
+There is a <a href="#built-in_subtypes">built-in subtype</a>
+<code>string:Char</code> for single character strings.
+</p>
+</section>
+<section>
+<h4 id="XML">5.3.2 XML</h4>
+
+<p>
+An xml value is a sequence representing parsed XML, such as occurs in the
+content of an XML element. The singleton values are of the following types:
+</p>
+<ul>
+<li>element</li>
+<li>processing instruction</li>
+<li>comment</li>
+<li>text</li>
+</ul>
+<p>
+The element, processing instruction and comment singletons correspond directly
+to information items in the XML Information Set. A text singleton corresponds to
+one or more character information items. When an xml value is constructed,
+consecutive text singletons are merged, so that an xml value never contains
+consecutive text singletons. There are <a href="#built-in_subtypes">built-in
+subtypes</a> <code>xml:Element</code>, <code>xml:ProcessingInstruction</code>,
+<code>xml:Comment</code> and <code>xml:Text</code> corresponding to the above
+singletons; <code>xml:Text</code> also allows the empty xml value.
+</p>
+<pre class="grammar"><span class="ntdfn" id="xml-type-descriptor">xml-type-descriptor</span> := <code>xml</code> [<a href="#type-parameter"><span class="ntref">type-parameter</span></a>]
+<span class="ntdfn" id="type-parameter">type-parameter</span> := <code>&lt;</code> <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>&gt;</code>
+</pre>
+<p>
+A shape belongs to type <code>xml</code> if its basic type is <code>xml</code>.
+A type parameter of an xml-type-descriptor must be a subtype of
+<code>xml</code>. A shape belongs to type <code>xml&lt;T&gt;</code> if all of
+its constituent items belong to <code>T</code>. So, for example,
+<code>xml&lt;xml:Element&gt;</code> is the type for xml values containing
+only elements. Note that <code>xml&lt;xml&lt;<var>T</var>&gt;&gt;</code> is the
+same as <code>xml&lt;<var>T</var>&gt;</code> and that
+<code>xml&lt;xml:Text&gt;</code> is the same as <code>xml:Text</code>.
+</p>
+<p>
+The name of an element is represented by a string. The attributes of an element
+are represented by a value of type <code>map&lt;string&gt;</code>. The children
+of an element is represented by a value of type <code>xml</code>.
+</p>
+<p>
+Singleton element, processing instruction and comment values have storage
+identity. Other xml values do not.
+</p>
+<p>
+The <code>xml:Text</code> type is inherently immutable. This implies that both
+text singletons and empty xml values always have their read-only bits on. The
+<code>xml:Element</code>, <code>xml:ProcessingInstruction</code> and
+<code>xml:Comment</code> types are selectively immutable. The read-only bit of a
+xml value with length greater than one is on if and only if the read-only bit of
+all its constituent items is on. The attributes and children of an element are
+reachable from the element. Thus, if the read-only bit of an
+<code>xml:Element</code> is on, then the read-only bits of the mapping
+representing its attributes and of the xml value representing its children are
+also on.
+</p>
+<p>
+Note that although the mutable constituents of mutable xml value can be mutated,
+the number and the storage identity of the constituents of a xml value are fixed
+when the value is constructed. The storage identity of the attributes map of an
+element are also fixed when the element is constructed.
+</p>
+<section>
+<h5 id="section_5.3.2.1">5.3.2.1 XML namespaces</h5>
+<p>
+The name of an element or attribute, which in the XML Information Set is
+represented by a combination of the [namespace name] and [local name] properties
+of an element information item (EII) or attribute information item (AII), is
+represented by a single <em>expanded name</em> string. If the [namespace name]
+property has no value, then the expanded name consists of just the value of the
+[local name] property; otherwise, the expanded name is of the form:
+</p>
+<pre>
+   {<var>namespace-uri</var>}<var>local-name</var>
+</pre>
+<p>
+where <code><var>namespace-uri</var></code> and
+<code><var>local-name</var></code> are the values of the [namespace name] and
+[local name] properties respectively.
+</p>
+<p>
+The attributes map for an element includes not only an entry for each AII in the
+[attributes] property of the EII, but also an entry for each attribute in the
+[namespace attributes] property. The key of the entry is the string representing
+the name of the attribute, constructed from the AII item as described in the
+previous paragraph. The name of every namespace attribute will thus start with
+the string <code>{http://www.w3.org/2000/xmlns/}</code>.
+</p>
+<p>
+The attributes map can also contain entries representing namespace attributes
+synthesized from the [in-scope namespaces] property. There will be a synthesized
+namespace attribute for every prefix other than <code>xml</code> that occurs as
+a prefix of the EII or of an AII in the element's [attributes] property and for
+which there is no declaration in the [namespace attributes] property. No
+namespace attribute will be synthesized for the default namespace. (The
+synthesized namespace attributes ensure that namespace prefixes will not be lost
+if the element is extracted into a new context.)
+</p>
+<p>
+An xml value can be converted to an XML information set for serialization. This
+is done in the context of a set of namespace declarations that are in-scope from
+the xml value's parent element, if any. The process of converting an xml element
+singleton into an EII has the following stages.
+</p>
+<ol>
+<li>The [namespace name] and [local name] properties of the EII are determined
+from the element's expanded name.</li>
+<li>An AII is constructed for each entry in the element's attribute map, with
+the [namespace name] and [local name] properties of the AII determined from the
+entry's key, which is the attribute's expanded name. Each AII is added to either
+the [attributes] or [namespace attributes] property of the EII depending on the
+AII's [namespace name] property. The [prefix] property of each AII in the
+[namespace attributes] property can also be set at this point.</li>
+<li>The [namespace attributes] property of the EII is pruned by removing an
+AII with [normalized value] N if the AII is not a default namespace declaration,
+and the in-scope namespace declarations include a declaration with namespace
+name N, and either the EII or one of the AIIs has a [namespace name] property
+equal to N. (In this case, the entry for the namespace attribute would get
+synthesized when the information set is converted to an xml value.)</li>
+<li>For each AII in the EII's [attributes] property that has a [namespace name]
+property, a [prefix] property is assigned. If the namespace name is
+<code>http://www.w3.org/XML/1998/namespace</code>, then use a prefix of
+<code>xml</code>. If there is already a namespace declaration in the [namespace
+attributes] that declares a prefix with that namespace name, then that prefix is
+used. Otherwise if there is a namespace declaration in the in-scope namespaces
+that declares a prefix with that namespace and it is not redeclared or
+undeclared by the [namespace attributes], then that prefix is used. Otherwise
+generate a prefix and add an AII to the [namespace attributes] to declare
+it.</li>
+<li>If the EII has no [namespace name] property, but a default namespace
+declaration is in scope, then an <code>xmlns=""</code> AII is added to the
+[namespace attributes] property to undeclare the default namespace.</li>
+<li>If the EII has a [namespace name] property N, then we need
+to ensure that there is an applicable namespace declaration:
+<ol>
+<li>if one of the [namespace attributes] declares N as the default namespace,
+then nothing needs to be done;</li>
+<li>similarly, if an in-scope namespace declaration declares N as the default
+namespace, and the [namespace attributes] do not undeclare it, then nothing
+needs to be done;</li>
+<li>otherwise, try to find, in the same way as for an AII, a prefix P which is
+already declared as N; if there is one, set the [prefix] property of the EII to
+P;</li>
+<li>otherwise, if the [namespace attributes] property does not contain a default
+namespace declaration or undeclaration, generate a default namespace declaration
+for N and add it to the [namespace attributes] property;</li>
+<li>otherwise, generate a new prefix P, set the [prefix] property of the EII to
+P, and add an AII to the [namespace attributes] to declare it.</li>
+</ol>
+</li>
+<li>Generate the [in-scope namespaces] property for this EII, using the parent's
+in-scope namespaces and the [namespace attributes].</li>
+<li>Convert the children of the xml element, including the element children, to
+a list of information items, in the context of this EII's in-scope
+namespaces.</li>
+</ol>
+
+</section>
+
+</section>
+
+</section>
+<section>
+<h3 id="section_5.4">5.4 Structured values</h3>
+<p>
+Structured values are containers for other values, which are called their
+members. There are three basic types of structured value: list, mapping and
+table.
+</p>
+<p>
+Structured values are usually mutable. Mutating a structured value changes which
+values it contains. Structured values can also be constructed as immutable.
+Immutability is deep: immutable structured values cannot contain mutable
+structured values; if the read-only bit of a structured value is on, then the
+read-only bit of each of its members is on.
+</p>
+<p>
+The shape of the members of a structured value contributes to the shape of the
+structured value. A structured type descriptor describe the shape of the
+structured value in terms of the shapes of its members. Mutating a member of a
+structured value can cause the shape of the structured value to change. A
+structured value has an inherent type, which is a type descriptor which is part
+of the structured value's runtime value. At runtime, the structured value
+prevents any mutation that might lead to the structured value having a shape
+that is not a member of its inherent type. Thus a structured value belongs to a
+type if and only if its inherent type is a subtype of that type.
+</p>
+<p>
+The inherent type of an immutable structured value is a singleton type with the
+structured value's shape as its single member. Thus, an immutable structured
+value belongs to a type if and only if the type contains the shape of the value.
+</p>
+<p>
+Every structured value has a length, which is the number of its members.
+All structured values are iterable: the iteration sequence consists of the
+members of the structure and the completion type is always nil.
+</p>
+<p>
+A structured value provides random access to its members using a key that
+uniquely identifies each member within the structure. A key can be out-of-line,
+meaning it is independent of the member, or in-line, meaning it is part of the
+member. The <em>member type</em> for a key type K in a structured type T
+consists of all shapes v such that there is a shape in T with key in K and shape
+v. A type K is an <em>optional key type</em> for T if there is a shape v in T
+and a key k in K such that v does not have a member k; a type that is not an
+optional key type is a required key type.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="structured-type-descriptor">structured-type-descriptor</span> :=
+   <a href="#list-type-descriptor"><span class="ntref">list-type-descriptor</span></a>
+   | <a href="#mapping-type-descriptor"><span class="ntref">mapping-type-descriptor</span></a>
+   | <a href="#table-type-descriptor"><span class="ntref">table-type-descriptor</span></a>
+</pre>
+<p>
+The following table summarizes the type descriptors for structured types.
+</p>
+<table>
+  <tr>
+   <td>Structured type</td>
+   <td>list</td>
+   <td>mapping</td>
+   <td>table</td>
+  </tr>
+  <tr>
+   <td>Key source</td>
+   <td>out-of-line</td>
+   <td>out-of-line</td>
+   <td>in-line</td>
+  </tr>
+  <tr>
+   <td>Key type</td>
+   <td>integer</td>
+   <td>string</td>
+   <td>anydata</td>
+  </tr>
+  <tr>
+   <td>Type descriptor with uniform member type</td>
+   <td>array</td>
+   <td>map</td>
+   <td>table</td>
+  </tr>
+  <tr>
+   <td>Type descriptor with separate member types</td>
+   <td>tuple</td>
+   <td>record</td>
+   <td>-</td>
+  </tr>
+</table>
+
+<section>
+<h4 id="section_5.4.1">5.4.1 Lists</h4>
+<p>
+A list value is a container that keeps its members in an ordered list. The
+number of members of the list is called the <em>length</em> of the list. The key
+for a member of a list is the integer index representing its position in the
+list, with the index of the first member being 0. For a list of length
+<em>n</em>, the indices of the members of the list, from first to last, are
+0,1,...,<em>n</em> - 1. The shape of a list value is an ordered list of the
+shapes of its members.
+</p>
+<p>
+A list is iterable: the iteration sequence consists of the members of the
+list in order and the iteration completion value is always nil.
+</p>
+<p>
+The type of list values can be described by two kinds of type descriptors.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="list-type-descriptor">list-type-descriptor</span> :=
+   <a href="#array-type-descriptor"><span class="ntref">array-type-descriptor</span></a> | <a href="#tuple-type-descriptor"><span class="ntref">tuple-type-descriptor</span></a>
+</pre>
+<p>
+The inherent type of a list value must be a <code>list-type-descriptor</code>.
+The inherent type of a list value determines a type T<sub><em>i</em></sub> for a
+member with index <em>i</em>. The runtime system will enforce a constraint that
+a value written to index <em>i</em> will belong to type T<sub><em>i</em></sub>.
+Note that the constraint is not merely that the value looks like
+T<sub><em>i</em></sub>.
+</p>
+<p>
+Both kinds of type descriptor are covariant in the types of their members.
+</p>
+<section>
+<h5 id="section_5.4.1.1">5.4.1.1 Array types</h5>
+<p>
+An array type-descriptor describes a type of list value by specifying the type
+that the value for all members must belong to, and optionally, a length.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="array-type-descriptor">array-type-descriptor</span> := <a href="#array-member-type-descriptor"><span class="ntref">array-member-type-descriptor</span></a> <a href="#inferable-array-dimension"><span class="ntref">inferable-array-dimension</span></a> <a href="#array-dimension"><span class="ntref">array-dimension</span></a>*
+<span class="ntdfn" id="inferable-array-dimension">inferable-array-dimension</span> := <code>[</code> [ <a href="#inferable-array-length"><span class="ntref">inferable-array-length</span></a> ] <code>]</code>
+<span class="ntdfn" id="array-dimension">array-dimension</span> := <code>[</code> [ <a href="#array-length"><span class="ntref">array-length</span></a> ] <code>]</code>
+<span class="ntdfn" id="array-member-type-descriptor">array-member-type-descriptor</span> := <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <em>but not</em> <a href="#array-type-descriptor"><span class="ntref">array-type-descriptor</span></a>
+<span class="ntdfn" id="inferable-array-length">inferable-array-length</span> := <a href="#array-length"><span class="ntref">array-length</span></a> | <a href="#inferred-array-length"><span class="ntref">inferred-array-length</span></a>
+<span class="ntdfn" id="array-length">array-length</span> := <a href="#int-literal"><span class="ntref">int-literal</span></a> | <a href="#constant-reference-expr"><span class="ntref">constant-reference-expr</span></a>
+<span class="ntdfn" id="inferred-array-length">inferred-array-length</span> := <code>*</code>
+</pre>
+<p>
+A type <code>T[]</code> contains a list shape if all members of the list shape
+are in <code>T</code>. A type <code>T[n]</code> contains a list shape if in
+addition the length of the list shape is n.
+</p>
+<p>
+When an <code>array-type-descriptor</code> includes multiple
+array dimensions, th array dimensions are interpreted
+so that the order of the dimensions in the <code>array-type-descriptor</code> is
+consistent with the order of the dimensions in a
+<code>member-access-expr</code>. Specifically, a type
+<code>T[n<sub>1</sub>]...[n<sub>k - 1</sub>][n<sub>k</sub>]</code> is
+interpreted as <code>(T[n<sub>k</sub>])[n<sub>1</sub>]...[n<sub>k -
+1</sub>]</code>. Thus, for a value <code>v</code> of type <code>T[M][N]</code>,
+a member-access-expr <code>v[i][j]</code> will evaluate to an value of type
+<code>T</code> if and only if 0 ≤ <code>i</code> ≤ <code>M</code>
+and 0 ≤ <code>j</code> ≤ <code>N</code>. An
+<code>array-type-descriptor</code> is parsed to include all following
+<code>array-dimension</code>s: an <code>array-type-descriptor</code> is not
+recognized as <code>array-member-type-descriptor</code>.
+</p>
+<p>
+A <code>constant-reference-expr</code> in an <code>array-length</code> must
+evaluate to a non-negative integer. An array length of <code>*</code> means that
+the length of the array is to be inferred from an initializer; this is allowed
+when the array-type-descriptor specifies the type of variable for which an
+initializer is specified, i.e. in a <code>local-init-var-decl-stmt</code>, a
+<code>module-init-var-decl</code> or a <code>module-const-decl</code>; its
+meaning is the same as if the length was specified explicitly.
+</p>
+<p>
+Note also that <code>T[n]</code> is a subtype of <code>T[]</code>, and that if
+<code>S</code> is a subtype of <code>T</code>, then <code>S[]</code> is a
+subtype of <code>T[]</code>; this is a consequence of the definition of
+subtyping in terms of subset inclusion of the corresponding sets of shapes.
+</p>
+<p>
+The type of the values in the iteration sequence of a value belonging
+<code>T[]</code> is <code>T</code>.
+</p>
+</section>
+<section>
+<h5 id="section_5.4.1.2">5.4.1.2 Tuple types</h5>
+<p>
+A tuple type descriptor describes a type of list value by specifying a separate
+type for each member of the list.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="tuple-type-descriptor">tuple-type-descriptor</span> :=
+   <code>[</code> <a href="#tuple-member-type-descriptors"><span class="ntref">tuple-member-type-descriptors</span></a> <code>]</code>
+<span class="ntdfn" id="tuple-member-type-descriptors">tuple-member-type-descriptors</span> :=
+   <a href="#member-type-descriptor"><span class="ntref">member-type-descriptor</span></a> (<code>,</code> <a href="#member-type-descriptor"><span class="ntref">member-type-descriptor</span></a>)* [<code>,</code> <a href="#tuple-rest-descriptor"><span class="ntref">tuple-rest-descriptor</span></a>]
+   | [ <a href="#tuple-rest-descriptor"><span class="ntref">tuple-rest-descriptor</span></a> ]
+<span class="ntdfn" id="member-type-descriptor">member-type-descriptor</span> := [<a href="#annots"><span class="ntref">annots</span></a>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a>
+<span class="ntdfn" id="tuple-rest-descriptor">tuple-rest-descriptor</span> := <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>...</code>
+
+</pre>
+<p>
+A tuple type descriptor T with m member type descriptors contains a list shape L
+of length n if and only if:
+</p>
+<ul>
+<li>m is less than or equal to n</li>
+<li>the i-th member type descriptor of T contains the i-th member of L for each
+i from 1 to m;</li>
+<li>if n is greater than m, then T has a tuple-rest-descriptor
+R<code>...</code>, and R contains the j-th member of L for each j from m + 1 to
+n.</li>
+</ul>
+<p>
+Note that a tuple type where all the <code>member-type-descriptor</code>s are
+the same and there is no tuple-rest-descriptor is equivalent to an
+array-type-descriptor with a length.
+</p>
+</section>
+</section>
+<section>
+<h4 id="section_5.4.2">5.4.2 Mappings</h4>
+<p>
+A mapping value is a container where each member has a key, which is a string,
+that uniquely identifies within the mapping. We use the term <em>field</em> to
+mean the member together its key; the name of the field is the key, and the
+value of the field is that value of the member; no two fields in a mapping value
+can have the same name.
+</p>
+<p>
+The shape of a mapping value is an unordered collection of field shapes one for
+each field. The field shape for a field f has a name, which is the same as the
+name of f, and a shape, which is the shape of the value of f.
+</p>
+<p>
+Each field also has a read-only bit. This is in addition to the read-only bit of
+the mapping value. If a mapping value's field has its read-only bit on, then
+that field cannot be assigned to nor removed. If the mapping value's read-only
+bit is on, then the read-only bit of every field is also on. A field's read-only
+bit is fixed when the mapping value is constructed, and cannot be changed
+thereafter. If a field's read-only bit is on, the read-only bit of the value of
+the field is also on. The read-only bit of a field is part of the read-only
+aspect of the mapping value's shape.
+</p>
+<p>
+The type of mapping values can be described by two kinds of type descriptors.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="mapping-type-descriptor">mapping-type-descriptor</span> :=
+   <a href="#map-type-descriptor"><span class="ntref">map-type-descriptor</span></a> | <a href="#record-type-descriptor"><span class="ntref">record-type-descriptor</span></a>
+</pre>
+<p>
+The inherent type of a mapping value must be a
+<code>mapping-type-descriptor</code>. The inherent type of a mapping value
+determines a type T<sub><em>f</em></sub> for the value of the field with name
+<em>f</em>. The runtime system will enforce a constraint that a value written to
+field <em>f</em> will belong to type T<sub><em>f</em></sub>. Note that the
+constraint is not merely that the value looks like T<sub><em>f</em></sub>.
+</p>
+<p>
+Both kinds of type descriptor are covariant in the types of their members.
+</p>
+<p>
+A mapping value is iterable: the iteration sequence consists of the members of
+the mapping value and the iteration completion value is always nil. When the
+inherent type of a mapping value is equivalent to a
+<code>map-type-descriptor</code>, the order of iteration must correspond to the
+order in which fields were added. In other cases, the order of the iteration
+sequence is implementation-dependent.
+</p>
+
+<section>
+<h5 id="section_5.4.2.1">5.4.2.1 Map types</h5>
+<p>
+A map type-descriptor describes a type of mapping value by specifying the type
+that the value for all fields must belong to.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="map-type-descriptor">map-type-descriptor</span> := <code>map</code> <a href="#type-parameter"><span class="ntref">type-parameter</span></a>
+</pre>
+<p>
+A type <code>map&lt;T&gt;</code> contains a mapping shape <em>m</em> if every field
+shape in <em>m</em> has a value shape that is in <code>T</code>.
+</p>
+<p>
+The type of the values in the iteration sequence of a value belonging
+<code>map&lt;T&gt;</code> is <code>T</code>.
+</p>
+<p>
+If a type descriptor T has <a href="#lax_static_typing">lax static typing</a>,
+then the type <code>map&lt;T&gt;</code> also has lax static typing.
+</p>
+</section>
+<section>
+<h5 id="section_5.4.2.2">5.4.2.2 Record types</h5>
+<p>
+A record type descriptor describes a type of mapping value by specifying a type
+separately for the value of each field.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="record-type-descriptor">record-type-descriptor</span> :=
+   <a href="#inclusive-record-type-descriptor"><span class="ntref">inclusive-record-type-descriptor</span></a> | <a href="#exclusive-record-type-descriptor"><span class="ntref">exclusive-record-type-descriptor</span></a>
+<span class="ntdfn" id="inclusive-record-type-descriptor">inclusive-record-type-descriptor</span> :=
+   <code>record</code> <code>{</code> <a href="#field-descriptor"><span class="ntref">field-descriptor</span></a>* <code>}</code>
+<span class="ntdfn" id="exclusive-record-type-descriptor">exclusive-record-type-descriptor</span> :=
+   <code>record</code> <code>{|</code> <a href="#field-descriptor"><span class="ntref">field-descriptor</span></a>* [<a href="#record-rest-descriptor"><span class="ntref">record-rest-descriptor</span></a>] <code>|}</code>
+<span class="ntdfn" id="field-descriptor">field-descriptor</span> :=
+   <a href="#individual-field-descriptor"><span class="ntref">individual-field-descriptor</span></a> | <a href="#record-type-inclusion"><span class="ntref">record-type-inclusion</span></a>
+<span class="ntdfn" id="individual-field-descriptor">individual-field-descriptor</span> :=
+   <a href="#metadata"><span class="ntref">metadata</span></a> [<code>readonly</code>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <a href="#field-name"><span class="ntref">field-name</span></a> [<code>?</code> | (<code>=</code> <a href="#default-expression"><span class="ntref">default-expression</span></a>)] <code>;</code>
+<span class="ntdfn" id="field-name">field-name</span> := <a href="#identifier"><span class="ntref">identifier</span></a>
+<span class="ntdfn" id="default-expression">default-expression</span> := <a href="#expression"><span class="ntref">expression</span></a>
+<span class="ntdfn" id="record-type-inclusion">record-type-inclusion</span> := <code>*</code> <a href="#type-reference"><span class="ntref">type-reference</span></a> <code>;</code>
+<span class="ntdfn" id="record-rest-descriptor">record-rest-descriptor</span> := <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>...</code> <code>;</code>
+</pre>
+<p>
+Each <code>individual-field-descriptor</code> specifies an additional constraint
+that a mapping value shape must satisfy for it to be a member of the described
+type. The constraint depends on whether <code>?</code> is present:
+</p>
+<ul>
+<li>if <code>?</code> is not present, then the constraint is that the mapping
+value shape must have a field shape with the specified field-name and with a
+value shape that is a member of the specified type-descriptor; this is called a
+required field;</li>
+<li>if <code>?</code> is present, then the constraint is that if the mapping
+value shape has a field shape with the specified field-name, then its value
+shape must be a member of the specified type-descriptor; this is called an
+optional field.</li>
+</ul>
+<p>
+If an <code>individual-field-descriptor</code> specifies <code>readonly</code>,
+then there is also a constraint that the field has its read-only bit set.
+Furthermore, the type of the field is the intersection of <code>readonly</code>
+and the type specified by the type-descriptor.
+</p>
+<p>
+The order of the <code>individual-field-descriptor</code>s within a
+<code>record-type-descriptor</code> is not significant. Note that the delimited
+identifier syntax allows the field name to be any non-empty string.
+</p>
+<p>
+An exclusive-record-type-descriptor, which uses the <code>{|</code> and
+<code>|}</code> delimiters, allows exclusively the fields described. More
+precisely, for a mapping value shape and a record-type-descriptor, let the extra
+field shapes be the field shapes of the mapping value shapes whose names are not
+the same as field-name of any individual-field-descriptor; a mapping value shape
+is a member of the type described by an exclusive-record-type-descriptor only if
+either:
+</p>
+<ul>
+<li>there are no extra fields shapes, or</li>
+<li>there is a record-rest-descriptor <code>T...</code>, and the value shape of
+every extra field shape is a member of <code>T</code>.</li>
+</ul>
+<p>
+An inclusive-record-type-descriptor, which uses the <code>{</code> and
+<code>}</code> delimiters, allows any mapping value that includes the fields
+described, provided that the values of all other fields are plain data. A type
+descriptor <code>record { F };</code> is thus equivalent to <code>record {| F;
+anydata...; |}</code>, where <code>anydata</code> is defined <a href="#anydata">below</a> as the type descriptor for plain data.
+</p>
+<p>
+A record type descriptor that either is an inclusive-record-type-descriptor or
+is an exclusive-record-type-descriptor with a record-rest-descriptor is called
+<em>open</em>; a record type descriptor that is not open is called
+<em>closed</em>.
+</p>
+<p>
+If a record type descriptor is closed and every individual-field-descriptor
+specifies <code>readonly</code>, then it describes a type that is a subtype of
+<code>readonly</code>: a shape belongs to the type only if its read-only bit is
+set.
+</p>
+<p>
+A <code>default-expression</code> is an expression that specifies a default
+value for the field, which is used when the record type descriptor is used to
+construct a mapping value but no value is specified explicitly for the field.
+The type descriptor contains a 0-argument function closure for each default
+value. The closure is created from the expression when the type descriptor is
+resolved. The expression must meet the requirements for an <a href="#isolated_functions">isolated function</a>. The closure is evaluated to
+create a field value each time the default is used in the construction of a
+mapping value. The default value does not affect the type described by the type
+descriptor.
+</p>
+<p>
+A <code>record-type-inclusion</code> includes fields from a named record type.
+The <code>type-reference</code> must reference a type described by a
+<code>record-type-descriptor</code>. The <code>field-descriptor</code>s and any
+<code>record-rest-descriptor</code> are included the type being defined; the
+meaning is the same as if they had been specified explicitly. For default
+values, the closure rather than the expression is copied in.
+It is an error for an <code>record-type-descriptor</code> to directly or
+indirectly include itself. An <code>individual-field-descriptor</code> in a
+<code>record-type-descriptor</code> can override an
+<code>individual-field-descriptor</code> of the same name in an included
+<code>record-type-descriptor</code>, provided the type declared for the field in
+the overriding field descriptor is a subtype of the type declared in the
+overridden field descriptor. It is an error if a
+<code>record-type-descriptor</code> has two or more
+<code>record-type-inclusion</code>s that include an
+<code>individual-field-descriptor</code> with the same name, unless those
+<code>individual-field-descriptor</code>s are overridden by an
+<code>individual-field-descriptor</code> in the including
+<code>record-type-descriptor</code>. A <code>record-rest-descriptor</code> in
+the including type overrides any <code>record-rest-descriptor</code> in the
+included type. It is an error if a <code>record-type-descriptor</code> has two
+or more <code>record-type-inclusion</code>s that include different
+<code>record-rest-descriptor</code>s, unless those
+<code>record-rest-descriptor</code>s are overridden by an
+<code>record-rest-descriptor</code> in the including
+<code>record-type-descriptor</code>. For the purposes of
+resolving a <code>record-type-inclusion</code>, an including or included type
+that is an <code>inclusive-record-type-descriptor</code> is treated as if it
+were the equivalent <code>exclusive-record-type-descriptor</code> with an
+explicit <code>record-rest-descriptor</code>.
+</p>
+</section>
+</section>
+<section>
+<h4 id="tables">5.4.3 Tables</h4>
+<p>
+A table is a structural value, whose members are mapping values. A table
+provides access to its members using a key that comes from the read-only fields
+of the member. It keeps its members in order, but does not provide random access
+to a member using its position in this order.
+</p>
+<p>
+Every table value has, in addition to its members, a key sequence, which is used
+to provide keyed access to its members. The key sequence is an ordered sequence
+of field names. The key sequence of a table is fixed when a table is
+constructed and cannot be changed thereafter. For each field name in the key
+sequence, every member of the table must have a read-only field with that name
+and the value of the field must be acyclic plain data. A table's key sequence
+determines a key value for each member of the table: if the key sequence
+consists of a single field name f, then the key value of a member is that value
+of field f of that member. If the key sequence consists of multiple field names
+f<sub>1</sub>,f<sub>2</sub>,...,f<sub>n</sub> where n is ≥ 2, then the
+key value for a member r is a tuple with members
+v<sub>1</sub>,v<sub>2</sub>,...,v<sub>n</sub> where v<sub>i</sub> is the value
+of field f<sub>i</sub> of r. A table constrains its membership so that a key
+value uniquely identifies a member within the table. More precisely, for every
+two rows r<sub>i</sub> and r<sub>j</sub> in a table with i not equal to j, the
+key value for r<sub>i</sub> must not be equal to the key value for
+r<sub>j</sub>. Key values are compared for equality using the <a href="#DeepEquals">DeepEquals</a> abstract operation. This constraint is
+enforced by the table both when the table is constructed and when the table is
+mutated. As a special case, a table's key sequence may be empty; this represents
+a keyless table, whose members are not uniquely identified by a key.
+</p>
+<p>
+The shape of a table value is a triple consisting of
+</p>
+<ul>
+<li>an ordered list containing for each table member, the shape of that member</li>
+<li>the table's key sequence, and</li>
+<li>a set containing for each table member, the shape of the key value of that
+member (derived from the table members and the key sequence)</li>
+</ul>
+
+<pre class="grammar"><span class="ntdfn" id="table-type-descriptor">table-type-descriptor</span> := <code>table</code> <a href="#row-type-parameter"><span class="ntref">row-type-parameter</span></a> [<a href="#key-constraint"><span class="ntref">key-constraint</span></a>]
+<span class="ntdfn" id="row-type-parameter">row-type-parameter</span> := <a href="#type-parameter"><span class="ntref">type-parameter</span></a>
+<span class="ntdfn" id="key-constraint">key-constraint</span> := <a href="#key-specifier"><span class="ntref">key-specifier</span></a> | <a href="#key-type-constraint"><span class="ntref">key-type-constraint</span></a>
+<span class="ntdfn" id="key-specifier">key-specifier</span> := <code>key</code> <code>(</code> [ <a href="#field-name"><span class="ntref">field-name</span></a> (<code>,</code> <a href="#field-name"><span class="ntref">field-name</span></a>)* ] <code>)</code>
+<span class="ntdfn" id="key-type-constraint">key-type-constraint</span> := <code>key</code> <a href="#type-parameter"><span class="ntref">type-parameter</span></a>
+</pre>
+<p>
+The row-type-parameter specifies the shape of the table's members. A table type
+<code>table&lt;<var>R</var>&gt; <var>KC</var> </code> contains a table shape if
+and only if every table member shape belongs to <code><var>R</var></code> and
+the table shape satisfies the key constraint <code><var>KC</var></code>. The
+type specified by a row-type-parameter must be a subtype of
+<code>map&lt;any|error&gt;</code>
+</p>
+<p>
+In a table-type-descriptor <code>table&lt;<var>R</var>&gt;
+key(<var>ks</var>)</code>, <code><var>R</var></code> and
+<code><var>ks</var></code> must be consistent in the following sense: for each
+field name f<sub>i</sub> in <code><var>ks</var></code>, f<sub>i</sub> must be a
+required, read-only field of <code><var>R</var></code> with a type that is a
+subtype of <code>anydata</code>. A table shape satisfies a key-constraint
+<code>key(<var>ks</var>)</code> if and only if its key sequence is
+<code><var>ks</var></code>. A table shape satisfies a key-constraint
+<code>key&lt;K&gt;</code> if and and only if its set of key value shapes are a
+subset of <code><var>K</var></code>. The shape of a keyless table satisfies the
+key-constraint <code>key&lt;never&gt;</code>.
+</p>
+<p>
+As with other structured values, a table value has an inherent type. The
+inherent type of a table value must be a table-type-descriptor with a
+key-constraint that is a key-specifier.
+</p>
+<p>
+A table is iterable: the iteration sequence consists of the members of the
+table in order and the iteration completion value is always nil.
+</p>
+
+</section>
+</section>
+<section>
+<h3 id="section_5.5">5.5 Tagged data values</h3>
+
+<p>
+Tagged data types are used for well-known data types that are not
+application-specific, but are widely supported across multiple protocols and
+programming languages. Each of these data types has its own conventional string
+syntax. The use of tagged data types allows programs to work with these data
+types using their normal string syntax, while distinguishing the values as
+belonging to a specific tagged data type.
+</p>
+<p>
+Data tags are defined either by this specification or the Ballerina platform. For
+each such data tag, there is a basic type. The definition of a data tag
+specifies the set of values belonging to corresponding basic type. A tagged data
+value is a value belonging to one of these basic types. Every tagged data value
+is plain data, immmutable and has no storage identity. It is also atomic, in the
+sense that it contains no references to other values.
+</p>
+<p>
+The definition of a data tag defines:
+</p>
+<ul>
+<li>the tag; this is an unqualified identifier that is used with the
+tagged-data-template-expr to construct</li>
+<li>the set of values that its corresponding basic basic type consists of</li>
+<li>an abstract function mapping from strings to values</li>
+<li>an abstract function mapping from values to strings</li>
+<li>a library module; method call expressions on values of the basic type will
+call functions in this module</li>
+</ul>
+<p>
+Most of the functionality of a tagged data type is provided by the library
+module.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="tagged-data-type-descriptor">tagged-data-type-descriptor</span> := <a href="#qualified-identifier"><span class="ntref">qualified-identifier</span></a>
+</pre>
+<p>
+The qualified-identifier refers to a type that is defined in a module that is
+part of the language library or standard library.
+</p>
+<p>
+In this version of the Ballerina language, only the data tag <code>re</code>
+is defined, with associated lang library module <code>lang.regexp</code>.
+</p>
+
+</section>
+<section>
+<h3 id="section_5.6">5.6 Behavioral values</h3>
+
+<pre class="grammar"><span class="ntdfn" id="behavioral-type-descriptor">behavioral-type-descriptor</span> :=
+   <a href="#error-type-descriptor"><span class="ntref">error-type-descriptor</span></a>
+   | <a href="#function-type-descriptor"><span class="ntref">function-type-descriptor</span></a>
+   | <a href="#object-type-descriptor"><span class="ntref">object-type-descriptor</span></a>
+   | <a href="#future-type-descriptor"><span class="ntref">future-type-descriptor</span></a>
+   | <a href="#typedesc-type-descriptor"><span class="ntref">typedesc-type-descriptor</span></a>
+   | <a href="#handle-type-descriptor"><span class="ntref">handle-type-descriptor</span></a>
+   | <a href="#stream-type-descriptor"><span class="ntref">stream-type-descriptor</span></a>
+</pre>
+
+<section>
+<h4 id="section_5.6.1">5.6.1 Errors</h4>
+
+<pre class="grammar"><span class="ntdfn" id="error-type-descriptor">error-type-descriptor</span> := <code>error</code> [<a href="#type-parameter"><span class="ntref">type-parameter</span></a>]
+</pre>
+<p>
+An error value provides information about an error that has occurred. Error
+values belong to a separate basic type; this makes it possible for language
+constructs to handle errors differently from other values.
+</p>
+<p>
+The error type is inherently immutable. An error value contains the following
+information:
+</p>
+<ul>
+<li>a message, which is a string containing a human-readable message describing
+the error</li>
+<li>a cause, which is either nil or another error value that was the cause of
+this error</li>
+<li>a detail, which is an immutable mapping providing additional information about
+the error</li>
+<li>a stack trace, which is an immutable snapshot of the state of the execution
+stack</li>
+</ul>
+<p>
+The detail mapping must be a subtype of <code>map&lt;Cloneable&gt;</code>.
+</p>
+<p>
+The shapes of the message, cause and detail record are part of the shape of the
+error; the stack trace is not part of the shape. A type descriptor
+<code>error&lt;<var>T</var>&gt;</code> contains an error shape if
+<code><var>T</var></code> contains the shape of its detail. The type
+<code>error</code> contains a shape if its basic type is error.
+</p>
+<p>
+An error-type-descriptor is always definite and induces an empty set of
+type-ids. An intersection type can be used to describe an error type that induces
+a non-empty set of type-ids.
+</p>
+</section>
+
+<section>
+<h4 id="functions">5.6.2 Functions</h4>
+
+<pre class="grammar"><span class="ntdfn" id="function-type-descriptor">function-type-descriptor</span> :=
+   <a href="#function-quals"><span class="ntref">function-quals</span></a> <code>function</code> <a href="#function-signature"><span class="ntref">function-signature</span></a>
+   | [<a href="#isolated-qual"><span class="ntref">isolated-qual</span></a>] <code>function</code>
+<span class="ntdfn" id="function-quals">function-quals</span> :=
+   <a href="#transactional-qual"><span class="ntref">transactional-qual</span></a> [<a href="#isolated-qual"><span class="ntref">isolated-qual</span></a>]
+   | [<a href="#isolated-qual"><span class="ntref">isolated-qual</span></a>] [<a href="#transactional-qual"><span class="ntref">transactional-qual</span></a>]
+<span class="ntdfn" id="isolated-qual">isolated-qual</span> := <code>isolated</code>
+<span class="ntdfn" id="transactional-qual">transactional-qual</span> := <code>transactional</code>
+<span class="ntdfn" id="function-signature">function-signature</span> := <code>(</code> <a href="#param-list"><span class="ntref">param-list</span></a> <code>)</code> <a href="#return-type-descriptor"><span class="ntref">return-type-descriptor</span></a>
+</pre>
+<p>
+A function is a part of a program that can be explicitly executed. In Ballerina,
+a function is also a value, implying that it can be stored in variables, and
+passed to or returned from functions. When a function is executed, it is passed
+an argument list as input and returns a value as output.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="param-list">param-list</span> :=
+   <a href="#required-params"><span class="ntref">required-params</span></a> [<code>,</code> <a href="#defaultable-params"><span class="ntref">defaultable-params</span></a>] [<code>,</code> <a href="#included-record-params"><span class="ntref">included-record-params</span></a>] [<code>,</code> <a href="#rest-param"><span class="ntref">rest-param</span></a>]
+   | <a href="#defaultable-params"><span class="ntref">defaultable-params</span></a> [<code>,</code> <a href="#included-record-params"><span class="ntref">included-record-params</span></a>] [<code>,</code> <a href="#rest-param"><span class="ntref">rest-param</span></a>]
+   | <a href="#included-record-params"><span class="ntref">included-record-params</span></a> [<code>,</code> <a href="#rest-param"><span class="ntref">rest-param</span></a>]
+   | [<a href="#rest-param"><span class="ntref">rest-param</span></a>]
+<span class="ntdfn" id="required-params">required-params</span> := <a href="#required-param"><span class="ntref">required-param</span></a> (<code>,</code> <a href="#required-param"><span class="ntref">required-param</span></a>)*
+<span class="ntdfn" id="required-param">required-param</span> := [<a href="#annots"><span class="ntref">annots</span></a>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> [<a href="#param-name"><span class="ntref">param-name</span></a>]
+<span class="ntdfn" id="defaultable-params">defaultable-params</span> := <a href="#defaultable-param"><span class="ntref">defaultable-param</span></a> (<code>,</code> <a href="#defaultable-param"><span class="ntref">defaultable-param</span></a>)*
+<span class="ntdfn" id="defaultable-param">defaultable-param</span> := [<a href="#annots"><span class="ntref">annots</span></a>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> [<a href="#param-name"><span class="ntref">param-name</span></a>] <code>=</code> (<a href="#default-expression"><span class="ntref">default-expression</span></a> | <a href="#inferred-typedesc-default"><span class="ntref">inferred-typedesc-default</span></a>) 
+<span class="ntdfn" id="included-record-params">included-record-params</span> := <a href="#included-record-param"><span class="ntref">included-record-param</span></a> (<code>,</code> <a href="#included-record-param"><span class="ntref">included-record-param</span></a>)*
+<span class="ntdfn" id="included-record-param">included-record-param</span> := [<a href="#annots"><span class="ntref">annots</span></a>] <code>*</code> <a href="#type-reference"><span class="ntref">type-reference</span></a> [<a href="#param-name"><span class="ntref">param-name</span></a>]
+<span class="ntdfn" id="rest-param">rest-param</span> := [<a href="#annots"><span class="ntref">annots</span></a>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>...</code> [<a href="#param-name"><span class="ntref">param-name</span></a>]
+<span class="ntdfn" id="param-name">param-name</span> := <a href="#identifier"><span class="ntref">identifier</span></a>
+<span class="ntdfn" id="inferred-typedesc-default">inferred-typedesc-default</span> := <code>&lt;</code> <code>&gt;</code>
+</pre>
+<p>
+A param-name can be omitted from a required-param, defaultable-param,
+included-record-param or rest-param only when occuring in the function-signature
+of a function-type-descriptor. The type-descriptor in a required-param or
+defaultable-param must not be <code>never</code>.
+</p>
+<p>
+The argument list passed to a function consists of zero or more arguments in order;
+each argument is a value, but the argument list itself is not passed as a value.
+The argument list must conform to the param-list as described in this section.
+Usually, the compiler's type checking will ensure that this is the case; if not,
+the function will panic.
+</p>
+<p>
+It is convenient to consider the complete param-list as having a type. This type
+is described by a tuple-type-descriptor that has a member-type-descriptor for
+each required-param, defaultable-param and included-record-param, and has a
+tuple-rest-descriptor if and only if there is a rest-param. The i-th
+member-type-descriptor of the tuple type descriptor is the same as the
+type-descriptor of the i-th member of the param-list; for an
+included-record-param, the type-descriptor is the type-reference; the
+type-descriptor of the tuple-rest-descriptor, if present, is the same as the
+type-descriptor of the rest-param.
+</p>
+<p>
+An argument list consisting of values v<sub>1</sub>,..., v<sub>n</sub> conforms
+to a param-list that has type P, if and only if for each i with 1 ≤ i ≤
+n, v<sub>i</sub> belongs to T<sub>i</sub>, where T<sub>i</sub> is defined to be the type
+that contains a shape s if and only if P contains a list shape whose i-th member
+is s.
+</p>
+<p>
+A defaultable-param is a parameter for which a default value is specified. An
+expression can be used to specify the default value; this expression may refer
+to previous parameters. Each such expression is turned into a closure that
+computes the default value for the parameter using the values of previous
+parameters, and this closure is part of the type descriptor for the function. It
+is also possible for the default to be specified as <code>&lt;&gt;</code>; this
+means that the default value is a <code>typedesc</code> value that is to be
+inferred by the caller from the contextually expected type of the function call.
+It is allowed only when the parameter name to which the default value applies is
+referenced in the return-type-descriptor, as described below, and is allowed for
+at most one parameter in a function. The caller of the function uses the
+function's type descriptor to compute default values for any defaultable
+arguments that were not specified explicitly. These default values are included
+in the argument list passed to the function. Whether a parameter is defaultable,
+and what its default is, do not affect the shape of the function and thus do not
+affect typing. The closures computing the defaultable parameters are created
+when the type descriptor is resolved; the default value is computed by calling
+the closure each time the function is called and the corresponding parameter is
+not specified. Whether a parameter is defaultable is used at compile time, but
+the closure that computes the default value is only used at runtime. If the
+function-type-descriptor includes an isolated-qual, then an expression used as a
+default-expression must meet the requirements for an <a href="#isolated_functions">isolated function</a>.
+</p>
+<p>
+The name of each parameter is included in the function's type descriptor. A
+caller of the function may specify the name of the parameter that an argument is
+supplying. In this case, the caller uses the parameter name at compile time in
+conjunction with the type descriptor to create the argument list. The
+parameter names do not affect the shape of the function and thus do not affect
+typing.
+</p>
+<p>
+The type-reference in an included-record-param must refer to a type defined by a
+record-type-descriptor. Specifying an included-record-param <code>*<var>T</var>
+<var>p</var></code> is similar to specifying a required-param <code><var>T</var>
+<var>p</var></code>. The difference is that the caller of the function may
+specify the value for a field of an included-record-param using the field's name
+as if it had been declared as a parameter. Any field of the
+included-record-param not so specified is defaulted using the
+record-type-descriptor. A field-descriptor is a <code>parameter field
+descriptor</code> of a function if it is a field descriptor of a
+record-type-descriptor referenced by an included-record-param of the function.
+The field names of all the parameter field descriptors whose type is not
+<code>never</code> must be distinct from each other and from the names of the
+parameters. Whether a parameter is an included-record-param is part of the
+function's type-descriptor, but does not affect the shape of the function and
+thus does not affect whether a function value belongs to a function type.
+</p>
+<p>
+The process by which the function caller creates an argument list, which may
+make use of arguments specified both by position and by name, is described in
+more detail in the <a href="#function_call">section on function calls</a>.
+</p>
+<pre class="grammar"><span class="ntdfn" id="return-type-descriptor">return-type-descriptor</span> := [ <code>returns</code> [<a href="#annots"><span class="ntref">annots</span></a>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> ]
+</pre>
+<p>
+When the execution of a function returns to its caller, it returns exactly one
+value. A function that would in other programming languages not return a value
+is represented in Ballerina by a function returning <code>()</code>. Note that
+the function definition does not have to explicitly return <code>()</code>; a
+return statement or falling off the end of the function body will implicitly
+return <code>()</code>.
+</p>
+<p>
+The value returned by a function will belong to the type specified in the
+return-type-descriptor. An empty return-type-descriptor is equivalent to
+<code>returns ()</code>. The type-descriptor in a return-type-descriptor may be
+<code>never</code>.
+</p>
+<p>
+A return-type-descriptor may be depend on the param-list in the following way. A
+type-reference occurring in a return-type-descriptor can refer to a parameter
+name if the type of the parameter is a subtype of <code>typedesc</code>. If p is
+such a parameter, then a reference to p in the return-type-descriptor denotes
+the type that is the value of p. If the default value for p is
+<code>&lt;&gt;</code> and p occurs in the return-type-descriptor in a union p|T,
+then for every basic type B, either the intersection of B and T must be empty,
+or the intersection of typedesc&lt;B&gt; and the declared type of p must be
+empty, or both. The return-type-descriptor thus denotes a
+distinct set of shapes for each invocation of the function. A function-signature
+with a return-type-descriptor that uses a type-reference to refer to a parameter
+name in this way is said to be <em>dependently-typed</em>. Functions with
+dependently-types signatures can be declared and used within Ballerina, but
+Ballerina does not yet provide a mechanism to define such functions.
+</p>
+<p>
+Function types are covariant in their return types and contravariant in the type
+of their parameter lists. More precisely, a function type with return type R and
+parameter list type P is a subtype of a function type with return type R' and
+parameter list type P' if and only if R is a subtype of R' and P' is a subtype
+of P. A function value f belongs to a function type T if the declared type of f
+is a subtype of T.
+</p>
+<p>
+If a function-type-descriptor includes an <code>isolated-qual</code>, then a
+function value belongs to the type only if the value's isolated bit is set; if
+the function type does not include an <code>isolated-qual</code>, then whether a
+function value belongs to the type is not affected by the value's isolated bit.
+</p>
+<p>
+All function values belongs to a function-type-descriptor <code>function</code>;
+a function value belongs to the function-type-descriptor <code>isolated
+function</code> if and only if it is an isolated function.
+</p>
+<p>
+In addition to a readonly bit and an isolated bit, a function value also has a
+transactional bit. A function value with its transactional bit set can only be
+called in a <a href="#transactions">transactional scope</a>; this is enforced by
+the type system. A function value with its transactional bit not set belongs to
+the type described by a function-type-descriptor with a function-signature only
+if the function-type-descriptor does not include a <code>transactional</code>
+qualifier. This means that a function-type-descriptor with a function-signature
+but without a <code>transactional</code> qualifier is a subtype of the
+corresponding function-type-descriptor with a <code>transactional</code>
+qualifier. Note that the subtyping relationship for <code>transactional</code>
+is in the opposite direction from <code>isolated</code>. A function value's
+transactional bit does not affect whether it belongs to the type described by a
+function-type-descriptor without a function-signature.
+</p>
+</section>
+<section>
+<h4 id="section_5.6.3">5.6.3 Objects</h4>
+<p>
+An object value encapsulates data with functions that operate on the data. An
+object consists of named members, where each member is either a field or a
+method. A field of an object stores a value. A method of an object is a function
+that can be invoked on the object using a <code>method-call-expr</code>; when a
+method is invoked on an object, the function can access the object using the
+<code>self</code> variable. An object's methods are associated with the object
+when the object is constructed and cannot be changed thereafter. Fields and
+methods have names that uniquely identify them within their object; fields and
+methods share a single symbol space; it is not possible for an object to have a
+field and a method with the same name.
+</p>
+<p>
+The type of object values can be described using an
+<code>object-type-descriptor</code>, as specified in this section. It can also
+be described using a <em>class</em>. A class both describes an object type and
+provides a way to construct an object belonging to the type; in particular, it
+provides the method definitions that are associated with the object when it is
+constructed. A class is defined using a module-level class definition.
+</p>
+<p>
+The object basic type is selectively immutable. An object value has a read-only
+bit, which is fixed when the object is constructed. An
+<code>object-type-descriptor</code> does not describe whether the object's
+read-only bit is set: whether a value belongs to the type described by an
+<code>object-type-descriptor</code> is not affected by the object's read-only
+bit. Whether an object is read-only can be described separately using a
+<code>readonly</code> type descriptor, which can be combined with an
+<code>object-type-descriptor</code> using the type intersection operator.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="object-type-descriptor">object-type-descriptor</span> :=
+   <a href="#object-type-quals"><span class="ntref">object-type-quals</span></a> <code>object</code> <code>{</code>
+      <a href="#object-member-descriptor"><span class="ntref">object-member-descriptor</span></a>*
+   <code>}</code>
+<span class="ntdfn" id="object-type-quals">object-type-quals</span> :=
+   <a href="#isolated-qual"><span class="ntref">isolated-qual</span></a> [<a href="#object-network-qual"><span class="ntref">object-network-qual</span></a>]
+   | [<a href="#object-network-qual"><span class="ntref">object-network-qual</span></a> [<a href="#isolated-qual"><span class="ntref">isolated-qual</span></a>]]
+<span class="ntdfn" id="object-member-descriptor">object-member-descriptor</span> :=
+   <a href="#object-field-descriptor"><span class="ntref">object-field-descriptor</span></a>
+   | <a href="#method-decl"><span class="ntref">method-decl</span></a>
+   | <a href="#remote-method-decl"><span class="ntref">remote-method-decl</span></a>
+   | <a href="#resource-method-decl"><span class="ntref">resource-method-decl</span></a>
+   | <a href="#object-type-inclusion"><span class="ntref">object-type-inclusion</span></a>
+</pre>
+
+<p>
+If an isolated-qual is specified, then an object belongs to the described type
+only if the object's isolated bit is set. If an isolated-qual is not specified,
+then an object's isolated bit does not affect whether it belongs to the
+described type.
+</p>
+
+<section>
+<h5 id="section_5.6.3.1">5.6.3.1 Network interaction</h5>
+<p>
+Objects are the basis for Ballerina's network interaction primitives. There are
+two special kinds of object for network interaction: client objects and service
+objects. A client object supports network interaction with a remote system that
+is originated by the Ballerina program. A service object supports network
+interaction with a remote system that is originated by the remote system. An
+object may be a client object or a service object or neither; it cannot be both
+a client object and a service object. An object that is a client object or a
+service object is a network interaction object.
+</p>
+
+<pre class="grammar"><span class="ntdfn" id="object-network-qual">object-network-qual</span> := <code>client</code> | <code>service</code>
+</pre>
+
+<p>
+If the <code>object-network-qual</code> is <code>client</code>, then an object
+belongs to the type only if it is a client object. If the
+<code>object-network-qual</code> is <code>service</code>, then an object belongs
+to the type only if it is a service object. If <code>object-network-qual</code>
+is not present, then an object belongs to the type regardless of whether it is a
+client object or service object or neither. A <code>object-network-qual</code>
+is not allowed in conjunction with <code>public</code>.
+</p>
+
+<p>
+Network interaction objects can have, in addition to fields and methods, two
+additional kinds of member: remote methods and resources; both of these are in a
+different symbol space from fields and (non-remote) methods.
+</p>
+
+</section>
+
+<section>
+<h5 id="section_5.6.3.2">5.6.3.2 Fields</h5>
+
+<pre class="grammar"><span class="ntdfn" id="object-field-descriptor">object-field-descriptor</span> :=
+   <a href="#metadata"><span class="ntref">metadata</span></a> [<code>public</code>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <a href="#field-name"><span class="ntref">field-name</span></a> <code>;</code>
+</pre>
+<p>
+An <code>object-field-descriptor</code> describes a field of the object. The
+<code>field-name</code> of an <code>object-field-descriptor</code> must be
+distinct from the <code>field-name</code> of every other
+<code>object-field-descriptor</code> in the <code>object-type-descriptor</code>
+and from the <code>method-name</code> of every <code>method-decl</code> in the
+<code>object-type-descriptor</code>.
+</p>
+<p>
+If an object's read-only bit is set, then the read-only bit of the value of
+every field must also be set and the value of a field cannot be changed after
+the object has been constructed.
+</p>
+</section>
+
+<section>
+<h5 id="section_5.6.3.3">5.6.3.3 Methods</h5>
+
+<pre class="grammar"><span class="ntdfn" id="method-decl">method-decl</span> :=
+   <a href="#metadata"><span class="ntref">metadata</span></a> [<code>public</code>] <a href="#method-quals"><span class="ntref">method-quals</span></a>
+   <code>function</code> <a href="#method-name"><span class="ntref">method-name</span></a> <a href="#function-signature"><span class="ntref">function-signature</span></a> <code>;</code>
+<span class="ntdfn" id="method-quals">method-quals</span> := <a href="#function-quals"><span class="ntref">function-quals</span></a>
+<span class="ntdfn" id="method-name">method-name</span> := <a href="#identifier"><span class="ntref">identifier</span></a> | <a href="#special-method-name"><span class="ntref">special-method-name</span></a>
+<span class="ntdfn" id="special-method-name">special-method-name</span> := <code>map</code> | <code>join</code> | <code>start</code>
+</pre>
+<p>
+A <code>method-decl</code> describes a method of the object. The
+<code>method-name</code> of a <code>method-decl</code> must be distinct from the
+<code>method-name</code> of every other <code>method-decl</code> in the
+<code>object-type-descriptor</code> and from the <code>field-name</code> of
+every <code>object-field-descriptor</code> in the
+<code>object-type-descriptor</code>. Note that here is no method overloading.
+The <code>method-name</code> in a <code>method-decl</code> must not be
+<code>init</code>. The identifiers <code>map</code>, <code>join</code> and
+<code>start</code>, which are usually reserved keywords, are allowed as method
+names.
+</p>
+
+<p>
+The <code>isolated-qual</code> together with the <code>function-signature</code>
+give the function type of the method. An isolated method has the same access to
+the object on which the method is invoked that it has to parameters.
+</p>
+</section>
+
+<section>
+<h5 id="section_5.6.3.4">5.6.3.4 Remote methods</h5>
+<pre class="grammar"><span class="ntdfn" id="remote-method-decl">remote-method-decl</span> :=
+   <a href="#metadata"><span class="ntref">metadata</span></a> <a href="#remote-method-quals"><span class="ntref">remote-method-quals</span></a> 
+   <code>function</code> <a href="#remote-method-name"><span class="ntref">remote-method-name</span></a> <a href="#function-signature"><span class="ntref">function-signature</span></a> <code>;</code>
+<span class="ntdfn" id="remote-method-quals">remote-method-quals</span> :=
+   <a href="#remote-qual"><span class="ntref">remote-qual</span></a> <a href="#function-quals"><span class="ntref">function-quals</span></a>
+   | <a href="#isolated-qual"><span class="ntref">isolated-qual</span></a> [<a href="#transactional-qual"><span class="ntref">transactional-qual</span></a>] <a href="#remote-qual"><span class="ntref">remote-qual</span></a>
+   | <a href="#transactional-qual"><span class="ntref">transactional-qual</span></a> [<a href="#isolated-qual"><span class="ntref">isolated-qual</span></a>] <a href="#remote-qual"><span class="ntref">remote-qual</span></a>
+   | <a href="#isolated-qual"><span class="ntref">isolated-qual</span></a> <a href="#remote-qual"><span class="ntref">remote-qual</span></a> <a href="#transactional-qual"><span class="ntref">transactional-qual</span></a>
+   | <a href="#transactional-qual"><span class="ntref">transactional-qual</span></a> <a href="#remote-qual"><span class="ntref">remote-qual</span></a> <a href="#isolated-qual"><span class="ntref">isolated-qual</span></a>
+<span class="ntdfn" id="remote-qual">remote-qual</span> := <code>remote</code>
+<span class="ntdfn" id="remote-method-name">remote-method-name</span> := <a href="#identifier"><span class="ntref">identifier</span></a>
+</pre>
+<p>
+A <code>remote-method-decl</code> declares a remote method. An object can
+include a <code>remote-method-decl</code> only if it is a network interaction
+object. A remote method is a method for network interaction: a remote method of
+a client object is for outbound network interaction; a remote method of a
+service object is for inbound network interaction. The <code>remote-method-name</code>
+of a <code>remote-method-decl</code> must be distinct from the
+<code>remote-method-name</code> of every other <code>remote-method-decl</code> in the
+<code>object-type-descriptor</code>. However, a <code>method-decl</code> and a
+<code>remote-method-decl</code> can have the same name. A remote method cannot
+be called using the normal method call syntax. A remote method of a client
+object can only be invoked by a <code>client-remote-method-call-action</code>.
+The return type of the remote method of a client object must not be
+<code>never</code>. A remote method of a service object is invoked by a listener
+object provided by a library module; Ballerina does not yet define a mechanism
+to allow such a library module to be implemented completely in Ballerina.
+</p>
+
+</section>
+
+<section>
+<h5 id="section_5.6.3.5">5.6.3.5 Resources</h5>
+
+<pre class="grammar"><span class="ntdfn" id="resource-method-decl">resource-method-decl</span> :=
+   <a href="#metadata"><span class="ntref">metadata</span></a> <a href="#resource-method-quals"><span class="ntref">resource-method-quals</span></a>
+   <code>function</code> <a href="#resource-method-name"><span class="ntref">resource-method-name</span></a> <a href="#resource-path"><span class="ntref">resource-path</span></a> <a href="#function-signature"><span class="ntref">function-signature</span></a> <code>;</code>
+<span class="ntdfn" id="resource-method-quals">resource-method-quals</span> :=
+   <a href="#resource-qual"><span class="ntref">resource-qual</span></a> <a href="#function-quals"><span class="ntref">function-quals</span></a>
+   | <a href="#isolated-qual"><span class="ntref">isolated-qual</span></a> [<a href="#transactional-qual"><span class="ntref">transactional-qual</span></a>] <a href="#resource-qual"><span class="ntref">resource-qual</span></a>
+   | <a href="#transactional-qual"><span class="ntref">transactional-qual</span></a> [<a href="#isolated-qual"><span class="ntref">isolated-qual</span></a>] <a href="#resource-qual"><span class="ntref">resource-qual</span></a>
+   | <a href="#isolated-qual"><span class="ntref">isolated-qual</span></a> <a href="#resource-qual"><span class="ntref">resource-qual</span></a> <a href="#transactional-qual"><span class="ntref">transactional-qual</span></a>
+   | <a href="#transactional-qual"><span class="ntref">transactional-qual</span></a> <a href="#resource-qual"><span class="ntref">resource-qual</span></a> <a href="#isolated-qual"><span class="ntref">isolated-qual</span></a>
+<span class="ntdfn" id="resource-qual">resource-qual</span> := <code>resource</code>
+<span class="ntdfn" id="resource-method-name">resource-method-name</span> := <a href="#identifier"><span class="ntref">identifier</span></a>
+<span class="ntdfn" id="resource-path">resource-path</span> :=
+   <a href="#dot-resource-path"><span class="ntref">dot-resource-path</span></a>
+   | <a href="#resource-path-segment"><span class="ntref">resource-path-segment</span></a> (<code>/</code> <a href="#resource-path-segment"><span class="ntref">resource-path-segment</span></a>)* [<code>/</code> <a href="#resource-path-rest-param"><span class="ntref">resource-path-rest-param</span></a>]
+   | <a href="#resource-path-rest-param"><span class="ntref">resource-path-rest-param</span></a>
+<span class="ntdfn" id="dot-resource-path">dot-resource-path</span> := <code>.</code>
+<span class="ntdfn" id="resource-path-segment">resource-path-segment</span> := <a href="#resource-path-segment-name"><span class="ntref">resource-path-segment-name</span></a> | <a href="#resource-path-segment-param"><span class="ntref">resource-path-segment-param</span></a>
+<span class="ntdfn" id="resource-path-segment-name">resource-path-segment-name</span> := <a href="#identifier"><span class="ntref">identifier</span></a>
+<span class="ntdfn" id="resource-path-segment-param">resource-path-segment-param</span> := <code>[</code>[<a href="#annots"><span class="ntref">annots</span></a>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> [<a href="#param-name"><span class="ntref">param-name</span></a>]<code>]</code>
+<span class="ntdfn" id="resource-path-rest-param">resource-path-rest-param</span> := <code>[</code>[<a href="#annots"><span class="ntref">annots</span></a>] <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>...</code> [<a href="#param-name"><span class="ntref">param-name</span></a>]<code>]</code>
+</pre>
+<p>
+As well as remote methods, a network interaction object may include members that
+are resources. Resources support a more data-oriented style of network
+interaction, which complements the RPC style supported by remote methods. A
+resource of a client object is for outbound network interaction; a resource of a
+service object is for inbound network interaction. A resource of a client object
+can be accessed only using a <code>client-resource-access-action</code>. A
+resource of a service object is accessed by a listener object provided by a
+library module; Ballerina does not yet define a mechanism to allow such a
+library module to be implemented completely in Ballerina.
+</p>
+<p>
+Each resource is named within an object by a <em>resource path</em>, which
+consists of a list of resource path segments. A resource path segment is most
+commonly a string, but can be any value of type anydata. A resource has one or
+more named methods. A resource method is thus uniquely identified within its
+object by its path and method name. Each resource method corresponds to a way
+that the resource can be accessed; the name <code>get</code> should be used for
+a resource method that just fetches the resource. For a service object, the
+supported resource method names are determined by the listener; a listener that
+supports resources should always support the name <code>get</code>.
+</p>
+<p>
+A <code>resource-method-decl</code> declares a resource method for one or more
+resources. An object can include a <code>resource-method-decl</code> only if it
+is a network interaction object.
+</p>
+<p>
+A <code>resource-path</code> can be mapped onto a tuple type descriptor as
+follows. A <code>dot-resource-path</code> maps to <code>[]</code> (an empty
+tuple type). A <code>resource-path-segment-name</code> maps to a member type
+descriptor that is a singleton string. A
+<code>resource-path-segment-param</code> with type descriptor <code>T</code>
+maps to a member type descriptor <code>T</code>. A
+<code>resource-path-rest-param</code> with type descriptor <code>T</code> maps
+to a tuple rest descriptor <code>T...</code>.
+</p>
+<p>
+It is a compile error if a <code>object-type-descriptor</code> has two
+<code>resource-method-decl</code>s with the same name and with
+<code>resource-path</code>s that map to the same tuple type descriptor.
+</p>
+<p>
+When a resource with path [s<sub>1</sub>,...,s<sub>m</sub>] of a service object
+S has a method <code>get</code> with a return value that includes a service
+object type, then this has the semantics that the service object S delegates
+each resource with a path [s<sub>1</sub>,...,s<sub>m</sub>,...,s<sub>n</sub>] to
+a resource [s<sub>m+1</sub>,...,s<sub>n</sub>] of the service object returned by
+the <code>get</code> method of S. Accordingly, if the return type of a
+<code>resource-method-decl</code> with a method name of <code>get</code> and a
+<code>resource-path</code> <var>p</var> includes a service object type:
+</p>
+<ul>
+<li>the return type must not allow anything other than service objects and
+errors;</li>
+<li>the <code>resource-path</code> must not end with a
+<code>resource-path-rest-param</code>;</li>
+<li>there must be no <code>resource-method-decl</code> that has a
+<code>resource-path</code> with <var>p</var> as a prefix.</li>
+</ul>
+<p>
+The set of resource method names <em>applicable</em> for a
+<code>resource-method-decl</code> with <code>resource-method-name</code> m at a
+resource path position is defined as follows:
+</p>
+<ul>
+<li>if the position is not the last position of the resource path, then the
+applicable set consists of just <code>get</code>
+</li>
+<li>otherwise, if the <code>resource-path</code> ends with a <code>resource-path-segment</code>,
+then the applicable set consists of just m;</li>
+<li>otherwise, the <code>resource-path</code> ends with
+<code>resource-path-rest-param</code> and the applicable set consists of
+<code>get</code> and m.</li>
+</ul>
+<p>
+Two <code>resource-method-decl</code>s X and Y that map to tuple type descriptors
+[X<sub>1</sub>,...,X<sub>m</sub>] and [Y<sub>1</sub>,...,Y<sub>n</sub>]
+<em>diverge at position</em> i if and only if:
+</p>
+<ul>
+<li>i ≤ m;</li>
+<li>i ≤ n;</li>
+<li>the intersection of the sets of resource method names applicable for X and Y
+at position i is non-empty;</li>
+<li>for all j &lt; i, X<sub>j</sub> is the same type as as Y<sub>j</sub>;</li>
+<li>X<sub>i</sub> and Y<sub>i</sub> are not the same (to be the same, they must
+both be a member-type-descriptor or both be a tuple-rest-descriptor, and the
+types must be the same).</li>
+</ul>
+<p>
+If two <code>resource-method-decl</code>s diverge at position i, then it is a
+compile-time error unless the <code>resource-path</code> of at least one of them
+maps to a tuple type descriptor that at position i has a
+<code>member-type-descriptor</code> that denotes a singleton string.
+</p>
+<p>
+A <code>resource-path-segment</code> that maps to a singleton string takes
+priority over other types in the following sense. When a
+<code>resource-method-decl</code> R has a resource path that has a
+<code>resource-path-segment</code> at position i that maps to a
+<code>member-type-descriptor</code> that denotes a type T that is not a
+singleton string, then T is narrowed to a type T' by removing every singleton
+string type S such that there is a <code>resource-method-decl</code> that
+diverges from R at position i and has has a resource path that has a
+<code>resource-path-segment</code> at position i that maps to a
+<code>member-type-descriptor</code> that denotes S. The
+<code>resource-method-decl</code> declares resources methods for resources that
+whose corresponding path segment belongs to the narrowed type T' rather than T.
+</p>
+<p>
+The return type of a resource method must not allow values belonging to the
+function basic type and must not allow client object types.
+</p>
+
+</section>
+
+<section>
+<h5 id="section_5.6.3.6">5.6.3.6 Visibility</h5>
+<p>
+Each field and method of an object has a <em>visibility region</em>, which is
+the region of code within which the field or method is visible and can be
+accessed. The visibility region of a <code>remote-method-decl</code> or of
+<code>object-field-descriptor</code> or <code>method-decl</code> that includes
+<code>public</code> consists of all the modules of the program. Otherwise the
+visibility region is the module containing this object type descriptor; this is
+called module-level visibility.
+</p>
+</section>
+<section>
+<h5 id="section_5.6.3.7">5.6.3.7 Typing</h5>
+
+<p>
+The shape of an object consists of a read-only bit, an isolated bit, a network
+interaction kind and an unordered collection of object field shapes and object
+method shapes. A network interaction kind has one of three values: service,
+client or empty. An object field shape or object method shape is a 4-tuple
+consisting of the name of the field or method, the visibility region, a remote
+flag and a shape for the value of the field or for the method's function.
+</p>
+<p>
+An object type is inclusive, in a similar way to an
+inclusive-record-type-descriptor: an object shape belongs to an object type if
+it has at least the fields and methods described in the object-type-descriptor.
+Thus all object values belong to the type <code>object { }</code>.
+</p>
+<p>
+An object-type-descriptor that has a field with name f, visibility region R and
+type T contains an object shape only if the object shape contains an object
+field shape that has name f, visibility region R and a value shape that is
+contained in T. An object-type-descriptor that has a method with name m,
+visibility region R, remote qualifier r and function type T contains an object
+shape only if the object shape contains an object method shape that has name m,
+visibility region R, a remote flag that matches r and a function value that
+belongs to type T.
+</p>
+<p>
+Thus an object type T' is a subtype of an object type T only if for each field
+or method f of T there is a corresponding field or method f' of T such that the
+type of f' in T' is a subtype of the type of f in T and the visibility region of
+f' in T' is the same as the visibility region of f in T. This implies that if an
+object type descriptor T has fields or methods with module-level visibility,
+then it is possible to define another object type descriptor that is a subtype
+of T only within the same module as T.
+</p>
+ 
+</section>
+<section>
+<h5 id="section_5.6.3.8">5.6.3.8 Inclusion and type-ids</h5>
+
+<pre class="grammar"><span class="ntdfn" id="object-type-inclusion">object-type-inclusion</span> := <code>*</code> <a href="#type-reference"><span class="ntref">type-reference</span></a> <code>;</code>
+</pre>
+<p>
+Every type descriptor referenced directly or indirectly by a
+<code>type-reference</code> in an <code>object-type-inclusion</code> must be an
+<code>object-type-descriptor</code>, <code>distinct-type-descriptor</code>,
+<code>intersection-type-descriptor</code> or
+a class that has no <code>private</code> members and no <code>readonly</code> qualifier; the
+referenced type descriptor will thus necessarily be definite and a subtype of
+object. If a referenced object-type-descriptor or class has an
+<code>isolated</code>, <code>service</code> or <code>client</code> qualifier
+<var>Q</var>, then the referencing object-type-descriptor must also have the
+qualifier <var>Q</var>. The <code>object-field-descriptor</code>s and
+<code>method-decl</code>s from the referenced type are included in the type
+being defined. A type-reference to a class is treated as a reference to the
+class's type; only the types of the methods and fields are copied from the
+referenced type. An <code>object-field-descriptor</code> or
+<code>method-decl</code> in a <code>object-type-descriptor</code> can override
+respectively an <code>object-field-descriptor</code> or <code>method-decl</code>
+of the same name in an included <code>object-type-descriptor</code>, provided
+the type declared for the field or method in the overriding descriptor is a
+subtype of the type declared in the overridden descriptor. An
+<code>object-field-descriptor</code> cannot override a <code>method-decl</code>,
+nor can a <code>method-decl</code> override an
+<code>object-field-descriptor</code>. It is an error if an
+<code>object-type-descriptor</code> has two or more
+<code>object-type-inclusion</code>s that include an
+<code>object-field-descriptor</code> with the same name, unless those
+<code>object-field-descriptor</code>s are overridden by an
+<code>object-field-descriptor</code> in the including
+<code>object-type-descriptor</code>. It is an error if an
+<code>object-type-descriptor</code> has two or more
+<code>object-type-inclusion</code>s that include <code>method-decl</code>s with
+the same name but different <code>function-signature</code>s, unless those
+<code>method-decl</code>s are overridden by a <code>method-decl</code> in the
+including <code>object-type-descriptor</code>.
+</p>
+<p>
+An object-type-descriptor is always definite. The set of type-ids induced by an
+object-type-descriptor is the union of the set of type-ids induced by the type
+descriptors that it includes. An induced type-id is primary in an
+object-type-descriptor if and only if it is primary in any of the included type
+descriptors. It is an error if the induced set of type-ids includes a non-public
+type-id from another module.
+</p>
+<p>
+It is an error for an <code>object-type-descriptor</code> to directly or
+indirectly include itself.
+</p>
+</section>
+</section>
+<section>
+<h4 id="section_5.6.4">5.6.4 Futures</h4>
+
+<pre class="grammar"><span class="ntdfn" id="future-type-descriptor">future-type-descriptor</span> := <code>future</code> [<a href="#type-parameter"><span class="ntref">type-parameter</span></a>]
+</pre>
+<p>
+A future value refers to a named worker, which will return a value. A future
+value belongs to a type <code>future&lt;T&gt;</code> if the return type of the
+named worker is a subtype of T.
+</p>
+<p>
+A value belongs to a type <code>future</code> (without the type-parameter)
+if it has basic type future.
+</p>
+</section>
+<section>
+<h4 id="section_5.6.5">5.6.5 Type descriptors</h4>
+<pre class="grammar"><span class="ntdfn" id="typedesc-type-descriptor">typedesc-type-descriptor</span> := <code>typedesc</code> [<a href="#type-parameter"><span class="ntref">type-parameter</span></a>]
+</pre>
+<p>
+A type descriptor value is an immutable value representing a resolved type
+descriptor. The type typedesc contains all values with basic type typedesc. A
+typedesc value <var>t</var> belongs to a type typedesc&lt;<var>T</var>&gt; if
+and only if the type described by <code>t</code> is a subtype of <var>T</var>.
+The typedesc type is thus covariant with its type parameter.
+</p>
+<p>
+Referencing an identifier defined by a type definition in an expression context
+will result in a type descriptor value.
+</p>
+
+</section>
+<section>
+<h4 id="section_5.6.6">5.6.6 Handles</h4>
+<pre class="grammar"><span class="ntdfn" id="handle-type-descriptor">handle-type-descriptor</span> := <code>handle</code>
+</pre>
+<p>
+A handle value is a reference to storage managed externally to a Ballerina
+program. Handle values are useful only in conjunction with functions that have
+external function bodies; in particular, a new handle value can be created only
+by a function with an external function body. Handle values are inherently
+immutable.
+</p>
+<p>
+A value belongs to a type <code>handle</code> if it has a basic type of handle.
+</p>
+
+</section>
+
+<section>
+<h4 id="section_5.6.7">5.6.7 Streams</h4>
+
+<pre class="grammar"><span class="ntdfn" id="stream-type-descriptor">stream-type-descriptor</span> := <code>stream</code> [<a href="#stream-type-parameters"><span class="ntref">stream-type-parameters</span></a>]
+<span class="ntdfn" id="stream-type-parameters">stream-type-parameters</span> := <code>&lt;</code> <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> [<code>,</code> <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a>]<code>&gt;</code>
+</pre>
+<p>
+A stream is an object-like value that can generate a sequence of values. There
+is also a value associated with the completion of the generation of the
+sequence, which is either nil, indicating the generation of the sequence completed
+successfully, or an error. A stream belongs to type
+<code>stream&lt;T,C&gt;</code> if the values in the generated sequence all
+belong to T and if the completion value belongs to C. The type
+<code>stream&lt;T&gt;</code> is equivalent to <code>stream&lt;T,()&gt;</code>. A
+value belongs to a type <code>stream</code> (without the type-parameter) if it
+has basic type stream. A type <code>stream&lt;T,C&gt;</code> where C does not
+include nil describes an unbounded stream.
+</p>
+<p>
+A stream supports two primitive operations: a next operation and a close
+operation. The next operation has the same semantics as the next method on the
+Iterator object type. The close operation informs the stream that there will be
+no more next operations and thus allows the stream to release resources used by
+the stream; the close operation on a <code>stream&lt;T,C&gt;</code> has a result
+of type <code>C?</code>, where nil means that the close operation was
+successful. The close operation is idempotent: performing the close operation on
+a stream on which the close operation has already been performed has no effect.
+When the generation of the sequence is complete, the stream automatically
+performs the close operation to release resources used by the stream.
+</p>
+<p>
+The type descriptor <code>stream&lt;T,C&gt;</code> works like a class, in that
+it can be used with <code>new</code> to construct stream values that belong to
+the type. The normal implementation of a <code>stream&lt;T,C&gt;</code> is a
+wrapper around an object belonging to <a href="#StreamImplementor">object type
+<code>StreamImplementor&lt;T,C&gt;</code></a>. The next and close operations on
+the stream delegate to the next and close methods on the StreamImplementor.
+</p>
+<p>
+The stream module of the <a href="#lang_library">lang library</a> provides
+additional operations on stream that can be implemented in terms of the
+primitive next and close operations.
+</p>
+<p>
+A stream is iterable. A stream of type <code>stream&lt;T,C&gt;</code> has value
+type <code>T</code> and completion type <code>C</code>. Calling the next method
+on the iterator created for an iteration has the same effect as performing the
+next operation on the stream. The stream does not keep a copy of the sequence of
+values returned by the next operation. Any subsequent iteration operation on the
+same stream will not generate further values, so the iteration sequence for
+iterations other than the first will be the empty sequence.
+</p>
+<p>
+Note that in this version of Ballerina the stream type is not a class because
+Ballerina does not yet support parameterized classes.
+</p>
+</section>
+
+</section>
+<section>
+<h3 id="section_5.7">5.7 Other type descriptors</h3>
+
+<pre class="grammar"><span class="ntdfn" id="other-type-descriptor">other-type-descriptor</span> :=
+   | <a href="#type-reference"><span class="ntref">type-reference</span></a>
+   | <a href="#singleton-type-descriptor"><span class="ntref">singleton-type-descriptor</span></a>
+   | <a href="#any-type-descriptor"><span class="ntref">any-type-descriptor</span></a>
+   | <a href="#never-type-descriptor"><span class="ntref">never-type-descriptor</span></a>
+   | <a href="#readonly-type-descriptor"><span class="ntref">readonly-type-descriptor</span></a>
+   | <a href="#distinct-type-descriptor"><span class="ntref">distinct-type-descriptor</span></a>
+   | <a href="#union-type-descriptor"><span class="ntref">union-type-descriptor</span></a>
+   | <a href="#intersection-type-descriptor"><span class="ntref">intersection-type-descriptor</span></a>
+   | <a href="#optional-type-descriptor"><span class="ntref">optional-type-descriptor</span></a>
+   | <a href="#anydata-type-descriptor"><span class="ntref">anydata-type-descriptor</span></a>
+   | <a href="#json-type-descriptor"><span class="ntref">json-type-descriptor</span></a>
+   | <a href="#byte-type-descriptor"><span class="ntref">byte-type-descriptor</span></a>
+   | <code>(</code> <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>)</code>
+</pre>
+<p>
+It is important to understand that the type descriptors specified in this
+section do not add to the universe of values. They are just adding new ways to
+describe subsets of this universe.
+</p>
+<section>
+<h4 id="section_5.7.1">5.7.1 Type reference</h4>
+<pre class="grammar"><span class="ntdfn" id="type-reference">type-reference</span> := <a href="#identifier"><span class="ntref">identifier</span></a> | <a href="#qualified-identifier"><span class="ntref">qualified-identifier</span></a>
+</pre>
+
+<p>
+A type descriptor can use a type-reference to refer to a type definition in the
+same module or another module.
+</p>
+<p>
+A type-reference referring to a type descriptor <var>T</var> is definite if and
+only if <var>T</var>. If it is, the type-ids induced by are the same as those
+induced by <var>T</var> and a type-id is primary in <var>t</var> if and only if
+it is primary in <var>T</var>. It is an error if the induced set of type-ids
+includes a non-public type-id from another module.
+</p>
+
+</section>
+<section>
+<h4 id="section_5.7.2">5.7.2 Singleton types</h4>
+
+<pre class="grammar"><span class="ntdfn" id="singleton-type-descriptor">singleton-type-descriptor</span> := <a href="#simple-const-expr"><span class="ntref">simple-const-expr</span></a>
+
+</pre>
+<p>
+A singleton type is a type containing a single shape. A singleton type is
+described using an compile-time constant expression for a single value: the type
+contains the shape of that value. Note that it is possible for the
+variable-reference within the simple-const-expr to reference a structured value;
+in this case, the value will have its read-only bit set; a value without its
+read-only bit set will thus not belong to any singleton type.
+</p>
+</section>
+<section>
+<h4 id="section_5.7.3">5.7.3 Any type</h4>
+
+<pre class="grammar"><span class="ntdfn" id="any-type-descriptor">any-type-descriptor</span> := <code>any</code>
+</pre>
+<p>
+The type descriptor <code>any</code> describes the type consisting of all values
+other than errors. A value belongs to the any type if and only if its basic type
+is not error. Thus all values belong to the type <code>any|error</code>. Note
+that a structure with members that are errors belongs to the <code>any</code>
+type.
+</p>
+<p>
+The any-type-descriptor is not definite.
+</p>
+</section>
+<section>
+<h4 id="section_5.7.4">5.7.4 Never type</h4>
+
+<pre class="grammar"><span class="ntdfn" id="never-type-descriptor">never-type-descriptor</span> := <code>never</code>
+</pre>
+<p>
+The type descriptor <code>never</code> describes the type that does not contain
+any shapes. No value ever belongs to the <code>never</code>.
+</p>
+<p>
+This can be useful to describe for the return type of a function, if the
+function never returns. It can also be useful as a type parameter. For example,
+<code>xml&lt;never&gt;</code> describes the an xml type that has no
+constituents, i.e. the empty xml value.
+</p>
+<p>
+Note that for any type <code>T</code>, the type <code>T|never</code> is the same
+as <code>T</code>.
+</p>
+</section>
+<section>
+<h4 id="section_5.7.5">5.7.5 Readonly type</h4>
+<pre class="grammar"><span class="ntdfn" id="readonly-type-descriptor">readonly-type-descriptor</span> := <code>readonly</code>
+</pre>
+<p>
+A shape belongs to the type <code>readonly</code> if its read-only bit is on.
+</p>
+<p>
+A value belonging to an inherently immutable basic type will always have its
+read-only bit on. These basic types are:
+</p>
+<ul>
+<li>all simple types
+<ul>
+<li>nil</li>
+<li>boolean</li>
+<li>int</li>
+<li>float</li>
+<li>decimal</li>
+</ul>
+</li>
+<li>string</li>
+<li>error</li>
+<li>function</li>
+<li>typedesc</li>
+<li>handle</li>
+</ul>
+<p>
+A value belonging to a selectively immutable basic type may have its read-only
+bit on. These basic types are:
+</p>
+<ul>
+<li>xml</li>
+<li>list</li>
+<li>mapping</li>
+<li>table</li>
+<li>object</li>
+</ul>
+
+</section>
+<section>
+<h4 id="distinct_types">5.7.6 Distinct types</h4>
+<pre class="grammar"><span class="ntdfn" id="distinct-type-descriptor">distinct-type-descriptor</span> := <code>distinct</code> <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a>
+</pre>
+<p>
+Each occurrence of a distinct-type-descriptor describes a type that is distinct
+from any other occurrence of a distinct-type-descriptor. Only object and error
+values can belong to a type described by a distinct-type-descriptor.
+</p>
+<p>
+The type denoted by a distinct-type-descriptor <code><var>D</var></code>, where
+<code><var>D</var></code> is <code>distinct <var>T</var></code>, and
+<var>d</var> is the type-id of this occurrence of <code><var>D</var></code>,
+contains a shape <var>s</var> of an object or error value if and only if both
+<code><var>T</var></code> contains <var>s</var> and the set of type-ids of
+<var>s</var> contains <var>d</var>. The set of type-ids induced by
+<code><var>D</var></code> consists of <var>d</var> as the primary type-id and
+the type-ids induced by <code><var>T</var></code> as the secondary type-ids. The
+type <code><var>T</var></code> must be definite and must be a subtype of object
+or a subtype of error. The type <code><var>D</var></code> is always definite.
+Note that <code><var>D</var></code> is always a proper subtype of
+<code><var>T</var></code>.
+</p>
+
+</section>
+<section>
+<h4 id="section_5.7.7">5.7.7 Union types</h4>
+
+<pre class="grammar"><span class="ntdfn" id="union-type-descriptor">union-type-descriptor</span> := <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>|</code> <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a>
+</pre>
+<p>
+The set of shapes denoted by an union type <code>T1|T2</code> is the union of
+the set of shapes denoted by <code>T1</code> and the set of shapes denoted by
+<code>T2</code>. Thus, the type <code>T1|T2</code> contains a shape if and only
+if either the type denoted by <code>T1</code> contains the shape or the type
+denoted by <code>T2</code> contains the shape. A type descriptor
+<code>T1|T2</code> is not a class and cannot be used with <code>new</code>,
+even if one or both of T1 and T2 are classes.
+</p>
+<p>
+A union type <code>T1|T2</code> is definite if and only if both <code>T1</code>
+and <code>T2</code> are definite and the set of type-ids induced by
+<code>T1</code> and <code>T2</code> are the same. If it is definite, then it
+induces the same set of type-ids as <code>T1</code> and <code>T2</code>, and a
+type-id is primary if it is primary in either <code>T1</code> or
+<code>T2</code>.
+</p>
+</section>
+<section>
+<h4 id="section_5.7.8">5.7.8 Intersection types</h4>
+
+<pre class="grammar"><span class="ntdfn" id="intersection-type-descriptor">intersection-type-descriptor</span> := <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>&amp;</code> <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a>
+</pre>
+<p>
+The set of shapes denoted by an intersection type  is the
+intersection of the set of shapes denoted by <code>T1</code> and the set of
+shapes denoted by <code>T2</code>. Thus, the type <code>T1&amp;T2</code>
+contains a shape if and only if the types denoted by <code>T1</code> and
+<code>T2</code> both contain the shape. It is a error to have an intersection
+type that denotes an empty set of shapes. In an intersection type
+<code>T1&amp;T2</code>, it is an error if <code>T1</code> and <code>T2</code>
+are both function types unless there is a single function-type-descriptor that
+denotes a type that is a subtype of both <code>T1</code> and <code>T2</code>.
+A type descriptor <code>T1&amp;T2</code> is not a class and cannot be used
+with <code>new</code>, even if one or both of T1 and T2 are classes.
+</p>
+<p>
+An intersection type <code>T1&amp;T2</code> is definite if and only if both
+<code>T1</code> and <code>T2</code> are definite. If it is definite, then it
+induces the union of the set of type-ids induced by <code>T1</code> and
+<code>T2</code>, and a type-id is primary if it is primary in either
+<code>T1</code> or <code>T2</code>.
+</p>
+<p>
+Intersection types are particularly useful in conjunction with
+<code>readonly</code>. A set of readonly shapes can be described by
+<code>readonly&amp;T</code>, where <code>T</code> describes the primary aspect
+of the shape.
+</p>
+</section>
+
+<section>
+<h4 id="section_5.7.9">5.7.9 Optional types</h4>
+
+<pre class="grammar"><span class="ntdfn" id="optional-type-descriptor">optional-type-descriptor</span> := <a href="#type-descriptor"><span class="ntref">type-descriptor</span></a> <code>?</code>
+</pre>
+<p>
+A type <code><var>T</var>?</code> means the union of <code><var>T</var></code>
+and <code>()</code>. It is completely equivalent to
+<code><var>T</var>|()</code>.
+</p>
+</section>
+
+<section>
+<h4 id="anydata">5.7.10 Anydata type</h4>
+
+<pre class="grammar"><span class="ntdfn" id="anydata-type-descriptor">anydata-type-descriptor</span> := <code>anydata</code>
+</pre>
+<p>
+The type descriptor <code>anydata</code> describes the type of plain data. The
+type <code>anydata</code> contains a shape if and only if it is the shape of a
+value that is plain data. The <code>anydata</code> type can thus be defined as:
+</p>
+
+<pre>  () | boolean | int | float | decimal
+    | string | xml | regexp:RegExp
+    | anydata[] | map&lt;anydata&gt; | table&lt;map&lt;anydata&gt;&gt;
+</pre>
+
+<p>
+In the above, <code>regexp</code> refers to the lang library module
+<code>lang.regexp</code>. Since there is only one tagged data type defined in
+this version of Ballerina, all tagged data values belong to
+<code>regexp:RegExp</code>.
+</p>
+
+</section>
+<section>
+<h4 id="section_5.7.11">5.7.11 JSON types</h4>
+
+<pre class="grammar"><span class="ntdfn" id="json-type-descriptor">json-type-descriptor</span> := <code>json</code>
+</pre>
+<p>
+The <code>json</code> type is designed for processing data expression in JSON
+format. It is a built-in name for a union defined as follows:
+</p>
+<pre>type json = () | boolean | int | float | decimal | string | json[] | map&lt;json&gt;;
+</pre>
+<p>
+In addition, the <code>json</code> type is defined to have <a href="#lax_static_typing">lax static typing</a>.
+</p>
+
+</section>
+
+<section>
+<h4 id="byte_type">5.7.12 Byte type</h4>
+
+<pre class="grammar"><span class="ntdfn" id="byte-type-descriptor">byte-type-descriptor</span> := <code>byte</code>
+</pre>
+<p>
+The byte type is a predefined name for a union of the int values in the range 0
+to 255 inclusive. It is equivalent to the <a href="#built-in_subtypes">built-in
+subtype</a> <code>int:Unsigned8</code>.
+</p>
+</section>
+
+</section>
+<section>
+<h3 id="built-in_object_types">5.8 Built-in object types</h3>
+<p>
+There are several object types that are built-in in the sense that the
+language treats objects with these types specially. There are two kinds of
+object type:
+</p>
+<ul>
+<li>purely structural types; the name of the type is internal to this
+specification and not exposed to the language;</li>
+<li>distinct types; the name of the type is defined in a lang library
+module.</li>
+</ul>
+
+<section>
+<h4 id="section_5.8.1">5.8.1 Iterator</h4>
+<p>
+A value of iterable type with iteration value type T and iteration completion
+type C provides a way of creating an iterator object that belongs to the object
+type
+</p>
+
+<pre>    object {
+       public function next() returns record {| T value; |}|C;
+    }
+</pre>
+<p>
+In this specification, we refer to this type as Iterator&lt;T,C&gt;.
+</p>
+<p>
+Conceptually an iterator is at a position between members of the iteration sequence. 
+Possible positions are at the beginning (immediately before the first member if
+any), between members and at the end (immediately after the last member if any).
+A newly created iterator is at the beginning position. For an empty sequence,
+there is only one possible position which is both at the beginning and at the
+end.
+</p>
+<p>
+The <code>next()</code> method behaves as follows:
+</p>
+<ul>
+<li>if the iteration has encountered an error, return an error value</li>
+<li>otherwise, if the iterator has completed successfully by reaching the end
+position without an error, return nil</li>
+<li>otherwise
+<ul>
+<li>move the iterator to next position, and</li>
+<li>return a record <code>{ value: v }</code> where v is the member of the
+sequence between the previous position and the new position</li>
+</ul>
+</li>
+</ul>
+<p>
+Mutation of a structured value during iteration is handled as follows. A call to
+<code>next()</code> must panic if there has been any mutation to the structured
+value since the iterator was created other than the following:</p>
+<ul>
+<li>removing a member of the structured value that a preceding call to the
+iterator has already returned;</li>
+<li>changing the member associated with an existing key.</li>
+</ul>
+<p>
+In the latter case, <code>next()</code> must return the value associated with
+the key at the point when <code>next()</code> is called.
+</p>
+<p>
+Note that it is not possible for the <code>next()</code> method simply to return
+the values in the iteration sequence, since there would be no way to distinguish
+a nil or error value that is part of the iteration sequence from a nil or error
+value that represents the result of the iteration.
+</p>
+</section>
+<section>
+<h4 id="section_5.8.2">5.8.2 Iterable</h4>
+<p>
+An object belongs to the object type Iterable&lt;T,C&gt; if it has a
+method named <code>iterator</code> with no arguments and a return type that is
+subtype of Iterator&lt;T,C&gt; and it belongs to the distinct type
+<code>Iterable</code> defined in <code>lang.object</code>. An object that
+belongs to Iterable&lt;T,C&gt; is iterable: the object returned by the
+<code>iterator</code> method determines the iteration sequence and iteration
+completion value.
+</p>
+</section>
+<section>
+<h4 id="StreamImplementor">5.8.3 StreamImplementor</h4>
+<p>
+An object belongs to the object type StreamImplementor&lt;T,C&gt; if it
+belongs to Iterator&lt;T,C&gt; and also optionally has a method
+<code>close()</code> with return value <code>C?</code>. This is equivalent to
+belonging to the following type.
+</p>
+
+<pre>    object {
+       public isolated function next() returns record {| T value; |}|C;
+    }
+    | object {
+       public isolated function next() returns record {| T value; |}|C;
+       public isolated function close() returns C?;
+    }
+</pre>
+
+<p>
+The close method says that there will be no more calls to the next method. Any
+call to a next method after the close method has been called must result in a
+panic. A missing close method behaves like a close method that puts the object
+into a closed state, in which calls to next will result in a panic, and then
+immediately returns <code>()</code>.
+</p>
+
+</section>
+<section>
+<h4 id="section_5.8.4">5.8.4 Listener</h4>
+<p>
+The object type Listener&lt;T,A&gt;, where T is a a subtype of <code>service
+object {}</code> and A is a subtype of <code>string[]|string|()</code>, is
+described by the following object type descriptor:
+</p>
+
+<pre>object {
+   public function attach(T svc, A attachPoint) returns error?;
+   public function detach(T svc) returns error?;
+   public function start() returns error?;
+   public function gracefulStop() returns error?;
+   public function immediateStop() returns error?;
+}
+</pre>
+<p>
+The role of a Listener is to handle incoming network messages by making
+calls on service objects as described in <a href="#listeners_and_services">Listeners and services</a>. Each method is used
+as follows:
+</p>
+<ul>
+<li>the <code>attach</code> method is used to provide the Listener with a
+service object that it can use to handle incoming network messages; the
+<code>attachPoint</code> argument is used to identify which network messages the
+service object should be used for;</li>
+<li>the <code>detach</code> method tells the Listener to stop using a service
+object that was previously provided using the <code>attach</code> method;</li>
+<li>the <code>start</code> method tells the Listener to start handling incoming
+network messages;</li>
+<li>the <code>gracefulStop</code> and <code>immediateStop</code> messages tell
+the Listener to stop handling incoming network messages;
+<ul>
+<li>in the case of <code>gracefulStop</code>, the listener should complete the
+handling of any incoming messages that it has started to handle; in particular,
+it should wait for the completion of any strands that it created to execute
+service object methods;</li>
+<li>in the case of <code>immediateStop</code>, the listener should not try to
+complete the hanlding of any incoming messages that is has started to handle; in
+particular, it should cancel any strands that it created to execute service
+object methods.</li>
+</ul>
+</li>
+</ul>
+<p> 
+Each method returns an error value if an error occurred, and return nil
+otherwise. The listener object is responsible for creating and keeping track of
+any strands that it needs.
+</p>
+<p>
+A type is a <em>listener object type</em> if it is a subtype of the object type
+Listener&lt;T,A&gt;, for some type T that is a subtype of <code>service object
+{}</code> and some type A that is a subtype of <code>string[]|string|()</code>.
+</p>
+</section>
+<section>
+<h4 id="section_5.8.5">5.8.5 RawTemplate</h4>
+<p>
+The RawTemplate type describes the type of object constructed by a raw template
+expression. The type is defined in <code>lang.object</code> as follows.
+</p>
+<pre>distinct object {
+    public (readonly &amp; string[]) strings;
+    public (any|error)[] insertions;
+}
+</pre>
+
+</section>
+<section>
+<h4 id="section_5.8.6">5.8.6 RetryManager</h4>
+
+<p>
+Classes of type RetryManager are defined by the application to allow control
+over retries performed by the retry statement and retry transaction statement
+The object type RetryManager&lt;E&gt;, where E is a a subtype of
+<code>error</code>, is described by the following object type descriptor:
+</p>
+
+<pre>object {
+   public function shouldRetry(E e) returns boolean;
+}
+</pre>
+<p>
+Note that RetryManager&lt;E&gt; is contravariant in E i.e. RetryManager&lt;E&gt;
+is a subtype of RetryManager&lt;E'&gt; if and only if E' is a subtype of E.
+</p>
+
+</section>
+
+</section>
+<section>
+<h3 id="section_5.9">5.9 Abstract operations</h3>
+<p>
+These section specifies a number of operations that can be performed on values.
+These operations are for internal use by the specification. These operations are
+named in CamelCase with an initial upper-case letter to distinguish them from
+functions in the lang library.
+</p>
+<section>
+<h4 id="FillMember">5.9.1 FillMember</h4>
+<p>
+The FillMember(s, k) operation is defined for a structured value s and an
+out-of-line key value k. It can be performed when s does not have a member with
+key k; if it succeeds, it will result in a member with key k being added to s.
+It will succeed if the inherent type of s allows the addition of a member with
+key k and there is a way to construct a filler value for the type descriptor
+that the inherent type of s requires for member k. The following table specifies
+when and how a filler value can be constructed for a type descriptor.
+</p>
+<table>
+<tr>
+<th>Type descriptor</th>
+<th>Filler value</th>
+<th>When available</th>
+</tr>
+<tr>
+<td><code>()</code></td>
+<td><code>()</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>boolean</code></td>
+<td><code>false</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>int</code></td>
+<td><code

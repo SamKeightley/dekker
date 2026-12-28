@@ -1,0 +1,450 @@
+URL: https://rescript-lang.org/llms/manual/language-overview/llm.txt
+STATUS: 200
+CTYPE: text/plain; charset=utf-8
+LEN: 276239
+
+# ReScript Language Overview
+
+Focused documentation for ReScript syntax, data types, control flow, modules, and core language features.
+
+# Language Overview
+
+A concise reference of ReScript's syntax and core language features.
+
+If you already know JavaScript and want a quick syntax guide first, see [ReScript for JavaScript Developers](./rescript-for-javascript-developers.mdx).
+
+## Semicolons
+
+ReScript does not require semicolons. Line breaks are sufficient to separate statements.
+
+## Comments
+
+| Syntax | Purpose |
+| -------------------------------- | ---------------------- |
+| `// Line comment` | Single-line comment |
+| `/* Block comment */` | Multi-line comment |
+| `/** Doc comment */` | Documentation comment |
+| `/*** Standalone doc comment */` | Standalone doc comment |
+
+## Variables
+
+| Syntax | Description |
+| ------------------------------------- | ----------------------- |
+| `let x = 5` | Immutable binding |
+| `let x = ref(5); x := x.contents + 1` | Mutable value via `ref` |
+
+## Strings
+
+| Syntax | Description |
+| ------------------------- | -------------------- |
+| `"Hello world!"` | String literal |
+| `"hello " ++ "world"` | String concatenation |
+| `` `hello ${message}` `` | String interpolation |
+| `` sql`select ${col};` `` | Tagged template |
+
+Strings must use double quotes (`"`).
+
+## Booleans
+
+| Syntax | Description |
+| -------------------- | ------------------------------ |
+| `true`, `false` | Boolean literals |
+| `!` | Logical NOT |
+| `\|\|`, `&&` | Logical OR, AND |
+| `<=`, `>=`, `<`, `>` | Comparison operators |
+| `===`, `!==` | Referential (shallow) equality |
+| `==`, `!=` | Structural (deep) equality |
+
+There is no equality with implicit type casting.
+
+## Numbers
+
+| Syntax | Description |
+| ------------ | ---------------------------------- |
+| `3` | Integer literal |
+| `3.1415` | Float literal |
+| `3 + 4` | Addition (works for int and float) |
+| `2 / 3 * 4` | Division and multiplication |
+| `2.0 ** 3.0` | Exponentiation |
+| `5 % 3` | Modulo |
+
+Arithmetic operators (`+`, `-`, `*`, `/`, `%`, `**`) work for both `int` and `float`.
+
+## Records
+
+Records are typed, immutable-by-default data structures with named fields.
+
+| Syntax | Description |
+| --------------------------------------- | -------------------- |
+| `type point = {x: int, mutable y: int}` | Type declaration |
+| `{x: 30, y: 20}` | Record creation |
+| `point.x` | Field access |
+| `point.y = 30` | Mutable field update |
+| `{...point, x: 30}` | Immutable update |
+
+## Arrays
+
+| Syntax | Description |
+| ----------------- | ---------------------- |
+| `[1, 2, 3]` | Array literal |
+| `myArray[1] = 10` | Mutable element update |
+
+Arrays are homogeneous. For mixed types, use tuples or [Untagged Variants](./variant.mdx#untagged-variants).
+
+## Tuples
+
+| Syntax | Description |
+| ------------------- | ------------------- |
+| `(1, "Bob", true)` | Tuple literal |
+| `let (a, b, c) = t` | Tuple destructuring |
+
+Tuples are fixed-length, heterogeneous, and immutable.
+
+## Null & Option
+
+ReScript has no `null` or `undefined`. The `option` type represents the possible absence of a value:
+
+| Syntax | Description |
+| ------------ | --------------- |
+| `None` | No value |
+| `Some("hi")` | A present value |
+
+## Functions
+
+| Syntax | Description |
+| ----------------------------- | -------------------- |
+| `arg => retVal` | Anonymous function |
+| `let named = (arg) => retVal` | Named function |
+| `add(4, add(5, 6))` | Function application |
+
+## Async / Await
+
+| Syntax | Description |
+| ---------------------------------- | ------------------------------ |
+| `async (arg) => {...}` | Async anonymous function |
+| `let named = async (arg) => {...}` | Async named function |
+| `await somePromise` | Await a promise |
+| `async (arg): string => {...}` | Typed async (return type only) |
+
+## Blocks
+
+The last expression in a `{}` block is implicitly returned, including in function bodies.
+
+<table>
+ <thead>
+ <tr>
+ <th>Example</th>
+ <th>Description</th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td>
+ ```
+ let myFun = (x, y) => {
+ let doubleX = x + x
+ let doubleY = y + y
+ doubleX + doubleY
+ }
+ ```
+ </td>
+ <td>Function body with implicit return</td>
+ </tr>
+ <tr>
+ <td>
+ ```
+ let result = {
+ let x = 23
+ let y = 34
+ x + y
+ }
+ ```
+ </td>
+ <td>Block expression bound to a variable</td>
+ </tr>
+ </tbody>
+</table>
+
+## If-Else
+
+| Syntax | Description |
+| ------------------- | ------------------------------------------------------------------------ |
+| `if a {b} else {c}` | Conditional expression |
+| `a ? b : c` | Ternary expression |
+| `switch` | Pattern matching — [see full docs](./pattern-matching-destructuring.mdx) |
+
+Conditionals are expressions: `let result = if a {"hello"} else {"bye"}`
+
+## Destructuring
+
+| Syntax | Description |
+| --------------------------- | ------------------------- |
+| `let {a, b} = data` | Record destructuring |
+| `let [a, b] = data` | Array destructuring \* |
+| `let {a: aa, b: bb} = data` | Destructuring with rename |
+
+\* The compiler warns if `data` might not be of length 2.
+
+## Loops
+
+| Syntax | Description |
+| ---------------------------- | --------------- |
+| `for i in 0 to 10 {...}` | Ascending loop |
+| `for i in 10 downto 0 {...}` | Descending loop |
+| `while true {...}` | While loop |
+
+## JSX
+
+| Syntax | Description |
+| ----------------------------------------- | ---------------------- |
+| `<Comp message="hi" onClick={handler} />` | Props |
+| `<Comp message />` | Argument punning |
+| `<input checked=true />` | Explicit boolean props |
+| `<Comp>...children</Comp>` | Children spread |
+
+## Exceptions
+
+| Syntax | Description |
+| --------------------------------------------- | --------------------- |
+| `throw(SomeException(...))` | Raise an exception |
+| `try a catch { \| SomeException(err) => ...}` | Catch an exception \* |
+
+\* There is no `finally` clause.
+
+## Compilation Output Reference
+
+A reference showing how common ReScript features compile to JavaScript.
+
+| Feature | ReScript | JavaScript Output |
+| ------------------------- | ------------------------------------ | ------------------------------------------ |
+| String | `"Hello"` | `"Hello"` |
+| String Interpolation | `` `Hello ${message}` `` | `"Hello " + message` |
+| Character (discouraged) | `'x'` | `120` (char code) |
+| Integer | `23`, `-23` | `23`, `-23` |
+| Float | `23.0`, `-23.0` | `23.0`, `-23.0` |
+| Addition | `23 + 1` | `23 + 1` |
+| Float Addition | `23.0 + 1.0` | `23.0 + 1.0` |
+| Division/Multiply | `2 / 23 * 1` | `2 / 23 * 1` |
+| Float Division/Multiply | `2.0 / 23.0 * 1.0` | `2.0 / 23.0 * 1.0` |
+| Float Exponentiation | `2.0 ** 3.0` | `2.0 ** 3.0` |
+| String Concatenation | `"Hello " ++ "World"` | `"Hello " + "World"` |
+| Comparison | `>`, `<`, `>=`, `<=` | `>`, `<`, `>=`, `<=` |
+| Boolean operation | `!`, `&&`, `\|\|` | `!`, `&&`, `\|\|` |
+| Shallow and deep Equality | `===`, `==` | `===`, `==` |
+| List (discouraged) | `list{1, 2, 3}` | `{hd: 1, tl: {hd: 2, tl: {hd: 3, tl: 0}}}` |
+| List Prepend | `list{a1, a2, ...oldList}` | `{hd: a1, tl: {hd: a2, tl: theRest}}` |
+| Array | `[1, 2, 3]` | `[1, 2, 3]` |
+| Record | `type t = {b: int}; let a = {b: 10}` | `var a = {b: 10}` |
+| Multiline Comment | `/* Comment here */` | Not in output |
+| Single line Comment | `// Comment here` | Not in output |
+
+_Note that this is a cleaned-up reference table; some examples' JavaScript output may differ slightly in practice._
+# Let Binding
+
+<div className="hidden">
+
+```res prelude
+@val external displayGreeting: bool = "displayGreeting"
+@val external calculate: int => int = "calculate"
+@val external calculateSomeMore: int => int = "calculateSomeMore"
+```
+
+</div>
+
+A "let binding", in other languages, might be called a "variable declaration". `let` _binds_ values to names. They can be seen and referenced by code that comes _after_ them.
+
+<CodeTab labels={["ReScript", "JS Output"]}>
+
+```res
+let greeting = "hello!"
+let score = 10
+let newScore = 10 + score
+```
+
+```js
+let newScore = 20;
+
+let greeting = "hello!";
+
+let score = 10;
+
+export { greeting, score, newScore };
+```
+
+</CodeTab>
+
+Because these bindings are pure and known up front, the JS output can inline the calculation and emit `20` directly for `newScore`.
+
+## Block Scope
+
+Bindings can be scoped through `{}`.
+
+<CodeTab labels={["ReScript", "JS Output"]}>
+
+```res
+let message = {
+ let part1 = "hello"
+ let part2 = "world"
+ part1 ++ " " ++ part2
+}
+// `part1` and `part2` not accessible here!
+```
+
+```js
+let message = "hello world";
+
+export { message };
+```
+
+</CodeTab>
+
+The whole block is pure too, so the generated JS can collapse it to the final string literal.
+
+The value of the last line of a scope is implicitly returned.
+
+### Design Decisions
+
+ReScript's `if`, `while` and functions all use the same block scoping mechanism. The code below works **not** because of some special "if scope"; but simply because it's the same scope syntax and feature you just saw:
+
+<CodeTab labels={["ReScript", "JS Output"]}>
+
+```res
+if displayGreeting {
+ let message = "Enjoying the docs so far?"
+ Console.log(message)
+}
+// `message` not accessible here!
+```
+
+```js
+if (displayGreeting) {
+ console.log("Enjoying the docs so far?");
+}
+```
+
+</CodeTab>
+
+## Bindings Are Immutable
+
+Let bindings are "immutable", aka "cannot change". This helps our type system deduce and optimize much more than other languages (and in turn, help you more).
+
+## Binding Shadowing
+
+The above restriction might sound unpractical at first. How would you change a value then? Usually, 2 ways:
+
+The first is to realize that many times, what you want isn't to mutate a variable's value. For example, this JavaScript pattern:
+
+```js
+var result = 0;
+result = calculate(result);
+result = calculateSomeMore(result);
+```
+
+...is really just to comment on intermediate steps. You didn't need to mutate `result` at all! You could have just written this JS:
+
+```js
+var result1 = 0;
+var result2 = calculate(result1);
+var result3 = calculateSomeMore(result2);
+```
+
+In ReScript, this obviously works too:
+
+<CodeTab labels={["ReScript", "JS Output"]}>
+
+```res
+let result1 = 0
+let result2 = calculate(result1)
+let result3 = calculateSomeMore(result2)
+```
+
+```js
+let result2 = calculate(0);
+
+let result3 = calculateSomeMore(result2);
+
+let result1 = 0;
+
+export { result1, result2, result3 };
+```
+
+</CodeTab>
+
+Additionally, reusing the same let binding name overshadows the previous bindings with the same name. So you can write this too:
+
+<CodeTab labels={["ReScript", "JS Output"]}>
+
+```res
+let result = 0
+let result = calculate(result)
+let result = calculateSomeMore(result)
+```
+
+```js
+let result = calculate(0);
+
+let result$1 = calculateSomeMore(result);
+
+export { result$1 as result };
+```
+
+</CodeTab>
+
+(Though for the sake of clarity, we don't recommend this).
+
+As a matter of fact, even this is valid code:
+
+<CodeTab labels={["ReScript", "JS Output"]}>
+
+```res
+let result = "hello"
+Console.log(result) // prints "hello"
+let result = 1
+Console.log(result) // prints 1
+```
+
+```js
+console.log("hello");
+
+console.log(1);
+
+let result = 1;
+
+export { result };
+```
+
+</CodeTab>
+
+The binding you refer to is whatever's the closest upward. No mutation here!
+If you need _real_ mutation, e.g. passing a value around, have it modified by many pieces of code, we provide a slightly heavier [mutation feature](./mutation.mdx).
+
+## Private let bindings
+
+Private let bindings are introduced in the release [7.2](../../blog/archived/bucklescript-release-7-2.mdx).
+
+In the module system, everything is public by default,
+the only way to hide some values is by providing a separate signature to
+list public fields and their types:
+
+```res
+module A: {
+ let b: int
+} = {
+ let a = 3
+ let b = 4
+}
+```
+
+`%%private` gives you an option to mark private fields directly
+
+```res
+module A = {
+ %%private(let a = 3)
+ let b = 4
+}
+```
+
+`%%private` also applies to file level modules, so in some cases,
+users do not need to provide a separate interface file just to hide some particular values.
+
+Note interface files are still recommended as a general best practice since they give yo

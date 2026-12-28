@@ -1,0 +1,32 @@
+@profile(systems)
+module telemetry.ingest exports [Net, Store, Clock, ingest_batch]
+
+effect Net {
+    fn recv_bounded(max_bytes : usize, timeout : i64[ms]) -> Slice[u8] ! NetErr
+}
+
+effect Store {
+    fn append_batch(key : Str, payload : val Slice[u8]) -> u64 ! StoreErr
+}
+
+effect Clock {
+    @tail
+    fn now_mono() -> i64[ms]
+}
+
+// Capability-sandboxed concurrent pipeline: Carry-Flag '! AppErr', zero function coloring
+fn ingest_batch(primary_key : Str, backup_key : Str, deadline : i64[ms]) -> u64 ! AppErr using [Net, Store, Clock]
+    require deadline > 0[ms]
+{
+    let budget := deadline - Clock.now_mono()
+    must budget > 0[ms] else fail Expired
+
+    arena scratch {
+        let frame := Net.recv_bounded(@max_bytes 65_536, @timeout budget) ?> validate_checksum(@region scratch)
+        par {
+            branch seq_a := Store.append_batch(@key primary_key, @payload val frame)
+            branch seq_b := Store.append_batch(@key backup_key, @payload val frame)
+            return seq_a? + seq_b?
+        }
+    }
+}

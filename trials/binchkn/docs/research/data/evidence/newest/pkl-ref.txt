@@ -1,0 +1,3214 @@
+URL: https://pkl-lang.org/main/current/language-reference/index.html
+STATUS: 200
+LEN: 604957
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Language Reference :: Pkl Docs</title>
+    <link rel="canonical" href="https://pkl-lang.org/main/current/language-reference/index.html">
+    <link rel="prev" href="../language.html">
+    <link rel="next" href="../standard-library.html">
+    <meta name="generator" content="Antora 3.2.0">
+    <link rel="stylesheet" href="../../../_/css/site.css">
+<link rel="stylesheet" href="../../../_/css/theme-vars.css">
+<link rel="stylesheet" href="../../../_/css/theme-switch.css">
+<link rel="stylesheet" href="../../../_/css/site-extra.css">
+<link rel="stylesheet" href="../../../_/css/search.css">
+<link rel="stylesheet" href="../../../_/css/syntax-highlights.css">
+<link rel="stylesheet" href="../../../_/css/vendor/tabs.css">
+<link rel="icon" type="image/svg+xml" href="../../../_/img/favicon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="../../../_/img/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="../../../_/img/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="../../../_/img/favicon-16x16.png">
+<script src="../../../_/js/theme-switcher.js"></script>
+  </head>
+  <body class="article">
+<header class="header">
+  <nav class="navbar">
+    <div class="navbar-brand">
+      <div class="navbar-item">
+        <a href="../../../index.html"><img src="../../../_/img/favicon.svg" alt="Pkl" height="35" width="35"/></a>
+        <a href="../../../index.html">Pkl</a>
+        <span class="separator">//</span>
+        <a href="../../../main/current/index.html">Docs</a>
+      </div>
+      <button class="navbar-burger" aria-controls="topbar-nav" aria-expanded="false" aria-label="Toggle main menu">
+          <span></span>
+          <span></span>
+          <span></span>
+      </button>
+    </div>
+    <div id="topbar-nav" class="navbar-menu">
+      <div class="navbar-item search hide-for-print">
+        <div id="search-field" class="field">
+          <input id="search-input" type="text" placeholder="Enter Search Term">
+        </div>
+      </div>
+      <div class="navbar-end">
+        <div class="navbar-item has-dropdown is-hoverable">
+          <a href="../../../main/current/index.html" class="navbar-link">Language</a>
+          <div class="navbar-dropdown">
+            <a class="navbar-item" href="../../../main/current/introduction/index.html">Introduction</a>
+            <a class="navbar-item" href="../../../main/current/language-reference/index.html">Reference</a>
+            <a class="navbar-item" href="../../../main/current/pkl-cli/index.html">CLI</a>
+          </div>
+        </div>
+        <div class="navbar-item has-dropdown is-hoverable">
+          <a href="../../../main/current/language-bindings.html" class="navbar-link">Bindings</a>
+          <div class="navbar-dropdown">
+            <a class="navbar-item" href="../../../main/current/java-binding/index.html">Java</a>
+            <a class="navbar-item" href="../../../main/current/kotlin-binding/index.html">Kotlin</a>
+            <a class="navbar-item" href="../../../swift/current/index.html">Swift</a>
+            <a class="navbar-item" href="../../../go/current/index.html">Go</a>
+          </div>
+        </div>
+        <div class="navbar-item has-dropdown is-hoverable">
+          <a href="../../../main/current/integrations.html" class="navbar-link">Frameworks</a>
+          <div class="navbar-dropdown">
+            <a class="navbar-item" href="../../../spring/current/index.html">Spring (Boot)</a>
+          </div>
+        </div>
+        <div class="navbar-item has-dropdown is-hoverable">
+          <a href="../../../main/current/tools.html" class="navbar-link">Editors</a>
+          <div class="navbar-dropdown">
+            <a class="navbar-item" href="../../../intellij/current/index.html">IntelliJ</a>
+            <a class="navbar-item" href="../../../neovim/current/index.html">Neovim</a>
+            <a class="navbar-item" href="../../../vscode/current/index.html">VS Code</a>
+            <a class="navbar-item" href="../../../lsp/current/index.html">Pkl Language Server</a>
+          </div>
+        </div>
+        <div class="navbar-item has-dropdown is-hoverable">
+          <a href="../../../main/current/resources.html" class="navbar-link">Resources</a>
+          <div class="navbar-dropdown">
+            <a class="navbar-item" href="https://github.com/apple/pkl">GitHub</a>
+            <a class="navbar-item" href="../../../package-docs/pkl/current/index.html">Standard Library</a>
+            <a class="navbar-item" href="../../../package-docs/">Package Docs</a>
+            <a class="navbar-item" href="../../../main/current/style-guide/index.html">Style Guide</a>
+            <a class="navbar-item" href="../../../main/current/release-notes/index.html">Release Notes</a>
+            <a class="navbar-item" href="../../../security.html">Security</a>
+          </div>
+        </div>
+        <div class="navbar-item has-dropdown is-hoverable">
+          <a href="../../../community.html" class="navbar-link">Community</a>
+          <div class="navbar-dropdown is-right">
+            <a class="navbar-item" href="https://github.com/apple/pkl/discussions" target="_blank">GitHub Discussions</a>
+            <a class="navbar-item" href="../../../blog/index.html">Blog</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </nav>
+</header>
+<div class="body">
+<div class="nav-container" data-component="main" data-version="0.33.2">
+  <aside class="nav">
+    <div class="panels">
+<div class="nav-panel-menu is-active" data-panel="menu">
+  <nav class="nav-menu">
+    <button class="nav-menu-toggle" aria-label="Toggle expand/collapse all" style="display: none"></button>
+    <h3 class="title"><a href="../index.html">Main Project</a></h3>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="0">
+<ul class="nav-list">
+  <li class="nav-item" data-depth="1">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../introduction/index.html">Introduction</a>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../introduction/use-cases.html">Use Cases</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../introduction/concepts.html">Concepts</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../introduction/comparison.html">Comparison</a>
+  </li>
+</ul>
+  </li>
+  <li class="nav-item" data-depth="1">
+    <a class="nav-link" href="../pkl-cli/index.html#installation">Installation</a>
+  </li>
+  <li class="nav-item" data-depth="1">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../language-tutorial/index.html">Tutorial</a>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../language-tutorial/01_basic_config.html">Basic Configuration</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../language-tutorial/02_filling_out_a_template.html">Filling out a Template</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../language-tutorial/03_writing_a_template.html">Writing a Template</a>
+  </li>
+</ul>
+  </li>
+  <li class="nav-item" data-depth="1">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../language.html">Language</a>
+<ul class="nav-list">
+  <li class="nav-item is-current-page" data-depth="2">
+    <a class="nav-link" href="index.html">Language Reference</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../standard-library.html">Standard Library</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../language-bindings.html">Language Bindings</a>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="3">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../java-binding/index.html">Java</a>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="4">
+    <a class="nav-link" href="../java-binding/codegen.html">Code Generator</a>
+  </li>
+  <li class="nav-item" data-depth="4">
+    <a class="nav-link" href="../pkl-core/index.html">pkl-core Library</a>
+  </li>
+  <li class="nav-item" data-depth="4">
+    <a class="nav-link" href="../java-binding/pkl-config-java.html">pkl-config-java Library</a>
+  </li>
+</ul>
+  </li>
+  <li class="nav-item" data-depth="3">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../kotlin-binding/index.html">Kotlin</a>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="4">
+    <a class="nav-link" href="../kotlin-binding/codegen.html">Code Generator</a>
+  </li>
+  <li class="nav-item" data-depth="4">
+    <a class="nav-link" href="../kotlin-binding/pkl-config-kotlin.html">pkl-config-kotlin Library</a>
+  </li>
+</ul>
+  </li>
+  <li class="nav-item" data-depth="3">
+    <a class="nav-link" href="../../../swift/current/index.html">Swift</a>
+  </li>
+  <li class="nav-item" data-depth="3">
+    <a class="nav-link" href="../../../go/current/index.html">Go</a>
+  </li>
+  <li class="nav-item" data-depth="3">
+    <a class="nav-link" href="../libpkl/index.html">libpkl</a>
+  </li>
+  <li class="nav-item" data-depth="3">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../bindings-specification/index.html">Specification</a>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="4">
+    <a class="nav-link" href="../bindings-specification/message-passing-api.html">Message Passing API</a>
+  </li>
+  <li class="nav-item" data-depth="4">
+    <a class="nav-link" href="../bindings-specification/binary-encoding.html">Pkl Binary Encoding</a>
+  </li>
+</ul>
+  </li>
+</ul>
+  </li>
+</ul>
+  </li>
+  <li class="nav-item" data-depth="1">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../tools.html">Tools</a>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../pkl-cli/index.html">CLI</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../pkl-doc/index.html">Pkldoc</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../pkl-gradle/index.html">Gradle Plugin</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <button class="nav-item-toggle"></button>
+    <span class="nav-text">Editor support</span>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="3">
+    <a class="nav-link" href="../../../intellij/current/index.html">IntelliJ</a>
+  </li>
+  <li class="nav-item" data-depth="3">
+    <a class="nav-link" href="../../../vscode/current/index.html">VSCode</a>
+  </li>
+  <li class="nav-item" data-depth="3">
+    <a class="nav-link" href="../../../neovim/current/index.html">Neovim</a>
+  </li>
+</ul>
+  </li>
+</ul>
+  </li>
+  <li class="nav-item" data-depth="1">
+    <a class="nav-link" href="../examples.html">Examples</a>
+  </li>
+  <li class="nav-item" data-depth="1">
+    <a class="nav-link" href="../evolution-and-roadmap.html">Evolution and Roadmap</a>
+  </li>
+  <li class="nav-item" data-depth="1">
+    <button class="nav-item-toggle"></button>
+    <a class="nav-link" href="../release-notes/index.html">Release Notes</a>
+<ul class="nav-list">
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.33.html">0.33 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.32.html">0.32 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.31.html">0.31 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.30.html">0.30 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.29.html">0.29 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.28.html">0.28 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.27.html">0.27 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.26.html">0.26 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/0.25.html">0.25 Release Notes</a>
+  </li>
+  <li class="nav-item" data-depth="2">
+    <a class="nav-link" href="../release-notes/changelog.html">Changelog</a>
+  </li>
+</ul>
+  </li>
+</ul>
+  </li>
+</ul>
+  </nav>
+</div>
+<div class="nav-panel-explore" data-panel="explore">
+  <div class="context">
+    <span class="title">Main Project</span>
+    <span class="version">0.33</span>
+  </div>
+  <ul class="components">
+    <li class="component">
+      <div class="title"><a href="../../../intellij/current/index.html">IntelliJ Plugin</a></div>
+      <ul class="versions">
+        <li class="version is-latest">
+          <a href="../../../intellij/current/index.html">0.39</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.38/index.html">0.38</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.37/index.html">0.37</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.36/index.html">0.36</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.35/index.html">0.35</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.34/index.html">0.34</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.33/index.html">0.33</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.32/index.html">0.32</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.31/index.html">0.31</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.30/index.html">0.30</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.29/index.html">0.29</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.28/index.html">0.28</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.27/index.html">0.27</a>
+        </li>
+        <li class="version">
+          <a href="../../../intellij/0.26/index.html">0.26</a>
+        </li>
+      </ul>
+    </li>
+    <li class="component is-current">
+      <div class="title"><a href="../index.html">Main Project</a></div>
+      <ul class="versions">
+        <li class="version">
+          <a href="../../latest/index.html">0.34.0-dev</a>
+        </li>
+        <li class="version is-current is-latest">
+          <a href="../index.html">0.33</a>
+        </li>
+        <li class="version">
+          <a href="../../0.32/index.html">0.32</a>
+        </li>
+        <li class="version">
+          <a href="../../0.31/index.html">0.31</a>
+        </li>
+        <li class="version">
+          <a href="../../0.30/index.html">0.30</a>
+        </li>
+        <li class="version">
+          <a href="../../0.29/index.html">0.29</a>
+        </li>
+        <li class="version">
+          <a href="../../0.28/index.html">0.28</a>
+        </li>
+        <li class="version">
+          <a href="../../0.27/index.html">0.27</a>
+        </li>
+        <li class="version">
+          <a href="../../0.26/index.html">0.26</a>
+        </li>
+        <li class="version">
+          <a href="../../0.25/index.html">0.25</a>
+        </li>
+      </ul>
+    </li>
+    <li class="component">
+      <div class="title"><a href="../../../neovim/current/index.html">Neovim Plugin</a></div>
+      <ul class="versions">
+        <li class="version is-latest">
+          <a href="../../../neovim/current/index.html">0.6</a>
+        </li>
+      </ul>
+    </li>
+    <li class="component">
+      <div class="title"><a href="../../../blog/index.html">Pkl Blog</a></div>
+    </li>
+    <li class="component">
+      <div class="title"><a href="../../../go/current/index.html">Pkl Go Bindings</a></div>
+      <ul class="versions">
+        <li class="version is-latest">
+          <a href="../../../go/current/index.html">0.15</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.14/index.html">0.14</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.13/index.html">0.13</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.12/index.html">0.12</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.11/index.html">0.11</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.10/index.html">0.10</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.9/index.html">0.9</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.8/index.html">0.8</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.7/index.html">0.7</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.6/index.html">0.6</a>
+        </li>
+        <li class="version">
+          <a href="../../../go/0.5/index.html">0.5</a>
+        </li>
+      </ul>
+    </li>
+    <li class="component">
+      <div class="title"><a href="../../../lsp/current/index.html">Pkl Language Server</a></div>
+      <ul class="versions">
+        <li class="version is-latest">
+          <a href="../../../lsp/current/index.html">0.10</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.9/index.html">0.9</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.8/index.html">0.8</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.7/index.html">0.7</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.6/index.html">0.6</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.5/index.html">0.5</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.4/index.html">0.4</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.3/index.html">0.3</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.2/index.html">0.2</a>
+        </li>
+        <li class="version">
+          <a href="../../../lsp/0.1/index.html">0.1</a>
+        </li>
+      </ul>
+    </li>
+    <li class="component">
+      <div class="title"><a href="../../../swift/current/index.html">Pkl Swift Bindings</a></div>
+      <ul class="versions">
+        <li class="version is-latest">
+          <a href="../../../swift/current/index.html">0.11</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.10/index.html">0.10</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.9/index.html">0.9</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.8/index.html">0.8</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.7/index.html">0.7</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.6/index.html">0.6</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.5/index.html">0.5</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.4/index.html">0.4</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.3/index.html">0.3</a>
+        </li>
+        <li class="version">
+          <a href="../../../swift/0.2/index.html">0.2</a>
+        </li>
+      </ul>
+    </li>
+    <li class="component">
+      <div class="title"><a href="../../../index.html">ROOT</a></div>
+    </li>
+    <li class="component">
+      <div class="title"><a href="../../../spring/current/index.html">Spring Boot Integration</a></div>
+      <ul class="versions">
+        <li class="version is-latest">
+          <a href="../../../spring/current/index.html">0.18</a>
+        </li>
+        <li class="version">
+          <a href="../../../spring/0.17/index.html">0.17</a>
+        </li>
+        <li class="version">
+          <a href="../../../spring/0.16/index.html">0.16</a>
+        </li>
+        <li class="version">
+          <a href="../../../spring/0.15/index.html">0.15</a>
+        </li>
+      </ul>
+    </li>
+    <li class="component">
+      <div class="title"><a href="../../../vscode/current/index.html">VS Code Extension</a></div>
+      <ul class="versions">
+        <li class="version is-latest">
+          <a href="../../../vscode/current/index.html">0.25</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.24/index.html">0.24</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.23/index.html">0.23</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.22/index.html">0.22</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.21/index.html">0.21</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.20/index.html">0.20</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.19/index.html">0.19</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.18/index.html">0.18</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.17/index.html">0.17</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.16/index.html">0.16</a>
+        </li>
+        <li class="version">
+          <a href="../../../vscode/0.11/index.html">0.11</a>
+        </li>
+      </ul>
+    </li>
+  </ul>
+</div>
+    </div>
+  </aside>
+</div>
+<main class="article">
+<div class="toolbar" role="navigation">
+<button class="nav-toggle"></button>
+  <a href="../../../index.html" class="home-link"></a>
+<nav class="breadcrumbs" aria-label="breadcrumbs">
+  <ul>
+    <li><a href="../index.html">Main Project</a></li>
+    <li><a href="../language.html">Language</a></li>
+    <li><a href="index.html">Language Reference</a></li>
+  </ul>
+</nav>
+<div class="page-versions">
+  <button class="version-menu-toggle" title="Show other versions of page">0.33</button>
+  <div class="version-menu">
+    <a class="version" href="../../latest/language-reference/index.html">0.34.0-dev</a>
+    <a class="version is-current" href="index.html">0.33</a>
+    <a class="version" href="../../0.32/language-reference/index.html">0.32</a>
+    <a class="version" href="../../0.31/language-reference/index.html">0.31</a>
+    <a class="version" href="../../0.30/language-reference/index.html">0.30</a>
+    <a class="version" href="../../0.29/language-reference/index.html">0.29</a>
+    <a class="version" href="../../0.28/language-reference/index.html">0.28</a>
+    <a class="version" href="../../0.27/language-reference/index.html">0.27</a>
+    <a class="version" href="../../0.26/language-reference/index.html">0.26</a>
+    <a class="version" href="../../0.25/language-reference/index.html">0.25</a>
+  </div>
+</div>
+<div class="edit-this-page"><a href="https://github.com/apple/pkl/edit/release/0.33/docs/modules/language-reference/pages/index.adoc">Edit this Page</a></div>
+</div>
+  <div class="content">
+<aside class="toc sidebar" data-title="Page Contents" data-levels="2">
+  <div class="toc-menu"></div>
+</aside>
+<article class="doc">
+<h1 class="page">Language Reference</h1>
+<div id="preamble">
+<div class="sectionbody">
+<div class="paragraph">
+<p>The language reference provides a comprehensive description of every Pkl language feature.</p>
+</div>
+<div class="paragraph">
+<p><a href="#comments">Comments</a><br>
+<a href="#numbers">Numbers</a><br>
+<a href="#booleans">Booleans</a><br>
+<a href="#strings">Strings</a><br>
+<a href="#durations">Durations</a><br>
+<a href="#data-sizes">Data Sizes</a><br>
+<a href="#objects">Objects</a><br>
+<a href="#listings">Listings</a><br>
+<a href="#mappings">Mappings</a><br>
+<a href="#classes">Classes</a><br>
+<a href="#methods">Methods</a><br>
+<a href="#modules">Modules</a><br>
+<a href="#null-values">Null Values</a><br>
+<a href="#if-expressions">If Expressions</a><br>
+<a href="#resources">Resources</a><br>
+<a href="#errors">Errors</a><br>
+<a href="#debugging">Debugging</a><br>
+<a href="#advanced-topics">Advanced Topics</a></p>
+</div>
+<div class="paragraph">
+<p>For a hands-on introduction, see <a href="../language-tutorial/index.html" class="xref page">Tutorial</a>.
+For ready-to-go examples with full source code, see <a href="../examples.html" class="xref page">Examples</a>.
+For API documentation, see <a href="../standard-library.html" class="xref page">Standard Library</a>.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="comments"><a class="anchor" href="#comments"></a><a class="link" href="#comments">Comments</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Pkl has three forms of comments:</p>
+</div>
+<div class="dlist">
+<dl>
+<dt class="hdlist1">Line comment</dt>
+<dd>
+<p>A code comment that starts with a double-slash (<code>//</code>) and runs until the end of the line.</p>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-comment">// Single-line comment</span></code></pre>
+</div>
+</div>
+</dd>
+<dt class="hdlist1">Block comment</dt>
+<dd>
+<p>A nestable multiline comment, which is typically used to comment out code.
+Starts with <code>/*</code> and ends with <code>*/</code>.</p>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-comment">/*</span>
+<span class="hljs-comment">  Multiline</span>
+<span class="hljs-comment">  comment</span>
+<span class="hljs-comment">*/</span></code></pre>
+</div>
+</div>
+</dd>
+<dt class="hdlist1">Doc comment</dt>
+<dd>
+<p>A user-facing comment attached to a program member.
+It starts with a triple-slash (<code>///</code>) and runs until the end of the line.
+Doc comments on consecutive lines are merged.</p>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-comment">/// A *bird* superstar.</span>
+<span class="hljs-comment">/// Unfortunately, extinct.</span>
+<span class="hljs-property">dodo</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Bird</span></code></pre>
+</div>
+</div>
+</dd>
+</dl>
+</div>
+<div class="paragraph">
+<p>Doc comments are processed by <a href="../pkl-doc/index.html" class="xref page">Pkldoc</a>, Pkl&#8217;s documentation generator.
+For details on their syntax, see <a href="#doc-comments">Doc Comments</a>.</p>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="numbers"><a class="anchor" href="#numbers"></a><a class="link" href="#numbers">Numbers</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Pkl has two numeric types, <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Int">Int</a> and <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Float">Float</a>.
+Their common supertype is <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Number">Number</a>.</p>
+</div>
+<div class="sect2">
+<h3 id="integers"><a class="anchor" href="#integers"></a><a class="link" href="#integers">Integers</a></h3>
+<div class="paragraph">
+<p>A value of type <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Int">Int</a> is a 64-bit signed integer.</p>
+</div>
+<div class="paragraph">
+<p>Integer literals can be written in decimal, hexadecimal, binary, or octal notation:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">num1</span> <span class="hljs-operator">=</span> <span class="hljs-number">123</span>
+<span class="hljs-property">num2</span> <span class="hljs-operator">=</span> <span class="hljs-number">0x012AFF</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">num3</span> <span class="hljs-operator">=</span> <span class="hljs-number">0b00010111</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-property">num4</span> <span class="hljs-operator">=</span> <span class="hljs-number">0o755</span> <i class="conum" data-value="3"></i><b>(3)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>decimal: 76543</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>decimal: 23</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>decimal: 493</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Integers can optionally include an underscore as a separator to improve readability.
+An underscore does not affect the integer&#8217;s value.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">num1</span> <span class="hljs-operator">=</span> <span class="hljs-number">1_000_000</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">num2</span> <span class="hljs-operator">=</span> <span class="hljs-number">0x0134_64DE</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-property">num3</span> <span class="hljs-operator">=</span> <span class="hljs-number">0b0001_0111</span> <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-property">num4</span> <span class="hljs-operator">=</span> <span class="hljs-number">0o0134_6475</span> <i class="conum" data-value="4"></i><b>(4)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Equivalent to <code>1000000</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Equivalent to <code>0x013464DE</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Equivalent to <code>0b00010111</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Equivalent to <code>0o01346475</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Negative integer literals start with a minus sign, as in <code>-123</code>.</p>
+</div>
+<div class="paragraph">
+<p>Integers support the standard comparison operators:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">comparison1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">==</span> <span class="hljs-number">2</span>
+<span class="hljs-property">comparison2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">&lt;</span> <span class="hljs-number">2</span>
+<span class="hljs-property">comparison3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">&gt;</span> <span class="hljs-number">2</span>
+<span class="hljs-property">comparison4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">&lt;=</span> <span class="hljs-number">2</span>
+<span class="hljs-property">comparison5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">&gt;=</span> <span class="hljs-number">2</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Integers support the following arithmetic operators:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">num1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">+</span> <span class="hljs-number">2</span>   <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">num2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">-</span> <span class="hljs-number">2</span>   <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-property">num3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">*</span> <span class="hljs-number">2</span>   <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-property">num4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">/</span> <span class="hljs-number">2</span>   <i class="conum" data-value="4"></i><b>(4)</b>
+<span class="hljs-property">num5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">~/</span> <span class="hljs-number">2</span>  <i class="conum" data-value="5"></i><b>(5)</b>
+<span class="hljs-property">num6</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">%</span> <span class="hljs-number">2</span>   <i class="conum" data-value="6"></i><b>(6)</b>
+<span class="hljs-property">num7</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span> <span class="hljs-operator">**</span> <span class="hljs-number">2</span>  <i class="conum" data-value="7"></i><b>(7)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>addition (result: <code>7</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>subtraction (result: <code>3</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>multiplication (result: <code>10</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>division (result: <code>2.5</code>, always <code>Float</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="5"></i><b>5</b></td>
+<td>integer division (result: <code>2</code>, always <code>Int</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="6"></i><b>6</b></td>
+<td>remainder (result: <code>1</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="7"></i><b>7</b></td>
+<td>exponentiation (result: <code>25</code>)</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Arithmetic overflows are caught and result in an error.</p>
+</div>
+<div class="paragraph">
+<p>To restrict an integer&#8217;s range, use one of the predefined <a href="#predefined-type-aliases">type aliases</a>
+or an <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Number#isBetween">isBetween</a> <a href="#type-constraints">type constraint</a>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">clientPort</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">UInt16</span>
+<span class="hljs-property">serverPort</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span><span class="hljs-punctuation">(</span><span class="hljs-title function_ invoke__">isBetween</span><span class="hljs-punctuation">(</span><span class="hljs-number">0</span><span class="hljs-punctuation">,</span> <span class="hljs-number">1023</span><span class="hljs-punctuation">)</span><span class="hljs-punctuation">)</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="floats"><a class="anchor" href="#floats"></a><a class="link" href="#floats">Floats</a></h3>
+<div class="paragraph">
+<p>A value of type <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Float">Float</a> is a 64-bit <a href="https://en.wikipedia.org/wiki/Double-precision_floating-point_format">double-precision</a> floating point number.</p>
+</div>
+<div class="paragraph">
+<p>Float literals use decimal notation.
+They consist of an integer part, decimal point, fractional part, and exponent part.
+The integer and exponent parts are optional.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">num1</span> <span class="hljs-operator">=</span> <span class="hljs-number">.23</span>
+<span class="hljs-property">num2</span> <span class="hljs-operator">=</span> <span class="hljs-number">1.23</span>
+<span class="hljs-property">num3</span> <span class="hljs-operator">=</span> <span class="hljs-number">1.23e2</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">num4</span> <span class="hljs-operator">=</span> <span class="hljs-number">1.23e-2</span> <i class="conum" data-value="2"></i><b>(2)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: 1.23 * 10<sup>2</sup></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>result: 1.23 * 10<sup>-2</sup></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Negative float literals start with a minus sign, as in <code>-1.23</code>.</p>
+</div>
+<div class="paragraph">
+<p>The special float values <em>not a number</em>, <em>positive infinity</em>, and <em>negative infinity</em> are written as:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">notANumber</span> <span class="hljs-operator">=</span> <span class="hljs-title class_">NaN</span>
+<span class="hljs-property">positiveInfinity</span> <span class="hljs-operator">=</span> <span class="hljs-title class_">Infinity</span>
+<span class="hljs-property">negativeInfinity</span> <span class="hljs-operator">=</span> <span class="hljs-operator">-</span><span class="hljs-title class_">Infinity</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/#NaN">NaN</a> and <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/#Infinity">Infinity</a> properties are defined in the standard library.</p>
+</div>
+<div class="paragraph">
+<p>Floats support the same comparison and arithmetic operators as integers.
+Float literals with a fractional part of zero can be safely replaced with integer literals.
+For example, it is safe to write <code>1.3 * 42</code> instead of <code>1.3 * 42.0</code>.</p>
+</div>
+<div class="paragraph">
+<p>Floats can also include the same underscore separator as integers.
+For example, <code>1_000.4_400</code> is a float whose value is equivalent to <code>1000.4400</code>.</p>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+As integers are more convenient to use than floats with a fractional part of zero, we recommend requiring <code>x: Number</code> instead of <code>x: Float</code> in type annotations.
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>To restrict a float to a finite value, use the <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Number#isFinite">isFinite</a> <a href="#type-constraints">type constraint</a>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">x</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Float</span><span class="hljs-punctuation">(</span>isFinite<span class="hljs-punctuation">)</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>To restrict a float&#8217;s range, use the <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Number#isBetween">isBetween</a> type constraint:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">x</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Float</span><span class="hljs-punctuation">(</span><span class="hljs-title function_ invoke__">isBetween</span><span class="hljs-punctuation">(</span><span class="hljs-number">0</span><span class="hljs-punctuation">,</span> <span class="hljs-number">10e6</span><span class="hljs-punctuation">)</span><span class="hljs-punctuation">)</span></code></pre>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="booleans"><a class="anchor" href="#booleans"></a><a class="link" href="#booleans">Booleans</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A value of type <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Boolean">Boolean</a> is either <code>true</code> or <code>false</code>.</p>
+</div>
+<div class="paragraph">
+<p>Apart from the standard logical operators, <code>Boolean</code> has
+<a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Boolean#xor()">xor</a> and <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Boolean#implies()">implies</a> methods.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">res1</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span> <span class="hljs-operator">&amp;&amp;</span> <span class="hljs-literal">false</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">res2</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span> <span class="hljs-operator">||</span> <span class="hljs-literal">false</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-property">res3</span> <span class="hljs-operator">=</span> <span class="hljs-operator">!</span><span class="hljs-literal">false</span> <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-property">res4</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span><span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">xor</span><span class="hljs-punctuation">(</span><span class="hljs-literal">false</span><span class="hljs-punctuation">)</span> <i class="conum" data-value="4"></i><b>(4)</b>
+<span class="hljs-property">res5</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span><span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">implies</span><span class="hljs-punctuation">(</span><span class="hljs-literal">false</span><span class="hljs-punctuation">)</span> <i class="conum" data-value="5"></i><b>(5)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>logical conjunction (result: <code>false</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>logical disjunction (result: <code>true</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>logical negation (result: <code>true</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>exclusive disjunction (result: <code>true</code>)</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="5"></i><b>5</b></td>
+<td>logical implication (result: <code>false</code>)</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="strings"><a class="anchor" href="#strings"></a><a class="link" href="#strings">Strings</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A value of type <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/String">String</a> is a sequence of Unicode code points.</p>
+</div>
+<div class="paragraph">
+<p>String literals are enclosed in double quotes:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl expression hljs" data-lang="pkl expression"><span class="hljs-string">&quot;Hello, World!&quot;</span></code></pre>
+</div>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+Except for a few minor differences <sup class="footnote">[<a id="_footnoteref_1" class="footnote" href="#_footnotedef_1" title="View footnote.">1</a>]</sup>, String literals have the same syntax and semantics as in Swift 5. Learn one of them, know both of them!
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Inside a string literal, the following character escape sequences have special meaning:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>\t</code> - tab</p>
+</li>
+<li>
+<p><code>\n</code> - line feed</p>
+</li>
+<li>
+<p><code>\r</code> - carriage return</p>
+</li>
+<li>
+<p><code>\"</code> - verbatim quote</p>
+</li>
+<li>
+<p><code>\\</code> - verbatim backslash</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Unicode escape sequences have the form <code>\u{&lt;codePoint&gt;}</code>, where <code>&lt;codePoint&gt;</code> is a hexadecimal number between 0 and 10FFFF:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl expression hljs" data-lang="pkl expression"><span class="hljs-string">&quot;<span class="hljs-char escape_">\u{26}</span> <span class="hljs-char escape_">\u{E9}</span> <span class="hljs-char escape_">\u{1F600}</span>&quot;</span> <i class="conum" data-value="1"></i><b>(1)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>"&amp; é 😀"</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>To concatenate strings, use the <code>+</code> (plus) operator, as in <code>"abc" + "def" + "ghi"</code>.</p>
+</div>
+<div class="sect2">
+<h3 id="string-interpolation"><a class="anchor" href="#string-interpolation"></a><a class="link" href="#string-interpolation">String Interpolation</a></h3>
+<div class="paragraph">
+<p>To embed the result of expression <code>&lt;expr&gt;</code> in a string, use <code>\(&lt;expr&gt;)</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Dodo&quot;</span>
+<span class="hljs-property">greeting</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Hi, <span class="hljs-subst"><span class="hljs-char escape_">\(</span>name<span class="hljs-char escape_">)</span></span>!&quot;</span> <i class="conum" data-value="1"></i><b>(1)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>"Hi, Dodo!"</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Before a result is inserted, it is converted to a string:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">x</span> <span class="hljs-operator">=</span> <span class="hljs-number">42</span>
+<span class="hljs-property">str</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;<span class="hljs-subst"><span class="hljs-char escape_">\(</span>x <span class="hljs-operator">+</span> <span class="hljs-number">2</span><span class="hljs-char escape_">)</span></span> plus <span class="hljs-subst"><span class="hljs-char escape_">\(</span>x <span class="hljs-operator">*</span> <span class="hljs-number">2</span><span class="hljs-char escape_">)</span></span> is <span class="hljs-subst"><span class="hljs-char escape_">\(</span><span class="hljs-number">0x80</span><span class="hljs-char escape_">)</span></span>&quot;</span> <i class="conum" data-value="1"></i><b>(1)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>"44 plus 84 is 128"</code></td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="multiline-strings"><a class="anchor" href="#multiline-strings"></a><a class="link" href="#multiline-strings">Multiline Strings</a></h3>
+<div class="paragraph">
+<p>To write a string that spans multiple lines, use a multiline string literal:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl expression hljs" data-lang="pkl expression"><span class="hljs-string">&quot;&quot;&quot;</span>
+<span class="hljs-string">Although the Dodo is extinct,</span>
+<span class="hljs-string">the species will be remembered.</span>
+<span class="hljs-string">&quot;&quot;&quot;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Multiline string literals are delimited by three double quotes (<code>"""</code>).
+String content and closing delimiter must each start on a new line.</p>
+</div>
+<div class="paragraph">
+<p>The content of a multiline string starts on the first line after the opening quotes and ends on the last line before the closing quotes.
+Line breaks are included in the string and normalized to <code>\n</code>.</p>
+</div>
+<div class="paragraph">
+<p>The previous multiline string is equivalent to this single-line string.
+Notice that there is no leading or trailing whitespace.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl expression hljs" data-lang="pkl expression"><span class="hljs-string">&quot;Although the Dodo is extinct,<span class="hljs-char escape_">\n</span>the species will be remembered.&quot;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>String interpolation, character escape sequences, and Unicode escape sequences work the same as for single-line strings:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">bird</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Dodo&quot;</span>
+<span class="hljs-property">message</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;&quot;&quot;</span>
+<span class="hljs-string">Although the <span class="hljs-subst"><span class="hljs-char escape_">\(</span>bird<span class="hljs-char escape_">)</span></span> is extinct,</span>
+<span class="hljs-string">the species will be remembered.</span>
+<span class="hljs-string">&quot;&quot;&quot;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Each content line must begin with the same whitespace characters as the line containing the closing delimiter, which is not included in the string.
+Any further leading whitespace characters are preserved.
+In other words, line indentation is controlled by indenting lines relative to the closing delimiter.</p>
+</div>
+<div class="paragraph">
+<p>In the following string, lines have no leading whitespace:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">str</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;&quot;&quot;</span>
+<span class="hljs-string">  Although the Dodo</span>
+<span class="hljs-string">  is extinct,</span>
+<span class="hljs-string">  the species</span>
+<span class="hljs-string">  will be remembered.</span>
+<span class="hljs-string">  &quot;&quot;&quot;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>In the following string, lines are indented between three and five spaces:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">str</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;&quot;&quot;</span>
+<span class="hljs-string">     Although the Dodo</span>
+<span class="hljs-string">       is extinct,</span>
+<span class="hljs-string">     the species</span>
+<span class="hljs-string">       will be remembered.</span>
+<span class="hljs-string">  &quot;&quot;&quot;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>To prevent line breaks from becoming part of the string&#8217;s value, use a backslash (<code>\</code>) to end those lines.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">str</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;&quot;&quot;</span>
+<span class="hljs-string">  Although the Dodo is extinct, <span class="hljs-char escape_">\</span></span>
+<span class="hljs-string"><span class="hljs-char escape_"></span>  the species will be remembered.</span>
+<span class="hljs-string">  &quot;&quot;&quot;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>This multiline string is equivalent to the following single-line string:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl expression hljs" data-lang="pkl expression"><span class="hljs-string">&quot;Although the Dodo is extinct, the species will be remembered.&quot;</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="custom-string-delimiters"><a class="anchor" href="#custom-string-delimiters"></a><a class="link" href="#custom-string-delimiters">Custom String Delimiters</a></h3>
+<div class="paragraph">
+<p>Some strings contain many verbatim backslash (<code>\</code>) or quote (<code>"</code>) characters.
+A good example is regular expressions, which make frequent use of backslash characters for escaping.
+In such cases, using the escape sequences <code>\\</code> and <code>\"</code> quickly becomes tedious and hampers readability.</p>
+</div>
+<div class="paragraph">
+<p>Instead, leading/closing string delimiters can be customized to start/end with a pound sign (<code>#</code>).
+This also affects the escape character, which changes from <code>\</code> to <code>\#</code>.</p>
+</div>
+<div class="paragraph">
+<p>All backslash and quote characters in the following string are interpreted verbatim:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl expression hljs" data-lang="pkl expression"><span class="hljs-string">#&quot; \\\\\ &quot;&quot;&quot;&quot;&quot; &quot;#</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Escape sequences and string interpolation still work, and now start with <code>\#</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">bird</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Dodo&quot;</span>
+<span class="hljs-property">str</span> <span class="hljs-operator">=</span> <span class="hljs-string">#&quot; \\\\\ <span class="hljs-char escape_">\#n</span> <span class="hljs-char escape_">\#u{12AF}</span> <span class="hljs-subst"><span class="hljs-char escape_">\#(</span>bird<span class="hljs-char escape_">)</span></span> &quot;&quot;&quot;&quot;&quot; &quot;#</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>More generally, string delimiters and escape characters can be customized to contain <em>n</em> pound signs each, for n &gt;= 1.</p>
+</div>
+<div class="paragraph">
+<p>In the following string, <em>n</em> is 2. As a result, the string content is interpreted verbatim:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl expression hljs" data-lang="pkl expression"><span class="hljs-string">##&quot; \\\\\ \#\#\# &quot;&quot;&quot;&quot;&quot; &quot;##</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="string-api"><a class="anchor" href="#string-api"></a><a class="link" href="#string-api">String API</a></h3>
+<div class="paragraph">
+<p>The <code>String</code> class offers a <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/String">rich API</a>.
+Here are just a few examples:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">strLength</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;dodo&quot;</span><span class="hljs-punctuation">.</span><span class="hljs-variable">length</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">reversedStr</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;dodo&quot;</span><span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">reverse</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-property">hasAx</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;dodo&quot;</span><span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">contains</span><span class="hljs-punctuation">(</span><span class="hljs-string">&quot;alive&quot;</span><span class="hljs-punctuation">)</span> <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-property">trimmed</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;  dodo  &quot;</span><span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">trim</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span> <i class="conum" data-value="4"></i><b>(4)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>4</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>result: <code>"odod"</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>result: <code>false</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>result: <code>"dodo"</code></td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="durations"><a class="anchor" href="#durations"></a><a class="link" href="#durations">Durations</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A value of type <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Duration">Duration</a> has a <em>value</em> component of type <code>Number</code> and a <em>unit</em> component of type <code>String</code>.
+The unit component is constrained to the units defined in <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/#DurationUnit">DurationUnit</a>.</p>
+</div>
+<div class="paragraph">
+<p>Durations are constructed with the following <code>Number</code> properties:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">duration1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">ns</span>  <span class="hljs-comment">// nanoseconds (smallest unit)</span>
+<span class="hljs-property">duration2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">us</span>  <span class="hljs-comment">// microseconds</span>
+<span class="hljs-property">duration3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">ms</span>  <span class="hljs-comment">// milliseconds</span>
+<span class="hljs-property">duration4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span>   <span class="hljs-comment">// seconds</span>
+<span class="hljs-property">duration5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-comment">// minutes</span>
+<span class="hljs-property">duration6</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">h</span>   <span class="hljs-comment">// hours</span>
+<span class="hljs-property">duration7</span> <span class="hljs-operator">=</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">d</span>   <span class="hljs-comment">// days (largest unit)</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A duration can be negative, as in <code>-5.min</code>.
+It can have a floating point value, as in <code>5.13.min</code>.
+The <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Duration#value">value</a> and <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Duration#unit">unit</a> properties provide access to the duration&#8217;s components.</p>
+</div>
+<div class="paragraph">
+<p>Durations support the standard comparison operators:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">comparison1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">==</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span>
+<span class="hljs-property">comparison2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">&lt;</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span>
+<span class="hljs-property">comparison3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">&gt;</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span>
+<span class="hljs-property">comparison4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">&lt;=</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span>
+<span class="hljs-property">comparison5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">&gt;=</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Durations support the same arithmetic operators as numbers:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">res1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">+</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span>    <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">res2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">-</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span>    <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-property">res3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">*</span> <span class="hljs-number">3</span>      <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-property">res4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">/</span> <span class="hljs-number">3</span>      <i class="conum" data-value="4"></i><b>(4)</b>
+<span class="hljs-property">res5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">/</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span>  <i class="conum" data-value="5"></i><b>(5)</b>
+<span class="hljs-property">res6</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">~/</span> <span class="hljs-number">3</span>     <i class="conum" data-value="6"></i><b>(6)</b>
+<span class="hljs-property">res7</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">~/</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <i class="conum" data-value="7"></i><b>(7)</b>
+<span class="hljs-property">res8</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">%</span> <span class="hljs-number">3</span>      <i class="conum" data-value="8"></i><b>(8)</b>
+<span class="hljs-property">res9</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <span class="hljs-operator">**</span> <span class="hljs-number">3</span>     <i class="conum" data-value="9"></i><b>(9)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>5.05.min</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>result: <code>4.95.min</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>result: <code>15.min</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>result: <code>1.6666666666666667.min</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="5"></i><b>5</b></td>
+<td>result: <code>1.6666666666666667</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="6"></i><b>6</b></td>
+<td>result: <code>1.min</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="7"></i><b>7</b></td>
+<td>result: <code>1</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="8"></i><b>8</b></td>
+<td>result: <code>2.min</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="9"></i><b>9</b></td>
+<td>result: <code>125.min</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>The value component can be an expression:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">x</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span>
+<span class="hljs-property">xMinutes</span> <span class="hljs-operator">=</span> x<span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">y</span> <span class="hljs-operator">=</span> <span class="hljs-number">3</span>
+<span class="hljs-property">xySeconds</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>x <span class="hljs-operator">+</span> y<span class="hljs-punctuation">)</span><span class="hljs-punctuation">.</span><span class="hljs-variable">s</span> <i class="conum" data-value="2"></i><b>(2)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>5.min</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>result: <code>8.s</code></td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="data-sizes"><a class="anchor" href="#data-sizes"></a><a class="link" href="#data-sizes">Data Sizes</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A value of type <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/DataSize">DataSize</a> has a <em>value</em> component of type <code>Number</code> and a <em>unit</em> component of type <code>String</code>.
+The unit component is constrained to the units defined in <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/#DataSizeUnit">DataSizeUnit</a>.</p>
+</div>
+<div class="paragraph">
+<p>Data sizes with decimal units (factor 1000) are constructed with the following <code>Number</code> properties:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">datasize1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">b</span>  <span class="hljs-comment">// bytes (smallest unit)</span>
+<span class="hljs-property">datasize2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kb</span> <span class="hljs-comment">// kilobytes</span>
+<span class="hljs-property">datasize3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-comment">// megabytes</span>
+<span class="hljs-property">datasize4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">gb</span> <span class="hljs-comment">// gigabytes</span>
+<span class="hljs-property">datasize5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">tb</span> <span class="hljs-comment">// terabytes</span>
+<span class="hljs-property">datasize6</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">pb</span> <span class="hljs-comment">// petabytes (largest unit)</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Data sizes with binary units (factor 1024) are constructed with the following <code>Number</code> properties:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">datasize1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">b</span>   <span class="hljs-comment">// bytes (smallest unit)</span>
+<span class="hljs-property">datasize2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span> <span class="hljs-comment">// kibibytes</span>
+<span class="hljs-property">datasize3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mib</span> <span class="hljs-comment">// mebibytes</span>
+<span class="hljs-property">datasize4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">gib</span> <span class="hljs-comment">// gibibytes</span>
+<span class="hljs-property">datasize5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">tib</span> <span class="hljs-comment">// tebibytes</span>
+<span class="hljs-property">datasize6</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">pib</span> <span class="hljs-comment">// pebibytes (largest unit)</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A data size can be negative, as in <code>-5.mb</code>.
+It can have a floating point value, as in <code>5.13.mb</code>.
+The <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/DataSize#value">value</a> and <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/DataSize#unit">unit</a> properties provide access to the data size&#8217;s components.</p>
+</div>
+<div class="paragraph">
+<p>Data sizes support the standard comparison operators:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">comparison1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">==</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span>
+<span class="hljs-property">comparison2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">&lt;</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span>
+<span class="hljs-property">comparison3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">&gt;</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span>
+<span class="hljs-property">comparison4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">&lt;=</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span>
+<span class="hljs-property">comparison5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">&gt;=</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Data sizes support the same arithmetic operators as numbers:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">res1</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">+</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">res2</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">-</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-property">res3</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">*</span> <span class="hljs-number">3</span>     <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-property">res4</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">/</span> <span class="hljs-number">3</span>     <i class="conum" data-value="4"></i><b>(4)</b>
+<span class="hljs-property">res5</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">/</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span>  <i class="conum" data-value="5"></i><b>(5)</b>
+<span class="hljs-property">res6</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">~/</span> <span class="hljs-number">3</span>    <i class="conum" data-value="6"></i><b>(6)</b>
+<span class="hljs-property">res7</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">~/</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <i class="conum" data-value="7"></i><b>(7)</b>
+<span class="hljs-property">res8</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">%</span> <span class="hljs-number">3</span>     <i class="conum" data-value="8"></i><b>(8)</b>
+<span class="hljs-property">res9</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span><span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <span class="hljs-operator">**</span> <span class="hljs-number">3</span>    <i class="conum" data-value="9"></i><b>(9)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>5.003072.mb</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>result: <code>4.996928.mb</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>result: <code>15.mb</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>result: <code>1.6666666666666667.mb</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="5"></i><b>5</b></td>
+<td>result: <code>1.6666666666666667</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="6"></i><b>6</b></td>
+<td>result: <code>1.mb</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="7"></i><b>7</b></td>
+<td>result: <code>1</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="8"></i><b>8</b></td>
+<td>result: <code>2.mb</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="9"></i><b>9</b></td>
+<td>result: <code>125.mb</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>The value component can be an expression:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">x</span> <span class="hljs-operator">=</span> <span class="hljs-number">5</span>
+<span class="hljs-property">xMegabytes</span> <span class="hljs-operator">=</span> x<span class="hljs-punctuation">.</span><span class="hljs-variable">mb</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">y</span> <span class="hljs-operator">=</span> <span class="hljs-number">3</span>
+<span class="hljs-property">xyKibibytes</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>x <span class="hljs-operator">+</span> y<span class="hljs-punctuation">)</span><span class="hljs-punctuation">.</span><span class="hljs-variable">kib</span> <i class="conum" data-value="2"></i><b>(2)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>5.mb</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>result: <code>8.kib</code></td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="objects"><a class="anchor" href="#objects"></a><a class="link" href="#objects">Objects</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>An object is an ordered collection of <em>values</em> indexed by <em>name</em>.</p>
+</div>
+<div class="paragraph">
+<p>An object&#8217;s key-value pairs are called its <em>properties</em>.
+Property values are lazily evaluated on the first read.</p>
+</div>
+<div class="paragraph">
+<p>Because Pkl&#8217;s objects differ in important ways from objects in general-purpose programming languages, and because they are the backbone of most data models, understanding objects is the key to understanding Pkl.</p>
+</div>
+<div class="sect2">
+<h3 id="defining-objects"><a class="anchor" href="#defining-objects"></a><a class="link" href="#defining-objects">Defining Objects</a></h3>
+<div class="paragraph">
+<p>Let&#8217;s define an object with properties <code>name</code> and <code>extinct</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">dodo</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Dodo&quot;</span> <i class="conum" data-value="2"></i><b>(2)</b>
+  <span class="hljs-property">extinct</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span> <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-punctuation">}</span> <i class="conum" data-value="4"></i><b>(4)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a module property named <code>dodo</code>.
+The open curly brace (<code>{</code>) indicates that the value of this property is an object.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines an object property named <code>name</code> with string value <code>"Dodo"</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Defines an object property named <code>extinct</code> with boolean value <code>true</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>The closing curly brace indicates the end of the object definition.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>To access an object property by name, use dot (<code>.</code>) notation:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">dodoName</span> <span class="hljs-operator">=</span> dodo<span class="hljs-punctuation">.</span><span class="hljs-variable">name</span>
+<span class="hljs-property">dodoIsExtinct</span> <span class="hljs-operator">=</span> dodo<span class="hljs-punctuation">.</span><span class="hljs-variable">extinct</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Objects can be nested:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">dodo</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Dodo&quot;</span>
+  <span class="hljs-property">taxonomy</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+    <span class="hljs-property">`class`</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Aves&quot;</span> <i class="conum" data-value="2"></i><b>(2)</b>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines an object property named <code>taxonomy</code>.
+The open curly brace indicates that its value is another object.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>The word <code>class</code> is a keyword of Pkl, and needs to be wrapped in backticks (<code>`</code>) to be used as a property.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>As you probably guessed, the nested property <code>class</code> can be accessed with <code>dodo.taxonomy.class</code>.</p>
+</div>
+<div class="paragraph">
+<p>Like all values, objects are <em>immutable</em>, which is just a fancy (and short!) way to say that their properties never change.
+So what happens when Dodo moves to a different street?
+Do we have to construct a new object from scratch?</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="amending-objects"><a class="anchor" href="#amending-objects"></a><a class="link" href="#amending-objects">Amending Objects</a></h3>
+<div class="paragraph">
+<p>Fortunately, we don&#8217;t have to.
+An object can be <em>amended</em> to form a new object that only differs in selected properties.
+Here is how this looks:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">tortoise</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>dodo<span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Galápagos tortoise&quot;</span>
+  <span class="hljs-property">taxonomy</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+    <span class="hljs-property">`class`</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Reptilia&quot;</span> <i class="conum" data-value="3"></i><b>(3)</b>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a module property named <code>tortoise</code>.
+Its value is an object that <em>amends</em> <code>dodo</code>.
+Note that the amended object must be enclosed in parentheses.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Object property <code>tortoise.taxonomy</code> <em>amends</em> <code>dodo.taxonomy</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Object property <code>tortoise.taxonomy.class</code> <em>overrides</em> <code>dodo.taxonomy.class</code>.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>As you can see, it is easy to construct a new object that overrides selected properties of an existing object, even if, as in our example, the overridden property is nested inside another object.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+If this way of constructing new objects from existing objects reminds you of prototypical inheritance, you are spot-on:
+Pkl objects use prototypical inheritance as known from languages such as JavaScript.
+But unlike in JavaScript, their prototype chain cannot be directly accessed or even modified.
+Another difference is that in Pkl, object properties are late-bound.
+Read on to see what this means.
+</td>
+</tr>
+</table>
+</div>
+<div id="amends-declaration" class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<div class="title">Amends declaration vs. amends expression</div>
+<div class="paragraph">
+<p>The <a href="#defining-objects">defining objects</a> and <a href="#amending-objects">amending objects</a> sections cover two notations that are both a form of amending; called an <em>amends declaration</em> and an <em>amends expression</em>, respectively.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">pigeon</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Turtle dove&quot;</span>
+  <span class="hljs-property">extinct</span> <span class="hljs-operator">=</span> <span class="hljs-literal">false</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">parrot</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>pigeon<span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Parrot&quot;</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Amends declaration.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Amends expression.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>An amends declaration amends a property of the same name if the property exists within a parent module.
+Otherwise, an amends declaration implicitly amends <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Dynamic">Dynamic</a>.</p>
+</div>
+<div class="paragraph">
+<p>Another way to think about an amends declaration is that it is shorthand for assignment.
+In practical terms, <code>pigeon {}</code> is the same as <code>pigeon = (super.pigeon) {}</code>.</p>
+</div>
+<div class="paragraph">
+<p>Amending object bodies can be chained for both an amends declaration and an amends expression.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">pigeon</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Common wood pigeon&quot;</span>
+<span class="hljs-punctuation">}</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">extinct</span> <span class="hljs-operator">=</span> <span class="hljs-literal">false</span>
+<span class="hljs-punctuation">}</span> <i class="conum" data-value="1"></i><b>(1)</b>
+
+<span class="hljs-property">dodo</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>pigeon<span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Dodo&quot;</span>
+<span class="hljs-punctuation">}</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">extinct</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span>
+<span class="hljs-punctuation">}</span> <i class="conum" data-value="2"></i><b>(2)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Chained amends declaration.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Chained amends expression (<code>(pigeon) { &#8230;&#8203; } { &#8230;&#8203; }</code> is the amends expression).</td>
+</tr>
+</table>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="late-binding"><a class="anchor" href="#late-binding"></a><a class="link" href="#late-binding">Late Binding</a></h3>
+<div class="paragraph">
+<p>Let&#8217;s move on to Pkl&#8217;s secret sauce:
+the ability to define an object property&#8217;s value in terms of another property&#8217;s value, and the resulting <em>late binding</em> effect.
+Here is an example:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">penguin</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">eggIncubation</span> <span class="hljs-operator">=</span> <span class="hljs-number">40</span><span class="hljs-punctuation">.</span><span class="hljs-variable">d</span>
+  <span class="hljs-property">adultWeightInGrams</span> <span class="hljs-operator">=</span> eggIncubation<span class="hljs-punctuation">.</span><span class="hljs-variable">value</span> <span class="hljs-operator">*</span> <span class="hljs-number">100</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-punctuation">}</span>
+<span class="hljs-property">adultWeightInGrams</span> <span class="hljs-operator">=</span> penguin<span class="hljs-punctuation">.</span><span class="hljs-variable">adultWeightInGrams</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>4000</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>We have defined a hypothetical <code>penguin</code> object whose <code>adultWeightInGrams</code> property is defined in terms of the <code>eggIncubation</code> duration.
+Can you guess what happens when <code>penguin</code> is amended and its <code>eggIncubation</code> overridden?</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">madeUpBird</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>penguin<span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">eggIncubation</span> <span class="hljs-operator">=</span> <span class="hljs-number">11</span><span class="hljs-punctuation">.</span><span class="hljs-variable">d</span>
+<span class="hljs-punctuation">}</span>
+<span class="hljs-property">adultWeightInGrams</span> <span class="hljs-operator">=</span> madeUpBird<span class="hljs-punctuation">.</span><span class="hljs-variable">adultWeightInGrams</span> <i class="conum" data-value="1"></i><b>(1)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>1100</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>As you can see, <code>madeUpBird</code>'s <code>adultWeightInGrams</code> changed along with its <code>eggIncubation</code>.
+This is what we mean when we say that object properties are <em>late-bound</em>.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<div class="title">Spreadsheet Programming</div>
+<div class="paragraph">
+<p>A good analogy is that object properties behave like spreadsheet cells.
+When they are linked, changes to "downstream" properties automatically propagate to "upstream" properties.
+The main difference is that editing a spreadsheet cell changes the state of the spreadsheet, whereas "editing" a property results in a new object, leaving the original object untouched.
+It is as if you made a copy of the entire spreadsheet whenever you edited a cell!</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Late binding of properties is an incredibly useful feature for a configuration language.
+It is used extensively in Pkl code (especially in templates) and is the key to understanding how Pkl works.</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="transforming-objects"><a class="anchor" href="#transforming-objects"></a><a class="link" href="#transforming-objects">Transforming Objects</a></h3>
+<div class="paragraph">
+<p>Say we have the following object:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">dodo</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Dodo&quot;</span>
+  <span class="hljs-property">extinct</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>How can property <code>name</code> be removed?</p>
+</div>
+<div class="paragraph">
+<p>The recipe for transforming an object is:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>Convert the object to a map.</p>
+</li>
+<li>
+<p>Transform the map using <code>Map</code>'s <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Map">rich API</a>.</p>
+</li>
+<li>
+<p>If necessary, convert the map back to an object.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>Equipped with this knowledge, let&#8217;s try to accomplish our objective:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl expression hljs" data-lang="pkl expression">dodo
+  <span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">toMap</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span>
+  <span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">remove</span><span class="hljs-punctuation">(</span><span class="hljs-string">&quot;name&quot;</span><span class="hljs-punctuation">)</span>
+  <span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">toDynamic</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The resulting dynamic object is equivalent to <code>dodo</code>, except that it no longer has a <code>name</code> property.</p>
+</div>
+<div class="admonitionblock important">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-important" title="Important"></i>
+</td>
+<td class="content">
+<div class="title">Lazy vs. Eager Data Types</div>
+<div class="paragraph">
+<p>Converting an object to a map is a transition from a <em>lazy</em> to an <em>eager</em> data type.
+All of the object&#8217;s properties are evaluated and all references between them are resolved.</p>
+</div>
+<div class="paragraph">
+<p>If the map is later converted back to an object, subsequent changes to the object&#8217;s properties no longer propagate to (previously) dependent properties.
+To make these boundaries clear, transitioning between <em>lazy</em> and <em>eager</em> data types always requires an explicit method call, such as <code>toMap()</code> or <code>toDynamic()</code>.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="typed-objects"><a class="anchor" href="#typed-objects"></a><a class="link" href="#typed-objects">Typed Objects</a></h3>
+<div class="paragraph">
+<p>Pkl has two kinds of objects:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>A <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Dynamic">Dynamic</a> object has no predefined structure.<sup class="footnote">[<a id="_footnoteref_2" class="footnote" href="#_footnotedef_2" title="View footnote.">2</a>]</sup>
+When a dynamic object is amended, not only can existing properties be overridden or amended, but new properties can also be added.
+So far, we have only used dynamic objects in this chapter.</p>
+</li>
+<li>
+<p>A <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Typed">Typed</a> object has a fixed structure described by a class definition.
+When a typed object is amended, its properties can be overridden or amended, but new properties cannot be added.
+In other words, the new object has the same class as the original object.</p>
+</li>
+</ul>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+<div class="title">When to Use Typed vs. Dynamic Objects</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Use typed objects to build schema-backed data models that are validated<sup class="footnote">[<a id="_footnoteref_3" class="footnote" href="#_footnotedef_3" title="View footnote.">3</a>]</sup>.
+This is what most templates do.</p>
+</li>
+<li>
+<p>Use dynamic objects to build schema-less data models that are not validated.
+Dynamic objects are useful for ad-hoc tasks, tasks that do not justify the effort of writing and maintaining a schema, and for representing data whose structure is unknown.</p>
+</li>
+</ul>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Note that every <a href="#modules">module</a> is a typed object.
+Its properties implicitly define a class, and new properties cannot be added when amending the module.</p>
+</div>
+<div class="paragraph">
+<p>A typed object is backed by a <em>class</em>.
+Let&#8217;s look at an example:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+  <span class="hljs-property">migratory</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Boolean</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">pigeon</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+  <span class="hljs-property">migratory</span> <span class="hljs-operator">=</span> <span class="hljs-literal">false</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a class named <code>Bird</code> with properties <code>name</code>, <code>lifespan</code> and <code>migratory</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines a module property named <code>pigeon</code>.
+Its value is a typed object constructed by instantiating class <code>Bird</code>.
+A type only needs to be stated when the property does not have or inherit a <a href="#type-annotations">type annotation</a>.
+Otherwise, amend syntax (<code>pigeon { &#8230;&#8203; }</code>) or shorthand instantiation syntax (<code>pigeon = new { &#8230;&#8203; }</code>) should be used.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Congratulations, you have constructed your first typed object<sup class="footnote">[<a id="_footnoteref_4" class="footnote" href="#_footnotedef_4" title="View footnote.">4</a>]</sup>!
+How does it differ from a dynamic object?</p>
+</div>
+<div class="paragraph">
+<p>The answer is that a typed object has a fixed structure prescribed by its class, which cannot be changed when amending the object:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">faultyPigeon</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+  <span class="hljs-property">hobby</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;singing&quot;</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Evaluating this gives:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-shell hljs" data-lang="shell">Cannot find property <strong>hobby</strong> in object of type <strong>repl#Bird</strong>.
+
+Available properties:
+lifespan
+name</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Class structure is also enforced when instantiating a class.
+Let&#8217;s try to override property <code>name</code> with a value of the wrong type:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">faultyPigeon2</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Evaluating this, also fails:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-shell hljs" data-lang="shell">Expected value of type <strong>String</strong>, but got type <strong>Duration</strong>.
+Value: 3.min</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Typed objects are the fundamental building block for constructing validated data models in Pkl.
+To dive deeper into this topic, continue with <a href="#classes">Classes</a>.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<div class="title">Converting untyped objects to typed objects</div>
+<div class="paragraph">
+<p>When you have a <code>Dynamic</code> that has all the properties (with the right types and meeting all constraints), you can convert it to a <code>Typed</code> by using <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Dynamic#toTyped()"><code>toTyped(&lt;class&gt;)</code></a>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">pigeon</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Dynamic</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+<span class="hljs-punctuation">}</span><span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">toTyped</span><span class="hljs-punctuation">(</span><span class="hljs-title class_">Bird</span><span class="hljs-punctuation">)</span> <i class="conum" data-value="2"></i><b>(2)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Instead of a <code>new Bird</code>, <code>pigeon</code> can be defined with a <code>new Dynamic</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>That <code>Dynamic</code> is then converted to a <code>Bird</code>.</td>
+</tr>
+</table>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="properties"><a class="anchor" href="#properties"></a><a class="link" href="#properties">Property Modifiers</a></h3>
+<div class="sect3">
+<h4 id="hidden-properties"><a class="anchor" href="#hidden-properties"></a><a class="link" href="#hidden-properties">Hidden Properties</a></h4>
+<div class="paragraph">
+<p>A property with the modifier <code>hidden</code> is omitted from the rendered output and object conversions.
+Hidden properties are also ignored when evaluating equality or hashing (e.g. for <code>Mapping</code> or <code>Map</code> keys).</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+  <span class="hljs-keyword">hidden</span> <span class="hljs-property">nameAndLifespanInIndex</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;<span class="hljs-subst"><span class="hljs-char escape_">\(</span>name<span class="hljs-char escape_">)</span></span>, <span class="hljs-subst"><span class="hljs-char escape_">\(</span>lifespan<span class="hljs-char escape_">)</span></span>&quot;</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-property">nameSignWidth</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">UInt</span> <span class="hljs-operator">=</span> nameAndLifespanInIndex<span class="hljs-punctuation">.</span><span class="hljs-variable">length</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">pigeon</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="3"></i><b>(3)</b>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">pigeonInIndex</span> <span class="hljs-operator">=</span> pigeon<span class="hljs-punctuation">.</span><span class="hljs-variable">nameAndLifespanInIndex</span> <i class="conum" data-value="4"></i><b>(4)</b>
+
+<span class="hljs-property">pigeonDynamic</span> <span class="hljs-operator">=</span> pigeon<span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">toDynamic</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span> <i class="conum" data-value="5"></i><b>(5)</b>
+
+<span class="hljs-property">favoritePigeon</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>pigeon<span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">nameAndLifespanInIndex</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Bettie, <span class="hljs-subst"><span class="hljs-char escape_">\(</span>lifespan<span class="hljs-char escape_">)</span></span>&quot;</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">samePigeon</span> <span class="hljs-operator">=</span> pigeon <span class="hljs-operator">==</span> favoritePigeon <i class="conum" data-value="6"></i><b>(6)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Properties defined as <code>hidden</code> are accessible on any <code>Bird</code> instance, but not output by default.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Non-hidden properties can refer to hidden properties as usual.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td><code>pigeon</code> is an object with <em>four</em> properties, but is rendered with <em>three</em> properties.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Accessing a <code>hidden</code> property from outside the class and object is like any other property.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="5"></i><b>5</b></td>
+<td>Object conversions omit hidden properties, so the resulting <code>Dynamic</code> has three properties.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="6"></i><b>6</b></td>
+<td>Objects that differ only in <code>hidden</code> property values are considered equal</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Invoking Pkl on this file produces the following result.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">pigeon</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+  <span class="hljs-property">nameSignWidth</span> <span class="hljs-operator">=</span> <span class="hljs-number">9</span>
+<span class="hljs-punctuation">}</span>
+<span class="hljs-property">pigeonInIndex</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon, 8&quot;</span>
+<span class="hljs-property">pigeonDynamic</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+  <span class="hljs-property">nameSignWidth</span> <span class="hljs-operator">=</span> <span class="hljs-number">9</span>
+<span class="hljs-punctuation">}</span>
+<span class="hljs-property">favoritePigeon</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+  <span class="hljs-property">nameSignWidth</span> <span class="hljs-operator">=</span> <span class="hljs-number">9</span>
+<span class="hljs-punctuation">}</span>
+<span class="hljs-property">samePigeon</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span></code></pre>
+</div>
+</div>
+</div>
+<div class="sect3">
+<h4 id="local-properties"><a class="anchor" href="#local-properties"></a><a class="link" href="#local-properties">Local properties</a></h4>
+<div class="paragraph">
+<p>A property with the modifier <code>local</code> can only be referenced in the lexical scope of its definition.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+  <span class="hljs-keyword">local</span> <span class="hljs-property">separator</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;,&quot;</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-keyword">hidden</span> <span class="hljs-property">nameAndLifespanInIndex</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;<span class="hljs-subst"><span class="hljs-char escape_">\(</span>name<span class="hljs-char escape_">)</span></span><span class="hljs-subst"><span class="hljs-char escape_">\(</span>separator<span class="hljs-char escape_">)</span></span> <span class="hljs-subst"><span class="hljs-char escape_">\(</span>lifespan<span class="hljs-char escape_">)</span></span>&quot;</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">pigeon</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">pigeonInIndex</span> <span class="hljs-operator">=</span> pigeon<span class="hljs-punctuation">.</span><span class="hljs-variable">nameAndLifespanInIndex</span> <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-property">pigeonSeparator</span> <span class="hljs-operator">=</span> pigeon<span class="hljs-punctuation">.</span><span class="hljs-variable">separator</span> <span class="hljs-comment">// Error </span><i class="conum" data-value="4"></i><b>(4)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>This property can only be accessed from inside this <em>class definition</em>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Non-local properties can refer to the local property as usual.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>The <em>value</em> of <code>separator</code> occurs in <code>nameAndLifespanInIndex</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Pkl does not accept this, as there is no property <code>separator</code> on a <code>Bird</code> instance.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Because a <code>local</code> property is added to the lexical scope, but not (observably) to the object, you can add <code>local</code> properties to <code>Listing</code>s and <code>Mapping</code>s.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<div class="title">Import clauses define local properties</div>
+<div class="paragraph">
+<p>An <em>import clause</em> defines a local property in the containing module.
+This means <code>import "someModule.pkl"</code> is effectively <code>const local someModule = import("someModule.pkl")</code>.
+Also, <code>import "someModule.pkl" as otherName</code> is effectively <code>const local otherName = import("someModule.pkl")</code>.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect3">
+<h4 id="fixed-properties"><a class="anchor" href="#fixed-properties"></a><a class="link" href="#fixed-properties">Fixed properties</a></h4>
+<div class="paragraph">
+<p>A property with the <code>fixed</code> modifier cannot be assigned to or amended when defining an object of its class.</p>
+</div>
+<div class="listingblock">
+<div class="title">Bird.pkl</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">fixed</span> <span class="hljs-property">laysEggs</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Boolean</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span>
+
+<span class="hljs-keyword">fixed</span> <span class="hljs-property">birds</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Listing</span><span class="hljs-operator">&lt;</span><span class="hljs-title class_">String</span><span class="hljs-operator">&gt;</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-string">&quot;Hawk&quot;</span>
+  <span class="hljs-string">&quot;Penguin&quot;</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>When amending, assigning to a <code>fixed</code> property is an error.
+Similarly, it is an error to use an <a href="#amends-declaration">amends declaration</a> on a fixed property:</p>
+</div>
+<div class="listingblock">
+<div class="title">invalid.pkl</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">amends</span> <span class="hljs-string">&quot;Bird.pkl&quot;</span>
+
+<span class="hljs-property">laysEggs</span> <span class="hljs-operator">=</span> <span class="hljs-literal">false</span> <i class="conum" data-value="1"></i><b>(1)</b>
+
+<span class="hljs-property">birds</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+  <span class="hljs-string">&quot;Giraffe&quot;</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Error: cannot assign to fixed property <code>laysEggs</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Error: cannot amend fixed property <code>birds</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>When extending a class and overriding an existing property definition, the fixedness of the overridden property must be preserved.
+If the property in the parent class is declared <code>fixed</code>, the child property must also be declared <code>fixed</code>.
+If the property in the parent class is not declared <code>fixed</code>, the child property may not add the <code>fixed</code> modifier.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">abstract</span> <span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">fixed</span> <span class="hljs-property">canFly</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Boolean</span>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Penguin</span> <span class="hljs-keyword">extends</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">canFly</span> <span class="hljs-operator">=</span> <span class="hljs-literal">false</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-keyword">fixed</span> <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Penguin&quot;</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Error: missing modifier <code>fixed</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Error: modifier <code>fixed</code> cannot be applied to property <code>name</code>.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>The <code>fixed</code> modifier is useful for defining properties that are meant to be derived from other properties.
+In the following snippet, the property <code>wingspanWeightRatio</code> is not meant to be assigned to, because it is derived from other properties.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">wingspan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+  <span class="hljs-property">weight</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+  <span class="hljs-keyword">fixed</span> <span class="hljs-property">wingspanWeightRatio</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span> <span class="hljs-operator">=</span> wingspan <span class="hljs-operator">/</span> weight
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Another use-case for <code>fixed</code> is to define properties that are meant to be fixed to a class definition.
+In the example below, the <code>species</code> of a bird is tied to the class, and therefore is declared <code>fixed</code>.</p>
+</div>
+<div class="paragraph">
+<p>Note that it is possible to define a <code>fixed</code> property without a value, for one of two reasons:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>The type has a default value that makes an explicit default redundant.</p>
+</li>
+<li>
+<p>The property is meant to be overridden by a child class.</p>
+</li>
+</ol>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">abstract</span> <span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">fixed</span> <span class="hljs-property">species</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Osprey</span> <span class="hljs-keyword">extends</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">fixed</span> <span class="hljs-property">species</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;Pandion haliaetus&quot;</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>No explicit default because the property is overridden by a child class.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Overrides the type from <code>String</code> to the <a href="#string-literal-types">string literal type</a> <code>"Pandion haliaetus"</code>.<br>
+Assigning an explicit default would be redundant, therefore it is omitted.</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect3">
+<h4 id="const-properties"><a class="anchor" href="#const-properties"></a><a class="link" href="#const-properties">Const properties</a></h4>
+<div class="paragraph">
+<p>A property with the <code>const</code> modifier behaves like the <a href="#fixed-properties"><code>fixed</code></a> modifier, with the additional rule that it cannot reference non-const properties or methods.</p>
+</div>
+<div class="listingblock">
+<div class="title">Bird.pkl</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">const</span> <span class="hljs-property">laysEggs</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Boolean</span> <span class="hljs-operator">=</span> <span class="hljs-literal">true</span>
+
+<span class="hljs-keyword">const</span> <span class="hljs-property">examples</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Listing</span><span class="hljs-operator">&lt;</span><span class="hljs-title class_">String</span><span class="hljs-operator">&gt;</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-string">&quot;Pigeon&quot;</span>
+  <span class="hljs-string">&quot;Hawk&quot;</span>
+  <span class="hljs-string">&quot;Penguin&quot;</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Referencing any non-const property or method is an error.</p>
+</div>
+<div class="listingblock">
+<div class="title">invalid.pkl</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">pigeonName</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+
+<span class="hljs-keyword">const</span> <span class="hljs-keyword">function</span> <span class="hljs-title function_">birdLifespan</span><span class="hljs-punctuation">(</span><span class="hljs-params">i</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span><span class="hljs-punctuation">)</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>i <span class="hljs-operator">/</span> <span class="hljs-number">4</span><span class="hljs-punctuation">)</span><span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">toInt</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span>
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-keyword">const</span> <span class="hljs-property">bird</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Bird</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span> <span class="hljs-operator">=</span> pigeonName <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-title function_ invoke__">birdLifespan</span><span class="hljs-punctuation">(</span><span class="hljs-number">24</span><span class="hljs-punctuation">)</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Error: cannot reference non-const property <code>pigeonName</code> from a const property.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Allowed: <code>birdLifespan</code> is const.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>It is okay to reference another value <em>within</em> the same const property.</p>
+</div>
+<div class="listingblock">
+<div class="title">valid.pkl</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+  <span class="hljs-property">description</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">speciesName</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;Bird&quot;</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-keyword">const</span> <span class="hljs-property">bird</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Bird</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+  <span class="hljs-property">description</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;species: <span class="hljs-subst"><span class="hljs-char escape_">\(</span>speciesName<span class="hljs-char escape_">)</span></span>, lifespan: <span class="hljs-subst"><span class="hljs-char escape_">\(</span>lifespan<span class="hljs-char escape_">)</span></span>&quot;</span> <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td><code>lifespan</code> is declared within property <code>bird</code>. <code>speciesName</code> resolves to <code>this.speciesName</code>, where <code>this</code> is a value within property <code>bird</code>.</td>
+</tr>
+</table>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+Because <code>const</code> members can only reference themselves and other <code>const</code> members, they are not <a href="#late-binding">late bound</a>.
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>The <code>const</code> modifier implies that it is also <a href="#fixed-properties">fixed</a>.
+Therefore, the same rules that apply to <code>fixed</code> also apply to <code>const</code>:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>A <code>const</code> property cannot be assigned to or amended when defining an object of its class.</p>
+</li>
+<li>
+<p>The const-ness of a property or method must be preserved when it is overridden by a child class.</p>
+</li>
+</ul>
+</div>
+<div id="class-and-annotation-const" class="paragraph">
+<p><strong>Class, Annotation, and Typealias Scoping</strong></p>
+</div>
+<div class="paragraph">
+<p>In these following scenarios, any reference to a property or method of its enclosing module requires that the referenced member is <code>const</code>:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Class body</p>
+</li>
+<li>
+<p>Annotation body</p>
+</li>
+<li>
+<p>Typealiased constrained type</p>
+</li>
+</ul>
+</div>
+<div class="listingblock">
+<div class="title">invalid2.pkl</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">pigeonName</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span> <span class="hljs-operator">=</span> pigeonName <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-operator">@</span><span class="hljs-title class_">Deprecated</span> <span class="hljs-punctuation">{</span> <span class="hljs-property">message</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Replace with <span class="hljs-subst"><span class="hljs-char escape_">\(</span>pigeonName<span class="hljs-char escape_">)</span></span>&quot;</span> <span class="hljs-punctuation">}</span> <i class="conum" data-value="2"></i><b>(2)</b>
+<span class="hljs-property">oldPigeonName</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+
+<span class="hljs-keyword">typealias</span> <span class="hljs-title class_">IsPigeonName</span> <span class="hljs-operator">=</span> <span class="hljs-title class_">String</span><span class="hljs-punctuation">(</span>pigeonName<span class="hljs-punctuation">)</span> <i class="conum" data-value="3"></i><b>(3)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Error: cannot reference non-const property <code>pigeonName</code> from a class.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Error: cannot reference non-const property <code>pigeonName</code> from an annotation.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Error: cannot reference non-const property <code>pigeonname</code> from a typealias.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>This rule exists because classes, annotations, and typealiases are not <a href="#late-binding">late bound</a>; it is not possible to change the definition of these members by amending the module where it is defined.</p>
+</div>
+<div class="paragraph">
+<p>Generally, there are two strategies for referencing such properties:</p>
+</div>
+<div class="paragraph">
+<p><strong>Add the <code>const</code> modifier to the referenced property</strong></p>
+</div>
+<div class="paragraph">
+<p>One solution is to add the <code>const</code> modifier to the property being referenced.</p>
+</div>
+<div class="listingblock">
+<div class="title">Birds.pkl</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-diff hljs" data-lang="diff">-pigeonName: String = "Pigeon"
++const pigeonName: String = "Pigeon"
+
+ class Bird {
+   name: String = pigeonName
+ }</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>This solution makes sense if <code>pigeonName</code> does not get assigned/amended when amending module <code>Birds.pkl</code> (modules are regular objects that can be amended).</p>
+</div>
+<div class="paragraph">
+<p><strong>Self-import the module</strong></p>
+</div>
+<div class="listingblock">
+<div class="title">Birds.pkl</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-diff hljs" data-lang="diff">+import "Birds.pkl" <i class="conum" data-value="1"></i><b>(1)</b>
++
+ pigeonName: String = "Pigeon"
+
+ class Bird {
+-   name: String = pigeonName
++   name: String = Birds.pigeonName
+ }</code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>module <code>Birds</code> imports itself</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>This solution works because an import clause implicitly defines a <code>const local</code> property and amending this module does not affect a self-import.</p>
+</div>
+<div class="paragraph">
+<p>This makes sense if property <code>pigeonName</code> <strong>does</strong> get assigned/amended when amending module <code>Birds.pkl</code>.</p>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="listings"><a class="anchor" href="#listings"></a><a class="link" href="#listings">Listings</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A value of type <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Listing">Listing</a> is an ordered, indexed collection of <em>elements</em>.</p>
+</div>
+<div class="paragraph">
+<p>A listing&#8217;s elements have zero-based indexes and are lazily evaluated on the first read.</p>
+</div>
+<div class="paragraph">
+<p>Listings combine qualities of lists and objects:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Like lists, listings can contain arbitrary elements.</p>
+</li>
+<li>
+<p>Like objects, listings excel at defining and amending nested literal data structures.</p>
+</li>
+<li>
+<p>Like objects, listings can only be directly manipulated through amendment, but converting them to a list (and, if necessary, back to a listing) opens the door to arbitrary transformations.</p>
+</li>
+<li>
+<p>Like object properties, listing elements are evaluated lazily, can be defined in terms of each other, and are late-bound.</p>
+</li>
+</ul>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+<div class="title">When to use Listing vs. <a href="#lists">List</a></div>
+<div class="ulist">
+<ul>
+<li>
+<p>When a collection of elements needs to be specified literally, use a listing.</p>
+</li>
+<li>
+<p>When a collection of elements needs to be transformed in a way that cannot be achieved by <a href="#amending-listings">amending</a> a listing, use a list.</p>
+</li>
+<li>
+<p>If in doubt, use a listing.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Templates and schemas should almost always use listings instead of lists.
+Note that listings can be converted to lists when the need arises.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="sect2">
+<h3 id="defining-listings"><a class="anchor" href="#defining-listings"></a><a class="link" href="#defining-listings">Defining Listings</a></h3>
+<div class="paragraph">
+<p>Listings have a literal syntax that is similar to that of objects.
+Here is a listing with two elements:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Seed&quot;</span>
+  <span class="hljs-punctuation">}</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="3"></i><b>(3)</b>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Parrot&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Berries&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a module property named <code>birds</code> with a value of type <code>Listing</code>.
+A type only needs to be stated when the property does not have or inherit a <a href="#listing-type-annotations">type annotation</a>.
+Otherwise, amend syntax (<code>birds { &#8230;&#8203; }</code>) or shorthand instantiation syntax (<code>birds = new { &#8230;&#8203; }</code>) should be used.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines a listing element of type <code>Dynamic</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Defines another listing element of type <code>Dynamic</code>.
+The order of definitions is relevant.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>To access an element by index, use the <code>[]</code> (subscript) operator:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">firstBirdName</span> <span class="hljs-operator">=</span> birds[<span class="hljs-number">0</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">.</span><span class="hljs-variable">name</span>  <i class="conum" data-value="1"></i><b>(1)</b>
+<span class="hljs-property">secondBirdDiet</span> <span class="hljs-operator">=</span> birds[<span class="hljs-number">1</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">.</span><span class="hljs-variable">diet</span> <i class="conum" data-value="2"></i><b>(2)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>result: <code>"Pigeon"</code></td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>result: <code>"Berries"</code></td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Listings can contain arbitrary types of elements:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">listing</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-string">&quot;Pigeon&quot;</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-number">3</span><span class="hljs-punctuation">.</span><span class="hljs-variable">min</span> <i class="conum" data-value="2"></i><b>(2)</b>
+  <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="3"></i><b>(3)</b>
+    <span class="hljs-string">&quot;Barn owl&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a listing element of type <code>String</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines a listing element of type <code>Duration</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Defines a listing element of type <code>Listing</code>.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Listings can have <code>local</code> properties:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">listing</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">local</span> <span class="hljs-property">pigeon</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  pigeon <i class="conum" data-value="2"></i><b>(2)</b>
+  <span class="hljs-string">&quot;A &quot;</span> <span class="hljs-operator">+</span> pigeon <span class="hljs-operator">+</span> <span class="hljs-string">&quot; is a bird&quot;</span> <i class="conum" data-value="3"></i><b>(3)</b>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a local property with the value <code>"Pigeon"</code>.
+Local properties can have a type annotation, as in <code>pigeon: String = "Pigeon"</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines a listing element that references the local property.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Defines another listing element that references the local property.</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="amending-listings"><a class="anchor" href="#amending-listings"></a><a class="link" href="#amending-listings">Amending Listings</a></h3>
+<div class="paragraph">
+<p>Let&#8217;s say we have the following listing:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Seeds&quot;</span>
+  <span class="hljs-punctuation">}</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Parrot&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Berries&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>To add, override, or amend elements of this listing, amend the listing itself:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds2</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>birds<span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Barn owl&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Mice&quot;</span>
+  <span class="hljs-punctuation">}</span>
+  [<span class="hljs-number">0</span><span class="hljs-punctuation">]</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="3"></i><b>(3)</b>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Worms&quot;</span>
+  <span class="hljs-punctuation">}</span>
+  [<span class="hljs-number">1</span><span class="hljs-punctuation">]</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="4"></i><b>(4)</b>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Albatross&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Fish&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a module property named <code>birds2</code>.
+Its value is a listing that amends <code>birds</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines a listing element of type <code>Dynamic</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Amends the listing element at index 0 (whose name is <code>"Pigeon"</code>) and overrides property <code>diet</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Overrides the listing element at index 1 (whose name is <code>"Parrot"</code>) with an entirely new dynamic object.</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="late-binding-2"><a class="anchor" href="#late-binding-2"></a><a class="link" href="#late-binding-2">Late Binding</a></h3>
+<div class="paragraph">
+<p>A listing element can be defined in terms of another element.
+To reference the element at index <code>&lt;index&gt;</code>, use <code>this[&lt;index&gt;]</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Seeds&quot;</span>
+  <span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">(</span><span class="hljs-keyword">this</span>[<span class="hljs-number">0</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Parrot&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a listing element of type <code>Dynamic</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines a listing element that amends the element at index 0 and overrides <code>name</code>.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Listing elements are late-bound:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">newBirds</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>birds<span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  [<span class="hljs-number">0</span><span class="hljs-punctuation">]</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Worms&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">secondBirdDiet</span> <span class="hljs-operator">=</span> newBirds[<span class="hljs-number">1</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">.</span><span class="hljs-variable">diet</span> <i class="conum" data-value="2"></i><b>(2)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Amends listing <code>birds</code> and overrides property <code>diet</code> of element 0 (whose name is "Pigeon"`) to have the value <code>"Worms"</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Because element 1 is defined in terms of element 0, its <code>diet</code> property also changes to <code>"Worms"</code>.</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="transforming-listings"><a class="anchor" href="#transforming-listings"></a><a class="link" href="#transforming-listings">Transforming Listings</a></h3>
+<div class="paragraph">
+<p>Say we have the following listing:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Seeds&quot;</span>
+  <span class="hljs-punctuation">}</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Parrot&quot;</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Berries&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>How can the order of elements be reversed programmatically?</p>
+</div>
+<div class="paragraph">
+<p>The recipe for transforming a listing is:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>Convert the listing to a list.</p>
+</li>
+<li>
+<p>Transform the list using <code>List</code>'s <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/List">rich API</a>.</p>
+</li>
+<li>
+<p>If necessary, convert the list back to a listing.</p>
+</li>
+</ol>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+Often, transformations happen in a <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/PcfRenderer#converters">converter</a> of a <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/BaseValueRenderer">value renderer</a>.
+Because most value renderers treat lists the same as listings, it is often not necessary to convert back to a listing.
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>Equipped with this knowledge, let&#8217;s try to accomplish our objective:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">reversedbirds</span> <span class="hljs-operator">=</span> birds
+  <span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">toList</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span>
+  <span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">reverse</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span>
+  <span class="hljs-punctuation">.</span><span class="hljs-title function_ invoke__">toListing</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">)</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>result</code> now contains the same elements as <code>birds</code>, but in reverse order.</p>
+</div>
+<div class="admonitionblock important">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-important" title="Important"></i>
+</td>
+<td class="content">
+<div class="title">Lazy vs. Eager Data Types</div>
+<div class="paragraph">
+<p>Converting a listing to a list is a transition from a <em>lazy</em> to an <em>eager</em> data type.
+All of the listing&#8217;s elements are evaluated and all references between them are resolved.</p>
+</div>
+<div class="paragraph">
+<p>If the list is later converted back to a listing, subsequent changes to the listing&#8217;s elements no longer propagate to (previously) dependent elements.
+To make these boundaries clear, transitioning between <em>lazy</em> and <em>eager</em> data types always requires an explicit method call, such as <code>toList()</code> or <code>toListing()</code>.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="default-element"><a class="anchor" href="#default-element"></a><a class="link" href="#default-element">Default Element</a></h3>
+<div class="paragraph">
+<p>Listings can have a <em>default element</em>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">default</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+  <span class="hljs-punctuation">}</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span> <i class="conum" data-value="3"></i><b>(3)</b>
+  <span class="hljs-punctuation">}</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="4"></i><b>(4)</b>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Parrot&quot;</span>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">20</span> <i class="conum" data-value="5"></i><b>(5)</b>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Amends the <code>default</code> element and sets property <code>lifespan</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines a new listing element that implicitly amends the default element.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Defines a new property called <code>name</code>.
+Property <code>lifespan</code> is inherited from the default element.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Defines a new listing element that implicitly amends the default element.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="5"></i><b>5</b></td>
+<td>Overrides the default for property <code>lifespan</code>.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p><code>default</code> is a hidden (that is, not rendered) <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Listing#default">property</a> defined in class <code>Listing</code>.
+If <code>birds</code> had a <a href="#listing-type-annotations">type annotation</a>, a suitable default element would be inferred from its type parameter.
+If, as in our example, no type annotation is provided or inherited, the default element is the empty <code>Dynamic</code> object.</p>
+</div>
+<div class="paragraph">
+<p>Like regular listing elements, the default element is late-bound.
+As a result, defaults can be changed retroactively:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds2</span> <span class="hljs-operator">=</span> <span class="hljs-punctuation">(</span>birds<span class="hljs-punctuation">)</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">default</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Seeds&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Because both of <code>birds</code>'s elements amend the default element, changing the default element also changes them.
+An equivalent literal definition of <code>birds2</code> would look as follows:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds2</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Listing</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Seeds&quot;</span>
+  <span class="hljs-punctuation">}</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Parrot&quot;</span>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">20</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Berries&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Note that Parrot kept its diet because its prior self defined it explicitly, overriding any default.</p>
+</div>
+<div class="paragraph">
+<p>If you are interested in the technical underpinnings of default elements (and not afraid of dragons!), continue with <a href="#function-amending">Function Amending</a>.</p>
+</div>
+</div>
+<div class="sect2">
+<h3 id="listing-type-annotations"><a class="anchor" href="#listing-type-annotations"></a><a class="link" href="#listing-type-annotations">Type Annotations</a></h3>
+<div class="paragraph">
+<p>To declare the type of a property that is intended to hold a listing, use:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">x</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Listing</span><span class="hljs-operator">&lt;</span><span class="hljs-title class_">ElementType</span><span class="hljs-operator">&gt;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>This declaration has the following effects:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>x</code> is initialized with an empty listing.</p>
+</li>
+<li>
+<p>If <code>ElementType</code> has a <a href="#default-values">default value</a>, that value becomes the listing&#8217;s default element.</p>
+</li>
+<li>
+<p>The first time <code>x</code> is read,</p>
+<div class="ulist">
+<ul>
+<li>
+<p>its value is checked to have type <code>Listing</code>.</p>
+</li>
+<li>
+<p>the listing&#8217;s elements are checked to have the type <code>ElementType</code>.</p>
+</li>
+</ul>
+</div>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Here is an example:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">birds</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Listing</span><span class="hljs-operator">&lt;</span><span class="hljs-title class_">Bird</span><span class="hljs-operator">&gt;</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Because the default value for type <code>Bird</code> is <code>new Bird {}</code>, that value becomes the listing&#8217;s default element.</p>
+</div>
+<div class="paragraph">
+<p>Let&#8217;s go ahead and populate <code>birds</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Pigeon&quot;</span>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+  <span class="hljs-punctuation">}</span>
+  <span class="hljs-keyword">new</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-property">name</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Parrot&quot;</span>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">20</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Thanks to <code>birds</code>'s default element, which was inferred from its type, it is not necessary to state the type of each list element (<code>new Bird { &#8230;&#8203; }</code>, <code>new Bird { &#8230;&#8203; }</code>, etc.).</p>
+</div>
+<div class="sect3">
+<h4 id="distinct-elements"><a class="anchor" href="#distinct-elements"></a><a class="link" href="#distinct-elements">Distinct Elements</a></h4>
+<div class="paragraph">
+<p>To constrain a listing to distinct elements, use <code>Listing</code>'s <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Listing#isDistinct">isDistinct</a> property:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Bird</span> <span class="hljs-punctuation">{</span>
+  <span class="hljs-property">name</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">String</span>
+  <span class="hljs-property">lifespan</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Int</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-property">birds</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Listing</span><span class="hljs-operator">&lt;</span><span class="hljs-title class_">Bird</span><span class="hljs-operator">&gt;</span><span class="hljs-punctuation">(</span>isDistinct<span class="hljs-punctuation">)</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>This is as close as Pkl&#8217;s late-bound data types (objects, listings, and mappings) get to a <a href="#sets">Set</a>.</p>
+</div>
+<div class="paragraph">
+<p>To demand distinct names instead of distinct <code>Bird</code> objects, use <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Listing#isDistinctBy()">isDistinctBy()</a>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds</span><span class="hljs-punctuation">:</span> <span class="hljs-title class_">Listing</span><span class="hljs-operator">&lt;</span><span class="hljs-title class_">Bird</span><span class="hljs-operator">&gt;</span><span class="hljs-punctuation">(</span><span class="hljs-title function_ invoke__">isDistinctBy</span><span class="hljs-punctuation">(</span><span class="hljs-punctuation">(</span><span class="hljs-params">it</span><span class="hljs-punctuation">)</span> <span class="hljs-punctuation">-&gt;</span> it<span class="hljs-punctuation">.</span><span class="hljs-variable">name</span><span class="hljs-punctuation">)</span><span class="hljs-punctuation">)</span></code></pre>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="mappings"><a class="anchor" href="#mappings"></a><a class="link" href="#mappings">Mappings</a></h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>A value of type <a href="https://pkl-lang.org/package-docs/pkl/0.33.2/base/Mapping">Mapping</a> is an ordered collection of <em>values</em> indexed by <em>key</em>.</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+Most of what has been said about <a href="#listings">listings</a> also applies to mappings.
+Nevertheless, this section is written to stand on its own.
+</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>A mapping&#8217;s key-value pairs are called its <em>entries</em>.
+Keys are eagerly evaluated; values are lazily evaluated on the first read.</p>
+</div>
+<div class="paragraph">
+<p>Mappings combine qualities of maps and objects:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Like maps, mappings can contain arbitrary key-value pairs.</p>
+</li>
+<li>
+<p>Like objects, mappings excel at defining and amending nested literal data structures.</p>
+</li>
+<li>
+<p>Like objects, mappings can only be directly manipulated through amendment, but converting them to a map (and, if necessary, back to a mapping) opens the door to arbitrary transformations.</p>
+</li>
+<li>
+<p>Like object properties, a mapping&#8217;s values (but not its keys) are evaluated lazily, can be defined in terms of each other, and are late-bound.</p>
+</li>
+</ul>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+<div class="title">When to use Mapping vs. <a href="#maps">Map</a></div>
+<div class="ulist">
+<ul>
+<li>
+<p>When key-value style data needs to be specified literally, use a mapping.</p>
+</li>
+<li>
+<p>When key-value style data needs to be transformed in a way that cannot be achieved by <a href="#amending-mappings">amending</a> a mapping, use a map.</p>
+</li>
+<li>
+<p>If in doubt, use a mapping.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Templates and schemas should almost always use mappings instead of maps.
+Note that mappings can be converted to maps when the need arises.</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<div class="sect2">
+<h3 id="defining-mappings"><a class="anchor" href="#defining-mappings"></a><a class="link" href="#defining-mappings">Defining Mappings</a></h3>
+<div class="paragraph">
+<p>Mappings have the same literal syntax as objects, except that keys enclosed in <code>[]</code> take the place of property names.
+Here is a mapping with two entries:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">birds</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Mapping</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="1"></i><b>(1)</b>
+  [<span class="hljs-string">&quot;Pigeon&quot;</span><span class="hljs-punctuation">]</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="2"></i><b>(2)</b>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">8</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Seeds&quot;</span>
+  <span class="hljs-punctuation">}</span>
+  [<span class="hljs-string">&quot;Parrot&quot;</span><span class="hljs-punctuation">]</span> <span class="hljs-punctuation">{</span> <i class="conum" data-value="3"></i><b>(3)</b>
+    <span class="hljs-property">lifespan</span> <span class="hljs-operator">=</span> <span class="hljs-number">20</span>
+    <span class="hljs-property">diet</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;Berries&quot;</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Defines a module property named <code>birds</code> with a value of type <code>Mapping</code>.
+A type only needs to be stated when the property does not have or inherit a <a href="#mapping-type-annotations">type annotation</a>.
+Otherwise, amend syntax (<code>birds { &#8230;&#8203; }</code>) or shorthand instantiation syntax (<code>birds = new { &#8230;&#8203; }</code>) should be used.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Defines a mapping entry with the key <code>"Pigeon"</code> and a value of type <code>Dynamic</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Defines a mapping entry with the key <code>"Parrot"</code> and a value of type <code>Dynamic</code>.</td>
+</tr>
+</table>
+</div>
+<div class="paragraph">
+<p>To access a value by key, use the <code>[]</code> (subscript) operator:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">pigeon</span> <span class="hljs-operator">=</span> birds[<span class="hljs-string">&quot;Pigeon&quot;</span><span class="hljs-punctuation">]</span>
+<span class="hljs-property">parrot</span> <span class="hljs-operator">=</span> birds[<span class="hljs-string">&quot;Parrot&quot;</span><span class="hljs-punctuation">]</span></code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Mappings can contain arbitrary types of values:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-pkl hljs" data-lang="pkl"><span class="hljs-property">mapping</span> <span class="hljs-operator">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Mapping</span> <span class="hljs-punctuation">{</span>
+  [<span class="hljs-string">&quot;number&quot;</span><span class="hljs-punctuation">]</span> <span class="hljs-operator">=</span> <span class="hljs-number">42</span>
+  [<span class="hljs-string">&quot;list&quot;</span><span class="hljs-punctuation">]</span> <span class="hljs-operator">=</span> 

@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <title>///_hyperscript</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/png" href="/img/logo.png">
+    <link rel="preload" href="/fonts/ChicagoFLF.ttf" as="font" type="font/ttf" crossorigin>
+    <link rel="preload" href="/fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/css/os9.css"/>
+    <link rel="stylesheet" href="/css/site.css"/>
+    <link rel="stylesheet" href="/css/prism-htmx.css"/>
+    <script src="/js/_hyperscript.js"></script>
+    <script src="/js/ext/component.js"></script>
+</head>
+<body _="on keydown[key is 'k' and (metaKey or ctrlKey)]
+           halt the event
+           focus #search-input
+         end"
+>
+<header class="navbar">
+    <nav>
+        <a href="/" class="nav-logo"><img src="/img/wizard-hat.png" alt="///_hyperscript" class="nav-logo-img"></a>
+        <button class="hamburger" aria-label="Menu"
+                _="on click toggle .nav-open on closest <nav/>">
+            <span></span><span></span><span></span>
+        </button>
+        <ul class="nav-links">
+            <li><a href="/docs/">docs</a>
+            <li><a href="/reference/">reference</a>
+            <li><a href="/patterns/">patterns</a>
+            <li><a href="/talk/">talk</a>
+            <li><a href="/playground/">try it!</a>
+            <li class="nav-spacer"></li>
+            <li><div class="search-wrapper">
+                <input type="text" id="search-input" class="search-box"
+                    _="init
+                         if navigator.platform matches 'Mac' or navigator.platform matches 'iP'
+                             set my placeholder to '⌘K'
+                         else
+                             set my placeholder to 'Ctrl+K'
+                         end
+                       end
+
+                       on input debounced at 200ms
+                         if my value is ''
+                           empty #search-results
+                           add .hidden to #search-results
+                           add .hidden to #search-spinner
+                           exit
+                         end
+                         remove .hidden from #search-spinner
+                         set response to pagefind.search(my value)
+                         set items to response.results[0 .. 9].map( \ i -> i.data() )
+                         set output to ''
+                         for info in items
+                           set output to output + '<a class=\'search-result\' href=\'' + info.url + '\'>'
+                               + '<span class=\'search-result-title\'>' + info.meta.title + '</span>'
+                               + '<span class=\'search-result-excerpt\'>' + info.excerpt + '</span>'
+                               + '</a>'
+                         end
+                         put output into #search-results
+                         add .selected to first <a/> in #search-results
+                         add .hidden to #search-spinner
+                         remove .hidden from #search-results
+                       end
+
+                       on keydown[key is 'ArrowDown']
+                         halt the event
+                         set current to first <a.selected/> in #search-results
+                         if current exists
+                             remove .selected from current
+                             set nxt to current.nextElementSibling
+                             if nxt exists
+                                 add .selected to nxt
+                             else
+                                 add .selected to first <a/> in #search-results
+                             end
+                         else
+                             add .selected to first <a/> in #search-results
+                         end
+                       end
+
+                       on keydown[key is 'ArrowUp']
+                         halt the event
+                         set current to first <a.selected/> in #search-results
+                         if current exists
+                             remove .selected from current
+                             set prv to current.previousElementSibling
+                             if prv exists
+                                 add .selected to prv
+                             else
+                                 add .selected to last <a/> in #search-results
+                             end
+                         else
+                             add .selected to last <a/> in #search-results
+                         end
+                       end
+
+                       on keydown[key is 'Enter']
+                         set current to first <a.selected/> in #search-results
+                         if current exists
+                             go to current.href
+                         end
+                       end
+
+                       on keydown[key is 'Escape']
+                         clear me
+                         empty #search-results
+                         add .hidden to #search-results
+                         add .hidden to #search-spinner
+                         blur
+                       end
+
+                       on blur
+                         wait 200ms
+                         add .hidden to #search-results
+                       end"
+                />
+                <div id="search-spinner" class="search-spinner hidden"></div>
+                <div id="search-results" class="search-results hidden"
+                     _="on mouseover
+                          set link to closest <a/> to event.target
+                          if link exists
+                            remove .selected from <a.selected/> in me
+                            add .selected to link
+                          end
+                        end"></div>
+            </div>
+            <li><a href="https://github.com/bigskysoftware/_hyperscript" class="nav-github" aria-label="GitHub"><svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
+        </ul>
+    </nav>
+</header>
+<div class="container content" data-pagefind-body>
+    
+<svg width="0" height="0" style="position:absolute">
+  <filter id="pixelate" x="0" y="0" width="100%" height="100%">
+    <feFlood x="2" y="2" height="1" width="1"/>
+    <feComposite width="4" height="4"/>
+    <feTile result="a"/>
+    <feComposite in="SourceGraphic" in2="a" operator="in"/>
+    <feMorphology operator="dilate" radius="2"/>
+  </filter>
+</svg>
+
+<div class="hero">
+    <div class="hero-logo"
+         _="on mouseenter add .active to me
+            on mouseleave remove .active from me">
+        <img src="/img/logo.gif" alt="hyperscript logo" class="hero-logo-static">
+        <img src="/img/logo-animated.gif" alt="" class="hero-logo-animated">
+    </div>
+    <div class="hero-title">hyper<span class="hero-accent">s</span>cript</div>
+    <h1>Finally... A scripting language for the web</h1>
+    <p class="subtitle">Scripting HTML without tears: concise <a href="/docs/dom">DOM manipulation</a>, <a href="/docs/events">events</a>, <a href="/docs/reactivity">reactivity</a> & <a href="/docs">more</a>, no <a href="/docs/async/">async or await</a>.</p>
+    <p class="subtitle">38KB (<a href="/docs/getting-started/#size">10ms over 4G</a>), zero dependencies, install with <button class="copy-install"
+        _="on click halt the event
+            set the clipboard to the .install-bar's @data-install
+            put `<span class='copy-toast'>Install URL Copied!</span>` at the end of me
+            wait 1s then remove the last <span/> in me">a script tag</button>.</p>
+
+    <div class="hero-split">
+        <div class="window hero-code">
+            <div class="window-title">example.html</div>
+            <div class="window-body">
+<pre class="language-html"><code class="language-html"><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>input</span> <span class="token attr-name">type</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span>text<span class="token punctuation">"</span></span>
+       <span class="token attr-name">placeholder</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span>Search...<span class="token punctuation">"</span></span>
+       <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> input
+            <span class="token keyword"><span class="token hs-start bold">hide</span></span> <span class="token id-ref selector">#no-match</span>
+            <span class="token keyword"><span class="token hs-start bold">show</span></span> <span class="token selector">&lt;li:not(#no-match)/></span> <span class="token keyword">in</span> <span class="token id-ref selector">#hero-results</span>
+              when <span class="token builtin">its</span> textContent contains <span class="token builtin">my</span> value
+              ignoring case
+            <span class="token keyword"><span class="token hs-start bold">show</span></span> <span class="token id-ref selector">#no-match</span> when <span class="token keyword">the</span> <span class="token builtin">result</span> <span class="token keyword">is</span> empty</span><span class="token punctuation">"</span></span></span> <span class="token punctuation">/></span></span></code></pre>
+            </div>
+        </div>
+        <div class="hero-demo">
+            <input type="text" placeholder="Try it - type to search..."
+                   _="on input
+                        hide #no-match
+                        show <li:not(#no-match)/> in #hero-results when its textContent contains my value ignoring case
+                        beep! the result
+                        show #no-match when beep! the result is empty" />
+            <ul id="hero-results">
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_128K">Macintosh 128K</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_512K">Macintosh 512K</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_512Ke">Macintosh 512Ke</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Plus">Macintosh Plus</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_SE">Macintosh SE</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_SE/30">Macintosh SE/30</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_II">Macintosh II</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_IIx">Macintosh IIx</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_IIcx">Macintosh IIcx</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_IIci">Macintosh IIci</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_IIfx">Macintosh IIfx</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Classic">Macintosh Classic</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Classic_II">Macintosh Classic II</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_LC">Macintosh LC</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_LC_II">Macintosh LC II</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_LC_III">Macintosh LC III</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Color_Classic">Macintosh Color Classic</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Quadra_700">Macintosh Quadra 700</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Quadra_800">Macintosh Quadra 800</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Quadra_900">Macintosh Quadra 900</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Quadra_950">Macintosh Quadra 950</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Centris_610">Macintosh Centris 610</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Macintosh_Centris_650">Macintosh Centris 650</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/PowerBook_100">PowerBook 100</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/PowerBook_140">PowerBook 140</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/PowerBook_170">PowerBook 170</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/PowerBook_540c">PowerBook 540c</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/PowerBook_Duo_210">PowerBook Duo 210</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Power_Macintosh_6100">Power Macintosh 6100</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Power_Macintosh_7100">Power Macintosh 7100</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Power_Macintosh_8100">Power Macintosh 8100</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Power_Macintosh_G3">Power Macintosh G3</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Power_Mac_G4">Power Mac G4</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Power_Mac_G4_Cube">Power Mac G4 Cube</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Power_Mac_G5">Power Mac G5</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/iMac_G3">iMac G3</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/iMac_G4">iMac G4</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/iMac_G5">iMac G5</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/iBook">iBook</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/eMac">eMac</a></li>
+                <li><a href="https://en.wikipedia.org/wiki/Mac_Mini">Mac Mini</a></li>
+                <li id="no-match" style="display:none; color: var(--text-muted); border: none;">No models found.</li>
+            </ul>
+        </div>
+    </div>
+
+    <div style="text-align:center">
+        <div class="install-bar"
+             data-install='<script src="https://cdn.jsdelivr.net/npm/hyperscript.org@0.9.94/dist/_hyperscript.min.js" integrity="sha384-Vhc5IAlz1zenO+d5PjrPP8UuDzlMX30xrv2aMzX0DWZ15ZUvqX7RBqvRTEsavX4R" crossorigin="anonymous"></script>'
+             _="on click
+                  set the clipboard to my @data-install
+                  set old to #install-label's innerHTML
+                  put 'Copied!' into #install-label
+                  add .install-flash to me
+                  wait 1s
+                  put old into #install-label
+                  remove .install-flash from me">
+            <span class="install-label" id="install-label">Install</span>
+            <code class="install-code">&lt;script src="https://cdn.jsdelivr.net/npm/hyperscript.org@0.9.94"&gt;&lt;/script&gt;</code>
+            <span class="install-copy">copy</span>
+        </div>
+    </div>
+
+</div>
+
+<div class="features">
+
+<div class="feature">
+    <h2>DOM Native</h2>
+    <p>CSS selectors are first-class syntax. Reference elements by ID with <code>#foo</code>,
+    by class with <code>.bar</code>, or with full query selectors like <code>&lt;nav a.active/&gt;</code>.
+    </p>
+    <p>No <code>querySelectorAll()</code> calls: write selectors directly in your code.</p>
+<pre class="language-html"><code class="language-html"><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>button</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> click <span class="token keyword"><span class="token hs-start bold">add</span></span><span class="token class-ref selector"> .highlight</span> <span class="token keyword">to</span> <span class="token selector">&lt;p/></span> <span class="token keyword">in</span> <span class="token builtin">me</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span>
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>div</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> click <span class="token keyword"><span class="token hs-start bold">put</span></span> <span class="token string">'Hello'</span> <span class="token keyword">into</span> <span class="token id-ref selector">#output</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span>
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>button</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> click <span class="token keyword"><span class="token hs-start bold">take</span></span><span class="token class-ref selector"> .active</span> <span class="token keyword">from</span><span class="token class-ref selector"> .tabs</span> <span class="token keyword"><span class="token hs-start bold">for</span></span> <span class="token builtin">me</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span></code></pre>
+</div>
+
+<div class="feature">
+    <h2>Event Oriented</h2>
+    <p>In hyperscript, events are first class citizens. Respond to events easily.  Send events between elements,
+    filter them with conditions, queue and debounce them.</p>
+    <p>Hyperscript &#x2764;&#xFE0F;  events!</p>
+<pre class="language-html"><code class="language-html"><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>button</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> click <span class="token keyword"><span class="token hs-start bold">send</span></span> hello <span class="token keyword">to</span> <span class="token selector">&lt;form/></span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span>
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>form</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> hello <span class="token keyword"><span class="token hs-start bold">put</span></span> <span class="token string">'Got it!'</span> <span class="token keyword">into</span> <span class="token builtin">me</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span>
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>input</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> keyup<span class="token punctuation">[</span>key <span class="token keyword">is</span> <span class="token string">'Escape'</span><span class="token punctuation">]</span> clear <span class="token builtin">me</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span></code></pre>
+</div>
+
+<div class="feature">
+    <h2>Async Transparent</h2>
+    <p>Write linear, top-to-bottom code. Waiting, fetching, and animating just work.</p>
+    <p>No more promises, no more callbacks, no async/await. Hyperscript handles it for you.</p>
+<pre class="language-html"><code class="language-html"><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>button</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> click
+              <span class="token keyword"><span class="token hs-start bold">put</span></span> <span class="token string">'Loading...'</span> <span class="token keyword">into</span> <span class="token builtin">me</span>
+              <span class="token keyword"><span class="token hs-start bold">fetch</span></span> <span class="token url">/api/data</span> <span class="token keyword">as</span> <span class="token builtin">JSON</span>
+              <span class="token keyword"><span class="token hs-start bold">put</span></span> <span class="token keyword">the</span> <span class="token builtin">result</span><span class="token operator">'s</span> name <span class="token keyword">into</span> <span class="token builtin">me</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span>
+
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>div</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> click <span class="token keyword"><span class="token hs-start bold">wait</span></span> <span class="token number">2s</span> <span class="token keyword">then</span> <span class="token keyword"><span class="token hs-start bold">remove</span></span> <span class="token builtin">me</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span></code></pre>
+</div>
+
+<div class="feature">
+    <h2>Components</h2>
+    <p>Define reusable custom elements with reactive templates. Write markup with
+    <code>${}</code> interpolation, and the runtime handles re-rendering via morphing.</p>
+    <p>Components should be easy.  Hyperscript makes them easy.</p>
+<pre class="language-html"><code class="language-html"><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>script</span> <span class="token attr-name">type</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span>text/hyperscript-template<span class="token punctuation">"</span></span> <span class="token attr-name">component</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span>click-counter<span class="token punctuation">"</span></span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript"><span class="token keyword"><span class="token hs-start bold">set</span></span> ^count <span class="token keyword">to</span> <span class="token number">0</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span><span class="token script"><span class="token language-javascript">
+  
+  <span class="token operator">&lt;</span>button _<span class="token operator">=</span><span class="token string">"on click increment ^count"</span><span class="token operator">></span><span class="token operator">+</span><span class="token operator">&lt;</span><span class="token operator">/</span>button<span class="token operator">></span>
+  <span class="token operator">&lt;</span>span <span class="token keyword">class</span><span class="token operator">=</span><span class="token string">"label"</span><span class="token operator">></span>Clicks<span class="token operator">:</span> $<span class="token punctuation">{</span><span class="token operator">^</span>count<span class="token punctuation">}</span><span class="token operator">&lt;</span><span class="token operator">/</span>span<span class="token operator">></span>
+</span></span><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;/</span>script</span><span class="token punctuation">></span></span>
+
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>click-counter</span><span class="token punctuation">></span></span><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;/</span>click-counter</span><span class="token punctuation">></span></span>
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>br</span><span class="token punctuation">></span></span>
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>click-counter</span><span class="token punctuation">></span></span><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;/</span>click-counter</span><span class="token punctuation">></span></span></code></pre>
+</div>
+
+<div class="feature">
+    <h2>Reactive</h2>
+    <p>Reactivity should be easy too.  You shouldn't need to declare signals or useEffects().  You should just
+    write the code.<p>
+    <p>Hyperscript tracks dependencies automatically, updating content when they change.</p>
+<pre class="language-html"><code class="language-html"><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>input</span> <span class="token attr-name">type</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span>text<span class="token punctuation">"</span></span> <span class="token attr-name">id</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span>name<span class="token punctuation">"</span></span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript">bind <span class="token builtin">me</span> <span class="token keyword">to</span> <span class="token operator">$</span>value</span><span class="token punctuation">"</span></span></span><span class="token punctuation">/></span></span>
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>h1</span> <span class="token special-attr"><span class="token attr-name">_</span><span class="token attr-value"><span class="token punctuation attr-equals">=</span><span class="token punctuation">"</span><span class="token value hyperscript language-hyperscript">when <span class="token operator">$</span>value changes <span class="token keyword"><span class="token hs-start bold">put</span></span> <span class="token builtin">it</span> <span class="token keyword">into</span> <span class="token builtin">me</span></span><span class="token punctuation">"</span></span></span><span class="token punctuation">></span></span><span class="token tag"><span class="token tag"><span class="token punctuation">&lt;/</span>h1</span><span class="token punctuation">></span></span>
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;</span>template</span> <span class="token attr-name">live</span><span class="token punctuation">></span></span>
+  The value is ${value}!
+<span class="token tag"><span class="token tag"><span class="token punctuation">&lt;/</span>template</span><span class="token punctuation">></span></span></code></pre>
+</div>
+
+<div class="feature">
+    <h2>Extensible</h2>
+    <p>Add custom commands, expressions, and features using vanilla JavaScript.
+    The language grows with your needs. There's even a built-in
+    <a href="/docs#debugging">stepping debugger</a>.</p>
+<pre class="language-javascript"><code class="language-javascript">_hyperscript<span class="token punctuation">.</span><span class="token function">addCommand</span><span class="token punctuation">(</span><span class="token string">"greet"</span><span class="token punctuation">,</span>
+  <span class="token punctuation">(</span><span class="token parameter">parser</span><span class="token punctuation">)</span> <span class="token operator">=></span> <span class="token punctuation">{</span>
+    <span class="token keyword">let</span> name <span class="token operator">=</span> parser<span class="token punctuation">.</span><span class="token function">requireElement</span><span class="token punctuation">(</span><span class="token string">"expression"</span><span class="token punctuation">)</span>
+    <span class="token keyword">return</span> <span class="token punctuation">{</span>
+      <span class="token literal-property property">args</span><span class="token operator">:</span> <span class="token punctuation">{</span> name <span class="token punctuation">}</span><span class="token punctuation">,</span>
+      <span class="token function">resolve</span><span class="token punctuation">(</span><span class="token parameter">ctx<span class="token punctuation">,</span> <span class="token punctuation">{</span> name <span class="token punctuation">}</span></span><span class="token punctuation">)</span> <span class="token punctuation">{</span>
+        <span class="token function">alert</span><span class="token punctuation">(</span><span class="token string">"Hello, "</span> <span class="token operator">+</span> name <span class="token operator">+</span> <span class="token string">"!"</span><span class="token punctuation">)</span>
+        <span class="token keyword">return</span> ctx<span class="token punctuation">.</span>meta<span class="token punctuation">.</span>runtime<span class="token punctuation">.</span><span class="token function">findNext</span><span class="token punctuation">(</span><span class="token keyword">this</span><span class="token punctuation">,</span> ctx<span class="token punctuation">)</span>
+      <span class="token punctuation">}</span>
+    <span class="token punctuation">}</span>
+  <span class="token punctuation">}</span><span class="token punctuation">)</span>
+<span class="token comment">// use it: &lt;button _="on click greet 'World'"></span></code></pre>
+</div>
+
+<div class="feature">
+    <h2>xTalk Syntax</h2>
+    <p>Inspired by <a href="https://hypercard.org/HyperTalk%20Reference%202.4.pdf">HyperTalk</a>, hyperscript reads like
+     English and embeds naturally in HTML. An <a href="https://en.wikipedia.org/wiki/HyperTalk#Descendants_of_HyperTalk">xTalk</a> language
+    for the modern web.</p>
+<pre class="language-hyperscript"><code class="language-hyperscript"><span class="token keyword"><span class="token hs-start bold">on</span></span> click
+  <span class="token keyword"><span class="token hs-start bold">if</span></span> <span class="token builtin">I</span> match<span class="token class-ref selector"> .active</span>
+    <span class="token keyword"><span class="token hs-start bold">remove</span></span><span class="token class-ref selector"> .active</span> <span class="token keyword">from</span> <span class="token builtin">me</span>
+    <span class="token keyword"><span class="token hs-start bold">put</span></span> <span class="token string">'Enable'</span> <span class="token keyword">into</span> <span class="token builtin">me</span>
+  <span class="token keyword"><span class="token hs-start bold">else</span></span>
+    <span class="token keyword"><span class="token hs-start bold">add</span></span><span class="token class-ref selector"> .active</span> <span class="token keyword">to</span> <span class="token builtin">me</span>
+    <span class="token keyword"><span class="token hs-start bold">put</span></span> <span class="token string">'Disable'</span> <span class="token keyword">into</span> <span class="token builtin">me</span></code></pre>
+</div>
+
+</div>
+
+<aside class="box warn">
+    <p>hyperscript is under construction, working towards 1.0. While the syntax and
+    features are largely complete, we're focused on more tests and docs. Please join us at the
+    <a style="font-weight: bold" href="https://htmx.org/discord">#hyperscript discord channel</a>
+    - thank you!</p>
+</aside>
+
+</div>
+<script type="module">
+    window.pagefind = await import("/pagefind/pagefind.js");
+    window.pagefind.init();
+    window.pagefind.preload('a');
+</script>
+</body>
+</html>

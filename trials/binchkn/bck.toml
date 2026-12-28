@@ -1,0 +1,39 @@
+# Binchkn (/bin/chkn) v2.9 (Freeze 0.1 Reconciled) Workspace Manifest
+
+[workspace]
+name = "binchkn"
+version = "0.2.0"
+monograph_edition = "3.0-freeze02-sema"
+baseline_spec = "freeze-0.1"
+tagline = "Within Arenas Scavenged"
+license = "Apache-2.0"
+
+[language]
+source_extension = "bck"            # Sole canonical parsed surface (Clean C-Brace, // comments)
+outline_extension = "bcki"          # Expanded contract outlines (always shows inferred capabilities & brands)
+binary_magic_le = "0x4E4B4342"      # "BCKN"
+grammar_class = "LL(1)"
+max_lookahead_tokens = 1
+allow_bare_assign_eq = false
+safe_code_allows_ub = false
+borrow_model = "second-class-in-inout-plus-iso"
+handle_model = "generational-branded-Link"
+stage_a_backend = "c11-freestanding"
+
+[quarantine]
+standalone_lab = true
+allow_dekker_imports = false
+status_charter = "docs/00-STATUS-AND-FREEZE-RECONCILIATION.md"
+graduation_ledger = "docs/07-GRADUATION-LEDGER-AND-TOMBSTONES.md"
+constitutional_laws = "docs/22-ARCHITECTURAL-COHESION-AND-CONSTITUTIONAL-LAWS.md"
+
+[rosetta]
+programs = [
+    "rosetta/01_verlet_soa.bck",
+    "rosetta/02_ingest_pipeline.bck",
+    "rosetta/03_escrow_typestate.bck",
+    "rosetta/04_wire_parser.bck",
+    "rosetta/05_specs_and_mocks.bck",
+    "rosetta/06_baremetal_isr.bck",
+    "rosetta/07_scavenge_logs.bck",
+]

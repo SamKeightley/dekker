@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "1.0.0",
+  "maxAgentLines": 100,
+  "importRules": [],
+  "bannedPatterns": [
+    {
+      "name": "no-committed-private-key",
+      "glob": "**/*",
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/fixtures/**",
+        "**/testdata/**"
+      ],
+      "pattern": "-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----"
+    },
+    {
+      "name": "no-aws-akia-literal",
+      "glob": "**/*",
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/fixtures/**",
+        "**/testdata/**"
+      ],
+      "pattern": "AKIA[0-9A-Z]{16}"
+    }
+  ],
+  "maxFileLines": [
+    {
+      "name": "python-module-line-cap",
+      "glob": "src/**/*.py",
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/test_*.py",
+        "**/*_test.py",
+        "**/migrations/**"
+      ],
+      "maxLines": 1200
+    },
+    {
+      "name": "source-god-file-ceiling",
+      "glob": "src/**/*",
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/generated/**",
+        "**/*.lock",
+        "**/*.json",
+        "**/*.snap"
+      ],
+      "maxLines": 2000
+    }
+  ],
+  "_examples": {
+    "importRules": [
+      {
+        "name": "core-no-ui-or-db-imports",
+        "fromGlob": "src/core/**",
+        "forbidImportPattern": "from\\s+.*(ui|db)|use\\s+crate::(ui|db)"
+      }
+    ],
+    "bannedPatterns": [
+      {
+        "name": "no-unwrap-in-prod-rust",
+        "glob": "src/**/*.rs",
+        "excludeGlobs": [
+          "**/tests/**",
+          "**/*_test.rs"
+        ],
+        "pattern": "\\.unwrap\\("
+      }
+    ],
+    "maxFileLines": [
+      {
+        "name": "cap-python-module-size",
+        "glob": "src/**/*.py",
+        "maxLines": 800
+      }
+    ]
+  }
+}

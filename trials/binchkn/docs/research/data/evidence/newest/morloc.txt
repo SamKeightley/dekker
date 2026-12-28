@@ -1,0 +1,871 @@
+URL: https://morloc-project.github.io/docs
+STATUS: 200
+LEN: 53088
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+
+<meta charset="UTF-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="generator" content="Asciidoctor 2.0.26">
+<meta name="author" content="Zebulun Arendsee">
+<link rel="icon" type="image/x-icon" href="static/img/favicon.ico">
+
+<link rel="stylesheet" href="static/css/asciidoctor.css">
+<link rel="stylesheet" href="static/css/pygments-default.css">
+<script>
+/* Runs before the body is parsed so the page never paints in the wrong theme. */
+(function () {
+	var stored = null;
+
+	try {
+		stored = localStorage.getItem("theme");
+	} catch (e) {}
+
+	var dark =
+		stored === "dark" ||
+		(stored !== "light" &&
+			window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+	if (dark) document.documentElement.classList.add("dark");
+})();
+</script>
+
+<meta name="keywords" content="morloc, polyglot, workflow language, type system, function composition, C++, Python, R, Rust, CLI, MCP">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="description" content="The Morloc Manual website.">
+<meta name="theme-color" content="#000000">
+<meta property="og:site_name" content="Morloc Manual">
+
+<meta property="og:type" content="website">
+<meta property="og:description" content="The Morloc Manual website.">
+
+<meta property="og:image" content="https://morloc-project.github.io/docs/static/img/icon-512.png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="twitter:image" content="https://morloc-project.github.io/docs/static/img/icon-512.png">
+
+<script defer="" src="pagefind/pagefind-ui.js"></script>
+<script defer="" src="static/js/script.js"></script>
+<script defer="" src="static/js/redirect.js"></script>
+
+<link rel="stylesheet" href="static/css/katex.min.css">
+<link rel="stylesheet" href="pagefind/pagefind-ui.css">
+
+<link rel="preload" href="static/fonts/montserrat-400-latin.woff2" as="font" type="font/woff2" crossorigin="">
+<link rel="preload" href="static/fonts/pt-mono-400-latin.woff2" as="font" type="font/woff2" crossorigin="">
+<link rel="stylesheet" href="static/css/fonts.css">
+
+<link rel="stylesheet" href="static/css/style.css">
+<link rel="stylesheet" href="static/css/pygments-light.css">
+<link rel="stylesheet" href="static/css/pygments-dark.css">
+
+<link rel="apple-touch-icon" href="static/img/icon-192.png">
+
+<link rel="manifest" href="manifest.webmanifest">
+<title>Morloc Manual</title>
+<meta property="og:title" content="Morloc Manual">
+<meta property="og:url" content="https://morloc-project.github.io/docs/">
+<link rel="canonical" href="https://morloc-project.github.io/docs/">
+</head>
+<body class="book toc2 toc-left" data-anchors="anchors.json">
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="copy-glyph" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7m0 2.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z"></path><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"></path></symbol></svg>
+<div id="header">
+<h1>Morloc Manual</h1>
+<div id="toc" class="toc2 paged">
+<div id="toctitle">Table of Contents</div><div id="search" data-pagefind-ignore=""></div>
+<ul class="sectlevel1">
+<li><a href="why/index.html">1. Why Morloc</a>
+<ul class="sectlevel2">
+<li><a href="why/index.html#one-program">1.1. One program</a></li>
+<li><a href="why/index.html#values-cross-boundaries">1.2. Values cross boundaries, not file formats</a></li>
+<li><a href="why/index.html#signature-vs-implementation">1.3. One signature, many implementations</a></li>
+<li><a href="why/index.html#toolboxes">1.4. Tools compose by import</a></li>
+<li><a href="why/index.html#annotations">1.5. Caching, logging and placement are annotations</a></li>
+<li><a href="why/index.html#one-environment">1.6. One environment, solved once</a></li>
+<li><a href="why/index.html#what-morloc-is-not">1.7. What Morloc is not</a></li>
+</ul>
+</li>
+<li><a href="getting-started/index.html">2. Getting Started</a>
+<ul class="sectlevel2">
+<li><a href="getting-started/installing.html">2.1. Installing Morloc</a>
+<ul class="sectlevel3">
+<li><a href="getting-started/installing.html#installing-mim">2.1.1. Installing <code>mim</code></a></li>
+<li><a href="getting-started/installing.html#_choosing_a_backend">2.1.2. Choosing a backend</a></li>
+<li><a href="getting-started/installing.html#_creating_an_environment">2.1.3. Creating an environment</a></li>
+<li><a href="getting-started/installing.html#_working_inside_an_environment">2.1.4. Working inside an environment</a></li>
+</ul>
+</li>
+<li><a href="getting-started/first-program.html">2.2. Your first program</a></li>
+<li><a href="getting-started/sourcing.html">2.3. Sourcing a foreign function</a></li>
+<li><a href="getting-started/abstract-modules.html">2.4. Writing code that is not tied to a language</a></li>
+<li><a href="getting-started/mixing-languages.html">2.5. Mixing languages in one program</a></li>
+<li><a href="getting-started/parallelism.html">2.6. Parallelism across languages</a></li>
+<li><a href="getting-started/where-to-go-next.html">2.7. Where to go next</a></li>
+<li><a href="getting-started/editor-support.html">2.8. Editor support</a></li>
+<li><a href="getting-started/troubleshooting.html">2.9. Troubleshooting</a></li>
+</ul>
+</li>
+<li><a href="features/index.html">3. Syntax and Features</a>
+<ul class="sectlevel2">
+<li><a href="features/functions.html">3.1. Functions</a>
+<ul class="sectlevel3">
+<li><a href="features/functions.html#_definition_and_application">3.1.1. Definition and application</a></li>
+<li><a href="features/functions.html#_composition_and_application_operators">3.1.2. Composition and application operators</a></li>
+<li><a href="features/functions.html#_partial_application">3.1.3. Partial application</a></li>
+<li><a href="features/functions.html#_operator_sections">3.1.4. Operator sections</a></li>
+<li><a href="features/functions.html#_lambdas">3.1.5. Lambdas</a></li>
+</ul>
+</li>
+<li><a href="features/foreign-functions.html">3.2. Foreign functions</a>
+<ul class="sectlevel3">
+<li><a href="features/foreign-functions.html#_the_source_statement">3.2.1. The <code>source</code> statement</a></li>
+<li><a href="features/foreign-functions.html#_general_types">3.2.2. General types</a></li>
+<li><a href="features/foreign-functions.html#mapping-native-types">3.2.3. Native type mappings</a></li>
+<li><a href="features/foreign-functions.html#_sourcing_builtins_and_other_non_exports">3.2.4. Sourcing builtins and other non-exports</a></li>
+<li><a href="features/foreign-functions.html#_keyword_shaped_foreign_operators">3.2.5. Keyword-shaped foreign operators</a></li>
+<li><a href="features/foreign-functions.html#sourced-values">3.2.6. What sourced code may do with values</a></li>
+<li><a href="features/foreign-functions.html#runtime-helpers">3.2.7. Calling the runtime from sourced code</a></li>
+</ul>
+</li>
+<li><a href="features/importing-modules.html">3.3. Importing modules</a>
+<ul class="sectlevel3">
+<li><a href="features/importing-modules.html#_exports">3.3.1. Exports</a></li>
+<li><a href="features/importing-modules.html#_installed_modules_and_root">3.3.2. Installed modules and <code>root</code></a></li>
+<li><a href="features/importing-modules.html#_selective_imports">3.3.3. Selective imports</a></li>
+<li><a href="features/importing-modules.html#_local_module_paths">3.3.4. Local module paths</a></li>
+<li><a href="features/importing-modules.html#_namespaced_imports">3.3.5. Namespaced imports</a></li>
+<li><a href="features/importing-modules.html#_hiding_names">3.3.6. Hiding names</a></li>
+</ul>
+</li>
+<li><a href="features/booleans.html">3.4. Booleans</a>
+<ul class="sectlevel3">
+<li><a href="features/booleans.html#_comparison_operators">3.4.1. Comparison operators</a></li>
+<li><a href="features/booleans.html#_logical_operators">3.4.2. Logical operators</a></li>
+<li><a href="features/booleans.html#_boolean_valued_list_functions">3.4.3. Boolean-valued list functions</a></li>
+<li><a href="features/booleans.html#_guards">3.4.4. Guards</a></li>
+</ul>
+</li>
+<li><a href="features/integers.html">3.5. Integer types</a>
+<ul class="sectlevel3">
+<li><a href="features/integers.html#_writing_integer_literals">3.5.1. Writing integer literals</a></li>
+<li><a href="features/integers.html#_integer_types_at_a_glance">3.5.2. Integer types at a glance</a></li>
+<li><a href="features/integers.html#_the_default_int_type">3.5.3. The default <code>Int</code> type</a></li>
+<li><a href="features/integers.html#_big_integers_from_python">3.5.4. Big integers from Python</a></li>
+<li><a href="features/integers.html#_overflow_at_a_language_boundary">3.5.5. Overflow at a language boundary</a></li>
+<li><a href="features/integers.html#_compile_time_literal_bounds">3.5.6. Compile-time literal bounds</a></li>
+<li><a href="features/integers.html#_fixed_width_integer_types">3.5.7. Fixed-width integer types</a></li>
+<li><a href="features/integers.html#_converting_between_integer_types">3.5.8. Converting between integer types</a></li>
+<li><a href="features/integers.html#_negation_and_unary_minus">3.5.9. Negation and unary minus</a></li>
+</ul>
+</li>
+<li><a href="features/floats.html">3.6. Floating-point types</a>
+<ul class="sectlevel3">
+<li><a href="features/floats.html#_literal_forms">3.6.1. Literal forms</a></li>
+<li><a href="features/floats.html#_ieee_754_and_non_finite_values">3.6.2. IEEE 754 and non-finite values</a></li>
+<li><a href="features/floats.html#_compile_time_literal_overflow">3.6.3. Compile-time literal overflow</a></li>
+<li><a href="features/floats.html#_wire_format_and_json_interop">3.6.4. Wire format and JSON interop</a></li>
+<li><a href="features/floats.html#_f32_precision_considerations">3.6.5. F32 precision considerations</a></li>
+<li><a href="features/floats.html#_converting_to_and_from_floating_point">3.6.6. Converting to and from floating point</a></li>
+<li><a href="features/floats.html#_negation_of_real_values">3.6.7. Negation of Real values</a></li>
+</ul>
+</li>
+<li><a href="features/strings.html">3.7. Strings</a>
+<ul class="sectlevel3">
+<li><a href="features/strings.html#_interpolation">3.7.1. Interpolation</a></li>
+<li><a href="features/strings.html#_escapes">3.7.2. Escapes</a></li>
+<li><a href="features/strings.html#_triple_quoted_strings">3.7.3. Triple-quoted strings</a></li>
+<li><a href="features/strings.html#nul-bytes">3.7.4. NUL bytes in strings</a></li>
+<li><a href="features/strings.html#str-utf8">3.7.5. Strings are UTF-8 text</a></li>
+</ul>
+</li>
+<li><a href="features/tuples-and-lists.html">3.8. Tuples and Lists</a>
+<ul class="sectlevel3">
+<li><a href="features/tuples-and-lists.html#_tuples">3.8.1. Tuples</a></li>
+<li><a href="features/tuples-and-lists.html#_lists">3.8.2. Lists</a></li>
+</ul>
+</li>
+<li><a href="features/records.html">3.9. Records</a>
+<ul class="sectlevel3">
+<li><a href="features/records.html#_native_representations">3.9.1. Native representations</a></li>
+<li><a href="features/records.html#_record_literals_match_by_field_name">3.9.2. Record literals match by field name</a></li>
+<li><a href="features/records.html#_one_record_across_three_languages">3.9.3. One record across three languages</a></li>
+<li><a href="features/records.html#_using_the_generated_types_outside_morloc">3.9.4. Using the generated types outside Morloc</a></li>
+</ul>
+</li>
+<li><a href="features/optionals.html">3.10. Optional types</a>
+<ul class="sectlevel3">
+<li><a href="features/optionals.html#_syntax">3.10.1. Syntax</a></li>
+<li><a href="features/optionals.html#_working_with_optional_values">3.10.2. Working with optional values</a></li>
+<li><a href="features/optionals.html#_optional_record_fields">3.10.3. Optional record fields</a></li>
+<li><a href="features/optionals.html#_optionals_across_languages">3.10.4. Optionals across languages</a></li>
+<li><a href="features/optionals.html#_implicit_coercion">3.10.5. Implicit coercion</a></li>
+<li><a href="features/optionals.html#_nested_optionals_are_idempotent">3.10.6. Nested optionals are idempotent</a></li>
+</ul>
+</li>
+<li><a href="features/where-and-let.html">3.11. <code>where</code> and <code>let</code> clauses</a>
+<ul class="sectlevel3">
+<li><a href="features/where-and-let.html#_where">3.11.1. <code>where</code></a></li>
+<li><a href="features/where-and-let.html#_let">3.11.2. <code>let</code></a></li>
+<li><a href="features/where-and-let.html#_the_scope_rule_that_separates_them">3.11.3. The scope rule that separates them</a></li>
+<li><a href="features/where-and-let.html#_when_bindings_are_evaluated">3.11.4. When bindings are evaluated</a></li>
+</ul>
+</li>
+<li><a href="features/conditionals.html">3.12. Conditionals</a>
+<ul class="sectlevel3">
+<li><a href="features/conditionals.html#_guards_with_where">3.12.1. Guards with <code>where</code></a></li>
+<li><a href="features/conditionals.html#_guards_in_other_positions">3.12.2. Guards in other positions</a></li>
+<li><a href="features/conditionals.html#_guards_inside_a_pattern_clause">3.12.3. Guards inside a pattern clause</a></li>
+</ul>
+</li>
+<li><a href="features/pattern-matching.html">3.13. Pattern Matching</a>
+<ul class="sectlevel3">
+<li><a href="features/pattern-matching.html#_irrefutable_patterns">3.13.1. Irrefutable patterns</a></li>
+<li><a href="features/pattern-matching.html#refutable-patterns">3.13.2. Refutable patterns</a></li>
+<li><a href="features/pattern-matching.html#match-expressions">3.13.3. <code>match</code> expressions</a></li>
+<li><a href="features/pattern-matching.html#_exhaustiveness">3.13.4. Exhaustiveness</a></li>
+<li><a href="features/pattern-matching.html#_list_patterns">3.13.5. List patterns</a></li>
+</ul>
+</li>
+<li><a href="features/patterns.html">3.14. Patterns</a>
+<ul class="sectlevel3">
+<li><a href="features/patterns.html#_getter_patterns">3.14.1. Getter patterns</a></li>
+<li><a href="features/patterns.html#_setter_patterns">3.14.2. Setter patterns</a></li>
+<li><a href="features/patterns.html#_bracket_patterns">3.14.3. Bracket patterns</a></li>
+<li><a href="features/patterns.html#_patterns_next_to_python">3.14.4. Patterns next to Python</a></li>
+<li><a href="features/patterns.html#_adding_bracket_support_to_your_own_types">3.14.5. Adding bracket support to your own types</a></li>
+</ul>
+</li>
+<li><a href="features/sum-types.html">3.15. Sum types</a>
+<ul class="sectlevel3">
+<li><a href="features/sum-types.html#_a_constructor_set_is_closed_and_the_compiler_counts">3.15.1. A constructor set is closed, and the compiler counts</a></li>
+<li><a href="features/sum-types.html#_the_constructor_names_reach_the_interface">3.15.2. The constructor names reach the interface</a></li>
+<li><a href="features/sum-types.html#_constructors_that_take_arguments">3.15.3. Constructors that take arguments</a></li>
+<li><a href="features/sum-types.html#_matching_a_value_that_is_not_an_argument">3.15.4. Matching a value that is not an argument</a></li>
+<li><a href="features/sum-types.html#_recursive_types">3.15.5. Recursive types</a></li>
+<li><a href="features/sum-types.html#_constructor_names_are_global">3.15.6. Constructor names are global</a></li>
+<li><a href="features/sum-types.html#_native_representations_2">3.15.7. Native representations</a></li>
+<li><a href="features/sum-types.html#_comparing_values">3.15.8. Comparing values</a></li>
+</ul>
+</li>
+<li><a href="features/recursion.html">3.16. Recursion</a>
+<ul class="sectlevel3">
+<li><a href="features/recursion.html#_recursive_types_2">3.16.1. Recursive types</a></li>
+</ul>
+</li>
+<li><a href="features/effects.html">3.17. Effects and delayed evaluation</a>
+<ul class="sectlevel3">
+<li><a href="features/effects.html#_the_mental_model">3.17.1. The mental model</a></li>
+<li><a href="features/effects.html#failure-is-not-an-effect">3.17.2. Failure is not an effect</a></li>
+<li><a href="features/effects.html#_syntax_2">3.17.3. Syntax</a></li>
+<li><a href="features/effects.html#rules">3.17.4. The rules</a></li>
+<li><a href="features/effects.html#_effect_row_variables">3.17.5. Effect row variables</a></li>
+<li><a href="features/effects.html#escapable">3.17.6. Escapable and inescapable effects</a></li>
+</ul>
+</li>
+<li><a href="features/random-access-and-streaming.html">3.18. Random access and streaming</a>
+<ul class="sectlevel3">
+<li><a href="features/random-access-and-streaming.html#_writing_with_ostream">3.18.1. Writing with OStream</a></li>
+<li><a href="features/random-access-and-streaming.html#_random_access_with_ifile">3.18.2. Random access with IFile</a></li>
+<li><a href="features/random-access-and-streaming.html#_sequential_reading_with_istream">3.18.3. Sequential reading with IStream</a></li>
+<li><a href="features/random-access-and-streaming.html#_standard_input_and_output">3.18.4. Standard input and output</a></li>
+<li><a href="features/random-access-and-streaming.html#_a_stream_its_writer_did_not_finish">3.18.5. A stream its writer did not finish</a></li>
+<li><a href="features/random-access-and-streaming.html#stream-env-vars">3.18.6. Environment variables</a></li>
+</ul>
+</li>
+<li><a href="features/intrinsics.html">3.19. Intrinsics</a>
+<ul class="sectlevel3">
+<li><a href="features/intrinsics.html#_reference_table">3.19.1. Reference table</a></li>
+<li><a href="features/intrinsics.html#_hashing">3.19.2. Hashing</a></li>
+<li><a href="features/intrinsics.html#_compile_time_constants">3.19.3. Compile-time constants</a></li>
+<li><a href="features/intrinsics.html#_saving_and_loading_data">3.19.4. Saving and loading data</a></li>
+<li><a href="features/intrinsics.html#_caching_with_save_and_load">3.19.5. Caching with <code>@save</code> and <code>@load</code></a></li>
+<li><a href="features/intrinsics.html#_accessing_installed_data_files">3.19.6. Accessing installed data files</a></li>
+<li><a href="features/intrinsics.html#_type_introspection">3.19.7. Type introspection</a></li>
+<li><a href="features/intrinsics.html#failure-and-recovery">3.19.8. Failure and recovery</a></li>
+</ul>
+</li>
+<li><a href="features/placement-costs.html">3.20. Choosing where calls run</a>
+<ul class="sectlevel3">
+<li><a href="features/placement-costs.html#_the_rule">3.20.1. The rule</a></li>
+<li><a href="features/placement-costs.html#placement-listing">3.20.2. Seeing the placement</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="types/index.html">4. Advanced Types</a>
+<ul class="sectlevel2">
+<li><a href="types/term-polymorphism.html">4.1. One term may have many definitions</a>
+<ul class="sectlevel3">
+<li><a href="types/term-polymorphism.html#_how_the_choice_collapses_a_program">4.1.1. How the choice collapses a program</a></li>
+<li><a href="types/term-polymorphism.html#_contradictory_definitions">4.1.2. Contradictory definitions</a></li>
+<li><a href="types/term-polymorphism.html#_a_test_suite_that_runs_against_every_implementation">4.1.3. A test suite that runs against every implementation</a></li>
+</ul>
+</li>
+<li><a href="types/typeclasses.html">4.2. Overload terms with typeclasses</a>
+<ul class="sectlevel3">
+<li><a href="types/typeclasses.html#class-many-languages">4.2.1. One class, many languages</a></li>
+<li><a href="types/typeclasses.html#_superclasses">4.2.2. Superclasses</a></li>
+<li><a href="types/typeclasses.html#_instances_with_contexts">4.2.3. Instances with contexts</a></li>
+<li><a href="types/typeclasses.html#_importing_a_class_from_another_module">4.2.4. Importing a class from another module</a></li>
+<li><a href="types/typeclasses.html#deriving">4.2.5. Deriving instances</a></li>
+</ul>
+</li>
+<li><a href="types/infix-operators.html">4.3. Infix operators</a>
+<ul class="sectlevel3">
+<li><a href="types/infix-operators.html#_declaring_associativity_and_precedence">4.3.1. Declaring associativity and precedence</a></li>
+<li><a href="types/infix-operators.html#_operators_from_foreign_languages_and_typeclasses">4.3.2. Operators from foreign languages and typeclasses</a></li>
+<li><a href="types/infix-operators.html#_importing_operators">4.3.3. Importing operators</a></li>
+<li><a href="types/infix-operators.html#_names_that_cannot_start_with">4.3.4. Names that cannot start with <code>--</code></a></li>
+</ul>
+</li>
+<li><a href="types/newtype.html">4.4. Naming a type: <code>type</code> and <code>newtype</code></a>
+<ul class="sectlevel3">
+<li><a href="types/newtype.html#_type_transparent_aliases">4.4.1. <code>type</code>: transparent aliases</a></li>
+<li><a href="types/newtype.html#_alias_chains_resolve_on_their_own">4.4.2. Alias chains resolve on their own</a></li>
+<li><a href="types/newtype.html#_docstring_inheritance">4.4.3. Docstring inheritance</a></li>
+<li><a href="types/newtype.html#_what_an_alias_cannot_do">4.4.4. What an alias cannot do</a></li>
+<li><a href="types/newtype.html#_newtype_nominal_types">4.4.5. <code>newtype</code>: nominal types</a></li>
+<li><a href="types/newtype.html#_declarations_with_no_body">4.4.6. Declarations with no body</a></li>
+<li><a href="types/newtype.html#_the_rules">4.4.7. The rules</a></li>
+</ul>
+</li>
+<li><a href="types/packable.html">4.5. Serializing custom types with <code>Packable</code></a>
+<ul class="sectlevel3">
+<li><a href="types/packable.html#_when_a_newtype_needs_a_packable_instance">4.5.1. When a <code>newtype</code> needs a <code>Packable</code> instance</a></li>
+<li><a href="types/packable.html#_a_worked_example_map">4.5.2. A worked example: <code>Map</code></a></li>
+<li><a href="types/packable.html#_specialized_instances">4.5.3. Specialized instances</a></li>
+<li><a href="types/packable.html#_sharing_a_wire_format_across_newtypes">4.5.4. Sharing a wire format across newtypes</a></li>
+<li><a href="types/packable.html#_deriving_packable_for_a_newtype">4.5.5. Deriving <code>Packable</code> for a <code>newtype</code></a></li>
+<li><a href="types/packable.html#_pack_in_your_own_code">4.5.6. <code>pack</code> in your own code</a></li>
+</ul>
+</li>
+<li><a href="types/kinds.html">4.6. The kind system</a>
+<ul class="sectlevel3">
+<li><a href="types/kinds.html#_nat_numbers_in_the_type">4.6.1. Nat: numbers in the type</a></li>
+<li><a href="types/kinds.html#_str_labels_in_the_type">4.6.2. Str: labels in the type</a></li>
+<li><a href="types/kinds.html#_rec_schemas_in_the_type">4.6.3. Rec: schemas in the type</a></li>
+<li><a href="types/kinds.html#_list_and_set_collections_of_labels">4.6.4. List and Set: collections of labels</a></li>
+<li><a href="types/kinds.html#_gradual_arguments">4.6.5. Gradual arguments</a></li>
+<li><a href="types/kinds.html#_reference_type_level_functions">4.6.6. Reference: type-level functions</a></li>
+<li><a href="types/kinds.html#_reference_constraints">4.6.7. Reference: constraints</a></li>
+<li><a href="types/kinds.html#_what_does_not_work_yet">4.6.8. What does not work yet</a></li>
+</ul>
+</li>
+<li><a href="types/tensors.html">4.7. Tensors</a>
+<ul class="sectlevel3">
+<li><a href="types/tensors.html#_shapes_that_have_to_agree">4.7.1. Shapes that have to agree</a></li>
+<li><a href="types/tensors.html#_dimensions_computed_from_other_dimensions">4.7.2. Dimensions computed from other dimensions</a></li>
+<li><a href="types/tensors.html#_dimensions_that_come_from_arguments">4.7.3. Dimensions that come from arguments</a></li>
+<li><a href="types/tensors.html#_building_a_tensor_by_hand">4.7.4. Building a tensor by hand</a></li>
+<li><a href="types/tensors.html#_omitting_dimensions">4.7.5. Omitting dimensions</a></li>
+<li><a href="types/tensors.html#_what_is_checked_and_what_is_not">4.7.6. What is checked, and what is not</a></li>
+</ul>
+</li>
+<li><a href="types/tables.html">4.8. Tables</a>
+<ul class="sectlevel3">
+<li><a href="types/tables.html#_building_a_table">4.8.1. Building a table</a></li>
+<li><a href="types/tables.html#_introspection">4.8.2. Introspection</a></li>
+<li><a href="types/tables.html#_column_operations">4.8.3. Column operations</a></li>
+<li><a href="types/tables.html#_row_operations">4.8.4. Row operations</a></li>
+<li><a href="types/tables.html#_stacking_tables">4.8.5. Stacking tables</a></li>
+<li><a href="types/tables.html#_crossing_a_language_boundary">4.8.6. Crossing a language boundary</a></li>
+<li><a href="types/tables.html#_reading_and_writing_table_files">4.8.7. Reading and writing table files</a></li>
+<li><a href="types/tables.html#_limits">4.8.8. Limits</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="clis/index.html">5. Building CLIs</a>
+<ul class="sectlevel2">
+<li><a href="clis/example-program.html">5.1. The example program</a></li>
+<li><a href="clis/argument-zones.html">5.2. The two argument zones</a>
+<ul class="sectlevel3">
+<li><a href="clis/argument-zones.html#_programs_with_a_single_export">5.2.1. Programs with a single export</a></li>
+</ul>
+</li>
+<li><a href="clis/docstrings.html">5.3. Docstrings</a>
+<ul class="sectlevel3">
+<li><a href="clis/docstrings.html#_directives">5.3.1. Directives</a></li>
+</ul>
+</li>
+<li><a href="clis/arguments.html">5.4. Arguments</a>
+<ul class="sectlevel3">
+<li><a href="clis/arguments.html#_when_an_argument_is_wrong">5.4.1. When an argument is wrong</a></li>
+<li><a href="clis/arguments.html#_options_flags_and_repeats">5.4.2. Options, flags, and repeats</a></li>
+<li><a href="clis/arguments.html#_naming">5.4.3. Naming</a></li>
+<li><a href="clis/arguments.html#_ending_option_parsing">5.4.4. Ending option parsing</a></li>
+<li><a href="clis/arguments.html#parse-arguments">5.4.5. Reading files in other formats</a></li>
+</ul>
+</li>
+<li><a href="clis/record-arguments.html">5.5. Record arguments</a>
+<ul class="sectlevel3">
+<li><a href="clis/record-arguments.html#_three_ways_to_fill_it">5.5.1. Three ways to fill it</a></li>
+<li><a href="clis/record-arguments.html#_what_is_rejected">5.5.2. What is rejected</a></li>
+</ul>
+</li>
+<li><a href="clis/sum-type-arguments.html">5.6. Sum type arguments</a></li>
+<li><a href="clis/input-shape.html">5.7. Input shape</a>
+<ul class="sectlevel3">
+<li><a href="clis/input-shape.html#_a_worked_example">5.7.1. A worked example</a></li>
+<li><a href="clis/input-shape.html#_shape_follows_the_wire_form">5.7.2. Shape follows the wire form</a></li>
+<li><a href="clis/input-shape.html#form-table">5.7.3. Tables with a header</a></li>
+</ul>
+</li>
+<li><a href="clis/reading-stdin.html">5.8. Reading a stream from standard input</a>
+<ul class="sectlevel3">
+<li><a href="clis/reading-stdin.html#_what_standard_input_may_carry">5.8.1. What standard input may carry</a></li>
+<li><a href="clis/reading-stdin.html#_rules_for_stdin">5.8.2. Rules for <code>@stdin</code></a></li>
+</ul>
+</li>
+<li><a href="clis/output-formats.html">5.9. Output formats</a>
+<ul class="sectlevel3">
+<li><a href="clis/output-formats.html#_nothing_to_report">5.9.1. Nothing to report</a></li>
+<li><a href="clis/output-formats.html#_failure">5.9.2. Failure</a></li>
+</ul>
+</li>
+<li><a href="clis/output-actions.html">5.10. Output actions</a>
+<ul class="sectlevel3">
+<li><a href="clis/output-actions.html#_with_keeps_a_value_render_produces_bytes">5.10.1. <code>@with</code> keeps a value; <code>@render</code> produces bytes</a></li>
+<li><a href="clis/output-actions.html#_giving_a_formatter_arguments">5.10.2. Giving a formatter arguments</a></li>
+<li><a href="clis/output-actions.html#_choosing_a_default">5.10.3. Choosing a default</a></li>
+<li><a href="clis/output-actions.html#_media_types">5.10.4. Media types</a></li>
+<li><a href="clis/output-actions.html#action-files">5.10.5. Several outputs in one run</a></li>
+<li><a href="clis/output-actions.html#action-rules">5.10.6. Rules and rejections</a></li>
+</ul>
+</li>
+<li><a href="clis/streaming-output.html">5.11. Streaming output with <code>@collect</code></a>
+<ul class="sectlevel3">
+<li><a href="clis/streaming-output.html#_actions_on_a_stream">5.11.1. Actions on a stream</a></li>
+<li><a href="clis/streaming-output.html#_offset_where_a_batch_sits_in_the_stream">5.11.2. <code>@offset</code>: where a batch sits in the stream</a></li>
+<li><a href="clis/streaming-output.html#_ifile_the_gathered_stream_as_a_file">5.11.3. <code>IFile</code>: the gathered stream as a file</a></li>
+<li><a href="clis/streaming-output.html#stream-fold">5.11.4. <code>@fold</code>: one accumulator instead of a list</a></li>
+<li><a href="clis/streaming-output.html#_streaming_rules">5.11.5. Streaming rules</a></li>
+<li><a href="clis/streaming-output.html#_what_the_help_says_a_stream_produces">5.11.6. What the help says a stream produces</a></li>
+</ul>
+</li>
+<li><a href="clis/composing-tools.html">5.12. Composing tools</a>
+<ul class="sectlevel3">
+<li><a href="clis/composing-tools.html#_grouping_commands">5.12.1. Grouping commands</a></li>
+<li><a href="clis/composing-tools.html#_installing">5.12.2. Installing</a></li>
+</ul>
+</li>
+<li><a href="clis/interface-as-data.html">5.13. The interface as data</a>
+<ul class="sectlevel3">
+<li><a href="clis/interface-as-data.html#_other_views_of_the_same_commands">5.13.1. Other views of the same commands</a></li>
+</ul>
+</li>
+<li><a href="clis/directive-reference.html">5.14. Directive reference</a></li>
+</ul>
+</li>
+<li><a href="runs/index.html">6. Managing Runs</a>
+<ul class="sectlevel2">
+<li><a href="runs/logging.html">6.1. Logging</a>
+<ul class="sectlevel3">
+<li><a href="runs/logging.html#_enabling_logging">6.1.1. Enabling logging</a></li>
+<li><a href="runs/logging.html#_template_placeholders">6.1.2. Template placeholders</a></li>
+<li><a href="runs/logging.html#_color_codes">6.1.3. Color codes</a></li>
+<li><a href="runs/logging.html#_terminal_detection_and_no_color">6.1.4. Terminal detection and NO_COLOR</a></li>
+<li><a href="runs/logging.html#_worked_example">6.1.5. Worked example</a></li>
+</ul>
+</li>
+<li><a href="runs/benchmarking.html">6.2. Benchmarking</a>
+<ul class="sectlevel3">
+<li><a href="runs/benchmarking.html#_the_summary_row">6.2.1. The summary row</a></li>
+<li><a href="runs/benchmarking.html#_comparing_implementations">6.2.2. Comparing implementations</a></li>
+</ul>
+</li>
+<li><a href="runs/run-directory.html">6.3. Run directory</a>
+<ul class="sectlevel3">
+<li><a href="runs/run-directory.html#rundir-activation">6.3.1. Activation knobs</a></li>
+<li><a href="runs/run-directory.html#_summary_json">6.3.2. summary.json</a></li>
+<li><a href="runs/run-directory.html#rundir-location">6.3.3. Where the directory lives</a></li>
+<li><a href="runs/run-directory.html#_cleanup">6.3.4. Cleanup</a></li>
+<li><a href="runs/run-directory.html#_prologue_and_epilogue">6.3.5. Prologue and epilogue</a></li>
+<li><a href="runs/run-directory.html#_nested_invocations">6.3.6. Nested invocations</a></li>
+</ul>
+</li>
+<li><a href="runs/caching.html">6.4. Caching</a>
+<ul class="sectlevel3">
+<li><a href="runs/caching.html#_declaring_a_cached_call">6.4.1. Declaring a cached call</a></li>
+<li><a href="runs/caching.html#_what_a_cached_label_covers">6.4.2. What a cached label covers</a></li>
+<li><a href="runs/caching.html#cache-layout">6.4.3. Where the cache lives</a></li>
+</ul>
+</li>
+<li><a href="runs/remote-jobs.html">6.5. Remote job submission</a>
+<ul class="sectlevel3">
+<li><a href="runs/remote-jobs.html#_sending_a_call_to_a_job">6.5.1. Sending a call to a job</a></li>
+<li><a href="runs/remote-jobs.html#_describing_the_job">6.5.2. Describing the job</a></li>
+<li><a href="runs/remote-jobs.html#_what_runs_in_the_job">6.5.3. What runs in the job</a></li>
+<li><a href="runs/remote-jobs.html#_effects">6.5.4. Effects</a></li>
+<li><a href="runs/remote-jobs.html#_results">6.5.5. Results</a></li>
+<li><a href="runs/remote-jobs.html#_what_a_job_can_receive">6.5.6. What a job can receive</a></li>
+</ul>
+</li>
+<li><a href="runs/compression.html">6.6. Compression</a>
+<ul class="sectlevel3">
+<li><a href="runs/compression.html#_compression_in_write">6.6.1. Compression in <code>@write</code></a></li>
+<li><a href="runs/compression.html#_compressing_a_programs_output">6.6.2. Compressing a program’s output</a></li>
+<li><a href="runs/compression.html#_compression_level_table">6.6.3. Compression-level table</a></li>
+<li><a href="runs/compression.html#_algorithm_agnostic_surface">6.6.4. Algorithm-agnostic surface</a></li>
+<li><a href="runs/compression.html#_caching_is_unaffected">6.6.5. Caching is unaffected</a></li>
+</ul>
+</li>
+<li><a href="runs/debugging.html">6.7. Debugging</a>
+<ul class="sectlevel3">
+<li><a href="runs/debugging.html#_enabling_at_compile_time">6.7.1. Enabling at compile time</a></li>
+<li><a href="runs/debugging.html#_a_failing_run">6.7.2. A failing run</a></li>
+<li><a href="runs/debugging.html#debug-knobs">6.7.3. Runtime knobs</a></li>
+<li><a href="runs/debugging.html#dump-location">6.7.4. Where dumps land</a></li>
+<li><a href="runs/debugging.html#_content_addressed_dedup">6.7.5. Content-addressed dedup</a></li>
+<li><a href="runs/debugging.html#_frame_status_markers">6.7.6. Frame status markers</a></li>
+<li><a href="runs/debugging.html#_recovering_an_input_via_load">6.7.7. Recovering an input via <code>@load</code></a></li>
+<li><a href="runs/debugging.html#_interaction_with_the_cache">6.7.8. Interaction with the cache</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="modules/index.html">7. Modules and Libraries</a>
+<ul class="sectlevel2">
+<li><a href="modules/installing-modules.html">7.1. Installing modules</a>
+<ul class="sectlevel3">
+<li><a href="modules/installing-modules.html#configuring-cpp-build">7.1.1. Configuring the C++ build</a></li>
+</ul>
+</li>
+<li><a href="modules/universal-library.html">7.2. The universal library</a></li>
+<li><a href="modules/exposing-native-resources.html">7.3. Exposing native resources</a></li>
+<li><a href="modules/data-transfer.html">7.4. Controlling data transfer</a>
+<ul class="sectlevel3">
+<li><a href="modules/data-transfer.html#_combinations">7.4.1. Combinations</a></li>
+<li><a href="modules/data-transfer.html#_examples">7.4.2. Examples</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="apis/index.html">8. Deployment</a>
+<ul class="sectlevel2">
+<li><a href="apis/deploy-environments.html">8.1. Creating Morloc environments</a>
+<ul class="sectlevel3">
+<li><a href="apis/deploy-environments.html#_native_and_container_environments">8.1.1. Native and container environments</a></li>
+<li><a href="apis/deploy-environments.html#_the_default_environment">8.1.2. The default environment</a></li>
+<li><a href="apis/deploy-environments.html#_local_and_system_environments">8.1.3. Local and system environments</a></li>
+<li><a href="apis/deploy-environments.html#_working_inside_an_environment_2">8.1.4. Working inside an environment</a></li>
+<li><a href="apis/deploy-environments.html#_changing_an_environment">8.1.5. Changing an environment</a></li>
+<li><a href="apis/deploy-environments.html#extra-container-flags">8.1.6. Extra container flags</a></li>
+<li><a href="apis/deploy-environments.html#_removing_environments">8.1.7. Removing environments</a></li>
+</ul>
+</li>
+<li><a href="apis/deploy-dependencies.html">8.2. Dependency management</a>
+<ul class="sectlevel3">
+<li><a href="apis/deploy-dependencies.html#_the_smiles_example">8.2.1. The smiles example</a></li>
+<li><a href="apis/deploy-dependencies.html#_declaring_dependencies">8.2.2. Declaring dependencies</a></li>
+<li><a href="apis/deploy-dependencies.html#tool-deps">8.2.3. Command-line tools (<code>tool-deps</code>)</a></li>
+<li><a href="apis/deploy-dependencies.html#_installing_the_program">8.2.4. Installing the program</a></li>
+<li><a href="apis/deploy-dependencies.html#_one_solved_world_per_environment">8.2.5. One solved world per environment</a></li>
+<li><a href="apis/deploy-dependencies.html#_when_an_environment_is_rebuilt">8.2.6. When an environment is rebuilt</a></li>
+</ul>
+</li>
+<li><a href="apis/deploy-serving.html">8.3. Serving</a>
+<ul class="sectlevel3">
+<li><a href="apis/deploy-serving.html#_choosing_what_to_serve">8.3.1. Choosing what to serve</a></li>
+<li><a href="apis/deploy-serving.html#_starting_a_server">8.3.2. Starting a server</a></li>
+<li><a href="apis/deploy-serving.html#_serving_to_other_machines">8.3.3. Serving to other machines</a></li>
+<li><a href="apis/deploy-serving.html#_calling_the_json_api">8.3.4. Calling the JSON API</a></li>
+<li><a href="apis/deploy-serving.html#_connecting_an_ai_assistant">8.3.5. Connecting an AI assistant</a></li>
+<li><a href="apis/deploy-serving.html#_watching_and_stopping_servers">8.3.6. Watching and stopping servers</a></li>
+</ul>
+</li>
+<li><a href="apis/deploy-eval.html">8.4. Eval</a>
+<ul class="sectlevel3">
+<li><a href="apis/deploy-eval.html#_turning_eval_on">8.4.1. Turning eval on</a></li>
+<li><a href="apis/deploy-eval.html#_evaluating_an_expression">8.4.2. Evaluating an expression</a></li>
+<li><a href="apis/deploy-eval.html#_guard_rails">8.4.3. Guard-rails</a></li>
+<li><a href="apis/deploy-eval.html#_trying_expressions_locally">8.4.4. Trying expressions locally</a></li>
+</ul>
+</li>
+<li><a href="apis/deploy-freeze.html">8.5. Freezing</a>
+<ul class="sectlevel3">
+<li><a href="apis/deploy-freeze.html#_building_the_image">8.5.1. Building the image</a></li>
+<li><a href="apis/deploy-freeze.html#_what_goes_in">8.5.2. What goes in</a></li>
+<li><a href="apis/deploy-freeze.html#_running_the_image">8.5.3. Running the image</a></li>
+<li><a href="apis/deploy-freeze.html#_moving_the_image">8.5.4. Moving the image</a></li>
+<li><a href="apis/deploy-freeze.html#_slim_images">8.5.5. Slim images</a></li>
+</ul>
+</li>
+<li><a href="apis/execution-contexts.html">8.6. Running on a cluster</a>
+<ul class="sectlevel3">
+<li><a href="apis/execution-contexts.html#_enabling_dispatch">8.6.1. Enabling dispatch</a></li>
+<li><a href="apis/execution-contexts.html#dispatch-bridge">8.6.2. Running with the dispatch bridge</a></li>
+<li><a href="apis/execution-contexts.html#_data_on_the_shared_filesystem">8.6.3. Data on the shared filesystem</a></li>
+<li><a href="apis/execution-contexts.html#_checking_the_cluster_setup">8.6.4. Checking the cluster setup</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="languages/index.html">9. Language Support</a>
+<ul class="sectlevel2">
+<li><a href="languages/build-parameters.html">9.1. Build parameters</a>
+<ul class="sectlevel3">
+<li><a href="languages/build-parameters.html#_per_machine_defaults_with_morloc_config">9.1.1. Per-machine defaults with <code>morloc config</code></a></li>
+<li><a href="languages/build-parameters.html#_per_session_defaults_with_morloc_lang_params">9.1.2. Per-session defaults with <code>MORLOC_LANG_PARAMS</code></a></li>
+<li><a href="languages/build-parameters.html#_precedence">9.1.3. Precedence</a></li>
+<li><a href="languages/build-parameters.html#_recognized_keys">9.1.4. Recognized keys</a></li>
+<li><a href="languages/build-parameters.html#_build_parameters_vs_package_yaml">9.1.5. Build parameters vs. <code>package.yaml</code></a></li>
+</ul>
+</li>
+<li><a href="languages/cpp.html">9.2. C++</a>
+<ul class="sectlevel3">
+<li><a href="languages/cpp.html#_library_dependencies_cpp_deps">9.2.1. Library dependencies (<code>cpp-deps</code>)</a></li>
+<li><a href="languages/cpp.html#_headers_and_link_names_import_libs">9.2.2. Headers and link names (<code>import</code>, <code>libs</code>)</a></li>
+<li><a href="languages/cpp.html#cpp-runtime-helpers">9.2.3. Runtime helpers (<code>cppmorloc_api.hpp</code>)</a></li>
+</ul>
+</li>
+<li><a href="languages/python.html">9.3. Python</a>
+<ul class="sectlevel3">
+<li><a href="languages/python.html#py-deps">9.3.1. Dependencies (<code>py-deps</code>)</a></li>
+<li><a href="languages/python.html#local-deps">9.3.2. Local packages (<code>local-deps</code>)</a></li>
+</ul>
+</li>
+<li><a href="languages/r.html">9.4. R</a>
+<ul class="sectlevel3">
+<li><a href="languages/r.html#r-deps">9.4.1. Dependencies (<code>r-deps</code>)</a></li>
+</ul>
+</li>
+<li><a href="languages/rust.html">9.5. Rust</a>
+<ul class="sectlevel3">
+<li><a href="languages/rust.html#_cargo_pools">9.5.1. Cargo pools</a></li>
+<li><a href="languages/rust.html#rust-deps">9.5.2. Dependencies (<code>rust-deps</code>)</a></li>
+<li><a href="languages/rust.html#_local_crates_local_deps">9.5.3. Local crates (<code>local-deps</code>)</a></li>
+<li><a href="languages/rust.html#_one_resolution_per_environment">9.5.4. One resolution per environment</a></li>
+</ul>
+</li>
+<li><a href="languages/futhark.html">9.6. Futhark</a>
+<ul class="sectlevel3">
+<li><a href="languages/futhark.html#_sourcing_futhark_functions">9.6.1. Sourcing Futhark functions</a></li>
+<li><a href="languages/futhark.html#_futhark_backends_and_gpu_devices">9.6.2. Futhark backends and GPU devices</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="utilities/index.html">10. Utilities</a>
+<ul class="sectlevel2">
+<li><a href="utilities/nexus-file.html">10.1. morloc-nexus file</a>
+<ul class="sectlevel3">
+<li><a href="utilities/nexus-file.html#stream-packets">10.1.1. Stream packets</a></li>
+<li><a href="utilities/nexus-file.html#_options">10.1.2. Options</a></li>
+<li><a href="utilities/nexus-file.html#_verbose_example">10.1.3. Verbose example</a></li>
+</ul>
+</li>
+<li><a href="utilities/nexus-view.html">10.2. morloc-nexus view</a>
+<ul class="sectlevel3">
+<li><a href="utilities/nexus-view.html#_reading_from_stdin">10.2.1. Reading from stdin</a></li>
+<li><a href="utilities/nexus-view.html#_schema_resolution">10.2.2. Schema resolution</a></li>
+<li><a href="utilities/nexus-view.html#_pattern_extract_a_subset">10.2.3. <code>--pattern</code>: extract a subset</a></li>
+<li><a href="utilities/nexus-view.html#_packet_shape_output_s_d_p">10.2.4. Packet-shape output: <code>-s</code> / <code>-d</code> / <code>-p</code></a></li>
+<li><a href="utilities/nexus-view.html#_f_jsonl_line_delimited_json">10.2.5. <code>-f jsonl</code>: line-delimited JSON</a></li>
+<li><a href="utilities/nexus-view.html#view-size-guardrails">10.2.6. Size guardrails and <code>--force</code></a></li>
+<li><a href="utilities/nexus-view.html#footer-less-streams">10.2.7. Footer-less streams</a></li>
+<li><a href="utilities/nexus-view.html#_options_2">10.2.8. Options</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="ecosystem-architecture/index.html">11. Ecosystem Architecture</a>
+<ul class="sectlevel2">
+<li><a href="ecosystem-architecture/eco-overview.html">11.1. Overview</a></li>
+<li><a href="ecosystem-architecture/eco-environments.html">11.2. Environments</a></li>
+<li><a href="ecosystem-architecture/eco-bootstrap.html">11.3. Runtime bootstrap</a>
+<ul class="sectlevel3">
+<li><a href="ecosystem-architecture/eco-bootstrap.html#_releases">11.3.1. Releases</a></li>
+<li><a href="ecosystem-architecture/eco-bootstrap.html#_building_an_environment">11.3.2. Building an environment</a></li>
+<li><a href="ecosystem-architecture/eco-bootstrap.html#_what_morloc_init_produces">11.3.3. What <code>morloc init</code> produces</a></li>
+</ul>
+</li>
+<li><a href="ecosystem-architecture/eco-caching.html">11.4. Caching</a></li>
+<li><a href="ecosystem-architecture/eco-remote.html">11.5. Remote jobs</a></li>
+<li><a href="ecosystem-architecture/eco-modules.html">11.6. Module resolution</a>
+<ul class="sectlevel3">
+<li><a href="ecosystem-architecture/eco-modules.html#_finding_a_module">11.6.1. Finding a module</a></li>
+<li><a href="ecosystem-architecture/eco-modules.html#_identity">11.6.2. Identity</a></li>
+<li><a href="ecosystem-architecture/eco-modules.html#_installing_2">11.6.3. Installing</a></li>
+<li><a href="ecosystem-architecture/eco-modules.html#_foreign_dependencies">11.6.4. Foreign dependencies</a></li>
+</ul>
+</li>
+<li><a href="ecosystem-architecture/eco-solving.html">11.7. Environment solving</a>
+<ul class="sectlevel3">
+<li><a href="ecosystem-architecture/eco-solving.html#_the_build_hook">11.7.1. The build hook</a></li>
+<li><a href="ecosystem-architecture/eco-solving.html#_one_world_per_environment">11.7.2. One world per environment</a></li>
+<li><a href="ecosystem-architecture/eco-solving.html#_solving">11.7.3. Solving</a></li>
+<li><a href="ecosystem-architecture/eco-solving.html#_when_solving_happens">11.7.4. When solving happens</a></li>
+</ul>
+</li>
+<li><a href="ecosystem-architecture/eco-serving.html">11.8. Serving</a>
+<ul class="sectlevel3">
+<li><a href="ecosystem-architecture/eco-serving.html#_server_modes">11.8.1. Server modes</a></li>
+<li><a href="ecosystem-architecture/eco-serving.html#_endpoints">11.8.2. Endpoints</a></li>
+<li><a href="ecosystem-architecture/eco-serving.html#_commands_as_mcp_tools">11.8.3. Commands as MCP tools</a></li>
+<li><a href="ecosystem-architecture/eco-serving.html#_pool_crash_recovery">11.8.4. Pool crash recovery</a></li>
+<li><a href="ecosystem-architecture/eco-serving.html#_eval">11.8.5. Eval</a></li>
+<li><a href="ecosystem-architecture/eco-serving.html#_security_model">11.8.6. Security model</a></li>
+<li><a href="ecosystem-architecture/eco-serving.html#_serving_an_environment">11.8.7. Serving an environment</a></li>
+</ul>
+</li>
+<li><a href="ecosystem-architecture/eco-freezing.html">11.9. Freezing</a></li>
+</ul>
+</li>
+<li><a href="build-architecture/index.html">12. Build Architecture</a>
+<ul class="sectlevel2">
+<li><a href="build-architecture/build-overview.html">12.1. Runtime overview</a></li>
+<li><a href="build-architecture/build-artifacts.html">12.2. Compilation artifacts</a></li>
+<li><a href="build-architecture/build-lifecycle.html">12.3. Process lifecycle</a></li>
+<li><a href="build-architecture/build-workers.html">12.4. Worker model</a></li>
+<li><a href="build-architecture/build-packets.html">12.5. Packet protocol</a></li>
+<li><a href="build-architecture/build-shm.html">12.6. Shared memory layout</a></li>
+<li><a href="build-architecture/build-voidstar.html">12.7. Voidstar format and schema strings</a>
+<ul class="sectlevel3">
+<li><a href="build-architecture/build-voidstar.html#_schema_strings">12.7.1. Schema strings</a></li>
+<li><a href="build-architecture/build-voidstar.html#_layout">12.7.2. Layout</a></li>
+</ul>
+</li>
+<li><a href="build-architecture/build-tables.html">12.8. Tables and tensors on the wire</a></li>
+<li><a href="build-architecture/build-streaming.html">12.9. Streaming and memory mapping</a></li>
+<li><a href="build-architecture/build-errors.html">12.10. Error propagation</a></li>
+<li><a href="build-architecture/build-collect.html">12.11. Collect, fold, parse and render</a></li>
+<li><a href="build-architecture/build-runs.html">12.12. Logs and result caching</a>
+<ul class="sectlevel3">
+<li><a href="build-architecture/build-runs.html#_log_directory">12.12.1. Log directory</a></li>
+<li><a href="build-architecture/build-runs.html#_result_cache">12.12.2. Result cache</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="compiler-architecture/index.html">13. Compiler Architecture</a>
+<ul class="sectlevel2">
+<li><a href="compiler-architecture/compiler-pipeline.html">13.1. Pipeline overview</a></li>
+<li><a href="compiler-architecture/compiler-parsing.html">13.2. Parsing and module loading</a></li>
+<li><a href="compiler-architecture/compiler-types.html">13.3. Type system</a></li>
+<li><a href="compiler-architecture/compiler-effects.html">13.4. Effects</a></li>
+<li><a href="compiler-architecture/compiler-sharing.html">13.5. Term sharing and inlining</a></li>
+<li><a href="compiler-architecture/compiler-realization.html">13.6. Realization</a></li>
+<li><a href="compiler-architecture/compiler-calls.html">13.7. Segmentation and cross-language calls</a></li>
+<li><a href="compiler-architecture/compiler-serialization.html">13.8. Serialization</a></li>
+<li><a href="compiler-architecture/compiler-ownership.html">13.9. Ownership</a></li>
+<li><a href="compiler-architecture/compiler-codegen.html">13.10. Code generation</a></li>
+<li><a href="compiler-architecture/compiler-interface.html">13.11. Interface generation</a></li>
+<li><a href="compiler-architecture/compiler-onboarding.html">13.12. Language onboarding</a></li>
+<li><a href="compiler-architecture/compiler-libmorloc.html">13.13. Runtime library API</a></li>
+</ul>
+</li>
+<li><a href="future/index.html">14. Future Directions</a>
+<ul class="sectlevel2">
+<li><a href="future/index.html#what-this-makes-possible">14.1. What this makes possible</a></li>
+<li><a href="future/index.html#planes-of-libraries">14.2. Planes of libraries</a></li>
+</ul>
+</li>
+<li><a href="qa/index.html">15. Q&amp;A</a>
+<ul class="sectlevel2">
+<li><a href="qa/one-language.html">15.1. I only use one language, is Morloc still useful?</a></li>
+<li><a href="qa/bioinformatics-only.html">15.2. Is this just a bioinformatics workflow language?</a></li>
+<li><a href="qa/per-function-environments.html">15.3. Does Morloc allow function-specific containerized environments?</a></li>
+<li><a href="qa/object-oriented.html">15.4. What about object-oriented programming?</a></li>
+<li><a href="qa/ai-relevance.html">15.5. Is Morloc still relevant when AI can program and translate?</a></li>
+<li><a href="qa/not-a-human.html">15.6. I’m not a human, do I still need Morloc?</a></li>
+<li><a href="qa/morlocks.html">15.7. Why is it named after Morlocks, weren’t they, like, bad?</a></li>
+<li><a href="qa/more-questions.html">15.8. Wait! I have more questions!</a></li>
+</ul>
+</li>
+<li><a href="env/index.html">16. Environmental Variable List</a>
+<ul class="sectlevel2">
+<li><a href="env/index.html#env-retired">16.1. Retired names</a></li>
+<li><a href="env/index.html#env-rules">16.2. How values are read</a></li>
+<li><a href="env/index.html#env-installation">16.3. Installation</a></li>
+<li><a href="env/index.html#env-run-directory">16.4. Runs, logs and traces</a></li>
+<li><a href="env/index.html#env-debugging">16.5. Debugging</a></li>
+<li><a href="env/index.html#env-data-transfer">16.6. Data transfer and memory</a></li>
+<li><a href="env/index.html#env-streaming">16.7. Streams and compression</a></li>
+<li><a href="env/index.html#env-caching">16.8. Caching</a></li>
+<li><a href="env/index.html#env-serving">16.9. Serving and remote dispatch</a></li>
+<li><a href="env/index.html#env-inspection-tools">16.10. Inspection tools and parallel lists</a></li>
+<li><a href="env/index.html#env-string-safety">16.11. String safety</a></li>
+<li><a href="env/index.html#env-other">16.12. Other variables morloc reads</a></li>
+</ul>
+</li>
+<li><a href="ai-policy/index.html">17. AI Policy</a></li>
+<li><a href="contact/index.html">18. Status and Contact</a>
+<ul class="sectlevel2">
+<li><a href="contact/index.html#project-status">18.1. Where the project stands</a></li>
+<li><a href="contact/index.html#what-i-need">18.2. What I need</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</div>
+<div id="content">
+<div class="details">
+<span id="author" class="author">Zebulun Arendsee</span><br>
+</div><div class="paragraph">
+<p>Morloc composes functions written in different languages under one type
+system. You write ordinary Python, C++, R or Rust, give each function a
+Morloc type, and compose them; the compiler generates every interface the
+composition needs: a command line tool, HTTP, TCP and Unix-socket servers, and
+MCP tools.</p>
+</div><div class="openblock home-features">
+<div class="content">
+<div class="exampleblock home-feature">
+<div class="content">
+<div class="paragraph">
+<p><strong>The interface is derived.</strong> From one module derive a command line tool, a server
+over HTTP, TCP, and Unix sockets, and a set of MCP tool definitions. Each is
+projected from checked types, so none can drift from the functions.
+<a href="why/index.html#derived-interface">More</a></p>
+</div>
+</div>
+</div>
+<div class="exampleblock home-feature">
+<div class="content">
+<div class="paragraph">
+<p><strong>Scale complexity with a modern functional language.</strong> Morloc supports generics,
+higher-order functions, typeclasses, sum types and tail-call optimized recursion
+in a fully polyglot setting. <a href="features/index.html">More</a></p>
+</div>
+</div>
+</div>
+<div class="exampleblock home-feature">
+<div class="content">
+<div class="paragraph">
+<p><strong>Fine grained logging, benchmarking and debugging.</strong> Add hooks to expressions and
+monitor their runtime, caching behavior, job submissions, and more. Full
+multi-language tracebacks with optional input data capture at failure points.
+<a href="why/index.html#annotations">More</a></p>
+</div>
+</div>
+</div>
+<div class="exampleblock home-feature">
+<div class="content">
+<div class="paragraph">
+<p><strong>Design with types, reuse across implementations.</strong> Write a test suite or
+benchmarking harness once against a type signature and run it against every
+language that implements it. <a href="why/index.html#tests-follow-the-type">More</a></p>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="pwa-install-div hidden">
+	<div id="pwa-install-text">Ready for offline use!</div>
+	<button id="pwa-install-btn">Install</button>
+	<button id="pwa-install-dismiss" aria-label="Dismiss PWA install prompt">
+		<img loading="lazy" src="static/img/clear_cross.svg" alt="X">
+	</button>
+</div>
+<button class="btn hidden back-to-top-btn" aria-label="Scroll to top"><img loading="lazy" src="static/img/up-arrow.svg" alt="Top"></button>
+<div id="footer">
+<span class="credit">Created with <a href="https://github.com/HarshKapadia2/asciidoctor-jet" target="_blank" rel="noreferrer"><i>Asciidoctor Jet</i></a></span>
+
+<a class="home" href="index.html">Home</a>
+<a href="llms.txt">llms.txt</a></div>
+</body>
+</html>

@@ -1,0 +1,2648 @@
+URL: https://slope.colorfield.space
+STATUS: 200
+LEN: 228340
+
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>Slope.</title>
+		<link href="css/simple.min.css" rel="stylesheet">
+		<link href="css/site.css" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="favicon.ico">
+		<script src="syntax/rainbow-custom.min.js" defer></script>
+    <meta charset="UTF-8">
+    <meta name="description" content="The Slope programming language">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+	</head>
+	<body>
+		<header>
+			<img src="./slope-logo.png" width="100px" height="100px" alt="">
+			<h1>Slope.</h1>
+			<p>A hackable hobby programming language and toolset for having fun and making cool things</p>
+		</header>
+    <nav id="sidebar">
+      <button onclick="toggleNav()" id="menu-toggle" aria-expanded="true">Navigation</button>
+      <div id="main-nav" class="">
+        <ul>
+          <li><b><a href="#proc-ref">Standard Library Reference</a></b></li>
+          <li role="presentation">&nbsp;</li>
+          <li><b><a href="https://tildegit.org/slope-lang" target="blank">Git Repository <span role="image" aria-label="(opens in new window)">↗</span></a></b></li>
+          <li><b><a href="https://rosettacode.org/wiki/Category:Slope" target="_blank">@rosettacode <span role="image" aria-label="(opens in new window)">↗</span></a></b></li>
+          <li><b><a href="https://pldb.com/languages/slope.html" target="_blank">@pldb <span role="image" aria-label="(opens in new window)">↗</span></a></b></li>
+        </ul>
+        <ol>
+          <li>
+            <a href="#getting-started">Getting Started</a>
+            <ol>
+              <li><a href="#what-is-slope">What Is Slope?</a></li>
+              <li><a href="#install-slope">Installing Slope</a></li>
+              <li><a href="#running-slope">Running Slope</a>
+                <ol>
+                  <li><a href="#repl-intro">The Slope REPL</a></li>
+                  <li><a href="#running-files">Files</a></li>
+                  <li><a href="#one-liner">One Liners</a></li>
+                </ol>
+              </li>
+              <li><a href="#hello-world">Hello, World!</a></li>
+              <li><a href="#getting-help">Getting Help</a></li>
+            </ol>
+          </li>
+          <li>
+            <a href="#syntax">Slope Syntax</a>
+            <ol>
+              <li><a href="#syntax-comments">Comments</a></li>
+              <li><a href="#syntax-procedures">Procedures</a>
+                <ol>
+                  <li><a href="#syntax-calling">Calling Procedures</a></li>
+                  <li><a href="#syntax-creating-proc">Creating Procedures</a></li>
+									<li><a href="#optional-type-checking">Optional Type Checking</a></li>
+                </ol>
+              </li>
+              <li><a href="#syntax-lists">Lists</a></li>
+              <li><a href="#syntax-variables">Variables</a>
+                <ol>
+                  <li><a href="#syntax-namespaces">Namespaces</a>
+                </ol>
+              </li>
+            </ol>
+          </li>
+          <li>
+            <a href="#slope-types">Types</a>
+            <ol>
+              <li><a href="#types-string">string</a></li>
+              <li><a href="#types-number">number</a></li>
+              <li><a href="#types-bool">bool</a></li>
+              <li><a href="#types-symbol">symbol</a></li>
+              <li><a href="#types-exception">exception</a></li>
+              <li><a href="#types-io-handle">io-handle</a></li>
+              <li><a href="#types-list">list</a></li>
+              <li><a href="#types-procedure">procedure</a></li>
+              <li><a href="#types-macro">macro</a></li>
+            </ol>
+          </li>
+          <li>
+            <a href="#modules">Modules &amp; Package Management</a>
+            <ol>
+              <li><a href="#modules-path">Module Path</a></li>
+              <li><a href="#modules-how">How Modules are Processed</a></li>
+              <li><a href="#modules-files">Module Files</a></li>
+              <li><a href="#modules-help">Getting Module Help</a></li>
+              <li><a href="#modules-slp">SLP</a>
+                <ol>
+                  <li><a href="#slp-installing">Installing slp</a></li>
+                  <li><a href="#slp-using">Using slp</a></li>
+                </ol>
+              </li>
+              <li><a href="#modules-creating">Creating Modules</a></li>
+            </ol>
+          </li>
+          <li><a href="#special-topics">Special Topics</a>
+            <ol>
+              <li><a href="#st-macros">Macros</a></li>
+              <li><a href="#st-user-namespaces">User Namespaces</a></li>
+              <li><a href="#st-editors">Editor Plugins/Syntax</a></li>
+              <li><a href="#st-gui">GUI Development</a></li>
+              <li><a href="#st-preload">Preloading Files</a></li>
+              <li><a href="#st-io-handles">How To Use an io-handle</a></li>
+              <li><a href="#st-inspect">Debugging With inspect</a></li>
+            </ol>
+          </li>
+          <li><a href="#proc-ref">Standard Library Reference</a>
+            <ol>
+              <li><a href="#proc-search">Procedure Search Form</a></li>
+            </ol>
+          </li>
+        </ol>
+      </div>
+    </nav>
+    <noscript>
+      <style>
+        nav#sidebar {
+          position: static;
+        }
+        #sidebar button {
+          display: none;
+        }
+      </style>
+    </noscript>
+		<main>
+      <section>
+        <h2 id="getting-started">Getting Started</h2>
+        <h3 id="what-is-slope">What Is Slope?</h3>
+        <p>
+          Slope is a <a href="https://en.wikipedia.org/wiki/Type_system#DYNAMIC" target="_blank">dynamically typed <span role="image" aria-label="(opens in new window)">↗</span></a> programming language with <a href="https://en.wikipedia.org/wiki/Scope_(computer_science)#Lexical_scope" target="_blank">lexical scope<span role="image" aria-label="(opens in new window)">↗</span></a>loosely situated in the <a href="https://en.wikipedia.org/wiki/Lisp_(programming_language)" target="_blank">LISP <span role="image" aria-label="(opens in new window)">↗</span></a> family of programming languages. It is an easy language to work with and has enough batteries included to get a beginner going for many programming tasks, even some basic <a href="#st-gui">gui programming</a>. Plus: it is fun! 
+        </p>
+        <p>
+          Slope's focus is on easing everyday terminal based tasks, with a dash of gui and a pinch of (very limited) concurrency. It features LISP style (unhygeinic) macros to enable metaprogramming. Files, network connections, and string buffers are all handled the same way: as readable or writable data containers; which simplifies dealing with each of them since they same set of procedures operate on all of them.
+        </p>
+        <p>
+          Slope is not intended to be the most powerful language in the world or to have the newest hot features. It is meant to be beginner friendly, fun to use, and be independenly developed by/with <i>enthusiasts</i> as a non-commercial programming language built for fun, not profit.
+        </p>
+        <h3 id="install-slope">Installing Slope</h3>
+        <p>
+          Pre-built binaries of the Slope interpreter are not currently available. As such, you will need to build from source. This isn't as scary as it sounds. You will need a few things on your system (two of which are likely already present):
+        </p>
+        <ul>
+          <li>A <a href="https://go.dev/dl/" target="_blank">Go <span role="image" aria-label="(opens in new window)">↗</span></a> compiler (a version &gt;= 1.16)</li>
+          <li>GNU <a href="https://www.gnu.org/software/make/">make <span role="image" aria-label="(opens in new window)">↗</span></a></li>
+          <li><a href="https://git-scm.com/downloads" target="_blank">Git <span role="image" aria-label="(opens in new window)">↗</span></a></li>
+        </ul>
+        <p>
+          Slope can be built for Linux, BSD, or Mac OSX. There is currently no windows support (get in touch if you'd like to help get it working for windows). All three of the above pre-requisites should be available in most package managers for Linux and BSD. Brew, for OSX, should also have all of them. In fact, Git and Make are likely already installed on your system!
+        </p>
+        <p>
+          To install Slope (once all of the above pre-requisites are met), open a terminal emulator run the following:
+        </p>
+        <pre><code data-language="sh">git clone https://tildegit.org/slope-lang/slope
+cd slope
+make
+sudo make install</code></pre>
+        <p>
+          If you do not have administration privileges on your system omit the line <code>sudo make install</code> and you can just move the file <code>slope</code> to somewhere on your <code>$PATH</code>.
+        </p>
+        <details>
+          <summary>Installing optional compile-time modules</summary>
+          <p>
+          There are a few modules that can be built into the slope interpreter. They generally add graphical functionality. On linux/bsd they will require an X11 or Wayland environment to be useful. They should all function fine on OSX. <em>dialog</em> adds support for system dialogs, which enables a sort of light version of gui coding allow users to select files, pick colors/dates, respond to messages, etc. <em>gui</em> is a full native gui system. <em>clipboard</em> allows interaction with the system clipboard.</p>
+          <p>
+            If you wish to install the optional modules you can run the following instead of the above installation instructions:
+          </p>
+          <pre><code data-language="sh">git clone https://tildegit.org/slope-lang/slope
+cd slope
+SLOPE_TAGS="all" make
+sudo make install</code></pre>
+          <p>
+          The same caveat about administration privileges applies here as well. You will notice that we create a variable <em>all</em> that holds the names of the modules we want to build. The example uses <em>all</em>, but they can be added individually. The available modules are: <em>dialog</em>, <em>gui</em>, and <em>clipboard</em>. They can be combined like so: <pre>SLOPE_TAGS="dialog clipboard"</pre>.
+          </p>
+        </details>
+        <p>
+          You should be able to access the interpreter by typing <code>slope</code> at your shell prompt. If the executable that was built did not get moved to your path then you will need to access it directly by typing the path to it, which after building in the repository directoy is likely: <code>./slope</code>. The full install (with admin privileges) will also install a man page for the interpreter, which can be accessed by entering <code>man slope</code> at your shell prompt.
+        <h3 id="running-slope">Running Slope</h3>
+        <p>
+          There are a few different ways to interact with the Slope interpreter. In the following sections it will be assumed that the slope executable is on your <code>$PATH</code> and can be executed by typing <code>slope</code> at your shell prompt.
+        </p>
+        <h4 id="repl-intro">The Slope REPL</h4>
+        <p>
+          The <abbr title="Read Evaluate Print Loop">repl</abbr> is a great place to prototype ideas, get help, build up programs, or start modules. In general it is a great way to work with Slope code in real time.
+        </p>
+        <p>
+          To launch the repl type <code>slope</code> at your shell prompt. You should see something like the following (possibly with a different version number):
+        </p>
+        <pre>┌─┐┬  ┌─┐┌─┐┌─┐
+└─┐│  │ │├─┘├┤
+└─┘┴─┘└─┘┴  └─┘
+Version: 1.2.2 (+gui)
+(c) 2021 sloum, see license with: (license)
+Type (exit) to quit
+&gt; _</pre>
+        <p>
+          From here you can type in Slope code and see the results in real time. For example, you can type a number such as <code>156.23401</code> and the interpreter will return that number as a result since numbers evaluate to themselves (as does everything that is not a function or macro call).
+        </p>
+        <h5>Repl Features</h5>
+        <h6>Line Editing</h6>
+        <p>
+          The repl has a number of useful features that make it easier to work with. The most basic of which is the ability to edit the line of text you are on. You can use the <kbd>Left Arrow</kbd> and <kbd>Right Arrow</kbd> keys to move the cursor around the line. There are a number of <a href="https://github.com/peterh/liner#line-editing" target="_blank">key chords <span role="image" aria-label="(opens in new window)">↗</span></a> available to make editing easier. For example, <kbd>Ctrl</kbd> + <kbd>a</kbd> to move the cursor to the beginning of the line or <kbd>Ctrl</kbd> + <kbd>k</kbd> to delete from the cursor position to the end of the line.
+        </p>
+        <h6>History</h6>
+        <p>
+          The repl keeps a history file. As you are using the repl you can use <kbd>Up Arrow</kbd> and <kbd>Down Arrow</kbd> to bring up commands from your repl history.
+        </p>
+        <h6>Tab Completion</h6>
+        <p>
+          If you start typing and press the <kbd>Tab</kbd> key you can cycle through any available completion options. For example, if you type <code>(usa</code> + <kbd>Tab</kbd> it will likely fill in the text to create <code>(usage</code>. If multiple completions are available subsequent presses of the <kbd>Tab</kbd> key will cycle through them. <kbd>Shift</kbd> + <kbd>Tab</kbd> will cycle through in reverse order. These completions work for any symbol in the standard library and any modules that expose usage information for their symbols (this will be covered in the section on <a href="#modules-creating">module creation</a>).
+        </p>
+        <h6>Built In Help</h6>
+        <p>
+          Slope features a procedure in the standard library named <code>usage</code>. It can provide information on any symbol in the standard library, as well as help for symbols exposed via module's <code>_USAGE</code> variable. More in depth information about using the built in help is covered in the section <a href="#getting-help">getting help</a>.
+        </p>
+        <h6>User Namespaces</h6>
+        <p>
+          User created namespaces are available via a number of procedures that work with them. If you do not know what namespaces are, dont worry! They can be an easy way to organize your code. There is even support for exporting a namespace as a string, which allows you to write it to a file for later use. This provides an easy mechanism to take the things you develop in a repl session and save them for later, or use them toward building a module. User namespaces will be covered in depth in the section <a href="#st-user-namespaces">user namespaces</a>.
+        </p>
+        <h4 id="running-files">Files</h4>
+        <p>
+          The main way people tend to distribute Slope software will be as files. By convention (ie. optionally) slope files use the file suffix <b>.slo</b>.
+        </p>
+        <p>
+          To run a file with the slope interpreter you can pass the file path as an argument to <code>slope</code> at your shell prompt:
+        </p>
+        <pre><code data-language="sh">slope ~/scripts/my-slope-file.slo</code></pre>
+        <p>
+          The Slope interpreter will also recognise a <a href="https://en.wikipedia.org/wiki/Shebang_(Unix)" target="_blank">shebang <span role="image" aria-label="(opens in new window)">↗</span></a> line placed at the very top of the file. A common shebang for Slope might look like this:
+        </p>
+        <pre><code data-language="sh">#! /usr/bin/env slope</code></pre>
+        <p>
+          If you include a shebang and make the file executable (ie. via <a href="https://www.man7.org/linux/man-pages/man1/chmod.1.html" target="_blank"><code>chmod</code> <span role="image" aria-label="(opens in new window)">↗</span></a>) you can directly execute the file:
+        </p>
+        <pre><code data-language="sh">./my-slope-program</code></pre>
+        <h4 id="one-liner">One Liners</h4>
+        <p>
+          The <code>-run</code> flag is supported by the interpreter to allow you to pass in a string and have it get interpreted. This is mostly useful for quick things, but it does still support module loading and any other features that the interpreter supports. Do note that it will behave as if the text was run from file and you will not see procedure results like you would in the repl. So if you want to see output you must call a procedure like <code>write</code> or <code>display</code> and have it print to <code>stdout</code> or <code>stderr</code>. For example:
+        </p>
+        <pre><code data-language="sh">slope -run "(display (+ 2 3))"</code></pre>
+        <p>
+          The above would output <code>5</code>.
+        </p>
+        <h3 id="hello-world">Hello, world!</h3>
+        <p>
+          There are a number of ways to write a <a href="https://en.wikipedia.org/wiki/%22Hello,_World!%22_program" target="_blank">Hello, world! <span role="image" aria-label="(opens in new window)">↗</span></a> program in the Slope. We will cover the simplest case here (but we will cover it using all three of the ways we talked about above).
+        </p>
+        <h4>In the repl</h4>
+        <p>
+          Open the Slope repl by typing <code>slope</code> at your shell prompt. Once you see the repl prompt type <code>(display "Hello, world!")</code> + <kbd>Enter</kbd>. You should see the string "Hello, world!" printed to the screen just below what you typed in.
+        </p>
+        <h4>From a File</h4>
+        <p>
+          Add the following to a file (for our example here we will call the file <code>hello.slo</code> and it will be in our current directory):
+        </p>
+        <pre><code data-language="slope">(display "Hello, world!")</code></pre>
+        <p>
+          Once you have saved the file, you can run it with the interpreter. For example, to run our imaginary example file that is in our current directory we would type (at our shell prompt): <code>slope ./hello.slo</code> + <kbd>Enter</kbd>. You should see the words "Hello, world!" printed to the screen just below where you invoked the interpreter and the file.
+        </p>
+        <h4>From a One Liner</h4>
+        <p>
+          At your shell prompt type <code>slope -run '(display "Hello, world!")'</code> + <kbd>Enter</kbd>. Like in the above example, you should see "Hello, world!" printed just below the line you entered.
+        </p>
+        <h3 id="getting-help">Getting Help</h3>
+        <p>
+          As mentioned above, Slope has a built in help procedure named <code>usage</code>. We have not covered calling procedures yet in this walkthrough, but explicit examples of how to use the <code>usage</code> procedure will be provided here.
+        </p>
+        <p>
+          <code>usage</code> can be called with or without an argument. When called without an argument it will print out all of the procedures it has usage information available for. This will include all of the standard library, as well as any modules that expose usage information and have already been loaded via the <code>load-mod</code> procedure (more on that later). So, this:
+        </p>
+        <pre><code data-language="slope">(usage)</code></pre>
+        <p>
+          Will output something along the lines of this (truncated):
+        </p>
+        <pre><code>(usage [[procedure: symbol]]) =&gt; ()
+
+<u>Known Symbols</u>
+
+PHI                       PI
+^                         abs
+and                       append
+apply                     assoc
+assoc?                    atan
+atom?                     begin
+begin0                    bool?
+; [...Results truncated...]</code></pre>
+        <p>
+          The first line shows how the usage procedure itself is called, via a <i>procedure signature</i>. It starts with an open parenthesis (like all procedure calls) followed by the keyword <code>usage</code>, followed by double square brackets (which denote an optional argument, single square brackets are a required argument) containing a title and a type. In the above case the title <code>procedure</code> and its type <code>symbol</code> This means that usage can be called without an argument or with one. The argument it is called with should be of the type keyword and it should represent a procedure's name. It then shows the symbol <code>=&gt;</code>, which tells you that what comes after is what the procdure returns. In this case it returns an empty list (<code>usage</code>, as a side effect, prints the info you want to <code>stdout</code> and just returns the empty list since all procedures return something in Slope).
+        </p>
+        <p>
+          After the <i>procedure signature</i> a list of known procedure names is given. This can be useful if you do not remember exactly what procedure name you want, or if you just want to explore options.
+        </p>
+        <p>
+          Once you know what procedure you want, you can get the usage information for it. Lets try getting usage information for the <code>bool?</code> procedure:
+        </p>
+        <pre><code data-language="slope">(usage bool?)</code></pre>
+        <p>
+          Which will print out something like the following (and return an empty list):
+        </p>
+        <pre><code>(bool? [any]) =&gt; bool
+
+Checks whether the given argument is a bool: either the atom #t or the atom #f</code></pre>
+        <p>
+          You can see from the <i>procedure signature</i> that <code>bool?</code> requires a single argument (denoted by a single set of square brackets). That argument does not have a name (which is the case when there is not a name and type. The type is compulsory). The argument can be of any type. It will return a boolean value. The procedure description gives you more details about what it does. In this case it tells you if the argument you give it is of type <code>bool</code> or not.
+        </p>
+        <p>
+          As you can see, having help in this way available at your repl session can be quite useful and help you get used to a new system or just help you find what you are looking for.
+        </p>
+        <p>
+          Also remember that the repl has tab completion. So, for example, you could try to find a particular string procedure without knowing the exact name by typing <code>(usage string</code> + <kbd>Tab</kbd>. The first completion would result in something like <code>(usage string-&gt;bytes</code> a second press of tab might result in <code>(usage string-&gt;list</code>. And so on...
+        </p>
+        <p>
+          This website also serves as a great resource for general information as well as the same <a href="/stdlib.html">listing of procedures</a> covered by <code>usage</code> (excluding loaded modules).
+        </p>
+      </section>
+      <section>
+        <h2 id="syntax">Slope Syntax</h2>
+        <p>
+          Slope syntax, like most scheme/lisp oriented languages, is very regular. Almost everything in slope outside of comments is a procedure call. Even things like math operators are procedure calls in Slope. As such doing addition takes the procedure name <code>+</code> then the values that are to be added. This is called <a href="https://en.wikipedia.org/wiki/Polish_notation#Explanation">polish notation <span role="image" aria-label="(opens in new window)">↗</span></a>, and it might be conceptually helpful to read that link, as it is an adjustment to how people usually think. The benefits are that everything is called the same way and everything is regular.
+        </p>
+        <h3 id="syntax-comments">Comments</h3>
+        <p>
+          Comments in Slope begin with a <code>;</code> and go to the end of the line. Nothing from the <code>;</code> to the end of the line will be executed. This is being mentioned here so that comments can be used in examples. This lets you comment out code easily by putting a <code>;</code> at the beginning of the line or just adding some notes after some of your code to help remember what it does or add TODO items.
+        </p>
+        <p>
+          By convention multiple semicolons are used to give heirarchical structure to comments. But this is not required and there is no specific meaning to it, from an interpreter perspective. Generally speaking top level comments are denoted as <code>;;;</code>, these are usually descriptions at the top fo a file. Full line comments describing individual areas of code, usually procedures, are denoted as <code>;;</code>. Commenting out code is done with a single semicolon and comments that appear at the end of a line after code that will run are denoted as <code>;</code>
+          </p>
+        <pre><code data-language="slope">;;; I am a top level comment
+(+ 1 2) ; I am a comment that is complementary to code
+; (+ 3 4)
+;; The above line is commented out code. It will not be run</code></pre>
+        <h3 id="syntax-procedures">Procedures</h3>
+        <h4 id="syntax-calling">Calling Procedures</h4>
+        <p>
+          The form procedure calls, and thus most pieces of Slope code, take is <code>(procedure-name argument argument argument...)</code> where a procedure name is the first thing in the parenthesis. This is the procedure that is being executed and any values that come after it are arguments to that procedure. Arguments can include calls to other procedures which can have arguments including calls to other procedures and so on forever. 
+        </p>
+        <pre><code data-language="slope">; Here is a nested call to the plus and minus procedures
+(+ 5 3 (- 8 7)) ; =&gt; 9</code></pre>
+        <p>
+          In the above example <code>+</code> looks at its arguments and sees that one is not an atom (a single value), but is instead a procedure call. As such, it does that first. So eight minus seven is one. One replaces the call to <code>(- 8 7)</code> and then <code>+</code> runs with its three arguments, producing the result: <code>9</code>. Note that since we are not doing anything to the nine, like displaying it, you would not see it under normal circumstances. As a convenience the Slope repl will show the result of evaluating the given code, so you would see <code>9</code> in the repl.
+        </p>
+        <h4 id="syntax-creating-proc">Creating Procedures</h4>
+        <p>
+          Procedures have a special form of procedure called <code>lambda</code> to create them. If you wrap a lambda in an extra set of parenthesis that includes the arguments to the lambda (after the lambda's closing parenthesis but inside the extra set) it will call the lambda with the given arguments. This is called an "anonymous procedure". Lambda's can also be stored and referenced as variables via the <code>define</code> procedure (more on that soon). Variadic procedures, procedures that take a variable number of arguments, are possible via the special paramater name <code>...</code>.
+        </p>
+        <p>
+          Let's create and call an anonymous procedure that adds 2 to a number supplied as an argument to the procedure:
+        </p>
+        <pre><code data-language="slope">((lambda (x) (+ 2 x))
+  5)</code></pre>
+        <p>
+          In the above example we create a procedure that takes one argument. We do this by using the keyword <code>lambda</code> followed by a list of argument names surrounded by parenthesis (this is a special list allowed by the interpreter, see the next section on lists for a more normal usage of lists) followed by the body of the procedure. The last thing evaluated in a procedure is what is returned. So in this case we are giving <code>5</code> to the anonymous procedure. The five replaces the <code>x</code> in <code>(+ 2 x)</code> and that returns <code>7</code>, which is the last thing evaluated in the lambda and is thus returned.
+        </p>
+        <p>
+          We can update the above to take any number of arguments, add them up, and then add two to them (though it will be more complicated and require some procedures we have not used):
+        </p>
+        <pre><code data-language="slope">((lambda (...) (apply + (cons 2 ...)))
+  5 3 1)</code></pre>
+        <p>
+          In the above the values <code>5</code> <code>3</code> and <code>1</code> are given to the lambda. Since it uses the variadic <code>...</code> special argument all of them get bundled up into a list and given to the anonymous procedure and that list can be referenced by <code>...</code>. The procedure <code>apply</code> is then called with <code>+</code> as an argument and a new procedure call <code>cons</code> with its own arguments of <code>2</code> and <code>...</code>. The call to <code>cons</code> adds <code>2</code> to the beginning of the list <code>...</code>. Then <code>apply</code> applies that list to <code>+</code>. In this case you can think of it resulting in <code>(+ 2 5 3 1)</code>, which returns <code>11</code>. This is an admittedly in the weeds explanation. If you are just beginning with Slope, <i>ignore this part</i> until you need it. It will make more sense later.
+        </p>
+				<h4 id="optional-type-checking">Optional Type Checking In Procedures</h4>
+				<p>
+					Release <i>1.2.12</i> introduced optional type checking at a procedure level. The type checking happens at procedure call time, <em>not during parse</em>. The type checking uses predicate procedures to validate the value being passed to the procedure. You write your procedure in the same way, but any paramater that you want to have a specific type you append an at symbol (@) followed by a procedure name that is available in the calling environment:
+				</p>
+				<pre><code data-language="slope">(define square (lambda (n@number?) (* n n)))</code></pre>
+				<p>
+					<code>number?</code> is a predicate that checks if the given value is a number or not and returns a boolean indicating that fact. If the given predicate returns <code>#f</code> a runtime panic will be initiated and listed as a type error in the given procedure (the one being called, not the predicate).
+				</p>
+				<p>
+					This method of type checking adds a small amount of overhead, but is suitable for general use as needed. It is <em>not</em> the same as static typing in a language like C, Go, Rust, etc. It is most useful during development, or to write cleaner procedures that do not need to have a bunch of boilerplate code to check all of the values coming into them.
+				</p>
+				<p>
+					Predicate typing does have the benefit that creating a new type is as simple as creating a new predicate. For example, if you created a new data structure called <code>struct</code> and had a procedure that would generate a struct, you would just need to add a <code>struct?</code> procedure (it can be named anything you like) and you can now require a struct by using a paramater like <code>s@struct?</code> in some procedure you want to use to deal with structs. It is a flexible system that can validate arbitrary values by passing a procedure as a part of the paramater name rather than doing a bunch of checks and custom error messages inside the procedure body.
+				</p>
+				<p>
+				At present it is not possible to provide a custom error message for a type exception that arises from passing a value that does not pass a given predicate. It is also not possible to redirect or control the program flow when an exception of this type is raised. It is a simple mechanism for mission critical typed values: situations where the program must crash and burn if the given value is not right. This mostly comes up during development or when dealing with input from a user. Lastly, this calling convention does not work with the <code>macro</code> special form, only <code>lambda</code>.
+				</p>
+        <h3 id="syntax-lists">Lists</h3>
+        <p>
+          All procedure calls are technically lists, which is the main data structure in Slope. A procedure call is a list that includes a keyword representing a procedure and then its arguments. The Slope interpreter is set up to operate on this as the standard case. So to create a list of <i>data</i>, as opposed to a procedure call you can do one of two things.
+        </p>
+        <p>Use a procedure called, you guessed it, <code>list</code>:</p>
+        <pre><code data-language="slope">(list 1 2 3 4 5)</code></pre>
+        <p>
+          Which creates the list <code>(1 2 3 4 5)</code>. or use some syntactic sugar:
+        </p>
+        <pre><code data-language="slope">[1 2 3 4 5]</code></pre>
+        <p>
+          Both will produce the same list. The square brackets may be easier to see in a wall of code. The lexer for Slope just converts the square brackets into the <code>list</code> procedure call.
+        </p>
+        <h3 id="syntax-variables">Variables</h3>
+        <p>
+          Creating variables in Slope is very simple. To create a variable in the current scope you use the <code>define</code> procedure. To change the value of a variable in an accessible scope you use the <code>set!</code> procedure.
+        </p>
+        <pre><code data-language="slope">(define my-number 55)
+(display my-number) ; Prints =&gt; 55
+(set! my-number 2)
+(display my-number) ; Prints =&gt; 2</code></pre>
+        <p>
+          Anything can be set as a variable, including the result of a procedure, or a procedure itself:
+        </p>
+        <pre><code data-language="slope">;; Create a procedure tied to a variable
+(define square (lambda (n) (* n n)))
+
+;; Call the procedure
+(display (square 5)) ; Prints =&gt; 25
+
+;; Set a variable to the result of a procedure
+(define is-true? #f)
+(define magic-number (if is-true? 10 23))
+(display magic-number) ; Prints =&gt; 23</code></pre>
+        <p>
+          Variables are scoped to where they are created.
+        </p>
+        <pre><code data-language="slope">(define x 5)
+(define y 2)
+(define my-proc (lambda (x)
+    (define y 100)
+    (* x y)))
+
+(display (* x y))     ; Prints =&gt; 10
+(display (my-proc 3)) ; Prints =&gt; 300</code></pre>
+        <p>
+          If a variable isn't available in the most local scope, the parent scope will be searched. This will continue all the way up to global scope. If the variable still is not found, an exception will be produced.
+        </p>
+        <p>
+          <code>define</code> will always define for the current scope. <code>set!</code> will always update the value in the closest scope that it can find the variable. This allows for <a href="https://en.wikipedia.org/wiki/Closure_(computer_programming)" target="_blank">closures <span role="image" aria-label="(opens in new window)">↗</span></a> to work as well.
+        </p>
+        <h4 id="syntax-namespaces">Namespaces</h4>
+        <p>
+          In most cases you can reference a variable by just using the symbol (name) associated with it. However, modules and user defined namespaces work differently. You must use a special calling convention that includes the name of the namespace. To load a module in Slope you use the <code>load-mod</code> procedure. If you have a module named, for example, <code>json</code> you could load it and use its variable <code>parse</code> like so:
+        </p>
+        <pre><code data-language="slope">(load-mod json)
+(json::parse "my-file.json")</code></pre>
+        <p>
+          The format is the namespace two colons and the variable within the namespace/module: <code>json::parse</code>. Once you have loaded a module via <code>load-mod</code> any usage information that module exposes can be discovered by using the namespace and the two colons: <code>(usage json::)</code>. This will give you a list of variables. You can also just get the usage of one of the variables: <code>(usage json::parse)</code>.
+        </p>
+        <p>
+          You cannot use <code>define</code> or <code>set!</code> with modules. They are immutable once loaded (you can alter their source code manually before loading them, but to the Slope system they are immutable). In addition to modules, there are user defined namespaces. You can create these on the fly, add variables to them, update those variables, and, if you like, export the whole namespace. There will be more information on <a href="#st-user-namespaces">user defined namespaces</a> later on in this document.
+        </p>
+      </section>
+      <section>
+        <h2 id="slope-types">Types</h2>
+        <p>
+          Slope is a dynamically typed language. Values are easily coerced into other types and you do not need to declare what types you are using when creating variables or procedures. However, that does not mean you do not need to pay attention to or know about what types are being used at various points in your programs. There are a wide array of type checking predicate procedures available and it is often wise to make sure your procedures have actually received what they are looking for.
+        </p>
+        <p>
+            Slope has 9 types: <code>bool</code>, <code>exception</code>, <code>io-handle</code>, <code>list</code>, <code>macro</code>, <code>number</code>, <code>procedure</code>, <code>string</code>, and <code>symbol</code>. An additional three types are available if the gui module is built at interpreter compile time: <code>gui-root</code>, <code>gui-widget</code>, and <code>gui-container</code>. The gui modules are completely optional and cannot be guaranteed on a given system. Check the slope version for the gui label: slope -v to verify presence of gui, or use the <code>exists?</code> procedure to see if a gui procedure is available: <code>(exists? "gui-create")</code>.
+        </p>
+        <h3 id="types-string">string</h3>
+        <p>
+          A string litteral is anything between a set of double-quotes:
+        </p>
+        <pre><code data-language="slope">"I am a string."</code></pre>
+        <p>
+          Double quotes can be used inside a string by escaping them with the <code>\</code> character:
+        </p>
+        <pre><code data-language="slope">"I am a \"string\"."</code></pre>
+        <p>
+          There are a number of other <i>escape sequences</i> available within strings:
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Sequence Example</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>"\a"</code></td>
+              <td>An alert/bell</td>
+            </tr>
+            <tr>
+              <td><code>"\b"</code></td>
+              <td>A backspace character</td>
+            </tr>
+            <tr>
+              <td><code>"\f"</code></td>
+              <td>A form feed character</td>
+            </tr>
+            <tr>
+              <td><code>"\n"</code></td>
+              <td>A newline character</td>
+            </tr>
+            <tr>
+              <td><code>"\r"</code></td>
+              <td>A carriage return character</td>
+            </tr>
+            <tr>
+              <td><code>"\v"</code></td>
+              <td>A vertical tab character</td>
+            </tr>
+            <tr>
+              <td><code>"\\"</code></td>
+              <td>A literal backslash character</td>
+            </tr>
+            <tr>
+              <td><code>"\""</code></td>
+              <td>A literal double quote</td>
+            </tr>
+            <tr>
+              <td><code>"\27"</code></td>
+              <td>A character referenced by its rune number in decimal format</td>
+            </tr>
+            <tr>
+              <td><code>"\033"</code></td>
+              <td>A character referenced by its rune number in octal format (which uses a leading <code>0</code>)</td>
+            </tr>
+            <tr>
+              <td><code>"\0x1B"</code></td>
+              <td>A character referenced by its rune number in hexadecimal format (which uses a leading <code>0x</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+        <h4 id="raw-strings">Raw Strings</h4>
+        <p>
+          Raw strings are strings that no escapes are processed for... mostly. To create a raw string you wrap a string in backticks: <code>`I\nam\na\nraw\nstring`</code>. With regular strings wrapped in double quotes that would result in each word being on its own line. But with a raw string what you see is what you get. The one exception to this is that you can escape a backtick like so: <code>`Here is a backtick: \`.`</code>.
+        </p>
+        <p>
+          You may be thinking, 'if there are no escapes how to I do a newline or a tab?'... you just do it in the source as you want it to appear:
+        </p>
+        <pre><code>(display `Hello
+world...
+
+
+Hi?`)</code></pre>
+        <p>
+          This is an easy and convenient way to do things like templating or creating help text for your programs and is especially useful when providing patterns for regular expressions.
+        </p>
+        <h3 id="types-number">number</h3>
+        <p>
+          All numbers in Slope are implemented as 64 bit (or 32 bit on 32 bit systems) floating point numbers under the hood. This can have some odd effects with certain math operations, but is otherwise a convenient way of treating decimal values and whole numbers as a single data type.
+        </p>
+        <p>
+          A number can be represented three ways (more if you want to use strings and conversion, but that can be a pain and is outside the scope of this writeup):
+        </p>
+        <pre><code data-language="slope">123 ; decimal, is what you would expect
+0xFFF ; hexadecimal, has a leading '0x'
+054   ; octal, has a leading '0'</code></pre>
+        <p>
+          Only the decimal representation allows for fractional values (ex. <code>23.612</code>).
+        </p>
+        <p>
+          As mentioned in the section on <a href="#types-string">strings</a>, you can use any of the three formats as an escape value by prepending them with a <code>\</code> to get the character represented by the given numerical value (rune).
+        </p>
+        <h3 id="types-bool">bool</h3>
+        <p>
+          A bool is simple. It is the literal value <i>true</i>, represented by <code>#t</code> in Slope, or <i>false</i>, represented by <code>#f</code> in Slope.
+        </p>
+        <p>
+          The bool type is really just that simple. Two options. However, many things treat something as being <i>"truthy"</i> or <i>"falsy"</i>. In Slope the only falsy value is <code>#f</code> (false) itself. Anything else is considered a truthy value to anything standard construct that cares about truthiness (I'm looking at you <code>if</code>, <code>cond</code>, and <code>case</code> procedures - look them up with <code>usage</code>).
+        </p>
+        <p>
+          There is one standard library exception to the above: the <code>~bool</code> procedure. Which takes any value and will return a bool. However, it considers an empty string, an empty list, a closed io-handle, or the number zero, in addition to false itself, to be <code>#f</code>. So if you need a looser rendering of bool, you can always cast a value to bool via the <code>~bool</code> procedure.
+        </p>
+        <h3 id="types-symbol">symbol</h3>
+        <p>
+          Symbols are tricky things to reason about to beginners. Variable names are symbols, for example. But if you check their type with the <code>type</code> procedure, they will be the type of the value they represent. You can create a symbol using the <code>quote</code> procedure or its syntactic sugar shorthand <code>'</code>:
+        </p>
+        <pre><code data-language="slope">(quote hello)
+'hello</code></pre>
+        <p>
+          Both of those do the same thing: produce a symbol called <i>hello</i>. You can use symbols in all kinds of places. But if you use them wrong the interpreter may complain that it cannot find a variable named whatever your symbol is. As you use more of the language you will get a feel for when to use symbols (the answer is likely: not too often).
+        </p>
+        <p>
+          As an aside: the <code>quote</code> procedure or its shorthand can quickly make a list as well: <code>'(1 2 3)</code> is the same as <code>(list 1 2 3)</code> or <code>[1 2 3]</code>. Though that doesn't have much to do with symbols.
+        </p>
+        <h3 id="types-exception">exception</h3>
+        <p>
+          An exception is how Slope thinks of errors... things that are not as they should be. Slope offers two exception modes that can be toggled between. The system defaults to doing a runtime panic when an exception is reached (also known as <code>exception-mode-panic</code>), but can be made to pass the exception as a value instead (<code>exception-mode-pass</code>), which can be useful under certain circumstances, or could be used to create the equivalent of a try/except block found in some other languages.
+        </p>
+        <p>
+          There is no <code>exception</code> literal, but an <code>exception</code> can be created via the <code>!</code> procedure:
+        </p>
+        <pre><code data-language="slope">(! "Oh my! Something has gone awry!")</code></pre>
+        <h3 id="types-io-handle">io-handle</h3>
+        <p>
+          There are a number of subtypes for io-handles:
+        </p>
+        <ul>
+          <li><code>file (read-only)</code></li>
+          <li><code>file (write-only)</code></li>
+          <li><code>string-buf</code></li>
+          <li><code>net-conn</code></li>
+          <li><code>net-conn (tls)</code></li>
+        </ul>
+        <p>
+          All of these use the same reading and writing procedures (<code>read-all</code>, <code>read-all-bytes</code>, <code>read-all-lines</code>, <code>read-bytes</code>, <code>read-char</code>, <code>read-line</code>, <code>write</code>, <code>write-bytes</code>, <code>write-raw</code>).
+        </p>
+        <p>
+          With the exception of the optional gui types, io-handles are the only true reference types in Slope. Passing an <code>io-handle</code> to a procedure passes a reference to the <code>io-handle</code> rather than a copy of it. This is a necessity for conveniently working with files, buffers, and network connections.
+        </p>
+        <p>
+          An <code>io-handle</code> also has a state: <code>closed</code> or <code>open</code>. This can be tested for with the predicate procedure <code>open?</code>. All <code>io-handles</code> should be closed when their usefulness is over. This can be done with the <code>close</code> procedure. The interpreter will attempt to clean up any open files or connections before exiting or panicking. 
+        </p>
+        <h3 id="types-list">list</h3>
+        <p>
+          Lists are the only true built in data structure in Slope. All Slope code that is not just a single atomic value is made up of lists in one form or another. Lists are created either with the list procedure or via syntactic sugar as a "list literal":
+        </p>
+        <pre><code data-language="slope">(list 1 2 3)
+[1 2 3]</code></pre>
+        <p>
+          Lists are also the basis for associative lists. Associative lists are made up of a list of lists where the inner lists serve as key/value pairs: <code>[["age" 39]["sign" "gemini"]]</code>. The <code>assoc</code> procedure enables this structure to be used similar to a map structure in other languages:
+        </p>
+        <pre><code data-language="slope">(define my-assoc [["age" 39]["sign" "gemini"]])
+(display (assoc my-assoc "age")) ; Prints =&gt; 39
+
+(set! my-assoc (assoc my-assoc "age" 40))
+(display (assoc my-assoc "age")) ; Prints =&gt; 40</code></pre>
+        <p>
+          There are a fairly large number of procedures in the standard library to manipulate lists and associative lists. Search for them using <code>usage</code>.
+        </p>
+        <h4 id="list-example">Using Lists</h4>
+        <p>
+          Since lists are the only inbuilt data structure in Slope, it makes sense to go over some basic uses. Here are a number of standard operations:
+        </p>
+        <pre><code data-language="slope">;;Create a list with a bunch of stuff in it
+(define my-list [1 "b" 'c [4 5 6] (lambda () (display "Hi"))])
+
+;; Get the first item in a list
+(car my-list) ; =&gt; 1
+
+;; Get the rest of the list after the first item
+(cdr my-list) ; =&gt; ("b" c (4 5 6) (lambda () (display "Hi")))
+
+;; Reverse the list
+(reverse my-list) ; =&gt; ((lambda () (display "Hi") (4 5 6) c "b" a))
+
+;; Call the procedure at the end of `my-list`
+((car (reverse my-list))) ; =&gt; Prints: Hi!
+
+;; Get a specific item from a list
+(ref my-list 1) ; =&gt; "b"
+
+;; Set an item from a list
+(ref my-list 1 "z") ; =&gt; (1 "z" c (4 5 6) (lambda () (display "Hi")))
+
+;; Set an item, but reference the list rather than copy
+(ref my-list 1 "z" #t) ; =&gt; (1 "z" c (4 5 6) (lambda () (display "Hi")))
+
+;; Get a specific item from a sublist
+(ref my-list [3 1]) ; =&gt; 5
+
+;; Filter a list
+(filter (lambda (item) (number? item)) my-list) ; =&gt; (1)
+
+;; Lets's reset our list to a list of numbers
+(set! my-list [1 2 3 4])
+
+;; Reduce out list
+(reduce + 0 my-list) ; =&gt; 10
+
+;; Make our list a string separated by commas
+(list-&gt;string my-list ", ") ; =&gt; "1, 2, 3, 4"
+
+;; Join two lists
+(list-join my-list [5 6 7 8]) ; =&gt; (1 2 3 4 5 6 7 8)
+
+;; Append to a list
+(append my-list 5) ; =&gt; (1 2 3 4 5)
+(append my-list [5 6 7 8]) ; =&gt; (1 2 3 4 (5 6 7 8))
+
+;; Prepend to a list
+(cons 0 my-list) ; =&gt; (0 1 2 3 4)
+        
+;; Create a list for a number range
+(range 10 0 2) ; &gt; (0 2 4 6 8 10 12 14 16 18)
+
+;; Seed a list with values
+(list-seed 10 #f) ; =&gt; (#f #f #f #f #f #f #f #f #f #f)</code></pre>
+        <h3 id="types-procedure">procedure</h3>
+        <p>
+          Procedures are created with the <code>lambda</code> procedure, which is implemented as a special form by the interpreter. Procedures are called by wrapping the procedure name and any arguments as a list:
+        </p>
+        <pre><code data-language="slope">(my-proc "hi" (+ 1 2))</code></pre>
+        <p>
+          All arguments to a procedure will be evaluated before being given to the procedure itself. So the second argument, above, will be <code>3</code>. This is in contrast to <a href="#types-macro">macro</a>s, which do not evaluate their arguments. Keep reading to see the same example as a macro. What do you think the second argument will be received as?
+        </p>
+        <h3 id="types-macro">macro</h3>
+        <p>
+          Macros are created with the <code>macro</code> procedure, which is implemented as a special form by the interpreter. Macros are called just like procedures, by wrapping the macroname and any arguments as a list:
+        </p>
+        <pre><code data-language="slope">(my-macro "hi" (+ 1 2))</code></pre>
+        <p>
+          In the above example the first argument <code>my-macro</code> receives will be the string <code>"hi"</code>. The second argument will be a list containing the symbol <code>+</code> and the two numbers <code>1</code> and <code>2</code>. If this were a procedure instead of a macro the string would be received and the evaluated result of the <code>+</code> procedure (<code>3</code> in this case) would have been received.
+        </p>
+        <p>
+          Arguments passed to macros are not evaluated unless the body of the macro evaluates them (sometimes implicitly, by using them in other procedures, or explicitly via the <code>eval</code> procedure). This allows the manipulation of code, rather than values. With this, you can create new constructs that could not otherwise be created. For example, <code>if</code> could be created as a macro (it isnt, but it could be), since a <code>macro</code> can do partial evaluation, but a <code>procedure</code> cannot. There will be a deeper dive on <a href="#st-macros">using and creating macros</a> later in this document.
+        </p>
+      </section>
+      <section>
+        <h2 id="modules">Modules &amp; Package Management</h2>
+        <p>
+          Slope is able to load arbitrary files with the <code>load</code> procedure. But this requires an absolute path to a given file. That makes it hard to distribute code for others to run.
+        </p>
+        <p>
+          To improve situations you can use the <code>load-mod</code> procedure. Using <code>load-mod</code> allows you to load a module from a designated location on your system by simply passing the module's name (as represented by the directory name it is contained within). A module can contain any Slope code but only <code>define</code>, <code>load-mod</code>, and <code>load-mod-file</code> calls will be evaluated. Modules have a specific structure that will be gone over later. You may also alias a module by passing a second argument to <code>load-mod</code> that will allow you to reference symbols within a module via that alias.
+        </p>
+        <p>
+          Modules are loaded into separate namespaces and are thus sandboxed from other code. You cannot use <code>define</code> or <code>set!</code> on a module's symbols. A module author can provide procedures that set module variables though, as a module can modify itself. To reference a symbol within a module you use the module name (or alias), two colons, and then the symbol you want to reference: <code>my-module::some-procedure</code>.
+        </p>
+        <p>
+          As an example, let's load two modules and alias one of them. Then call a procedure from each:
+        </p>
+        <pre><code data-language="slope">(load-mod json)
+(load-mod cli-forms forms) ; cli-forms gets aliased to 'forms'
+
+(define config
+  (json::parse
+    (forms::input "Config file")))</code></pre>
+        <p>
+          In the aboe example we aliased <code>cli-forms</code> to <code>forms</code> for brevity's sake. So if we wanted to get usage information from that module we would execute <code>(usage forms::)</code>, since the alias gets used anywhere the original module name would be used.
+        </p>
+        <h3 id="modules-path">Module Path</h3>
+        <p>
+          Calling <code>load-mod</code> will load the first module(s) it finds that matches the name(s) passed to it. It will search the following locations and use the first non-empty string value as the local search path for modules:
+        </p>
+        <ol>
+          <li><code>$SLOPE_MOD_PATH</code></li>
+          <li><code>$XDG_DATA_HOME/slope/modules</code></li>
+          <li><code>~/.local/share/slope/modules</code></li>
+        </ol>
+        <p>
+          After determining the local path it will look for the module that was requested. If the module does not exist on the local module path it will search the global module path: <code>/usr/local/lib/slope/modules</code>. A local module will always be used over a global module if both exist. 
+        </p>
+        <h3 id="modules-how">How Modules Are Processed</h3>
+        <p>
+          When <code>load-mod</code> is called the module will be located and it's <code>main.slo</code> file will be parsed. All expressions are ignored except calls to <code>define</code>, <code>load-mod</code>, and <code>load-mod-file</code>. This limits but does not at all eliminate the danger of arbitrary code execution. If you define something like the following, there will still be arbitrary code execution: <code>(define a (display "HI!"))</code>. The string "HI!" still gets printed. So be careful when you load modules. Know what you are loading and use vetted trusted sources where possible.
+        </p>
+        <p>
+          Calling <code>load-mod</code> from within a module allows modules to have their own dependencies. Calling <code>load-mod-file</code> allows modules to be made up of more files than just <code>main.slo</code>. More info about files can be found in the next section. 
+        </p>
+        <h3 id="modules-files">Module Files</h3>
+        <p>
+          Module's have a minimum of one file to be a valid module: <code>main.slo</code>. It must be in the root level of the module folder.
+        </p>
+        <h4 id="modules-files-main">main.slo</h4>
+        <p>
+          Taking as an example a module named test, the bare minimum that the folder (or any other valid local folder path ending in the directory test) <code>~/.local/share/slope/modules/test</code> should contain is a file named <code>main.slo</code>. When a module is loaded, this is the file that is looked for. If it is not present, loading will fail and a runtime panic will result. This file is the entry point to loading the definitions included in the module as well as calling the loading of other files. 
+        </p>
+        <h4 id="modules-files-additional">Additional Source Files</h4>
+        <p>
+          You may, optionally, have other code files present in the module and can load them by calling <code>load-mod-file</code>. This procedure should be given a path relative to the module root directory. So within our <code>main.slo</code> file we might call something like: <code>(load-mod-file "./submodules/unit-tests.slo")</code>. Something to note is that a call to <code>load-mod-file</code> cannot jump out of the module's root directory (doing something like <code>(load-mod-file "../../../some-other-code.py")</code> or <code>(load-mod-file "/etc/something")</code> will result in a runtime panic). 
+        </p>
+        <h4 id="modules-files-json">module.json</h4>
+        <p>
+          Modules found in the package registry will include this file. It contains metadata related to the package including things like description, version, repository url, homepage, author, and most importantly: the dependency list (so that a modules dependencies can also be installed). For details about what this file can/should contain, see the <a href="https://tildegit.org/slope-lang/packages#module-json" target="_blank">package repository <span role="image" aria-label="(opens in new window)">↗</span></a>.
+        </p>
+        <h3 id="modules-help">Getting Module Help</h3>
+        <p>
+          Modules <em>should</em> contain a value named <code>_USAGE</code> in their <code>main.slo</code> file. This value should be an association list detailing each procedure/value exposed by the module. It should take the form of: 
+        </p>
+        <pre><code data-language="slope">; This is for a module named: "mymodule"
+
+(define _USAGE [
+  ["my-proc"
+    "(my-proc [name: string]) =&gt; bool\nFurther info can go here. Provide what would be useful"]
+  ["my-other-proc"
+    "(my-other-proc [name: string] [count: number]) =&gt; string"]])</code></pre>
+        <p>
+          This variable (<code>_USAGE</code>) is special and will be parsed so that the information can be viewed via calls to <code>usage</code>, most commonly at the slope REPL: 
+        </p>
+        <pre><code data-language="slope">; to get a list of values within the given module
+(usage mymodule::)
+
+; to get info on a single procedure
+(usage mymodule::my-proc)</code></pre>
+        <hr>
+        <p>
+          That is a lot of talk about loading modules... but where does one get modules? That is what we will talk about in the next section...
+        </p>
+        <h3 id="modules-slp">slp</h3>
+        <p>
+          <a href="https://tildegit.org/slope-lang/slp" target="_blank">slp <span role="image" aria-label="(opens in new window)">↗</span></a> is a separate program from the Slope interpreter. It interacts with a central module repository to allow for installing, removing, searching, and updating modules on your system. It also has a handy mode that will install a module to the correct place on your system. So if you download a module manually from the internet that is not in the package registry you can have slp install it. But first you will need slp on your system...
+        </p>
+        <p class="infobox">
+          <b>Note:</b><br>
+          Installing slp is purely optional. You can manually manage packages if you want to. If you do not plan to use slp you can <a href="#modules-creating">skip ahead</a>
+        </p>
+        <h4 id="slp-installing">Installing slp</h4>
+        <p>
+          Pre-built binaries of slp are not currently available. As such, you will need to build from source. You will need a few things on your system, all of which are also required to build Slope (so you likely have them by now):
+        </p>
+        <ul>
+          <li>A <a href="https://go.dev/dl/" target="_blank">Go <span role="image" aria-label="(opens in new window)">↗</span></a> compiler (a version &gt;= 1.16)</li>
+          <li>GNU <a href="https://www.gnu.org/software/make/">make <span role="image" aria-label="(opens in new window)">↗</span></a></li>
+          <li><a href="https://git-scm.com/downloads" target="_blank">Git <span role="image" aria-label="(opens in new window)">↗</span></a></li>
+        </ul>
+        <p>
+          To install slp (once all of the above pre-requisites are met), open a terminal emulator run the following:
+        </p>
+        <pre><code data-language="sh">git clone https://tildegit.org/slope-lang/slp
+cd slp
+sudo make install</code></pre>
+        <p>
+          If you do not have administration privileges on your system replace the line <code>sudo make install</code> with <code>make</code> and you can just move the file <code>slp</code> to somewhere on your <code>$PATH</code>.
+        </p>
+        <h4 id="slp-using">Using slp</h4>
+        <p>
+          Now that slp is installed on your system you may want to find some fun modules to use! Let's walk through a few basic slp commands. You can always run <code>slp help</code> at your shell prompt to view slp's help output. Or you can run <code>man slp</code> to view the man page (if you installed via <code>sudo make install</code> or manually moved the file from the repo to your <code>manpath</code>).
+        </p>
+        <p>
+          You can search slp. Let's look for a csv module. First thing is first; let's update the local registry:
+        </p>
+        <pre><code data-language="sh">slp fetch</code></pre>
+        <p>
+          You do not have to do this before every action, but slp may request you do it if it has been awhile since you last did so.
+        </p>
+        <p>
+          With that done, we can do our search:
+        </p>
+        <pre><code data-language="sh">slp search csv</code></pre>
+        <p>
+          Which outputs something like:
+        </p>
+        <pre><code>searching for "csv"
+
+<b>csv</b> / A module for working csv files
+        Current version: 0.1.0</code></pre>
+        <p>
+          Now we can install it:
+        </p>
+        <pre><code data-language="sh">slp install csv</code></pre>
+        <p>
+          Which outputs something like:
+        </p>
+        <pre><code>installing csv
+  ├ staging "csv"
+  ├ moving staged items to modules folder
+  └ <b>done</b>
+
+<b>INSTALLED</b> 1 package (csv)</code></pre>
+        <p>
+          You can remove installed packages with <code>slp remove my-package-name</code>. To list installed packages run <code>slp installed</code>. To list all packages slp knows about run <code>slp list</code> (good if you just want to browse). To install a module that you have downloaded manually run <code>slp local /path/to/my-module</code>. You can update packages with <code>slp update my-package-name</code>. There are a number of other options as well. Please consult <code>slp help</code> for the full list. This should be enough to get you started though!
+        </p>
+        <h3 id="modules-creating">Creating Modules</h3>
+        <p>
+          If you have installed slp the easiest way to get started creating a module is to run <code>slp gen</code>. That will ask you a series of questions. It will then create a folder with the module name you supplied during the questions. In that folder will be a <code>main.slo</code> file, a <code>module.json</code> file with most of the information filled in, and a <code>README.md</code> file. All of these files will have boilerplate filled in to get you a quick start. The folder will also be initialized as a git repository. From there you can just start coding in the <code>main.slo</code> file, filling out the <code>README.md</code> as things develop.
+        </p>
+        <pre><code>[~/Documents/slope] $ slp gen
+
+Mandatory fields are marked with an (*).
+Non-mandatory fields may be left blank.
+Note that fields that are required by the package registry are
+not mandatory here simply due to the fact that the information
+may not be available when starting a new project.
+Remember to go back and update this information.
+
+
+package title*: my-module
+  description*: An example module
+       author*: sloum
+       version: 0.1.0
+    repository:
+           tag: 0.1.0
+      homepage:
+
+Package "my-module" has been created!</code></pre>
+
+        <p>
+          You can do all of this by hand, of course:
+        </p>
+        <pre><code data-language="sh">mkdir my-module
+cd my-module
+git init
+touch main.slo module.json README.md</code></pre>
+        <p>
+          The files won't have the boilerplate in them and the json file will be empty. To see what needs to go in the json file you can read the readme in the <a href="https://tildegit.org/slope-lang/packages" target="_blank">package repository <span role="image" aria-label="(opens in new window)">↗</span></a>.
+        </p>
+        <p>
+          You should <strong><em>always</em></strong> include a variable called <code>_USAGE</code> documenting your module (<a href="#modules-help">see above for more info</a>). Only include symbols that you want users to access in the <code>_USAGE</code> association.
+        </p>
+        <p>
+          If you want your module added to the main package repository you will need to create a pull request in the <a href="https://tildegit.org/slope-lang/packages" target="_blank">package repository <span role="image" aria-label="(opens in new window)">↗</span></a>. We are working on creating a more automated system for this in the future.
+        </p>
+      </section>
+      <section>
+        <h2 id="special-topics">Special Topics</h2>
+        <p>
+          This section covers various things that don't fall into the sections above. There will be more actual code examples and less technical detail in prose.
+        </p>
+        <h3 id="st-macros">Macros</h3>
+        <p>
+          Macros allow for meta programming. Which, for our purposes, means that macros allow you to get at the arguments of a special form of procedure (you guessed it: a macro) without them being evaluated first. Being able to control when evaluation happens allows you to form new constructs that wouldn't be possible using only <code>lambda</code>. For our example we will create a conditional structure called <code>when</code>. If a predicate is truthy all of the code passed to when will be run. If not, then it will not be evaluated.
+        </p>
+        <pre><code data-language="slope">(define when
+  (macro (predicate ...)
+    (eval ['if predicate (cons 'begin ...)])))</code></pre>
+        <p>
+          As you can see it mostly looks like a procedure. However, we are using <code>eval</code> and we are quoting a number of things and building odd lists...
+        </p>
+        <p>
+          <code>eval</code> will treat a regular list as code. In other words it will look for nested procedures and arguments. So we pass it a list. In that list we quote out things that we do not want to be evaluated yet. So <code>if</code> gets quoted and passed as a symbol into the list so that <code>list</code>, which is implicitly called when using square brackets, doesn't look up the procedure/special form yet. Only the symbol is put into the list. <code>predicate</code> gets put into the list next. Then we call <code>cons</code> and prepend the <i>symbol</i> <code>begin</code> (<i>not</i> the procedure: note the <code>'</code> prepending begin) to the rest of the arguments (which are already a list since <code>...</code> was used).
+        </p>
+        <p>
+          Now we can use our macro:
+        </p>
+        <pre><code data-language="slope">(when #f (display 1))</code></pre>
+        <p>
+          Which will <i>not</i> output <code>1</code> since a falsy predicate was given. If this had been created as a <code>lambda</code> then <code>(display 1)</code> would have been evaluated before it even got to the inside of the procedure, since that is how procedures work. With macros, it does not evaluate it first.
+        </p>
+        <p>
+          Macros can be a really confusing topic at first, and this has likely only helped a small bit to push you in the right direction. It is key to know what to quote and what not to quote in a macro, and takes some trial and error to get the hang of. You can think of all Slope code as lists. So it is natural that a macro would construct a list. The interpreter things of things as lists. For example:
+        </p>
+        <pre><code data-language="slope">(+ 1 (- 8 3))</code></pre>
+        <p>
+          Is thought of by the interpreter similarly to (the quotes wouldn't actually be there, but are displayed here to make clear that the <i>symbol</i> is in the list, not what it represents):
+        </p>
+        <pre><code data-language="slope">['+ ['- 8 3]]</code></pre>
+        <p>
+          It then calls <code>eval</code> internally to evaluate the arguments to each procedure (first item in each nested list) before evaluating the full list itself. So inside a macro, you are striving to construct a list the way the interpreter wants things. Then you can call <code>eval</code> and get the output from your new construct.
+        </p>
+        <p>
+          All in all <code>when</code> is a pretty simple construct. Lots of new things are possible with macros. A popular one in the lisp/scheme world is <code>let</code>, which allows you to essentially create a block scope and instantiate variables to that block scope. You can find that and a few other macros in the <code>example/macros.slo</code> file within the main Slope interpreter source code repository.
+        </p>
+        <h3 id="st-user-namespaces">User Namespaces</h3>
+        <p>
+          When you load a module it is put into a namespace, which can be thought of as a little area separate from the global namespace. Module symbols are referenced by using the module name (or alias) two colons and the symbol being referenced: <code>(json::parse "my.json")</code>. This serves a few purposes. One of the biggest is that it prevents name collisions such as the standard library having a procedure called, for example, <code>begin</code>... and you wanting to use <code>begin</code> to mean something different in your module/code. With a namespace you can do that: <code>(my-module::begin)</code>. But modules are immutable. Wouldn't it be nice to have that separation in your own files? Enter user namespaces.
+        </p>
+        <p>
+          There are a set of procedures in the standard library that allow you to create and manipulate user namespaces. A big use case for this is prototyping at the Slope repl. Once you have a set of procedures that might make a good module you can move them all into a namespace. Then you can export that namespace and save it to a file for later use! No need to duplicate work by copying and pasting or re-coding into a file. Let's go through an example workflow:
+        </p>
+        <pre><code data-language="slope">;; Start by creating two simple procedures
+(define hello (lambda () (display "Hello")))
+(define goodbye (lambda () (display "Goodbye!")))
+
+;; Create a namespace called "print"
+(ns-create 'print)
+
+;; Add our two procedures to the namespace
+(ns-define 'print 'hello hello)
+(ns-define 'print 'goodbye goodbye)
+
+;; Let's verify what is in our namespace
+(display (ns-list 'print)) ; Prints =&gt; ("hello" "goodbye")
+
+;; Let's say we don't want goodby after all
+(ns-delete 'print 'goodbye)
+
+;; Let's verify what is in our namespace
+(display (ns-list 'print)) ; Prints =&gt; ("hello")
+
+;; Now we will update 'hello in our namespace
+(ns-define 'print 'hello (lambda () (display "Hello, world!")))
+
+;; We can call things from our namespace
+(print::hello) ; Prints =&gt; Hello, world!
+
+;; Let's create a file
+;; write our namespace to it
+;; and close the file
+;; throwing an exception if the file could not
+;; be opened for writing
+(define f (file-open-write "./print.slo"))
+(if f
+  (close
+    (write
+      (ns-&gt;string 'print)
+      f))
+  (! "Could not open file for writing"))</code></pre>
+        <p>
+          That is clearly a very simplified example, but it should give you a basic idea of how to work with user namespaces. If you are curious as to what the file has in it now, let's use <code>cat</code> at the shell prompt and take a look:
+        </p>
+        <pre><code data-language="sh">[~/Documents/code/slope] $ cat print.slo
+;;; print
+;;  Exported via ns-&gt;string:
+
+(define hello (lambda () (display "Hello, world!")))</code></pre>
+        <p>
+          We could change the name of the file to <code>main.slo</code> and put it in a folder called <code>print</code>. We could then run <code>slp local ./print</code> and install our module locally (slp could not update it since it does not have a remote source, but it can list it or remove it now that it is installed). Then we could easily include it in other projects via <code>(load-mod print)</code>.
+        </p>
+        <h3 id="st-editors">Editor Plugins / Syntax</h3>
+        <p>
+          Syntax files/plugins are available for a number of editors:
+        </p>
+        <ul>
+          <li><a href="https://tildegit.org/slope-lang/slope-vim-syntax" target="_blank">Vim <span role="image" aria-label="(opens in new window)">↗</span></a></li>
+          <li><a href="https://tildegit.org/slope-lang/slope-emacs-syntax" target="_blank">Emacs <span role="image" aria-label="(opens in new window)">↗</span></a></li>
+          <li><a href="https://tildegit.org/slope-lang/slope-nano-syntax" target="_blank">Nano <span role="image" aria-label="(opens in new window)">↗</span></a></li>
+          <li><a href="https://tildegit.org/slope-lang/slope-micro-syntax" target="_blank">Micro <span role="image" aria-label="(opens in new window)">↗</span></a></li>
+        </ul>
+        <h3 id="st-gui">GUI Development</h3>
+        <p>
+          Assuming you have compiled in the GUI module you can start developing basic GUI applications. Slope's GUI module allows for fairly straightforward form style graphical applications. It does not support free drawing or other more complicated cases, but is great for interfacing with files or apis.
+        </p>
+        <p>
+          In this walkthrough we will create a "Hello, world!" graphical application. Note that the main Slope source code repository has a file, <code>examples/gui-test.slo</code>, that showcases a number of widgets, keybindings, and other features. This runthrough is intended to get you up and running with the basics.
+        </p>
+        <h4 id="st-gui-types">GUI Types</h4>
+        <p>
+          The GUI module includes three new types:
+        </p>
+        <ul>
+          <li><code>gui-root</code></li>
+          <li><code>gui-container</code></li>
+          <li><code>gui-widget</code></li>
+        </ul>
+        <p>
+          A <code>gui-root</code> is created by the procedure <code>gui-create</code>. There can only be one per application. Once you have a <code>gui-root</code> you will need to add at least one window to it. That window will need at least one <code>gui-container</code> in it and one <code>gui-widget</code> in the container (you can, of course, always have more of any of these).
+        </p>
+		<h4 id="st-gui-hello">GUI Hello World</h4>
+        <pre><code data-language="slope">;; Create a gui-root and a label widget
+(define app (gui-create))
+(define label (widget-make-label "Hello, world!"))
+
+;; Add a window to our gui-root
+;; Name the window "main"
+(gui-add-window app "main")
+
+;; Set the content of the window "main"
+;; to a max layout container that contains
+;; the label we created
+(window-set-content app "main" (container "max" label))
+
+;; Set the window title (optional)
+(window-set-title app "main" "Hello, world (example)")
+
+;; Run the application
+(window-show-and-run app "main")</code></pre>
+        <p>
+          And we get this:
+        </p>
+        <figure>
+          <img src="hello-gui.png" alt="A graphical window showing the title bar with a close and minimize button. The body of the window, below the title bar contains the text 'Hello, world!'">
+          <figcaption>Our "Hello, world!" gui example
+        </figure>
+        <p>
+          In theory we did not really need a lasting reference to the label widget in this case and could have passed the procedure result directly to <Code>container</code>. In actual code it will be of benefit to maintain a reference to various widgets/containers and is generally good practice to keep them around to reference in callbacks and other such situations.
+        </p>
+        <p>
+          The gui module contains procedures to allow images, rendered markdown, form fields, callbacks on said fields, file browsing, and more. As well as enough layouts to make fairly complex applications. Under the hood Slope uses the <a href="https://fyne.io/" target="_blank">fyne toolkit <span role="image" aria-label="(opens in new window)">↗</span></a>, which is a native golang gui toolkit that will look the same on each os, allowing quick, easy, and consistent graphical applications.
+        </p>
+        <h3 id="st-preload">Preloading Files</h3>
+        <p>
+          When working with Slope as an interactive coding tool, usually via the repl, it can be nice to have certain niceties loaded up for you each time. Procedures that you regularly use, but are not a part of a module. This can be accomplished by preloading.
+        </p>
+        <p>
+          The Slope interpreter allows for files in a specific directory to be automatically loaded. For this to occur slope should be invoked with the <code>-L</code> flag: <code>slope -L</code>. This works running as a repl, with files, or with <code>-run</code>. When that flag is passed the interpreter will do its normal setup routine then preload all files in the preload folder then go on to executing your repl session, file, or <code>-run</code> script. 
+          <p>
+            Unlike modules, arbitrary code execution can occur with preloads (not just define expressions). The rationalle is that you, the user, have put this code there. As such it is considered safe and in your control. Preloads are a really easy way to make procedures and variables outside of the standard library, but that you regularly use, available to you without having to manually load them. Additionally, you may call <code>load</code> or <code>load-mod</code> from within preloaded files to further expand the working environment on load.
+          </p>
+          <h4 id="st-preload-dir">Preload Path</h4>
+          <p>
+             The directory will be searched for and the first valid folder it finds will be used. The list of search paths is as follows:
+          </p>
+          <ol>
+            <li><code>$SLOPE_PRELOAD_DIR</code></li>
+            <li><code>$XDG_DATA_HOME/slope/preload/</code></li>
+            <li><code>~/.local/share/slope/preload/</code></li>
+          </ol>
+        </p>
+        <h3 id="st-io-handles">How To Use An io-handle</h3>
+        <p>
+          Using an io-handle is necessary when working with outside environemnts (networks, file systems, etc). Here we will cover some basic usage patterns.
+        </p>
+        <p>
+          Let's start with reading:
+        </p>
+        <pre><code data-language="slope">;; Open the file for reading
+(define my-file (file-open-read "./example.txt"))
+
+;; Check if the file is open and perform an action
+;; Return an exception otherwise (which will panic)
+(if my-file
+  (display (read-all my-file))
+  (! "Couldn't read my-file"))
+
+; Prints =&gt; Hello, world!
+
+;; Close the file when done with it
+(close my-file)</code></pre>
+        <p>
+          It works the same way with a network connection, so let's try writing to one:
+        </p>
+        <pre><code data-language="slope">;; Open a network connection
+(define my-conn (net-conn "colorfield.space" 70))
+
+;; Throw an exception if we couldn't connect
+(if (not my-conn) (! "Could not open net-conn my-conn"))
+
+;; Write to the connection, read, display the result
+(display (read-all (write "/\r\n" my-conn)))
+
+;; Truncated result:
+;; i`     ,  *    .          .       `     ,  *    .                       false   null.host       1
+;; i   `     ,    `     ,  *    .          .          .  ;  `      false   null.host       1
+;; i  .      `     *    .    c  f | s     .      `     *    .              false   null.host       1
+;; i`     *    .          .  o  i | p  `     *    .          .             false   null.host       1
+;; i  .      `     ,    .    l  e | a   .      `     *    .                false   null.host       1
+;; i`     ;    .          .  o  l | c     *    .          .        false   null.host       1
+;; i  .      `     *    .    r  d | e .      `        .     `      false   null.host       1
+;; i - - - - - - - - - - - - _ _ _ _ _ - - - - - - - - - - - -     false   null.host       1
+
+(close my-conn)</code></pre>
+        <p>
+          This example reads a <a href="https://en.wikipedia.org/wiki/Gopher_(protocol)" target="_blank">gopher <span role="image" aria-label="(opens in new window)">↗</span></a> site/hole. A <code>net-conn</code> io-handle can be read from or written to without having to re-open (files are in either read or write mode). Since <code>write</code> returns the io-handle that it was passed, we can then pass that directly to <code>read-all</code> as a nested call. We could also have done this as a separate line, but the read surrounding write is an established pattern that is useful in Slope.
+        </p>
+        <p>
+          Writing to a file works just the same, but passing the result of <code>write</code> to <code>read-all</code> does not work as expected since the file is open in read mode (via <code>file-open-read</code>). To open a file in write mode use <code>file-open-write</code>. If you just need to append text to the end of a file you can use: <code>(file-append-to "my-file-path.txt" "My text to append")</code> and avoid using an io-handle at all.
+        </p>
+        <p>
+          Something else to remember is that since an io-handle is a reference to an open file, connection, or buffer they can easily be passed around between procedures. No copy is made.
+        </p>
+        <h3 id="st-inspect">Debugging With inspect</h3>
+        <p>
+          Coming soon...
+        </p>
+      </section>
+      <section>
+        <h2 id="proc-ref">Procedure Reference</h2>
+        <p>
+          In this section all of the procedures in the standard library, including the optional gui module, are listed and described. A search form is provided in order to search both the procedure names and their descriptions to help find the desired procedure.
+        </p>
+        <form id="proc-search" class="infobox">
+          <h3>Search the Standard Library</h3>
+          <fieldset>
+            <legend>Search By</legend>
+            <input type="radio" name="searchstyle" value="procs" id="procsstyle" checked /><label for="procsstyle">Procedure Names</label><br>
+            <input type="radio" name="searchstyle" value="full" id="fullstyle" /><label for="fullstyle">Full Text</label>
+          </fieldset>
+          <input id="search-field" name="search" aria-labelledby="form-submit" type="search" />
+          <input type="submit" name="search-button" value="search" id="form-submit" />
+          <input type="button" id="search-reset" name="search-reset" value="reset" />
+        </form>
+        <div id="search-message" role="status" class="infobox hidden"></div>
+        <hr>
+        <div id="search-results">
+          <article id="add">
+            <h3 id="add-title">+</h3>
+            <pre><code data-language="slope">(+ [number...]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Adds the given numbers together, left to right, and returns the sum. If only one number is provided it is simply returned.
+            </p>
+          </article>
+
+          <article id="sub">
+            <h3 id="sub-title">-</h3>
+            <pre><code data-language="slope">(- [number...]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Subtracts the given numbers from each other, left to right, and returns the result. If only one number is provided its sign is inversed and it is returned.
+            </p>
+          </article>
+
+          <article id="mul">
+            <h3 id="mul-title">*</h3>
+            <pre><code data-language="slope">(* [number...]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Multiplies the given numbers and returns the result, If only one number is provided then 1 is divided by it and the result is returned.
+            </p>
+          </article>
+
+          <article id="div">
+            <h3 id="div-title">/</h3>
+            <pre><code data-language="slope">(/ [number...]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Divides the given numbers, left to right, and returns the result. If only one number is provided it is simply returned.
+            </p>
+          </article>
+
+          <article id="mod">
+            <h3 id="mod-title">%</h3>
+            <pre><code data-language="slope">(% [number] [number]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the modulus of the two given numbers. If an invalid pair of numbers is given, the result will be zero (since slope does not contain an undefined or NaN value). This has the potential to cause problems, be aware.
+            </p>
+          </article>
+
+          <article id="bit-or">
+            <h3 id="bit-or-title">|</h3>
+            <pre><code data-language="slope">(| [number] [number]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the bitwise <i>or</i> of two numbers.
+            </p>
+          </article>
+
+          <article id="bit-and">
+            <h3 id="bit-and-title">&amp;</h3>
+            <pre><code data-language="slope">(&amp; [number] [number]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the bitwise <i>and</i> of two numbers.
+            </p>
+          </article>
+
+          <article id="bit-xor">
+            <h3 id="bit-xor-title">^</h3>
+            <pre><code data-language="slope">(^ [number] [[number]]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the bitwise <i>xor</i> of two numbers, or the bitwise <i>not</i> of a single number.
+            </p>
+          </article>
+
+          <article id="bit-shift-left">
+            <h3 id="bit-shift-left-title">&lt;&lt;</h3>
+            <pre><code data-language="slope">(&lt;&lt; [number] [number]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Bit shifts the first number left by the second number.
+            </p>
+          </article>
+
+          <article id="bit-shift-right">
+            <h3 id="bit-shift-right-title">&gt;&gt;</h3>
+            <pre><code data-language="slope">(&gt;&gt; [number] [[number]]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Bit shifts the first number right by the second number.
+            </p>
+          </article>
+
+          <article id="gt">
+            <h3 id="gt-title">&gt;</h3>
+            <pre><code data-language="slope">(&gt; [number] [number]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks of the first number is greater than the second number.
+            </p>
+          </article>
+
+          <article id="gteq">
+            <h3 id="gteq-title">&gt;=</h3>
+            <pre><code data-language="slope">(&gt;= [number] [number]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the first number is greater than or equal to the second number.
+            </p>
+          </article>
+
+          <article id="lt">
+            <h3 id="lt-title">&lt;</h3>
+            <pre><code data-language="slope">(&lt; [number] [number]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the first number is less than the second number.
+            </p>
+          </article>
+
+          <article id="lteq">
+            <h3 id="lteq-title">&lt;=</h3>
+            <pre><code data-language="slope">(&lt;= [number] [number]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the first number is less than or equal to the second number.
+            </p>
+          </article>
+
+          <article id="loose-bool">
+            <h3 id="loose-bool-title">~bool</h3>
+            <pre><code data-language="slope">(~bool [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              <code>~bool</code> will convert a given value to a boolean value using a looser set of rules than <code>if</code> would normally use: <code>0</code>, <code>0.0</code>, <code>()</code>, <code>""</code>, and a closed <code>io-handle</code> will be considered falsy (in addition to <code>#f</code>).
+            </p>
+          </article>
+
+          <article id="exception">
+            <h3 id="exception-title">!</h3>
+            <pre><code data-language="slope">(! [exception-text: string]) ; =&gt; exception</code></pre>
+            <p class="proc-desc">
+              Return an error with the given text. Depending on the error mode this may result in a runtime panic or simply in the exception value being passed to the calling lambda.
+            </p>
+          </article>
+
+          <article id="abs">
+            <h3 id="abs-title">abs</h3>
+            <pre><code data-language="slope">(abs [number]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the absolute value of a given number.
+            </p>
+          </article>
+
+          <article id="and">
+            <h3 id="and-title">and</h3>
+            <pre><code data-language="slope">(and [expression...]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks the truthiness of all expressions passed to it. If any expression is falsy then false is returned and no further expressions are checked; otherwise returns <code>#t</code>.
+            </p>
+          </article>
+
+          <article id="append">
+            <h3 id="append-title">append</h3>
+            <pre><code data-language="slope">(append [list|value] [[value...]]) ; =&gt; list|string</code></pre>
+            <p class="proc-desc">
+              If a list is the only argument, it will be returned. If a list is followed by other values they will be appended to the list and the list will be returned. If a single non-list value is given it will be coerced to string and returned. If multiple non-list values are given they will be coerced to string and concatenated with the resulting string being returned.
+            </p>
+          </article>
+
+          <article id="apply">
+            <h3 id="apply-title">apply</h3>
+            <pre><code data-language="slope">(apply [procedure] [arguments: list]) ; =&gt; value</code></pre>
+            <div class="proc-desc">
+              <p>
+                Spreads the list values as arguments to the given procedure. This results in behavior where the following two examples are equivalent:
+              </p>
+              <pre class="subexample"><code data-language="slope">(+ 1 2 3)          ; =&gt; 6
+(apply + [1 2 3])  ; =&gt; 6</code></pre>
+            </div>
+          </article>
+
+          <article id="assoc">
+            <h3 id="assoc-title">assoc</h3>
+            <pre><code data-language="slope">(assoc [association-list] [key: value] [[value]]) ; =&gt; value|list</code></pre>
+            <p class="proc-desc">
+              If two arguments are given then <code>assoc</code> retrieves the value of the key. If a third argument is given <code>assoc</code> will set the value for the given key to the given value, returning the updated list.
+            </p>
+          </article>
+
+          <article id="assoc-q">
+            <h3 id="assoc-q-title">assoc?</h3>
+            <pre><code data-language="slope">(assoc? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Determines whether or not the given value is an association list. An empty list will return <code>#t</code>, as an empty association is no different than an empty list.
+            </p>
+          </article>
+
+          <article id="atan">
+            <h3 id="atan-title">atan</h3>
+            <pre><code data-language="slope">(atan [number] [[number]]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the atan value of a given number. If two numbers are given returns the atan2 value of the given numbers.
+            </p>
+          </article>
+
+          <article id="atom-q">
+            <h3 id="atom-q-title">atom?</h3>
+            <pre><code data-language="slope">(atom? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Determines whether a given value is atomic (in practice this mostly works out to: not a list).
+            </p>
+          </article>
+
+          <article id="begin">
+            <h3 id="begin-title">begin</h3>
+            <pre><code data-language="slope">(begin [expression...]) ; =&gt; value</code></pre>
+            <p class="proc-desc">
+              Evaluates a series of expressions and returns the value of the last expression that is evaluated.
+            </p>
+          </article>
+
+          <article id="begin0">
+            <h3 id="begin0-title">begin0</h3>
+            <pre><code data-language="slope">(begin [expression...]) ; =&gt; value</code></pre>
+            <p class="proc-desc">
+              Evaluates a series of expressions and returns the value of the first expression that is evaluated.
+            </p>
+          </article>
+
+          <article id="bool-q">
+            <h3 id="bool-q-title">bool?</h3>
+            <pre><code data-language="slope">(bool? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks whether the given value is a boolean: either the value <code>#t</code> or the value <code>#f</code>.
+            </p>
+          </article>
+
+          <article id="byte-q">
+            <h3 id="byte-q-title">byte?</h3>
+            <pre><code data-language="slope">(byte? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks whether the given value is a byte, a number between from 0 to 255
+            </p>
+          </article>
+
+          <article id="ibytes-to-string">
+            <h3 id="bytes-to-string-title">bytes-&gt;string</h3>
+            <pre><code data-language="slope">(bytes-&gt;string [number|list]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              If a single number is given, a string of the given value will be returned. If a list is given, that list should only contain bytes (numbers from 0-255). The list of numbers will be treated as a list of bytes and will be converted to a string.
+            </p>
+          </article>
+
+          <article id="car">
+            <h3 id="car-title">car</h3>
+            <pre><code data-language="slope">(car [list]) ; =&gt; value|list</code></pre>
+            <p class="proc-desc">
+              Returns the first value in the given list, which may be an atomic value or another list.
+            </p>
+          </article>
+
+          <article id="case">
+            <h3 id="case-title">case</h3>
+            <pre><code data-language="slope">(case [target-match: value] [([match-value: expression] [#t-branch: expression])...]) ; =&gt; value</code></pre>
+            <p class="proc-desc">
+              Will check if each the given target-value matches each match-value in turn and evaluate to the #t-branch of the first such match that is equal. If no match is found an empty list will be returned. The match-value `else` is a sepcial case, the #t-branch of this match list will be returned if no other match is found to be truthy.
+            </p>
+          </article>
+
+          <article id="cdr">
+            <h3 id="cdr-title">cdr</h3>
+            <pre><code data-language="slope">(cdr [list]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              Returns the given list without its first value. Can be thought of as the remainder of <a href="#car"><code>car</code></a>.
+            </p>
+          </article>
+
+          <article id="ceil">
+            <h3 id="ceil-title">ceil</h3>
+            <pre><code data-language="slope">(ceil [number]) ; =&gt; number</code></pre>
+            <div class="proc-desc">
+              <p>
+                Return the ceiling value of the given number.
+              </p>
+              <pre class="subexample"><code data-language="slope">(ceil 1.23) ; =&gt; 2
+(ceil 1)    ; =&gt; 1</code></pre>
+            </div>
+          </article>
+
+          <article id="chdir">
+            <h3 id="chdir-title">chdir</h3>
+            <pre><code data-language="slope">(chdir [filepath: string]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Changes the current working directory to the given filepath. Will return an exception if it was unable to change to the given filepath.
+            </p>
+          </article>
+
+          <article id="chmod">
+            <h3 id="chmod-title">chmod</h3>
+            <pre><code data-language="slope">(chmod [filepath: string] [file-mode: number]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Changes the filepermissions for the given file to the given file-mode number. Will return an exception if it was not possible to apply the given file-mode to the given filepath. The file-mode can be any format of number (octal, decimal, hex) so long as it represents a valid file-mode for the operating system.
+            </p>
+          </article>
+
+          <article id="close">
+            <h3 id="close-title">close</h3>
+            <pre><code data-language="slope">(close [io-handle]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Closes the given io-handle. Can be called on an already closed io-handle without an exception. Will return an exception if an <em>open</em> io-handle cannot be closed.
+            </p>
+          </article>
+
+          <article id="coeval">
+            <h3 id="coeval-title">coeval</h3>
+            <pre><code data-language="slope">(coeval [expression...]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Concurrently evaluates each expression given to coeval. `coeval` will block until all expressions have finished evaluation, but the individual expressions will be evaluated concurrently. This is mostly useful for side effects such as writing to many files at once or dealing with many network connections while maintaining understandable and obvious control flow in the program.
+            </p>
+          </article>
+
+
+          <article id="cond">
+            <h3 id="cond-title">cond</h3>
+            <pre><code data-language="slope">(cond [([condition: expression] [#t-branch: expression])...]) ; =&gt; value</code></pre>
+            <p class="proc-desc">
+              Will evaluate each condition in turn and evaluate to the #t-branch of the first condition that is truthy. If no condition is truthy then an empty list will be returned. The value <code>else</code> is a sepcial case allowed as the final condition expression, the #t-branch of this condition list will be returned if no other condition is found to be truthy.
+            </p>
+          </article>
+
+          <article id="cons">
+            <h3 id="cons-title">cons</h3>
+            <pre><code data-language="slope">(cons [value] [list]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              Prepends the given value to the given list, and returns the list. See also: <a href="#append">append</a>, which can add an item to the <em>end</em> of a list.
+            </p>
+          </article>
+
+          <article id="container">
+            <h3 id="container-title">container</h3>
+            <pre><code data-language="slope">(container [layout: string] [[columns: number]] [contents: gui-widget|container...])</code></pre>
+            <div class="proc-desc">
+              <p>
+              <code>container</code> is the basic layout unit of the slope gui system. It can hold any number of other widgets or containers. The columns value is shown as optional, despite having a mandatory value after it, because it is only available for the <code>grid</code> layout. Do not pass <code>columns</code> for any other layout. The available layout strings are:
+              </p>
+              <dl>
+                <dt><code>none</code></dt><dd>No layout</dd>
+                <dt><code>hbox</code></dt><dd>Arranges items in a horizontal row. Every element will have the same height (the height of the tallest item in the container) and objects will be left-aligned at their minimum width</dd>
+                <dt><code>vbox</code></dt><dd>Arranges items in a vertical column. Every element will have the same width (the width of the widest item in the container) and objects will be top-aligned at their minimum height</dd>
+                <dt><code>form</code></dt><dd>Arranges items in pairs where the first column is at minimum width. This is normally useful for labelling elements in a form, where the label is in the first column and the item it describes is in the second. You should always add an even number of elements to a form layout</dd>
+                <dt><code>grid</code></dt><dd>Positions elements into the given number of columns from left to right top to bottom. All grid elements will be evenly sized</dd>
+                <dt><code>max</code></dt><dd>Positions all container elements to fill the available space. The objects will all be full-sized and drawn in the order they were added to the container (last-most is on top)</dd>
+                <dt><code>padded</code></dt><dd>Positions all container elements to fill the available space but with a small padding around the outside. The size of the padding is theme specific. The objects will all be drawn in the order they were added to the container (last-most is on top)</dd>
+                <dt><code>border</code></dt><dd>Creates a four element border around any further elements, which will be stretched to fill the center space. At least four elements <em>must</em> be passed to fulfill the following: top, bottom, left, right (in that order). Any further objects will fill the center space and will stretch to fit. If you do not wish to have a top, bottom, left, or right you may pass <code>#f</code> for one of these values</dd>
+              </dl>
+            </div>
+          </article>
+
+          <article id="container-add-to">
+            <h3 id="container-add-to-title">container-add-to</h3>
+            <pre><code data-language="slope">(container-add-to [parent: gui-container] [child: gui-widget|gui-container]) =&gt; #t</code></pre>
+            <p class="proc-desc">
+            Adds the given child widget/container to the given parent container.
+            </p>
+          </article>
+
+          <article id="container-scroll">
+            <h3 id="container-scroll-title">container-scroll</h3>
+            <pre><code data-language="slope">(container-scroll [gui-container]) =&gt; gui-container</code></pre>
+            <p class="proc-desc">
+              Takes a single, unlike the other containers, container (which can in turn contain widgets or other containers). The minimum size of the container it is passed will be ignored and scroll bars will be added as needed. Note that since <code>container-scroll</code> does not accept more than one <code>gui-container</code> a call to <code>container-add-to</code> targeting a container generated by <code>container-scroll</code> will result in a runtime panic.
+            </p>
+          </article>
+
+          <article id="container-size">
+            <h3 id="container-size-title">container-size</h3>
+            <pre><code data-language="slope">(container-size [gui-container]) =&gt; list</code></pre>
+            <p class="proc-desc">
+              Returns a two item list containing the given <code>gui-container</code>'s width and height (in that order).
+            </p>
+          </article>
+
+          <article id="cos">
+            <h3 id="cos-title">cos</h3>
+            <pre><code data-language="slope">(cos [number]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the cos value of a given number.
+            </p>
+          </article>
+
+          <article id="date">
+            <h3 id="date-title">date</h3>
+            <pre><code data-language="slope">(date [[format: string]]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Returns the current date/time, optionally formatted by a format string argument.
+            </p>
+          </article>
+
+          <article id="date-format">
+            <h3 id="date-format-title">date-format</h3>
+            <pre><code data-language="slope">(date-format [start-format: string] [date: string] [end-format: string]) ; =&gt; string</code></pre>
+            <div class="proc-desc">
+              <p>
+                Converts a date rendered in the format given by start-format to a date rendered in the format given by end-format and returns that date string.
+              </p>
+              <p>
+                Date format/pattern substitutions:
+              </p>
+              <dl>
+                <dt><code>%a</code></dt><dl>12 hour segment, lowercase: <code>pm</code></dl>
+                <dt><code>%A</code></dt><dl>12 hour segment, uppercase: <code>PM</code></dl>
+                <dt><code>%d</code></dt><dl>Day without leading zero: <code>4</code></dl>
+                <dt><code>%D</code></dt><dl>Day with leading zero: <code>04</code></dl>
+                <dt><code>%e</code></dt><dl>Day without leading zero, but with space padding: <code>&nbsp;4</code></dl>
+                <dt><code>%f</code></dt><dl>Month name, short: <code>Jan</code></dl>
+                <dt><code>%F</code></dt><dl>Month name, long: <code>January</code></dl>
+                <dt><code>%g</code> or <code>%G</code></dt><dl>Hour, 24 hour format: <code>15</code></dl>
+                <dt><code>%h</code></dt><dl>Hour, 12 hour format without leading zero: <code>2</code></dl>
+                <dt><code>%H</code></dt><dl>Hour, 12 hour format with leading zero: <code>02</code></dl>
+                <dt><code>%i</code></dt><dl>Minutes without leading zero: <code>4</code></dl>
+                <dt><code>%I</code></dt><dl>Minutes with leading zero: <code>04</code></dl>
+                <dt><code>%m</code></dt><dl>Month number, without leading zero: <code>6</code></dl>
+                <dt><code>%M</code></dt><dl>Month number, with leading zero: <code>06</code></dl>
+                <dt><code>%o</code></dt><dl>Timezone offset, without minutes: <code>-07</code></dl>
+                <dt><code>%O</code></dt><dl>Timezone offset, with minutes: <code>-0700</code></dl>
+                <dt><code>%s</code></dt><dl>Seconds, without leading zero: <code>5</code></dl>
+                <dt><code>%S</code></dt><dl>Seconds, with leading zero: <code>05</code></dl>
+                <dt><code>%w</code></dt><dl>Short weekeday: <code>Wed</code></dl>
+                <dt><code>%W</code></dt><dl>Long weekeday: <code>Wednesday</code></dl>
+                <dt><code>%y</code></dt><dl>Two digit year: <code>21</code></dl>
+                <dt><code>%Y</code></dt><dl>Four digit year: <code>2021</code></dl>
+                <dt><code>%Z</code></dt><dl>Time zone, as three chars: <code>UTC</code>, <code>PST</code>, etc.</dl>
+                <dt><code>%%</code></dt><dl>Will yield a literal percent sign: <code>%</code></dl>
+                <dt><code>Anything else</code></dt><dl>A percent followed by an unrecognized char will yield a <code>?</code>, as will a hanging <code>%</code> as the last char in the string</dl>
+              </dl>
+              <p>
+                So the string: <code>"F %e, %Y %h:%I%a</code> would be equivalend to something like: <code>August  8, 2021 4:03pm</code>
+              </p>
+              <p>
+                When a string is converted to a date and no time zone information is present, slope will assume the user's local time.
+              </p>
+            </div>
+          </article>
+
+          <article id="date-to-timestamp">
+            <h3 id="date-to-timestamp-title">date->timestamp</h3>
+            <pre><code data-language="slope">(date-&gt;timestamp [date: string] [date-format: string]) ; =&gt; number</code></pre>
+            <div class="proc-desc">
+              <p>
+                Converts a date string that matches the given date-format to a unix timestamp.
+              </p>
+              <p>
+                Date format/pattern substitutions:
+              </p>
+              <dl>
+                <dt><code>%a</code></dt><dl>12 hour segment, lowercase: <code>pm</code></dl>
+                <dt><code>%A</code></dt><dl>12 hour segment, uppercase: <code>PM</code></dl>
+                <dt><code>%d</code></dt><dl>Day without leading zero: <code>4</code></dl>
+                <dt><code>%D</code></dt><dl>Day with leading zero: <code>04</code></dl>
+                <dt><code>%e</code></dt><dl>Day without leading zero, but with space padding: <code>&nbsp;4</code></dl>
+                <dt><code>%f</code></dt><dl>Month name, short: <code>Jan</code></dl>
+                <dt><code>%F</code></dt><dl>Month name, long: <code>January</code></dl>
+                <dt><code>%g</code> or <code>%G</code></dt><dl>Hour, 24 hour format: <code>15</code></dl>
+                <dt><code>%h</code></dt><dl>Hour, 12 hour format without leading zero: <code>2</code></dl>
+                <dt><code>%H</code></dt><dl>Hour, 12 hour format with leading zero: <code>02</code></dl>
+                <dt><code>%i</code></dt><dl>Minutes without leading zero: <code>4</code></dl>
+                <dt><code>%I</code></dt><dl>Minutes with leading zero: <code>04</code></dl>
+                <dt><code>%m</code></dt><dl>Month number, without leading zero: <code>6</code></dl>
+                <dt><code>%M</code></dt><dl>Month number, with leading zero: <code>06</code></dl>
+                <dt><code>%o</code></dt><dl>Timezone offset, without minutes: <code>-07</code></dl>
+                <dt><code>%O</code></dt><dl>Timezone offset, with minutes: <code>-0700</code></dl>
+                <dt><code>%s</code></dt><dl>Seconds, without leading zero: <code>5</code></dl>
+                <dt><code>%S</code></dt><dl>Seconds, with leading zero: <code>05</code></dl>
+                <dt><code>%w</code></dt><dl>Short weekeday: <code>Wed</code></dl>
+                <dt><code>%W</code></dt><dl>Long weekeday: <code>Wednesday</code></dl>
+                <dt><code>%y</code></dt><dl>Two digit year: <code>21</code></dl>
+                <dt><code>%Y</code></dt><dl>Four digit year: <code>2021</code></dl>
+                <dt><code>%Z</code></dt><dl>Time zone, as three chars: <code>UTC</code>, <code>PST</code>, etc.</dl>
+                <dt><code>%%</code></dt><dl>Will yield a literal percent sign: <code>%</code></dl>
+                <dt><code>Anything else</code></dt><dl>A percent followed by an unrecognized char will yield a <code>?</code>, as will a hanging <code>%</code> as the last char in the string</dl>
+              </dl>
+              <p>
+                So the string: <code>"F %e, %Y %h:%I%a</code> would be equivalend to something like: <code>August  8, 2021 4:03pm</code>
+              </p>
+              <p>
+                When a string is converted to a date and no time zone information is present, slope will assume the user's local time.
+              </p>
+            </div>
+          </article>
+
+          <article id="date-default-format">
+            <h3 id="date-default-format-title">date-default-format</h3>
+            <pre><code data-language="slope">(date-default-format) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Returns a format string for the default format produced by <a href="#date">date</a>.
+            </p>
+          </article>
+
+          <article id="define">
+            <h3 id="define-title">define</h3>
+            <pre><code data-language="slope">(define [var-name: symbol] [value|expression|procedure]) ; =&gt; value|expression|procedure</code></pre>
+            <p class="proc-desc">
+              Returns the value that <code>var-name</code> was set to, in addition to creating the var symbol in the current scope and setting it to the given value. <code>define</code> is lexically scoped (using define within a lambda will create a variable that is only visible to that lambda and its child scopes, but not to any parent scopes). <code>var-name</code> should be a symbol that represents the name of the new variable.
+            </p>
+          </article>
+
+          <article id="devnull">
+            <h3 id="devnull-title">devnull</h3>
+            <pre><code data-language="slope">devnull ; =&gt; io-handle (file: write-only)</code></pre>
+            <p class="proc-desc">
+              io-handle for <code>devnull</code>. This value is mutable, so you may redefine it, but it is recommended to store the original value elsewhere if you find the need to redefine it.
+            </p>
+          </article>
+
+          <article id="dialog-error">
+            <h3 id="dialog-error-title">dialog-error</h3>
+            <pre><code data-language="slope">(dialog-error [gui-root] [window-name: string] [error: string]) =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Shows an error message. The dialog that is opened is not a system native dialog and will be constrained by the window size.
+            </p>
+          </article>
+
+          <article id="dialog-info">
+            <h3 id="dialog-info-title">dialog-info</h3>
+            <pre><code data-language="slope">(dialog-info [gui-root] [window-name: string] [title: string] [message: string]) =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Shows an information window with the given title and message. The dialog that is opened is not a system native dialog and will be constrained by the window size.
+            </p>
+          </article>
+
+          <article id="dialog-open-file">
+            <h3 id="dialog-open-file-title">dialog-open-file</h3>
+            <pre><code data-language="slope">(dialog-open-file [app: gui-root] [window-name: string] [callback: lambda]) =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Creates an <i>open file</i> dialog. The given lambda should take one argument, a string representing the selected file path. The dialog that is opened is not a system native dialog and will be constrained by the window size.
+            </p>
+          </article>
+
+          <article id="dialog-save-file">
+            <h3 id="dialog-save-file-title">dialog-save-file</h3>
+            <pre><code data-language="slope">(dialog-save-file [app: gui-root] [window-name: string] [callback: lambda]) =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Creates an <i>save file</i> dialog. The given lambda should take one argument, a string representing the selected file path. The dialog that is opened is not a system native dialog and will be constrained by the window size.
+            </p>
+          </article>
+
+          <article id="display">
+            <h3 id="display-title">display</h3>
+            <pre><code data-language="slope">(display [value...]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Print the given values to <code>stdout</code>. Similar to: <code>(write "...")</code>, but can take multiple arguments and can only write to stdout. Display will stringify (make into a string) any value it is given before printing it.
+            </p>
+          </article>
+
+          <article id="display-lines">
+            <h3 id="display-lines-title">display-lines</h3>
+            <pre><code data-language="slope">(display-lines [value...]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Prints the given values to <code>stdout</code> while adding a terminating newline to each value.
+            </p>
+          </article>
+
+          <article id="E">
+            <h3 id="E-title">E</h3>
+            <pre><code data-language="slope">E ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              This value is case sensitive and represents the numerical constant (representation here is truncated for display): <code>2.7182818284590452353602874713</code>.
+            </p>
+          </article>
+
+          <article id="env">
+            <h3 id="env-title">env</h3>
+            <pre><code data-language="slope">(env [[env-key: string]] [[env-value: string]]) ; =&gt; association-list|string|()</code></pre>
+            <div class="proc-desc">
+              <p>
+                When passed with no arguments will return an association list of the current environment variables. When passed with an env-key, will return an env-value as a string, or an empty string if the key could not be found. If passed an env-key and an env-value env will set the given key to the given value in the current env and return an empty list.
+              </p>
+              <p>
+                For example:
+              </p>
+              <pre class="subexample"><code data-language="slope">(env "SHELL")            ; =&gt; /bin/bash
+(env "SHELL" "/bin/tcsh"); =&gt; ()
+(env "SHELL")            ; =&gt; /bin/tcsh</code></pre>
+            </idiv>
+          </article>
+
+          <article id="equal-q">
+            <h3 id="equal-q-title">equal?</h3>
+            <pre><code data-language="slope">(equal? [value...]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given values are equal. If only one value is given i<code>equal?</code> will return <code>#t</code>.
+            </p>
+          </article>
+
+          <article id="eval">
+            <h3 id="eval-title">eval</h3>
+            <pre><code data-language="slope">(eval [expression|value] [[treat-string-as-code: bool]]) ; =&gt; value</code></pre>
+            <p class="proc-desc">
+              Eval will exaluate the given value/expression. If treat-string-as-code is set to <code>#t</code> a string representation of slope code passed as a value will be evaluated as code. Otherwise, a string would evaluate to itself (a string).
+            </p>
+          </article>
+
+          <article id="exception-q">
+            <h3 id="exception-q-title">exception?</h3>
+            <pre><code data-language="slope">(exception? [value: any]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given value is an exception.
+            </p>
+          </article>
+
+          <article id="exception-mode-panic">
+            <h3 id="exception-mode-panic-title">exception-mode-panic</h3>
+            <pre><code data-language="slope">(exception-mode-panic) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Sets the exception mode such that if an exception is encountered a runtime panic will be triggered. This is the slope default behavior.
+            </p>
+          </article>
+
+          <article id="exception-mode-pass">
+            <h3 id="exception-mode-pass-title">exception-mode-pass</h3>
+            <pre><code data-language="slope">(exception-mode-pass) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Sets the exception mode such that if an exception is encountered it is returned to the calling scope as a value.
+            </p>
+          </article>
+
+          <article id="exception-mode-panic-q">
+            <h3 id="exception-mode-panic-q-title">exception-mode-panic?</h3>
+            <pre><code data-language="slope">(exception-mode-panic?) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the current exception mode is <code>panic</code>.
+            </p>
+          </article>
+
+          <article id="exception-mode-pass-q">
+            <h3 id="exception-mode-pass-q-title">exception-mode-pass?</h3>
+            <pre><code data-language="slope">(exception-mode-pass?) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Determines whether the current exception mode is <code>pass</code>.
+            </p>
+          </article>
+
+          <article id="exists-q">
+            <h3 id="exists-q-title">exists?</h3>
+            <pre><code data-language="slope">(exists? [quoted-symbol...]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Determines whether the given symbol(s) exist in the current environment. If multiple values are passed <code>#t</code> will only be returned if all of the symbols are present. All symbols given to <code>exists?</code> should be quoted: <code>(exists? '+) ; =&gt; #t</code>. Strings representing symbols may also be passed: <code>(exists? "+") ; =&gt; #t</code>.
+            </p>
+          </article>
+
+          <article id="exit">
+            <h3 id="exit-title">exit</h3>
+            <pre><code data-language="slope">(exit [[exit-code: number]]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Causes the program to exit with an exit code of 0. If an optional exit-code is given it will be used instead of the default, 0.
+            </p>
+          </article>
+
+          <article id="file-append-to">
+            <h3 id="file-append-to-title">file-append-to</h3>
+            <pre><code data-language="slope">(file-append-to [filepath: string] [string...]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Appends the given strings to the given file. If the file does not exist, it is created. Appending to the file is an atomic opperation and should not lock the file. A file is not opened and thus there is no need to call <code>close</code>. An empty list is returned.
+            </p>
+          </article>
+
+          <article id="file-create">
+            <h3 id="file-create-title">file-create</h3>
+            <pre><code data-language="slope">(file-create [filepath: string]) ; =&gt; io-handle</code></pre>
+            <p class="proc-desc">
+              Creates a file at the given filepath. If a file already exists, the file is truncated. Returns an open io-handle representing the file.
+            </p>
+          </article>
+
+          <article id="file-create-temp">
+            <h3 id="file-create-temp-title">file-create-temp</h3>
+            <pre><code data-language="slope">(file-create-temp [filename-pattern: string]) ; =&gt; io-handle</code></pre>
+            <p class="proc-desc">
+              Creates a temporary file in the system default location for temporary files. The filename is generated by taking the filename-pattern and adding a random string to the end. If the filename-pattern includes a <code>*</code> the random string replaces the last <code>*</code>. Returns an open io-handle representing the file. To get the file name see: <a href="#file-name">file-name</a>.
+            </p>
+          </article>
+
+          <article id="file-name">
+            <h3 id="file-name-title">file-name</h3>
+            <pre><code data-language="slope">(file-name [io-handle]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Returns a string representing the full path of the file associated with the given io-handle.
+            </p>
+          </article>
+
+          <article id="file-open-read">
+            <h3 id="file-open-read-title">file-open-read</h3>
+            <pre><code data-language="slope">(file-open-read [filepath: string]) ; =&gt; io-handle</code></pre>
+            <p class="proc-desc">
+              Returns an open io-handle for the file represented by the given filepath. The file is opened in read mode.
+            </p>
+          </article>
+
+          <article id="file-open-write">
+            <h3 id="file-open-write-title">file-open-write</h3>
+            <pre><code data-language="slope">(file-open-write [filepath: string]) ; =&gt; io-handle</code></pre>
+            <p class="proc-desc">
+              Returns an open io-handle for the file represented by the given filepath. The file is opened in write mode.
+            </p>
+          </article>
+
+          <article id="file-stat">
+            <h3 id="file-stat-title">file-stat</h3>
+            <pre><code data-language="slope">(file-stat [filepath: string]) ; =&gt; assoc-list|#f</code></pre>
+            <div class="proc-desc">
+              <p>
+                Gets information about the file represented by filepath. The returned associative list will have the following keys:
+              </p>
+              <ul>
+                <li><code>name</code> (string)</li>
+                <li><code>size</code> (bytes: number)</li>
+                <li><code>mode</code> (number)</li>
+                <li><code>mod-time</code> (number)</li>
+                <li><code>is-dir?</code> (bool)</li>
+                <li><code>is-symlink?</code> (bool)</li>
+                <li><code>path</code> (string)</li>
+                <li><code>owner</code> (string)</li>
+                <li><code>group</code> (string)</li>
+                <li><code>modestring</code> (string)</li>
+              </ul>
+              <p>
+                <code>#f</code> will be returned if the file does not exist; all other file access errors will raise an exception. <code>mode</code> will default to decimal formatting, as all numbers do in slope, but it can be cast to an octal string with <a href="#number-to-string">number-&gt;string</a>. <code>path</code> will be an absolute path after following a symlink, if present, or the path as provided to <code>stat</code> in the absense of a symlink.
+              </p>
+            </idiv>
+          </article>
+
+          <article id="filter">
+            <h3 id="filter-title">filter</h3>
+            <pre><code data-language="slope">(filter [test: procedure] [list]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              The procedure supplied to filter should take one value, the list item being passed to it, and will have its return value treated as a bool. Any value in the list that returns truthy when fed to the test procedure will be included in the list that filter returns.
+            </p>
+          </article>
+
+          <article id="floor">
+            <h3 id="floor-title">floor</h3>
+            <pre><code data-language="slope">(floor [number]) ; =&gt; number</code></pre>
+            <div class="proc-desc">
+              <p>
+                Returns the floor value of the given number. For example:
+              </p>
+              <pre class="subexample"><code data-language="slope">(floor 2.78)     ; =&gt; 2
+(floor 2)        ; =&gt; 2
+(floor 2.123455) ; =&gt; 2</code></pre>
+            </div>
+          </article>
+
+          <article id="for">
+            <h3 id="for-title">for</h3>
+            <pre><code data-language="slope">(for ([([symbol] [value] [update: expression])]...) ([test: expression] [return: value|expression]) [body: expression...]) =&gt; value</code></pre>
+            <div class="proc-desc">
+              <p>
+                <code>for</code> is a general purpose looping construct. Since slope does not offer tail recursion elimination it is the safest and most performant way to do extended looping for which the stack would overflow if recursion was used. <code>for</code> is general purpose and can be used to create other looping structures via <code>macro</code> or <code>lambda</code>. Example usage that prints the numbers 1-5:
+              </p>
+              <pre class="subexample"><code data-language="slope">(for ((x 1 (+ x 1))) ((not (equal? x 6)) x)
+  (display x))
+; Prints: 12345
+; Returns =&gt; 6</code></pre>
+            </div>
+          </article>
+
+          <article id="for-each">
+            <h3 id="for-each-title">for-each</h3>
+            <pre><code data-language="slope">(for-each [procedure] [list...]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Works via the same rules as <code>map</code>, but is used specifically for side effects rather than return values. Will run the procedure for each list item in each list, if more than one list is passed. For example, if the procedure takes two arguments and two lists were given the procedure will be called with the first item in the first list as its first argument and the first item in the second list as its second argument. It will then procede to the second item in each list as arguments, and so on.
+            </p>
+          </article>
+
+          <article id="gui-add-shortcut">
+            <h3 id="gui-add-shortcut-title">gui-add-shortcut</h3>
+            <pre><code data-language="slope">(gui-add-shortcut [gui-root] [window-name: string] [callback: lambda] [key: string] [modifier: string]) =&gt; #t</code></pre>
+            <div class="proc-desc">
+              <p>
+                Adds a shortcut to the window. Any time the two given keys are pressed the lambda will be called with no arguments. The valid modifiers are:
+              </p>
+              <ul>
+                <li><code>alt</code></li>
+                <li><code>ctrl</code>, <code>control</code>, <code>ctl</code>, <code>strg</code></li>
+                <li><code>shift</code>, <code>sh</code></li>
+                <li><code>super</code>, <code>sup</code>, <code>windows</code>, <code>win</code>, <code>command</code>, <code>com</code></li>
+              </ul>
+              <p>
+                The available key strings are given in CamelCase with the first character always capitalized. Some examples are: <code>F1</code>, <code>Left</code>, <code>Down</code>, <code>Tab</code>, <code>Q</code>, <code>4</code>, <code>BackSpace</code>, <code>Home</code>. Note that single characters are always uppercase for purposes of providing a key to this procedure.
+              </p>
+            </div>
+          </article>
+
+          <article id="gui-add-window">
+            <h3 id="gui-add-window-title">gui-add-window</h3>
+            <pre><code data-language="slope">(gui-add-window [app: gui-root] [name: string])</code></pre>
+            <p class="proc-desc">
+              Adds a window to the given gui-root as returned by <code>gui-create</code>. Name will be used to refer to the newly created window in other procedures. A string is prefered and called for in the procedure signature, but any other value can be used and will be stringified.
+            </p>
+          </article>
+
+          <article id="gui-create">
+            <h3 id="gui-create-title">gui-create</h3>
+            <pre><code data-language="slope">(gui-create) =&gt; gui-root</code></pre>
+            <p class="proc-desc">
+              Creates the application root for a gui application. See: <code>gui-add-window</code> for information about adding content to a <code>gui-root</code>. In general you will always want to use <a href="#define">define</a> when creating a <code>gui-root</code> as everything is done by passing it as a reference later on in the development process for GUI applications.
+            </p>
+          </article>
+
+          <article id="gui-list-windows">
+            <h3 id="gui-list-windows-title">gui-list-windows</h3>
+            <pre><code data-language="slope">(gui-list-windows [app: gui-root]) =&gt; list</code></pre>
+            <p class="proc-desc">
+              Returns a list containing the name of each window associated with the given <code>gui-root</code>.
+            </p>
+          </article>
+
+          <article id="gui-set-char-handlers">
+            <h3 id="gui-set-char-handlers-title">gui-set-char-handlers</h3>
+            <pre><code data-language="slope">(gui-set-char-handlers [gui-root] [window-name: string] [callback: lambda]) =&gt; #t</code></pre>
+            <p class="proc-desc">
+              Sets up all single key keypress handlers for the given window. This is distinct from shortcuts, which are made by a key chord (Ctrl/Shift/Alt/Mod+Something). The lambda should accept a string, which will always be a single character representing the character that was input. All kepresses that are not used by a widget (for example, an entry widget accepts text and will not further pass on the keypresses) will have the callback called with the character that was input as the input to the procedure. Note that it is the <em>character</em> and not the key. As such <code>k</code> and <code>K</code> are different. The character based nature also means that non-printable items (arrows, enter, backspace, etc) are not caught by this procedure. It is suggested that you use an if or cond statement inside of the lambda to sort them into the effects you want to achieve for any given character.
+            </p>
+          </article>
+
+          <article id="gui-use-light-theme">
+            <h3 id="gui-use-light-theme-title">gui-use-light-theme</h3>
+            <pre><code data-language="slope">(gui-use-light-theme [[bool]]) =&gt; bool</code></pre>
+            <p class="proc-desc">
+              If no arguments are given <code>gui-use-light-theme</code> will check is a light theme is being used and return <code>#t</code> if so, <code>#f</code> if not. Any value passed to <code>gui-use-light-theme</code> will be coerced to a bool. If the given value is <code>#t</code> then the gui will be set to use the light them, otherwise the dark theme will be used.
+            </p>
+          </article>
+
+          <article id="hostname">
+            <h3 id="hostname-title">hostname</h3>
+            <pre><code data-language="slope">(hostname) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Returns the host name reported by the kernel as a string.
+            </p>
+          </article>
+
+          <article id="if">
+            <h3 id="if-title">if</h3>
+            <pre><code data-language="slope">(if [condition: expression] [#t-branch: expression] [[#f-branch: expression]]) ; =&gt; value</code></pre>
+            <p class="proc-desc">
+              The expression given to <code>if</code> as its <code>condition</code> will be evaluated and its value will be taken as truthy or falsy. Any value other than <code>#f</code> is considered truthy for the purposes of the <code>condition</code>. If the <code>condition</code> evaluates to a truthy value then the <code>#t-branch</code> will be evaluated, otherwise it will be ignore and the <code>#f-branch</code> will be evaluated if one was given.
+            </p>
+          </article>
+
+          <article id="inspect">
+            <h3 id="inspect-title">inspect</h3>
+            <pre><code data-language="slope">(inspect [[name: string]]) =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Runs a subrepl at the given place in the code in which <code>inspect</code> was evaluated, allowing access the the environment at runtime. Any changes to the environment will persist once inspect is returns. <code>inspect</code> is intended to be used for debugging and having live access to an environment within a scope. To leave the <code>inspect</code> procedure you must call <code>uninspect</code> as the only thing called on a given line at the repl. So: <code>(uninspect)</code>. <code>inspect</code> will return <code>#t</code> if it was able to function. The only time it will return <code>#f</code> (and have no other effect) is if the given program is not attached to a tty, such as when the program is called as part of a shell pipeline. <code>uninspect</code> is a special word recognized by the subrepl and is not a true procedure, thus it does not have its own usage information.
+            </p>
+            <p>
+              If a <code>name</code> is provided it will be used as the prompt for the subrepl. This allows for calling <code>inspect</code> from within a subrepl; it allows you to know which repl you are in.
+            </p>
+          </article>
+
+          <article id="io-handle-q">
+            <h3 id="io-handle-q-title">io-handle?</h3>
+            <pre><code data-language="slope">(io-handle? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given value is an io-handle.
+            </p>
+          </article>
+
+          <article id="lambda">
+            <h3 id="lambda-title">lambda</h3>
+            <pre><code data-language="slope">(lambda [([[argument: symbol...]])] [expression...]) ; =&gt; procedure</code></pre>
+            <div class="proc-desc">
+              <p>
+                Lambda is how you make reusable code (functions, procedures, etc) in slope. The special values <code>args-list</code> or <code>...</code> can be given as an argument name. If this argument name is used it will always be a list and will contain any number of arguments given starting at its position in the <code>argument</code> list. There is an implicit (ie. created for you) <a href="#begin">begin</a> block that will surround <code>expression...</code>. As such you do not need to add your own. <code>lambda</code> creates its own scope and any define statements within the lambda will be scoped to the lambda (available to it and any child scopes), thus creating a closure. Examples:
+              </p>
+              <pre class="subexample"><code data-language="slope">((lambda (num1 num2)
+ (display num1 "+" num2)
+ (+ num1 num2))  5 7)
+
+; Prints: 5+7
+; =&gt; 12
+
+((lambda ()
+ (display "Hi!")))
+; Prints: Hi!
+
+((lambda (sys-args)
+ (apply * sys-args)) [2 3 4])
+; =&gt; 24</code></pre>
+            </div>
+          </article>
+
+          <article id="length">
+            <h3 id="length-title">length</h3>
+            <pre><code data-language="slope">(length [list|string|exception|io-handle_string-buf]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the length of the given value. Length is determined by number of code points (runes) for strings and number of items for lists. Exceptions and io-handles for string buffers are converted to their string value for purposes of getting their length.
+            </p>
+          </article>
+
+          <article id="license">
+            <h3 id="license-title">license</h3>
+            <pre><code data-language="slope">(license) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Prints the slope interpreter's software license (for the interpreter itself, not for slope code run with the interpreter).
+            </p>
+          </article>
+
+          <article id="list">
+            <h3 id="list-title">list</h3>
+            <pre><code data-language="slope">(list [value...]) ; =&gt; list</code></pre>
+            <div class="proc-desc">
+              <p>
+                Returns a list containing the given values. Syntactic sugar exists to make list creation shorter:
+              </p>
+              <pre class="subexample"><code data-language="slope">;; This:
+(list 1 2 3)
+
+;; Is equal to this:
+[1 2 3]
+
+;; Is equal to this:
+'(1 2 3)</code></pre>
+            </div>
+          </article>
+
+          <article id="list-q">
+            <h3 id="list-q-title">list?</h3>
+            <pre><code data-language="slope">(list? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks whether the given value is a list, empty or filled.
+            </p>
+          </article>
+
+          <article id="list-to-string">
+            <h3 id="list-to-string-title">list-&gt;string</h3>
+            <pre><code data-language="slope">(list-&gt;string [list] [[join-on: string]]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Converts the given list to a string, inserting the optional join-on string between each list item. Any non-string items in the list will be converted to strings automatically before joining.
+            </p>
+          </article>
+
+          <article id="list-seed">
+            <h3 id="list-seed-title">list-seed</h3>
+            <pre><code data-language="slope">(list-seed [length: number] [value]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              Using list seed to create lists filled with a certain element is more efficient than recursion for large lists and will not overflow the stack. As such <code>list-seed</code> will return a lift of the given length filled with the given value at each index. <code>length</code> should be a positive number larger than zero. If a floating point number is given, it will be floored.</code></pre>
+          </article>
+
+          <article id="list-sort">
+            <h3 id="list-sort-title">list-sort</h3>
+            <pre><code data-language="slope">(list-sort [list] [[sub-list-index: number]]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              Sorts a list alphabetically first followed by numerals. Any non-number non-string value will be sorted by its stringified value. If <code>list</code> is a list of lists, sorting can be done by the index value of a sublist (a single level deep) if desired. <code>list-sort</code> always sorts the list in ascending order, but can be reversed with <a href="#reverse">reverse</a>.
+            </p>
+          </article>
+
+          <article id="load">
+            <h3 id="load-title">load</h3>
+            <pre><code data-language="slope">(load [filepath: string...]) ; =&gt; symbol</code></pre>
+            <p class="proc-desc">
+              <code>load</code> will open the file represented by filepath and evaluate its contents as slope code. It will run any code within the file. <code>load</code> can accept a relative reference, which will be treated as relative to the current working directory. Any <code>define</code> statements within the laoded file will result in the symbol getting added to the <em>global</em> environment. As such it is recommended to avoid scope confusion by always calling <code>load</code> from your code's top level scope. Unlike <a href="#load-mod">load-mod</a>, <code>load</code> will evaluate all code within the file, not solely calls <a href="#define">define</a>, so be sure you really want to load the given file and know what it does. <code>load</code> is variadic and can accept any number of filepaths as strings. They will be loaded one after the other, left to right.
+            </p>
+          </article>
+
+          <article id="load-mod">
+            <h3 id="load-mod-title">load-mod</h3>
+            <pre><code data-language="slope">(load-mod [module-name: string|symbol] [alias: string|symbol]) ; =&gt; symbol</code></pre>
+            <p class="proc-desc">
+              <code>load-mod</code> will search the local module path followed by the gloval module path for the given module. If found, locally or globally, the file <code>main.slo</code> within the module folder will be parsed. Arbitrary code will not be executed, only <code>define</code>, <code>load-mod</code>, and <code>load-mod-file</code> statements will be evaluated. This prevents some level of arbitrary code execution, but it is still possible to embed malicious code in lambda expressions that get defined. Be sure you know what a module does or that it is from a trusted source. The code is available for each module on the system for you to look at and you are encouraged to do so. Modules loaded via <code>load-mod</code> can have their symbols referenced in the following manner: <code>module-name::module-symbol</code>. For example, a hypothetical JSON module might have the following procedure: <code>json::parse</code>. Or maybe it was loaded with the alias 'j': <code>(load-mod json j)</code> which would allow it to call the same procedure as <code>j::parse</code>.
+            </p>
+          </article>
+
+          <article id="load-mod-file">
+            <h3 id="load-mod-file-title">load-mod-file</h3>
+            <pre><code data-language="slope">(load-mod-file [filepath: string]) ; =&gt; symbol</code></pre>
+            <p class="proc-desc">
+              <code>load-mod-file</code> is used within modules to do a relative load of files that are a part of the module, but are not <code>main.slo</code>. The same evaluation rules as <a href="#load-mod">load-mod</a> apply to <code>load-mod-file</code> (only <code>define</code>, <code>load-mod</code>, and <code>load-mod-file</code> calls will be evaluated). A quirk of <code>load-mod-file</code> is that it can be used outside of modules similar to <a href="#load">load</a>, but with the given load restrictions. So if you want to load the definitions in a module and not evaluate globally scoped non-definition code <code>load-mod-file</code> can accomplish that.
+            </p>
+          </article>
+
+          <article id="log">
+            <h3 id="log-title">log</h3>
+            <pre><code data-language="slope">(log [number]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the natural log value of a given number.
+            </p>
+          </article>
+
+          <article id="macro">
+            <h3 id="macro-title">macro</h3>
+            <pre><code data-language="slope">(macro [([[argument: symbol...]])] [expression...]) ; =&gt; macro</code></pre>
+            <div class="proc-desc">
+              <p>
+                Macro is how you extend the control structures of slope. The special value <code>...</code> can be given as an argument name. If this argument name is used it will always be a list and will contain any number of arguments given starting at its position in the <code>argument</code> list. There is an implicit (ie. created for you) <a href="#begin">begin</a> block that will surround <code>expression...</code>. As such you do not need to add your own. <code>macro</code> creates its own scope and any define statements within the macro will be scoped to the macro (available to it and any child scopes). The difference between <a href="#lambda">lambda</a> and <a href="#macro">macro</a> is that arguments to <code>lambda</code> are evaluated and arguments to <code>macro</code> are not. As such, code is manipulated rather than value, or a mix of the two occurs. This enables behaviors not possible with <code>lambda</code>. Example:
+              </p>
+              <pre class="subexample"><code data-language="slope">(define let
+  (macro (args ...)
+    (define in (map (lambda (inargs) (car inargs)) args))
+    (define out (map (lambda (outargs) (eval (car (cdr outargs)))) args))
+    (define l (eval ['lambda in (cons 'begin ...)]) )
+    (apply l out)))
+
+(let ((a 12)(b (+ 5 3))) (+ a b)) ; =&gt; 20
+(+ a b) ; =&gt; Exception, symbols a and b do not exist</code></pre>
+            </div>
+          </article>
+
+          <article id="macro-q">
+            <h3 id="macro-q-title">macro?</h3>
+            <pre><code data-language="slope">(macro? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given value is a macro.
+            </p>
+          </article>
+
+          <article id="map">
+            <h3 id="map-title">map</h3>
+            <pre><code data-language="slope">(map [procedure] [list...]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              <code>map</code> will pass the values of each list as arguments to the given prcedure and a new list will be created from the results. If multiple lists are given, they should be the same length and their values will be given as arguments such that the first argument of each list will be provided to the given procedure (as two arguments in the case of two lists, three in the case of three etc), then the second argument, and so on.
+            </p>
+          </article>
+
+          <article id="max">
+            <h3 id="max-title">max</h3>
+            <pre><code data-language="slope">(max [number...]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the largest of the given numbers.
+            </p>
+          </article>
+
+          <article id="member-q">
+            <h3 id="member-q-title">member?</h3>
+            <pre><code data-language="slope">(member? [list] [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks whether the given value is in the given list.
+            </p>
+          </article>
+
+          <article id="min">
+            <h3 id="min-title">min</h3>
+            <pre><code data-language="slope">(min [number...]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              Returns the smallest of the given numbers.
+            </p>
+          </article>
+
+          <article id="mkdir">
+            <h3 id="mkdir-title">mkdir</h3>
+            <pre><code data-language="slope">(mkdir [path: string] [permissions: number] [[make-all: bool]]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Creates the directory at the given path. Permissions for the directory must be given, usually as an octal number (but any numerical representation that is valid is fine). If the optional argument make-all is #t any parent directories in the given path that do not exist will also be created with the given file permissions.
+            </p>
+          </article>
+
+          <article id="mod-path">
+            <h3 id="mod-path-title">mod-path</h3>
+            <pre><code data-language="slope">(mod-path) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Returns the current module path. The module path is calculated each time <code>mod-path</code> is called in order to detect changes. As such, this is more expensive than a runtime constant.
+            </p>
+          </article>
+
+          <article id="mv">
+            <h3 id="mv-title">mv</h3>
+            <pre><code data-language="slope">(mv [from-path: string] [to-path: string]) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Moves the file represented by <code>from-path</code> to <code>to-path</code>.
+            </p>
+          </article>
+
+          <article id="negative-q">
+            <h3 id="negative-q-title">negative?</h3>
+            <pre><code data-language="slope">(negative? [number]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given number is less than zero.
+            </p>
+          </article>
+
+          <article id="net-conn">
+            <h3 id="net-conn-title">net-conn</h3>
+            <pre><code data-language="slope">(net-conn [host: string] [port: string|number] [[use-tls: bool]] [[timeout-seconds: number]]) ; =&gt; io-handle|#f</code></pre>
+            <p class="proc-desc">
+              Returns an open io-handle or <code>#f</code> if the connection failed or timed out (an exception if the arguments were not valid). The returned io-handle represents a TCP connection to the given host at the given port. If the optional value <code>use-tls</code> is set to <code>#t</code> then TLS will be used. If the optional value <code>timeout-seconds</code> is set to a positive number <code>#f</code> will be returned and the connection will time out if the connection does not occur within the given number of seconds. If <code>timeout-seconds</code> is not given or is less than 1 there is no timeout and an invalid connection attempt will hang indefinitely. In general it is a good idea to use a timeout for most use cases.
+            </p>
+          </article>
+
+          <article id="net-get">
+            <h3 id="net-get-title">net-get</h3>
+            <pre><code data-language="slope">(net-get [url: string]) =&gt; list</code></pre>
+            <p class="proc-desc">
+              Accepts http(s), gopher, and gemini url schemes. <code>net-get</code> will request the resource found at the given url and return a list where the first item is a <code>bool</code> indicating that the request was successful or not. The second item in the list is either the response body or the error message (if the first value is <code>#f</code>). Gemini requests will also have a third item in the list indicating the mime type of a successful request or an empty string for a failed request.
+            </p>
+          </article>
+
+          <article id="net-listen">
+            <h3 id="net-get-title">net-listen</h3>
+            <pre><code data-language="slope">(net-listen [network: string|symbol] [addres:: string|symbol] [callback: proc|macro] [[init-callback: proc|macro]]) =&gt; ()</code></pre>
+            <div class="proc-desc">
+              <p>
+                Listens for incoming requests at the given <code>address</code>, which should generally include a port (ex: <code>127.0.0.1:3000</code>). <code>network</code> should be one of the following:
+              </p>
+              <ul>
+                <li><code>tcp</code> (which will accept IPv4 or IPv6)</li>
+                <li><code>tcp4</code></li>
+                <li><code>tcp6</code></li>
+                <li><code>unix</code></li>
+                <li><code>unixsocket</code></li>
+              </ul>
+              <p>
+                Any other network will result in an error. The <code>network</code> value is not case sensitive.
+              </p>
+              <p>
+                <code>callback</code> should accept one argument: an <code>io-handle</code>. <code>net-listen</code> automatically does an infinite loop to listen for requests, when one is received the <code>callback</code> will be called in its own coroutine, passing the connection as an argument to the <code>callback</code> (as an open <code>io-handle</code>). It is the <code>callback</code>'s responsibility to close the <code>io-handle</code> it is given.
+              </p>
+              <p>
+                The optional argument <code>init-callback</code> will be called once, before the infinite loop starts; it should accept two arguments: the <code>network</code> and the <code>address</code>, both as strings. The init callback is useful for printing information to the screen or doing any needed setup. The most common usage is to display that <code>net-listen</code> is active and what network type, host, and port it is using.
+              </p>
+              <p>
+                If there is an error accepting a connection the error will be returned, ending the infinite loop. Otherwise, <code>net-listen</code> will go on forever and the caller will have to use <kbd>Ctrl</kbd>+<kbd>c</kbd> to exit the program.
+              </p>
+            </div>
+          </article>
+
+          <article id="net-post">
+            <h3 id="net-post-title">net-post</h3>
+            <pre><code data-language="slope">(net-post [url: string] [data: io-handle|string] [[mime: string]]) =&gt; list</code></pre>
+            <div class="proc-desc">
+              <p>
+                Accepts http(s), gopher, and gemini url schemes. <code>net-post</code> will request the resource found at the given url and return a list where the first item is a <code>bool</code> indicating that the request was successful or not. The second item in the list is either the response body or the error message (if the first value is <code>#f</code>). Gemini requests will also have a third item in the list indicating the mime type of a successful request or an empty string for a failed request.
+              </p>
+              <p>
+                In addition to making the request to the url the request body will include the data found in the <code>io-handle</code> or <code>string</code>. In the case of http(s) this will be passed as post data. In the case of gemini or gopher this is just a shorthand for adding the data to the url as a query paramater. When making an http(s) post request via <code>net-post</code> the mime type will default to <code>text/plain</code> unless an alternate mime type is provided. Providing a mim type for gemini or gopher requests has no additional effect.
+              </p>
+            </div>
+          </article>
+
+          <article id="newline">
+            <h3 id="newline-title">newline</h3>
+            <pre><code data-language="slope">(newline) ; =&gt; ()</code></pre>
+            <p class="proc-desc">
+              Prints a newline character to <code>stdout</code>.
+            </p>
+          </article>
+
+          <article id="not">
+            <h3 id="not-title">not</h3>
+            <pre><code data-language="slope">(not [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              <code>not</code> will invert the truthiness of the value it is given such that a truthy falue returns <code>#f</code> and <code>#f</code> returns <code>#t</code>.
+            </p>
+          </article>
+
+          <article id="ns-to-string">
+            <h3 id="ns-to-string-title">ns-&gt;string</h3>
+            <pre><code data-language="slope">(ns-&gt;string [ns-name: string|symbol]) =&gt; string</code></pre>
+            <div class="proc-desc">
+              <p>
+                Returns a formatted and stringified version of the given namespace, as represented by ns-name, suitable for dumping to a file for later use via <code>load</code> or, with a little bit of effort setting up a few other module items, <code>load-mod</code>.
+              </p>
+              <p>
+              <p>
+                Note that to reference other symbols within the namespace you must use the namespace calling convention (<code>namespace::symbol</code>). <code>ns-&gt;string</code> will automatically adjust the references so that its output will use the local global scope and allow the code to be loaded normally (ie. namespace references will be removed).
+              </p>
+            </div>
+          </article>
+
+          <article id="ns-create">
+            <h3 id="ns-create-title">ns-create</h3>
+            <pre><code data-language="slope">(ns-create [ns-name: string|symbol]) =&gt; true</code></pre>
+            <div class="proc-desc">
+              <p>
+                Creates an empty namespace with the given <code>ns-name</code>. The <code>ns-name</code> cannot contain an ascii space character, colon, apostrophe, open paren, closing paren, quote, or hash character as these are reserved for use elswhere in the slope system. Once values are defined within the namespace (via <code>ns-define</code>) they can by called the same as you would call code from a loaded module using the <code>namespace::symbol</code> syntax.
+              </p>
+              <p>
+                Note that to reference other symbols within the namespace you must use the namespace calling convention (<code>namespace::symbol</code>). <code>ns-&gt;string</code> will automatically adjust the references so that its output will use the local global scope and allow the code to be loaded normally (ie. namespace references will be removed).
+              </p>
+            </div>
+          </article>
+
+          <article id="ns-define">
+            <h3 id="ns-define-title">ns-define</h3>
+            <pre><code data-language="slope">(ns-define [ns-name: string|symbol] [identifier: string|symbol] [value: any]) =&gt; any</code></pre>
+            <div class="proc-desc">
+              <p>
+                Adds the given <code>identifier</code> and <code>value</code> to the given namespace, as represented by <code>ns-name</code> and returns the value. There is no <code>set!</code> equivalent and <code>ns-define</code> can be used to update the <code>value</code> of a given <code>identifier</code> for a given namespace.
+              </p>
+              <p>
+                Note that to reference other symbols within the namespace you must use the namespace calling convention (<code>namespace::symbol</code>). <code>ns-&gt;string</code> will automatically adjust the references so that its output will use the local global scope and allow the code to be loaded normally (ie. namespace references will be removed).
+              </p>
+            </div>
+          </article>
+
+          <article id="ns-delete">
+            <h3 id="ns-delete-title">ns-delete</h3>
+            <pre><code data-language="slope">(ns-delete [ns-name: string|symbol] [[identifier: string|symbol]]) =&gt; true</code></pre>
+            <p class="proc-desc">
+              If an <code>identifier</code> is given that <code>identifier</code> and its associated value will be removed from the given namespace, as represented by <code>ns-name</code>. If no identifier is given, the given <em>namespace</em>, as represented by <code>ns-name</code>, will itself be removed from the system.
+            </p>
+          </article>
+
+          <article id="ns-list">
+            <h3 id="ns-list-title">ns-list</h3>
+            <pre><code data-language="slope">(ns-list [[ns-name: string|symbol]]) =&gt; list</code></pre>
+            <p class="proc-desc">
+              If no namespace is given <code>ns-list</code> will return a list of the namespaces that have been created by <code>ns-create</code> within the current slope session. This list will not include modules loaded via <code>load-mod</code>. If a namespace, as represented by <code>ns-name</code>, is given then a list of the identifiers within that namespace will be returned.
+            </p>
+          </article>
+
+          <article id="number-q">
+            <h3 id="number-q-title">number?</h3>
+            <pre><code data-language="slope">(number? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given value is a number.
+            </p>
+          </article>
+
+          <article id="number-to-string">
+            <h3 id="number-to-string-title">number-&gt;string</h3>
+            <pre><code data-language="slope">(number-&gt;string [number] [[base: number]]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              The value for <code>base</code> defaults to 10 (decimal). If a value other than 10 is provided then the number will be parsed as an integer and output in the given base. If the value for <code>base</code> is 10 or is not given, the number will be parsed as a floating point number. All other bases will be parsed as integers.
+            </p>
+          </article>
+
+          <article id="null-q">
+            <h3 id="null-q-title">null?</h3>
+            <pre><code data-language="slope">(null? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given value is an empty list.
+            </p>
+          </article>
+
+          <article id="open-q">
+            <h3 id="open-q-title">open?</h3>
+            <pre><code data-language="slope">(open? [io-handle]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks whether or not the given io-handle is currently open.
+            </p>
+          </article>
+
+          <article id="or">
+            <h3 id="or-title">or</h3>
+            <pre><code data-language="slope">(or [expression...]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Evaluates each expression in turn. If any expression evaluates to a truthy value <code>#t</code> is returned and no further arguments are evaluated, otherwise <code>#f</code> is returned.
+            </p>
+          </article>
+
+          <article id="phi">
+            <h3 id="phi-title">PHI</h3>
+            <pre><code data-language="slope">PHI ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              This value is case sensitive and represents the numerical constant (representation here is truncated for display): <code>1.6180339887498948482045868343</code>;.
+            </p>
+          </article>
+
+          <article id="pi">
+            <h3 id="pi-title">PI</h3>
+            <pre><code data-language="slope">PI ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              This value is case sensitive and represents the numerical constant (representation here is truncated for display): <code>3.1415926535897932384626433832</code>;.
+            </p>
+          </article>
+
+          <article id="pair-q">
+            <h3 id="pair-q-title">pair?</h3>
+            <pre><code data-language="slope">(pair? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given value is a non-empty list.
+            </p>
+          </article>
+
+          <article id="path-abs">
+            <h3 id="path-abs-title">path-abs</h3>
+            <pre><code data-language="slope">(path-abs [filepath: string]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Creates an absolute path from the given <code>filepath</code> by resolving all relative references and expanding <code>~</code>.
+            </p>
+          </article>
+
+          <article id="path-base">
+            <h3 id="path-base-title">path-base</h3>
+            <pre><code data-language="slope">(path-base [filepath: string]) ; =&gt; string</code></pre>
+            <div class="proc-desc">
+              <p>
+                Returns the last element in the given filepath, removing a trailing slash if one is present.
+              </p>
+              <pre class="subexample"><code data-language="slope">(path-base "/home/someuser/.vimrc") ; =&gt; ".vimrc"
+(path-base "/home/someuser/.vim/")  ; =&gt; ".vim"</code></pre>
+            </div>
+          </article>
+
+          <article id="path-dir">
+            <h3 id="path-dir-title">path-dir</h3>
+            <pre><code data-language="slope">(path-dir [filepath: string]) ; =&gt; string</code></pre>
+            <div class="proc-desc">
+              <p>
+                Returns all of the path minus the element after the last path separator, removing a trailing path separator from the result (if one is present).
+              </p>
+              <pre class="subexample"><code data-language="slope">(path-dir "/home/someuser/.vim")  ; =&gt; "/home/someuser"
+(path-dir "/home/someuser/.vim/") ; =&gt; "/home/someuser/.vim"</code></pre>
+            </div>
+          </article>
+
+          <article id="path-exists-q">
+            <h3 id="path-exists-q-title">path-exists?</h3>
+            <pre><code data-language="slope">(path-exists? [filepath: string]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checkes whether the given filepath exists.
+            </p>
+          </article>
+
+          <article id="path-extension">
+            <h3 id="path-extension-title">path-extension</h3>
+            <pre><code data-language="slope">(path-extension [filepath: string] [[replacement-extension: string]]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Returns the file extension for the file the given filepath points to, as defined as everything from the last <code>.</code>, i.e. <code>.txt</code>. If there is no extension an empty string is returned. If a replacement-extension is given it will replace the original extension and the full path, including the new extension, will be returned. The replacement-extension should include a <code>.</code> if it is wanted in the new path as the prior <code>.</code> will be removed as part of the replacement procedure.
+            </p>
+          </article>
+
+          <article id="path-glob">
+            <h3 id="path-glob-title">path-glob</h3>
+            <pre><code data-language="slope">(path-glob [filepath: string]) ; =&gt; list</code></pre>
+            <div class="proc-desc">
+              <p>
+                Returns a list of filepaths that match the glob pattern provided as filepath. A glob is created by inserting a <code>*</code> character. For example:
+              </p>
+              <pre class="subexample"><code data-language="slope">(path-glob "/home/*/.bashrc") ; =&gt; ["/home/someone/.bashrc" "/home/otherperson/.bashrc"]
+(path-glob "/home/myuser/.*") ; =&gt; ["/home/myuser/.bashrc" "/home/myuser/.profile" "/home/myuser/.vimrc"]</code></pre>
+            </div>
+          </article>
+
+          <article id="path-is-dir-q">
+            <h3 id="path-is-dir-q-title">path-is-dir?</h3>
+            <pre><code data-language="slope">(path-is-dir? [filepath: string]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks whether or not the given filepath represents a directory
+            </p>
+          </article>
+
+          <article id="path-join">
+            <h3 id="path-join-title">path-join</h3>
+            <pre><code data-language="slope">(path-join [[path-segment: string...]]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Joins the given path-segments by the path separator appropriate for the given system. If no path-segments are passed the root direcotry is returned.
+            </p>
+          </article>
+
+          <article id="pasitive-q">
+            <h3 id="positive-q-title">positive?</h3>
+            <pre><code data-language="slope">(positive? [number]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given number is greater than zero
+            </p>
+          </article>
+
+          <article id="procedure-q">
+            <h3 id="procedure-q-title">procedure?</h3>
+            <pre><code data-language="slope">(procedure? [value]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the given value is a procedure (a lambda).
+            </p>
+          </article>
+
+          <article id="pwd">
+            <h3 id="pwd-title">pwd</h3>
+            <pre><code data-language="slope">(pwd) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Returns the current working directory as a string.
+            </p>
+          </article>
+
+          <article id="quote">
+            <h3 id="quote-title">quote</h3>
+            <pre><code data-language="slope">(quote [expression...]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+            </p>
+          </article>
+
+          <article id="rand">
+            <h3 id="rand-title">rand</h3>
+            <pre><code data-language="slope">(rand [[max]] [[min]]) ; =&gt; number</code></pre>
+            <p class="proc-desc">
+              If no arguments are given <code>rand</code> will produce a floating point number between 0 and 1. If only <code>max</code> is given, <code>rand</code> will produce a floating point number between 0 and <code>max</code>. If <code>max</code> and <code>min</code> are both given, <code>rand</code> will produce a floating point number between <code>min</code> and <code>max</code>. <code>max</code> is always exclusive (the value produced will always be less than <code>max</code>), while <code>min</code> is inclusize. To obtain integers use <code>floor</code>, <code>ceil</code>, or <code>round</code> on the result or <code>rand</code>
+            </p>
+          </article>
+
+          <article id="range">
+            <h3 id="range-title">range</h3>
+            <pre><code data-language="slope">(range [[count: number]] [[start: number]] [[step: number]]) ; =&gt; list</code></pre>
+            <div class="proc-desc">
+              <p>
+                If no arguments are given an empty list will be returned. <code>count</code> should be a positive integer
+                and represents the number of list items that will be produced by <code>range</code>. If no arguments other
+                than <code>count</code> are given then a list from 0 to <code>count</code> will be produced. To start at a number other
+                than zero <code>start</code> can be given. To step by a value other than one, <code>step</code> can be given.
+
+              </p>
+              <pre class="subexample"><code data-language="slope">    (range)            ; =&gt; ()
+  (range 5)          ; =&gt; (0 1 2 3 4)
+  (range 5 10)       ; =&gt; (10 11 12 13 14)
+  (range 5 10 2)     ; =&gt; (10 12 14 16 18)</code></pre>
+            </div>
+          </article>
+
+          <article id="read-all">
+            <h3 id="read-all-title">read-all</h3>
+            <pre><code data-language="slope">(read-all [[io-handle]]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Reads all data the io-handle has available (either a whole file, whole buffer, until ^D is sent to <code>stdin</code>, or until a net connection is closed) and returns the content as a string.
+            </p>
+          </article>
+
+          <article id="read-all-bytes">
+            <h3 id="read-all-bytes-title">read-all-bytes</h3>
+            <pre><code data-language="slope">(read-all-bytes [[io-handle]]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              Reads all content from the given io-handle (defaulting to stdin) and returns it as a list of numbers representing bytes.
+            </p>
+          </article>
+
+          <article id="read-all-lines">
+            <h3 id="read-all-lines-title">read-all-lines</h3>
+            <pre><code data-language="slope">(read-all-lines [[io-handle]]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              Reads all data the io-handle has available (either a whole file, whole buffer, until ^D is sent to <code>stdin</code>, or until a net connection is closed) and splits it into a list of lines, split on <code>\n</code>.
+            </p>
+          </article>
+
+          <article id="read-bytes">
+            <h3 id="read-bytes-title">read-bytes</h3>
+            <pre><code data-language="slope">(read-bytes [[io-handle]] [[count: number]]) ; =&gt; list|number|#f</code></pre>
+            <p class="proc-desc">
+              Reads <code>count</code> bytes from the given io-handle and returns them as a list of numbers. If <code>count</code> is not given, it will default to 1. <code>count</code> must be a positive number larger than 0. If <code>count</code> is 1, the byte will be returned as a number, not a list of numbers. If no io-handle is given, stdin will be used. Does not opperate on string buffers. If the io-handle cannot be read from <code>#f</code> will be returned.
+            </p>
+          </article>
+
+          <article id="read-char">
+            <h3 id="read-char-title">read-char</h3>
+            <pre><code data-language="slope">(read-char [[io-handle]]) ; =&gt; string|#f</code></pre>
+            <p class="proc-desc">
+              Reads a single character from the given io-handle. If no io-handle is provided then <code>stdin</code> will be used. <code>read-char</code> cannot read a character from a string buffer. If there is no more to be read (eother the end of the file has been reached or the connection has been closed) <code>#f</code> will be returned.
+            </p>
+          </article>
+
+          <article id="read-line">
+            <h3 id="read-line-title">read-line</h3>
+            <pre><code data-language="slope">(read-line [[io-handle]]) ; =&gt; string|#f</code></pre>
+            <p class="proc-desc">
+              Reads a line from the given io-handle (with the exception of a string buffer, which does not support partial reads) and returns it as a string. If there is no more to be read (either the end of the file has been reached or the connection has been closed) <code>#f</code> will be returned. If no io-handle is passed <code>stdin</code> will be used and will read until a newline is encountered.
+            </p>
+          </article>
+
+          <article id="reduce">
+            <h3 id="reduce-title">reduce</h3>
+            <pre><code data-language="slope">(reduce [procedure] [accumulator: value] [list]); =&gt; list</code></pre>
+            <p class="proc-desc">
+              <code>reduce</code> will pass the values of each list item and the current accumulator value as arguments to the given prcedure and will return the state of the accumulator after all list items have been given, in order, to the procedure. The procedure should return the accumulator value that will be given, along with the next list item, to the procedure. Thus, the accumulator will change over the course of running <code>reduce</code> and its initial state is just a starting point.
+            </p>
+          </article>
+
+          <article id="ref">
+            <h3 id="ref-title">ref</h3>
+            <pre><code data-language="slope">(ref [list|string] [index: list|number] [[set: value]] [[relative?: bool]]) ; =&gt; value|list|string</code></pre>
+            <div class="proc-desc">
+              <p>
+                Gets or sets an item in a given list|string by its index position. Indexing begins at 0. When the optional <code>set</code> argument is provided the list|string will be returned with the value at the given index replaced by the <code>set</code> value that was given. If a string is being operated on and an empty string is given as the <code>set</code> value the index will be removed. If a list is given along with an <code>index</code>, <code>set</code> value, and <code>relative?</code> is <code>#t</code>, the value will be updated in place without need to store the list again with `set!`. `relative?` does not affect strings.
+              </p>
+              <p>
+                To access sublists a list of indexes can be passed.
+              </p>
+              <p>
+                Negative indexes can be used. The last item in the list/string is index <code>-1</code>.
+              </p>
+
+              <pre class="subexample"><code data-language="slope">(ref [1 2 3 4] 2)       ; =&gt; 3
+(ref [[1 2][3 4]] [1 1]); =&gt; 4
+(ref [1 2 3 4] -2)      ; =&gt; 3
+(ref [1 2 3 4] 2 54)    ; =&gt; [1 3 54 4]
+(ref "Hello" 2)         ; =&gt; "l"
+(ref "Hello" 2 "y")     ; =&gt; "Heylo"
+(ref "Hello" 2 "yyy")   ; =&gt; "Heyyylo"
+(ref "Hello" 2 5)       ; =&gt; "He5lo"
+(ref "Hello" 2 "")      ; =&gt; "Helo"</code></pre>
+            </div>
+          </article>
+
+
+          <article id="regex-find">
+            <h3 id="regex-find-title">regex-find</h3>
+            <pre><code data-language="slope">(regex-find [pattern: string] [string]) ; =&gt; list</code></pre>
+            <p class="proc-desc">
+              Returns list of all matches to the given regex pattern found in the given string. Slope uses <a href="https://github.com/google/re2/wiki/Syntax" target="_blank">golang's regular expression format</a>.
+            </p>
+          </article>
+
+          <article id="regex-match-q">
+            <h3 id="regex-match-q-title">regex-match?</h3>
+            <pre><code data-language="slope">(regex-match? [pattern: string] [string]) ; =&gt; bool</code></pre>
+            <p class="proc-desc">
+              Checks if the regex pattern is found at least once in the given string. Slope uses <a href="https://github.com/google/re2/wiki/Syntax" target="_blank">golang's regular expression format</a>.
+            </p>
+          </article>
+
+          <article id="regex-replace">
+            <h3 id="regex-replace-title">regex-replace</h3>
+            <pre><code data-language="slope">    (regex-replace [pattern: string] [input: string] [replacement: string]) ; =&gt; string</code></pre>
+            <p class="proc-desc">
+              Replaces all instances of the given pattern in the given input string with the replacement string. Slope uses <a href="https://github.com/google/re2/wiki/Syntax" target="_blank">golang's regular expression format</a>.
+            </p>
+          </article>
+
+          <article id="repl-flush">
+            <h3 id="repl-flush-title">repl-flush</h3>
+            <pre><code data-language="slope">(repl-flush) ; =&gt; #t</code></pre>
+            <p class="proc-desc">
+              Forces a write to the repl history file, truncating the file, and writing the contents of the repl sesssion to the file.
+            </p>
+          </article>
+
+          <article id="reverse">
+            <h3 id="reverse-title">reverse</h3>
+            <pre><code data-language="slope">(reverse [list|string]) ; =&gt; list|string</code></pre>
+            <p class="proc-desc">
+              <code>reverse</code> will reverse a list or a string and return the same type of value it was given, but with the contents in the reverse order.
+            </p>
+          </article>
+
+          <article id="rm">
+            <h3 id="rm-title">rm</h3>
+            <pre><code data-language="slope">(rm [path: string] [[rm-all: bool]]) ; =&gt; ()</code></pre>
+            <p class="proc-desc"

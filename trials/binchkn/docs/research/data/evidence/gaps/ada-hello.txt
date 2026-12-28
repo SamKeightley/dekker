@@ -1,0 +1,2715 @@
+URL: https://learn.adacore.com/courses/intro-to-ada/chapters/imperative_language.html
+STATUS: 200
+LEN: 378393
+
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="../../../">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="author" title="About these documents" href="../../../about.html"><link rel="index" title="Index" href="../../../genindex.html"><link rel="search" title="Search" href="../../../search.html"><link rel="next" title="Subprograms" href="subprograms.html"><link rel="prev" title="Introduction" href="introduction.html">
+        <link rel="prefetch" href="../../../_static/logo.svg" as="image">
+
+    <link rel="shortcut icon" href="../../../_static/favicon.ico"><!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+        <title>Imperative language - learn.adacore.com</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=03e43079" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/graphviz.css?v=4ae1632d" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/main.01122eb4dca63348ccd9.css?v=bf16b676" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    <link rel="stylesheet" type="text/css" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/fontawesome.min.css" />
+    <link rel="stylesheet" type="text/css" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/solid.min.css" />
+    <link rel="stylesheet" type="text/css" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/brands.min.css" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #eeffcc;
+  --color-code-foreground: black;
+  --color-brand-primary: #fa5000;
+  --color-brand-content: #fa5000;
+  --color-brand-visited: #9f1b5e;
+  --color-admonition-background: #faf1ec;
+  --color-admonition-title: #fa5000;
+  --color-admonition-title-background: #fadfd2;
+  --color-admonition-title--note: var(--color-admonition-title);
+  --color-admonition-title-background--note: var(--color-admonition-title-background);
+  --color-highlight-on-target: #faede0;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #272822;
+  --color-code-foreground: #f8f8f2;
+  --color-brand-primary: #fa5000;
+  --color-brand-content: #fa5000;
+  --color-brand-visited: #9f1b5e;
+  --color-admonition-background: #261d1a;
+  --color-admonition-title: #fa5000;
+  --color-admonition-title-background: #502000;
+  --color-admonition-title--note: var(--color-admonition-title);
+  --color-admonition-title-background--note: var(--color-admonition-title-background);
+  --color-highlight-on-target: #402525;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #272822;
+  --color-code-foreground: #f8f8f2;
+  --color-brand-primary: #fa5000;
+  --color-brand-content: #fa5000;
+  --color-brand-visited: #9f1b5e;
+  --color-admonition-background: #261d1a;
+  --color-admonition-title: #fa5000;
+  --color-admonition-title-background: #502000;
+  --color-admonition-title--note: var(--color-admonition-title);
+  --color-admonition-title-background--note: var(--color-admonition-title-background);
+  --color-highlight-on-target: #402525;
+  
+      }
+    }
+  }
+</style></head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../../../index.html"><div class="brand">learn.adacore.com</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
+  <div class="sidebar-logo-container">
+    <img class="sidebar-logo" src="../../../_static/logo.svg" alt="Logo"/>
+  </div>
+  
+  
+</a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../about.html">About</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Ada Courses</span></p>
+<ul class="current">
+<li class="toctree-l1 current has-children"><a class="reference internal" href="../index.html">Introduction to Ada</a><input aria-label="Toggle navigation of Introduction to Ada" checked="" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul class="current">
+<li class="toctree-l2"><a class="reference internal" href="introduction.html">Introduction</a></li>
+<li class="toctree-l2 current current-page"><a class="current reference internal" href="#">Imperative Language</a></li>
+<li class="toctree-l2"><a class="reference internal" href="subprograms.html">Subprograms</a></li>
+<li class="toctree-l2"><a class="reference internal" href="modular_programming.html">Modular Programming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="strongly_typed_language.html">Strongly Typed Language</a></li>
+<li class="toctree-l2"><a class="reference internal" href="records.html">Records</a></li>
+<li class="toctree-l2"><a class="reference internal" href="arrays.html">Arrays</a></li>
+<li class="toctree-l2"><a class="reference internal" href="more_about_types.html">More About Types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="access_types.html">Access Types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="more_about_records.html">More About Records</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fixed_point_types.html">Fixed-Point Types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="privacy.html">Privacy</a></li>
+<li class="toctree-l2"><a class="reference internal" href="generics.html">Generics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="exceptions.html">Exceptions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="tasking.html">Tasking</a></li>
+<li class="toctree-l2"><a class="reference internal" href="contracts.html">Design by contracts</a></li>
+<li class="toctree-l2"><a class="reference internal" href="interfacing_with_c.html">Interfacing With C</a></li>
+<li class="toctree-l2"><a class="reference internal" href="object_oriented_programming.html">Object Oriented Programming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="standard_library_containers.html">Standard Library: Containers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="standard_library_dates_times.html">Standard Library: Dates &amp; Times</a></li>
+<li class="toctree-l2"><a class="reference internal" href="standard_library_strings.html">Standard Library: Strings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="standard_library_files_streams.html">Standard Library: Files &amp; Streams</a></li>
+<li class="toctree-l2"><a class="reference internal" href="standard_library_numerics.html">Standard Library: Numerics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="appendices.html">Appendices</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../advanced-ada/index.html">Advanced Journey With Ada</a><input aria-label="Toggle navigation of Advanced Journey With Ada" class="toctree-checkbox" id="toctree-checkbox-2" name="toctree-checkbox-2" role="switch" type="checkbox"/><label for="toctree-checkbox-2"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../advanced-ada/parts/data_types/index.html">Data types</a><input aria-label="Toggle navigation of Data types" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/types.html">Types</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/types_representation.html">Types and Representation</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/shared_variable_control.html">Shared variable control</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/records.html">Records</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/aggregates.html">Aggregates</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/arrays.html">Arrays</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/strings.html">Strings</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/numerics.html">Numerics</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/data_types/numeric_attributes.html">Numeric Attributes</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../advanced-ada/parts/control_flow/index.html">Control Flow</a><input aria-label="Toggle navigation of Control Flow" class="toctree-checkbox" id="toctree-checkbox-4" name="toctree-checkbox-4" role="switch" type="checkbox"/><label for="toctree-checkbox-4"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/control_flow/expressions.html">Expressions</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/control_flow/statements.html">Statements</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/control_flow/subprograms.html">Subprograms</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/control_flow/exceptions.html">Exceptions</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../advanced-ada/parts/modular_prog/index.html">Modular programming</a><input aria-label="Toggle navigation of Modular programming" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/modular_prog/packages.html">Packages</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/modular_prog/subprograms_modularity.html">Subprograms and Modularity</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../advanced-ada/parts/resource_management/index.html">Resource Management</a><input aria-label="Toggle navigation of Resource Management" class="toctree-checkbox" id="toctree-checkbox-6" name="toctree-checkbox-6" role="switch" type="checkbox"/><label for="toctree-checkbox-6"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/resource_management/access_types.html">Access Types</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/resource_management/anonymous_access_types.html">Anonymous Access Types</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/resource_management/limited_types.html">Limited Types</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../advanced-ada/parts/resource_management/controlled_types.html">Controlled Types</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../ada-in-practice/index.html">Ada In Practice</a><input aria-label="Toggle navigation of Ada In Practice" class="toctree-checkbox" id="toctree-checkbox-7" name="toctree-checkbox-7" role="switch" type="checkbox"/><label for="toctree-checkbox-7"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/introduction.html">Introduction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/essential_idioms_for_packages.html">Essential Design Idioms for Packages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/abstract_data_types.html">Abstract Data Types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/abstract_data_machines.html">Abstract Data Machines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/programming_by_extension.html">Programming by Extension</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/constructor_functions_for_abstract_data_types.html">Constructor Functions For Abstract Data Types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/controlling_obj_initialization_creation.html">Controlling Object Initialization and Creation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/type_punning.html">Type Punning</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/inheritance_idioms.html">Expressing Inheritance Idioms</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/component_access_to_rec_objs.html">Providing Component Access to Enclosing Record Objects</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/interrupt_handling.html">Interrupt Handling</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/reducing_object_code_from_generic_package_instantiations.html">Reducing Object Code from Generic Package Instantiations</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/raii.html">Resource Acquisition Is Initialization (RAII)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/streams_api_flexibility.html">Using Streams for API Flexibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/silent_task_termination.html">Dealing with Silent Task Termination</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../ada-in-practice/chapters/idioms_for_protected_objects.html">Idioms for Protected Objects</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/index.html">Ada for the C++ or Java Developer</a><input aria-label="Toggle navigation of Ada for the C++ or Java Developer" class="toctree-checkbox" id="toctree-checkbox-8" name="toctree-checkbox-8" role="switch" type="checkbox"/><label for="toctree-checkbox-8"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/01_Preface.html">Preface</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/02_Basics.html">Basics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/03_Compilation_Unit_Structure.html">Compilation Unit Structure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/04_Statements_Declarations_and_Control_Structures.html">Statements, Declarations, and Control Structures</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/05_Type_System.html">Type System</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/06_Functions_and_Procedures.html">Functions and Procedures</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/07_Packages.html">Packages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/08_Classes_and_Object_Oriented_Programming.html">Classes and Object Oriented Programming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/09_Generics.html">Generics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/10_Exceptions.html">Exceptions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/11_Concurrency.html">Concurrency</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/12_Low_Level_Programming.html">Low Level Programming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/13_Conclusion.html">Conclusion</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_CPP_Java_Developer/chapters/14_References.html">References</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">SPARK Courses</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../intro-to-spark/index.html">Introduction to SPARK</a><input aria-label="Toggle navigation of Introduction to SPARK" class="toctree-checkbox" id="toctree-checkbox-9" name="toctree-checkbox-9" role="switch" type="checkbox"/><label for="toctree-checkbox-9"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-spark/chapters/01_Overview.html">Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-spark/chapters/02_Flow_Analysis.html">Flow Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-spark/chapters/03_Proof_Of_Program_Integrity.html">Proof of Program Integrity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-spark/chapters/04_State_Abstraction.html">State Abstraction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-spark/chapters/05_Proof_Of_Functional_Correctness.html">Proof of Functional Correctness</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/index.html">SPARK Ada for the MISRA C Developer</a><input aria-label="Toggle navigation of SPARK Ada for the MISRA C Developer" class="toctree-checkbox" id="toctree-checkbox-10" name="toctree-checkbox-10" role="switch" type="checkbox"/><label for="toctree-checkbox-10"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/01_preface.html">Preface</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/02_program_consistency.html">Enforcing Basic Program Consistency</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/03_syntactic_guarantees.html">Enforcing Basic Syntactic Guarantees</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/04_strong_typing.html">Enforcing Strong Typing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/05_initialization.html">Initializing Data Before Use</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/06_side_effects.html">Controlling Side Effects</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/07_undefined_behavior.html">Detecting Undefined Behavior</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/08_unreachable_and_dead_code.html">Detecting Unreachable Code and Dead Code</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/09_conclusion.html">Conclusion</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SPARK_for_the_MISRA_C_Developer/chapters/10_references.html">References</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Ada for Embedded Courses</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../intro-to-embedded-sys-prog/index.html">Introduction to Embedded Systems Programming</a><input aria-label="Toggle navigation of Introduction to Embedded Systems Programming" class="toctree-checkbox" id="toctree-checkbox-11" name="toctree-checkbox-11" role="switch" type="checkbox"/><label for="toctree-checkbox-11"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-embedded-sys-prog/chapters/introduction.html">Introduction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-embedded-sys-prog/chapters/low_level_programming.html">Low Level Programming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-embedded-sys-prog/chapters/multi_language_development.html">Multi-Language Development</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-embedded-sys-prog/chapters/interacting_with_devices.html">Interacting with Devices</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-embedded-sys-prog/chapters/general_purpose_code_generators.html">General-Purpose Code Generators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-embedded-sys-prog/chapters/handling_interrupts.html">Handling Interrupts</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro-to-embedded-sys-prog/chapters/conclusion.html">Conclusion</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/index.html">Ada for the Embedded C Developer</a><input aria-label="Toggle navigation of Ada for the Embedded C Developer" class="toctree-checkbox" id="toctree-checkbox-12" name="toctree-checkbox-12" role="switch" type="checkbox"/><label for="toctree-checkbox-12"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/01_Introduction.html">Introduction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/02_Perspective.html">The C Developer's Perspective</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/03_Concurrency.html">Concurrency and Real-Time</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/04_Embedded.html">Writing Ada on Embedded Systems</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/05_SPARK.html">Enhancing Verification with SPARK and Ada</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/06_Translation.html">C to Ada Translation Patterns</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/07_Reusability.html">Handling Variability and Re-usability</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/08_Performance.html">Performance Considerations</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/09_Business.html">Argumentation and Business Perspectives</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/10_Conclusion.html">Conclusion</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Ada_For_The_Embedded_C_Developer/chapters/Appendix_A_OOP.html">Hands-On: Object-Oriented Programming</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Ada/SPARK: General Material</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/index.html">Guidelines for Safe and Secure Ada/SPARK</a><input aria-label="Toggle navigation of Guidelines for Safe and Secure Ada/SPARK" class="toctree-checkbox" id="toctree-checkbox-13" name="toctree-checkbox-13" role="switch" type="checkbox"/><label for="toctree-checkbox-13"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/introduction.html">Introduction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/definitions.html">Definitions</a></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/dynamic_storage_management.html">Dynamic Storage Management</a><input aria-label="Toggle navigation of Dynamic Storage Management" class="toctree-checkbox" id="toctree-checkbox-14" name="toctree-checkbox-14" role="switch" type="checkbox"/><label for="toctree-checkbox-14"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/dynamic_storage_management/dyn01_common_high_integrity_restrictions.html">Common High Integrity Restrictions (DYN01)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/dynamic_storage_management/dyn02_traditional_static_allocation_policy.html">Traditional Static Allocation Policy (DYN02)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/dynamic_storage_management/dyn03_access_types_without_allocators_policy.html">Access Types Without Allocators Policy (DYN03)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/dynamic_storage_management/dyn04_minimal_dynamic_allocation_policy.html">Minimal Dynamic Allocation Policy (DYN04)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/dynamic_storage_management/dyn05_user-defined_storage_pools_policy.html">User-Defined Storage Pools Policy (DYN05)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/dynamic_storage_management/dyn06_statically_determine_maximum_stack_requirements.html">Statically Determine Maximum Stack Requirements (DYN06)</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/safe_reclamation.html">Safe Reclamation</a><input aria-label="Toggle navigation of Safe Reclamation" class="toctree-checkbox" id="toctree-checkbox-15" name="toctree-checkbox-15" role="switch" type="checkbox"/><label for="toctree-checkbox-15"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/safe_reclamation/rcl01_no_multiple_reclamations.html">No Multiple Reclamations (RCL01)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/safe_reclamation/rcl02_only_reclaim_allocated_storage.html">Only Reclaim Allocated Storage (RCL02)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/safe_reclamation/rcl03_only_reclaim_to_the_same_pool.html">Only Reclaim To The Same Pool (RCL03)</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/concurrency.html">Concurrency</a><input aria-label="Toggle navigation of Concurrency" class="toctree-checkbox" id="toctree-checkbox-16" name="toctree-checkbox-16" role="switch" type="checkbox"/><label for="toctree-checkbox-16"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/concurrency/con01_use_the_ravenscar_profile.html">Use the Ravenscar Profile (CON01)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/concurrency/con02_use_the_jorvik_profile.html">Use the Jorvik Profile (CON02)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/concurrency/con03_avoid_shared_variables_for_inter-task_communication.html">Avoid Shared Variables for Inter-task Communication (CON03)</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice.html">Robust Programming Practice</a><input aria-label="Toggle navigation of Robust Programming Practice" class="toctree-checkbox" id="toctree-checkbox-17" name="toctree-checkbox-17" role="switch" type="checkbox"/><label for="toctree-checkbox-17"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp01_no_use_of_others_in_case_constructs.html">No Use of "others" in Case Constructs (RPP01)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp02_no_enumeration_ranges_in_case_constructs.html">No Enumeration Ranges in Case Constructs (RPP02)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp03_limited_use_of_others_in_aggregates.html">Limited Use of "others" In Aggregates (RPP03)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp04_no_unassigned_mode-out_procedure_parameters.html">No Unassigned Mode-Out Procedure Parameters (RPP04)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp05_no_use_of_others_in_exception_handlers.html">No Use of "others" in Exception Handlers (RPP05)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp06_avoid_function_side-effects.html">Avoid Function Side-Effects (RPP06)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp07_functions_only_have_mode_in.html">Functions Only Have Mode "in" (RPP07)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp08_limit_parameter_aliasing.html">Limit Parameter Aliasing  (RPP08)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp09_use_precondition_and_postcondition_contracts.html">Use Precondition and Postcondition Contracts (RPP09)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp10_do_not_re-verify_preconditions_in_subprogram_bodies.html">Do Not Re-Verify Preconditions In Subprogram Bodies (RPP10)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp11_always_use_the_result_of_function_calls.html">Always Use the Result of Function Calls (RPP11)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp12_no_recursion.html">No Recursion (RPP12)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp13_no_reuse_of_standard_typemarks.html">No Reuse of Standard Typemarks (RPP13)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/robust_programming_practice/rpp14_use_symbolic_constants_for_literal_values.html">Use Symbolic Constants For Literal Values (RPP14)</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/exception_usage.html">Exception Usage</a><input aria-label="Toggle navigation of Exception Usage" class="toctree-checkbox" id="toctree-checkbox-18" name="toctree-checkbox-18" role="switch" type="checkbox"/><label for="toctree-checkbox-18"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/exception_usage/exu01_dont_raise_language-defined_exceptions.html">Do Not Raise Language-Defined Exceptions (EXU01)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/exception_usage/exu02_no_unhandled_application-defined_exceptions.html">No Unhandled Application-Defined Exceptions (EXU02)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/exception_usage/exu03_no_exception_propagation_beyond_name_visibility.html">No Exception Propagation Beyond Name Visibility (EXU03)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/exception_usage/exu04_prove_absence_of_run-time_exceptions.html">Prove Absence of Run-time Exceptions (EXU04)</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/object_oriented_programming.html">Object-Oriented Programming</a><input aria-label="Toggle navigation of Object-Oriented Programming" class="toctree-checkbox" id="toctree-checkbox-19" name="toctree-checkbox-19" role="switch" type="checkbox"/><label for="toctree-checkbox-19"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/object_oriented_programming/oop01_no_class-wide_constructs_policy.html">No Class-wide Constructs Policy (OOP01)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/object_oriented_programming/oop02_static_dispatching_only_policy.html">Static Dispatching Only Policy (OOP02)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/object_oriented_programming/oop03_limit_inheritance_hierarchy_depth.html">Limit Inheritance Hierarchy Depth (OOP03)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/object_oriented_programming/oop04_limit_statically-dispatched_calls_to_primitive_operations.html">Limit Statically-Dispatched Calls To Primitive Operations (OOP04)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/object_oriented_programming/oop05_use_explicit_overriding_annotations.html">Use Explicit Overriding Annotations (OOP05)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/object_oriented_programming/oop06_use_class-wide_pre-post_contracts.html">Use Class-wide Pre/Post Contracts (OOP06)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/object_oriented_programming/oop07_ensure_local_type_consistency.html">Ensure Local Type Consistency (OOP07)</a></li>
+</ul>
+</li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/software_engineering.html">Software Engineering</a><input aria-label="Toggle navigation of Software Engineering" class="toctree-checkbox" id="toctree-checkbox-20" name="toctree-checkbox-20" role="switch" type="checkbox"/><label for="toctree-checkbox-20"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/software_engineering/swe01_use_spark_extensively.html">Use SPARK Extensively (SWE01)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/software_engineering/swe02_enable_optional_warnings_and_treat_as_errors.html">Enable Optional Warnings and Treat As Errors (SWE02)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/software_engineering/swe03_use_a_static_analysis_tool_extensively.html">Use A Static Analysis Tool Extensively (SWE03)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/guidelines/software_engineering/swe04_hide_implementation_artifacts.html">Hide Implementation Artifacts (SWE04)</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../../Guidelines_for_Safe_and_Secure_Ada_SPARK/chapters/references.html">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../whats-new-in-ada-2022/index.html">What's New in Ada 2022</a><input aria-label="Toggle navigation of What's New in Ada 2022" class="toctree-checkbox" id="toctree-checkbox-21" name="toctree-checkbox-21" role="switch" type="checkbox"/><label for="toctree-checkbox-21"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/introduction.html">Introduction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/image_attribute.html"><code class="code highlight ada docutils literal highlight-ada"><span class="p">'</span><span class="na">Image</span></code> attribute for any type</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/image_redefine.html">Redefining the <code class="code highlight ada docutils literal highlight-ada"><span class="p">'</span><span class="na">Image</span></code> attribute</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/user_defined_literals.html">User-Defined Literals</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/array_aggregates.html">Advanced Array Aggregates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/container_aggregates.html">Container Aggregates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/delta_aggregates.html">Delta Aggregates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/assignment_target.html">Target Name Symbol (@)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/enum_val.html">Enumeration representation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/big_numbers.html">Big Numbers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../whats-new-in-ada-2022/chapters/importing_variadic_functions.html">Interfacing C variadic functions</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../GNAT_Toolchain_Intro/index.html">Introduction to the GNAT Toolchain</a><input aria-label="Toggle navigation of Introduction to the GNAT Toolchain" class="toctree-checkbox" id="toctree-checkbox-22" name="toctree-checkbox-22" role="switch" type="checkbox"/><label for="toctree-checkbox-22"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GNAT_Toolchain_Intro/chapters/gnat_toolchain_basics.html">GNAT Toolchain Basics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GNAT_Toolchain_Intro/chapters/gprbuild.html">GPRbuild</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GNAT_Toolchain_Intro/chapters/gnat_studio.html">GNAT Studio</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GNAT_Toolchain_Intro/chapters/gnat_tools.html">GNAT Tools</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Labs</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../labs/intro-to-ada/index.html">Introduction to Ada: Laboratories</a><input aria-label="Toggle navigation of Introduction to Ada: Laboratories" class="toctree-checkbox" id="toctree-checkbox-23" name="toctree-checkbox-23" role="switch" type="checkbox"/><label for="toctree-checkbox-23"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/imperative_language.html">Imperative Language</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/subprograms.html">Subprograms</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/modular_programming.html">Modular Programming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/strongly_typed_language.html">Strongly Typed Language</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/records.html">Records</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/arrays.html">Arrays</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/more_about_types.html">More About Types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/privacy.html">Privacy</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/generics.html">Generics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/exceptions.html">Exceptions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/tasking.html">Tasking</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/contracts.html">Design by contracts</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/object_oriented_programming.html">Object Oriented Programming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/standard_library_containers.html">Standard Library: Containers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/standard_library_dates_times.html">Standard Library: Dates &amp; Times</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/standard_library_strings.html">Standard Library: Strings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/standard_library_numerics.html">Standard Library: Numerics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/intro-to-ada/chapters/solutions.html">Solutions</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../labs/bug-free-coding/index.html">Bug Free Coding</a><input aria-label="Toggle navigation of Bug Free Coding" class="toctree-checkbox" id="toctree-checkbox-24" name="toctree-checkbox-24" role="switch" type="checkbox"/><label for="toctree-checkbox-24"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../labs/bug-free-coding/chapters/stack.html">Let's Build a Stack</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">AdaCore Technologies Booklets</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../booklets/adacore-technologies-for-airborne-software/index.html">AdaCore Technologies For Airborne Software</a><input aria-label="Toggle navigation of AdaCore Technologies For Airborne Software" class="toctree-checkbox" id="toctree-checkbox-25" name="toctree-checkbox-25" role="switch" type="checkbox"/><label for="toctree-checkbox-25"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-airborne-software/chapters/introduction.html">1. Introduction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-airborne-software/chapters/standards.html">2. The DO-178C/ED-12C Standards Suite</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-airborne-software/chapters/tools.html">3. AdaCore Tools and Technologies Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-airborne-software/chapters/analysis.html">4. Compliance with DO-178C / ED-12C Guidance: Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-airborne-software/chapters/summary.html">5. Summary of contributions to DO-178C/ED-12C objectives</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../booklets/adacore-technologies-for-railway-software/index.html">AdaCore Technologies For Railway Software</a><input aria-label="Toggle navigation of AdaCore Technologies For Railway Software" class="toctree-checkbox" id="toctree-checkbox-26" name="toctree-checkbox-26" role="switch" type="checkbox"/><label for="toctree-checkbox-26"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-railway-software/chapters/introduction.html">1. Introduction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-railway-software/chapters/cenelec.html">2. CENELEC EN 50128</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-railway-software/chapters/tools.html">3. Tools and Technologies Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-railway-software/chapters/contribution.html">4. AdaCore Contributions to The Software Quality Assurance Plan</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-railway-software/chapters/technology.html">5. Technology Usage Guide</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-railway-software/chapters/annex.html">6. Technology Annex</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../booklets/adacore-technologies-for-space-systems-software/index.html">AdaCore Technologies For Space Systems Software</a><input aria-label="Toggle navigation of AdaCore Technologies For Space Systems Software" class="toctree-checkbox" id="toctree-checkbox-27" name="toctree-checkbox-27" role="switch" type="checkbox"/><label for="toctree-checkbox-27"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-space-systems-software/chapters/introduction.html">1. Introduction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-space-systems-software/chapters/programming.html">2. Programming Languages for Space Software</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-space-systems-software/chapters/tools.html">3. Tools for Space Software Development</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-space-systems-software/chapters/compliance-e40c.html">4. Compliance with ECSS-E-ST-40C</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-space-systems-software/chapters/compliance-q80c.html">5. Compliance with ECSS-Q-ST-80C</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../booklets/adacore-technologies-for-space-systems-software/chapters/abbreviations.html">6. Abbreviations</a></li>
+</ul>
+</li>
+</ul>
+
+</div>
+</div>
+
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="view-this-page">
+  <a class="muted-link" href="https://github.com/AdaCore/learn/blob/main/content/courses/intro-to-ada/chapters/imperative_language.rst?plain=true" title="View this page">
+    <svg><use href="#svg-eye"></use></svg>
+    <span class="visually-hidden">View this page</span>
+  </a>
+</div><div class="edit-this-page">
+  <a class="muted-link" href="https://github.com/AdaCore/learn/edit/main/content/courses/intro-to-ada/chapters/imperative_language.rst" rel="edit" title="Edit this page">
+    <svg><use href="#svg-pencil"></use></svg>
+    <span class="visually-hidden">Edit this page</span>
+  </a>
+</div><div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <section id="imperative-language">
+<h1>Imperative language<a class="headerlink" href="#imperative-language" title="Link to this heading">¶</a></h1>
+<p>Ada is a multi-paradigm language with support for object orientation
+and some elements of functional programming, but its core is a simple, coherent
+procedural/imperative language akin to C or Pascal.</p>
+<div class="admonition-in-other-languages admonition">
+<p class="admonition-title">In other languages</p>
+<p>One important distinction between Ada and a language like C is that
+statements and expressions are very clearly distinguished.  In Ada, if you
+try to use an expression where a statement is required then your program
+will fail to compile.  This rule supports a useful stylistic principle:
+expressions are intended to deliver values, not to have side effects. It
+can also prevent some programming errors, such as mistakenly using the
+equality operator <code class="code highlight ada docutils literal highlight-ada"><span class="o">=</span></code> instead of the assignment operation <code class="code highlight ada docutils literal highlight-ada"><span class="p">:=</span></code> in
+an assignment statement.</p>
+</div>
+<section id="hello-world">
+<h2>Hello world<a class="headerlink" href="#hello-world" title="Link to this heading">¶</a></h2>
+<p>Here's a very simple imperative Ada program:</p>
+
+<div class="notranslate" translate="no">
+<pre class="widget" id="1430" data-url="wss://backend.learn.adacore.com" data-name="Courses.Intro_To_Ada.Imperative_Language.Greet" data-lab="False" data-switches='{"Builder": [], "Compiler": ["-gnata"]}' data-main="">
+    
+    
+    
+        <div class="file" data-basename="greet.adb">with Ada.Text_IO;
+
+procedure Greet is
+begin
+   --  Print &#34;Hello, World!&#34; to the screen
+   Ada.Text_IO.Put_Line (&#34;Hello, World!&#34;);
+end Greet;</div>
+    
+    <div id="1430.settings-bar" class="settings-bar">
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Settings
+            </button>
+            <div class="dropdown-content">
+                <div class="settings-bar-entries">
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1430.settings-bar.tab-setting" type="checkbox" class="checkbox tab-setting">
+                            Use tabbed editor view
+                        </label>
+                    </div>
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1430.settings-bar.theme-setting" type="checkbox" class="checkbox theme-setting">
+                            Use the dark theme
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Switches
+            </button>
+            <div id="1430.settings-bar.compiler-switches" class="dropdown-content compiler-switches">
+                <div class="compiler-switches-entries">
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-g" type="checkbox" name="-g" class="checkbox compiler-switch">-g
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-g" type="button" title="Optimize for debug">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-O0" type="checkbox" name="-O0" class="checkbox compiler-switch">-O0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-O0" type="button" title="No optimizations">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnata" type="checkbox" name="-gnata" class="checkbox compiler-switch">-gnata
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnata" type="button" title="Assertions enabled">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnatW8" type="checkbox" name="-gnatW8" class="checkbox compiler-switch">-gnatW8
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnatW8" type="button" title="UTF-8 encoding of source-code files">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnatwa" type="checkbox" name="-gnatwa" class="checkbox compiler-switch">-gnatwa
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnatwa" type="button" title="Activate most optional warnings">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnatyg0-s" type="checkbox" name="-gnatyg0-s" class="checkbox compiler-switch">-gnatyg0-s
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnatyg0-s" type="button" title="Check default code style">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnatyM50" type="checkbox" name="-gnatyM50" class="checkbox compiler-switch">-gnatyM50
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnatyM50" type="button" title="Check maximum line length of 50 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnatyM80" type="checkbox" name="-gnatyM80" class="checkbox compiler-switch">-gnatyM80
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnatyM80" type="button" title="Check maximum line length of 80 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnato" type="checkbox" name="-gnato" class="checkbox compiler-switch">-gnato
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnato" type="button" title="Enable numeric overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnato0" type="checkbox" name="-gnato0" class="checkbox compiler-switch">-gnato0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnato0" type="button" title="Suppresses overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnato11" type="checkbox" name="-gnato11" class="checkbox compiler-switch">-gnato11
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnato11" type="button" title="Handling of intermediate overflow: strict mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnato21" type="checkbox" name="-gnato21" class="checkbox compiler-switch">-gnato21
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnato21" type="button" title="Handling of intermediate overflow: strict mode; minimized mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnato22" type="checkbox" name="-gnato22" class="checkbox compiler-switch">-gnato22
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnato22" type="button" title="Handling of intermediate overflow: minimized mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnato23" type="checkbox" name="-gnato23" class="checkbox compiler-switch">-gnato23
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnato23" type="button" title="Handling of intermediate overflow: minimized mode; eliminated mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnateE" type="checkbox" name="-gnateE" class="checkbox compiler-switch">-gnateE
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnateE" type="button" title="Generate extra information in exception messages">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnat2022" type="checkbox" name="-gnat2022" class="checkbox compiler-switch">-gnat2022
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnat2022" type="button" title="Use Ada 2022 standard (if not selected, use Ada 2012)">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1430.settings-bar.compiler-switches.-gnatX" type="checkbox" name="-gnatX" class="checkbox compiler-switch">-gnatX
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1430.settings-bar.compiler-switches-help.-gnatX" type="button" title="Enable GNAT implementation extensions and latest Ada version">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                  </div>
+                  <label class="compiler-switch-help-info disabled">
+                  </label>
+            </div>
+        </div>
+
+        <button id="1430.settings-bar.reset-btn" type="button" class="settingsbar-item reset-btn" title="Reset editor to default state">
+            <span class="fa-solid fa-rotate-left"></span>
+            Reset
+        </button>
+        <button id="1430.settings-bar.download-btn" type="button" class="settingsbar-item download-btn" title="Download source files">
+            <span class="fa-solid fa-download"></span>
+            Download
+        </button>
+    </div>
+    <div id="1430.editors">
+        <div id="1430.editors.editor" class="editor-container"></div>
+        <div id="1430.editors.non-tabbed-editor" class="non-tabbed-editor-container" hidden>
+            
+                <div id="1430.editors.non-tabbed-editor.greet.adb" class="non-tabbed-links"></div>
+            
+        </div>
+    </div>
+    <div id="1430.tab" class="tab">
+        
+            <button id="1430.tab.greet.adb" class="tab-links">greet.adb</button>
+        
+    </div>
+    <div class="row output-row">
+        <div id="1430.button-group" class="col-md-3 button-group">
+            
+                <button type="button" class="btn btn-primary" data-mode="run" title="Run code in editor">Run</button>
+            
+        </div>
+        <div class="col-md-9 output-group">
+            <div id="1430.code_block_info" class="code_block_info">
+                
+            </div>
+            <div id="1430.output-area" class="output-area"></div>
+            
+        </div>
+    </div>
+</pre>
+</div>
+
+<p>which we'll assume is in the source file <code class="file docutils literal notranslate"><span class="pre">greet.adb</span></code>.</p>
+<p>If you compile that source with the GNAT compiler and run the executable,
+you will get an unsurprising result.</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>$<span class="w"> </span>gprbuild<span class="w"> </span>greet.adb
+using<span class="w"> </span>project<span class="w"> </span>file<span class="w"> </span><span class="o">[</span>...<span class="o">]</span>_default.gpr
+Compile
+<span class="w">   </span><span class="o">[</span>Ada<span class="o">]</span><span class="w">          </span>greet.adb
+Bind
+<span class="w">   </span><span class="o">[</span>gprbind<span class="o">]</span><span class="w">      </span>greet.bexch
+<span class="w">   </span><span class="o">[</span>Ada<span class="o">]</span><span class="w">          </span>greet.ali
+Link
+<span class="w">   </span><span class="o">[</span>link<span class="o">]</span><span class="w">         </span>greet.adb
+
+<span class="w"> </span>$<span class="w"> </span>./greet
+Hello,<span class="w"> </span>World!
+<span class="w"> </span>$
+</pre></div>
+</div>
+<p>There are several noteworthy things in the above program:</p>
+<ul class="simple">
+<li><p>A subprogram in Ada can be either a procedure or a function. A
+procedure, as illustrated above, does not return a value when called.</p></li>
+<li><p><code class="code highlight ada docutils literal highlight-ada"><span class="kn">with</span></code> is used to reference external modules that are needed in
+the procedure. This is similar to <code class="docutils literal notranslate"><span class="pre">import</span></code> in various languages or
+roughly similar to <code class="code highlight c docutils literal highlight-c"><span class="cp">#include</span></code> in C and C++.
+We'll see later how they work in detail. Here, we are requesting a
+standard library module, the <code class="code highlight ada docutils literal highlight-ada"><span class="n">Ada</span><span class="p">.</span><span class="n">Text_IO</span></code> package,
+which contains a procedure to print text on the screen: <code class="code highlight ada docutils literal highlight-ada"><span class="n">Put_Line</span></code>.</p></li>
+<li><p><code class="code highlight ada docutils literal highlight-ada"><span class="n">Greet</span></code> is a procedure, and the main entry point for our first
+program. Unlike in C or C++, it can be named anything you prefer. The
+builder will determine the entry point. In our simple example,
+<strong class="program">gprbuild</strong>, GNAT's builder, will use the file you passed as
+parameter.</p></li>
+<li><p><code class="code highlight ada docutils literal highlight-ada"><span class="n">Put_Line</span></code> is a procedure, just like <code class="code highlight ada docutils literal highlight-ada"><span class="n">Greet</span></code>, except it is
+declared in the <code class="code highlight ada docutils literal highlight-ada"><span class="n">Ada</span><span class="p">.</span><span class="n">Text_IO</span></code> module. It is the Ada equivalent
+of C's <code class="code highlight c docutils literal highlight-c"><span class="n">printf</span></code>.</p></li>
+<li><p>Comments start with <code class="code highlight ada docutils literal highlight-ada"><span class="c1">--</span></code> and go to the end of the line. There is
+no multi-line comment syntax, that is, it is not possible to start a
+comment in one line and continue it in the next line. The only way to
+create multiple lines of comments in Ada is by using <code class="code highlight ada docutils literal highlight-ada"><span class="c1">--</span></code> on each
+line. For example:</p></li>
+</ul>
+<div class="highlight-ada notranslate"><div class="highlight"><pre><span></span><span class="c1">--  We start a comment in this line...</span>
+<span class="c1">--  and we continue on the second line...</span>
+</pre></div>
+</div>
+<div class="admonition-in-other-languages admonition">
+<p class="admonition-title">In other languages</p>
+<p>Procedures are similar to functions in C or C++ that return <code class="code highlight c docutils literal highlight-c"><span class="kt">void</span></code>.
+We'll see later how to declare functions in Ada.</p>
+</div>
+<p>Here is a minor variant of the &quot;Hello, World&quot; example:</p>
+
+<div class="notranslate" translate="no">
+<pre class="widget" id="1431" data-url="wss://backend.learn.adacore.com" data-name="Courses.Intro_To_Ada.Imperative_Language.Greet_2" data-lab="False" data-switches='{"Builder": [], "Compiler": ["-gnata"]}' data-main="">
+    
+    
+    
+        <div class="file" data-basename="greet.adb">with Ada.Text_IO; use Ada.Text_IO;
+
+procedure Greet is
+begin
+   --  Print &#34;Hello, World!&#34; to the screen
+   Put_Line (&#34;Hello, World!&#34;);
+end Greet;</div>
+    
+    <div id="1431.settings-bar" class="settings-bar">
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Settings
+            </button>
+            <div class="dropdown-content">
+                <div class="settings-bar-entries">
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1431.settings-bar.tab-setting" type="checkbox" class="checkbox tab-setting">
+                            Use tabbed editor view
+                        </label>
+                    </div>
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1431.settings-bar.theme-setting" type="checkbox" class="checkbox theme-setting">
+                            Use the dark theme
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Switches
+            </button>
+            <div id="1431.settings-bar.compiler-switches" class="dropdown-content compiler-switches">
+                <div class="compiler-switches-entries">
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-g" type="checkbox" name="-g" class="checkbox compiler-switch">-g
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-g" type="button" title="Optimize for debug">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-O0" type="checkbox" name="-O0" class="checkbox compiler-switch">-O0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-O0" type="button" title="No optimizations">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnata" type="checkbox" name="-gnata" class="checkbox compiler-switch">-gnata
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnata" type="button" title="Assertions enabled">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnatW8" type="checkbox" name="-gnatW8" class="checkbox compiler-switch">-gnatW8
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnatW8" type="button" title="UTF-8 encoding of source-code files">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnatwa" type="checkbox" name="-gnatwa" class="checkbox compiler-switch">-gnatwa
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnatwa" type="button" title="Activate most optional warnings">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnatyg0-s" type="checkbox" name="-gnatyg0-s" class="checkbox compiler-switch">-gnatyg0-s
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnatyg0-s" type="button" title="Check default code style">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnatyM50" type="checkbox" name="-gnatyM50" class="checkbox compiler-switch">-gnatyM50
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnatyM50" type="button" title="Check maximum line length of 50 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnatyM80" type="checkbox" name="-gnatyM80" class="checkbox compiler-switch">-gnatyM80
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnatyM80" type="button" title="Check maximum line length of 80 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnato" type="checkbox" name="-gnato" class="checkbox compiler-switch">-gnato
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnato" type="button" title="Enable numeric overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnato0" type="checkbox" name="-gnato0" class="checkbox compiler-switch">-gnato0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnato0" type="button" title="Suppresses overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnato11" type="checkbox" name="-gnato11" class="checkbox compiler-switch">-gnato11
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnato11" type="button" title="Handling of intermediate overflow: strict mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnato21" type="checkbox" name="-gnato21" class="checkbox compiler-switch">-gnato21
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnato21" type="button" title="Handling of intermediate overflow: strict mode; minimized mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnato22" type="checkbox" name="-gnato22" class="checkbox compiler-switch">-gnato22
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnato22" type="button" title="Handling of intermediate overflow: minimized mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnato23" type="checkbox" name="-gnato23" class="checkbox compiler-switch">-gnato23
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnato23" type="button" title="Handling of intermediate overflow: minimized mode; eliminated mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnateE" type="checkbox" name="-gnateE" class="checkbox compiler-switch">-gnateE
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnateE" type="button" title="Generate extra information in exception messages">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnat2022" type="checkbox" name="-gnat2022" class="checkbox compiler-switch">-gnat2022
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnat2022" type="button" title="Use Ada 2022 standard (if not selected, use Ada 2012)">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1431.settings-bar.compiler-switches.-gnatX" type="checkbox" name="-gnatX" class="checkbox compiler-switch">-gnatX
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1431.settings-bar.compiler-switches-help.-gnatX" type="button" title="Enable GNAT implementation extensions and latest Ada version">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                  </div>
+                  <label class="compiler-switch-help-info disabled">
+                  </label>
+            </div>
+        </div>
+
+        <button id="1431.settings-bar.reset-btn" type="button" class="settingsbar-item reset-btn" title="Reset editor to default state">
+            <span class="fa-solid fa-rotate-left"></span>
+            Reset
+        </button>
+        <button id="1431.settings-bar.download-btn" type="button" class="settingsbar-item download-btn" title="Download source files">
+            <span class="fa-solid fa-download"></span>
+            Download
+        </button>
+    </div>
+    <div id="1431.editors">
+        <div id="1431.editors.editor" class="editor-container"></div>
+        <div id="1431.editors.non-tabbed-editor" class="non-tabbed-editor-container" hidden>
+            
+                <div id="1431.editors.non-tabbed-editor.greet.adb" class="non-tabbed-links"></div>
+            
+        </div>
+    </div>
+    <div id="1431.tab" class="tab">
+        
+            <button id="1431.tab.greet.adb" class="tab-links">greet.adb</button>
+        
+    </div>
+    <div class="row output-row">
+        <div id="1431.button-group" class="col-md-3 button-group">
+            
+                <button type="button" class="btn btn-primary" data-mode="run" title="Run code in editor">Run</button>
+            
+        </div>
+        <div class="col-md-9 output-group">
+            <div id="1431.code_block_info" class="code_block_info">
+                
+            </div>
+            <div id="1431.output-area" class="output-area"></div>
+            
+        </div>
+    </div>
+</pre>
+</div>
+
+<p>This version utilizes an Ada feature known as a <code class="code highlight ada docutils literal highlight-ada"><span class="kn">use</span></code> clause, which has
+the form <code class="code highlight ada docutils literal highlight-ada"><span class="kn">use</span></code> <em>package-name</em>. As illustrated by the call on
+<code class="code highlight ada docutils literal highlight-ada"><span class="n">Put_Line</span></code>, the effect is that entities from the named package can be
+referenced directly, without the <em>package-name.</em> prefix.</p>
+</section>
+<section id="imperative-language-if-then-else">
+<span id="intro-ada-if-statement"></span><h2>Imperative language - If/Then/Else<a class="headerlink" href="#imperative-language-if-then-else" title="Link to this heading">¶</a></h2>
+<p>This section describes Ada's <code class="code highlight ada docutils literal highlight-ada"><span class="kr">if</span></code> statement and introduces several other
+fundamental language facilities including integer I/O, data declarations,
+and subprogram parameter modes.</p>
+<p>Ada's <code class="code highlight ada docutils literal highlight-ada"><span class="kr">if</span></code> statement is pretty unsurprising in form and function:</p>
+
+<div class="notranslate" translate="no">
+<pre class="widget" id="1432" data-url="wss://backend.learn.adacore.com" data-name="Courses.Intro_To_Ada.Imperative_Language.Check_Positive" data-lab="False" data-switches='{"Builder": [], "Compiler": ["-gnata"]}' data-main="">
+    
+    
+    
+        <div class="file" data-basename="check_positive.adb">with Ada.Text_IO;         use Ada.Text_IO;
+with Ada.Integer_Text_IO; use Ada.Integer_Text_IO;
+
+procedure Check_Positive is
+   N : Integer;
+begin
+   --  Put a String
+   Put (&#34;Enter an integer value: &#34;);
+
+   --  Read in an integer value
+   Get (N);
+
+   if N &gt; 0 then
+      --  Put an Integer
+      Put (N);
+      Put_Line (&#34; is a positive number&#34;);
+   end if;
+end Check_Positive;</div>
+    
+    <div id="1432.settings-bar" class="settings-bar">
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Settings
+            </button>
+            <div class="dropdown-content">
+                <div class="settings-bar-entries">
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1432.settings-bar.tab-setting" type="checkbox" class="checkbox tab-setting">
+                            Use tabbed editor view
+                        </label>
+                    </div>
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1432.settings-bar.theme-setting" type="checkbox" class="checkbox theme-setting">
+                            Use the dark theme
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Switches
+            </button>
+            <div id="1432.settings-bar.compiler-switches" class="dropdown-content compiler-switches">
+                <div class="compiler-switches-entries">
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-g" type="checkbox" name="-g" class="checkbox compiler-switch">-g
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-g" type="button" title="Optimize for debug">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-O0" type="checkbox" name="-O0" class="checkbox compiler-switch">-O0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-O0" type="button" title="No optimizations">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnata" type="checkbox" name="-gnata" class="checkbox compiler-switch">-gnata
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnata" type="button" title="Assertions enabled">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnatW8" type="checkbox" name="-gnatW8" class="checkbox compiler-switch">-gnatW8
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnatW8" type="button" title="UTF-8 encoding of source-code files">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnatwa" type="checkbox" name="-gnatwa" class="checkbox compiler-switch">-gnatwa
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnatwa" type="button" title="Activate most optional warnings">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnatyg0-s" type="checkbox" name="-gnatyg0-s" class="checkbox compiler-switch">-gnatyg0-s
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnatyg0-s" type="button" title="Check default code style">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnatyM50" type="checkbox" name="-gnatyM50" class="checkbox compiler-switch">-gnatyM50
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnatyM50" type="button" title="Check maximum line length of 50 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnatyM80" type="checkbox" name="-gnatyM80" class="checkbox compiler-switch">-gnatyM80
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnatyM80" type="button" title="Check maximum line length of 80 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnato" type="checkbox" name="-gnato" class="checkbox compiler-switch">-gnato
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnato" type="button" title="Enable numeric overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnato0" type="checkbox" name="-gnato0" class="checkbox compiler-switch">-gnato0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnato0" type="button" title="Suppresses overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnato11" type="checkbox" name="-gnato11" class="checkbox compiler-switch">-gnato11
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnato11" type="button" title="Handling of intermediate overflow: strict mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnato21" type="checkbox" name="-gnato21" class="checkbox compiler-switch">-gnato21
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnato21" type="button" title="Handling of intermediate overflow: strict mode; minimized mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnato22" type="checkbox" name="-gnato22" class="checkbox compiler-switch">-gnato22
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnato22" type="button" title="Handling of intermediate overflow: minimized mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnato23" type="checkbox" name="-gnato23" class="checkbox compiler-switch">-gnato23
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnato23" type="button" title="Handling of intermediate overflow: minimized mode; eliminated mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnateE" type="checkbox" name="-gnateE" class="checkbox compiler-switch">-gnateE
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnateE" type="button" title="Generate extra information in exception messages">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnat2022" type="checkbox" name="-gnat2022" class="checkbox compiler-switch">-gnat2022
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnat2022" type="button" title="Use Ada 2022 standard (if not selected, use Ada 2012)">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1432.settings-bar.compiler-switches.-gnatX" type="checkbox" name="-gnatX" class="checkbox compiler-switch">-gnatX
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1432.settings-bar.compiler-switches-help.-gnatX" type="button" title="Enable GNAT implementation extensions and latest Ada version">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                  </div>
+                  <label class="compiler-switch-help-info disabled">
+                  </label>
+            </div>
+        </div>
+
+        <button id="1432.settings-bar.reset-btn" type="button" class="settingsbar-item reset-btn" title="Reset editor to default state">
+            <span class="fa-solid fa-rotate-left"></span>
+            Reset
+        </button>
+        <button id="1432.settings-bar.download-btn" type="button" class="settingsbar-item download-btn" title="Download source files">
+            <span class="fa-solid fa-download"></span>
+            Download
+        </button>
+    </div>
+    <div id="1432.editors">
+        <div id="1432.editors.editor" class="editor-container"></div>
+        <div id="1432.editors.non-tabbed-editor" class="non-tabbed-editor-container" hidden>
+            
+                <div id="1432.editors.non-tabbed-editor.check_positive.adb" class="non-tabbed-links"></div>
+            
+        </div>
+    </div>
+    <div id="1432.tab" class="tab">
+        
+            <button id="1432.tab.check_positive.adb" class="tab-links">check_positive.adb</button>
+        
+    </div>
+    <div class="row output-row">
+        <div id="1432.button-group" class="col-md-3 button-group">
+            
+                <button type="button" class="btn btn-primary" data-mode="compile" title="Compile code to check syntax">Compile</button>
+            
+        </div>
+        <div class="col-md-9 output-group">
+            <div id="1432.code_block_info" class="code_block_info">
+                
+            </div>
+            <div id="1432.output-area" class="output-area"></div>
+            
+        </div>
+    </div>
+</pre>
+</div>
+
+<p>The <code class="code highlight ada docutils literal highlight-ada"><span class="kr">if</span></code> statement minimally consists of the reserved word <code class="code highlight ada docutils literal highlight-ada"><span class="kr">if</span></code>, a
+condition (which must be a Boolean value), the reserved word <code class="code highlight ada docutils literal highlight-ada"><span class="kr">then</span></code> and a
+non-empty sequence of statements (the <code class="code highlight ada docutils literal highlight-ada"><span class="kr">then</span></code> part) which is executed if the
+condition evaluates to True, and a terminating <code class="code highlight ada docutils literal highlight-ada"><span class="kr">end</span> <span class="kr">if</span></code>.</p>
+<p>This example declares an integer variable N, prompts the user for an integer,
+checks if the value is positive and, if so, displays the integer's value
+followed by the string &quot; is a positive number&quot;. If the value is not positive,
+the procedure does not display any output.</p>
+<p>The type Integer is a predefined signed type, and its range depends on the
+computer architecture. On typical current processors Integer is 32-bit signed.</p>
+<p>The example illustrates some of the basic functionality for integer input-output.
+The relevant subprograms are in the predefined package
+<code class="code highlight ada docutils literal highlight-ada"><span class="n">Ada</span><span class="p">.</span><span class="n">Integer_Text_IO</span></code> and include the <code class="code highlight ada docutils literal highlight-ada"><span class="n">Get</span></code> procedure (which reads in
+a number from the keyboard) and the <code class="code highlight ada docutils literal highlight-ada"><span class="n">Put</span></code> procedure (which displays an
+integer value).</p>
+<p>Here's a slight variation on the example, which illustrates an <code class="code highlight ada docutils literal highlight-ada"><span class="kr">if</span></code> statement
+with an <code class="code highlight ada docutils literal highlight-ada"><span class="kr">else</span></code> part:</p>
+
+<div class="notranslate" translate="no">
+<pre class="widget" id="1433" data-url="wss://backend.learn.adacore.com" data-name="Courses.Intro_To_Ada.Imperative_Language.Check_Positive_2" data-lab="False" data-switches='{"Builder": [], "Compiler": ["-gnata"]}' data-main="">
+    
+    
+    
+        <div class="file" data-basename="check_positive.adb">with Ada.Text_IO;         use Ada.Text_IO;
+with Ada.Integer_Text_IO; use Ada.Integer_Text_IO;
+
+procedure Check_Positive is
+   N : Integer;
+begin
+   --  Put a String
+   Put (&#34;Enter an integer value: &#34;);
+
+   --  Reads in an integer value
+   Get (N);
+
+   --  Put an Integer
+   Put (N);
+
+   if N &gt; 0 then
+      Put_Line (&#34; is a positive number&#34;);
+   else
+      Put_Line (&#34; is not a positive number&#34;);
+   end if;
+end Check_Positive;</div>
+    
+    <div id="1433.settings-bar" class="settings-bar">
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Settings
+            </button>
+            <div class="dropdown-content">
+                <div class="settings-bar-entries">
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1433.settings-bar.tab-setting" type="checkbox" class="checkbox tab-setting">
+                            Use tabbed editor view
+                        </label>
+                    </div>
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1433.settings-bar.theme-setting" type="checkbox" class="checkbox theme-setting">
+                            Use the dark theme
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Switches
+            </button>
+            <div id="1433.settings-bar.compiler-switches" class="dropdown-content compiler-switches">
+                <div class="compiler-switches-entries">
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-g" type="checkbox" name="-g" class="checkbox compiler-switch">-g
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-g" type="button" title="Optimize for debug">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-O0" type="checkbox" name="-O0" class="checkbox compiler-switch">-O0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-O0" type="button" title="No optimizations">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnata" type="checkbox" name="-gnata" class="checkbox compiler-switch">-gnata
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnata" type="button" title="Assertions enabled">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnatW8" type="checkbox" name="-gnatW8" class="checkbox compiler-switch">-gnatW8
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnatW8" type="button" title="UTF-8 encoding of source-code files">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnatwa" type="checkbox" name="-gnatwa" class="checkbox compiler-switch">-gnatwa
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnatwa" type="button" title="Activate most optional warnings">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnatyg0-s" type="checkbox" name="-gnatyg0-s" class="checkbox compiler-switch">-gnatyg0-s
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnatyg0-s" type="button" title="Check default code style">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnatyM50" type="checkbox" name="-gnatyM50" class="checkbox compiler-switch">-gnatyM50
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnatyM50" type="button" title="Check maximum line length of 50 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnatyM80" type="checkbox" name="-gnatyM80" class="checkbox compiler-switch">-gnatyM80
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnatyM80" type="button" title="Check maximum line length of 80 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnato" type="checkbox" name="-gnato" class="checkbox compiler-switch">-gnato
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnato" type="button" title="Enable numeric overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnato0" type="checkbox" name="-gnato0" class="checkbox compiler-switch">-gnato0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnato0" type="button" title="Suppresses overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnato11" type="checkbox" name="-gnato11" class="checkbox compiler-switch">-gnato11
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnato11" type="button" title="Handling of intermediate overflow: strict mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnato21" type="checkbox" name="-gnato21" class="checkbox compiler-switch">-gnato21
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnato21" type="button" title="Handling of intermediate overflow: strict mode; minimized mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnato22" type="checkbox" name="-gnato22" class="checkbox compiler-switch">-gnato22
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnato22" type="button" title="Handling of intermediate overflow: minimized mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnato23" type="checkbox" name="-gnato23" class="checkbox compiler-switch">-gnato23
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnato23" type="button" title="Handling of intermediate overflow: minimized mode; eliminated mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnateE" type="checkbox" name="-gnateE" class="checkbox compiler-switch">-gnateE
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnateE" type="button" title="Generate extra information in exception messages">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnat2022" type="checkbox" name="-gnat2022" class="checkbox compiler-switch">-gnat2022
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnat2022" type="button" title="Use Ada 2022 standard (if not selected, use Ada 2012)">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1433.settings-bar.compiler-switches.-gnatX" type="checkbox" name="-gnatX" class="checkbox compiler-switch">-gnatX
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1433.settings-bar.compiler-switches-help.-gnatX" type="button" title="Enable GNAT implementation extensions and latest Ada version">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                  </div>
+                  <label class="compiler-switch-help-info disabled">
+                  </label>
+            </div>
+        </div>
+
+        <button id="1433.settings-bar.reset-btn" type="button" class="settingsbar-item reset-btn" title="Reset editor to default state">
+            <span class="fa-solid fa-rotate-left"></span>
+            Reset
+        </button>
+        <button id="1433.settings-bar.download-btn" type="button" class="settingsbar-item download-btn" title="Download source files">
+            <span class="fa-solid fa-download"></span>
+            Download
+        </button>
+    </div>
+    <div id="1433.editors">
+        <div id="1433.editors.editor" class="editor-container"></div>
+        <div id="1433.editors.non-tabbed-editor" class="non-tabbed-editor-container" hidden>
+            
+                <div id="1433.editors.non-tabbed-editor.check_positive.adb" class="non-tabbed-links"></div>
+            
+        </div>
+    </div>
+    <div id="1433.tab" class="tab">
+        
+            <button id="1433.tab.check_positive.adb" class="tab-links">check_positive.adb</button>
+        
+    </div>
+    <div class="row output-row">
+        <div id="1433.button-group" class="col-md-3 button-group">
+            
+                <button type="button" class="btn btn-primary" data-mode="compile" title="Compile code to check syntax">Compile</button>
+            
+        </div>
+        <div class="col-md-9 output-group">
+            <div id="1433.code_block_info" class="code_block_info">
+                
+            </div>
+            <div id="1433.output-area" class="output-area"></div>
+            
+        </div>
+    </div>
+</pre>
+</div>
+
+<p>In this example, if the input value is not positive then the program
+displays the value followed by the String &quot; is not a positive number&quot;.</p>
+<p>Our final variation illustrates an <code class="code highlight ada docutils literal highlight-ada"><span class="kr">if</span></code> statement with <code class="code highlight ada docutils literal highlight-ada"><span class="kr">elsif</span></code>
+sections:</p>
+
+<div class="notranslate" translate="no">
+<pre class="widget" id="1434" data-url="wss://backend.learn.adacore.com" data-name="Courses.Intro_To_Ada.Imperative_Language.Check_Direction" data-lab="False" data-switches='{"Builder": [], "Compiler": ["-gnata"]}' data-main="">
+    
+    
+    
+        <div class="file" data-basename="check_direction.adb">with Ada.Text_IO;         use Ada.Text_IO;
+with Ada.Integer_Text_IO; use Ada.Integer_Text_IO;
+
+procedure Check_Direction is
+   N : Integer;
+begin
+   Put (&#34;Enter an integer value: &#34;);
+   Get (N);
+   Put (N);
+
+   if N = 0 or N = 360 then
+      Put_Line (&#34; is due north&#34;);
+   elsif N in 1 .. 89 then
+      Put_Line (&#34; is in the northeast quadrant&#34;);
+   elsif N = 90 then
+      Put_Line (&#34; is due east&#34;);
+   elsif N in 91 .. 179 then
+      Put_Line (&#34; is in the southeast quadrant&#34;);
+   elsif N = 180 then
+      Put_Line (&#34; is due south&#34;);
+   elsif N in 181 .. 269 then
+      Put_Line (&#34; is in the southwest quadrant&#34;);
+   elsif N = 270 then
+      Put_Line (&#34; is due west&#34;);
+   elsif N in 271 .. 359 then
+      Put_Line (&#34; is in the northwest quadrant&#34;);
+   else
+      Put_Line (&#34; is not in the range 0..360&#34;);
+   end if;
+end Check_Direction;</div>
+    
+    <div id="1434.settings-bar" class="settings-bar">
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Settings
+            </button>
+            <div class="dropdown-content">
+                <div class="settings-bar-entries">
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1434.settings-bar.tab-setting" type="checkbox" class="checkbox tab-setting">
+                            Use tabbed editor view
+                        </label>
+                    </div>
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1434.settings-bar.theme-setting" type="checkbox" class="checkbox theme-setting">
+                            Use the dark theme
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Switches
+            </button>
+            <div id="1434.settings-bar.compiler-switches" class="dropdown-content compiler-switches">
+                <div class="compiler-switches-entries">
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-g" type="checkbox" name="-g" class="checkbox compiler-switch">-g
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-g" type="button" title="Optimize for debug">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-O0" type="checkbox" name="-O0" class="checkbox compiler-switch">-O0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-O0" type="button" title="No optimizations">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnata" type="checkbox" name="-gnata" class="checkbox compiler-switch">-gnata
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnata" type="button" title="Assertions enabled">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnatW8" type="checkbox" name="-gnatW8" class="checkbox compiler-switch">-gnatW8
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnatW8" type="button" title="UTF-8 encoding of source-code files">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnatwa" type="checkbox" name="-gnatwa" class="checkbox compiler-switch">-gnatwa
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnatwa" type="button" title="Activate most optional warnings">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnatyg0-s" type="checkbox" name="-gnatyg0-s" class="checkbox compiler-switch">-gnatyg0-s
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnatyg0-s" type="button" title="Check default code style">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnatyM50" type="checkbox" name="-gnatyM50" class="checkbox compiler-switch">-gnatyM50
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnatyM50" type="button" title="Check maximum line length of 50 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnatyM80" type="checkbox" name="-gnatyM80" class="checkbox compiler-switch">-gnatyM80
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnatyM80" type="button" title="Check maximum line length of 80 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnato" type="checkbox" name="-gnato" class="checkbox compiler-switch">-gnato
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnato" type="button" title="Enable numeric overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnato0" type="checkbox" name="-gnato0" class="checkbox compiler-switch">-gnato0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnato0" type="button" title="Suppresses overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnato11" type="checkbox" name="-gnato11" class="checkbox compiler-switch">-gnato11
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnato11" type="button" title="Handling of intermediate overflow: strict mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnato21" type="checkbox" name="-gnato21" class="checkbox compiler-switch">-gnato21
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnato21" type="button" title="Handling of intermediate overflow: strict mode; minimized mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnato22" type="checkbox" name="-gnato22" class="checkbox compiler-switch">-gnato22
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnato22" type="button" title="Handling of intermediate overflow: minimized mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnato23" type="checkbox" name="-gnato23" class="checkbox compiler-switch">-gnato23
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnato23" type="button" title="Handling of intermediate overflow: minimized mode; eliminated mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnateE" type="checkbox" name="-gnateE" class="checkbox compiler-switch">-gnateE
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnateE" type="button" title="Generate extra information in exception messages">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnat2022" type="checkbox" name="-gnat2022" class="checkbox compiler-switch">-gnat2022
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnat2022" type="button" title="Use Ada 2022 standard (if not selected, use Ada 2012)">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1434.settings-bar.compiler-switches.-gnatX" type="checkbox" name="-gnatX" class="checkbox compiler-switch">-gnatX
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1434.settings-bar.compiler-switches-help.-gnatX" type="button" title="Enable GNAT implementation extensions and latest Ada version">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                  </div>
+                  <label class="compiler-switch-help-info disabled">
+                  </label>
+            </div>
+        </div>
+
+        <button id="1434.settings-bar.reset-btn" type="button" class="settingsbar-item reset-btn" title="Reset editor to default state">
+            <span class="fa-solid fa-rotate-left"></span>
+            Reset
+        </button>
+        <button id="1434.settings-bar.download-btn" type="button" class="settingsbar-item download-btn" title="Download source files">
+            <span class="fa-solid fa-download"></span>
+            Download
+        </button>
+    </div>
+    <div id="1434.editors">
+        <div id="1434.editors.editor" class="editor-container"></div>
+        <div id="1434.editors.non-tabbed-editor" class="non-tabbed-editor-container" hidden>
+            
+                <div id="1434.editors.non-tabbed-editor.check_direction.adb" class="non-tabbed-links"></div>
+            
+        </div>
+    </div>
+    <div id="1434.tab" class="tab">
+        
+            <button id="1434.tab.check_direction.adb" class="tab-links">check_direction.adb</button>
+        
+    </div>
+    <div class="row output-row">
+        <div id="1434.button-group" class="col-md-3 button-group">
+            
+                <button type="button" class="btn btn-primary" data-mode="compile" title="Compile code to check syntax">Compile</button>
+            
+        </div>
+        <div class="col-md-9 output-group">
+            <div id="1434.code_block_info" class="code_block_info">
+                
+            </div>
+            <div id="1434.output-area" class="output-area"></div>
+            
+        </div>
+    </div>
+</pre>
+</div>
+
+<p>This example expects the user to input an integer between 0 and 360
+inclusive, and displays which quadrant or axis the value corresponds
+to.  The <code class="code highlight ada docutils literal highlight-ada"><span class="ow">in</span></code> operator in Ada tests whether a scalar value is
+within a specified range and returns a Boolean result.
+The effect of the program should be self-explanatory; later we'll see an
+alternative and more efficient style to accomplish the same effect,
+through a <code class="code highlight ada docutils literal highlight-ada"><span class="kr">case</span></code> statement.</p>
+<p>Ada's <code class="code highlight ada docutils literal highlight-ada"><span class="kr">elsif</span></code> keyword differs from C or
+C++, where nested <code class="code highlight ada docutils literal highlight-ada"><span class="kr">else</span> <span class="p">..</span> <span class="kr">if</span></code> blocks would be used instead.
+And another difference is the presence of the <code class="code highlight ada docutils literal highlight-ada"><span class="kr">end</span> <span class="kr">if</span></code> in Ada,
+which avoids the problem known as the &quot;dangling else&quot;.</p>
+</section>
+<section id="imperative-language-loops">
+<span id="intro-ada-loop-statement"></span><h2>Imperative language - Loops<a class="headerlink" href="#imperative-language-loops" title="Link to this heading">¶</a></h2>
+<p>Ada has three ways of specifying loops. They differ from the
+C / Java / Javascript for-loop, however, with simpler syntax and semantics
+in line with Ada's philosophy.</p>
+<section id="for-loops">
+<h3>For loops<a class="headerlink" href="#for-loops" title="Link to this heading">¶</a></h3>
+<p>The first kind of loop is the <code class="code highlight ada docutils literal highlight-ada"><span class="kr">for</span></code> loop, which allows iteration through a
+discrete range.</p>
+
+<div class="notranslate" translate="no">
+<pre class="widget" id="1435" data-url="wss://backend.learn.adacore.com" data-name="Courses.Intro_To_Ada.Imperative_Language.Greet_5a" data-lab="False" data-switches='{"Builder": [], "Compiler": ["-gnata"]}' data-main="">
+    
+    
+    
+        <div class="file" data-basename="greet_5a.adb">with Ada.Text_IO; use Ada.Text_IO;
+
+procedure Greet_5a is
+begin
+   for I in 1 .. 5 loop
+      --  Put_Line is a procedure call
+      Put_Line (&#34;Hello, World!&#34;
+                  &amp; Integer&#39;Image (I));
+      --        ^ Procedure parameter
+   end loop;
+end Greet_5a;</div>
+    
+    <div id="1435.settings-bar" class="settings-bar">
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Settings
+            </button>
+            <div class="dropdown-content">
+                <div class="settings-bar-entries">
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1435.settings-bar.tab-setting" type="checkbox" class="checkbox tab-setting">
+                            Use tabbed editor view
+                        </label>
+                    </div>
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1435.settings-bar.theme-setting" type="checkbox" class="checkbox theme-setting">
+                            Use the dark theme
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Switches
+            </button>
+            <div id="1435.settings-bar.compiler-switches" class="dropdown-content compiler-switches">
+                <div class="compiler-switches-entries">
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-g" type="checkbox" name="-g" class="checkbox compiler-switch">-g
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-g" type="button" title="Optimize for debug">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-O0" type="checkbox" name="-O0" class="checkbox compiler-switch">-O0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-O0" type="button" title="No optimizations">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnata" type="checkbox" name="-gnata" class="checkbox compiler-switch">-gnata
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnata" type="button" title="Assertions enabled">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnatW8" type="checkbox" name="-gnatW8" class="checkbox compiler-switch">-gnatW8
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnatW8" type="button" title="UTF-8 encoding of source-code files">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnatwa" type="checkbox" name="-gnatwa" class="checkbox compiler-switch">-gnatwa
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnatwa" type="button" title="Activate most optional warnings">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnatyg0-s" type="checkbox" name="-gnatyg0-s" class="checkbox compiler-switch">-gnatyg0-s
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnatyg0-s" type="button" title="Check default code style">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnatyM50" type="checkbox" name="-gnatyM50" class="checkbox compiler-switch">-gnatyM50
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnatyM50" type="button" title="Check maximum line length of 50 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnatyM80" type="checkbox" name="-gnatyM80" class="checkbox compiler-switch">-gnatyM80
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnatyM80" type="button" title="Check maximum line length of 80 characters">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnato" type="checkbox" name="-gnato" class="checkbox compiler-switch">-gnato
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnato" type="button" title="Enable numeric overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnato0" type="checkbox" name="-gnato0" class="checkbox compiler-switch">-gnato0
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnato0" type="button" title="Suppresses overflow checking">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnato11" type="checkbox" name="-gnato11" class="checkbox compiler-switch">-gnato11
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnato11" type="button" title="Handling of intermediate overflow: strict mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnato21" type="checkbox" name="-gnato21" class="checkbox compiler-switch">-gnato21
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnato21" type="button" title="Handling of intermediate overflow: strict mode; minimized mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnato22" type="checkbox" name="-gnato22" class="checkbox compiler-switch">-gnato22
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnato22" type="button" title="Handling of intermediate overflow: minimized mode">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnato23" type="checkbox" name="-gnato23" class="checkbox compiler-switch">-gnato23
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnato23" type="button" title="Handling of intermediate overflow: minimized mode; eliminated mode within assertions, pre/postconditions, and type invariants">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnateE" type="checkbox" name="-gnateE" class="checkbox compiler-switch">-gnateE
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnateE" type="button" title="Generate extra information in exception messages">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnat2022" type="checkbox" name="-gnat2022" class="checkbox compiler-switch">-gnat2022
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnat2022" type="button" title="Use Ada 2022 standard (if not selected, use Ada 2012)">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1435.settings-bar.compiler-switches.-gnatX" type="checkbox" name="-gnatX" class="checkbox compiler-switch">-gnatX
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1435.settings-bar.compiler-switches-help.-gnatX" type="button" title="Enable GNAT implementation extensions and latest Ada version">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                  </div>
+                  <label class="compiler-switch-help-info disabled">
+                  </label>
+            </div>
+        </div>
+
+        <button id="1435.settings-bar.reset-btn" type="button" class="settingsbar-item reset-btn" title="Reset editor to default state">
+            <span class="fa-solid fa-rotate-left"></span>
+            Reset
+        </button>
+        <button id="1435.settings-bar.download-btn" type="button" class="settingsbar-item download-btn" title="Download source files">
+            <span class="fa-solid fa-download"></span>
+            Download
+        </button>
+    </div>
+    <div id="1435.editors">
+        <div id="1435.editors.editor" class="editor-container"></div>
+        <div id="1435.editors.non-tabbed-editor" class="non-tabbed-editor-container" hidden>
+            
+                <div id="1435.editors.non-tabbed-editor.greet_5a.adb" class="non-tabbed-links"></div>
+            
+        </div>
+    </div>
+    <div id="1435.tab" class="tab">
+        
+            <button id="1435.tab.greet_5a.adb" class="tab-links">greet_5a.adb</button>
+        
+    </div>
+    <div class="row output-row">
+        <div id="1435.button-group" class="col-md-3 button-group">
+            
+                <button type="button" class="btn btn-primary" data-mode="run" title="Run code in editor">Run</button>
+            
+        </div>
+        <div class="col-md-9 output-group">
+            <div id="1435.code_block_info" class="code_block_info">
+                
+            </div>
+            <div id="1435.output-area" class="output-area"></div>
+            
+        </div>
+    </div>
+</pre>
+</div>
+
+<p>Executing this procedure yields the following output:</p>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>Hello,<span class="w"> </span>World!<span class="w"> </span><span class="m">1</span>
+Hello,<span class="w"> </span>World!<span class="w"> </span><span class="m">2</span>
+Hello,<span class="w"> </span>World!<span class="w"> </span><span class="m">3</span>
+Hello,<span class="w"> </span>World!<span class="w"> </span><span class="m">4</span>
+Hello,<span class="w"> </span>World!<span class="w"> </span><span class="m">5</span>
+</pre></div>
+</div>
+<p>A few things to note:</p>
+<ul class="simple">
+<li><p><code class="code highlight ada docutils literal highlight-ada"><span class="mi">1</span> <span class="p">..</span> <span class="mi">5</span></code> is a discrete range, from <code class="code highlight ada docutils literal highlight-ada"><span class="mi">1</span></code> to <code class="code highlight ada docutils literal highlight-ada"><span class="mi">5</span></code> inclusive.</p></li>
+<li><p>The loop parameter <code class="code highlight ada docutils literal highlight-ada"><span class="n">I</span></code> (the name is arbitrary) in the body of the
+loop has a value within this range.</p></li>
+<li><p><code class="code highlight ada docutils literal highlight-ada"><span class="n">I</span></code> is local to the loop, so you cannot refer to <code class="code highlight ada docutils literal highlight-ada"><span class="n">I</span></code>
+outside the loop.</p></li>
+<li><p>Although the value of <code class="code highlight ada docutils literal highlight-ada"><span class="n">I</span></code> is incremented at each iteration, from the
+program's perspective it is constant. An attempt to modify its value
+is illegal; the compiler would reject the program.</p></li>
+</ul>
+<ul class="simple" id="intro-ada-image-attribute">
+<li><p><code class="code highlight ada docutils literal highlight-ada"><span class="kt">Integer</span><span class="p">&#39;</span><span class="na">Image</span></code> is a function that takes an Integer and converts it to
+a <code class="code highlight ada docutils literal highlight-ada"><span class="kt">String</span></code>.  It is an example of a language construct known as an
+<em>attribute</em>, indicated by the <code class="code highlight ada docutils literal highlight-ada"><span class="p">&#39;</span></code> syntax, which will be covered in more
+detail later.</p></li>
+<li><p>The <code class="code highlight ada docutils literal highlight-ada"><span class="o">&amp;</span></code> symbol is the concatenation operator for String values</p></li>
+<li><p>The <code class="code highlight ada docutils literal highlight-ada"><span class="kr">end</span> <span class="kr">loop</span></code> marks the end of the loop</p></li>
+</ul>
+<p>The &quot;step&quot; of the loop is limited to 1 (forward direction) and -1 (backward).
+To iterate backwards over a range, use the <code class="code highlight ada docutils literal highlight-ada"><span class="kr">reverse</span></code> keyword:</p>
+
+<div class="notranslate" translate="no">
+<pre class="widget" id="1436" data-url="wss://backend.learn.adacore.com" data-name="Courses.Intro_To_Ada.Imperative_Language.Greet_5a_Reverse" data-lab="False" data-switches='{"Builder": [], "Compiler": ["-gnata"]}' data-main="">
+    
+    
+    
+        <div class="file" data-basename="greet_5a_reverse.adb">with Ada.Text_IO; use Ada.Text_IO;
+
+procedure Greet_5a_Reverse is
+begin
+   for I in reverse 1 .. 5 loop
+      Put_Line (&#34;Hello, World!&#34;
+                &amp; Integer&#39;Image (I));
+   end loop;
+end Greet_5a_Reverse;</div>
+    
+    <div id="1436.settings-bar" class="settings-bar">
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Settings
+            </button>
+            <div class="dropdown-content">
+                <div class="settings-bar-entries">
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1436.settings-bar.tab-setting" type="checkbox" class="checkbox tab-setting">
+                            Use tabbed editor view
+                        </label>
+                    </div>
+                    <div class="settings-bar-entry">
+                        <label>
+                            <input id="1436.settings-bar.theme-setting" type="checkbox" class="checkbox theme-setting">
+                            Use the dark theme
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dropdown-container settingsbar-item">
+            <button class="dropdown-btn">
+                <span class="fa-solid fa-gear"></span>
+                Switches
+            </button>
+            <div id="1436.settings-bar.compiler-switches" class="dropdown-content compiler-switches">
+                <div class="compiler-switches-entries">
+                  
+                    <div class="compiler-switch-entry">
+                      <span class="compiler-switch-name">
+                        <label>
+                          <input id="1436.settings-bar.compiler-switches.-g" type="checkbox" name="-g" class="checkbox compiler-switch">-g
+                        </label>
+                      </span>
+                      <span class="compiler-switch-help">
+                        <button id="1436.settings-bar.compiler-switches-help.-g" type="button" title="Optimize for debug">
+                        <span class="fa-solid fa-circle-question"></span>
+                        </button>
+                      </span>
+                    </div>
+                  
+                    <div class="compiler-switch-entry">
+                      <sp

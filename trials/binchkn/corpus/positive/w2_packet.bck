@@ -1,0 +1,27 @@
+@profile(systems)
+module wire.packet exports [PacketHeader, ParseErr, decode_packet]
+
+const MAGIC_V1 : u32 := 0x4E4B_4342
+const MAX_PAYLOAD : usize := 16_384
+
+schema PacketHeader {
+    version, flags : u8
+    seq : u64
+    body : Slice[u8]
+    invariant body.len <= 16_384
+}
+
+variant ParseErr {
+    Truncated(needed : usize, actual : usize)
+    BadMagic(found : u32)
+    Oversized(declared : usize)
+}
+
+fn decode_packet(buf : Slice[u8]) -> PacketHeader ! ParseErr {
+    must buf.len >= 16 else fail Truncated(16, buf.len)
+    must buf.u32_le(0) == MAGIC_V1 else fail BadMagic(buf.u32_le(0))
+    let body_len := buf.u16_le(6)
+    must body_len <= MAX_PAYLOAD else fail Oversized(body_len)
+    must 16 + body_len <= buf.len else fail Truncated(16 + body_len, buf.len)
+    return PacketHeader(@version buf.u8(4), @flags buf.u8(5), @seq buf.u64_le(8), @body buf.slice(16, body_len))
+}

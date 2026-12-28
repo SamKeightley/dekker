@@ -1,0 +1,15 @@
+@profile(systems)
+module neg.use_after_move exports [Escrow, take, bad]
+
+schema Escrow {
+    id : u64
+}
+
+fn take(e : iso Escrow) -> u64 {
+    return e.id
+}
+
+fn bad(e : iso Escrow) -> u64 {
+    let n := take(e)
+    return n + e.id
+}

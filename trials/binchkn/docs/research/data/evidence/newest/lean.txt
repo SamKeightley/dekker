@@ -1,0 +1,4209 @@
+URL: https://lean-lang.org/lean4/doc/
+STATUS: 200
+LEN: 172149
+
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta http-equiv="Content-Security-Policy" content="script-src 'self' https://cdn.jsdelivr.net https://plausible.io 'sha256-3Zasi0jXgz0mipe9UajYs7meEsmUlqjWdowrX5J67Yk=' 'sha256-KYE/QR+CbrpNeFMWNRKUUYxZi1UtNocRH/XQWazW2I8=' 'sha256-ammmH/5JQIDsP+kfDS5T29JNnrb1Z3EwYgV+yzcDOhc=' 'sha256-hMKcIW8EVOudYODQHLEIH64GUSHu08TryxHAEYMrB2Y=' 'sha256-jnhPXsIGpFD290rIEQe66IRS8/f8avWLk9mOiPc+DgM=' 'sha256-qPneE1g3xQgNYnYBG/UkZyU7Cww/OGGyoGT4j0Dq2fw=' 'sha256-xt1M8DrYntQvmiPhctQqATdnxnL23U25Ea5cbVjo3Zc=' 'sha256-yHf9ZOLgEuiyXIZjIpFuOFoOHIl7+cuczA/Z2yNkAjE='; base-uri 'self'"/><base href=".././"/><style>:root {
+    /** Typography **/
+    /* The font family used for headers, ToC entries, etc */
+    --verso-structure-font-family: "Helvetica Neue", "Segoe UI", "Roboto", Arial, sans-serif;
+    /* The font family used for body text */
+    --verso-text-font-family: "Helvetica Neue", "Segoe UI", "Roboto", Arial, sans-serif;
+    /* The font family used for code */
+    --verso-code-font-family: monospace;
+
+    /** Text colors **/
+    --verso-text-color: black;
+    --verso-code-color: black;
+    --verso-structure-color: black;
+
+    /** Selected items (e.g. search results) */
+    --verso-selected-color: #def;
+
+    /** Tooltips **/
+    /*
+    These colors are used for the tooltips that display documentation and messages for code,
+    and for the equivalent popups that are shown when scripts are unavailable. The
+    severity-specific tooltip colors below default to the foreground and background given
+    here. The separator color draws the rule between sections of a tooltip's content.
+    */
+    --verso-tooltip-color: black;
+    --verso-tooltip-bg-color: #e5e5e5;
+    --verso-tooltip-border-color: black;
+    --verso-tooltip-separator-color: #ccc;
+
+    /** Message colors **/
+    /*
+    These colors are used to render Lean's feedback. Each severity (info, warning, error)
+    has four sets of related styles:
+
+    - The affected code itself: foreground and background, both at rest and while hovered,
+      plus the indicator color, which draws the wavy underline marking that a message is
+      present.
+    - The text of the message, via the message color. This color is also used for embedded
+      code.
+    - The tooltip that displays the message: foreground, background, and border. The border
+      color also draws the accent bar next to a message when it is shown without scripts,
+      and the background also colors the tooltip's arrow.
+    - The marker bar in the margin of output blocks, via the output color.
+    */
+    --verso-code-info-color: currentcolor;
+    --verso-code-info-bg-color: transparent;
+    --verso-code-info-hover-color: currentcolor;
+    --verso-code-info-hover-bg-color: #4777ff;
+    --verso-info-indicator-color: #4777ff;
+    --verso-message-info-color: currentcolor;
+    --verso-tooltip-info-color: var(--verso-tooltip-color);
+    --verso-tooltip-info-bg-color: var(--verso-tooltip-bg-color);
+    --verso-tooltip-info-border-color: #4777ff;
+    --verso-output-info-color: var(--verso-info-indicator-color);
+
+    --verso-code-warning-color: currentcolor;
+    --verso-code-warning-bg-color: transparent;
+    --verso-code-warning-hover-color: currentcolor;
+    --verso-code-warning-hover-bg-color: #ffd580;
+    --verso-warning-indicator-color: #e7a71d; /* 2.11 contrast ratio for white, 9.94 for black */
+    --verso-message-warning-color: currentcolor;
+    --verso-tooltip-warning-color: var(--verso-tooltip-color);
+    --verso-tooltip-warning-bg-color: var(--verso-tooltip-bg-color);
+    --verso-tooltip-warning-border-color: #ffd580;
+    --verso-output-warning-color: var(--verso-warning-indicator-color);
+
+    --verso-code-error-color: currentcolor;
+    --verso-code-error-bg-color: transparent;
+    --verso-code-error-hover-color: currentcolor;
+    --verso-code-error-hover-bg-color: #ffb3b3;
+    --verso-error-indicator-color: #ff0000;
+    --verso-message-error-color: #cc0000;
+    --verso-tooltip-error-color: var(--verso-tooltip-color);
+    --verso-tooltip-error-bg-color: var(--verso-tooltip-bg-color);
+    --verso-tooltip-error-border-color: #ffb3b3;
+    --verso-output-error-color: var(--verso-error-indicator-color);
+
+    /** Proof states **/
+    /*
+    These colors are used for the proof state displays that can be expanded inside of proofs
+    and shown in tooltips. The toggle colors are used for the control that expands and
+    collapses a proof state.
+    */
+    --verso-tactic-state-color: black;
+    --verso-tactic-state-bg-color: white;
+    --verso-tactic-state-border-color: #888888;
+    --verso-tactic-toggle-color: #bbbbbb;
+    --verso-tactic-toggle-checked-color: #999999;
+
+    /** Code Highlighting **/
+    /*
+    These variables control the rendering of Lean code emitted by Verso. Each category that can be
+    highlighted supports the customization of color, weight, style, and family.
+    */
+    /* Constants (e.g. `List` or `id` or `none`) */
+    --verso-code-const-color: var(--verso-code-color);
+    --verso-code-const-weight: normal;
+    --verso-code-const-style: normal;
+    --verso-code-const-font-family: var(--verso-code-font-family);
+
+    /* Keywords/atoms (e.g. `for` or `def` or `induction`) */
+    --verso-code-keyword-color: var(--verso-code-color);
+    --verso-code-keyword-weight: bold;
+    --verso-code-keyword-style: normal;
+    --verso-code-keyword-font-family: var(--verso-code-font-family);
+
+    /* Local bindings (e.g. `x` in `let x := 5`) */
+    --verso-code-var-color: var(--verso-code-color);
+    --verso-code-var-weight: normal;
+    --verso-code-var-style: italic;
+    --verso-code-var-font-family: var(--verso-code-font-family);
+
+    /* The background of interactive code while hovered (hoverable tokens, occurrences of a
+       hovered binding, and the tactics that expand to a proof state) */
+    --verso-code-hover-bg-color: #eeeeee;
+}
+</style><style>
+
+
+.hl.lean {
+  white-space: pre;
+  font-weight: normal;
+  font-style: normal;
+  font-size: inherit;
+}
+
+.hl.lean .keyword {
+  color: var(--verso-code-keyword-color,);
+  font-weight: var(--verso-code-keyword-weight, bold);
+  font-style: var(--verso-code-keyword-style, normal);
+  font-family: var(--verso-code-keyword-font-family,);
+}
+
+.hl.lean .const {
+  color: var(--verso-code-const-color,);
+  font-weight: var(--verso-code-const-weight, normal);
+  font-style: var(--verso-code-const-style, normal);
+  font-family: var(--verso-code-const-font-family,);
+}
+
+.hl.lean .var {
+  color: var(--verso-code-var-color,);
+  font-weight: var(--verso-code-var-weight, normal);
+  font-style: var(--verso-code-var-style, italic);
+  font-family: var(--verso-code-var-font-family,);
+
+  position: relative;
+}
+
+.hl.lean .literal, .hl.lean .unknown {
+  color: var(--verso-code-color,);
+  font-weight: normal;
+  font-style: normal;
+  font-family: var(--verso-code-font-family,);
+}
+
+/* These lexically-classified token kinds default to the `.unknown` appearance. The rule follows
+   `.const` so it wins for the `anon-ctor` tokens, which also carry the `const` class. */
+.hl.lean .anon-ctor,
+.hl.lean .number,
+.hl.lean .char,
+.hl.lean .comment,
+.hl.lean .punctuation,
+.hl.lean .delim,
+.hl.lean .wildcard {
+  color: var(--verso-code-color,);
+  font-weight: normal;
+  font-style: normal;
+  font-family: var(--verso-code-font-family,);
+}
+
+.hover-container {
+  width: 0;
+  height: 0;
+  position: relative;
+  display: inline;
+}
+
+.hl.lean a {
+  color: inherit;
+  text-decoration: currentcolor underline dotted;
+}
+
+.hl.lean a:hover {
+  text-decoration: currentcolor underline solid;
+}
+
+/* Links inside tooltips show their underline only when hovered. */
+.tippy-box .hl.lean a {
+  text-decoration: none;
+}
+
+.hl.lean .hover-info {
+  white-space: normal;
+}
+
+.hl.lean .token .hover-info {
+  display: none;
+  position: absolute;
+  color: var(--verso-tooltip-color, black);
+  background-color: var(--verso-tooltip-bg-color, #e5e5e5);
+  border: 1px solid var(--verso-tooltip-border-color, black);
+  padding: 0.5rem;
+  z-index: 300;
+}
+
+.hl.lean .hover-info.messages {
+  max-height: 10rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  padding: 0 0.5rem 0 0;
+  display: block;
+}
+
+.hl.lean .hover-info code {
+  white-space: pre-wrap;
+  background: none;
+}
+
+.hl.lean .hover-info code:not(.verso-message) {
+  color: var(--verso-tooltip-color, black);
+}
+
+.hl.lean .hover-info.messages > code {
+  padding: 0.5rem;
+  display: block;
+  width: fit-content;
+}
+
+.hl.lean .hover-info.messages > code:only-child {
+  margin: 0;
+}
+
+.hl.lean .hover-info.messages > code {
+  margin: 0.1rem;
+}
+
+.hl.lean .hover-info.messages > code:not(:first-child) {
+  margin-top: 0rem;
+}
+
+.hl.lean {
+}
+
+.hl.lean.block {
+  display: block;
+}
+
+.hl.lean.inline {
+  display: inline;
+  white-space: pre-wrap;
+}
+
+.hl.lean * {
+}
+
+.hl.lean .token {
+  transition: all 0.25s; /* Slight fade for highlights */
+}
+
+@media (hover: hover) {
+  /* Hovered content nested in a collapsed tactic region keeps its plain background: the
+     region's proof state is the tooltip that appears there, and its label is what
+     highlights. `:where` keeps the exclusion out of the specificity computation. */
+  .hl.lean .token.binding-hl,
+  .hl.lean :is(.literal, .token.typed, .token[data-verso-hover]):hover:not(:where(.tactic:has(> .tactic-toggle:not(:checked)) > label *)) {
+    background-color: var(--verso-code-hover-bg-color, #eeeeee);
+    border-radius: 2px;
+    transition: none;
+  }
+
+  /* Within a hovered message span, token hover backgrounds are removed so the span's own
+     hover background shows across the whole span. The exception is a hovered documented
+     token, which keeps its background because its tooltip is the one shown. */
+  .hl.lean .has-info:hover .token.binding-hl:not(:hover),
+  .hl.lean .has-info:hover .token.binding-hl:not([data-verso-hover]),
+  .hl.lean .has-info:hover .literal:hover:not([data-verso-hover]),
+  .hl.lean .has-info:hover .token.typed:hover:not([data-verso-hover]) {
+    background-color: transparent;
+  }
+}
+
+
+.hl.lean .has-info .token:not(.tactic-state):not(.tactic-state *), .hl.lean .has-info .inter-text:not(.tactic-state):not(.tactic-state *) {
+  text-decoration-style: wavy;
+  text-decoration-line: underline;
+  text-decoration-thickness: from-font;
+  text-decoration-skip-ink: none;
+}
+
+/*
+The underline color comes from the nearest enclosing message span: each severity's span rule
+sets `--verso--region-indicator-color`, which inherits, so a region nested inside one of
+another severity keeps its own indicator color.
+*/
+.hl.lean .has-info :not(.tactic-state):not(.tactic-state *) {
+  text-decoration-color: var(--verso--region-indicator-color);
+}
+
+.hl.lean .has-info .hover-info {
+  display: none;
+  position: absolute;
+  transform: translate(0.25rem, 0.3rem);
+  color: var(--verso-tooltip-color, black);
+  border: 1px solid var(--verso-tooltip-border-color, black);
+  padding: 0.5rem;
+  z-index: 400;
+  text-align: left;
+}
+
+.hl.lean .has-info.error {
+  --verso--region-indicator-color: var(--verso-error-indicator-color, #ff0000);
+  --verso--region-hover-color: var(--verso-code-error-hover-color, currentcolor);
+  --verso--region-hover-bg-color: var(--verso-code-error-hover-bg-color, #ffb3b3);
+  color: var(--verso-code-error-color, currentcolor);
+  background-color: var(--verso-code-error-bg-color, transparent);
+}
+
+/*
+The hover highlight follows the tooltip: a message span highlights only when its own tooltip
+is the one that appears. When a hovered nested message span, a hovered documented token, or
+a hovered collapsed tactic label shows its own tooltip instead, the message span does not
+highlight. A span nested in a collapsed tactic region likewise stays plain, because hovering
+it shows the region's proof state; `:where` keeps that exclusion out of the specificity
+computation.
+
+The hover colors come from `--verso--region-hover-color` and `--verso--region-hover-bg-color`,
+which each severity's span rule sets. This keeps the hover conditions in this one rule, and
+because the properties inherit, a region nested inside one of another severity keeps its own
+hover colors.
+*/
+@media (hover: hover) {
+  .hl.lean .has-info:hover:not(:has(.has-info:hover)):not(:has([data-verso-hover]:hover)):not(:has(.tactic > label:hover + .tactic-toggle:not(:checked))):not(:where(.tactic:has(> .tactic-toggle:not(:checked)) > label *)) {
+    color: var(--verso--region-hover-color, currentcolor);
+    background-color: var(--verso--region-hover-bg-color, transparent);
+  }
+}
+
+.hl.lean .hover-info.messages > code.error {
+  background-color: var(--verso-tooltip-error-bg-color, #e5e5e5);
+  border-left: 0.2rem solid var(--verso-tooltip-error-border-color, #ffb3b3);
+}
+
+/*
+A tooltip that shows only messages of the box's own severity leaves severity styling to the
+box itself. When messages of several severities share the tooltip, or a `mixed` tooltip
+combines messages with other content (such as documentation), each message keeps its
+severity accent to distinguish them.
+*/
+.tippy-box .hl.lean.mixed > .hover-info.messages {
+  margin-bottom: 0.5rem;
+}
+
+.tippy-box[data-theme~='error'] .hl.lean:not(.mixed) .hover-info.messages:not(:has(> code.warning)):not(:has(> code.information)) > code.error {
+  background: none;
+  border: none;
+}
+
+.error .verso-message, .error .verso-message .token, .error .verso-message label {
+  color: var(--verso-message-error-color, #cc0000);
+}
+
+.error .verso-message .case-label:has(input[type="checkbox"])::before {
+  background-color: var(--verso-message-error-color, #cc0000) !important;
+}
+
+.hl.lean .has-info.warning {
+  --verso--region-indicator-color: var(--verso-warning-indicator-color, #e7a71d);
+  --verso--region-hover-color: var(--verso-code-warning-hover-color, currentcolor);
+  --verso--region-hover-bg-color: var(--verso-code-warning-hover-bg-color, #ffd580);
+  color: var(--verso-code-warning-color, currentcolor);
+  background-color: var(--verso-code-warning-bg-color, transparent);
+}
+
+.hl.lean .hover-info.messages > code.warning {
+  background-color: var(--verso-tooltip-warning-bg-color, #e5e5e5);
+  border-left: 0.2rem solid var(--verso-tooltip-warning-border-color, #ffd580);
+}
+
+.lean-output {
+  border-left: 0.2em solid transparent;
+  padding: 0 0 0 0.5em;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.lean-output.error {
+  border-color: var(--verso-output-error-color, var(--verso-error-indicator-color, #ff0000));
+}
+
+.lean-output.information {
+  border-color: var(--verso-output-info-color, var(--verso-info-indicator-color, #4777ff));
+}
+
+.lean-output.warning {
+  border-color: var(--verso-output-warning-color, var(--verso-warning-indicator-color, #e7a71d));
+}
+
+.tippy-box[data-theme~='warning'] .hl.lean:not(.mixed) .hover-info.messages:not(:has(> code.error)):not(:has(> code.information)) > code.warning {
+  background: none;
+  border: none;
+}
+
+.warning .verso-message, .warning .verso-message .token, .warning .verso-message label {
+  color: var(--verso-message-warning-color, currentcolor);
+}
+
+.warning .verso-message .case-label:has(input[type="checkbox"])::before {
+  background-color: var(--verso-message-warning-color, currentcolor) !important;
+}
+
+
+.hl.lean .has-info.information {
+  --verso--region-indicator-color: var(--verso-info-indicator-color, #4777ff);
+  --verso--region-hover-color: var(--verso-code-info-hover-color, currentcolor);
+  --verso--region-hover-bg-color: var(--verso-code-info-hover-bg-color, #4777ff);
+  color: var(--verso-code-info-color, currentcolor);
+  background-color: var(--verso-code-info-bg-color, transparent);
+}
+
+
+.hl.lean .hover-info.messages > code.information {
+  background-color: var(--verso-tooltip-info-bg-color, #e5e5e5);
+  border-left: 0.2rem solid var(--verso-tooltip-info-border-color, #4777ff);
+}
+
+.tippy-box[data-theme~='info'] .hl.lean:not(.mixed) .hover-info.messages:not(:has(> code.error)):not(:has(> code.warning)) > code.information {
+  background: none;
+  border: none;
+}
+
+.information .verso-message, .information .verso-message .token, .information .verso-message label {
+  color: var(--verso-message-info-color, currentcolor);
+}
+
+.information .verso-message .case-label:has(input[type="checkbox"])::before {
+  background-color: var(--verso-message-info-color, currentcolor) !important;
+}
+
+.hl.lean div.docstring {
+  font-family: var(--verso-text-font-family, sans-serif);
+  white-space: normal;
+  max-width: calc(min(40rem, 90vw));
+  width: max-content;
+}
+
+.hl.lean div.docstring > :last-child {
+  margin-bottom: 0;
+}
+
+.hl.lean div.docstring > :first-child {
+  margin-top: 0;
+}
+
+.hl.lean .hover-info .sep {
+  display: block;
+  width: auto;
+  margin-left: 1rem;
+  margin-right: 1rem;
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+  padding: 0;
+  height: 1px;
+  border-top: 1px solid var(--verso-tooltip-separator-color, #ccc);
+}
+
+.hl.lean code {
+  font-family: var(--verso-code-font-family);
+}
+
+.hl.lean .tactic-state {
+  display: none;
+  position: relative;
+  width: fit-content;
+  border: 1px solid var(--verso-tactic-state-border-color, #888888);
+  border-radius: 0.1rem;
+  padding: 0.5rem;
+  font-family: sans-serif;
+  color: var(--verso-tactic-state-color, black);
+  background-color: var(--verso-tactic-state-bg-color, white);
+}
+
+.hl.lean.popup .tactic-state {
+  position: static;
+  display: block;
+  width: auto;
+  border: none;
+  padding: 0.5rem;
+  font-family: sans-serif;
+  background-color: var(--verso-tactic-state-bg-color, white);
+}
+
+
+.hl.lean .tactic {
+  position: relative;
+  display: inline;
+  vertical-align: top;
+  /* Without these, mobile Safari will start making font sizes inconsistent when its text size adjustment feature is triggered.*/
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.hl.lean .tactic:has(> .tactic-toggle:checked) {
+  display: inline-grid;
+  grid-template-columns: 1fr;
+}
+
+.hl.lean .tactic-toggle:checked ~ .tactic-state {
+  display: inline-block;
+  vertical-align: top;
+  grid-row: 2;
+  justify-self: start;
+}
+
+.hl.lean .tactic > label {
+  position: relative;
+  grid-row: 1;
+  display: inline;
+}
+
+@media (hover: hover) {
+  /* Highlight a region on hover only when its own toggle is unchecked, and only the innermost
+     hovered region: `label:hover` bubbles to ancestor labels, so suppress the highlight on a region
+     whose label contains a more deeply nested hovered tactic label. The region's proof state is the
+     tooltip for everything else in its label, so the label keeps its highlight while any of that
+     content is hovered. */
+  .hl.lean .tactic:has(> .tactic-toggle:not(:checked)) > label:hover:not(:has(.tactic > label:hover)) {
+    background-color: var(--verso-code-hover-bg-color, #eeeeee);
+  }
+}
+
+.hl.lean .tactic-toggle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  height: 0;
+  width: 0;
+  z-index: -10;
+}
+
+.hl.lean .tactic > label::after {
+  content: "";
+  border: 1px solid var(--verso-tactic-toggle-color, #bbbbbb);
+  /* These need to be em, not rem, to scale with the font */
+  border-radius: 1em;
+  height: 0.25em;
+  vertical-align: middle;
+  width: 0.6em;
+  margin-left: 0.1em;
+  margin-right: 0.1em;
+  display: inline-block;
+  transition: all 0.5s;
+}
+
+/*
+@media (hover: hover) {
+  .hl.lean .tactic > label:hover::after {
+    border: 1px solid #aaaaaa;
+    background-color: #aaaaaa;
+    transition: all 0.5s;
+  }
+}
+*/
+
+.hl.lean .tactic > label:has(+ .tactic-toggle:checked)::after {
+  border: 1px solid var(--verso-tactic-toggle-checked-color, #999999);
+  background-color: var(--verso-tactic-toggle-checked-color, #999999);
+  transition: all 0.5s;
+}
+
+.hl.lean .tactic-state .goal + .goal {
+  margin-top: 1.5em;
+}
+
+/*
+Some CSS frameworks customize details/summary in ways not compatible with Verso's output.
+*/
+
+.hl.lean details {
+  display: block !important;
+  margin: 0;
+}
+
+.hl.lean details summary {
+  display: list-item !important;
+  margin: 0;
+}
+
+.hl.lean details summary:focus {
+  outline: none;
+  outline-offset: none;
+  color: inherit;
+}
+
+.hl.lean ul > li {
+  margin-bottom: 0;
+}
+
+.hl.lean details summary::marker {
+  display: inline !important;
+}
+
+.hl.lean details > summary:first-of-type {
+  list-style-type: disclosure-closed;
+  list-style-position: inside;
+}
+
+.hl.lean details[open] > summary:first-of-type {
+  list-style-type: disclosure-open;
+}
+
+.hl.lean details summary::before, .hl.lean details summary::after {
+  content: "" !important;
+  background: none;
+  display: none;
+}
+
+.hl.lean .tactic-state summary {
+  /* These need to be em, not rem, to scale with the font */
+  margin-left: -0.5em;
+}
+
+.hl.lean .tactic-state details {
+  /* These need to be em, not rem, to scale with the font */
+  padding-left: 0.5em;
+}
+
+.hl.lean .case-label {
+  display: block;
+  position: relative;
+}
+
+.hl.lean .case-label input[type="checkbox"] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  height: 0;
+  width: 0;
+  z-index: -10;
+}
+
+.hl.lean .case-label:has(input[type="checkbox"])::before {
+  display: inline-block;
+  background-color: currentcolor;
+  content: ' ';
+  transition: ease 0.2s;
+  margin-right: 0.7em;
+  clip-path: polygon(100% 0, 0 0, 50% 100%);
+  width: 0.6em;
+  height: 0.6em;
+  vertical-align: middle;
+}
+
+.hl.lean .case-label:has(input[type="checkbox"]:not(:checked))::before {
+  transform: rotate(-90deg);
+}
+
+.hl.lean .case-label:has(input[type="checkbox"]) {
+
+}
+
+.hl.lean .case-label:has(input[type="checkbox"]:checked) {
+
+}
+
+
+.hl.lean .labeled-case > :not(:first-child) {
+  max-height: 0px;
+  display: block;
+  overflow: hidden;
+  transition: max-height 0.1s ease-in;
+  /* These need to be em, not rem, to scale with the font */
+  margin-left: 0.5em;
+  margin-top: 0.1em;
+}
+
+.hl.lean .labeled-case:has(.case-label input[type="checkbox"]:checked) > :not(:first-child) {
+  max-height: 100%;
+}
+
+
+.hl.lean .goal-name::before {
+  font-style: normal;
+  content: "case ";
+}
+
+.hl.lean .goal-name {
+  font-style: italic;
+  font-family: var(--verso-code-font-family);
+  color: inherit;
+}
+
+.hl.lean .hypotheses {
+  display: table;
+}
+
+.hl.lean .hypothesis {
+  display: table-row;
+}
+
+.hl.lean .hypothesis > * {
+  display: table-cell;
+}
+
+
+.hl.lean .hypotheses .colon {
+  text-align: center;
+  /* This needs to be em, not rem, to scale with the font */
+  min-width: 1em;
+}
+
+.hl.lean .hypotheses .name {
+  text-align: right;
+}
+
+.hl.lean .hypotheses .name,
+.hl.lean .hypotheses .type,
+.hl.lean .conclusion .type {
+  font-family: var(--verso-code-font-family);
+}
+
+.tippy-box {
+  /* Without these, mobile Safari will start making font sizes inconsistent when its text size adjustment feature is triggered.*/
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/*
+Tippy's stylesheet paints each arrow's fill triangle with the arrow element's `color` (its
+placement-specific `::before` rules use `border-color: initial`, which is `currentcolor`),
+and its border extension paints the outline triangle with the box's border color. Setting
+`color` on the arrow therefore matches it to the tooltip background for every placement.
+*/
+.tippy-box[data-theme~='lean'] {
+  background-color: var(--verso-tooltip-bg-color, #e5e5e5);
+  color: var(--verso-tooltip-color, black);
+  border: 1px solid var(--verso-tooltip-border-color, black);
+}
+.tippy-box[data-theme~='lean'] > .tippy-arrow {
+  color: var(--verso-tooltip-bg-color, #e5e5e5);
+}
+
+.tippy-box[data-theme~='message'][data-placement^='top'] > .tippy-arrow::before {
+  border-width: 11px 11px 0;
+}
+.tippy-box[data-theme~='message'][data-placement^='top'] > .tippy-arrow::after {
+  bottom: -11px;
+  border-width: 11px 11px 0;
+}
+.tippy-box[data-theme~='message'][data-placement^='bottom'] > .tippy-arrow::before {
+  border-width: 0 11px 11px;
+}
+.tippy-box[data-theme~='message'][data-placement^='bottom'] > .tippy-arrow::after {
+  top: -11px;
+  border-width: 0 11px 11px;
+}
+.tippy-box[data-theme~='message'][data-placement^='left'] > .tippy-arrow::before {
+  border-width: 11px 0 11px 11px;
+}
+.tippy-box[data-theme~='message'][data-placement^='left'] > .tippy-arrow::after {
+  right: -11px;
+  border-width: 11px 0 11px 11px;
+}
+
+.tippy-box[data-theme~='message'][data-placement^='right'] > .tippy-arrow::before {
+  border-width: 11px 11px 11px 0;
+}
+.tippy-box[data-theme~='message'][data-placement^='right'] > .tippy-arrow::after {
+  left: -11px;
+  border-width: 11px 11px 11px 0;
+}
+
+
+
+.tippy-box[data-theme~='warning'] {
+  background-color: var(--verso-tooltip-warning-bg-color, #e5e5e5);
+  color: var(--verso-tooltip-warning-color, black);
+  border: 3px solid var(--verso-tooltip-warning-border-color, #ffd580);
+}
+.tippy-box[data-theme~='warning'] > .tippy-arrow {
+  color: var(--verso-tooltip-warning-bg-color, #e5e5e5);
+}
+
+.tippy-box[data-theme~='error'] {
+  background-color: var(--verso-tooltip-error-bg-color, #e5e5e5);
+  color: var(--verso-tooltip-error-color, black);
+  border: 3px solid var(--verso-tooltip-error-border-color, #ffb3b3);
+}
+.tippy-box[data-theme~='error'] > .tippy-arrow {
+  color: var(--verso-tooltip-error-bg-color, #e5e5e5);
+}
+
+.tippy-box[data-theme~='info'] {
+  background-color: var(--verso-tooltip-info-bg-color, #e5e5e5);
+  color: var(--verso-tooltip-info-color, black);
+  border: 3px solid var(--verso-tooltip-info-border-color, #4777ff);
+}
+.tippy-box[data-theme~='info'] > .tippy-arrow {
+  color: var(--verso-tooltip-info-bg-color, #e5e5e5);
+}
+
+.tippy-box[data-theme~='tactic'] {
+  background-color: var(--verso-tactic-state-bg-color, white);
+  color: var(--verso-tactic-state-color, black);
+  border: 1px solid var(--verso-tactic-state-border-color, #888888);
+}
+.tippy-box[data-theme~='tactic'] > .tippy-arrow {
+  color: var(--verso-tactic-state-bg-color, white);
+}
+
+.extra-doc-links {
+  list-style-type: none;
+  margin-left: 0;
+  padding: 0;
+}
+
+.extra-doc-links > li {
+  display: inline-block;
+}
+
+.extra-doc-links > li:not(:last-child)::after {
+  content: '|';
+  display: inline-block;
+  margin: 0 0.25em;
+}
+
+.verso-message .trace {
+  display: block;
+}
+
+.verso-message .trace > summary::marker {
+  color: var(--verso-text-color, black);
+}
+
+.verso-message .trace-children {
+  margin: 0;
+  padding: 0;
+}
+
+.verso-message .trace-children > li {
+  list-style-type: none;
+  margin-left: 1.5em;
+}
+
+.verso-message .trace-children > li:not(:has(.trace)) {
+  margin-left: 0;
+}
+
+.verso-message .trace-class {
+  color: color-mix(in srgb, currentColor 70%, transparent);
+  font-weight: bold;
+  margin: 0;
+  padding: 0;
+}
+
+.verso-message .text {
+  white-space: pre-wrap;
+}
+
+
+</style>
+<script>
+window.versoLoadDocData = () => (fetch("-verso-docs.json").then((resp) => resp.json()));
+window.onload = async () => {
+    /**
+     * @param {Element} tactic
+     * @returns {HTMLInputElement | null}
+     */
+    function tacticToggle(tactic) {
+        const toggle = tactic.querySelector(":scope > input.tactic-toggle");
+        return toggle instanceof HTMLInputElement ? toggle : null;
+    }
+
+    // Don't show hovers inside of closed tactic states
+    /** @param {Element} elem */
+    function blockedByTactic(elem) {
+        let parent = elem.parentElement;
+        while (parent) {
+            if (parent.classList.contains("tactic")) {
+                const toggle = tacticToggle(parent);
+                if (toggle) {
+                    return !toggle.checked;
+                }
+            }
+            parent = parent.parentElement;
+        }
+        return false;
+    }
+
+    // The innermost element under the pointer, used to show only the most specific hover
+    /** @type {Element | null} */
+    let hoverTarget = null;
+    document.addEventListener(
+        "mouseover",
+        (e) => {
+            hoverTarget = e.target instanceof Element ? e.target : null;
+        },
+        true,
+    );
+
+    // Visible tippy references; a tooltip is blocked while an unrelated one is visible
+    /** @type {Set<HTMLElement>} */
+    const visibleTippies = new Set();
+    /** @param {Element} elem */
+    function blockedByTippy(elem) {
+        for (const ref of visibleTippies) {
+            if (!ref.contains(elem) && !elem.contains(ref)) return true;
+        }
+        return false;
+    }
+
+    // Whether the element's tooltip would have content to show. Content nested in a
+    // collapsed tactic region is covered by the region's proof-state tooltip, whether or
+    // not a tippy instance is currently attached to it.
+    /** @param {HTMLElement} el */
+    function showsContent(el) {
+        if (!el._tippy) return false;
+        if (el.classList.contains("tactic")) {
+            const toggle = tacticToggle(el);
+            return !!toggle && !toggle.checked;
+        }
+        return (
+            (!!el.querySelector(".hover-info") || "versoHover" in el.dataset) &&
+            !blockedByTactic(el)
+        );
+    }
+
+    // The nearest enclosing element whose tooltip has content
+    /**
+     * @param {Element | null} el
+     * @returns {HTMLElement | null}
+     */
+    function innermostShowable(el) {
+        while (el) {
+            if (el instanceof HTMLElement && showsContent(el)) return el;
+            el = el.parentElement;
+        }
+        return null;
+    }
+
+    // Binding highlights via event delegation with cached lookups
+    /** @type {Map<string, Element[]>} */
+    const bindingCache = new Map(); // context+binding -> [token elements]
+    /** @type {Element[]} */
+    let highlightedTokens = [];
+    /**
+     * @param {string | undefined} context
+     * @param {string} binding
+     */
+    function getBindingTokens(context, binding) {
+        const key = `${context}\0${binding}`;
+        let tokens = bindingCache.get(key);
+        if (!tokens) {
+            tokens = [];
+            for (const example of document.querySelectorAll(".hl.lean")) {
+                if (example instanceof HTMLElement && example.dataset["leanContext"] === context) {
+                    for (const tok of example.querySelectorAll(
+                        `.token[data-binding="${CSS.escape(binding)}"]`,
+                    )) {
+                        tokens.push(tok);
+                    }
+                }
+            }
+            bindingCache.set(key, tokens);
+        }
+        return tokens;
+    }
+    /**
+     * @param {Event} event
+     * @returns {HTMLElement | null}
+     */
+    function eventToken(event) {
+        const token = event.target instanceof Element ? event.target.closest(".token") : null;
+        return token instanceof HTMLElement ? token : null;
+    }
+    for (const container of document.querySelectorAll(".hl.lean")) {
+        if (!(container instanceof HTMLElement)) continue;
+        container.addEventListener("mouseover", (event) => {
+            const c = eventToken(event);
+            const binding = c?.dataset["binding"];
+            if (!c || !binding || !container.contains(c)) return;
+            if (blockedByTactic(c)) return;
+            const tokens = getBindingTokens(container.dataset["leanContext"], binding);
+            for (const tok of tokens) {
+                tok.classList.add("binding-hl");
+            }
+            highlightedTokens = tokens;
+        });
+        container.addEventListener("mouseout", (event) => {
+            const c = eventToken(event);
+            if (!c || !container.contains(c)) return;
+            for (const tok of highlightedTokens) {
+                tok.classList.remove("binding-hl");
+            }
+            highlightedTokens = [];
+        });
+    }
+    // Add hovers
+    // Leaving the page while the hover data loads aborts the fetch.
+    const loadedDocData = await window.versoLoadDocData().catch((error) => {
+        console.error("Failed to load hover data:", error);
+        return null;
+    });
+    if (!loadedDocData) return;
+    const versoDocData = loadedDocData;
+
+    /** @param {Element} element */
+    function hideParentTooltips(element) {
+        let parent = element.parentElement;
+        while (parent) {
+            const tippyInstance = parent._tippy;
+            if (tippyInstance) {
+                tippyInstance.hide();
+            }
+            parent = parent.parentElement;
+        }
+    }
+
+    /** @param {Element} element */
+    function hideDescendantTooltips(element) {
+        for (const ref of visibleTippies) {
+            if (ref !== element && element.contains(ref)) {
+                ref._tippy?.hide();
+            }
+        }
+    }
+
+    // Renders the documentation for a hover ID from the doc table
+    /** @param {string} hoverId */
+    function docHoverContent(hoverId) {
+        const info = document.createElement("span");
+        info.className = "hover-info";
+        info.style.display = "block";
+        const data = versoDocData[hoverId];
+        if (data) {
+            /* Verso generated the HTML from the Markdown at site build time. */
+            const parsed = new DOMParser().parseFromString(data, "text/html");
+            info.append(...parsed.body.childNodes);
+            if (typeof versoRenderMath === "function") versoRenderMath(info);
+        } else {
+            info.textContent = `Failed to load doc ID: ${hoverId}`;
+        }
+        return info;
+    }
+
+    /** @type {TippyProps} */
+    const defaultTippyProps = {
+        /* theme: "lean", */
+        maxWidth: "none",
+        appendTo: () => document.body,
+        interactive: true,
+        delay: [100, null],
+        /* ignoreAttributes: true, */
+        followCursor: "initial",
+        onShow(inst) {
+            const ref = inst.reference;
+            if (ref.className === "tactic") {
+                const toggle = tacticToggle(ref);
+                if (toggle && toggle.checked) {
+                    return false;
+                }
+            } else if (ref.querySelector(".hover-info") || "versoHover" in ref.dataset) {
+                if (blockedByTactic(ref)) {
+                    return false;
+                }
+            } else {
+                // Nothing to show here!
+                return false;
+            }
+            // Show only the most specific hover under the pointer
+            if (
+                hoverTarget &&
+                ref.contains(hoverTarget) &&
+                innermostShowable(hoverTarget) !== ref
+            ) {
+                return false;
+            }
+            hideParentTooltips(ref);
+            hideDescendantTooltips(ref);
+            return !blockedByTippy(ref);
+        },
+        onShown(inst) {
+            visibleTippies.add(inst.reference);
+        },
+        onHidden(inst) {
+            visibleTippies.delete(inst.reference);
+        },
+        content(tgt) {
+            const content = document.createElement("span");
+            if (tgt.className === "tactic") {
+                const state = tgt.querySelector(":scope > .tactic-state")?.cloneNode(true);
+                if (state instanceof HTMLElement) {
+                    state.style.display = "block";
+                    content.appendChild(state);
+                }
+                content.style.display = "block";
+                content.className = "hl lean popup";
+            } else {
+                content.className = "hl lean";
+                content.style.display = "block";
+                content.style.maxHeight = "300px";
+                content.style.overflowY = "auto";
+                content.style.overflowX = "hidden";
+                // Messages come from the inline hover-info; documentation comes from the doc
+                // table. An element with both (a message span sharing a documented token's
+                // extent) shows both in one tooltip.
+                const hoverId = tgt.dataset["versoHover"];
+                const hoverInfo = tgt.querySelector(".hover-info");
+                if (hoverInfo) {
+                    content.appendChild(hoverInfo.cloneNode(true));
+                }
+                if (hoverId) {
+                    content.appendChild(docHoverContent(hoverId));
+                }
+                if (hoverInfo && hoverId) {
+                    content.classList.add("mixed");
+                }
+                const extraLinks =
+                    tgt.dataset["versoLinks"] || tgt.parentElement?.dataset["versoLinks"];
+                if (extraLinks) {
+                    try {
+                        /** @type {{href: string, long: string, short: string}[]} */
+                        const extras = JSON.parse(extraLinks);
+                        const links = document.createElement("ul");
+                        links.className = "extra-doc-links";
+                        extras.forEach((l) => {
+                            const li = document.createElement("li");
+                            const a = document.createElement("a");
+                            a.href = l.href;
+                            a.title = l.long;
+                            a.textContent = l.short;
+                            li.appendChild(a);
+                            links.appendChild(li);
+                        });
+                        content.appendChild(links);
+                    } catch (error) {
+                        console.error(error);
+                    }
+                }
+            }
+            return content;
+        },
+    };
+
+    document
+        .querySelectorAll(
+            ".hl.lean .const.token, .hl.lean .keyword.token, .hl.lean .literal.token, .hl.lean .option.token, .hl.lean .var.token, .hl.lean .typed.token, .hl.lean .level-var, .hl.lean .level-const, .hl.lean .level-op, .hl.lean .sort",
+        )
+        .forEach((element) => {
+            element.setAttribute("data-tippy-theme", "lean");
+        });
+    document.querySelectorAll(".hl.lean .has-info.warning").forEach((element) => {
+        element.setAttribute("data-tippy-theme", "warning message");
+    });
+    document.querySelectorAll(".hl.lean .has-info.information").forEach((element) => {
+        element.setAttribute("data-tippy-theme", "info message");
+    });
+    document.querySelectorAll(".hl.lean .has-info.error").forEach((element) => {
+        element.setAttribute("data-tippy-theme", "error message");
+    });
+    document.querySelectorAll(".hl.lean .tactic").forEach((element) => {
+        element.setAttribute("data-tippy-theme", "tactic");
+    });
+    // Skip tokens inside closed tactics — they interfere with tactic tippys
+    /** @type {Set<Element>} */
+    const closedTactics = new Set();
+    document.querySelectorAll(".hl.lean .tactic").forEach((tactic) => {
+        const toggle = tacticToggle(tactic);
+        if (toggle && !toggle.checked) closedTactics.add(tactic);
+    });
+    /** @param {Element} el */
+    function isInsideClosedTactic(el) {
+        const tactic = el.closest(".tactic");
+        return tactic !== null && tactic !== el && closedTactics.has(tactic);
+    }
+
+    const tokenSelector =
+        ".hl.lean .const.token, .hl.lean .keyword.token, .hl.lean .literal.token, .hl.lean .option.token, .hl.lean .var.token, .hl.lean .typed.token, .hl.lean .has-info, .hl.lean .tactic, .hl.lean .level-var, .hl.lean .level-const, .hl.lean .level-op, .hl.lean .sort";
+    tippy(
+        Array.from(document.querySelectorAll(tokenSelector)).filter(
+            (el) => !isInsideClosedTactic(el),
+        ),
+        defaultTippyProps,
+    );
+
+    // Create/destroy token tippys when tactic checkbox toggles
+    const tacticTippySelector =
+        ".const.token, .keyword.token, .literal.token, .option.token, .var.token, .typed.token, .has-info, .level-var, .level-const, .level-op, .sort";
+    document.querySelectorAll(".hl.lean .tactic").forEach((tactic) => {
+        const toggle = tacticToggle(tactic);
+        if (toggle)
+            toggle.addEventListener("change", () => {
+                if (toggle.checked) {
+                    closedTactics.delete(tactic);
+                    tactic.querySelectorAll(tacticTippySelector).forEach((el) => {
+                        if (!el._tippy) {
+                            tippy(el, defaultTippyProps);
+                        }
+                    });
+                } else {
+                    closedTactics.add(tactic);
+                    tactic.querySelectorAll(tacticTippySelector).forEach((el) => {
+                        if (el._tippy) el._tippy.destroy();
+                    });
+                }
+                // The toggle changes which element's tooltip belongs to the pointer's position,
+                // but the pointer stays put, so no hover event announces the change. Show the
+                // right tooltip once the click that flipped the toggle has hidden the old one.
+                setTimeout(() => {
+                    if (hoverTarget && hoverTarget.isConnected) {
+                        const showable = innermostShowable(hoverTarget);
+                        if (showable && showable._tippy) showable._tippy.show();
+                    }
+                }, 0);
+            });
+    });
+};
+
+</script>
+<script src="-verso-data/motion-prefs.js"></script><script src="-verso-data/dark.js"></script><script src="-verso-data/theme.js"></script><script src="-verso-data/copy.js"></script><script src="-verso-data/motion.js"></script><script src="-verso-data/navbar.js"></script><script src="-verso-data/lean-popups.js"></script><script src="-verso-data/playground-button.js"></script><script src="-verso-data/banner.js"></script><script src="-verso-data/popper.js"></script><script src="-verso-data/tippy.js"></script><script src="-verso-data/home-gallery.js"></script><script src="-verso-data/code-feature-nav.js"></script><script src="-verso-data/code-feature-infoview.js"></script><script src="-verso-data/glightbox.min.js"></script><script src="-verso-data/gallery.js"></script><script src="-verso-data/fro.js"></script><link rel="stylesheet" href="-verso-data/reset.css"/><link rel="stylesheet" href="-verso-data/layout.css"/><link rel="stylesheet" href="-verso-data/navbar.css"/><link rel="stylesheet" href="-verso-data/footer.css"/><link rel="stylesheet" href="-verso-data/theme.css"/><link rel="stylesheet" href="-verso-data/article.css"/><link rel="stylesheet" href="-verso-data/card.css"/><link rel="stylesheet" href="-verso-data/copy-button.css"/><link rel="stylesheet" href="-verso-data/motion.css"/><link rel="stylesheet" href="-verso-data/lean-dark.css"/><link rel="stylesheet" href="-verso-data/playground-button.css"/><link rel="stylesheet" href="-verso-data/banner.css"/><link rel="stylesheet" href="-verso-data/tippy-border.css"/><link rel="stylesheet" href="-verso-data/home-gallery.css"/><link rel="stylesheet" href="-verso-data/other-projects.css"/><link rel="stylesheet" href="-verso-data/testimonials.css"/><link rel="stylesheet" href="-verso-data/lean-themed.css"/><link rel="stylesheet" href="-verso-data/code-feature.css"/><link rel="stylesheet" href="-verso-data/organization.css"/><link rel="stylesheet" href="-verso-data/sponsors.css"/><link rel="stylesheet" href="-verso-data/action.css"/><link rel="stylesheet" href="-verso-data/steps.css"/><link rel="stylesheet" href="-verso-data/glightbox.css"/><link rel="stylesheet" href="-verso-data/tabs.css"/><link rel="stylesheet" href="-verso-data/guide.css"/><link rel="stylesheet" href="-verso-data/guide-steps.css"/><link rel="stylesheet" href="-verso-data/zulipInfo.css"/><link rel="stylesheet" href="-verso-data/use-cases.css"/><link rel="stylesheet" href="-verso-data/org-hero.css"/><link rel="stylesheet" href="-verso-data/katex/katex.css"/><script defer="defer" src="-verso-data/katex/katex.js"></script><script defer="defer" src="-verso-data/katex/math.js"></script><style>
+#main-background {
+    position: absolute;
+    right: 0px;
+    top: 0px;
+}
+
+.background-wrapper {
+    z-index: var(--z-below);
+    width: min(1400px, 100vw);
+}
+
+.background-wrapper svg {
+    width: 100%;
+    stroke: #D7E0E9;
+}
+
+.dark-theme .background-wrapper svg {
+    stroke: #1C1E26;
+}
+</style>
+<style>
+
+    @media (scripting: none) {
+      #selector-input---verso-component-36-2:checked ~ .selector-list .selector-button[for="selector-input---verso-component-36-2"] {
+        background-color: var(--color-primary);
+        color: white;
+      }
+
+      #--verso-component-36-panel-2 {
+        display: none;
+      }
+
+      #selector-input---verso-component-36-2:checked ~ .selector-panels > #--verso-component-36-panel-2 {
+        display: block;
+      }
+    }
+  
+</style>
+<style>
+.sponsors-section {
+    background: var(--color-white);
+    padding: var(--space-16) 0;
+}
+
+.dark-theme .sponsors-section {
+    background: #111;
+}
+
+.sponsors {
+    display: flex;
+    flex-direction: column;
+    align-content: center;
+    align-items: center;
+}
+
+.sponsors-content {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    max-width: 900px;
+    width: 100%;
+}
+
+.sponsor {
+    min-height: 95px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-8) var(--space-6);
+}
+
+/* centre a sponsor that ends up alone on the last row */
+.sponsor:last-child:nth-child(3n+1):not(:first-child) {
+    grid-column: 2;
+}
+
+img.sponsor-logo {
+    width: 100%;
+    max-width: 250px;
+    max-height: 90px;
+    object-fit: contain;
+    opacity: 0.8;
+    transition: opacity var(--transition-base);
+}
+
+.sponsor:hover img.sponsor-logo {
+    opacity: 1;
+}
+
+@media (max-width: 768px) {
+    .sponsors {
+        width: calc(100% - var(--space-8)*2);
+    }
+
+    .sponsors-content {
+        grid-template-columns: repeat(2, 1fr);
+        width: 100%;
+    }
+
+    /* two columns leave no middle to centre in, so a lone sponsor spans the row */
+    .sponsor:last-child:nth-child(odd):not(:first-child) {
+        grid-column: 1 / -1;
+    }
+}
+
+.dark-theme .sponsor-logo {
+    filter: invert(1) brightness(10);
+}
+
+/* Sponsors that ship a dedicated dark logo swap the image instead of inverting it. */
+.sponsor-logo-dark {
+    display: none;
+}
+
+.dark-theme .sponsor-logo-light {
+    display: none;
+}
+
+.dark-theme .sponsor-logo-dark {
+    display: block;
+}
+
+.dark-theme .sponsor-logo-light,
+.dark-theme .sponsor-logo-dark {
+    filter: none;
+}
+
+</style>
+<style>
+.button {
+    border-radius: var(--radius-md);
+    padding: var(--space-4) var(--space-12);
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    justify-content: center;
+    font-size: var(--fs-md);
+    font-weight: 500;
+    cursor: pointer;
+    transition: all var(--transition-base);
+}
+
+a.primary {
+    background: var(--color-primary);
+    color: var(--color-text-contrast);
+    fill: var(--color-text-contrast);
+}
+
+a.primary svg {
+    fill: var(--color-text-contrast);
+}
+
+a.primary:hover {
+    background: var(--color-primary-light) !important;
+    color: var(--color-text-contrast) !important;
+    border: 0px !important;
+}
+
+a.primary:focus {
+    background: var(--color-primary-focus);
+    color: var(--color-text-contrast);
+}
+
+.secondary {
+    border: 2px solid var(--color-primary);
+    background: var(--color-white);
+    color: var(--color-primary);
+}
+
+.secondary:hover {
+    background: var(--color-primary);
+    fill: var(--color-text-contrast);
+    color: var(--color-text-contrast);
+}
+
+.secondary:hover svg {
+    fill: var(--color-text-contrast);
+}
+
+.primary.inverted {
+    background: var(--color-text-contrast);
+    color: var(--color-primary);
+    fill: var(--color-primary);
+}
+
+.primary.inverted svg {
+    fill: var(--color-text-contrast);
+}
+
+.primary.inverted:hover {
+    background: #e9e9e9;
+}
+
+.primary.inverted:focus {
+    background: var(--color-primary-focus);
+    color: var(--color-text-contrast);
+}
+
+.secondary.inverted {
+    border: 2px solid var(--color-text-contrast);
+    background: transparent;
+    color: var(--color-text-contrast);
+}
+
+.secondary.inverted:hover {
+    background: var(--color-text-contrast);
+    fill: var(--color-primary);
+    color: var(--color-primary);
+}
+
+.secondary.inverted:hover svg {
+    fill: var(--color-white);
+}
+</style>
+<style>
+.code-gallery-tip {
+    display: none;
+    align-items: center;
+    gap: 20px;
+    color: var(--color-text-light);
+    justify-content: space-between;
+    width: 100%;
+}
+
+.code-gallery-tip.active {
+    display: flex;
+}
+
+.code-gallery-box {
+    background-color: var(--color-white);
+    border: 2px solid var(--color-primary);
+    border-radius: var(--radius-lg);
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+    box-shadow:
+        0px 124px 74px rgba(35, 55, 139, 0.01),
+        0px 55px 55px rgba(35, 55, 139, 0.04),
+        0px 0px 4px rgba(208, 241, 255, 0.25);
+    width: 100%;
+    box-sizing: border-box;
+    height: 515px;
+}
+
+.code-gallery-tabs {
+    display: flex;
+    position: relative;
+    overflow-x: auto;
+}
+
+.code-gallery-tab {
+    padding: var(--space-3) var(--space-8);
+    background-color: var(--color-white);
+    border-bottom: 2px solid var(--color-border);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.code-gallery-tab.active {
+    color: var(--color-primary);
+}
+
+.code-gallery-tab.filler {
+    flex: 1;
+}
+
+.code-gallery-tab-border {
+    position: absolute;
+    bottom: 0;
+    height: 2px;
+    background: var(--color-primary);
+    transition: left 0.3s ease, width 0.3s ease;
+    z-index: 0;
+}
+
+.code-gallery-content {
+    font-family: monospace;
+    font-size: 0.9rem;
+    flex: 1;
+    line-height: 1.7;
+    min-height: 300px;
+    position: relative;
+    overflow: auto;
+}
+
+.code-gallery-snippet.visible-code {
+    padding: var(--space-4);
+    display: block;
+}
+
+.code-gallery-snippet {
+    display: none;
+}
+
+.code-gallery-footer {
+    min-height: 70px;
+    border-top: 1px solid var(--color-border);
+    display: flex;
+    padding: 10px 30px;
+    align-items: center;
+    gap: 10px;
+    justify-content: space-between;
+}
+
+.hero-footer-left {
+    display: flex;
+    gap: var(--gap-md);
+    line-height: 1.4;
+    width: 100%;
+}
+
+.code-gallery-next {
+    position: absolute;
+    bottom: -2rem;
+    right: var(--space-4);
+    padding: 0.3rem 0.8rem;
+    border: 1px solid var(--color-primary);
+    border-radius: var(--radius-sm);
+    background: var(--color-white);
+    color: var(--color-primary);
+    font-weight: bold;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.hl.lean span {
+    color: var(--color-text) !important;
+}
+
+</style>
+<style>
+.selector-list {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: var(--gap-sm);
+    padding: var(--space-4);
+    width: fit-content;
+    position: relative;
+    max-width: 100%;
+    overflow-x: auto;
+    box-sizing: border-box;
+}
+
+@media (max-width: 768px) {
+    .selector-list {
+        width: 100%;
+    }
+}
+
+.selector-button {
+    padding: var(--space-2) var(--space-6);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--color-text);
+    border: none;
+    cursor: pointer;
+    font-weight: 500;
+    font-size: var(--fs-base);
+    position: relative;
+    z-index: var(--z-above);
+    transition: background var(--transition-fast), color var(--transition-fast);
+    text-align: center;
+    white-space: pre;
+}
+
+.selector-button:hover {
+    background: #7094de1c;
+}
+
+.selector-button.active {
+    color: var(--color-text-contrast);
+}
+
+@media (scripting: none) {
+    .selector-button.active {
+        background-color: var(--color-primary);
+    }
+}
+
+.selector-group::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 100%;
+    background: var(--color-primary-light);
+    border-radius: var(--radius-md);
+    transition: left var(--transition-base), width var(--transition-base);
+    z-index: var(--z-normal);
+}
+
+.selector-panel {
+    display: none;
+    width: 100%;
+    min-width: 0;
+}
+
+.selector-panel.active {
+    display: block;
+}
+
+.selector-panel.same-size {
+    display: block;
+    grid-area: slide;
+    visibility: hidden;
+    width: 100%;
+}
+
+.selector-panel.same-size.active {
+    visibility: visible;
+}
+
+.selector-panel > article {
+    height: 100%;
+}
+
+.selectors-container {
+    gap: var(--gap-lg);
+    display: flex;
+    align-items: center;
+    flex-direction: column;
+    max-width: 100vw;
+}
+
+.active-background {
+    position: absolute;
+    height: 34px;
+    background: var(--color-primary);
+    border-radius: var(--radius-md);
+    z-index: var(--z-normal);
+}
+</style>
+<style>
+#why-lean {
+    position: relative;
+    /* The radial glow behind the editor is deliberately wider than the column it
+       sits in, so it has to be clipped horizontally or it drags a sideways
+       scrollbar onto every phone. `clip` rather than `hidden`: it trims the
+       overflow without turning the section into a scroll container, which would
+       break `position: sticky` and scroll-margin anchoring inside it. */
+    overflow-x: clip;
+    overflow-y: visible;
+    padding: 6rem 0 4rem;
+}
+
+.hero.container {
+    max-width: 1240px;
+    padding: 0;
+}
+
+.hero-content {
+    display: grid;
+    grid-template-columns: minmax(0, 500px) minmax(0, 1fr);
+    gap: 72px;
+    align-items: center;
+}
+
+.hero-left,
+.hero-branding {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+}
+
+.hero-branding {
+    gap: 3rem;
+}
+
+.hero-branding svg {
+    width: 333px;
+    max-width: 100%;
+    height: auto;
+}
+
+.hero-tagline {
+    max-width: 520px;
+    margin: 0;
+    color: var(--home-heading-color);
+    font-size: 1.2rem;
+    font-weight: 400;
+    line-height: 1.5;
+}
+
+.hero-tagline span {
+    color: var(--home-accent);
+    font-weight: 600;
+}
+
+.hero-tagline span:first-child {
+    font-weight: 400;
+}
+
+.hero-buttons {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    margin-top: 3rem;
+}
+
+.hero-buttons a.hero-get-started {
+    position: relative;
+    min-width: 264px;
+    min-height: 68px;
+    justify-content: center;
+    gap: 0.65rem;
+    box-sizing: border-box;
+    padding: 1rem 2rem;
+    overflow: hidden;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #2d61ce 0%, #3f7bf0 100%);
+    box-shadow: 0 21px 36px rgba(9, 62, 185, 0.25);
+    transition:
+        transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 0.3s ease;
+}
+
+.hero-buttons a.hero-get-started:hover,
+.hero-buttons a.hero-get-started:focus-visible {
+    transform: translateY(-2px);
+    box-shadow: 0 24px 42px rgba(9, 62, 185, 0.3);
+}
+
+.hero-buttons a.hero-get-started:active {
+    transform: translateY(-1px);
+}
+
+.hero-button-icon {
+    width: 23px;
+    height: 20px;
+    display: block;
+    transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hero-buttons a.hero-get-started:hover .hero-button-icon,
+.hero-buttons a.hero-get-started:focus-visible .hero-button-icon {
+    transform: translateX(5px);
+}
+
+.hero-version {
+    min-width: 190px;
+    min-height: 68px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 0.5rem 2rem;
+    border-radius: 10px;
+    color: var(--home-heading-color);
+    font-size: 1rem;
+    font-weight: 600;
+}
+
+.hero-right {
+    position: relative;
+    min-width: 0;
+}
+
+.hero-radial-blur {
+    position: absolute;
+    z-index: -1;
+    top: 50%;
+    left: 50%;
+    width: 1031px;
+    height: 1031px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(67, 126, 247, 0.3), rgba(161, 191, 251, 0.15) 52%, rgba(255, 255, 255, 0) 72%);
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+}
+
+/* The pale mid-stop that brightens the light page reads as a milky haze on the
+   dark one, so the dark glow is a single, deeper blue that only ever fades. */
+.dark-theme .hero-radial-blur {
+    background: radial-gradient(circle, rgba(56, 110, 224, 0.2), rgba(56, 110, 224, 0.07) 52%, rgba(56, 110, 224, 0) 72%);
+}
+
+.hero-right .code-gallery-box {
+    height: 490px;
+    border: 1px solid var(--home-accent);
+    border-radius: 20px;
+    background: var(--color-white);
+    box-shadow: -18px 18px 61px rgba(35, 55, 139, 0.03);
+}
+
+.hero-right .code-gallery-tabs {
+    padding: 8px 20px 0;
+}
+
+.hero-right .code-gallery-tab {
+    min-height: 41px;
+    box-sizing: border-box;
+    padding: 0.75rem 1.75rem;
+    border-bottom-width: 1px;
+    color: var(--color-text);
+    font-size: 0.875rem;
+    font-weight: 400;
+}
+
+.hero-right .code-gallery-tab.active {
+    color: var(--home-accent);
+}
+
+.hero-right .code-gallery-tab-border {
+    height: 1px;
+}
+
+.hero-right .code-gallery-content {
+    min-height: 0;
+    padding: 1.3rem 2.1rem;
+    box-sizing: border-box;
+    font-size: 0.9rem;
+    line-height: 1.55;
+}
+
+.hero-right .code-gallery-snippet.visible-code {
+    padding: 0;
+}
+
+.hero-right .code-gallery-footer {
+    min-height: 69px;
+    margin: 0 15px 17px;
+    padding: 0.75rem 1.6rem;
+    box-sizing: border-box;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+}
+
+.hero-right .code-gallery-tip > span {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.hero-right .code-gallery-tip > span::before {
+    width: 13px;
+    height: 13px;
+    flex: 0 0 13px;
+    content: "";
+    background: url("/static/svg/home/code-tip.svg") center / contain no-repeat;
+}
+
+.code-gallery-run {
+    width: 34px;
+    height: 34px;
+    display: flex;
+    flex: 0 0 34px;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    border: 0;
+    border-radius: 5px;
+    background: url("/static/svg/home/run-code.svg") center / 34px 34px no-repeat;
+    box-shadow: 0 8px 18px rgba(9, 62, 185, 0.2);
+    transition: background 0.2s;
+}
+
+.code-gallery-run svg {
+    opacity: 0;
+}
+
+.code-gallery-run:hover {
+    filter: brightness(1.08);
+}
+
+.code-gallery-run:hover svg {
+    fill: #fff;
+}
+
+.hero-bottom {
+    display: flex;
+    justify-content: stretch;
+    margin-top: 5.8rem;
+    overflow: hidden;
+    border: 1px solid var(--home-card-border);
+    border-radius: 20px;
+    background: var(--color-white);
+    box-shadow: 0 37px 75px rgba(9, 62, 185, 0.09), 0 100px 100px rgba(9, 62, 185, 0.06);
+}
+
+.hero-bottom .feature {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    padding: 2.5rem 3.75rem;
+}
+
+.hero-bottom .feature + .feature {
+    border-left: 1px solid var(--home-card-border);
+}
+
+.hero-bottom .feature-title {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1.25rem;
+    color: var(--color-text);
+}
+
+.hero-bottom figure.feature-icon {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    margin: 0;
+}
+
+.hero-bottom .feature-icon svg {
+    width: 24px;
+    height: 24px;
+}
+
+.hero-bottom .feature-icon img {
+    width: 24px;
+    height: 24px;
+    display: block;
+}
+
+.hero-bottom .feature-text {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 600;
+}
+
+.hero-bottom .feature-description {
+    margin: 0;
+    color: var(--color-text-light);
+    font-size: 0.95rem;
+    line-height: 1.5;
+}
+
+.code-gallery-content .token,
+.code-gallery-content .inter-text {
+    opacity: 0;
+    animation: fade-in-code 0.3s ease forwards;
+}
+
+@keyframes fade-in-code {
+    to { opacity: 1; }
+}
+
+#page {
+    --home-container: 1240px;
+    --home-section-heading-size: clamp(2.75rem, 4vw, 4rem);
+    --home-card-title-size: 1.5rem;
+    --home-lead-size: 1.125rem;
+    --home-body-size: 1rem;
+    --home-section-gap: clamp(5rem, 6.5vw, 6.5rem);
+    --home-section-gap-tight: clamp(3rem, 4.5vw, 4.5rem);
+    --home-heading-gap: 0.875rem;
+    --home-heading-content-gap: clamp(3rem, 4vw, 4rem);
+    --home-card-gap: 1.5rem;
+    --home-card-padding: clamp(1.5rem, 2.25vw, 2rem);
+    --home-card-radius: 16px;
+    /* One palette for every section: eyebrow, heading, and the highlighted word. */
+    --home-eyebrow: #6b88ff;
+    --home-heading-color: #435b60;
+    --home-accent: #2d61ce;
+    --home-card-border: #dfe5ee;
+    position: relative;
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    max-width: 100vw;
+    padding-bottom: 100px;
+    gap: 100px;
+    font-family: var(--font-primary);
+}
+
+/* The FRO page shares `#page` and this stylesheet, and relies on the spacing
+   above to separate its sections. The home page's sections set their own. */
+#page:has(#why-lean) {
+    padding-top: 0;
+    padding-bottom: 0;
+    gap: 0;
+}
+
+@media (max-width: 768px) {
+    #page {
+        padding-top: 20px;
+        gap: 50px;
+    }
+}
+
+/* Dark-mode values for the shared home palette so every section heading,
+   eyebrow, accent and card border stays legible under .dark-theme. */
+.dark-theme #page {
+    --home-eyebrow: #8aa6ff;
+    --home-heading-color: #eef1f6;
+    --home-accent: #6aa3ff;
+    --home-card-border: #2a2e38;
+}
+
+#page .section-container {
+    gap: var(--home-heading-content-gap);
+}
+
+#page .heading-section,
+#page .testimonials-heading,
+#page .code-feature-heading {
+    gap: var(--home-heading-gap);
+}
+
+#page .heading-section {
+    margin-bottom: 0;
+}
+
+#page .heading-section > span,
+#page .testimonials-eyebrow,
+#page .code-feature-eyebrow,
+#page .organization-eyebrow {
+    margin: 0;
+    line-height: 1;
+}
+
+#page .heading-section > span.badge-primary,
+#page .testimonials-eyebrow,
+#page .organization-eyebrow {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--home-eyebrow);
+    font-size: var(--fs-xs);
+    font-weight: 700;
+    letter-spacing: 0.12em;
+}
+
+/* One typographic scale for every primary home-page section heading. */
+#page .heading-title,
+#page .testimonials-heading h2,
+#page .code-feature-heading h2,
+#page .organization-intro > h2,
+#page .cta-title {
+    font-family: var(--font-primary);
+    font-size: var(--home-section-heading-size);
+    line-height: 1.05;
+    letter-spacing: -0.04em;
+    margin: 0;
+}
+
+/* One heading colour + accent for every light-background section heading. */
+#page .heading-title,
+#page .testimonials-heading h2,
+#page .code-feature-heading h2,
+#page .organization-intro > h2 {
+    color: var(--home-heading-color);
+}
+
+#page .heading-title span,
+#page .testimonials-heading h2 span,
+#page .organization-intro > h2 span,
+#page .organization-mission h3 span {
+    color: var(--home-accent);
+}
+
+#page .heading-subtitle,
+#page .testimonials-heading > p,
+#page .code-feature-heading > p,
+#page .organization-summary {
+    font-size: var(--home-lead-size);
+    line-height: 1.55;
+}
+
+#page .heading-subtitle {
+    margin: 0;
+}
+
+@media (max-width: 1320px) {
+    .hero.container {
+        padding: 0 2rem;
+    }
+
+    .hero-content {
+        grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+        gap: 4rem;
+    }
+
+    .hero-bottom .feature {
+        padding: 2.5rem 3rem;
+    }
+}
+
+@media (max-width: 960px) {
+    #why-lean {
+        padding-top: 4rem;
+    }
+
+    .hero-content {
+        grid-template-columns: 1fr;
+    }
+
+    .hero-left {
+        align-items: center;
+        text-align: center;
+    }
+
+    .hero-branding {
+        align-items: center;
+    }
+
+    .hero-right {
+        width: 100%;
+        max-width: 720px;
+        margin: 0 auto;
+    }
+
+    .hero-bottom {
+        flex-direction: column;
+    }
+
+    .hero-bottom .feature + .feature {
+        border-top: 1px solid var(--home-card-border);
+        border-left: 0;
+    }
+}
+
+@media (max-width: 600px) {
+    #page {
+        --home-section-gap: 4rem;
+        --home-section-gap-tight: 3rem;
+        --home-heading-content-gap: 2.5rem;
+        --home-card-gap: 1rem;
+    }
+
+    #why-lean {
+        padding: 2.5rem 0;
+    }
+
+    .hero.container {
+        padding: 0 1rem;
+    }
+
+    .hero-content {
+        gap: 2.5rem;
+    }
+
+    .hero-branding {
+        gap: 2rem;
+    }
+
+    .hero-tagline {
+        font-size: 1rem;
+    }
+
+    .hero-buttons {
+        width: 100%;
+        flex-direction: column;
+        gap: 0.5rem;
+        margin-top: 2rem;
+    }
+
+    .hero-buttons a.hero-get-started,
+    .hero-version {
+        width: 100%;
+        min-width: 0;
+    }
+
+    .hero-version {
+        min-height: 48px;
+    }
+
+    /* Tall enough that the default snippet doesn't scroll vertically, even with
+       the tip wrapped to five lines at 320px. */
+    .hero-right .code-gallery-box {
+        height: 535px;
+    }
+
+    /* Both tabs fit without scrolling; the filler only draws the rest of the underline. */
+    .hero-right .code-gallery-tabs {
+        padding: 8px 0.25rem 0;
+    }
+
+    .hero-right .code-gallery-tab {
+        padding: 0.75rem;
+    }
+
+    .hero-right .code-gallery-tab.filler {
+        padding: 0;
+    }
+
+    /* Long lines scroll sideways, so fade the right edge to make the cut read as
+       scrollable. The wider right padding lets the line ends clear the fade. */
+    .hero-right .code-gallery-content {
+        padding: 1rem 2rem 1rem 1rem;
+        -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 2rem), transparent);
+        mask-image: linear-gradient(to right, #000 calc(100% - 2rem), transparent);
+    }
+
+    .hero-right .code-gallery-footer {
+        margin: 0 0.75rem 0.75rem;
+        padding: 0.75rem 1rem;
+    }
+
+    .hero-bottom {
+        margin-top: 3rem;
+    }
+
+    .hero-bottom .feature {
+        padding: 2rem;
+    }
+}
+
+/* On touch screens the Playground/Copy row takes a 2.5rem strip above the code
+   (see playground-button.css), so the box grows by the same amount. */
+@media (hover: none) {
+    .hero-right .code-gallery-box {
+        height: calc(490px + 2.5rem);
+    }
+}
+
+@media (hover: none) and (max-width: 600px) {
+    .hero-right .code-gallery-box {
+        height: calc(535px + 2.5rem);
+    }
+}
+
+.dark-theme:root .hero-branding svg {
+    stroke: #fff;
+}
+
+</style>
+<style>
+
+    @media (scripting: none) {
+      #selector-input---verso-component-36-1:checked ~ .selector-list .selector-button[for="selector-input---verso-component-36-1"] {
+        background-color: var(--color-primary);
+        color: white;
+      }
+
+      #--verso-component-36-panel-1 {
+        display: none;
+      }
+
+      #selector-input---verso-component-36-1:checked ~ .selector-panels > #--verso-component-36-panel-1 {
+        display: block;
+      }
+    }
+  
+</style>
+<style>
+
+    @media (scripting: none) {
+      #selector-input---verso-component-36-0:checked ~ .selector-list .selector-button[for="selector-input---verso-component-36-0"] {
+        background-color: var(--color-primary);
+        color: white;
+      }
+
+      #--verso-component-36-panel-0 {
+        display: none;
+      }
+
+      #selector-input---verso-component-36-0:checked ~ .selector-panels > #--verso-component-36-panel-0 {
+        display: block;
+      }
+    }
+  
+</style>
+<style>
+.card-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 16px;
+}
+
+.card-grid > :last-child:nth-child(odd) {
+    grid-column: span 2;
+}
+
+.main-learn-card {
+    display: flex;
+    flex-direction: column;
+    transition: background-color var(--transition-base), border-color var(--transition-base);
+    justify-content: space-between;
+    padding: 40px;
+    align-content: center;
+    gap: 20px;
+}
+
+a.card-href.card.main-learn-card {
+    position: relative;
+    background: var(--card-bg);
+    border: 1px solid var(--color-border) !important;
+    border-radius: var(--radius-md);
+    transition: background-color var(--transition-base), border-color var(--transition-base);
+    height: 100%;
+    box-sizing: border-box;
+}
+
+.card-title {
+    margin: 0px !important;
+    font-size: 1.15rem !important;
+    line-height: 1.4 !important;
+    display: flex;
+    align-items: center;
+    font-weight: 600 !important;
+    color: var(--color-text) !important;
+    transition: color var(--transition-base);
+    padding: 0px !important;
+    border-bottom: none !important;
+}
+
+.main-learn-card header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-lg);
+    text-align: center;
+    align-items: center;
+    background: var(--color-primary);
+    border-radius: 7px;
+    height: 220px;
+    color: white;
+    justify-content: center;
+    margin-bottom: 20px;
+    display: none;
+}
+
+.card-description {
+    margin: 0px 0px !important;
+    color: var(--color-text) !important;
+    transition: color var(--transition-base);
+}
+
+a.card-button {
+    color: var(--color-text-contrast);
+    display: block;
+    text-decoration: none;
+    transition: background-color var(--transition-base), color var(--transition-base);
+    cursor: pointer;
+    margin: 10px;
+}
+
+a.card-button:hover {
+    background-color: var(--color-primary-light);
+}
+
+.main-learn-card footer {
+    width: fit-content;
+    color: black;
+}
+
+.card-body {
+    padding: 30px 60px;
+}
+
+@media (max-width: 768px) {
+    .wrap {
+        padding-top: 20px;
+    }
+
+    .main-learn-card {
+        flex-direction: column;
+    }
+
+    .card-body {
+        padding: 10px;
+    }
+}
+
+.main-learn-card .read-more {
+    border: none;
+    background: none !important;
+    color: var(--color-primary);
+}
+
+.main-learn-card .read-more:hover {
+    border-bottom: 0px;
+    background-color: var(--color-primary-light) !important;
+}
+
+.main-learn-card .read-more svg {
+    fill: var(--color-primary) !important;
+}
+
+.main-learn-card:hover .read-more svg {
+    transform: translateX(4px);
+    opacity: 1;
+}
+
+.main-learn-card .read-more:hover {
+    background: none !important;
+}
+
+.item-tag {
+    background: #f1f5f9;
+    color: #64748b;
+    padding: 4px 12px;
+    border-radius: 16px;
+    font-size: 0.8rem;
+    font-weight: 500;
+}
+
+.tags {
+    display: flex;
+    gap: 15px;
+    padding-top: 10px;
+    margin-top: auto;
+    flex-wrap: wrap;
+}
+
+.dark-theme .item-tag {
+    color: var(--color-text);
+    background: var(
+    --color-bg);
+}
+
+@media (max-width: 768px) {
+    .wrap {
+        padding-top: 20px;
+    }
+
+    .card-body {
+        padding: 10px;
+    }
+}
+
+@media (max-width: 1024px) {
+    .card-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+    }
+
+    .main-learn-card {
+        display: flex;
+        flex-direction: column;
+    }
+}
+</style>
+<style>
+.read-more {
+    font-weight: bold;
+    text-transform: uppercase;
+    font-size: var(--fs-sm);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--color-text);
+    margin-top: auto;
+}
+
+.read-more svg {
+    fill: var(--color-text) !important;
+    transition: transform 0.2s, opacity 0.2s;
+    opacity: 1;
+}
+
+.read-more:hover svg {
+    transform: translateX(4px);
+    opacity: 1;
+}
+</style>
+<style>
+.error-container {
+    display: flex;
+    flex-direction: row;
+    gap: 4rem;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    padding: 150px;
+    padding-top: 150px;
+    padding-bottom: 50px;
+    box-sizing: border-box;
+}
+
+.error-container .image-section {
+    flex: 1;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-width: 300px;
+}
+
+.error-container .image-section img {
+    width: min(400px, 100%);
+    height: min(400px, 100%);
+    max-width: 400px;
+    max-height: 400px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    box-sizing: border-box;
+}
+
+.error-container .image-section img {
+    width: min(400px, 100%);
+    height: min(400px, 100%);
+    max-width: 400px;
+    max-height: 400px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    box-sizing: border-box;
+}
+
+.text-section {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    padding: 1rem;
+    min-width: 300px;
+    max-width: 600px;
+    text-align: center;
+}
+
+.error-code {
+    font-size: clamp(3rem, 8vw, 6rem);
+    font-weight: bold;
+    line-height: 1;
+}
+
+.error-title {
+    font-size: clamp(1.5rem, 4vw, 2rem);
+    color: var(--color-text);
+    line-height: 1.2;
+    font-weight: bold;
+    font-size: 2.3rem;
+}
+
+.error-description {
+    font-size: clamp(1rem, 2.5vw, 1.125rem);
+    color: var(--color-text);
+    line-height: 1.6;
+    text-align: center;
+}
+
+.action-buttons {
+    margin-top: 1rem;
+    display: flex;
+    justify-content: center;
+}
+
+
+@media (max-width: 768px) {
+    .error-container {
+        flex-direction: column;
+        gap: 1.5rem;
+        padding: 2rem;
+        padding-top: 3rem;
+        text-align: center;
+    }
+
+    .image-section,
+    .text-section {
+        flex: none;
+        width: 100%;
+        min-width: unset;
+    }
+
+    .octopus-placeholder {
+        width: min(300px, calc(100vw - 4rem), 40vw);
+        height: min(300px, calc(100vw - 4rem), 40vw);
+    }
+
+    .text-section {
+        gap: 1rem;
+        padding: 0px;
+    }
+}
+
+</style>
+<style>
+.organization-timeline {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 4.5rem;
+    padding: 1rem 0 2rem;
+}
+
+.organization-timeline-line {
+    position: absolute;
+    top: 0;
+    bottom: 7rem;
+    left: 15px;
+    width: 1px;
+    background: #b9d4f5;
+    /* Fade in at the top and out at the bottom so the rail has no hard ends. */
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.3) 0, #000 60px, #000 calc(100% - 190px), transparent 100%);
+    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.3) 0, #000 60px, #000 calc(100% - 190px), transparent 100%);
+}
+
+.organization-timeline-entry {
+    position: relative;
+    padding-left: 60px;
+}
+
+.organization-timeline-marker {
+    position: absolute;
+    top: 34px;
+    left: 0;
+    width: 30px;
+    height: 30px;
+    box-sizing: border-box;
+    border: 8px solid #d7ebff;
+    border-radius: 50%;
+    background: #2d76e8;
+    box-shadow: 0 0 0 1px rgba(45, 118, 232, 0.1);
+}
+
+/* Rail, marker ring and date pill are all pale-blue-on-white by default, which
+   turns into three bright spots once the page goes dark. */
+.dark-theme .organization-timeline-line {
+    background: #24406a;
+}
+
+.dark-theme .organization-timeline-marker {
+    border-color: #17304f;
+    background: #4a90ff;
+}
+
+.dark-theme .organization-timeline-date {
+    background: #16294a;
+    color: #8fbcff;
+}
+
+.organization-timeline-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+    min-height: 238px;
+    box-sizing: border-box;
+    padding: var(--home-card-padding);
+    border: 1px solid var(--home-card-border);
+    border-radius: 10px;
+    background: var(--color-white);
+    box-shadow: 0 24px 60px -42px rgba(30, 50, 120, 0.26);
+}
+
+.organization-timeline-date {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 124px;
+    min-height: 29px;
+    padding: 0.25rem 0.85rem;
+    box-sizing: border-box;
+    border-radius: var(--radius-pill);
+    background: #d3eaff;
+    color: #004bff;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    letter-spacing: 0.03em;
+}
+
+.organization-timeline-card p {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 1rem;
+    line-height: 1.6;
+}
+
+.organization-timeline-card p a {
+    color: var(--home-accent);
+    font-weight: 500;
+    text-decoration: none;
+    transition: opacity 0.2s ease;
+}
+
+.organization-timeline-card p a:hover {
+    opacity: 0.75;
+}
+
+/* The last entry dissolves into the page instead of stopping abruptly. */
+.organization-timeline-entry:last-of-type {
+    -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 40%, transparent 100%);
+}
+
+.organization-timeline-end {
+    position: relative;
+    display: flex;
+    padding-left: 60px;
+    margin-top: -2rem;
+}
+
+.organization-timeline-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.5rem 1.1rem;
+    border: 1px solid var(--home-card-border);
+    border-radius: var(--radius-pill);
+    background: var(--color-white);
+    color: var(--home-accent);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    text-decoration: none;
+    box-shadow: 0 18px 40px -30px rgba(30, 50, 120, 0.4);
+    transition: border-color 0.2s ease, transform 0.2s ease;
+}
+
+.organization-timeline-more:hover {
+    border-color: var(--home-accent);
+    transform: translateY(-1px);
+}
+
+.timeline-standalone {
+    max-width: 720px;
+    margin: 6rem auto;
+}
+
+@media (max-width: 640px) {
+    .organization-timeline {
+        gap: 2.5rem;
+    }
+
+    .organization-timeline-entry {
+        padding-left: 46px;
+    }
+
+    .organization-timeline-card {
+        min-height: 0;
+        padding: 1.5rem;
+    }
+
+    .organization-timeline-line {
+        bottom: 5.5rem;
+        -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.3) 0, #000 40px, #000 calc(100% - 120px), transparent 100%);
+        mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.3) 0, #000 40px, #000 calc(100% - 120px), transparent 100%);
+    }
+
+    .organization-timeline-end {
+        padding-left: 46px;
+        margin-top: -1rem;
+    }
+
+    /* At this width the last entry runs ~800px, nearly all of it faded out;
+       cut it short so it stays a teaser above "See more". */
+    .organization-timeline-entry:last-of-type .organization-timeline-card {
+        max-height: 22rem;
+        overflow: hidden;
+    }
+}
+
+/* Below this the rail is competing with the text for a scarce ~350px of usable
+   width, so it shrinks to a thin marker and gives the column back to the card. */
+@media (max-width: 460px) {
+    .organization-timeline-entry,
+    .organization-timeline-end {
+        padding-left: 30px;
+    }
+
+    .organization-timeline-marker {
+        top: 26px;
+        width: 20px;
+        height: 20px;
+        border-width: 5px;
+    }
+
+    .organization-timeline-line {
+        left: 10px;
+    }
+
+    .organization-timeline-card {
+        padding: 1.25rem;
+    }
+}
+
+</style>
+<style>
+.gallery-card-content,
+.gallery-card-image {
+    flex: 1;
+}
+
+.gallery-card-content {
+    padding: var(--space-12);
+    display: flex;
+    flex-direction: column;
+    justify-content: start;
+    gap: 20px;
+}
+
+.gallery-tag {
+    font-size: var(--fs-xs);
+    font-weight: bold;
+    color: var(--color-text-contrast);
+    text-transform: uppercase;
+    background: var(--color-primary);
+    width: fit-content;
+    padding: var(--space-1) var(--space-6);
+    border-radius: var(--radius-pill);
+}
+
+.gallery-title {
+    font-size: var(--fs-xl);
+    font-weight: 700;
+    color: var(--color-text);
+}
+
+.gallery-description {
+    font-size: var(--fs-md);
+    color: var(--color-text-light);
+    line-height: 1.4;
+}
+
+.gallery-card-image img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+@media (max-width: 768px) {
+    .gallery-card-image {
+        display: none;
+    }
+}
+
+.gallery-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    overflow: hidden;
+    background-color: var(--color-white);
+    display: grid;
+    height: 100%;
+}
+
+.gallery-body.active {
+    display: grid !important;
+}
+
+.gallery-body:hover .read-more svg {
+    transform: translateX(4px);
+    opacity: 1;
+}
+
+@media (max-width: 768px) {
+    .gallery-body {
+        grid-template-columns: repeat(1, minmax(0, 1fr));
+    }
+}
+
+.selector-panels {
+    max-width: 100%;
+    width: 100%;
+    display: grid;
+    grid-template-areas: "slide";
+}
+
+.selector-button p {
+    text-align: center;
+}
+</style>
+<style>
+.heading-section {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-8);
+}
+
+.heading-section > span {
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    padding: 5px 16px;
+    border-radius: var(--radius-pill);
+    border: 1px solid transparent;
+}
+
+/* Default / primary: solid primary colour pill, white text */
+.heading-section > span.badge-primary {
+    background: var(--color-primary);
+    color: var(--color-text-contrast);
+    border-color: transparent;
+}
+
+/* Secondary: glassmorphic — for use on coloured/dark backgrounds */
+.heading-section > span.badge-secondary {
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.90);
+    border-color: rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+.heading-title {
+    font-size: var(--fs-2xl);
+    font-weight: 700;
+    font-family: var(--font-primary);
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+    margin: var(--space-2) 0 0;
+    color: var(--color-text);
+    transition: color var(--transition-base);
+}
+
+.heading-subtitle {
+    font-size: var(--fs-md);
+    color: var(--color-text-light);
+    margin-top: var(--space-2);
+    line-height: 1.55;
+    transition: color var(--transition-base);
+    max-width: 600px;
+}
+
+.page-title {
+    font-size: 2.5rem !important;
+    margin-top: 4rem;
+    font-weight: bold;
+    text-align: left;
+    padding: 0px !important;
+    margin: 0px !important;
+}
+
+@media (max-width: 768px) {
+    .heading-title {
+        font-size: 2rem;
+    }
+}
+</style>
+<style>
+.no-js-warning {
+    position: sticky;
+    top: 0;
+    width: 100%;
+    background-color: red;
+    color: white;
+    text-align: center;
+    padding: 0.75em;
+    font-family: sans-serif;
+    font-size: 1em;
+    z-index: 9999;
+}
+</style>
+<style>
+.button-container {
+    display: flex;
+    gap: 10px;
+    margin: 30px 0px;
+}
+
+@media (max-width: 768px) {
+    .button-container {
+        flex-direction: column;
+    }
+}
+
+.btn {
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 10px 30px;
+    background-color: #3498db;
+    color: white;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 16px;
+    flex: 1;
+    background: var(--card-bg) !important;
+    border: 1px solid var(--color-border) !important;
+    color: var(--color-text) !important;
+    gap: 10px;
+}
+</style>
+<style>
+.modal-backdrop {
+    max-height: 100vh;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background-color: rgba(0, 0, 0, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 9999;
+}
+
+.modal {
+    background: var(--color-white);
+    padding: 2rem;
+    border-radius: 0.5rem;
+    max-width: 500px;
+    width: 90%;
+    position: relative;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+    max-height: calc(100vh - 40px);
+    box-sizing: border-box;
+    overflow: auto;
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    transform-origin: center;
+    will-change: transform, opacity;
+}
+
+.modal-close {
+    color: var(--color-text);
+    position: absolute;
+    top: 0.5rem;
+    right: 0.75rem;
+    background: none;
+    border: none;
+    font-size: 1.5rem;
+    cursor: pointer;
+}
+
+.hidden {
+    display: none;
+}
+
+body.modal-open {
+    overflow: hidden;
+}
+
+/* Modal for Step 2 */
+
+.modal-content {
+  padding: 2rem;
+  border-radius: 1rem;
+}
+
+.modal-content h2 {
+  font-size: 1.5rem;
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+  padding-left: 0.5rem;
+  text-align: center;
+  margin: 0px !important; 
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+  margin-top: 2rem;
+}
+
+.step .screenshot, .step .gallery-item {
+    width: 120px;
+}
+
+.step {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  transition: transform 0.2s ease-in-out;
+}
+
+.step img {
+  width: 120px !important;
+  height: 120px !important;
+  object-fit: cover;
+  border-radius: 0.5rem;
+  border: 1px solid #444;
+  margin: 0px;
+}
+
+.step p {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.modal-content a {
+    text-align: center;
+    width: 100%;
+    padding-top: 20px;
+    box-sizing: border-box;
+    display: block;
+    background: none !important;
+    border: none !important;
+}
+
+@media (max-width: 768px) {
+  .modal {
+    border-radius: 0px;
+  }
+}
+</style>
+<style>
+ summary {
+    font-weight: bold;
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.accordion summary::-webkit-details-marker {
+    display: none;
+}
+
+.accordion summary::after {
+    content: "▶";
+    display: inline-block;
+    margin-left: 0.5em;
+    transition: transform 0.2s ease;
+}
+
+details.accordion[open] summary::after {
+    transform: rotate(90deg);
+}
+
+details.accordion {
+    border-bottom: 1px solid var(--color-border);
+}
+
+</style>
+<style>
+/* The containing block for the buttons below. It has to travel with this file:
+   `copy.js` builds a `.code-block-wrapper` around every code block on every
+   page, so a rule kept in one component's stylesheet leaves the buttons on
+   every other page resolving against whatever distant ancestor happens to be
+   positioned — which is not the block they belong to, and moves as the page
+   scrolls. The code inside is what scrolls; the wrapper stays put around it. */
+.code-block-wrapper {
+    position: relative;
+}
+
+.copy-button {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    padding: 6px;
+    cursor: pointer;
+    z-index: 10;
+    opacity: 0;
+    transition: 0.2s opacity;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg);
+    border-radius: 5px;
+    color: var(--color-text);
+}
+
+/* The icon is a mask over the button's text colour, so the hover state and any
+   surface that recolours the button carry over to it with no rule of their own.
+   The icons are Eva Icons (`copy-outline`, `checkmark-outline`, `close-outline`),
+   inlined from `static/svg`. */
+.copy-button::before {
+    --copy-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg data-name='Layer 2'%3E%3Cg data-name='copy'%3E%3Crect width='24' height='24' opacity='0'/%3E%3Cpath d='M18 21h-6a3 3 0 0 1-3-3v-6a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3zm-6-10a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1z'/%3E%3Cpath d='M9.73 15H5.67A2.68 2.68 0 0 1 3 12.33V5.67A2.68 2.68 0 0 1 5.67 3h6.66A2.68 2.68 0 0 1 15 5.67V9.4h-2V5.67a.67.67 0 0 0-.67-.67H5.67a.67.67 0 0 0-.67.67v6.66a.67.67 0 0 0 .67.67h4.06z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
+    content: "";
+    display: block;
+    width: 16px;
+    height: 16px;
+    background: currentColor;
+    -webkit-mask: var(--copy-icon) center / contain no-repeat;
+    mask: var(--copy-icon) center / contain no-repeat;
+}
+
+.copy-button[data-state="copied"]::before {
+    --copy-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg data-name='Layer 2'%3E%3Cg data-name='checkmark'%3E%3Crect width='24' height='24' opacity='0'/%3E%3Cpath d='M9.86 18a1 1 0 0 1-.73-.32l-4.86-5.17a1 1 0 1 1 1.46-1.37l4.12 4.39 8.41-9.2a1 1 0 1 1 1.48 1.34l-9.14 10a1 1 0 0 1-.73.33z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
+}
+
+.copy-button[data-state="failed"]::before {
+    --copy-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg data-name='Layer 2'%3E%3Cg data-name='close'%3E%3Crect width='24' height='24' transform='rotate(180 12 12)' opacity='0'/%3E%3Cpath d='M13.41 12l4.3-4.29a1 1 0 1 0-1.42-1.42L12 10.59l-4.29-4.3a1 1 0 0 0-1.42 1.42l4.3 4.29-4.3 4.29a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l4.29-4.3 4.29 4.3a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
+}
+
+.code-block-wrapper:hover .copy-button {
+    opacity: 1;
+}
+
+.copy-button:hover {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+}
+
+.hero .copy-button {
+    right: 0px;
+    top: 0px;
+}
+</style>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    initCodeTabs();
+    removeTabFocus();
+});
+
+function removeTabFocus() {
+    const container = document.querySelector('.hero-right');
+
+    if (container) {
+        container.querySelectorAll('a, button, input, textarea, select, [tabindex]')
+            .forEach(el => el.setAttribute('tabindex', '-1'));
+    }
+}
+
+function initCodeTabs() {
+    document.querySelectorAll('.code-gallery-box').forEach(initCodeGallery);
+}
+
+function initCodeGallery(gallery) {
+    const tabs = Array.from(gallery.querySelectorAll('.code-gallery-tab')).filter(tab => !tab.classList.contains('filler'));
+    const codeSnippets = gallery.querySelectorAll('.code-gallery-snippet');
+    const codeTips = gallery.querySelectorAll('.code-gallery-tip');
+    const border = gallery.querySelector('.code-gallery-tab-border');
+    const nextButton = gallery.querySelector('.hero-footer-next');
+
+    if (tabs.length === 0 || !border) return;
+
+    let activeIndex = tabs.findIndex(tab => tab.classList.contains('active'));
+    if (activeIndex === -1) activeIndex = 0;
+
+    function updateBorder(tab) {
+        const tabRect = tab.getBoundingClientRect();
+        const parentRect = tab.parentElement.getBoundingClientRect();
+        const parentScrollLeft = tab.parentElement.scrollLeft || 0;
+
+        border.style.left = `${tabRect.left - parentRect.left + parentScrollLeft}px`;
+        border.style.width = `${tabRect.width}px`;
+    }
+
+    function setActiveCodeTab(index) {
+        tabs.forEach((tab, i) => {
+            const isActive = i === index;
+            tab.classList.toggle('active', isActive);
+            tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        });
+
+        codeSnippets.forEach((snippet, i) => {
+            snippet.classList.toggle('visible-code', i === index);
+            snippet.setAttribute('aria-hidden', i !== index);
+        });
+
+        codeTips.forEach((tip, i) => {
+            tip.classList.toggle('active', i === index);
+            tip.setAttribute('aria-hidden', i !== index);
+        });
+
+        updateBorder(tabs[index]);
+        activeIndex = index;
+    }
+
+    tabs.forEach((tab, index) => {
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-selected', index === activeIndex ? 'true' : 'false');
+
+        tab.addEventListener('click', () => {
+            setActiveCodeTab(index);
+        });
+    });
+
+    // Listen for scroll events on the tab container to update border position
+    const tabContainer = tabs[0]?.parentElement;
+    if (tabContainer) {
+        tabContainer.addEventListener('scroll', () => {
+            updateBorder(tabs[activeIndex]);
+        });
+    }
+
+    if (nextButton) {
+        nextButton.addEventListener('click', () => {
+            setActiveCodeTab((activeIndex + 1) % tabs.length);
+        });
+    }
+
+    setActiveCodeTab(activeIndex);
+}
+
+function initCodeAnimations() {
+    const codeSnippets = document.querySelectorAll('.code-gallery-snippet');
+
+    codeSnippets.forEach(snippet => {
+        const tokens = snippet.querySelectorAll('.token, .inter-text');
+
+        tokens.forEach((token, i) => {
+            token.style.animationDelay = `${i * 3 + 30}ms`;
+        });
+    });
+}
+
+</script>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    initTabSelectors();
+    initAccessibilityTab();
+
+    const shouldChangeDefault = detectOS() && document.querySelector('.device-tabs');
+    if (shouldChangeDefault) {
+        changeTabDefault();
+    }
+
+    tippy('.code-gallery-run', {
+        content: "Opens the current code in the playground!",
+    });
+
+    tippy('.social-icon', {
+        placement: 'top',
+    });
+
+});
+
+function observeUntilVisible(element, callback) {
+    if (!element) return;
+
+    const observers = [];
+
+    function isElementVisible(el) {
+        while (el) {
+            const style = getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+                return false;
+            }
+            el = el.parentElement;
+        }
+        return true;
+    }
+
+    function disconnectAllObservers(observerList) {
+        observerList.forEach(observer => observer.disconnect());
+    }
+
+    const targetObserver = new MutationObserver(() => {
+        if (isElementVisible(element)) {
+            callback();
+            disconnectAllObservers(observers);
+        }
+    });
+
+    targetObserver.observe(element, {
+        attributes: true,
+        attributeFilter: ['style', 'class']
+    });
+    observers.push(targetObserver);
+
+    let parent = element.parentElement;
+    while (parent && parent !== document.body) {
+        const parentObserver = new MutationObserver(() => {
+            if (isElementVisible(element)) {
+                callback();
+                disconnectAllObservers(observers);
+            }
+        });
+
+        parentObserver.observe(parent, {
+            attributes: true,
+            attributeFilter: ['style', 'class']
+        });
+        observers.push(parentObserver);
+
+        parent = parent.parentElement;
+    }
+
+    if (isElementVisible(element)) {
+        callback();
+        disconnectAllObservers(observers);
+    }
+}
+
+function getHiddenElementRect(element) {
+    const clone = element.cloneNode(true);
+
+    clone.style.position = 'absolute';
+    clone.style.visibility = 'hidden';
+    clone.style.display = 'block';
+    clone.style.top = '-9999px';
+    document.body.appendChild(clone);
+
+    const rect = clone.getBoundingClientRect();
+    document.body.removeChild(clone);
+
+    return rect;
+}
+
+function initAccessibilityTab() {
+    document.querySelectorAll(".selector-button").forEach(button => {
+        button.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                button.click();
+            }
+        });
+    });
+}
+
+function activateTab(button, contentContainer, activeState) {
+    const {
+        activeButton,
+        activePanel
+    } = activeState;
+
+    if (button === activeButton) return;
+
+    if (activeButton) {
+        activeButton.classList.remove('active');
+        activeButton.setAttribute('aria-selected', 'false');
+    }
+
+    button.classList.add('active');
+    button.setAttribute('aria-selected', 'true');
+    activeState.activeButton = button;
+
+    const targetPanel = contentContainer.querySelector(`:scope > .selector-panel[data-id="${button.dataset.id}"]`);
+
+    if (activePanel && activePanel !== targetPanel) {
+        activePanel.classList.remove('active');
+        activePanel.setAttribute('aria-hidden', 'true');
+    }
+
+    if (targetPanel) {
+        targetPanel.classList.add('active');
+        targetPanel.setAttribute('aria-hidden', 'false');
+        activeState.activePanel = targetPanel;
+    }
+}
+
+function setActiveTabByIndex(tabsContainer, index) {
+    const tabButtons = tabsContainer.querySelectorAll(':scope > .selector-list > .selector-button');
+    if (tabButtons.length === 0 || index < 0 || index >= tabButtons.length) return;
+
+    const button = tabButtons[index];
+
+    const dataId = tabsContainer.dataset.id;
+    const contentContainer = document.querySelector(`.selector-panels[data-id="${dataId}"]`);
+    if (!contentContainer) return;
+
+    let activeButton = tabsContainer.querySelector(':scope > .selector-list > .selector-button.active');
+    let activePanel = contentContainer.querySelector(':scope > .selector-panel.active');
+    const activeState = {
+        activeButton,
+        activePanel
+    };
+
+    activateTab(button, contentContainer, activeState);
+
+    const tabList = tabsContainer.querySelector('.selector-list');
+    if (tabList) {
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                updateTabBackgroundIndicator(tabList, button);
+            });
+        });
+    }
+}
+
+function initTabContentPanels(tabsContainer, contentContainer) {
+    const tabButtons = tabsContainer.querySelectorAll(':scope > .selector-list > .selector-button');
+
+    if (tabButtons.length === 0) return;
+
+    let initialButton = tabsContainer.querySelector(':scope > .selector-list > .selector-button[data-initial="true"]');
+    if (initialButton) {
+        initialButton.classList.add('active');
+    }
+
+    let activeButton = tabsContainer.querySelector(':scope > .selector-list > .selector-button.active');
+    let activePanel = contentContainer.querySelector(':scope > .selector-panel.active');
+
+    const activeState = {
+        activeButton,
+        activePanel
+    };
+
+    tabButtons.forEach(button => {
+        button.setAttribute('role', 'tab');
+        button.setAttribute('aria-selected', button === activeButton ? 'true' : 'false');
+
+        button.addEventListener('click', () => {
+            activateTab(button, contentContainer, activeState);
+        });
+    });
+}
+
+function setBackgroundPosition(activeBackground, tab) {
+    tab.offsetHeight; // force reflow
+    activeBackground.style.left = `${tab.offsetLeft}px`;
+    activeBackground.style.top = `${tab.offsetTop}px`;
+    activeBackground.style.width = `${tab.offsetWidth}px`;
+    activeBackground.style.height = `${tab.offsetHeight}px`;
+}
+
+function springBackgroundPosition(activeBackground, tab) {
+    const animate = window.Motion?.animate;
+    // The spring is the whole point of this function, so with it unavailable —
+    // no Motion, or a visitor who asked not to be moved — the indicator jumps
+    // straight to the tab that was just selected.
+    if (!animate || window.motionPrefs?.reduced) {
+        setBackgroundPosition(activeBackground, tab);
+        return;
+    }
+    animate(
+        activeBackground,
+        { left: tab.offsetLeft, top: tab.offsetTop, width: tab.offsetWidth, height: tab.offsetHeight },
+        { type: 'spring', stiffness: 400, damping: 28 }
+    );
+}
+
+function updateTabBackgroundIndicator(tabGroup, activeTab) {
+    const activeBackground = tabGroup.querySelector('.active-background');
+    if (!activeBackground || !activeTab) return;
+
+    activeBackground.style.opacity = '1';
+
+    if ((activeTab.offsetLeft === 0 || activeTab.offsetWidth === 0)) {
+        observeUntilVisible(activeTab, () => setBackgroundPosition(activeBackground, activeTab));
+        return;
+    }
+
+    setBackgroundPosition(activeBackground, activeTab);
+}
+
+function initTabBackgroundIndicator(tabGroup) {
+    const tabButtons = tabGroup.querySelectorAll(':scope > .selector-button');
+    if (tabButtons.length === 0) return;
+
+    const activeBackground = document.createElement('div');
+    activeBackground.classList.add('active-background');
+    tabGroup.appendChild(activeBackground);
+
+    let initialized = false;
+
+    function positionBackground(tab, instant = false) {
+        if (tab.offsetLeft === 0 && !instant) {
+            observeUntilVisible(tab, () => positionBackground(tab, true));
+            return;
+        }
+        if (!initialized || instant) {
+            setBackgroundPosition(activeBackground, tab);
+            initialized = true;
+        } else {
+            springBackgroundPosition(activeBackground, tab);
+        }
+    }
+
+    let activeTab = tabGroup.querySelector(':scope > .selector-button.active');
+
+    window.addEventListener('resize', () => {
+        if (activeTab) positionBackground(activeTab, true);
+    });
+
+    tabButtons.forEach(tab => {
+        tab.addEventListener('click', () => {
+            tabButtons.forEach(button => {
+                button.classList.remove('active');
+                button.setAttribute('aria-selected', 'false');
+            });
+
+            activeTab = tab;
+            tab.classList.add('active');
+            tab.setAttribute('aria-selected', 'true');
+
+            requestAnimationFrame(() => positionBackground(tab));
+        });
+    });
+
+    const isDeviceTabs = tabGroup.closest('.device-tabs');
+    const shouldChangeDefault = isDeviceTabs && detectOS();
+
+    if (shouldChangeDefault) {
+        activeBackground.style.opacity = '0';
+    } else if (activeTab) {
+        positionBackground(activeTab);
+    }
+}
+
+function initTabSelectors() {
+    const tabContainers = document.querySelectorAll('.selectors-container');
+    if (tabContainers.length === 0) return;
+
+    tabContainers.forEach((container) => {
+        const tabList = container.querySelector('.selector-list');
+        if (!tabList) return;
+
+        const dataId = container.dataset.id;
+        const panelsContainer = document.querySelector(`.selector-panels[data-id="${dataId}"]`);
+
+        if (panelsContainer) {
+            initTabContentPanels(container, panelsContainer);
+        }
+
+        initTabBackgroundIndicator(tabList);
+    });
+}
+
+function detectOS() {
+    const platform = navigator.platform.toLowerCase();
+
+    if (platform.includes('win')) {
+        return 3;
+    } else if (platform.includes('mac')) {
+        return 2;
+    } else if (platform.includes('linux')) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+function changeTabDefault() {
+    let os = detectOS();
+
+    if (os) {
+        const osTabButton = document.querySelector(`.device-tabs`);
+
+        if (osTabButton) {
+            setActiveTabByIndex(osTabButton, os - 1);
+        }
+    }
+}
+</script>
+<script>
+let _animate = null;
+
+/*
+ * `motion.js` is already on every page as `window.Motion`, so the import below
+ * is only a fallback for a page that somehow loaded this component without the
+ * theme's scripts. Reaching for the CDN when the library is sitting in memory
+ * cost a round trip on exactly the connections least able to spare one.
+ *
+ * A visitor who asked for reduced motion never needs it at all, and never pays
+ * for it: the open and close paths below take the instant branch, and this is
+ * not called.
+ */
+async function getAnimate() {
+    if (_animate) return _animate;
+
+    if (window.Motion?.animate) {
+        _animate = window.Motion.animate;
+        return _animate;
+    }
+
+    const { animate } = await import('https://cdn.jsdelivr.net/npm/motion@latest/+esm');
+    _animate = animate;
+    return animate;
+}
+
+async function openModal(id) {
+    const backdrop = document.getElementById(id);
+    if (!backdrop) return;
+
+    const modal = backdrop.querySelector('.modal');
+    backdrop.classList.remove('hidden');
+    document.body.classList.add('modal-open');
+
+    if (window.motionPrefs?.reduced) return;
+
+    const animate = await getAnimate();
+    animate(backdrop, { opacity: [0, 1] }, { duration: 0.2, easing: 'ease-out' });
+    animate(modal, { opacity: [0, 1], scale: [0.95, 1] }, { duration: 0.25, easing: [0.34, 1.56, 0.64, 1] });
+}
+
+async function closeModal(backdrop) {
+    if (window.motionPrefs?.reduced) {
+        backdrop.classList.add('hidden');
+        document.body.classList.remove('modal-open');
+        return;
+    }
+
+    const modal = backdrop.querySelector('.modal');
+    const animate = await getAnimate();
+
+    animate(modal, { opacity: 0, scale: 0.95 }, { duration: 0.15, easing: 'ease-in' });
+    await animate(backdrop, { opacity: 0 }, { duration: 0.2, easing: 'ease-in' });
+
+    backdrop.classList.add('hidden');
+    document.body.classList.remove('modal-open');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    if (!window.motionPrefs?.reduced) getAnimate();
+    registerModals();
+});
+
+function registerModals() {
+    document.querySelectorAll('[data-modal-target]').forEach(trigger => {
+        trigger.addEventListener('click', () => {
+            const targetId = trigger.getAttribute('data-modal-target');
+            if (targetId) openModal(targetId);
+        });
+    });
+
+    document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
+        document.body.appendChild(backdrop);
+
+        backdrop.addEventListener('click', (e) => {
+            const modalBox = backdrop.querySelector('.modal');
+            if (!modalBox.contains(e.target) || e.target.classList.contains('modal-close')) {
+                closeModal(backdrop);
+            }
+        });
+    });
+}
+
+</script>
+<meta name="viewport" content="width=device-width, initial-scale=1"/><title>Learn — Lean Lang</title><meta name="description" content="Lean is an open-source programming language and proof assistant that enables correct, maintainable, and formally verified code."/><link rel="icon" href="https://lean-lang.org/static/favicon-light.ico"/><link rel="apple-touch-icon" href="https://lean-lang.org/static/apple-touch-icon.png"/><meta name="theme-color" content="#3D6AC9"/><meta property="og:title" content="Lean Programming Language"/><meta property="og:type" content="article"/><meta property="og:image" content="https://lean-lang.org/static/png/banner.png"/><meta property="og:url" content="https://lean-lang.org"/><meta property="og:image:alt" content="Lean Programming Language"/><meta property="og:site_name" content="Lean Language"/><meta name="twitter:title" content="Lean Programming Language"/><meta name="twitter:description" content="Lean is an open-source programming language and proof assistant that enables correct, maintainable, and formally verified code."/><meta name="twitter:image" content="https://lean-lang.org/static/png/banner.png"/><meta name="twitter:image:alt" content="Lean Programming Language"/><meta name="twitter:creator" content="@leanprover"/><meta name="twitter:card" content="summary_large_image"/><link rel="preconnect" href="https://fonts.googleapis.com"/><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous"/><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@300..700&amp;family=Open+Sans:ital,wght@0,300..800;1,300..800&amp;family=Oranienbaum&amp;display=swap"/><style>/* Base Variables */
+:root {
+    --font-primary: 'Open Sans', Arial, sans-serif;
+    --font-secondary: 'Oranienbaum', serif;
+    --fs-xs: 0.75rem;
+    --fs-sm: 0.875rem;
+    --fs-base: 1rem;
+    --fs-md: 17px;
+    --fs-lg: 1.25rem;
+    --fs-xl: 2rem;
+    --fs-2xl: 3.3rem;
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --space-10: 2.5rem;
+    --space-12: 3rem;
+    --space-13: 3.5rem;
+    --space-14: 4rem;
+    --space-16: 5rem;
+    --gap-sm: var(--space-2);
+    --gap-md: 10px;
+    --gap-lg: 30px;
+    --gap-xl: 100px;
+    --section-padding: var(--space-10);
+    --section-padding-top: var(--space-16);
+    --radius-sm: 0.25rem;
+    --radius-md: 0.5rem;
+    --radius-lg: 1rem;
+    --radius-pill: 9999px;
+    --container-width: 1240px;
+    --logo-size: 1.25rem;
+    --logo-footer-size: 60px;
+    --icon-size: 64px;
+    --nav-padding-y: var(--space-6);
+    --nav-padding-x: 10vw;
+    --nav-height: calc(var(--nav-padding-y) * 2 + 2em);
+    --transition-fast: 0.2s;
+    --transition-base: 0.3s;
+    --transition-slow: 0.6s;
+    --transition-delay-none: 0s;
+    --transition-delay-small: 0.05s;
+    --transition-delay-medium: 0.1s;
+    --transition-delay-large: 0.15s;
+    --animation-delay: 10000ms;
+    --z-below: -1;
+    --z-normal: 0;
+    --z-above: 1;
+    --z-header: 1000;
+    --color-surface: #fff;
+    --color-primary: #386EE0;
+    --color-primary-focus: #1D4ED8;
+    --color-primary-light: #4a90e2;
+    --color-secondary: #607D8B;
+    --color-text: #333;
+    --color-text-contrast: white;
+    --color-text-light: #5A6472;
+    --color-muted: #5F6B78;
+    --color-bg: #F9FBFD;
+    --color-bg-translucent: rgba(249, 251, 253, 0.81);
+    --color-white: #fff;
+    --color-border: #E1E7F0;
+    --color-border-nav: #E1E7F0;
+    --color-border-light: #D1D9E2;
+    --color-hover: rgba(56, 110, 224, 0.08);
+    --color-link-hover: #0073e6;
+    --color-shadow: rgba(35, 55, 139, 0.1);
+    --btn-bg: var(--color-primary);
+    --btn-text: var(--color-white);
+    --btn-font: var(--font-primary);
+    --btn-radius: var(--radius-md);
+    --card-bg: var(--color-white);
+    --card-border: var(--color-border-light);
+    --testimonial-bg: var(--color-primary);
+    --testimonial-text: var(--color-white);
+}
+
+/* Dark Theme */
+.dark-theme {
+    --color-surface: #121212;
+    --color-primary: #3b94ff;
+    --color-primary-focus: #669df6;
+    --color-primary-light: #6aadfe;
+    --color-secondary: #aabfc9;
+    --color-text: #eee;
+    --color-text-light: #bbb;
+    --color-text-contrast: white;
+    --color-muted: #90a4ae;
+    --color-bg: #181818;
+    --color-bg-translucent: rgba(24, 24, 24, 0.85);
+    --color-white: #1e1e1e;
+    --color-border: #333;
+    --color-border-nav: #333;
+    --color-border-light: #444;
+    --color-hover: rgba(255, 255, 255, 0.08);
+    --color-link-hover: #4d9efc;
+    --color-shadow: rgba(0, 0, 0, 0.5);
+    --btn-bg: var(--color-primary);
+    --btn-text: var(--color-white);
+    --card-bg: #1f1f1f;
+    --card-border: #2a2a2a;
+    --testimonial-bg: #2e3a59;
+    --testimonial-text: #fff;
+}</style><link rel="apple-touch-icon" href="apple-touch-icon.png"/><script async src="https://plausible.io/js/pa-RTua_4FfKHhfAvAc3liZd.js"></script><script>window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+        plausible.init()</script><script>document.documentElement.classList.add('js-animations');</script><style>/* A plain footer: the page surface with ordinary text, instead of the shared
+   blue panel. The logo and social icons are drawn white in the markup, so
+   they are recoloured here to follow the text. `html` in front of each rule
+   keeps these ahead of the shared footer styles regardless of load order. */
+
+html body > footer {
+    background: var(--color-surface);
+    color: var(--color-text);
+    border-top: 1px solid var(--color-border);
+}
+
+html .footer-heading,
+html .footer-text {
+    color: var(--color-text);
+}
+
+/* The logo and most social icons draw in `currentColor`, so without this they
+   pick up the browser's default link blue. */
+html body > footer a {
+    color: var(--color-text);
+}
+
+html .footer-divider {
+    border-top-color: var(--color-border);
+}
+
+html body > footer .footer-column svg[stroke] {
+    stroke: currentColor;
+}
+
+html .footer-socials svg[fill="white"],
+html .footer-socials svg path[fill="white"] {
+    fill: currentColor;
+}
+
+html .footer-socials img {
+    filter: brightness(0);
+}
+
+/* The switch track is primary blue in the shared styles; keep it neutral so it
+   sits with the monochrome icons beside it. */
+html .theme-switch .slider {
+    background: var(--color-border-light);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+html.dark-theme body > footer {
+    background: var(--color-surface);
+    border-top-color: var(--color-border);
+}
+
+html.dark-theme .footer-socials img {
+    filter: none;
+}
+</style><style>/* The shared theme fades, blurs and lifts every `.reveal` block into view as
+   it scrolls in. This site shows them as they are, with no entrance animation.
+   The doubled class keeps this ahead of the shared rule regardless of load
+   order. */
+.js-animations .reveal.reveal {
+    opacity: 1;
+    transform: none;
+    filter: none;
+    transition: none;
+}
+</style><style>/* The "on this page" index beside article columns. See `Lang.Components.OnThisPage`.
+   Selectors are scoped under `.post-page` so they outrank the theme's
+   `article.css`, which loads after this stylesheet. */
+
+/* The index is parked in the gutter beside the article rather than drawn as a
+   panel, so it drops the theme's padding — and with it the rounded corners and
+   the blur, which without that padding clip the heading and the first links
+   against the scroll box. */
+.post-page .post-index {
+    padding: 0;
+    border-radius: 0;
+    backdrop-filter: none;
+}
+
+.post-page .post-index h1.title,
+:root.dark-theme .post-page .post-index h1.title {
+    margin-bottom: var(--space-4);
+    padding-bottom: 0;
+    border-bottom: 0;
+    color: var(--color-text-light);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+}
+
+/* Each entry carries its own left rule rather than the list drawing one, so
+   the current section can light up its segment of the rail. */
+.post-page .post-index ol {
+    padding-left: 0;
+    border-left: 1px solid var(--color-border);
+}
+
+.post-page .post-index ol ol {
+    border-left: 0;
+}
+
+.post-page .post-index li {
+    margin-bottom: 0;
+    padding-bottom: 0;
+}
+
+.post-page .post-index li a,
+:root.dark-theme .post-page .post-index li a {
+    position: relative;
+    margin-left: -1px;
+    padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+    border-left: 2px solid transparent;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    color: var(--color-text-light);
+    font-size: var(--fs-sm);
+    line-height: 1.45;
+    transition: color var(--transition-fast) ease, background-color var(--transition-fast) ease,
+        border-color var(--transition-fast) ease;
+}
+
+.post-page .post-index ol ol a {
+    padding-left: var(--space-8);
+}
+
+.post-page .post-index li a:hover {
+    padding-left: var(--space-4);
+    background: var(--color-hover);
+    color: var(--color-text);
+}
+
+.post-page .post-index ol ol a:hover {
+    padding-left: var(--space-8);
+}
+
+/* The section currently in view; set by `on-this-page.js`. */
+.post-page .post-index li a.active,
+:root.dark-theme .post-page .post-index li a.active {
+    border-left-color: var(--color-primary);
+    background: var(--color-hover);
+    color: var(--color-primary);
+    font-weight: 600;
+}
+</style><script>/*
+ * Highlights the "on this page" entry for the section currently in view.
+ * The section is the last heading that has reached the spot a jump link
+ * scrolls it to (the page's `scroll-padding-top` plus its own `scroll-margin-top`);
+ * before the first heading, the first entry is used. A clicked entry stays
+ * highlighted until its scroll settles, so a short section followed closely
+ * by the next heading still shows the one that was clicked.
+ */
+
+window.addEventListener('DOMContentLoaded', () => {
+    const links = [...document.querySelectorAll('.post-index a[href*="#"]')];
+    const sections = links
+        .map((link) => {
+            const id = decodeURIComponent(link.hash.slice(1));
+            const heading = id && document.getElementById(id);
+            return heading ? { link, heading } : null;
+        })
+        .filter(Boolean);
+    if (sections.length === 0) return;
+
+    let current = null;
+    const setActive = (link) => {
+        if (link === current) return;
+        current?.classList.remove('active');
+        current?.removeAttribute('aria-current');
+        link.classList.add('active');
+        link.setAttribute('aria-current', 'location');
+        current = link;
+    };
+
+    // A few pixels of slack absorb rounding in where the browser stops a jump.
+    const reached = (heading) => {
+        const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+        const margin = parseFloat(getComputedStyle(heading).scrollMarginTop) || 0;
+        return heading.getBoundingClientRect().top <= padding + margin + 8;
+    };
+
+    let clicked = null;
+    let settleTimer = null;
+    const settle = () => {
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+            clicked = null;
+        }, 150);
+    };
+
+    for (const { link } of sections) {
+        link.addEventListener('click', () => {
+            clicked = link;
+            setActive(link);
+            settle();
+        });
+    }
+
+    const update = () => {
+        if (clicked) {
+            setActive(clicked);
+            return;
+        }
+        const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+        let active = sections[0];
+        if (atBottom) {
+            active = sections[sections.length - 1];
+        } else {
+            for (const section of sections) {
+                if (reached(section.heading)) active = section;
+                else break;
+            }
+        }
+        setActive(active.link);
+    };
+
+    let queued = false;
+    const schedule = () => {
+        if (queued) return;
+        queued = true;
+        if (clicked) settle();
+        requestAnimationFrame(() => {
+            queued = false;
+            update();
+        });
+    };
+
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    update();
+});
+</script><style>/* Selection in Lean code. See `code-selection.js` for why hover feedback is
+   switched off while a selection is live. */
+
+/* The page-wide selection is a faint tint chosen for prose. Over coloured code
+   it reads as a smudge, so code takes the selection colours of the editor its
+   syntax theme comes from (VS Code's Light+ and Dark+). The text keeps its
+   token colours, as it does there. */
+.hl.lean::selection,
+.hl.lean ::selection {
+    background-color: #add6ff;
+    color: inherit;
+}
+
+.dark-theme .hl.lean::selection,
+.dark-theme .hl.lean ::selection,
+.lean-dark .hl.lean::selection,
+.lean-dark .hl.lean ::selection {
+    background-color: #264f78;
+}
+
+/* Non-Lean code on a dark surface (the plain `<pre>` blocks in a guide or an
+   article, dark in both themes) would otherwise get the page-wide tint, which
+   is close to invisible there in the light theme. It takes the dark editor's
+   colour too. */
+.lean-dark pre::selection,
+.lean-dark pre ::selection {
+    background-color: #264f78;
+    color: inherit;
+}
+
+/* Several themes paint the hover backgrounds with `!important` at up to six
+   classes of specificity. `:not(#\#)` adds an id's worth instead of stacking
+   more classes. */
+:root.lean-code-selecting:not(#\#) .hl.lean :is(.token, .tactic > label) {
+    background-color: transparent !important;
+    transition: none !important;
+}
+
+:root.lean-code-dragging .code-block-actions {
+    opacity: 0 !important;
+    pointer-events: none;
+}
+
+/* A token with a popup is a tap target, so mobile browsers flash a grey box
+   over it on every tap, including the one that starts a long-press selection. */
+.hl.lean,
+.hl.lean * {
+    -webkit-tap-highlight-color: transparent;
+}
+</style><script>// Selecting text in a Lean block fights with everything the block does on
+// hover. Verso opens an interactive popup under the pointer after 100ms and
+// paints every occurrence of the hovered binding, so a drag across the code
+// leaves a trail of popups and highlights over the very text being selected.
+// On a touch screen the long-press that starts a selection is also a tap, which
+// opens the popup for the token under the finger on top of the selection
+// handles.
+//
+// While a selection reaches into a Lean block, this switches those off for that
+// block: the popups are hidden and disabled, and `code-selection.css` drops the
+// hover backgrounds. Clearing the selection turns them back on.
+(() => {
+  const BLOCK = ".hl.lean";
+  const SELECTING = "lean-code-selecting";
+  const DRAGGING = "lean-code-dragging";
+  const root = document.documentElement;
+
+  // Tippy instances disabled for the current selection.
+  let disabled = [];
+
+  const blockOf = (node) => {
+    const el = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+    return el ? el.closest(BLOCK) : null;
+  };
+
+  const selectedBlocks = () => {
+    const sel = document.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return [];
+    const range = sel.getRangeAt(0);
+    return [blockOf(range.startContainer), blockOf(range.endContainer)].filter(Boolean);
+  };
+
+  const suppress = (blocks) => {
+    root.classList.add(SELECTING);
+    if (window.tippy && window.tippy.hideAll) window.tippy.hideAll({ duration: 0 });
+    for (const block of blocks) {
+      for (const el of block.querySelectorAll("*")) {
+        const instance = el._tippy;
+        if (instance && instance.state.isEnabled) {
+          instance.disable();
+          disabled.push(instance);
+        }
+      }
+    }
+    for (const tok of document.querySelectorAll(".binding-hl")) {
+      tok.classList.remove("binding-hl");
+    }
+  };
+
+  const restore = () => {
+    root.classList.remove(SELECTING);
+    for (const instance of disabled) {
+      if (!instance.state.isDestroyed) instance.enable();
+    }
+    disabled = [];
+  };
+
+  document.addEventListener("selectionchange", () => {
+    const blocks = selectedBlocks();
+    if (blocks.length > 0) {
+      if (!root.classList.contains(SELECTING)) suppress(blocks);
+    } else if (root.classList.contains(SELECTING)) {
+      restore();
+    }
+  });
+
+  // The copy and Playground buttons sit over the first line of a block and
+  // appear on hover, so they would catch a drag that starts or ends there.
+  document.addEventListener("pointerdown", (event) => {
+    if (event.button === 0 && blockOf(event.target)) root.classList.add(DRAGGING);
+  });
+  const endDrag = () => root.classList.remove(DRAGGING);
+  document.addEventListener("pointerup", endDrag);
+  document.addEventListener("pointercancel", endDrag);
+})();
+</script></head><body><noscript><div class="no-js-warning">If you want the full website experience, enable JS</div></noscript><header class="site-header"><nav class="navbar" role="navigation" aria-label="Primary navigation"><div class="navbar-container container"><a class="nav-logo" href="/"><svg width="70" height="20" viewBox="0 0 486 169" xmlns="http://www.w3.org/2000/svg" stroke="#386EE0" fill="transparent" stroke-width="10"><path d="M206.333 5.67949H105.667M206.333 5.67949L243.25 84.5M206.333 5.67949V84.5M243.25 84.5H317.549M243.25 84.5L279.667 163.321L280.889 163.318L317.549 84.5M206.333 84.5V163.321H5V5M206.333 84.5H105.667M317.549 84.5L353 5.67949M353 5.67949V164M353 5.67949H353.667L480.333 163.454H481V5" stroke-linecap="round" stroke-linejoin="round"></path></svg></a><div class="nav-toggle"><input type="checkbox" id="nav-toggle" class="nav-toggle-checkbox"/><label for="nav-toggle" class="nav-toggle-label" aria-label="Toggle navigation menu">☰</label></div><menu class="desktop-menu"><ul class="desktop-menu-part"><li class="nav-item"><a href="/install" class="nav-link" aria-label target="_self">Install</a></li><li class="nav-item active"><a href="/learn" class="nav-link" aria-label target="_self">Learn</a></li><li class="nav-item"><a href="/community" class="nav-link" aria-label target="_self">Community</a></li><li class="nav-item"><a href="/use-cases" class="nav-link" aria-label target="_self">Use Cases</a></li><li class="nav-item nav-group"><a href="/fro" class="nav-link nav-group-label" aria-label="FRO">FRO</a><ul class="nav-group-items"></ul></li><li class="nav-item nav-divider" aria-hidden="true"><span class="divider"></span></li><li class="nav-item"><a href="https://live.lean-lang.org/?from=lean" class="nav-link" aria-label target="_blank">Playground</a></li><li class="nav-item"><a href="https://leanprover-community.github.io/" class="nav-link" aria-label target="_blank">Mathlib</a></li><li class="nav-item"><a href="https://www.cslib.io/" class="nav-link" aria-label target="_blank">CSLib</a></li><li class="nav-item"><a href="https://reservoir.lean-lang.org/" class="nav-link" aria-label target="_blank">Reservoir</a></li></ul><ul class="desktop-menu-part"><li class="nav-item"><button class="nav-link change-theme" aria-label="Change Theme"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="25" height="25"><g data-name="Layer 2"><g data-name="moon"><rect width="24" height="24" opacity="0"></rect><path d="M12.3 22h-.1a10.31 10.31 0 0 1-7.34-3.15 10.46 10.46 0 0 1-.26-14 10.13 10.13 0 0 1 4-2.74 1 1 0 0 1 1.06.22 1 1 0 0 1 .24 1 8.4 8.4 0 0 0 1.94 8.81 8.47 8.47 0 0 0 8.83 1.94 1 1 0 0 1 1.27 1.29A10.16 10.16 0 0 1 19.6 19a10.28 10.28 0 0 1-7.3 3zM7.46 4.92a7.93 7.93 0 0 0-1.37 1.22 8.44 8.44 0 0 0 .2 11.32A8.29 8.29 0 0 0 12.22 20h.08a8.34 8.34 0 0 0 6.78-3.49A10.37 10.37 0 0 1 7.46 4.92z"></path></g></g></svg></button></li><li class="nav-item"><a href="https://github.com/leanprover/lean4" class="nav-link" aria-label="Github" target="_blank"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="25" height="25"><g data-name="Layer 2"><rect width="24" height="24" opacity="0"></rect><path d="M16.24 22a1 1 0 0 1-1-1v-2.6a2.15 2.15 0 0 0-.54-1.66 1 1 0 0 1 .61-1.67C17.75 14.78 20 14 20 9.77a4 4 0 0 0-.67-2.22 2.75 2.75 0 0 1-.41-2.06 3.71 3.71 0 0 0 0-1.41 7.65 7.65 0 0 0-2.09 1.09 1 1 0 0 1-.84.15 10.15 10.15 0 0 0-5.52 0 1 1 0 0 1-.84-.15 7.4 7.4 0 0 0-2.11-1.09 3.52 3.52 0 0 0 0 1.41 2.84 2.84 0 0 1-.43 2.08 4.07 4.07 0 0 0-.67 2.23c0 3.89 1.88 4.93 4.7 5.29a1 1 0 0 1 .82.66 1 1 0 0 1-.21 1 2.06 2.06 0 0 0-.55 1.56V21a1 1 0 0 1-2 0v-.57a6 6 0 0 1-5.27-2.09 3.9 3.9 0 0 0-1.16-.88 1 1 0 1 1 .5-1.94 4.93 4.93 0 0 1 2 1.36c1 1 2 1.88 3.9 1.52a3.89 3.89 0 0 1 .23-1.58c-2.06-.52-5-2-5-7a6 6 0 0 1 1-3.33.85.85 0 0 0 .13-.62 5.69 5.69 0 0 1 .33-3.21 1 1 0 0 1 .63-.57c.34-.1 1.56-.3 3.87 1.2a12.16 12.16 0 0 1 5.69 0c2.31-1.5 3.53-1.31 3.86-1.2a1 1 0 0 1 .63.57 5.71 5.71 0 0 1 .33 3.22.75.75 0 0 0 .11.57 6 6 0 0 1 1 3.34c0 5.07-2.92 6.54-5 7a4.28 4.28 0 0 1 .22 1.67V21a1 1 0 0 1-.94 1z"></path></g></svg></a></li></ul></menu></div><menu class="mobile-nav"><ul class="nav-list"><li class="nav-item"><a href="/install" class="nav-link" aria-label target="_self">Install</a></li><li class="nav-item active"><a href="/learn" class="nav-link" aria-label target="_self">Learn</a></li><li class="nav-item"><a href="/community" class="nav-link" aria-label target="_self">Community</a></li><li class="nav-item"><a href="/use-cases" class="nav-link" aria-label target="_self">Use Cases</a></li><li class="nav-item"><a href="https://live.lean-lang.org/?from=lean" class="nav-link" aria-label target="_blank">Playground</a></li><li class="nav-item"><a href="https://leanprover-community.github.io/" class="nav-link" aria-label target="_blank">Mathlib</a></li><li class="nav-item"><a href="https://www.cslib.io/" class="nav-link" aria-label target="_blank">CSLib</a></li><li class="nav-item"><a href="https://reservoir.lean-lang.org/" class="nav-link" aria-label target="_blank">Reservoir</a></li><li class="nav-item has-submenu"><input type="checkbox" id="mobile-group-FRO-1710831059350241967" class="mobile-group-toggle" hidden="true"/><label for="mobile-group-FRO-1710831059350241967" class="nav-link" aria-label="Toggle FRO navigation menu">FRO</label><ul class="submenu"><li class="nav-item"><a href="/fro" class="nav-link" aria-label="FRO">Home</a></li><li class="nav-item"><a href="/fro/about" class="nav-link" aria-label target="_self">About</a></li><li class="nav-item"><a href="/fro/team" class="nav-link" aria-label target="_self">Team</a></li><li class="nav-item"><a href="/fro/roadmap" class="nav-link" aria-label target="_self">Roadmap</a></li><li class="nav-item"><a href="/fro/contact" class="nav-link" aria-label target="_self">Contact</a></li></ul></li></ul></menu></nav></header><main class="container"><div class="post-center post-page"><article class="post-container"><div class="post-content"><h1 class="page-title" id="learn-lean">Learn Lean</h1><p>Lean is a functional programming language and theorem prover built for formalizing math and for formal
+verification, but is flexible enough for general coding. If you’re a beginner, we recommend the Natural Number Game.
+If you feel ready to dive deeper, there are great textbooks, tutorials and interactive games to be found on this page.</p><div class="button-container"><a class="btn" href="/doc/api/"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg>API Reference</a><a class="btn" href="/install"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg>Install</a><a class="btn" href="/learn#core-documentation"><svg width="15" height="15" viewBox="0 0 24 33" xmlns="http://www.w3.org/2000/svg" fill="var(--color-primary)"><path d="M0.515625 31.627L9.75391 10.748L8.85547 8.28711C8.36068 6.99805 7.82031 6.09961 7.23438 5.5918C6.66146 5.08398 5.82812 4.83008 4.73438 4.83008C4.31771 4.83008 3.93359 4.85612 3.58203 4.9082C3.23047 4.96029 2.91797 5.01888 2.64453 5.08398V1.31445C2.89193 1.24935 3.17839 1.19727 3.50391 1.1582C3.82943 1.10612 4.17448 1.06706 4.53906 1.04102C4.90365 1.00195 5.24219 0.982422 5.55469 0.982422C7.05208 0.982422 8.26953 1.23633 9.20703 1.74414C10.1576 2.23893 10.9453 2.98763 11.5703 3.99023C12.1953 4.97982 12.7747 6.2168 13.3086 7.70117L19.5781 25.1426C19.8776 25.9368 20.1576 26.5553 20.418 26.998C20.6914 27.4408 20.9714 27.7467 21.2578 27.916C21.5573 28.0853 21.8763 28.1699 22.2148 28.1699C22.4102 28.1699 22.625 28.1504 22.8594 28.1113C23.0938 28.0723 23.3021 28.0267 23.4844 27.9746V31.4902C23.2891 31.5814 23.0286 31.666 22.7031 31.7441C22.3776 31.8353 22.0391 31.9004 21.6875 31.9395C21.3359 31.9915 20.9974 32.0176 20.6719 32.0176C19.8255 32.0176 19.1029 31.8743 18.5039 31.5879C17.918 31.3014 17.4232 30.8717 17.0195 30.2988C16.6289 29.7259 16.2839 29.0293 15.9844 28.209L13.4648 21.0996C13.3086 20.6439 13.1458 20.1751 12.9766 19.6934C12.8203 19.2116 12.6641 18.7363 12.5078 18.2676C12.3516 17.7988 12.2083 17.3496 12.0781 16.9199C11.9609 16.4902 11.8633 16.1126 11.7852 15.7871H11.668C11.4466 16.5814 11.1732 17.4342 10.8477 18.3457C10.5352 19.2572 10.2096 20.123 9.87109 20.9434L5.28125 31.627H0.515625Z"></path></svg>Core Docs</a></div><h2 id="core-documentation">Core documentation<span class="permalink-widget inline"><a href="learn/#core-documentation" title="Permalink">🔗</a></span></h2><div class="card-grid custom-content"><article class="learn-card-article"><a href="https://lean-lang.org/functional_programming_in_lean/" class="card-href card main-learn-card"><header><svg width="30" height="30" viewBox="0 0 24 33" xmlns="http://www.w3.org/2000/svg" fill="white"><path d="M0.515625 31.627L9.75391 10.748L8.85547 8.28711C8.36068 6.99805 7.82031 6.09961 7.23438 5.5918C6.66146 5.08398 5.82812 4.83008 4.73438 4.83008C4.31771 4.83008 3.93359 4.85612 3.58203 4.9082C3.23047 4.96029 2.91797 5.01888 2.64453 5.08398V1.31445C2.89193 1.24935 3.17839 1.19727 3.50391 1.1582C3.82943 1.10612 4.17448 1.06706 4.53906 1.04102C4.90365 1.00195 5.24219 0.982422 5.55469 0.982422C7.05208 0.982422 8.26953 1.23633 9.20703 1.74414C10.1576 2.23893 10.9453 2.98763 11.5703 3.99023C12.1953 4.97982 12.7747 6.2168 13.3086 7.70117L19.5781 25.1426C19.8776 25.9368 20.1576 26.5553 20.418 26.998C20.6914 27.4408 20.9714 27.7467 21.2578 27.916C21.5573 28.0853 21.8763 28.1699 22.2148 28.1699C22.4102 28.1699 22.625 28.1504 22.8594 28.1113C23.0938 28.0723 23.3021 28.0267 23.4844 27.9746V31.4902C23.2891 31.5814 23.0286 31.666 22.7031 31.7441C22.3776 31.8353 22.0391 31.9004 21.6875 31.9395C21.3359 31.9915 20.9974 32.0176 20.6719 32.0176C19.8255 32.0176 19.1029 31.8743 18.5039 31.5879C17.918 31.3014 17.4232 30.8717 17.0195 30.2988C16.6289 29.7259 16.2839 29.0293 15.9844 28.209L13.4648 21.0996C13.3086 20.6439 13.1458 20.1751 12.9766 19.6934C12.8203 19.2116 12.6641 18.7363 12.5078 18.2676C12.3516 17.7988 12.2083 17.3496 12.0781 16.9199C11.9609 16.4902 11.8633 16.1126 11.7852 15.7871H11.668C11.4466 16.5814 11.1732 17.4342 10.8477 18.3457C10.5352 19.2572 10.2096 20.123 9.87109 20.9434L5.28125 31.627H0.515625Z"></path></svg></header><p class="card-description"><strong>Functional Programming in Lean (FPIL)</strong> is the main resource for programmers who want to learn Lean. It assumes a background in programming, but no prior knowledge of functional programming is needed.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://lean-lang.org/theorem_proving_in_lean4/" class="card-href card main-learn-card"><header><svg width="30" height="30" viewBox="0 0 26 29" xmlns="http://www.w3.org/2000/svg" fill="white"><path d="M11.28 28.88L0.0400391 0.119995H3.92004L7.20004 9.04H18.64L22.08 0.119995H25.96L14.56 28.88H11.28ZM13 25.44C13.12 24.84 13.4 23.76 13.92 22.28C14.44 20.76 15.6 17.44 17.52 12.32H8.48004C10.76 18.72 12.04 22.4 12.4 23.44C12.76 24.48 12.96 25.16 13 25.44Z"></path></svg></header><p class="card-description"><strong>Theorem Proving in Lean (TPIL)</strong> is designed to teach you to develop and verify proofs in Lean and covers dependent type theory, automated proof methods, and Lean-specific features for interactive theorem proving.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://leanprover-community.github.io/mathematics_in_lean/" class="card-href card main-learn-card"><header><svg width="30" height="30" viewBox="0 0 26 29" xmlns="http://www.w3.org/2000/svg" fill="white"><path d="M11.28 28.88L0.0400391 0.119995H3.92004L7.20004 9.04H18.64L22.08 0.119995H25.96L14.56 28.88H11.28ZM13 25.44C13.12 24.84 13.4 23.76 13.92 22.28C14.44 20.76 15.6 17.44 17.52 12.32H8.48004C10.76 18.72 12.04 22.4 12.4 23.44C12.76 24.48 12.96 25.16 13 25.44Z"></path></svg></header><p class="card-description"><strong>Mathematics in Lean (MIL)</strong> is the main resource for mathematicians who want to learn mathematical formalization through interactive, tactic-based theorem proving using Lean's Mathlib library.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://lean-lang.org/doc/reference/latest/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>The Lean Language Reference</strong> is a comprehensive, precise description of Lean: a reference work in which all aspects of Lean are clearly specified, and demonstrated through succinct examples.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="/faq" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>Lean FAQ</strong> Answers to commonly asked questions about Lean</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article></div><h2 id="further-reading">Further reading<span class="permalink-widget inline"><a href="learn/#further-reading" title="Permalink">🔗</a></span></h2><div class="card-grid custom-content"><article class="learn-card-article"><a href="https://leanprover-community.github.io/mathlib4_docs/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>Mathlib API Reference</strong> Includes reference information for Lean core, the Lean standard library, Mathlib, and other critical Lean packages.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://github.com/lean-forward/logical_verification_2025" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>The Hitchhiker's Guide to Logical Verification</strong> Originally designed as a companion text for a graduate-level course on interactive theorem proving at Vrije Universiteit Amsterdam.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://leanprover-community.github.io/logic_and_proof/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>Logic and Proof</strong> A textbook teaching the basics of classical logic, such as propositional logic, first order logic, natural deduction and axiomatic reasoning, using Lean.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://hrmacbeth.github.io/math2001/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>The Mechanics of Proof</strong> Originally written as a companion text to the course Math2001 at Fordham University, it teaches the basics of mathematical reasoning to students of mathematics using Lean.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://leodemoura.github.io/blog/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>Founder's Blog</strong> Essays about Lean development, proof assistants and AI, written by Chief Architect Leo de Moura.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article></div><h2 id="interactive-games-and-tutorials">Interactive Games and Tutorials<span class="permalink-widget inline"><a href="learn/#interactive-games-and-tutorials" title="Permalink">🔗</a></span></h2><div class="card-grid custom-content"><article class="learn-card-article"><a href="https://adam.math.hhu.de/#/g/leanprover-community/NNG4" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>The Natural Number Game</strong> A gamified introduction to mathematical proof that introduces Lean 4 concepts through a purpose-built Lean 4 dialect.</p><footer><div class="read-more">PLAY NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://adam.math.hhu.de/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>The Lean Game Server</strong> A collection of games similar to the Natural Number Game.</p><footer><div class="read-more">PLAY NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article></div><h2 id="tools-for-working-with-lean">Tools for working with Lean<span class="permalink-widget inline"><a href="learn/#tools-for-working-with-lean" title="Permalink">🔗</a></span></h2><div class="card-grid custom-content"><article class="learn-card-article"><a href="https://github.com/leanprover/vscode-lean4/blob/master/vscode-lean4/manual/manual.md" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>Lean 4 VS Code Extension Manual</strong> Describes how to interact with Lean 4 using the VS Code extension.</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://lean-lang.org/documentation/semantic-tokens/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>Semantic Highlighting</strong> Configuring Lean's semantic highlighing (enabled in VSCode by selecting "Editor &gt; Semantic Highlighting"</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://lean-lang.org/documentation/latex-syntax-highlighting/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="45" height="45" fill="white"><g data-name="Layer 2"><g data-name="book"><rect width="24" height="24" opacity="0"></rect><path d="M19 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h12a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1zM7 5h11v10H7a3 3 0 0 0-1 .18V6a1 1 0 0 1 1-1zm0 14a1 1 0 0 1 0-2h11v2z"></path></g></g></svg></header><p class="card-description"><strong>LaTeX</strong> Best practices for highlighting Lean code in LaTeX documents</p><footer><div class="read-more">READ NOW<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article></div><h2 id="resources">Resources<span class="permalink-widget inline"><a href="learn/#resources" title="Permalink">🔗</a></span></h2><div class="card-grid custom-content"><article class="learn-card-article"><a href="https://loogle.lean-lang.org/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>Loogle!</strong> A Lean and Mathlib search tool for finding definitions and lemmas, available on the web, via CLI or through IDE extensions.</p><footer><div class="read-more">OPEN<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://verso.lean-lang.org/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>Verso</strong> A platform for writing documents, books, course materials, and websites with Lean.</p><footer><div class="read-more">OPEN<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://www.leanexplore.com/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>LeanExplore</strong> A natural language search engine for Lean declarations, indexing commonly used Lean libraries.</p><footer><div class="read-more">OPEN<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://leansearch.net/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>LeanSearch</strong> A Mathlib search engine for finding tactics and theorems via natural language queries.</p><footer><div class="read-more">OPEN<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://leandojo.org/" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>LeanDojo</strong> A tool for data extraction and interacting with Lean programmatically.</p><footer><div class="read-more">OPEN<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://github.com/leanprover-community/repl" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>REPL</strong> An interactive Read-Eval-Print Loop (REPL) for Lean intended for machine-to-machine interaction and AI applications.</p><footer><div class="read-more">OPEN<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://github.com/leanprover/Pantograph" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30"><g data-name="Layer 2"><g data-name="search"><rect width="24" height="24" opacity="0"></rect><path d="M20.71 19.29l-3.4-3.39A7.92 7.92 0 0 0 19 11a8 8 0 1 0-8 8 7.92 7.92 0 0 0 4.9-1.69l3.39 3.4a1 1 0 0 0 1.42 0 1 1 0 0 0 0-1.42zM5 11a6 6 0 1 1 6 6 6 6 0 0 1-6-6z"></path></g></g></svg></header><p class="card-description"><strong>Pantograph</strong> A machine-to-machine interaction system that provides interfaces to execute proofs, construct expressions, and examine the symbol list of a Lean project for machine learning.</p><footer><div class="read-more">OPEN<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article><article class="learn-card-article"><a href="https://github.com/leanprover-community/lean4web" class="card-href card main-learn-card"><header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="30" height="30" fill="#5185F4"><g data-name="Layer 2"><g data-name="globe"><rect width="24" height="24" transform="rotate(180 12 12)" opacity="0"></rect><path d="M22 12A10 10 0 0 0 12 2a10 10 0 0 0 0 20 10 10 0 0 0 10-10zm-2.07-1H17a12.91 12.91 0 0 0-2.33-6.54A8 8 0 0 1 19.93 11zM9.08 13H15a11.44 11.44 0 0 1-3 6.61A11 11 0 0 1 9.08 13zm0-2A11.4 11.4 0 0 1 12 4.4a11.19 11.19 0 0 1 3 6.6zm.36-6.57A13.18 13.18 0 0 0 7.07 11h-3a8 8 0 0 1 5.37-6.57zM4.07 13h3a12.86 12.86 0 0 0 2.35 6.56A8 8 0 0 1 4.07 13zm10.55 6.55A13.14 13.14 0 0 0 17 13h2.95a8 8 0 0 1-5.33 6.55z"></path></g></g></svg></header><p class="card-description"><strong>Lean4Web</strong> A web-based version of Lean that allows you to run Lean code directly in your browser.</p><footer><div class="read-more">OPEN<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17px" height="17px" fill="var(--color-primary)"><g data-name="Layer 2"><g data-name="arrow-forward"><rect width="24" height="24" transform="rotate(-90 12 12)" opacity="0"></rect><path d="M5 13h11.86l-3.63 4.36a1 1 0 0 0 1.54 1.28l5-6a1.19 1.19 0 0 0 .09-.15c0-.05.05-.08.07-.13A1 1 0 0 0 20 12a1 1 0 0 0-.07-.36c0-.05-.05-.08-.07-.13a1.19 1.19 0 0 0-.09-.15l-5-6A1 1 0 0 0 14 5a1 1 0 0 0-.64.23 1 1 0 0 0-.13 1.41L16.86 11H5a1 1 0 0 0 0 2z"></path></g></g></svg></div></footer></a></article></div><h2 id="how-to-cite-lean">How to cite Lean<span class="permalink-widget inline"><a href="learn/#how-to-cite-lean" title="Permalink">🔗</a></span></h2><h3 id="lean-4">Lean 4<span class="permalink-widget inline"><a href="learn/#lean-4" title="Permalink">🔗</a></span></h3><p>To cite Lean 4 please reference <a href="https://dl.acm.org/doi/10.1007/978-3-030-79876-5_37">The Lean 4 Theorem Prover and Programming Language</a> published in CADE-28 - The 28th International Conference on Automated Deduction. <a href="https://lean-lang.org/papers/lean4.pdf">PDF</a></p><h4 id="bibtex">Bibtex<span class="permalink-widget inline"><a href="learn/#bibtex" title="Permalink">🔗</a></span></h4><pre>@inproceedings{10.1007/978-3-030-79876-5_37,
+  title = {The Lean 4 Theorem Prover and Programming Language},
+  author = {de Moura, Leonardo and Ullrich, Sebastian},
+  year = {2021},
+  isbn = {978-3-030-79875-8},
+  publisher = {Springer-Verlag},
+  address = {Berlin, Heidelberg},
+  url = {https://doi.org/10.1007/978-3-030-79876-5_37},
+  doi = {10.1007/978-3-030-79876-5_37},
+  abstract = {Lean 4 is a reimplementation of the Lean interactive theorem prover (ITP) in Lean itself. It addresses many shortcomings of the previous versions and contains many new features. Lean 4 is fully extensible: users can modify and extend the parser, elaborator, tactics, decision procedures, pretty printer, and code generator. The new system has a hygienic macro system custom-built for ITPs. It contains a new typeclass resolution procedure based on tabled resolution, addressing significant performance problems reported by the growing user base. Lean 4 is also an efficient functional programming language based on a novel programming paradigm called functional but in-place. Efficient code generation is crucial for Lean users because many write custom proof automation procedures in Lean itself.},
+  booktitle = {Automated Deduction – CADE 28: 28th International Conference on Automated Deduction, Virtual Event, July 12–15, 2021, Proceedings},
+  pages = {625–635},
+  numpages = {11}
+}
+</pre><h3 id="lean-3">Lean 3<span class="permalink-widget inline"><a href="learn/#lean-3" title="Permalink">🔗</a></span></h3><p>To cite Lean 3 please reference <a href="https://www.researchgate.net/publication/300636103_The_Lean_Theorem_Prover_System_Description">The Lean Theorem Prover (System Description)</a> published in <em>Lecture Notes in Computer Science</em>. <a href="https://lean-lang.org/papers/system.pdf">PDF</a>.</p><h4 id="bibtex">Bibtex<span class="permalink-widget inline"><a href="learn/#bibtex" title="Permalink">🔗</a></span></h4><pre>@inproceedings{inproceedings,
+  author = {de Moura, Leonardo and Kong, Soonho and van Doorn, Floris and von Raumer, Jakob},
+  year = {2015},
+  month = {08},
+  pages = {378-388},
+  title = {The Lean Theorem Prover (System Description)},
+  volume = {9195},
+  isbn = {978-3-319-21400-9},
+  doi = {10.1007/978-3-319-21401-6_26}
+}
+</pre></div></article></div></main><footer role="contentinfo" aria-label="Site footer"><div class="footer-grid container"><nav class="footer-column" aria-label="LEAN"><a href="/"><svg width="80" height="40" viewBox="0 0 486 169" xmlns="http://www.w3.org/2000/svg" stroke="white" fill="transparent" stroke-width="10"><path d="M206.333 5.67949H105.667M206.333 5.67949L243.25 84.5M206.333 5.67949V84.5M243.25 84.5H317.549M243.25 84.5L279.667 163.321L280.889 163.318L317.549 84.5M206.333 84.5V163.321H5V5M206.333 84.5H105.667M317.549 84.5L353 5.67949M353 5.67949V164M353 5.67949H353.667L480.333 163.454H481V5" stroke-linecap="round" stroke-linejoin="round"></path></svg></a></nav><nav class="footer-column" aria-label="LEAN"><h3 id="get-started" class="footer-heading">Get Started</h3><ul class="footer-links"><li><a href="/install" class="footer-text" target="_self">Install</a></li><li><a href="/learn" class="footer-text" target="_self">Learn</a></li><li><a href="/community" class="footer-text" target="_self">Community</a></li><li><a href="https://live.lean-lang.org/?from=lean" class="footer-text" target="_blank">Playground</a></li><li><a href="https://reservoir.lean-lang.org/" class="footer-text" target="_blank">Reservoir</a></li></ul></nav><nav class="footer-column" aria-label="Documentation"><h3 id="documentation" class="footer-heading">Documentation</h3><ul class="footer-links"><li><a href="/doc/reference/latest/" class="footer-text" target="_self">Language reference</a></li><li><a href="/doc/api/" class="footer-text" target="_self">Lean API</a></li><li><a href="/use-cases" class="footer-text" target="_self">Use cases</a></li><li><a href="/faq" class="footer-text" target="_self">FAQ</a></li><li><a href="/learn#how-to-cite-lean" class="footer-text" target="_self">Cite Lean</a></li></ul></nav><nav class="footer-column" aria-label="Resources"><h3 id="resources" class="footer-heading">Resources</h3><ul class="footer-links"><li><a href="https://marketplace.visualstudio.com/items?itemName=leanprover.lean4" class="footer-text" target="_blank">VS Code extension</a></li><li><a href="https://loogle.lean-lang.org/" class="footer-text" target="_blank">Loogle!</a></li><li><a href="https://verso.lean-lang.org/" class="footer-text" target="_blank">Verso</a></li><li><a href="https://leanprover-community.github.io/" class="footer-text" target="_blank">Mathlib</a></li><li><a href="https://www.cslib.io/" class="footer-text" target="_blank">CSLib</a></li></ul></nav><nav class="footer-column" aria-label="FRO"><h3 id="fro" class="footer-heading">FRO</h3><ul class="footer-links"><li><a href="/fro" class="footer-text" target="_self">Vision</a></li><li><a href="/fro/team" class="footer-text" target="_self">Team</a></li><li><a href="/fro/roadmap/y4-1" class="footer-text" target="_self">Roadmap</a></li><li><a href="/fro/technical-communications-lead" class="footer-text" target="_self">Careers</a></li><li><a href="https://leodemoura.github.io/blog/" class="footer-text" target="_blank">Founder's Blog</a></li></ul></nav><nav class="footer-column" aria-label="Policies"><h3 id="policies" class="footer-heading">Policies</h3><ul class="footer-links"><li><a href="/privacy" class="footer-text" target="_self">Privacy Policy</a></li><li><a href="/terms" class="footer-text" target="_self">Terms of Use</a></li><li><a href="/trademark-policy" class="footer-text" target="_self">Lean Trademark Policy</a></li></ul></nav></div><div class="footer-divider container" role="separator"></div><div class="footer-bottom container"><div class="footer-copy">© 2026 Lean FRO. All rights reserved.</div><div class="footer-socials"><label class="theme-switch"><input type="checkbox" class="change-theme"/><div class="switch-container"><span class="slider"></span></div></label><a href="https://bsky.app/profile/lean-lang.org" aria-label="Bluesky"><svg width="20" height="20" viewBox="0 0 568 501" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M123.121 33.6637C188.241 82.5526 258.281 181.681 284 234.873C309.719 181.681 379.759 82.5526 444.879 33.6637C491.866 -1.61183 568 -28.9064 568 57.9464C568 75.2916 558.055 203.659 552.222 224.501C531.947 296.954 458.067 315.434 392.347 304.249C507.222 323.8 536.444 388.56 473.333 453.32C353.473 576.312 301.061 422.461 287.631 383.039C285.169 375.812 284.017 372.431 284 375.306C283.983 372.431 282.831 375.812 280.369 383.039C266.939 422.461 214.527 576.312 94.6667 453.32C31.5556 388.56 60.7778 323.8 175.653 304.249C109.933 315.434 36.0535 296.954 15.7778 224.501C9.94525 203.659 0 75.2916 0 57.9464C0 -28.9064 76.1345 -1.61183 123.121 33.6637Z" fill="white"></path></svg></a><a href="https://www.linkedin.com/company/lean-fro" aria-label="LinkedIn"><img width="20" src="../../static/svg/linkedin-white.png" alt="LinkedIn"/></a><a href="https://functional.cafe/@leanprover" aria-label="Mastodon"><svg width="20" height="20" viewBox="0 0 74 79" fill="white" xmlns="http://www.w3.org/2000/svg"><path d="M73.7014 17.9592C72.5616 9.62034 65.1774 3.04876 56.424 1.77536C54.9472 1.56019 49.3517 0.7771 36.3901 0.7771H36.2933C23.3281 0.7771 20.5465 1.56019 19.0697 1.77536C10.56 3.01348 2.78877 8.91838 0.903306 17.356C-0.00357857 21.5113 -0.100361 26.1181 0.068112 30.3439C0.308275 36.404 0.354874 42.4535 0.91406 48.489C1.30064 52.498 1.97502 56.4751 2.93215 60.3905C4.72441 67.6217 11.9795 73.6395 19.0876 76.0945C26.6979 78.6548 34.8821 79.0799 42.724 77.3221C43.5866 77.1245 44.4398 76.8953 45.2833 76.6342C47.1867 76.0381 49.4199 75.3714 51.0616 74.2003C51.0841 74.1839 51.1026 74.1627 51.1156 74.1382C51.1286 74.1138 51.1359 74.0868 51.1368 74.0592V68.2108C51.1364 68.185 51.1302 68.1596 51.1185 68.1365C51.1069 68.1134 51.0902 68.0932 51.0695 68.0773C51.0489 68.0614 51.0249 68.0503 50.9994 68.0447C50.9738 68.0391 50.9473 68.0392 50.9218 68.045C45.8976 69.226 40.7491 69.818 35.5836 69.8087C26.694 69.8087 24.3031 65.6569 23.6184 63.9285C23.0681 62.4347 22.7186 60.8764 22.5789 59.2934C22.5775 59.2669 22.5825 59.2403 22.5934 59.216C22.6043 59.1916 22.621 59.1702 22.6419 59.1533C22.6629 59.1365 22.6876 59.1248 22.714 59.1191C22.7404 59.1134 22.7678 59.1139 22.794 59.1206C27.7345 60.2936 32.799 60.8856 37.8813 60.8843C39.1036 60.8843 40.3223 60.8843 41.5447 60.8526C46.6562 60.7115 52.0437 60.454 57.0728 59.4874C57.1983 59.4628 57.3237 59.4416 57.4313 59.4098C65.3638 57.9107 72.9128 53.2051 73.6799 41.2895C73.7086 40.8204 73.7803 36.3758 73.7803 35.889C73.7839 34.2347 74.3216 24.1533 73.7014 17.9592ZM61.4925 47.6918H53.1514V27.5855C53.1514 23.3526 51.3591 21.1938 47.7136 21.1938C43.7061 21.1938 41.6988 23.7476 41.6988 28.7919V39.7974H33.4078V28.7919C33.4078 23.7476 31.3969 21.1938 27.3894 21.1938C23.7654 21.1938 21.9552 23.3526 21.9516 27.5855V47.6918H13.6176V26.9752C13.6176 22.7423 14.7157 19.3795 16.9118 16.8868C19.1772 14.4 22.1488 13.1231 25.8373 13.1231C30.1064 13.1231 33.3325 14.7386 35.4832 17.9662L37.5587 21.3949L39.6377 17.9662C41.7884 14.7386 45.0145 13.1231 49.2765 13.1231C52.9614 13.1231 55.9329 14.4 58.2055 16.8868C60.4017 19.3772 61.4997 22.74 61.4997 26.9752L61.4925 47.6918Z" fill="inherit"></path></svg></a><a href="https://x.com/leanprover" aria-label="X (Twitter)"><svg width="20" height="20" viewBox="0 0 1200 1227" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z" fill="white"></path></svg></a><a href="https://leanprover.zulipchat.com/" aria-label="Zulip"><svg width="20" height="20" viewBox="0 0 25 25" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M25 3.72273C25 4.98879 24.3687 6.10367 23.4007 6.78394L14.0783 14.2669C13.9099 14.3992 13.6785 14.1913 13.8047 14.0023L17.2348 7.86103C17.3401 7.69096 17.2138 7.4831 17.0034 7.4831H3.74579C1.6835 7.4831 0 5.80133 0 3.74163C0 1.68193 1.6835 0.000157697 3.74579 0.000157697H21.2542C23.3165 -0.0187386 25 1.66303 25 3.72273ZM3.74579 25H21.2542C23.3165 25 25 23.3182 25 21.2585C25 19.1988 23.3165 17.5171 21.2542 17.5171H7.99663C7.80724 17.5171 7.68098 17.3092 7.76515 17.1391L11.1953 10.9978C11.3215 10.8278 11.0901 10.601 10.9217 10.7333L1.59933 18.2162C0.631313 18.8776 0 19.9925 0 21.2585C0 23.3182 1.6835 25 3.74579 25Z" fill="white"></path></svg></a><a href="https://github.com/leanprover/" aria-label="GitHub"><img width="20" src="../../static/svg/github-white.svg" alt="GitHub"/></a></div></div></footer><script id="MathJax-script" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script></body></html>
