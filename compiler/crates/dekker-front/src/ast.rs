@@ -343,6 +343,62 @@ impl TypeRef {
         }
         Some((self.name.as_str(), reg))
     }
+
+    /// If this `TypeRef` is `Channel<OwnedId<Region>, Cap>` (without a protocol state comma
+    /// inside `OwnedId<...>`), returns `(region_name, cap_expr)`.
+    pub fn split_channel(&self) -> Option<(&str, &str)> {
+        if self.name != "Channel" {
+            return None;
+        }
+        let inner = self.unit.as_deref()?.trim();
+        let mut depth = 0u32;
+        let mut comma_idx = None;
+        for (i, ch) in inner.char_indices() {
+            match ch {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    if comma_idx.is_some() {
+                        return None;
+                    }
+                    comma_idx = Some(i);
+                }
+                _ => {}
+            }
+        }
+        let idx = comma_idx?;
+        let elem = inner[..idx].trim();
+        let cap = inner[idx + 1..].trim();
+        if cap.is_empty() {
+            return None;
+        }
+        let rest = elem.strip_prefix("OwnedId")?.trim();
+        if !rest.starts_with('<') || !rest.ends_with('>') {
+            return None;
+        }
+        let reg_inner = rest[1..rest.len() - 1].trim();
+        if reg_inner.is_empty() {
+            return None;
+        }
+        let mut inner_depth = 0i32;
+        for ch in reg_inner.chars() {
+            match ch {
+                '<' | '(' => inner_depth += 1,
+                '>' | ')' => {
+                    inner_depth -= 1;
+                    if inner_depth < 0 {
+                        return None;
+                    }
+                }
+                ',' if inner_depth == 0 => return None,
+                _ => {}
+            }
+        }
+        if inner_depth != 0 {
+            return None;
+        }
+        Some((reg_inner, cap))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,8 +495,16 @@ pub struct StructDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatticeColSpec {
+    pub kind: String,
+    pub args: Vec<AttrArg>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnDecl {
     pub attrs: Vec<Attr>,
+    pub lattice_spec: Option<LatticeColSpec>,
     pub ty: TypeRef,
     pub name: String,
     pub derived_expr: Option<ExprId>,
@@ -539,6 +603,7 @@ pub struct InterfaceMethodSig {
     pub ret_ty: TypeRef,
     pub name: String,
     pub params: Vec<ParamDecl>,
+    pub effects: Vec<EffectClause>,
     pub contracts: Vec<ContractClause>,
     pub span: Span,
 }
@@ -632,7 +697,7 @@ pub struct WherePred {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EffectKind {
     Reads,
     Writes,
@@ -757,12 +822,51 @@ pub enum PatternKind {
     Some,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReduceOp {
+    Add,
+    Mul,
+    Min,
+    Max,
+    BitAnd,
+    BitOr,
+}
+
+impl ReduceOp {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Mul => "*",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReduceClause {
+    pub acc: SymId,
+    pub op: ReduceOp,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryStage {
     pub op: String,
+    pub rhs_region: Option<ExprId>,
     pub lambda_param: SymId,
+    pub second_param: Option<SymId>,
     pub lambda_body: ExprId,
+    pub is_zero_arg: bool,
     pub span: Span,
+}
+
+impl QueryStage {
+    pub fn is_zero_arg(&self, _arena: &AstArena) -> bool {
+        self.is_zero_arg
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -961,6 +1065,7 @@ pub enum Stmt {
         parallel: bool,
         var: SymId,
         region_expr: ExprId,
+        reductions: Vec<ReduceClause>,
         body: Vec<StmtId>,
     },
     /// Effect-driven columnar copy-on-write snapshot scope (`M4`): `snapshot (r) { ... }`.
@@ -991,6 +1096,7 @@ pub struct Module {
     pub regions: Vec<RegionDecl>,
     pub implements: Vec<ImplementDecl>,
     pub functions: Vec<FnDecl>,
+    pub lattices: Vec<FnDecl>,
     pub pipelines: Vec<PipelineDecl>,
     pub migrations: Vec<MigrateDecl>,
     pub claims: Vec<ClaimDecl>,
@@ -1118,6 +1224,36 @@ pub fn format_expr_canonical(arena: &AstArena, id: ExprId) -> String {
         Expr::OutVar(sym) => format!("out var {}", arena.text.resolve(*sym)),
         Expr::Ref(inner) => format!("ref {}", format_expr_canonical(arena, *inner)),
         Expr::Move(inner) => format!("move {}", format_expr_canonical(arena, *inner)),
+        Expr::Query { source, stages } => {
+            let mut out = format!("query({})", format_expr_canonical(arena, *source));
+            for st in stages {
+                if st.is_zero_arg(arena) {
+                    out.push_str(&format!(" |> {}()", st.op));
+                } else {
+                    let p1 = arena.text.resolve(st.lambda_param);
+                    let lam = match st.second_param {
+                        Some(p2) => format!(
+                            "({}, {}) => {}",
+                            p1,
+                            arena.text.resolve(p2),
+                            format_expr_canonical(arena, st.lambda_body)
+                        ),
+                        None => format!("{p1} => {}", format_expr_canonical(arena, st.lambda_body)),
+                    };
+                    if let Some(rhs) = st.rhs_region {
+                        out.push_str(&format!(
+                            " |> {}({}, {})",
+                            st.op,
+                            format_expr_canonical(arena, rhs),
+                            lam
+                        ));
+                    } else {
+                        out.push_str(&format!(" |> {}({})", st.op, lam));
+                    }
+                }
+            }
+            out
+        }
         Expr::OkVal(Some(e)) => format!("ok {}", format_expr_canonical(arena, *e)),
         Expr::OkVal(None) => "ok".to_string(),
         Expr::ErrVal(e) => format!("err {}", format_expr_canonical(arena, *e)),

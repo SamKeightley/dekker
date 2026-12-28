@@ -21,9 +21,9 @@ use std::fmt::Write;
 use dekker_front::ast::{
     AssignOp, AstArena, Attr, BinaryOp, ClaimDecl, ColumnDecl, ColumnsDecl, ContractClause,
     EffectClause, EffectKind, EnumDecl, Expr, ExprId, FnBody, FnDecl, ImplementDecl, InterfaceDecl,
-    InterpPart, LambdaBody, MigrateClause, MigrateDecl, Module, ParamDecl, PatternKind, PhaseDecl,
-    PipelineDecl, ProtocolDecl, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchPattern,
-    TypeAliasDecl, UnaryOp, UnitDecl,
+    InterpPart, LambdaBody, LatticeColSpec, MigrateClause, MigrateDecl, Module, ParamDecl,
+    PatternKind, PhaseDecl, PipelineDecl, ProtocolDecl, ReduceClause, RegionDecl, RegionMember,
+    Stmt, StmtId, StructDecl, SwitchPattern, TypeAliasDecl, UnaryOp, UnitDecl,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_module;
@@ -198,6 +198,7 @@ enum TopItem {
     Region(usize),
     Implement(usize),
     Fn(usize),
+    Lattice(usize),
     Pipeline(usize),
     Migrate(usize),
     Claim(usize),
@@ -329,6 +330,12 @@ impl<'a> Formatter<'a> {
             )
             .chain(
                 self.module
+                    .lattices
+                    .iter()
+                    .map(|f| decl_start(&f.attrs, f.span.start.min(f.ret_ty.span.start))),
+            )
+            .chain(
+                self.module
                     .pipelines
                     .iter()
                     .map(|p| decl_start(&p.attrs, p.span.start)),
@@ -426,6 +433,12 @@ impl<'a> Formatter<'a> {
         for (i, f) in self.module.functions.iter().enumerate() {
             items.push((decl_start(&f.attrs, f.ret_ty.span.start), TopItem::Fn(i)));
         }
+        for (i, f) in self.module.lattices.iter().enumerate() {
+            items.push((
+                decl_start(&f.attrs, f.span.start.min(f.ret_ty.span.start)),
+                TopItem::Lattice(i),
+            ));
+        }
         for (i, pipe) in self.module.pipelines.iter().enumerate() {
             items.push((
                 decl_start(&pipe.attrs, pipe.span.start),
@@ -460,6 +473,9 @@ impl<'a> Formatter<'a> {
                 TopItem::Region(i) => self.format_region(&self.module.regions[i]),
                 TopItem::Implement(i) => self.format_implement(&self.module.implements[i]),
                 TopItem::Fn(i) => self.format_fn(&self.module.functions[i], ""),
+                TopItem::Lattice(i) => {
+                    self.format_fn_with_kw(&self.module.lattices[i], "", "lattice ")
+                }
                 TopItem::Pipeline(i) => self.format_pipeline(&self.module.pipelines[i]),
                 TopItem::Migrate(i) => self.format_migrate(&self.module.migrations[i]),
                 TopItem::Claim(i) => self.format_claim(&self.module.claims[i]),
@@ -680,13 +696,18 @@ impl<'a> Formatter<'a> {
         } else {
             format!("[{}] ", render_attrs(&c.attrs))
         };
+        let lat_prefix = c
+            .lattice_spec
+            .as_ref()
+            .map_or_else(String::new, render_lattice_spec);
         if let Some(expr_id) = c.derived_expr {
             let expr_s = format_expr(expr_id, &self.module.arena);
             let _ = writeln!(
                 self.out,
-                "{}{}derived {} {} = {};",
+                "{}{}{}derived {} {} = {};",
                 indent,
                 prefix,
+                lat_prefix,
                 c.ty.format_dekker(),
                 c.name,
                 expr_s
@@ -694,9 +715,10 @@ impl<'a> Formatter<'a> {
         } else {
             let _ = writeln!(
                 self.out,
-                "{}{}{} {};",
+                "{}{}{}{} {};",
                 indent,
                 prefix,
+                lat_prefix,
                 c.ty.format_dekker(),
                 c.name
             );
@@ -720,6 +742,9 @@ impl<'a> Formatter<'a> {
                 m.name,
                 render_params(&m.params)
             );
+            for eff in &m.effects {
+                let _ = write!(single, " {}", render_effect(eff));
+            }
             for c in &m.contracts {
                 let _ = write!(
                     single,
@@ -749,6 +774,9 @@ impl<'a> Formatter<'a> {
                     );
                 }
                 self.out.push_str("    )");
+                for eff in &m.effects {
+                    let _ = write!(self.out, " {}", render_effect(eff));
+                }
                 for c in &m.contracts {
                     let _ = write!(
                         self.out,
@@ -885,9 +913,20 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_fn(&mut self, f: &FnDecl, indent: &str) {
+        self.format_fn_with_kw(f, indent, "");
+    }
+
+    fn format_fn_with_kw(&mut self, f: &FnDecl, indent: &str, kw_prefix: &str) {
         self.format_attrs_line(&f.attrs, indent);
         let vis = if f.is_pub { "pub " } else { "" };
-        let mut head = format!("{}{}{} {}", indent, vis, f.ret_ty.format_dekker(), f.name);
+        let mut head = format!(
+            "{}{}{}{} {}",
+            indent,
+            vis,
+            kw_prefix,
+            f.ret_ty.format_dekker(),
+            f.name
+        );
         if !f.generic_params.is_empty() {
             head.push_str(&format_generic_params(&f.generic_params));
         } else if !f.type_params.is_empty() {
@@ -1207,15 +1246,17 @@ impl<'a> Formatter<'a> {
                 parallel,
                 var,
                 region_expr,
+                reductions,
                 body,
             } => {
                 let par = if *parallel { "parallel " } else { "" };
                 let var_name = arena.text.resolve(*var);
                 let reg_s = format_expr(*region_expr, arena);
+                let red_s = render_reductions(reductions, arena);
                 let _ = writeln!(
                     self.out,
-                    "{}{}foreach (var {} in {}) {{",
-                    indent, par, var_name, reg_s
+                    "{}{}foreach (var {} in {}){} {{",
+                    indent, par, var_name, reg_s, red_s
                 );
                 let inner = format!("{}    ", indent);
                 self.format_stmt_list(body, &inner);
@@ -1317,14 +1358,18 @@ impl<'a> Formatter<'a> {
 fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
     let mut best = arena.stmt_span(stmt_id).end;
     match arena.stmt(stmt_id) {
-        Stmt::VarDecl { init, .. } => best = best.max(expr_end_offset(*init, arena)),
+        Stmt::VarDecl { init, .. } => {
+            best = consume_stmt_semi(source, best.max(expr_end_offset(*init, arena)));
+        }
         Stmt::Assign { target, value, .. } => {
-            best = best
-                .max(expr_end_offset(*target, arena))
-                .max(expr_end_offset(*value, arena));
+            best = consume_stmt_semi(
+                source,
+                best.max(expr_end_offset(*target, arena))
+                    .max(expr_end_offset(*value, arena)),
+            );
         }
         Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
-            best = best.max(expr_end_offset(*e, arena));
+            best = consume_stmt_semi(source, best.max(expr_end_offset(*e, arena)));
         }
         Stmt::If {
             cond,
@@ -1411,7 +1456,22 @@ fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
             }
             best = consume_closing_brace(source, best);
         }
-        Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+        Stmt::Defer { body } | Stmt::Parallel(body) => {
+            for &s in body {
+                best = best.max(stmt_end_offset(s, arena, source));
+            }
+            best = consume_closing_brace(source, best);
+        }
+        Stmt::Foreach {
+            region_expr,
+            reductions,
+            body,
+            ..
+        } => {
+            best = best.max(expr_end_offset(*region_expr, arena));
+            for r in reductions {
+                best = best.max(r.span.end);
+            }
             for &s in body {
                 best = best.max(stmt_end_offset(s, arena, source));
             }
@@ -1427,6 +1487,20 @@ fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
         Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
     }
     best
+}
+
+fn consume_stmt_semi(source: &str, from: u32) -> u32 {
+    let bytes = source.as_bytes();
+    let mut i = from as usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b';' => return (i + 1) as u32,
+            b' ' | b'\t' | b'\r' | b'(' | b')' | b']' => i += 1,
+            b if b.is_ascii_alphanumeric() || b == b'_' => i += 1,
+            _ => return from,
+        }
+    }
+    from
 }
 
 fn consume_closing_brace(source: &str, from: u32) -> u32 {
@@ -1507,6 +1581,9 @@ fn expr_end_offset(expr_id: ExprId, arena: &AstArena) -> u32 {
         Expr::Query { source, stages } => {
             best = best.max(expr_end_offset(*source, arena));
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    best = best.max(expr_end_offset(rhs, arena));
+                }
                 best = best.max(expr_end_offset(st.lambda_body, arena));
             }
         }
@@ -1609,6 +1686,33 @@ fn render_attrs(attrs: &[Attr]) -> String {
         }
     }
     parts.join(", ")
+}
+
+fn render_lattice_spec(spec: &LatticeColSpec) -> String {
+    if spec.args.is_empty() {
+        format!("lattice({}) ", spec.kind)
+    } else {
+        let rendered_args: Vec<String> = spec
+            .args
+            .iter()
+            .map(|arg| match &arg.key {
+                Some(k) => format!("{} = {}", k, canonicalize_fragment(&arg.value)),
+                None => canonicalize_fragment(&arg.value),
+            })
+            .collect();
+        format!("lattice({}, {}) ", spec.kind, rendered_args.join(", "))
+    }
+}
+
+fn render_reductions(reductions: &[ReduceClause], arena: &AstArena) -> String {
+    if reductions.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = reductions
+        .iter()
+        .map(|r| format!("{} : {}", arena.text.resolve(r.acc), r.op.as_str()))
+        .collect();
+    format!(" reduce({})", items.join(", "))
 }
 
 fn render_params(params: &[ParamDecl]) -> String {
@@ -1865,9 +1969,22 @@ fn format_query_multiline(expr_id: ExprId, arena: &AstArena, indent: &str) -> St
         Expr::Query { source, stages } => {
             let mut out = format!("query({})", format_expr(*source, arena));
             for st in stages {
-                let p = arena.text.resolve(st.lambda_param);
-                let body = format_expr(st.lambda_body, arena);
-                let _ = write!(out, "\n{}|> {}({} => {})", stage_indent, st.op, p, body);
+                if st.is_zero_arg(arena) {
+                    let _ = write!(out, "\n{}|> {}()", stage_indent, st.op);
+                } else {
+                    let p1 = arena.text.resolve(st.lambda_param);
+                    let body = format_expr(st.lambda_body, arena);
+                    let lam = match st.second_param {
+                        Some(p2) => format!("({}, {}) => {}", p1, arena.text.resolve(p2), body),
+                        None => format!("{} => {}", p1, body),
+                    };
+                    if let Some(rhs) = st.rhs_region {
+                        let rhs_s = format_expr(rhs, arena);
+                        let _ = write!(out, "\n{}|> {}({}, {})", stage_indent, st.op, rhs_s, lam);
+                    } else {
+                        let _ = write!(out, "\n{}|> {}({})", stage_indent, st.op, lam);
+                    }
+                }
             }
             out
         }
@@ -2189,14 +2306,17 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
             parallel,
             var,
             region_expr,
+            reductions,
             body,
         } => {
             let pfx = if *parallel { "parallel " } else { "" };
+            let red_s = render_reductions(reductions, arena);
             format!(
-                "{}foreach (var {} in {}) {}",
+                "{}foreach (var {} in {}){} {}",
                 pfx,
                 arena.text.resolve(*var),
                 format_expr(*region_expr, arena),
+                red_s,
                 format_lambda_block_stmts(body, arena)
             )
         }
@@ -3236,6 +3356,52 @@ migrate region StoreV1->StoreV2
         assert!(first.contains("    drop Old;\n"));
         assert!(first.contains("    add Bonus = 100;\n"));
         let second = format_source(&first).expect("second p27 format failed");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn p29_formats_reduce_interface_effects_multiquery_and_lattice_idempotently() {
+        let messy = r#"
+namespace P29.Fmt;
+
+pub lattice u64 MaxJoin(u64 a,u64 b){if(a>=b){return a;}return b;}
+
+interface Stepper{void Step(Nodes n)reads(n.Key)writes(n.Score)requires(true);}
+
+[Replicated]
+region Nodes[64]
+{
+    u32 Key;
+    lattice(MaxJoin) u64 Score;
+    lattice(Lww,clock=UpdatedAt) u64 Payload;
+    u64 UpdatedAt;
+}
+
+region Orders[64]{u32 NodeKey;u64 Amount;}
+
+u64 Run(in Nodes n,in Orders o)
+{
+    u64 total=0;
+    u64 peak=0;
+    parallel foreach(var e in n)reduce(total:+,peak:max){total+=e.Score;peak=e.Score;}
+    u32 cnt=query(n)|>where(x=>x.Score>0)|>count();
+    return query(n)|>join(o,(a,b)=>a.Key==b.NodeKey)|>sum((a,b)=>b.Amount)??total;
+}
+"#;
+        let first = format_source(messy).expect("p29 format failed");
+        assert!(first.contains("pub lattice u64 MaxJoin(u64 a, u64 b) {\n"));
+        assert!(
+            first.contains("    void Step(Nodes n) reads(n.Key) writes(n.Score) requires(true);\n")
+        );
+        assert!(first.contains("    lattice(MaxJoin) u64 Score;\n"));
+        assert!(first.contains("    lattice(Lww, clock = UpdatedAt) u64 Payload;\n"));
+        assert!(
+            first.contains("    parallel foreach (var e in n) reduce(total : +, peak : max) {\n")
+        );
+        assert!(first.contains("|> count()"));
+        assert!(first.contains("|> join(o, (a, b) => a.Key == b.NodeKey)"));
+        assert!(first.contains("|> sum((a, b) => b.Amount)"));
+        let second = format_source(&first).expect("second p29 format failed");
         assert_eq!(first, second);
     }
 }

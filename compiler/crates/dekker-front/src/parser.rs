@@ -4,11 +4,11 @@ use crate::ast::{
     format_expr_canonical, AssignOp, AstArena, Attr, AttrArg, BinaryOp, ClaimDecl, ClaimVerify,
     ColumnDecl, ColumnsDecl, ConstDecl, ContractClause, ContractKind, EffectClause, EffectKind,
     EnumDecl, EnumVariant, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl,
-    InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, MigrateClause,
-    MigrateDecl, Module, ParamDecl, ParamMode, PatternKind, PhaseDecl, PipelineDecl, ProtocolDecl,
-    ProtocolStateDecl, ProtocolTransition, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
-    StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnaryOp,
-    UnitDecl, VariantCaseDecl, WherePred,
+    InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, LatticeColSpec,
+    MigrateClause, MigrateDecl, Module, ParamDecl, ParamMode, PatternKind, PhaseDecl, PipelineDecl,
+    ProtocolDecl, ProtocolStateDecl, ProtocolTransition, QueryStage, ReduceClause, ReduceOp,
+    RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern,
+    SymId, TypeAliasDecl, TypeRef, UnaryOp, UnitDecl, VariantCaseDecl, WherePred,
 };
 use crate::diag::{DiagnosticBag, Span};
 use crate::lexer::{lex, Token, TokenKind};
@@ -398,6 +398,19 @@ impl<'a> Parser<'a> {
             TokenKind::KwPipeline => {
                 self.check_section(FileSection::Exec, "`pipeline` declaration", span);
                 self.parse_pipeline(attrs, is_pub);
+            }
+            TokenKind::KwLattice => {
+                let target_sec = if self.section == FileSection::Exec {
+                    FileSection::Exec
+                } else {
+                    FileSection::Domain
+                };
+                self.check_section(target_sec, "`lattice` declaration", span);
+                let kw_span = self.advance().span; // `lattice`
+                if let Some(mut f) = self.parse_fn_decl(attrs, is_pub) {
+                    f.span = Span::new(kw_span.start, f.span.end, kw_span.line, kw_span.col);
+                    self.module.lattices.push(f);
+                }
             }
             TokenKind::KwClaim => {
                 if is_pub {
@@ -1012,7 +1025,51 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_column_decl(&mut self, attrs: Vec<Attr>) -> Option<ColumnDecl> {
-        let is_derived = matches!(self.peek(), TokenKind::Ident(s) if s == "derived")
+        let lattice_spec = if matches!(self.peek(), TokenKind::KwLattice) {
+            let lat_span = self.advance().span; // `lattice`
+            let mut kind = String::new();
+            let mut args = Vec::new();
+            if self.expect(
+                &TokenKind::LParen,
+                "`(` after `lattice` in column declaration",
+            ) {
+                if let Some(k) = self.parse_qual_ident() {
+                    kind = k;
+                }
+                while self.eat(&TokenKind::Comma) {
+                    if matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
+                        break;
+                    }
+                    if matches!(self.peek(), TokenKind::Ident(_))
+                        && matches!(self.peek_at(1), TokenKind::Eq)
+                    {
+                        let (key, _) = self.expect_ident("lattice argument key").unwrap();
+                        self.advance(); // `=`
+                        let value = self.collect_attr_value();
+                        args.push(AttrArg {
+                            key: Some(key),
+                            value,
+                        });
+                    } else {
+                        let value = self.collect_attr_value();
+                        args.push(AttrArg { key: None, value });
+                    }
+                }
+                self.expect(
+                    &TokenKind::RParen,
+                    "`)` closing `lattice(...)` column specifier",
+                );
+            }
+            Some(LatticeColSpec {
+                kind,
+                args,
+                span: lat_span,
+            })
+        } else {
+            None
+        };
+        let is_derived = lattice_spec.is_none()
+            && matches!(self.peek(), TokenKind::Ident(s) if s == "derived")
             && !matches!(self.peek_at(1), TokenKind::Semi | TokenKind::Eq);
         if is_derived {
             self.advance(); // contextual `derived`
@@ -1029,6 +1086,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::Semi, "`;` after column declaration");
         Some(ColumnDecl {
             attrs,
+            lattice_spec,
             ty,
             name,
             derived_expr,
@@ -1060,6 +1118,7 @@ impl<'a> Parser<'a> {
                 continue;
             };
             let params = self.parse_param_list();
+            let effects = self.parse_effect_clauses();
             let contracts = self.parse_contract_clauses();
             self.expect(&TokenKind::Semi, "`;` after interface method signature");
             methods.push(InterfaceMethodSig {
@@ -1067,6 +1126,7 @@ impl<'a> Parser<'a> {
                 ret_ty,
                 name: m_name,
                 params,
+                effects,
                 contracts,
                 span: m_span,
             });
@@ -2404,12 +2464,66 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::KwIn, "`in` in foreach header");
         let region_expr = self.parse_expr(0)?;
         self.expect(&TokenKind::RParen, "`)` closing foreach header");
+        let mut reductions = Vec::new();
+        while matches!(self.peek(), TokenKind::Ident(s) if s == "reduce") {
+            self.advance(); // contextual `reduce`
+            if self.expect(&TokenKind::LParen, "`(` after `reduce`") {
+                while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
+                    let Some((acc_name, acc_span)) = self.expect_ident("reduction accumulator")
+                    else {
+                        break;
+                    };
+                    let acc = self.module.arena.text.intern(&acc_name);
+                    if !self.expect(&TokenKind::Colon, "`:` in `reduce(acc : op)`") {
+                        break;
+                    }
+                    let op_tok = self.advance();
+                    let op = match &op_tok.kind {
+                        TokenKind::Plus => Some(ReduceOp::Add),
+                        TokenKind::Star => Some(ReduceOp::Mul),
+                        TokenKind::Amp => Some(ReduceOp::BitAnd),
+                        TokenKind::Pipe => Some(ReduceOp::BitOr),
+                        TokenKind::Ident(s) if s == "min" => Some(ReduceOp::Min),
+                        TokenKind::Ident(s) if s == "max" => Some(ReduceOp::Max),
+                        other => {
+                            self.diags.error(
+                                "DK-E140",
+                                "parse",
+                                format!(
+                                    "unknown reduction operator `{:?}` in `reduce` clause (expected `+`, `*`, `min`, `max`, `&`, or `|`)",
+                                    other
+                                ),
+                                op_tok.span,
+                            );
+                            None
+                        }
+                    };
+                    if let Some(op) = op {
+                        reductions.push(ReduceClause {
+                            acc,
+                            op,
+                            span: Span::new(
+                                acc_span.start,
+                                op_tok.span.end,
+                                acc_span.line,
+                                acc_span.col,
+                            ),
+                        });
+                    }
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RParen, "`)` closing `reduce(...)` clause");
+            }
+        }
         let body = self.parse_control_body("foreach");
         Some(self.module.arena.alloc_stmt(
             Stmt::Foreach {
                 parallel,
                 var,
                 region_expr,
+                reductions,
                 body,
             },
             span,
@@ -3120,15 +3234,77 @@ impl<'a> Parser<'a> {
                 }
             };
             self.expect(&TokenKind::LParen, "`(` after query stage");
-            let (param_name, _) = self.expect_ident("query lambda parameter")?;
-            let lambda_param = self.module.arena.text.intern(&param_name);
+            if self.eat(&TokenKind::RParen) {
+                if !matches!(op.as_str(), "count" | "any") {
+                    self.diags.error(
+                        "DK-E141",
+                        "parse",
+                        format!(
+                            "query stage `{}` requires a predicate or projection argument",
+                            op
+                        ),
+                        stage_span,
+                    );
+                }
+                let lambda_param = self.module.arena.text.intern("_");
+                let lambda_body = self
+                    .module
+                    .arena
+                    .alloc_expr(Expr::BoolLit(true), stage_span);
+                stages.push(QueryStage {
+                    op,
+                    rhs_region: None,
+                    lambda_param,
+                    second_param: None,
+                    lambda_body,
+                    is_zero_arg: true,
+                    span: stage_span,
+                });
+                continue;
+            }
+            let rhs_region = if matches!(op.as_str(), "join" | "semi_join") {
+                let rhs = self.parse_expr(0)?;
+                self.expect(
+                    &TokenKind::Comma,
+                    "`,` after join target region in query stage",
+                );
+                Some(rhs)
+            } else {
+                None
+            };
+            let (lambda_param, second_param) = if matches!(self.peek(), TokenKind::LParen)
+                && matches!(self.peek_at(1), TokenKind::Ident(_))
+                && matches!(self.peek_at(2), TokenKind::Comma)
+            {
+                self.advance(); // `(`
+                let (p1_name, _) = self.expect_ident("first query lambda parameter")?;
+                self.expect(
+                    &TokenKind::Comma,
+                    "`,` between query tuple lambda parameters",
+                );
+                let (p2_name, _) = self.expect_ident("second query lambda parameter")?;
+                self.expect(
+                    &TokenKind::RParen,
+                    "`)` closing query tuple lambda parameters",
+                );
+                (
+                    self.module.arena.text.intern(&p1_name),
+                    Some(self.module.arena.text.intern(&p2_name)),
+                )
+            } else {
+                let (param_name, _) = self.expect_ident("query lambda parameter")?;
+                (self.module.arena.text.intern(&param_name), None)
+            };
             self.expect(&TokenKind::FatArrow, "`=>` in query lambda");
             let lambda_body = self.parse_expr(0)?;
             self.expect(&TokenKind::RParen, "`)` closing query stage");
             stages.push(QueryStage {
                 op,
+                rhs_region,
                 lambda_param,
+                second_param,
                 lambda_body,
+                is_zero_arg: false,
                 span: stage_span,
             });
         }
@@ -4212,5 +4388,99 @@ u64 ReadFallible(in Nodes n, Id<Nodes> id) {
             module.functions[0].params[1].ty.unit.as_deref(),
             Some("Nodes")
         );
+    }
+
+    #[test]
+    fn parses_p29_reduce_channel_interface_effects_multiquery_and_lattice() {
+        let src = r#"
+namespace Demo.P29;
+
+pub lattice u64 MaxJoin(u64 a, u64 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+interface Stepper {
+    void Step(Nodes n) reads(n.Key) writes(n.Score) requires(true);
+}
+
+[Replicated]
+region Nodes[64] {
+    u32 Key;
+    lattice(MaxJoin) u64 Score;
+    lattice(Lww, clock = UpdatedAt) u64 Payload;
+    u64 UpdatedAt;
+}
+
+region Orders[64] {
+    u32 NodeKey;
+    u64 Amount;
+}
+
+u64 ReduceAndQuery(in Nodes n, in Orders o, Channel<OwnedId<Nodes>, 16> ch) {
+    u64 total = 0;
+    u64 peak = 0;
+    parallel foreach (var e in n) reduce(total : +, peak : max) {
+        total += e.Score;
+        peak = e.Score;
+    }
+    u32 cnt = query(n) |> where(x => x.Score > 0) |> count();
+    u64 joined = query(n)
+        |> join(o, (a, b) => a.Key == b.NodeKey)
+        |> where((a, b) => b.Amount > 0)
+        |> sum((a, b) => b.Amount)
+        ?? 0;
+    return total + peak + joined;
+}
+
+lattice u64 ExecSectionJoin(u64 a, u64 b) {
+    return a | b;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "unexpected diagnostics:\n{}",
+            diags.to_human("p29.dk")
+        );
+        assert_eq!(module.lattices.len(), 2);
+        assert!(module.lattices[0].is_pub);
+        assert_eq!(module.lattices[0].name, "MaxJoin");
+        assert_eq!(module.lattices[1].name, "ExecSectionJoin");
+        assert_eq!(module.interfaces[0].methods[0].effects.len(), 2);
+        assert_eq!(
+            module.functions[0].params[2].ty.split_channel(),
+            Some(("Nodes", "16"))
+        );
+        let proto_ch =
+            parse_standalone_type("Channel<OwnedId<Nodes, Proto.Open>, 16>", Span::default())
+                .unwrap();
+        assert_eq!(proto_ch.split_channel(), None);
+
+        let RegionMember::Column(score_col) = &module.regions[0].members[1] else {
+            panic!("expected Score column");
+        };
+        assert_eq!(
+            score_col.lattice_spec.as_ref().map(|s| s.kind.as_str()),
+            Some("MaxJoin")
+        );
+        let RegionMember::Column(payload_col) = &module.regions[0].members[2] else {
+            panic!("expected Payload column");
+        };
+        let lww = payload_col.lattice_spec.as_ref().unwrap();
+        assert_eq!(lww.kind, "Lww");
+        assert_eq!(lww.args.len(), 1);
+        assert_eq!(lww.args[0].key.as_deref(), Some("clock"));
+        assert_eq!(lww.args[0].value, "UpdatedAt");
+
+        let mut bad_diags = DiagnosticBag::new();
+        let _ = parse_module(
+            "namespace Bad.P29; region R[8] { u64 V; } void F(in R r) { u64 s = 0; foreach (var e in r) reduce(s : ^) { s = e.V; } }",
+            &mut bad_diags,
+        );
+        assert!(bad_diags.items().iter().any(|d| d.code == "DK-E140"));
     }
 }

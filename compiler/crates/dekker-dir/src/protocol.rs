@@ -1512,6 +1512,7 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                 parallel,
                 var,
                 region_expr,
+                reductions: _,
                 body,
             } => {
                 self.walk_expr(region_expr);
@@ -2510,6 +2511,9 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
             Expr::Query { source, stages } => {
                 self.walk_expr(source);
                 for st in stages {
+                    if let Some(rhs) = st.rhs_region {
+                        self.walk_expr(rhs);
+                    }
                     self.walk_expr(st.lambda_body);
                 }
             }
@@ -2926,8 +2930,14 @@ fn collect_ident_refs_expr(
         Expr::Query { source, stages } => {
             collect_ident_refs_expr(*source, arena, bound, targets, out);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    collect_ident_refs_expr(rhs, arena, bound, targets, out);
+                }
                 let mut b = bound.clone();
                 b.insert(arena.text.resolve(st.lambda_param).to_string());
+                if let Some(sp) = st.second_param {
+                    b.insert(arena.text.resolve(sp).to_string());
+                }
                 collect_ident_refs_expr(st.lambda_body, arena, &b, targets, out);
             }
         }

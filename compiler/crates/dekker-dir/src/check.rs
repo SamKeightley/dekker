@@ -38,24 +38,24 @@ pub const AGENT_BUILTINS: &[(&str, usize, &str)] = &[
 /// Canonical physical dimension vector: maps base unit name -> non-zero integer exponent.
 /// An empty map represents a dimensionless quantity (`1`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
-struct UnitDim(BTreeMap<String, i32>);
+pub(crate) struct UnitDim(pub(crate) BTreeMap<String, i32>);
 
 impl UnitDim {
-    fn dimensionless() -> Self {
+    pub(crate) fn dimensionless() -> Self {
         Self(BTreeMap::new())
     }
 
-    fn base(name: &str) -> Self {
+    pub(crate) fn base(name: &str) -> Self {
         let mut m = BTreeMap::new();
         m.insert(name.to_string(), 1);
         Self(m)
     }
 
-    fn is_dimensionless(&self) -> bool {
+    pub(crate) fn is_dimensionless(&self) -> bool {
         self.0.is_empty()
     }
 
-    fn mul(&self, other: &Self) -> Option<Self> {
+    pub(crate) fn mul(&self, other: &Self) -> Option<Self> {
         let mut out = self.0.clone();
         for (k, &v) in &other.0 {
             let next = out.get(k).copied().unwrap_or(0).checked_add(v)?;
@@ -68,7 +68,7 @@ impl UnitDim {
         Some(Self(out))
     }
 
-    fn div(&self, other: &Self) -> Option<Self> {
+    pub(crate) fn div(&self, other: &Self) -> Option<Self> {
         let mut out = self.0.clone();
         for (k, &v) in &other.0 {
             let next = out.get(k).copied().unwrap_or(0).checked_sub(v)?;
@@ -81,7 +81,8 @@ impl UnitDim {
         Some(Self(out))
     }
 
-    fn pow(&self, exp: i32) -> Option<Self> {
+    #[allow(dead_code)]
+    pub(crate) fn pow(&self, exp: i32) -> Option<Self> {
         if exp == 0 {
             return Some(Self::dimensionless());
         }
@@ -95,7 +96,7 @@ impl UnitDim {
         Some(Self(out))
     }
 
-    fn sqrt(&self) -> Option<Self> {
+    pub(crate) fn sqrt(&self) -> Option<Self> {
         let mut out = BTreeMap::new();
         for (k, &v) in &self.0 {
             if v % 2 != 0 {
@@ -106,7 +107,7 @@ impl UnitDim {
         Some(Self(out))
     }
 
-    fn display(&self) -> String {
+    pub(crate) fn display(&self) -> String {
         if self.0.is_empty() {
             return "1".to_string();
         }
@@ -147,7 +148,7 @@ type UnitDeclMap = BTreeMap<String, (Option<String>, Span)>;
 type UnitResolveCtx<'b> = (&'b UnitDeclMap, &'b mut BTreeSet<String>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Ty {
+pub(crate) enum Ty {
     Void,
     Bool,
     Int {
@@ -187,6 +188,10 @@ enum Ty {
     ChunkRange(String),
     SliceBuilder(String),
     ChunkIter(String),
+    Channel {
+        region: String,
+        cap_raw: String,
+    },
     Enum(String),
     Struct(String),
     Region(String),
@@ -210,7 +215,7 @@ enum Ty {
 }
 
 impl Ty {
-    fn display(&self) -> String {
+    pub(crate) fn display(&self) -> String {
         match self {
             Self::Void => "void".into(),
             Self::Bool => "bool".into(),
@@ -248,6 +253,9 @@ impl Ty {
             Self::ChunkRange(region) => format!("ChunkRange<{region}>"),
             Self::SliceBuilder(region) => format!("SliceBuilder<{region}>"),
             Self::ChunkIter(region) => format!("ChunkIter<{region}>"),
+            Self::Channel { region, cap_raw } => {
+                format!("Channel<OwnedId<{region}>, {cap_raw}>")
+            }
             Self::Enum(n) | Self::Struct(n) | Self::Region(n) => n.clone(),
             Self::Cursor { region } => format!("cursor<{region}>"),
             Self::Optional(t) => format!("{}?", t.display()),
@@ -268,18 +276,18 @@ impl Ty {
         }
     }
 
-    fn is_integerish(&self) -> bool {
+    pub(crate) fn is_integerish(&self) -> bool {
         matches!(
             self,
             Self::Int { .. } | Self::IntLit | Self::Enum(_) | Self::TextId
         ) || matches!(self, Self::Id { .. } | Self::ProvenId { .. })
     }
 
-    fn is_numeric(&self) -> bool {
+    pub(crate) fn is_numeric(&self) -> bool {
         self.is_integerish() || matches!(self, Self::Float { .. } | Self::FloatLit { .. })
     }
 
-    fn float_unit(&self) -> Option<&UnitDim> {
+    pub(crate) fn float_unit(&self) -> Option<&UnitDim> {
         match self {
             Self::Float { unit, .. } | Self::FloatLit { unit } => Some(unit),
             _ => None,
@@ -404,33 +412,33 @@ fn mismatch_code(expected: &Ty, found: &Ty) -> &'static str {
 }
 
 #[derive(Clone)]
-struct FnSig {
-    params: Vec<(String, Ty, ParamMode)>,
-    ret: Ty,
-    type_params: Vec<String>,
+pub(crate) struct FnSig {
+    pub(crate) params: Vec<(String, Ty, ParamMode)>,
+    pub(crate) ret: Ty,
+    pub(crate) type_params: Vec<String>,
 }
 
-struct Checker<'a> {
-    module: &'a Module,
-    diags: &'a mut DiagnosticBag,
-    units: BTreeMap<String, UnitDim>,
-    type_aliases: BTreeMap<String, ResolvedTypeAlias>,
-    enums: BTreeSet<String>,
-    structs: BTreeMap<String, BTreeMap<String, Ty>>,
-    wire_structs: BTreeSet<String>,
-    regions: BTreeMap<String, RegionInfo>,
-    functions: BTreeMap<String, FnSig>,
-    pipelines: BTreeMap<String, FnSig>,
-    schemas: BTreeMap<String, BTreeMap<String, Ty>>,
-    schema_derived_columns: BTreeMap<String, BTreeSet<String>>,
-    interfaces: BTreeMap<String, Vec<(String, FnSig)>>,
-    protocols: BTreeMap<String, crate::protocol::ProtocolInfo>,
-    const_types: BTreeMap<String, Ty>,
-    const_values: BTreeMap<String, ConstValue>,
-    comptime_branches: BTreeMap<StmtId, bool>,
-    local_const_values: BTreeMap<StmtId, (ConstValue, TypeRef)>,
-    expr_types: BTreeMap<ExprId, TypeRef>,
-    resolved_struct_lits: BTreeMap<ExprId, String>,
+pub(crate) struct Checker<'a> {
+    pub(crate) module: &'a Module,
+    pub(crate) diags: &'a mut DiagnosticBag,
+    pub(crate) units: BTreeMap<String, UnitDim>,
+    pub(crate) type_aliases: BTreeMap<String, ResolvedTypeAlias>,
+    pub(crate) enums: BTreeSet<String>,
+    pub(crate) structs: BTreeMap<String, BTreeMap<String, Ty>>,
+    pub(crate) wire_structs: BTreeSet<String>,
+    pub(crate) regions: BTreeMap<String, RegionInfo>,
+    pub(crate) functions: BTreeMap<String, FnSig>,
+    pub(crate) pipelines: BTreeMap<String, FnSig>,
+    pub(crate) schemas: BTreeMap<String, BTreeMap<String, Ty>>,
+    pub(crate) schema_derived_columns: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) interfaces: BTreeMap<String, Vec<(String, FnSig)>>,
+    pub(crate) protocols: BTreeMap<String, crate::protocol::ProtocolInfo>,
+    pub(crate) const_types: BTreeMap<String, Ty>,
+    pub(crate) const_values: BTreeMap<String, ConstValue>,
+    pub(crate) comptime_branches: BTreeMap<StmtId, bool>,
+    pub(crate) local_const_values: BTreeMap<StmtId, (ConstValue, TypeRef)>,
+    pub(crate) expr_types: BTreeMap<ExprId, TypeRef>,
+    pub(crate) resolved_struct_lits: BTreeMap<ExprId, String>,
     frame_regions: BTreeSet<String>,
     fn_destroys: BTreeMap<String, BTreeSet<String>>,
     impl_destroys: BTreeMap<(String, String), BTreeSet<String>>,
@@ -517,33 +525,33 @@ enum DestroyFnKey {
 
 type DestroyEdge = (DestroyFnKey, BTreeMap<String, String>);
 
-struct RegionInfo {
-    columns: BTreeMap<String, Ty>,
-    column_type_refs: Vec<(String, TypeRef)>,
-    physical_columns: Vec<(String, Ty)>,
-    derived_columns: BTreeSet<String>,
-    cascade_parents: BTreeSet<String>,
-    tmr_columns: BTreeSet<String>,
-    cold_columns: BTreeSet<String>,
-    non_span_columns: BTreeSet<String>,
-    is_variant: bool,
-    is_monotonic: bool,
-    is_frame: bool,
+pub(crate) struct RegionInfo {
+    pub(crate) columns: BTreeMap<String, Ty>,
+    pub(crate) column_type_refs: Vec<(String, TypeRef)>,
+    pub(crate) physical_columns: Vec<(String, Ty)>,
+    pub(crate) derived_columns: BTreeSet<String>,
+    pub(crate) cascade_parents: BTreeSet<String>,
+    pub(crate) tmr_columns: BTreeSet<String>,
+    pub(crate) cold_columns: BTreeSet<String>,
+    pub(crate) non_span_columns: BTreeSet<String>,
+    pub(crate) is_variant: bool,
+    pub(crate) is_monotonic: bool,
+    pub(crate) is_frame: bool,
     #[allow(dead_code)]
-    is_strict_epoch: bool,
-    is_page_flip: bool,
-    is_owned_island: bool,
-    is_snapshot: bool,
-    is_interned: bool,
-    is_append_delta: bool,
+    pub(crate) is_strict_epoch: bool,
+    pub(crate) is_page_flip: bool,
+    pub(crate) is_owned_island: bool,
+    pub(crate) is_snapshot: bool,
+    pub(crate) is_interned: bool,
+    pub(crate) is_append_delta: bool,
     #[allow(dead_code)]
-    is_resizable: bool,
-    is_phased: bool,
-    is_persistent: bool,
-    is_shared_mem: bool,
-    is_shared_cap: bool,
-    is_aosoa: bool,
-    has_compressed_columns: bool,
+    pub(crate) is_resizable: bool,
+    pub(crate) is_phased: bool,
+    pub(crate) is_persistent: bool,
+    pub(crate) is_shared_mem: bool,
+    pub(crate) is_shared_cap: bool,
+    pub(crate) is_aosoa: bool,
+    pub(crate) has_compressed_columns: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -595,12 +603,12 @@ fn join_phase_many(
 }
 
 #[derive(Clone)]
-struct Local {
-    ty: Ty,
-    mode: ParamMode,
-    mutable_region: bool,
-    is_constant: bool,
-    const_value: Option<ConstValue>,
+pub(crate) struct Local {
+    pub(crate) ty: Ty,
+    pub(crate) mode: ParamMode,
+    pub(crate) mutable_region: bool,
+    pub(crate) is_constant: bool,
+    pub(crate) const_value: Option<ConstValue>,
 }
 
 type FrameScopeMap = BTreeMap<String, BTreeSet<String>>;
@@ -662,10 +670,10 @@ impl FlowSnapshot {
     }
 }
 
-struct FnCtx<'a> {
-    ret: Ty,
-    enclosing_caps: BTreeSet<String>,
-    scopes: Vec<BTreeMap<String, Local>>,
+pub(crate) struct FnCtx<'a> {
+    pub(crate) ret: Ty,
+    pub(crate) enclosing_caps: BTreeSet<String>,
+    pub(crate) scopes: Vec<BTreeMap<String, Local>>,
     phase_states: Vec<BTreeMap<String, PhaseState>>,
     cursor_source_vars: Vec<BTreeMap<String, String>>,
     proven_handles: Vec<BTreeMap<String, String>>,
@@ -678,9 +686,9 @@ struct FnCtx<'a> {
     stale_compact_handles: Vec<FrameScopeMap>,
     deferred_compacts: Vec<BTreeSet<String>>,
     deferred_compact_uses: Vec<BTreeMap<String, Vec<Span>>>,
-    active_foreach_regions: Vec<String>,
-    active_snapshots: Vec<(String, String)>,
-    in_derived_expr: bool,
+    pub(crate) active_foreach_regions: Vec<String>,
+    pub(crate) active_snapshots: Vec<(String, String)>,
+    pub(crate) in_derived_expr: bool,
     loop_exits: Vec<LoopExitState>,
     out_ref_params: Vec<String>,
     reported_out_ref_escape: BTreeSet<String>,
@@ -694,12 +702,12 @@ struct FnCtx<'a> {
     proven_exprs: BTreeMap<ExprId, String>,
     proven_opt_exprs: BTreeMap<ExprId, String>,
     suppress_stale_ident: Option<ExprId>,
-    loop_depth: u32,
+    pub(crate) loop_depth: u32,
     defer_base_loop_depth: Option<u32>,
     allow_interp_expr: Option<ExprId>,
-    in_parallel: bool,
-    in_transition: bool,
-    schema_bounds: BTreeMap<String, String>,
+    pub(crate) in_parallel: bool,
+    pub(crate) in_transition: bool,
+    pub(crate) schema_bounds: BTreeMap<String, String>,
     _marker: std::marker::PhantomData<&'a ()>,
 }
 
@@ -747,7 +755,7 @@ impl<'a> FnCtx<'a> {
         }
     }
 
-    fn push_scope(&mut self) {
+    pub(crate) fn push_scope(&mut self) {
         self.scopes.push(BTreeMap::new());
         self.phase_states.push(BTreeMap::new());
         self.cursor_source_vars.push(BTreeMap::new());
@@ -764,7 +772,7 @@ impl<'a> FnCtx<'a> {
         self.var_lambda_compacts.push(BTreeMap::new());
     }
 
-    fn pop_scope(&mut self) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
+    pub(crate) fn pop_scope(&mut self) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
         self.scopes.pop();
         self.phase_states.pop();
         self.cursor_source_vars.pop();
@@ -963,7 +971,11 @@ impl<'a> FnCtx<'a> {
         false
     }
 
-    fn mark_frame_handles_in_current_scope(&mut self, handle: String, regions: BTreeSet<String>) {
+    pub(crate) fn mark_frame_handles_in_current_scope(
+        &mut self,
+        handle: String,
+        regions: BTreeSet<String>,
+    ) {
         if regions.is_empty() {
             return;
         }
@@ -1095,7 +1107,11 @@ impl<'a> FnCtx<'a> {
         BTreeSet::new()
     }
 
-    fn mark_compact_handles_in_current_scope(&mut self, handle: String, regions: BTreeSet<String>) {
+    pub(crate) fn mark_compact_handles_in_current_scope(
+        &mut self,
+        handle: String,
+        regions: BTreeSet<String>,
+    ) {
         if regions.is_empty() {
             return;
         }
@@ -1491,7 +1507,7 @@ fn contains_proven_id_ty(ty: &Ty) -> bool {
 
 fn contains_non_storable_resource_ty(ty: &Ty) -> bool {
     match ty {
-        Ty::ChunkPool(_) | Ty::SliceBuilder(_) => true,
+        Ty::ChunkPool(_) | Ty::SliceBuilder(_) | Ty::Channel { .. } => true,
         Ty::Optional(inner) => contains_non_storable_resource_ty(inner),
         Ty::Span { elem, .. } => contains_non_storable_resource_ty(elem),
         Ty::Result { ok, err } => {
@@ -1569,6 +1585,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
     cx.check_functions();
     cx.check_pipelines();
     cx.check_migrations();
+    crate::crdt_perf::check_lattices_in_typechecker(&mut cx);
     validate_all_refinements(cx.module, &cx.type_aliases, cx.diags);
     ComptimeInfo {
         const_values: cx.const_values,
@@ -1897,11 +1914,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn is_frame_region(&self, region: &str) -> bool {
+    pub(crate) fn is_frame_region(&self, region: &str) -> bool {
         self.frame_regions.contains(region)
     }
 
-    fn is_compactable_region(&self, region: &str) -> bool {
+    pub(crate) fn is_compactable_region(&self, region: &str) -> bool {
         !region.is_empty()
             && !self.regions.get(region).is_some_and(|info| {
                 info.is_monotonic || info.is_frame || info.is_interned || info.is_append_delta
@@ -2396,9 +2413,15 @@ impl<'a> Checker<'a> {
             Expr::Query { source, stages } => {
                 self.collect_expr_captured_frame_regions(ctx, *source, shadowed, active, stale);
                 for s in stages {
+                    if let Some(rhs) = s.rhs_region {
+                        self.collect_expr_captured_frame_regions(ctx, rhs, shadowed, active, stale);
+                    }
                     let mut stage_shadowed = shadowed.clone();
                     stage_shadowed
                         .insert(self.module.arena.text.resolve(s.lambda_param).to_string());
+                    if let Some(sp) = s.second_param {
+                        stage_shadowed.insert(self.module.arena.text.resolve(sp).to_string());
+                    }
                     self.collect_expr_captured_frame_regions(
                         ctx,
                         s.lambda_body,
@@ -2916,9 +2939,17 @@ impl<'a> Checker<'a> {
             Expr::Query { source, stages } => {
                 self.collect_expr_captured_compact_regions(ctx, *source, shadowed, active, stale);
                 for s in stages {
+                    if let Some(rhs) = s.rhs_region {
+                        self.collect_expr_captured_compact_regions(
+                            ctx, rhs, shadowed, active, stale,
+                        );
+                    }
                     let mut stage_shadowed = shadowed.clone();
                     stage_shadowed
                         .insert(self.module.arena.text.resolve(s.lambda_param).to_string());
+                    if let Some(sp) = s.second_param {
+                        stage_shadowed.insert(self.module.arena.text.resolve(sp).to_string());
+                    }
                     self.collect_expr_captured_compact_regions(
                         ctx,
                         s.lambda_body,
@@ -4291,6 +4322,18 @@ impl<'a> Checker<'a> {
             self.functions.insert(func.name.clone(), sig);
         }
 
+        for lat in &self.module.lattices {
+            if self.functions.contains_key(&lat.name) || self.pipelines.contains_key(&lat.name) {
+                self.err(
+                    "DK-E211",
+                    format!("duplicate lattice function `{}`", lat.name),
+                    lat.span,
+                );
+            }
+            let sig = self.sig_of(lat);
+            self.functions.insert(lat.name.clone(), sig);
+        }
+
         for pipe in &self.module.pipelines {
             if self.functions.contains_key(&pipe.name) || self.pipelines.contains_key(&pipe.name) {
                 self.err(
@@ -4909,6 +4952,16 @@ impl<'a> Checker<'a> {
                     edges,
                 );
                 for st in stages {
+                    if let Some(rhs) = st.rhs_region {
+                        self.scan_expr_phase_summary(
+                            rhs,
+                            in_branch,
+                            origins,
+                            var_regions,
+                            direct,
+                            edges,
+                        );
+                    }
                     self.scan_expr_phase_summary(
                         st.lambda_body,
                         true,
@@ -5559,6 +5612,16 @@ impl<'a> Checker<'a> {
             Expr::Query { source, stages } => {
                 self.scan_expr_effects(kind, *source, var_regions, lambda_compacts, direct, edges);
                 for s in stages {
+                    if let Some(rhs) = s.rhs_region {
+                        self.scan_expr_effects(
+                            kind,
+                            rhs,
+                            var_regions,
+                            lambda_compacts,
+                            direct,
+                            edges,
+                        );
+                    }
                     self.scan_expr_effects(
                         kind,
                         s.lambda_body,
@@ -6081,6 +6144,7 @@ impl<'a> Checker<'a> {
                     .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
                 Ty::SliceRange { region: resolved_r }
             }
+            "Channel" => crate::par_reduce_chan::resolve_channel_type(self, ty),
             "ChunkPool" | "ChunkRange" | "SliceBuilder" => {
                 if let Some((kind, raw_r)) = ty.split_chunk_or_slice_region() {
                     let resolved_r = self
@@ -6142,7 +6206,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_unknown_type(&mut self, ty: &TypeRef, type_params: &BTreeSet<String>) {
+    pub(crate) fn check_unknown_type(&mut self, ty: &TypeRef, type_params: &BTreeSet<String>) {
         let name = ty.name.as_str();
         if name == "fn" {
             if ty.optional || ty.error_ty.is_some() {
@@ -6179,6 +6243,7 @@ impl<'a> Checker<'a> {
             }
         }
         let known = is_builtin_type_name(name)
+            || name == "Channel"
             || self.type_aliases.contains_key(name)
             || self.enums.contains(name)
             || self.structs.contains_key(name)
@@ -6193,6 +6258,9 @@ impl<'a> Checker<'a> {
                 "use a declared type, or import the module that defines it",
                 format!("replace `{name}` with a declared type such as `u64`"),
             );
+        }
+        if name == "Channel" {
+            crate::par_reduce_chan::check_channel_type_ref(self, ty, type_params);
         }
         if matches!(name, "Span" | "ReadOnlySpan") {
             if let Some((_, elem_raw)) = ty.split_span_elem() {
@@ -6399,6 +6467,22 @@ impl<'a> Checker<'a> {
                 }
             }
             self.check_fn(func, None);
+        }
+        let lats = self.module.lattices.clone();
+        for lat in &lats {
+            for p in &lat.params {
+                let mut params = BTreeSet::new();
+                for tp in &lat.type_params {
+                    params.insert(tp.clone());
+                }
+                self.check_unknown_type(&p.ty, &params);
+            }
+            let mut params = BTreeSet::new();
+            for tp in &lat.type_params {
+                params.insert(tp.clone());
+            }
+            self.check_unknown_type(&lat.ret_ty, &params);
+            self.check_fn(lat, None);
         }
     }
 
@@ -7263,7 +7347,8 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let has_wire_decode =
-                    expr_contains_wire_try_decode(self.module, &self.wire_structs, cond);
+                    expr_contains_wire_try_decode(self.module, &self.wire_structs, cond)
+                        || expr_contains_out_var_call(self.module, cond);
                 let neg_wire_decode =
                     extract_negated_wire_try_decode(self.module, &self.wire_structs, cond);
                 if let Some((wire_ty, out_var)) = neg_wire_decode {
@@ -8189,10 +8274,11 @@ impl<'a> Checker<'a> {
                 ctx.in_parallel = prev_par;
             }
             Stmt::Foreach {
+                parallel,
                 var,
                 region_expr,
+                reductions,
                 body,
-                ..
             } => {
                 let rty = self.check_expr(ctx, region_expr);
                 let (region, is_id_iter) = match rty {
@@ -8277,6 +8363,17 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.check_stmts(ctx, &body);
+                crate::par_reduce_chan::check_foreach_reductions(
+                    self,
+                    ctx,
+                    sid,
+                    parallel,
+                    var,
+                    region_expr,
+                    &reductions,
+                    &body,
+                    span,
+                );
                 ctx.pop_scope();
                 if !is_id_iter && !region.is_empty() {
                     ctx.active_foreach_regions.pop();
@@ -9133,8 +9230,14 @@ impl<'a> Checker<'a> {
             Expr::Query { source, stages } => {
                 self.collect_expr_phase_transitions(ctx, *source, shadowed, out);
                 for st in stages {
+                    if let Some(rhs) = st.rhs_region {
+                        self.collect_expr_phase_transitions(ctx, rhs, shadowed, out);
+                    }
                     let mut ss = shadowed.clone();
                     ss.insert(self.module.arena.text.resolve(st.lambda_param).to_string());
+                    if let Some(sp) = st.second_param {
+                        ss.insert(self.module.arena.text.resolve(sp).to_string());
+                    }
                     self.collect_expr_phase_transitions(ctx, st.lambda_body, &ss, out);
                 }
             }
@@ -9677,9 +9780,21 @@ impl<'a> Checker<'a> {
                     all_written,
                 );
                 for s in stages {
+                    if let Some(rhs) = s.rhs_region {
+                        self.collect_expr_reassigned_handles(
+                            rhs,
+                            var_regions,
+                            shadowed,
+                            out,
+                            all_written,
+                        );
+                    }
                     let mut stage_shadowed = shadowed.clone();
                     stage_shadowed
                         .insert(self.module.arena.text.resolve(s.lambda_param).to_string());
+                    if let Some(sp) = s.second_param {
+                        stage_shadowed.insert(self.module.arena.text.resolve(sp).to_string());
+                    }
                     self.collect_expr_reassigned_handles(
                         s.lambda_body,
                         var_regions,
@@ -9948,17 +10063,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_expr(&mut self, ctx: &mut FnCtx<'_>, eid: ExprId) -> Ty {
+    pub(crate) fn check_expr(&mut self, ctx: &mut FnCtx<'_>, eid: ExprId) -> Ty {
         self.check_expr_expected(ctx, eid, None)
     }
 
-    fn record_expr_type(&mut self, eid: ExprId, ty: &Ty) {
+    pub(crate) fn record_expr_type(&mut self, eid: ExprId, ty: &Ty) {
         if let Some(tr) = type_ref_from_concrete_ty(ty, eid, self.module) {
             self.expr_types.insert(eid, tr);
         }
     }
 
-    fn check_expr_expected(
+    pub(crate) fn check_expr_expected(
         &mut self,
         ctx: &mut FnCtx<'_>,
         eid: ExprId,
@@ -10227,6 +10342,11 @@ impl<'a> Checker<'a> {
                         if let Some(col) = self.column_ty(ctx, region, &fname) {
                             return col;
                         }
+                        if let Some(grad_ty) = crate::autodiff_tensor::try_check_cursor_grad_field(
+                            self, region, &fname, span,
+                        ) {
+                            return grad_ty;
+                        }
                         self.err_fix(
                             "DK-E308",
                             format!("region `{region}` has no column `{fname}`"),
@@ -10286,6 +10406,11 @@ impl<'a> Checker<'a> {
                             bits: 32,
                         }
                     }
+                    Ty::Channel { region, cap_raw } => {
+                        crate::par_reduce_chan::check_channel_field_access(
+                            self, region, cap_raw, &fname, span,
+                        )
+                    }
                     Ty::Text if fname == "Count" => Ty::Int {
                         signed: false,
                         bits: 32,
@@ -10338,6 +10463,12 @@ impl<'a> Checker<'a> {
                                 }
                             } else if let Some(col) = self.column_ty(ctx, region, &fname) {
                                 col
+                            } else if let Some(grad_ty) =
+                                crate::autodiff_tensor::try_check_cursor_grad_field(
+                                    self, region, &fname, span,
+                                )
+                            {
+                                grad_ty
                             } else {
                                 self.err_fix(
                                     "DK-E308",
@@ -10808,7 +10939,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Expr::Call { callee, args } => self.check_call(ctx, callee, &args, span),
+            Expr::Call { callee, args } => self.check_call(ctx, eid, callee, &args, expected, span),
             Expr::StructLit {
                 ty_name, fields, ..
             } => self.check_struct_lit(ctx, eid, ty_name, &fields, expected, span),
@@ -11008,59 +11139,7 @@ impl<'a> Checker<'a> {
                 Ty::Bool
             }
             Expr::Query { source, stages } => {
-                if ctx.in_derived_expr {
-                    self.err(
-                        "DK-E303",
-                        "`query(...)` is forbidden inside pure `derived` column expressions".into(),
-                        span,
-                    );
-                    return Ty::Unknown;
-                }
-                let sty = self.check_expr(ctx, source);
-                let region = match sty {
-                    Ty::Region(n) => n,
-                    _ => String::new(),
-                };
-                let mut last = Ty::Unknown;
-                for stage in stages {
-                    ctx.push_scope();
-                    let pname = self
-                        .module
-                        .arena
-                        .text
-                        .resolve(stage.lambda_param)
-                        .to_string();
-                    ctx.scopes.last_mut().unwrap().insert(
-                        pname.clone(),
-                        Local {
-                            ty: Ty::Cursor {
-                                region: region.clone(),
-                            },
-                            mode: ParamMode::Default,
-                            mutable_region: false,
-                            is_constant: false,
-                            const_value: None,
-                        },
-                    );
-                    if self.is_frame_region(&region) {
-                        ctx.mark_frame_handles_in_current_scope(
-                            pname.clone(),
-                            BTreeSet::from([region.clone()]),
-                        );
-                    }
-                    if self.is_compactable_region(&region) {
-                        ctx.mark_compact_handles_in_current_scope(
-                            pname,
-                            BTreeSet::from([region.clone()]),
-                        );
-                    }
-                    last = self.check_expr(ctx, stage.lambda_body);
-                    ctx.pop_scope();
-                }
-                match last {
-                    Ty::Unknown => Ty::Optional(Box::new(Ty::IntLit)),
-                    other => Ty::Optional(Box::new(other)),
-                }
+                crate::fusion_query::check_query_expr(self, ctx, eid, source, &stages, span)
             }
             Expr::Lambda { params, body } => {
                 if ctx.in_derived_expr {
@@ -12204,18 +12283,25 @@ impl<'a> Checker<'a> {
     fn check_call(
         &mut self,
         ctx: &mut FnCtx<'_>,
+        call_expr_id: ExprId,
         callee: ExprId,
         args: &[ExprId],
+        expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
         if ctx.in_derived_expr {
             return self.check_derived_call(ctx, callee, args, span);
         }
-        // Region / Text / Arena / SliceRange / ChunkPool / ChunkRange / SliceBuilder / type methods
+        // Region / Text / Arena / SliceRange / ChunkPool / ChunkRange / SliceBuilder / Channel / type methods
         if let Expr::Field { base, field } = self.module.arena.expr(callee).clone() {
             let method = self.module.arena.text.resolve(field).to_string();
             if let Expr::GenericInst { name, type_args } = self.module.arena.expr(base).clone() {
                 let gname = self.module.arena.text.resolve(name).to_string();
+                if gname == "Channel" {
+                    return crate::par_reduce_chan::check_channel_static_call(
+                        self, ctx, &type_args, &method, args, span,
+                    );
+                }
                 if matches!(gname.as_str(), "ChunkPool" | "ChunkRange" | "SliceBuilder") {
                     if type_args.len() != 1 {
                         self.err(
@@ -12244,6 +12330,12 @@ impl<'a> Checker<'a> {
             if let Expr::Ident(sym) = self.module.arena.expr(base) {
                 let bname = self.module.arena.text.resolve(*sym).to_string();
                 if let Some(alias) = self.type_aliases.get(&bname).cloned() {
+                    if let Some((raw_r, raw_cap)) = alias.base_ty.split_channel() {
+                        let type_args = vec![format!("OwnedId<{raw_r}>"), raw_cap.to_string()];
+                        return crate::par_reduce_chan::check_channel_static_call(
+                            self, ctx, &type_args, &method, args, span,
+                        );
+                    }
                     if let Some((kind, raw_r)) = alias.base_ty.split_chunk_or_slice_region() {
                         return self.check_chunk_or_slice_static_call(
                             ctx, kind, raw_r, &method, args, span,
@@ -13012,7 +13104,36 @@ impl<'a> Checker<'a> {
                     ctx.reported_out_ref_compact_escape.remove(&aname);
                     ctx.mark_compact_handles_fresh_at_decl_scope(&aname, cregs);
                 }
+                crate::poly_effects::check_polymorphic_call_effects(
+                    self,
+                    ctx,
+                    &name,
+                    &fn_arg_pairs,
+                    span,
+                );
                 return sig.ret;
+            }
+            if let Some(p29_ty) = crate::autodiff_tensor::try_check_builtin_call(
+                self,
+                ctx,
+                call_expr_id,
+                &name,
+                args,
+                expected,
+                span,
+            ) {
+                return p29_ty;
+            }
+            if let Some(crdt_ty) = crate::crdt_perf::try_check_builtin_call(
+                self,
+                ctx,
+                call_expr_id,
+                &name,
+                args,
+                expected,
+                span,
+            ) {
+                return crdt_ty;
             }
             let arg_tys: Vec<Ty> = args
                 .iter()
@@ -13483,7 +13604,7 @@ impl<'a> Checker<'a> {
                     || self.schemas.contains_key(r)
         ) || matches!(
             ty,
-            Ty::ChunkPool(_) | Ty::SliceBuilder(_) | Ty::Text | Ty::Arena
+            Ty::ChunkPool(_) | Ty::SliceBuilder(_) | Ty::Channel { .. } | Ty::Text | Ty::Arena
         )
     }
 
@@ -14007,7 +14128,14 @@ impl<'a> Checker<'a> {
                         return Ty::Unknown;
                     };
                     let col_name = self.module.arena.text.resolve(col_sym).to_string();
-                    let Some(col_ty) = self.column_ty(ctx, region, &col_name) else {
+                    let Some(col_ty) = self.column_ty(ctx, region, &col_name).or_else(|| {
+                        crate::autodiff_tensor::try_check_cursor_grad_field(
+                            self,
+                            region,
+                            &col_name,
+                            self.module.arena.expr_span(args[0].0),
+                        )
+                    }) else {
                         self.err_fix(
                             "DK-E308",
                             format!("region `{region}` has no column `{col_name}`"),
@@ -14635,7 +14763,14 @@ impl<'a> Checker<'a> {
                         return Ty::Unknown;
                     };
                     let col_name = self.module.arena.text.resolve(col_sym).to_string();
-                    let Some(col_ty) = self.column_ty(ctx, region, &col_name) else {
+                    let Some(col_ty) = self.column_ty(ctx, region, &col_name).or_else(|| {
+                        crate::autodiff_tensor::try_check_cursor_grad_field(
+                            self,
+                            region,
+                            &col_name,
+                            self.module.arena.expr_span(args[0].0),
+                        )
+                    }) else {
                         self.err_fix(
                             "DK-E308",
                             format!("region `{region}` has no column `{col_name}`"),
@@ -15076,6 +15211,16 @@ impl<'a> Checker<'a> {
                 }
                 "TryGet" | "TryGetAt" => Ty::Bool,
                 other => {
+                    if let Some(crdt_ty) = crate::crdt_perf::try_check_region_method(
+                        self, ctx, base, recv, region, other, args, span,
+                    ) {
+                        return crdt_ty;
+                    }
+                    if let Some(ad_ty) = crate::autodiff_tensor::try_check_region_method(
+                        self, ctx, base, recv, region, other, args, span,
+                    ) {
+                        return ad_ty;
+                    }
                     if let Some(sig) = self.implement_method_sig(region, other) {
                         let impl_modes: Vec<ParamMode> =
                             sig.params.iter().map(|(_, _, m)| *m).collect();
@@ -15717,6 +15862,9 @@ impl<'a> Checker<'a> {
                     Ty::Unknown
                 }
             },
+            Ty::Channel { region, cap_raw } => crate::par_reduce_chan::check_channel_method_call(
+                self, ctx, base, region, cap_raw, method, args, span,
+            ),
             Ty::Struct(target) => {
                 if let Some(sig) = self.implement_method_sig(target, method) {
                     let impl_modes: Vec<ParamMode> =
@@ -16511,6 +16659,28 @@ impl<'a> Checker<'a> {
             (Ty::ChunkPool(a), Ty::ChunkPool(b))
             | (Ty::ChunkRange(a), Ty::ChunkRange(b))
             | (Ty::SliceBuilder(a), Ty::SliceBuilder(b)) => a.is_empty() || b.is_empty() || a == b,
+            (
+                Ty::Channel {
+                    region: ra,
+                    cap_raw: ca,
+                },
+                Ty::Channel {
+                    region: rb,
+                    cap_raw: cb,
+                },
+            ) => {
+                let norm_cap = |raw: &str| -> String {
+                    let clean = raw.trim().replace('_', "");
+                    if let Ok(v) = clean.parse::<u64>() {
+                        return v.to_string();
+                    }
+                    if let Some(ConstValue::Int(v)) = self.const_values.get(raw.trim()) {
+                        return v.to_string();
+                    }
+                    clean
+                };
+                (ra.is_empty() || rb.is_empty() || ra == rb) && norm_cap(ca) == norm_cap(cb)
+            }
             (Ty::Region(a), Ty::Region(b)) => a == b || self.schemas.contains_key(a),
             (Ty::Cursor { region: a }, Ty::Cursor { region: b }) => a == b,
             _ => false,
@@ -16954,13 +17124,28 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn lookup(&self, ctx: &FnCtx<'_>, name: &str) -> Option<Local> {
+    pub(crate) fn lookup(&self, ctx: &FnCtx<'_>, name: &str) -> Option<Local> {
         for scope in ctx.scopes.iter().rev() {
             if let Some(local) = scope.get(name) {
                 return Some(local.clone());
             }
         }
         None
+    }
+
+    pub(crate) fn bind_out_var_in_ctx(&self, ctx: &mut FnCtx<'_>, name: String, ty: Ty) {
+        if let Some(top) = ctx.scopes.last_mut() {
+            top.insert(
+                name,
+                Local {
+                    ty,
+                    mode: ParamMode::Default,
+                    mutable_region: true,
+                    is_constant: false,
+                    const_value: None,
+                },
+            );
+        }
     }
 
     fn constant_env(&self, ctx: &FnCtx<'_>) -> BTreeMap<String, ConstValue> {
@@ -17348,14 +17533,14 @@ impl<'a> Checker<'a> {
         true
     }
 
-    fn err(&mut self, code: &str, message: String, span: Span) {
+    pub(crate) fn err(&mut self, code: &str, message: String, span: Span) {
         let hint = type_help(code);
         let repair = type_repair(code, &message);
         self.diags
             .error_with_repair(code, "type", message, span, hint, repair);
     }
 
-    fn err_fix(
+    pub(crate) fn err_fix(
         &mut self,
         code: &str,
         message: String,
@@ -17466,6 +17651,14 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
         Ty::SliceBuilder(region) => Some(TypeRef {
             name: "SliceBuilder".into(),
             unit: (!region.is_empty()).then(|| region.clone()),
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span,
+        }),
+        Ty::Channel { region, cap_raw } => Some(TypeRef {
+            name: "Channel".into(),
+            unit: Some(format!("OwnedId<{region}>, {cap_raw}")),
             optional: false,
             refinement: None,
             error_ty: None,
@@ -17930,6 +18123,32 @@ fn builtin_return(name: &str, argc: usize) -> Option<Ty> {
         }),
         "str" => Some(Ty::Str),
         _ => None,
+    }
+}
+
+fn expr_contains_out_var_call(module: &Module, expr_id: ExprId) -> bool {
+    match module.arena.expr(expr_id) {
+        Expr::Call { callee, args } => {
+            if args
+                .iter()
+                .any(|&a| matches!(module.arena.expr(a), Expr::OutVar(_)))
+            {
+                if let Expr::Field { field, .. } = module.arena.expr(*callee) {
+                    if module.arena.text.resolve(*field) == "TryRecv" {
+                        return true;
+                    }
+                }
+            }
+            expr_contains_out_var_call(module, *callee)
+                || args.iter().any(|&a| expr_contains_out_var_call(module, a))
+        }
+        Expr::Grouped(inner) | Expr::Unary { rhs: inner, .. } => {
+            expr_contains_out_var_call(module, *inner)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_contains_out_var_call(module, *lhs) || expr_contains_out_var_call(module, *rhs)
+        }
+        _ => false,
     }
 }
 

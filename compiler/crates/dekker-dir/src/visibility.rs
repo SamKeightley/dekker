@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use dekker_front::ast::{
     format_expr_canonical, AstArena, Attr, AttrArg, ColumnDecl, ContractClause, EffectClause, Expr,
     ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl,
-    InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, MigrateClause, MigrateDecl, Module,
-    ParamDecl, PhaseDecl, PipelineDecl, ProtocolDecl, QueryStage, RegionDecl, RegionMember, Stmt,
-    StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeAliasDecl, TypeRef,
-    UnitDecl, VariantCaseDecl, WherePred,
+    InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, LatticeColSpec, MigrateClause,
+    MigrateDecl, Module, ParamDecl, PhaseDecl, PipelineDecl, ProtocolDecl, QueryStage,
+    ReduceClause, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm,
+    SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnitDecl, VariantCaseDecl, WherePred,
 };
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
 use dekker_front::parser::{parse_standalone_expr, parse_standalone_type};
@@ -314,6 +314,9 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
         for f in &m.functions {
             record_decl(&f.name);
         }
+        for f in &m.lattices {
+            record_decl(&f.name);
+        }
         for p in &m.pipelines {
             record_decl(&p.name);
         }
@@ -471,6 +474,10 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
             }
         }
         for f in &m.functions {
+            let merged = pick_decl_name(&f.name, f.is_pub, ItemKind::Fn, false);
+            insert_decl(&f.name, f.is_pub, ItemKind::Fn, BTreeSet::new(), merged);
+        }
+        for f in &m.lattices {
             let merged = pick_decl_name(&f.name, f.is_pub, ItemKind::Fn, false);
             insert_decl(&f.name, f.is_pub, ItemKind::Fn, BTreeSet::new(), merged);
         }
@@ -668,6 +675,11 @@ fn is_builtin_value_name(name: &str) -> bool {
             | "ChunkPool"
             | "ChunkRange"
             | "SliceBuilder"
+            | "Channel"
+            | "einsum"
+            | "Grad"
+            | "GradBackward"
+            | "Merge"
             | "u8"
             | "u16"
             | "u32"
@@ -694,7 +706,13 @@ fn is_builtin_type_or_container(name: &str) -> bool {
     is_builtin_type_name(name)
         || matches!(
             name,
-            "fn" | "Span" | "ReadOnlySpan" | "OwnedRegion" | "FixedArray" | "ProvenId" | "Self"
+            "fn" | "Span"
+                | "ReadOnlySpan"
+                | "OwnedRegion"
+                | "FixedArray"
+                | "ProvenId"
+                | "Channel"
+                | "Self"
         )
 }
 
@@ -845,6 +863,7 @@ impl<'a> ModuleRewriter<'a> {
                     });
                     ColumnDecl {
                         attrs: self.rewrite_column_attrs(&c.attrs, &empty_tparams),
+                        lattice_spec: self.rewrite_lattice_spec(&c.lattice_spec),
                         ty: self.rewrite_type_ref_with_locals(&c.ty, &empty_tparams, &col_locals),
                         name: c.name.clone(),
                         derived_expr,
@@ -883,6 +902,7 @@ impl<'a> ModuleRewriter<'a> {
                             span: p.span,
                         })
                         .collect();
+                    let effects = self.rewrite_effects(&m.effects, &locals);
                     let contracts = self.rewrite_contracts(&m.contracts, &locals);
                     InterfaceMethodSig {
                         attrs: self.rewrite_transition_attrs(&m.attrs),
@@ -893,6 +913,7 @@ impl<'a> ModuleRewriter<'a> {
                         ),
                         name: m.name.clone(),
                         params,
+                        effects,
                         contracts,
                         span: m.span,
                     }
@@ -1039,6 +1060,11 @@ impl<'a> ModuleRewriter<'a> {
         for f in &self.src.functions {
             let rewritten = self.rewrite_fn(f, false);
             out.functions.push(rewritten);
+        }
+
+        for f in &self.src.lattices {
+            let rewritten = self.rewrite_fn(f, false);
+            out.lattices.push(rewritten);
         }
 
         for p in &self.src.pipelines {
@@ -1293,6 +1319,7 @@ impl<'a> ModuleRewriter<'a> {
                     });
                     RegionMember::Column(ColumnDecl {
                         attrs: self.rewrite_column_attrs(&c.attrs, tparams),
+                        lattice_spec: self.rewrite_lattice_spec(&c.lattice_spec),
                         ty: self.rewrite_type_ref_with_locals(&c.ty, tparams, locals),
                         name: c.name.clone(),
                         derived_expr,
@@ -1301,6 +1328,42 @@ impl<'a> ModuleRewriter<'a> {
                 }
             })
             .collect()
+    }
+
+    fn rewrite_lattice_spec(&mut self, spec: &Option<LatticeColSpec>) -> Option<LatticeColSpec> {
+        let s = spec.as_ref()?;
+        let kind = if s.kind.contains('.') {
+            let resolved = self.resolve_dotted_or_simple(&s.kind, LookupContext::FnOnly, s.span);
+            if resolved != s.kind {
+                self.changed = true;
+            }
+            resolved
+        } else if let Some((entry_kind, merged_name)) = self
+            .lookup_accessible_non_unit_sym(&s.kind)
+            .map(|e| (e.kind, e.merged_name.clone()))
+        {
+            if entry_kind == ItemKind::Fn {
+                if merged_name != s.kind {
+                    self.changed = true;
+                }
+                merged_name
+            } else {
+                s.kind.clone()
+            }
+        } else if self.index.all_by_name.contains_key(&s.kind) {
+            let resolved = self.resolve_unqualified(&s.kind, LookupContext::FnOnly, s.span);
+            if resolved != s.kind {
+                self.changed = true;
+            }
+            resolved
+        } else {
+            s.kind.clone()
+        };
+        Some(LatticeColSpec {
+            kind,
+            args: s.args.clone(),
+            span: s.span,
+        })
     }
 
     fn rewrite_fn(&mut self, f: &FnDecl, is_impl_method: bool) -> FnDecl {
@@ -1813,6 +1876,14 @@ impl<'a> ModuleRewriter<'a> {
                 self.changed = true;
             }
             out.unit = Some(joined);
+        } else if let Some((reg_raw, cap_raw)) = ty.split_channel() {
+            let rewritten_reg = self.rewrite_type_str(reg_raw, tparams, ty.span);
+            let rewritten_cap = self.rewrite_channel_cap_str(cap_raw, tparams, locals, ty.span);
+            let joined = format!("OwnedId<{rewritten_reg}>, {rewritten_cap}");
+            if out.unit.as_deref() != Some(joined.as_str()) {
+                self.changed = true;
+            }
+            out.unit = Some(joined);
         } else if let Some((_, reg_raw)) = ty.split_chunk_or_slice_region() {
             let rewritten_reg = self.rewrite_type_str(reg_raw, tparams, ty.span);
             if out.unit.as_deref() != Some(rewritten_reg.as_str()) {
@@ -1856,6 +1927,27 @@ impl<'a> ModuleRewriter<'a> {
             ));
         }
         out
+    }
+
+    fn rewrite_channel_cap_str(
+        &mut self,
+        raw: &str,
+        tparams: &BTreeSet<String>,
+        locals: &BTreeSet<String>,
+        span: Span,
+    ) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('-')
+            || trimmed.as_bytes()[0].is_ascii_digit()
+            || tparams.contains(trimmed)
+            || locals.contains(trimmed)
+        {
+            return trimmed.to_string();
+        }
+        let mut all_locals = locals.clone();
+        all_locals.extend(tparams.iter().cloned());
+        self.rewrite_refinement_pred(trimmed, &all_locals, span)
     }
 
     fn rewrite_refinement_pred(
@@ -2663,9 +2755,32 @@ impl<'a> ModuleRewriter<'a> {
                 parallel,
                 var,
                 region_expr,
+                reductions,
                 body,
             } => {
                 let new_reg = self.rewrite_expr(*region_expr, locals, tparams);
+                let new_reductions = reductions
+                    .iter()
+                    .map(|r| {
+                        let acc_raw = self.src.arena.text.resolve(r.acc);
+                        let resolved_acc =
+                            if locals.contains(acc_raw) || is_builtin_value_name(acc_raw) {
+                                acc_raw.to_string()
+                            } else {
+                                let res =
+                                    self.resolve_unqualified(acc_raw, LookupContext::Value, r.span);
+                                if res != acc_raw {
+                                    self.changed = true;
+                                }
+                                res
+                            };
+                        ReduceClause {
+                            acc: self.intern(&resolved_acc),
+                            op: r.op,
+                            span: r.span,
+                        }
+                    })
+                    .collect();
                 let var_name = self.src.arena.text.resolve(*var).to_string();
                 let new_var = self.intern(&var_name);
                 let mut loop_locals = locals.clone();
@@ -2675,6 +2790,7 @@ impl<'a> ModuleRewriter<'a> {
                     parallel: *parallel,
                     var: new_var,
                     region_expr: new_reg,
+                    reductions: new_reductions,
                     body: new_body,
                 }
             }
@@ -2791,10 +2907,20 @@ impl<'a> ModuleRewriter<'a> {
                 if resolved_name != raw_name {
                     self.changed = true;
                 }
-                let new_args = type_args
-                    .iter()
-                    .map(|a| self.rewrite_type_str(a, tparams, span))
-                    .collect();
+                let new_args = if resolved_name == "Channel" && type_args.len() == 2 {
+                    vec![
+                        self.rewrite_type_str(&type_args[0], tparams, span),
+                        self.rewrite_channel_cap_str(&type_args[1], tparams, locals, span),
+                    ]
+                } else {
+                    type_args
+                        .iter()
+                        .map(|a| self.rewrite_type_str(a, tparams, span))
+                        .collect()
+                };
+                if new_args != *type_args {
+                    self.changed = true;
+                }
                 Expr::GenericInst {
                     name: self.intern(&resolved_name),
                     type_args: new_args,
@@ -2993,16 +3119,28 @@ impl<'a> ModuleRewriter<'a> {
                 let new_stages = stages
                     .iter()
                     .map(|st| {
+                        let new_rhs = st
+                            .rhs_region
+                            .map(|rhs| self.rewrite_expr(rhs, locals, tparams));
                         let p_name = self.src.arena.text.resolve(st.lambda_param).to_string();
                         let new_param = self.intern(&p_name);
                         let mut stage_locals = locals.clone();
                         stage_locals.insert(p_name);
+                        let new_second = st.second_param.map(|sp| {
+                            let sp_name = self.src.arena.text.resolve(sp).to_string();
+                            let interned = self.intern(&sp_name);
+                            stage_locals.insert(sp_name);
+                            interned
+                        });
                         let new_body =
                             self.rewrite_expr(st.lambda_body, &mut stage_locals, tparams);
                         QueryStage {
                             op: st.op.clone(),
+                            rhs_region: new_rhs,
                             lambda_param: new_param,
+                            second_param: new_second,
                             lambda_body: new_body,
+                            is_zero_arg: st.is_zero_arg,
                             span: st.span,
                         }
                     })

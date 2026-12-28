@@ -350,6 +350,7 @@ typedef struct DkIdChannel {
     uint32_t         mask;
     DK_ALIGNAS(64) DK_CH_ATOMIC_U32 enqueue_pos;
     DK_ALIGNAS(64) DK_CH_ATOMIC_U32 dequeue_pos;
+    DK_ALIGNAS(64) DK_CH_ATOMIC_U32 closed;
 } DkIdChannel;
 
 static inline bool dk_channel_init(DkIdChannel *ch, uint32_t capacity_pow2) {
@@ -379,6 +380,7 @@ static inline bool dk_channel_init(DkIdChannel *ch, uint32_t capacity_pow2) {
     }
     dk_ch_store_rlx(&ch->enqueue_pos, 0u);
     dk_ch_store_rlx(&ch->dequeue_pos, 0u);
+    dk_ch_store_rlx(&ch->closed, 0u);
     return true;
 }
 
@@ -393,11 +395,32 @@ static inline uint32_t dk_channel_capacity(const DkIdChannel *ch) {
     return ch ? ch->capacity : 0u;
 }
 
-/* Non-blocking MPMC send. Rejects DK_ID_NONE fail-closed (affine live tokens only). */
+static inline void dk_channel_close(DkIdChannel *ch) {
+    if (!ch) return;
+    dk_ch_store_rel(&ch->closed, 1u);
+}
+
+static inline bool dk_channel_is_closed(const DkIdChannel *ch) {
+    if (!ch) return true;
+    return dk_ch_load_acq(&ch->closed) != 0u;
+}
+
+static inline uint32_t dk_channel_len(const DkIdChannel *ch) {
+    if (!ch || !ch->slots) return 0u;
+    uint32_t deq = dk_ch_load_acq(&ch->dequeue_pos);
+    uint32_t enq = dk_ch_load_acq(&ch->enqueue_pos);
+    int32_t diff = (int32_t)(enq - deq);
+    if (diff <= 0) return 0u;
+    uint32_t udiff = (uint32_t)diff;
+    return udiff > ch->capacity ? ch->capacity : udiff;
+}
+
+/* Non-blocking MPMC send. Rejects DK_ID_NONE and closed channels fail-closed. */
 static inline bool dk_channel_try_send(DkIdChannel *ch, DkId id) {
-    if (!ch || !ch->slots || id == DK_ID_NONE) return false;
+    if (!ch || !ch->slots || id == DK_ID_NONE || dk_channel_is_closed(ch)) return false;
     uint32_t pos = dk_ch_load_rlx(&ch->enqueue_pos);
     for (;;) {
+        if (dk_channel_is_closed(ch)) return false;
         DkIdChannelSlot *slot = &ch->slots[pos & ch->mask];
         uint32_t seq = dk_ch_load_acq(&slot->sequence);
         int32_t diff = (int32_t)(seq - pos);
@@ -412,6 +435,16 @@ static inline bool dk_channel_try_send(DkIdChannel *ch, DkId id) {
         } else {
             pos = dk_ch_load_rlx(&ch->enqueue_pos);
         }
+    }
+}
+
+/* Spin-waiting MPMC send. Returns false if closed or invalid without deadlocking. */
+static inline bool dk_channel_send(DkIdChannel *ch, DkId id) {
+    if (!ch || !ch->slots || id == DK_ID_NONE) return false;
+    for (;;) {
+        if (dk_channel_try_send(ch, id)) return true;
+        if (dk_channel_is_closed(ch)) return false;
+        dk_cpu_pause();
     }
 }
 

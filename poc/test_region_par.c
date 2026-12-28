@@ -316,12 +316,118 @@ static bool test_lockfree_id_channel(void) {
     return true;
 }
 
+typedef struct DkChanCloseArg {
+    DkIdChannel      *ch;
+    DkId              tok;
+    DK_CH_ATOMIC_U32 *started;
+    DK_CH_ATOMIC_U32 *send_ok;
+} DkChanCloseArg;
+
+static void blocked_sender_worker(void *raw) {
+    DkChanCloseArg *arg = (DkChanCloseArg *)raw;
+    dk_ch_store_rel(arg->started, 1u);
+    bool ok = dk_channel_send(arg->ch, arg->tok);
+    dk_ch_store_rel(arg->send_ok, ok ? 1u : 0u);
+}
+
+typedef struct DkChanDrainOneArg {
+    DkIdChannel *ch;
+    DkId       drained;
+} DkChanDrainOneArg;
+
+static void drain_one_worker(void *raw) {
+    DkChanDrainOneArg *arg = (DkChanDrainOneArg *)raw;
+    DkId out = DK_ID_NONE;
+    while (!dk_channel_try_recv(arg->ch, &out)) {
+        dk_cpu_pause();
+    }
+    arg->drained = out;
+}
+
+static bool test_channel_close_len_send_and_drain(void) {
+    DkIdChannel ch = {0};
+    CHECK_PAR(dk_channel_init(&ch, 8u));
+    CHECK_PAR(dk_channel_capacity(&ch) == 8u);
+    CHECK_PAR(!dk_channel_is_closed(&ch));
+    CHECK_PAR(dk_channel_len(&ch) == 0u);
+
+    /* Blocking send when space is available & len tracking */
+    for (uint32_t i = 0u; i < 4u; i++) {
+        CHECK_PAR(dk_channel_send(&ch, dk_id_pack(i, 2u)));
+        CHECK_PAR(dk_channel_len(&ch) == i + 1u);
+    }
+    CHECK_PAR(!dk_channel_send(&ch, DK_ID_NONE));
+    CHECK_PAR(dk_channel_len(&ch) == 4u);
+
+    /* Partial drain reduces len */
+    DkId out = DK_ID_NONE;
+    CHECK_PAR(dk_channel_try_recv(&ch, &out) && out == dk_id_pack(0u, 2u));
+    CHECK_PAR(dk_channel_try_recv(&ch, &out) && out == dk_id_pack(1u, 2u));
+    CHECK_PAR(dk_channel_len(&ch) == 2u);
+
+    /* Fill remaining 6 slots to hit exact capacity 8 */
+    for (uint32_t i = 4u; i < 10u; i++) {
+        CHECK_PAR(dk_channel_try_send(&ch, dk_id_pack(i, 2u)));
+    }
+    CHECK_PAR(dk_channel_len(&ch) == 8u);
+    CHECK_PAR(!dk_channel_try_send(&ch, dk_id_pack(10u, 2u)));
+
+    /* Blocking dk_channel_send unblocks once a consumer frees a slot */
+    DkChanDrainOneArg drain_arg;
+    drain_arg.ch = &ch;
+    drain_arg.drained = DK_ID_NONE;
+    DkParJob drain_job = { drain_one_worker, &drain_arg };
+    DkThread drain_thr;
+    dk_thread_spawn(&drain_thr, &drain_job);
+    CHECK_PAR(dk_channel_send(&ch, dk_id_pack(10u, 2u)));
+    dk_thread_join(drain_thr);
+    CHECK_PAR(drain_arg.drained == dk_id_pack(2u, 2u));
+    CHECK_PAR(dk_channel_len(&ch) == 8u);
+
+    /* Closing unblocks a spinning dk_channel_send and returns false */
+    DK_CH_ATOMIC_U32 started;
+    DK_CH_ATOMIC_U32 send_ok;
+    dk_ch_store_rlx(&started, 0u);
+    dk_ch_store_rlx(&send_ok, 2u);
+    DkChanCloseArg close_arg;
+    close_arg.ch = &ch;
+    close_arg.tok = dk_id_pack(99u, 2u);
+    close_arg.started = &started;
+    close_arg.send_ok = &send_ok;
+    DkParJob close_job = { blocked_sender_worker, &close_arg };
+    DkThread close_thr;
+    dk_thread_spawn(&close_thr, &close_job);
+    while (dk_ch_load_acq(&started) == 0u) {
+        dk_cpu_pause();
+    }
+    dk_channel_close(&ch);
+    dk_thread_join(close_thr);
+
+    CHECK_PAR(dk_channel_is_closed(&ch));
+    CHECK_PAR(dk_ch_load_acq(&send_ok) == 0u);
+    CHECK_PAR(!dk_channel_try_send(&ch, dk_id_pack(100u, 2u)));
+    CHECK_PAR(!dk_channel_send(&ch, dk_id_pack(101u, 2u)));
+    CHECK_PAR(dk_channel_len(&ch) == 8u);
+
+    /* Closed-channel drain: all 8 already-buffered handles arrive in FIFO order */
+    for (uint32_t expected = 3u; expected <= 10u; expected++) {
+        CHECK_PAR(dk_channel_try_recv(&ch, &out) && out == dk_id_pack(expected, 2u));
+    }
+    CHECK_PAR(dk_channel_len(&ch) == 0u);
+    CHECK_PAR(!dk_channel_try_recv(&ch, &out));
+
+    dk_channel_free(&ch);
+    printf("  [PASS] DkChannel close, is_closed, len, blocking send & closed-channel drain\n");
+    return true;
+}
+
 int main(void) {
     int rc = 0;
     printf("=== Dekker Region Parallel Reduction & Lock-Free Channel Verification ===\n");
     if (!test_deterministic_parallel_reductions()) rc = 1;
     else if (!test_large_sparse_deterministic_reduction_parity()) rc = 1;
     else if (!test_lockfree_id_channel()) rc = 1;
+    else if (!test_channel_close_len_send_and_drain()) rc = 1;
     dk_par_pool_shutdown();
     return rc;
 }

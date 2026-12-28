@@ -752,6 +752,12 @@ fn collect_module_capabilities(module: &Module) -> BTreeSet<String> {
             crate::collect_stmt_builtin_capabilities(stmts, &module.arena, &mut caps);
         }
     }
+    for f in &module.lattices {
+        scan_attrs(&f.attrs, &mut caps);
+        if let FnBody::Block(stmts) = &f.body {
+            crate::collect_stmt_builtin_capabilities(stmts, &module.arena, &mut caps);
+        }
+    }
     for imp in &module.implements {
         scan_attrs(&imp.attrs, &mut caps);
         for m in &imp.methods {
@@ -1112,6 +1118,11 @@ fn merge_modules(
             merged.functions.push(remapped);
         }
 
+        for f in &m.lattices {
+            let remapped = remap_fn(f, &m.arena, &mut merged.arena);
+            merged.lattices.push(remapped);
+        }
+
         for p in &m.pipelines {
             let mut p_cloned = p.clone();
             p_cloned.steps = p
@@ -1252,11 +1263,20 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             parallel,
             var,
             region_expr,
+            reductions,
             body,
         } => Stmt::Foreach {
             parallel: *parallel,
             var: remap_sym(*var, src, dst),
             region_expr: remap_expr(*region_expr, src, dst),
+            reductions: reductions
+                .iter()
+                .map(|r| dekker_front::ast::ReduceClause {
+                    acc: remap_sym(r.acc, src, dst),
+                    op: r.op,
+                    span: r.span,
+                })
+                .collect(),
             body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
         },
         Stmt::Snapshot { region_expr, body } => Stmt::Snapshot {
@@ -1393,8 +1413,11 @@ fn remap_expr(expr_id: ExprId, src: &AstArena, dst: &mut AstArena) -> ExprId {
                 .iter()
                 .map(|st| dekker_front::ast::QueryStage {
                     op: st.op.clone(),
+                    rhs_region: st.rhs_region.map(|e| remap_expr(e, src, dst)),
                     lambda_param: remap_sym(st.lambda_param, src, dst),
+                    second_param: st.second_param.map(|s| remap_sym(s, src, dst)),
                     lambda_body: remap_expr(st.lambda_body, src, dst),
+                    is_zero_arg: st.is_zero_arg,
                     span: st.span,
                 })
                 .collect(),

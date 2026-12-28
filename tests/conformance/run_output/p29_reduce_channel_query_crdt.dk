@@ -1,0 +1,143 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 100\n40\n88\n240\n420\n2\n130\n20\n
+namespace Test.P29ReduceChannelQueryCrdt;
+
+lattice u64 MaxU64(u64 a, u64 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+region Items[32] {
+    u64 Val;
+    u64 Scaled;
+    u64 Out;
+}
+
+region Customers[16] {
+    u32 CustIdx;
+}
+
+region Orders[32] {
+    u32 CustIdx;
+    u64 Amount;
+}
+
+[Replicated]
+region Replicas[16] {
+    lattice(MaxU64) u64 Peak;
+    lattice(ORSet) u64 Flags;
+}
+
+void ScaleItems(Items r) {
+    foreach (var e in r) {
+        e.Scaled = e.Val *% 2;
+    }
+}
+
+void BiasItems(Items r) {
+    foreach (var e in r) {
+        e.Out = e.Scaled +% 10;
+    }
+}
+
+pipeline FusedTransform(Items r) {
+    ScaleItems(r);
+    BiasItems(r);
+}
+
+void Main() {
+    using var items = Items.Init();
+    var i0 = items.SpawnDefault();
+    items[i0].Val = 10;
+    var i1 = items.SpawnDefault();
+    items[i1].Val = 20;
+    var i2 = items.SpawnDefault();
+    items[i2].Val = 30;
+    var i3 = items.SpawnDefault();
+    items[i3].Val = 40;
+
+    u64 total = 0;
+    u64 best = 0;
+    parallel foreach (var e in items) reduce(total : +, best : max) {
+        total += e.Val;
+        if (e.Val > best) {
+            best = e.Val;
+        }
+    }
+    Assert(total == 100);
+    Assert(best == 40);
+    Print(total);
+    Print(best);
+
+    using var ch = Channel<OwnedId<Items>, 8>.Init();
+    var oid = items.AcquireOwned();
+    items[oid].Val = 88;
+    ch.Send(move oid);
+    u64 chanVal = 0;
+    with (var recvId = ch.TryRecv()) {
+        chanVal = items.Get(recvId)?.Val ?? 0;
+        items.Release(move recvId);
+    }
+    Assert(chanVal == 88);
+    Print(chanVal);
+
+    FusedTransform(items);
+    u64 pipeSum = items.Sum(Out);
+    Assert(pipeSum == 240);
+    Print(pipeSum);
+
+    using var customers = Customers.Init();
+    var c0 = customers.SpawnDefault();
+    customers[c0].CustIdx = 1;
+    var c1 = customers.SpawnDefault();
+    customers[c1].CustIdx = 2;
+
+    using var orders = Orders.Init();
+    var o0 = orders.SpawnDefault();
+    orders[o0].CustIdx = 1;
+    orders[o0].Amount = 120;
+    var o1 = orders.SpawnDefault();
+    orders[o1].CustIdx = 2;
+    orders[o1].Amount = 300;
+    var o2 = orders.SpawnDefault();
+    orders[o2].CustIdx = 9;
+    orders[o2].Amount = 999;
+
+    u64 joinedSum = query(orders)
+        |> join(customers, (o, c) => o.CustIdx == c.CustIdx)
+        |> sum((o, c) => o.Amount)
+        ?? 0;
+    u32 joinedCnt = query(orders)
+        |> join(customers, (o, c) => o.CustIdx == c.CustIdx)
+        |> count();
+    Assert(joinedSum == 420);
+    Assert(joinedCnt == 2);
+    Print(joinedSum);
+    Print(joinedCnt);
+
+    using var repA = Replicas.Init();
+    var ra0 = repA.SpawnDefault();
+    repA[ra0].Peak = 25;
+    repA[ra0].Flags = 3;
+    var ra1 = repA.SpawnDefault();
+    repA[ra1].Peak = 70;
+    repA[ra1].Flags = 4;
+
+    using var repB = Replicas.Init();
+    var rb0 = repB.SpawnDefault();
+    repB[rb0].Peak = 60;
+    repB[rb0].Flags = 12;
+    var rb1 = repB.SpawnDefault();
+    repB[rb1].Peak = 15;
+    repB[rb1].Flags = 1;
+
+    repA.Merge(repB);
+    u64 peakSum = repA.Sum(Peak);
+    u64 flagsSum = repA.Sum(Flags);
+    Assert(peakSum == 130);
+    Assert(flagsSum == 20);
+    Print(peakSum);
+    Print(flagsSum);
+}

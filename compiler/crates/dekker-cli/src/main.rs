@@ -143,7 +143,7 @@ fn print_usage() {
     println!("{}", VERSION);
     println!();
     println!("USAGE:");
-    println!("    dekker0 check <file.dk|dekker.toml|pkg_dir> [--json]");
+    println!("    dekker0 check <file.dk|dekker.toml|pkg_dir> [--perf] [--json]");
     println!("    dekker0 build <file.dk|dekker.toml|pkg_dir> [--emit=c23|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <dekker.proofs.json>] [--no-line] [--single-thread-deterministic]");
     println!("    dekker0 run <file.dk|dekker.toml|pkg_dir> [--cc <clang|gcc|cl>] [--runtime-dir <path/to/poc>] [--build-dir <dir>] [--no-line] [--single-thread-deterministic] [-- <program_args...>]");
     println!("    dekker0 prove <file.dk|dekker.toml|pkg_dir> [--json] [--emit-smt <dir>] [--solver=auto|builtin|z3] [--mode=dev|release]");
@@ -258,9 +258,11 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E322" => ("A column layout, bit-packing, compression, or bit-fusion attribute is invalid.", "`[PackedBits(W)]` requires an integer width in `1..=64` within the column's backing type, `[Compressed]` applies to integer columns, and `[FuseBits(Group)]` bit widths must sum to at most 64 bits.", "region Items[64] { [PackedBits(65)] u64 Code; }", "region Items[64] { [PackedBits(10)] u16 Code; }"),
         "DK-E323" => ("A `migrate region` schema evolution declaration is incomplete or invalid.", "`migrate region Old -> New` requires `[Persistent]` source and target regions and must account for every source and target physical column exactly once with type-compatible clauses.", "[Persistent]\nregion Old[64] { u64 Balance; u32 Tier; }\n[Persistent]\nregion New[64] { u64 Balance; }\nmigrate region Old -> New { keep Balance; }", "[Persistent]\nregion Old[64] { u64 Balance; u32 Tier; }\n[Persistent]\nregion New[64] { u64 Balance; }\nmigrate region Old -> New { keep Balance; drop Tier; }"),
         "DK-E324" => ("Silicon, storage, or isolation attributes conflict with module policy or column types.", "`[HardenedGuard]` conflicts with `Deterministic = true`, `[Persistent]`/`[SharedMem]`/`[SharedCap]` require pointer-free columns and permitted capabilities, and `[Tcm]` requires `[Static]`.", "[ModulePolicy(Deterministic = true)]\nnamespace Example;\n[HardenedGuard]\nregion Items[64] { u64 Value; }", "[ModulePolicy(Deterministic = true)]\nnamespace Example;\n[DeterministicAddr]\nregion Items[64] { u64 Value; }"),
+        "DK-E325" => ("An AutoDiff `[Diff]`, tensor `[Shape]`/`einsum`, CRDT `[Replicated]`/`lattice`, or multi-region `query |>` contract is invalid.", "`[Diff]` requires physical `f32`/`f64` columns and differentiable kernels, `[Shape]` dimensions must multiply to region capacity, `lattice(...)` columns require `[Replicated]` regions, and multi-region `query |>` stages must target valid regions and predicates.", "region Items[64] { lattice(Max) u64 Score; }", "[Replicated]\nregion Items[64] { lattice(Max) u64 Score; }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
         "DK-E502" => ("Aliased region arguments are passed to a call with a mutable parameter.", "Passing the same region variable more than once when any parameter is mutable violates column-disjoint non-aliasing guarantees (Law 2); pass distinct region variables or mark all aliased parameters `in`.", "region Items[64] { u64 Value; }\nvoid Transfer(Items src, Items dst) { }\nvoid Bad(Items items) { Transfer(items, items); }", "region Items[64] { u64 Value; }\nvoid ReadBoth(in Items a, in Items b) { }\nvoid Good(Items items) { ReadBoth(items, items); }"),
         "DK-E503" => ("A region compaction violates quiescence or foreign-key completeness.", "Quiescent compaction moves live slots and rewrites foreign-key columns, so no handles or cursors may survive `Compact()` and every dependent region holding `Id<R>` columns must be passed uniquely by `ref`.", "region Items[64] { u64 Value; }\nu64 Bad(Items items) { var h = items.Spawn(); items.Compact(); return items.Get(h)?.Value ?? 0; }", "region Items[64] { u64 Value; }\nu64 Good(Items items) { var h = items.Spawn(); with (var e = items.Get(h)) { e.Value = 7; } u64 v = items.Get(h)?.Value ?? 0; items.Compact(); return v; }"),
+        "DK-E504" => ("A declared/interface column-effect contract, `parallel foreach ... reduce(...)`, or bounded `Channel` invariant was violated.", "Functions and `implement` methods must keep inferred column effects within declared `reads`/`writes`/`mutates_layout` and `interface` contracts, `reduce(acc : op)` requires `parallel foreach` with matching accumulator updates, and `Channel<OwnedId<R>, Cap>` requires a power-of-two capacity `>= 2`.", "region Items[64] { u64 Value; }\nu64 Bad(in Items items) { u64 sum = 0; foreach (var e in items) reduce(sum : +) { sum += e.Value; } return sum; }", "region Items[64] { u64 Value; }\nu64 Good(in Items items) { u64 sum = 0; parallel foreach (var e in items) reduce(sum : +) { sum += e.Value; } return sum; }"),
         "DK-E701" => ("A function requests a forbidden capability.", "Module policy bounds the authority that code can exercise.", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\n[Capability(Fs)]\nvoid F() { }", "[ModulePolicy(ForbidCapabilities = [Capability.Fs])]\nnamespace Demo;\nvoid F() { }"),
         "DK-E702" => ("A dependency exceeds its capability ceiling.", "The root package controls which capabilities dependencies may use.", "# dekker.toml, dependency uses Fs\n[dependencies]\nlib = { path = \"../lib\", allow = [] }", "# dekker.toml, after reviewing the dependency\n[dependencies]\nlib = { path = \"../lib\", allow = [\"Fs\"] }"),
         "DK-E703" => ("A module weakens its package policy.", "A module cannot override the guarantees required by its package.", "# dekker.toml: [policy] deterministic = true\n# module.dk:\n[ModulePolicy(Deterministic = false)]\nnamespace Demo;", "# same package policy; module.dk:\n[ModulePolicy(Deterministic = true)]\nnamespace Demo;"),
@@ -288,6 +290,10 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-T010" => ("impl is not a Dekker declaration.", "An implement block explicitly names its interface and target.", "interface Resettable { u32 Reset(); }\nregion R[8] { u32 X; }\nimpl Resettable for R { u32 Reset() { return 0; } }", "interface Resettable { u32 Reset(); }\nregion R[8] { u32 X; }\nimplement Resettable for R { u32 Reset() { return 0; } }"),
         "DK-T011" => ("Wildcard imports are forbidden.", "Explicit imports keep name resolution deterministic.", "using Demo.*;", "using Demo.Types;"),
         "DK-P001" => ("A proof obligation failed or could not be discharged.", "Verification requires evidence that a claim or safety condition holds.", "[ModulePolicy(Deterministic = false)]\nnamespace Demo;\nclaim \"policy\" { verify policy(Demo, Deterministic); }", "[ModulePolicy(Deterministic = true)]\nnamespace Demo;\nclaim \"policy\" { verify policy(Demo, Deterministic); }"),
+        "DK-W801" => ("A hot `foreach` loop cannot be SIMD-vectorized (`--perf` lint).", "Branches, opaque calls, or non-vectorizable column accesses inside a hot region loop prevent SIMD vectorization (`R031`).", "region Items[128] { u64 Val; }\nvoid Step(Items r) { foreach (var e in r) { if (e.Val > 10) { break; } e.Val = e.Val +% 1; } }", "region Items[128] { u64 Val; }\nvoid Step(Items r) { foreach (var e in r) { e.Val = e.Val +% 1; } }"),
+        "DK-W802" => ("Consecutive pipeline waves could not be fused (`--perf` lint).", "Cross-slot accesses, calls, or layout transitions between waves block `F2` polyhedral wave fusion and force an extra memory pass.", "region Items[128] { u64 A; u64 B; }\nvoid S1(Items r) { foreach (var e in r) { e.A = e.A +% 1; } }\nvoid S2(Items r) { r.SpawnDefault(); }\npipeline P(Items r) { S1(r); S2(r); }", "region Items[128] { u64 A; u64 B; }\nvoid S1(Items r) { foreach (var e in r) { e.A = e.A +% 1; } }\nvoid S2(Items r) { foreach (var e in r) { e.B = e.A +% 2; } }\npipeline P(Items r) { S1(r); S2(r); }"),
+        "DK-W803" => ("A hot loop accesses bit-packed, compressed, or TMR columns (`--perf` lint).", "Bit-level packing, compression codecs, and TMR voting add per-element decode/vote overhead inside tight region sweeps.", "region Items[128] { [Tmr] u64 Val; }\nvoid Step(Items r) { foreach (var e in r) { e.Val = e.Val +% 1; } }", "region Items[128] { u64 Val; }\nvoid Step(Items r) { foreach (var e in r) { e.Val = e.Val +% 1; } }"),
+        "DK-W804" => ("A multi-region `query |>` falls back to a quadratic nested live scan (`--perf` lint).", "Predicates without a foreign-key (`o.Fk == rhs`) or hashable equi-join key force an O(N*M) nested scan over live slots.", "region A[64] { f64 X; }\nregion B[64] { f64 X; }\nu32 C(in A a, in B b) { return query(a) |> join(b, (x, y) => x.X < y.X) |> count(); }", "region B[64] { u32 K; }\nregion A[64] { Id<B> RefB; }\nu32 C(in A a, in B b) { return query(a) |> join(b, (x, y) => x.RefB == y) |> count(); }"),
         _ => return None,
     };
     Some(Explanation {
@@ -375,9 +381,12 @@ fn read_source(path: &str) -> String {
 fn cmd_check(args: &[String]) {
     let mut file: Option<&str> = None;
     let mut json_mode = false;
+    let mut perf = false;
     for arg in args {
         if arg == "--json" {
             json_mode = true;
+        } else if arg == "--perf" {
+            perf = true;
         } else if !arg.starts_with('-') {
             file = Some(arg.as_str());
         }
@@ -397,12 +406,19 @@ fn cmd_check(args: &[String]) {
         process::exit(1);
     };
     let dir = lower_to_dir(&target.module, &mut diags);
+    if perf && !diags.has_errors() {
+        let perf_module = dir.mono_module.as_ref().unwrap_or(&target.module);
+        dekker_dir::crdt_perf::check_perf_lints(perf_module, &dir, &mut diags);
+    }
 
     if json_mode {
         print!("{}", diags.to_json(&target.display_label));
     } else if diags.has_errors() {
         eprint_diags(&diags, &target.display_label);
     } else {
+        if !diags.is_empty() {
+            eprint_diags(&diags, &target.display_label);
+        }
         println!(
             "OK: `{}` ({}) — {} module(s), {} dep(s), {} enum(s), {} struct(s), {} interface(s), {} region(s), {} function(s), {} pipeline(s), {} claim(s) | ast_sha256={}",
             target.display_label,
@@ -1737,10 +1753,14 @@ fn collect_function_names_and_refs(
             Stmt::Foreach {
                 var,
                 region_expr,
+                reductions,
                 body,
                 ..
             } => {
                 bindings.push(module.arena.text.resolve(*var).to_string());
+                for r in reductions {
+                    refs.push((module.arena.text.resolve(r.acc).to_string(), r.span));
+                }
                 collect_expr_names_and_refs(*region_expr, module, bindings, refs);
                 collect_function_names_and_refs(body, module, bindings, refs);
             }
@@ -1831,7 +1851,13 @@ fn collect_expr_names_and_refs(
         Expr::Query { source, stages } => {
             collect_expr_names_and_refs(*source, module, bindings, refs);
             for stage in stages {
+                if let Some(rhs) = stage.rhs_region {
+                    collect_expr_names_and_refs(rhs, module, bindings, refs);
+                }
                 bindings.push(module.arena.text.resolve(stage.lambda_param).to_string());
+                if let Some(sp) = stage.second_param {
+                    bindings.push(module.arena.text.resolve(sp).to_string());
+                }
                 collect_expr_names_and_refs(stage.lambda_body, module, bindings, refs);
             }
         }
@@ -3688,11 +3714,12 @@ pipeline RunWork(Work w) {
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
                 "DK-E311", "DK-E312", "DK-E313", "DK-E314", "DK-E315", "DK-E316", "DK-E317",
                 "DK-E318", "DK-E319", "DK-E320", "DK-E321", "DK-E322", "DK-E323", "DK-E324",
-                "DK-E501", "DK-E502", "DK-E503", "DK-E701", "DK-E702", "DK-E703", "DK-E704",
-                "DK-E705", "DK-E706", "DK-E707", "DK-E709", "DK-E710", "DK-E711", "DK-E712",
-                "DK-E713", "DK-E714", "DK-E910", "DK-E911", "DK-P001", "DK-T001", "DK-T002",
-                "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009",
-                "DK-T010", "DK-T011",
+                "DK-E325", "DK-E501", "DK-E502", "DK-E503", "DK-E504", "DK-E701", "DK-E702",
+                "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707", "DK-E709", "DK-E710",
+                "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911", "DK-P001",
+                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
+                "DK-T008", "DK-T009", "DK-T010", "DK-T011", "DK-W801", "DK-W802", "DK-W803",
+                "DK-W804",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3717,10 +3744,10 @@ pipeline RunWork(Work w) {
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
                 "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E311", "DK-E312",
                 "DK-E315", "DK-E316", "DK-E317", "DK-E318", "DK-E319", "DK-E320", "DK-E321",
-                "DK-E322", "DK-E323", "DK-E324", "DK-E501", "DK-E502", "DK-E503", "DK-E701",
-                "DK-E706", "DK-E707", "DK-E910", "DK-E911", "DK-T001", "DK-T002", "DK-T003",
-                "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010",
-                "DK-T011",
+                "DK-E322", "DK-E323", "DK-E324", "DK-E325", "DK-E501", "DK-E502", "DK-E503",
+                "DK-E504", "DK-E701", "DK-E706", "DK-E707", "DK-E910", "DK-E911", "DK-T001",
+                "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008",
+                "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {
@@ -4017,6 +4044,33 @@ pipeline RunWork(Work w) {
                     b"original"
                 );
             }
+        }
+
+        #[test]
+        fn check_perf_flag_accepts_warnings_without_failing_status() {
+            let src = "namespace Demo.Perf;\nregion Items[16] { u64 Val; }\nu64 SumIt(in Items r) { return r.Sum(Val); }\n";
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(src, &mut diags);
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors());
+            dekker_dir::crdt_perf::check_perf_lints(&module, &dir, &mut diags);
+            diags.push(Diagnostic {
+                code: "DK-W800".to_string(),
+                severity: Severity::Warning,
+                category: "perf".to_string(),
+                message: "synthetic perf lint".to_string(),
+                span: Span::default(),
+                hint: None,
+                repair_options: Vec::new(),
+                ebnf_hint: None,
+            });
+            assert!(
+                !diags.has_errors(),
+                "perf warnings must not mark DiagnosticBag as error"
+            );
+            let json = diags.to_json("perf.dk");
+            assert!(json.contains("\"status\": \"OK\""));
+            assert!(json.contains("\"severity\": \"warning\""));
         }
     }
 }

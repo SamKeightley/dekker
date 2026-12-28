@@ -56,6 +56,7 @@ fn type_size(
         "i64" | "u64" | "f64" | "SliceRange" => 8,
         "ChunkRange" => 16,
         "SliceBuilder" => 24,
+        "Channel" => 320,
         "ChunkPool" => dekker_dir::DK_REGION_STRUCT_BYTES.saturating_add(8),
         "Region" | "Arena" => 32,
         name if dir.region_index.contains_key(name) => 32,
@@ -203,6 +204,9 @@ impl Walker<'_> {
             Expr::Query { source, stages } => {
                 self.expr(*source);
                 for stage in stages {
+                    if let Some(rhs) = stage.rhs_region {
+                        self.expr(rhs);
+                    }
                     self.expr(stage.lambda_body);
                 }
             }
@@ -373,7 +377,7 @@ impl Walker<'_> {
                 if let Some(ty) = self.dir.expr_types.get(&id) {
                     if matches!(
                         ty.name.as_str(),
-                        "ChunkPool" | "ChunkRange" | "SliceBuilder"
+                        "ChunkPool" | "ChunkRange" | "SliceBuilder" | "Channel"
                     ) {
                         return size_of(ty, self.module, self.dir);
                     }
@@ -396,6 +400,7 @@ impl Walker<'_> {
                                     return dekker_dir::DK_REGION_STRUCT_BYTES.saturating_add(8);
                                 }
                                 "SliceBuilder" => return 24,
+                                "Channel" => return 320,
                                 _ => {}
                             }
                         }
@@ -708,6 +713,7 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
         }
         sum
     });
+    let total_channel_vm_bytes = collect_channel_vm_bytes(module, dir);
     let overlay_saved_bytes = dir.pipelines.iter().fold(0u64, |sum, pipe| {
         pipe.overlay_groups
             .iter()
@@ -716,7 +722,8 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     let total_memory_bytes = best
         .0
         .saturating_add(total_region_bytes)
-        .saturating_add(total_scratch_arena_bytes);
+        .saturating_add(total_scratch_arena_bytes)
+        .saturating_add(total_channel_vm_bytes);
     Analysis {
         report: MemoryBudgetReport {
             peak_stack_bytes: best.0,
@@ -734,13 +741,176 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     }
 }
 
+fn parse_channel_cap(raw: &str, dir: &DirModule) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean = trimmed.replace('_', "");
+    if let Some(hex) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        if let Ok(v) = u64::from_str_radix(hex, 16) {
+            return Some(v);
+        }
+    } else if let Some(bin) = clean
+        .strip_prefix("0b")
+        .or_else(|| clean.strip_prefix("0B"))
+    {
+        if let Ok(v) = u64::from_str_radix(bin, 2) {
+            return Some(v);
+        }
+    } else if let Ok(v) = clean.parse::<u64>() {
+        return Some(v);
+    }
+    match dir.const_values.get(trimmed) {
+        Some(dekker_dir::comptime::ConstValue::Int(n)) if *n > 0 => u64::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+fn extract_channel_init_cap(id: ExprId, module: &Module, dir: &DirModule) -> Option<u64> {
+    let arena = &module.arena;
+    let mut cur = id;
+    while let Expr::Grouped(inner) = arena.expr(cur) {
+        cur = *inner;
+    }
+    if let Some(ty) = dir.expr_types.get(&cur) {
+        if let Some((_, raw_cap)) = ty.split_channel() {
+            if let Some(cap) = parse_channel_cap(raw_cap, dir) {
+                return Some(cap);
+            }
+        }
+    }
+    if let Expr::Call { callee, .. } = arena.expr(cur) {
+        let mut cu = *callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        if let Expr::Field { base, field } = arena.expr(cu) {
+            if arena.text.resolve(*field) == "Init" {
+                let mut bu = *base;
+                while let Expr::Grouped(inner) = arena.expr(bu) {
+                    bu = *inner;
+                }
+                if let Expr::GenericInst { name, type_args } = arena.expr(bu) {
+                    if arena.text.resolve(*name) == "Channel" && type_args.len() >= 2 {
+                        return parse_channel_cap(&type_args[1], dir);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn channel_vm_reservation_bytes(cap: u64) -> u64 {
+    if cap == 0 {
+        return 0;
+    }
+    (2u64 * 4096u64).saturating_add(align(cap.saturating_mul(64), 4096))
+}
+
+fn scan_stmts_for_channel_vm_bytes(stmts: &[StmtId], module: &Module, dir: &DirModule) -> u64 {
+    let arena = &module.arena;
+    let mut total = 0u64;
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { ty, init, .. } => {
+                let cap = ty
+                    .as_ref()
+                    .and_then(|t| t.split_channel())
+                    .and_then(|(_, raw)| parse_channel_cap(raw, dir))
+                    .or_else(|| extract_channel_init_cap(*init, module, dir));
+                if let Some(c) = cap {
+                    total = total.saturating_add(channel_vm_reservation_bytes(c));
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if arena.comptime_if_stmts.contains(&sid) {
+                    let selected = dir.comptime_branches.get(&sid).copied().unwrap_or(false);
+                    total = total.saturating_add(scan_stmts_for_channel_vm_bytes(
+                        if selected { then_body } else { else_body },
+                        module,
+                        dir,
+                    ));
+                } else {
+                    total = total
+                        .saturating_add(scan_stmts_for_channel_vm_bytes(then_body, module, dir));
+                    total = total
+                        .saturating_add(scan_stmts_for_channel_vm_bytes(else_body, module, dir));
+                }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                total = total.saturating_add(scan_stmts_for_channel_vm_bytes(body, module, dir));
+                total =
+                    total.saturating_add(scan_stmts_for_channel_vm_bytes(else_body, module, dir));
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    total = total
+                        .saturating_add(scan_stmts_for_channel_vm_bytes(&arm.body, module, dir));
+                }
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(i) = init {
+                    total =
+                        total.saturating_add(scan_stmts_for_channel_vm_bytes(&[*i], module, dir));
+                }
+                total = total.saturating_add(scan_stmts_for_channel_vm_bytes(body, module, dir));
+            }
+            Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body) => {
+                total = total.saturating_add(scan_stmts_for_channel_vm_bytes(body, module, dir));
+            }
+            Stmt::Assign { .. }
+            | Stmt::ExprStmt(_)
+            | Stmt::Return(_)
+            | Stmt::Break
+            | Stmt::Continue => {}
+        }
+    }
+    total
+}
+
+fn collect_channel_vm_bytes(module: &Module, dir: &DirModule) -> u64 {
+    let mut total = 0u64;
+    for func in module.functions.iter().chain(module.lattices.iter()) {
+        if let FnBody::Block(stmts) = &func.body {
+            total = total.saturating_add(scan_stmts_for_channel_vm_bytes(stmts, module, dir));
+        }
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            if let FnBody::Block(stmts) = &method.body {
+                total = total.saturating_add(scan_stmts_for_channel_vm_bytes(stmts, module, dir));
+            }
+        }
+    }
+    for pipe in &module.pipelines {
+        total = total.saturating_add(scan_stmts_for_channel_vm_bytes(&pipe.steps, module, dir));
+    }
+    total
+}
+
 fn collect_region_init_usage(
     module: &Module,
     dir: &DirModule,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut promoted = BTreeSet::new();
     let mut non_promoted = BTreeSet::new();
-    for func in &module.functions {
+    for func in module.functions.iter().chain(module.lattices.iter()) {
         if let FnBody::Block(stmts) = &func.body {
             scan_stmts_for_region_inits(stmts, module, dir, &mut promoted, &mut non_promoted);
         }
@@ -933,6 +1103,9 @@ fn scan_expr_for_non_promoted_inits(
         Expr::Query { source, stages } => {
             scan_expr_for_non_promoted_inits(*source, module, dir, non_promoted);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    scan_expr_for_non_promoted_inits(rhs, module, dir, non_promoted);
+                }
                 scan_expr_for_non_promoted_inits(st.lambda_body, module, dir, non_promoted);
             }
         }
@@ -1459,5 +1632,41 @@ pipeline Run(Work w) {
         ];
         let ov_rep = compute_memory_budget(&m_ov, &dir_ov);
         assert_eq!(ov_rep.overlay_saved_bytes, 1536);
+    }
+
+    #[test]
+    fn p29_channel_stack_and_vm_ring_budget_accounting() {
+        let rep64 = budget(
+            r#"
+namespace Budget.Channel64;
+region Jobs[128] { u64 Cost; }
+void Main() {
+    using var ch = Channel<OwnedId<Jobs>, 64>.Init();
+}
+"#,
+        );
+        // Frame: align(64 base + 320 DkIdChannel, 16) = 384 bytes.
+        assert_eq!(rep64.peak_stack_bytes, 384);
+        // Channel VM ring: 2 * 4096 + align_up(64 * 64, 4096) = 8192 + 4096 = 12288 bytes.
+        assert_eq!(
+            rep64.total_memory_bytes,
+            rep64.peak_stack_bytes + rep64.total_region_bytes + 12_288
+        );
+
+        let rep128 = budget(
+            r#"
+namespace Budget.Channel128;
+region Jobs[128] { u64 Cost; }
+void Main() {
+    using var ch = Channel<OwnedId<Jobs>, 128>.Init();
+}
+"#,
+        );
+        // Channel VM ring: 2 * 4096 + align_up(128 * 64, 4096) = 8192 + 8192 = 16384 bytes.
+        assert_eq!(rep128.peak_stack_bytes, 384);
+        assert_eq!(
+            rep128.total_memory_bytes,
+            rep128.peak_stack_bytes + rep128.total_region_bytes + 16_384
+        );
     }
 }

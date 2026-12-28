@@ -1,0 +1,14 @@
+// EXPECT_ERROR: DK-E504
+namespace Test.P29ReduceNonParallel;
+
+region Items[16] {
+    u64 Val;
+}
+
+u64 BadReduce(in Items r) {
+    u64 sum = 0;
+    foreach (var e in r) reduce(sum : +) {
+        sum += e.Val;
+    }
+    return sum;
+}
