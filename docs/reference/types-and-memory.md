@@ -17,6 +17,9 @@
 | `Id<R>`, `OwnedId<R>` | 32-bit | `[31:22]` 10-bit epoch, `[21:0]` 22-bit slot (`0` reserved as empty handle) | `DkId` (`uint32_t`) |
 | `ProvenId<R>` | 32-bit | Zero-check proven-live handle (`S-`-free scope or `[Monotonic]` region) | `DkId` (`uint32_t`) |
 | `SliceRange<R>` | 64-bit | `{ uint32_t Offset; uint32_t Len; }` | `DkSliceRange` |
+| `ChunkPool<R>` | Pool handle | Guard-paged pool of 64-byte cache-line chunk nodes (`M5`) | `DkChunkPool` |
+| `ChunkRange<R>` | 96-bit | `{ DkId head; DkId tail; uint32_t len; }` chunk chain handle (`M5`) | `DkChunkRange` |
+| `SliceBuilder<R>` | Builder handle | Zero-`malloc` VM-backed contiguous handle staging buffer (`M5`) | `DkSliceBuilder` |
 | `Span<T>`, `ReadOnlySpan<T>` | 128-bit | Lexical non-escaping `{ T *ptr; uint32_t len; }` / `{ const T *ptr; uint32_t len; }` view | `DkSpan_<T>`, `DkRoSpan_<T>` |
 | `OwnedRegion<Schema, Cap>` | Region handle | Affine move-only SoA cyclic sub-graph island (`M11`) | `DkRegion` + typed column struct |
 
@@ -128,3 +131,25 @@ Because every persistent handle in Dekker carries static region identity (`Id<R>
 - **`[PageFlip]` zero-copy ownership transfer (`M17`):** Annotating `[PageFlip] region DmaSlab[Cap] { ... }` enables $O(1)$ zero-copy backing ownership transfers between compatible slabs without `memcpy`:
   - `dst.PageFlip(move src)` releases `dst`'s prior backing, transfers `src`'s backing pages and metadata into `dst` in $O(1)$, and marks `src` moved (any subsequent use of `src` fails closed with **`DK-E315`**; scope-exit cleanup of a moved `using var src` is a safe no-op).
   - `a.PageFlipSwap(ref b)` exchanges the backing allocations and metadata of `a` and `b` in $O(1)$ while keeping both slabs live.
+
+## 13. Relational Memory Primitives (`DK-E502`, `M3`–`M5`, `M14`, `M15`, `M18`)
+
+- **Mutable region aliasing rejection (`DK-E502`, Law 2):** Passing the same region variable more than once to a call (including `r.Method(r)` where implicit `self` aliases an explicit argument) fails closed with **`DK-E502`** whenever any aliased parameter is mutable. Passing the same region to multiple `in` parameters (`ReadBoth(r, r)`) is legal.
+- **Deferred bitmask cascade ownership (`[CascadeFrom(Parent)]`, `M3`):** Annotating a non-optional foreign-key column `[CascadeFrom(Parent)] Id<Parent> ParentId;` declares parent-child ownership (`[CascadeFrom(Parent)]` requires a non-optional `Id<Parent>` column; optional `Id<Parent>?` or mismatched column types fail closed with **`DK-E303`**):
+  - `child.SweepOrphans(parent) -> u32` scans live child rows and reclaims every orphan whose parent handle is no longer live (supporting both epoch-checked and `[Monotonic]` parents) without recursive destructor chains.
+  - Inside a `pipeline`, whenever a wave performs `S-(Parent)` (`Destroy` on `Parent`), the compiler automatically schedules topological post-wave orphan sweeps for every dependent `[CascadeFrom(Parent)]` region parameter.
+- **Effect-driven columnar Copy-on-Write snapshots (`[Snapshot]`, `M4`):** Annotating `[Snapshot] region R[Cap] { ... }` enables transactional `snapshot (r) { ... }` scopes:
+  - `DIR` computes the exact physical column `WriteMask` for each `snapshot` body and shadows **only** modified columns (sharing 100% of read-only columns zero-copy).
+  - Normal block exit commits and releases the shadow buffer; `r.Rollback()` or early error propagation (`?` / `return err`) restores liveness, epochs, counts, and written columns atomically. Nested `snapshot (r)` scopes on the same region fail closed with **`DK-E303`**.
+- **Chunked & contiguous child ranges (`ChunkPool<R>`, `ChunkRange<R>`, `SliceBuilder<R>`, `M5`):** Eliminates intrusive linked-list columns with zero `malloc`:
+  - `ChunkPool<R>.Init(maxChunks)` allocates a guard-paged slab of 64-byte (`DK_CHUNK_SLOTS = 8`) cache-line chunk nodes; `ChunkRange<R>.Empty()` initializes an empty range with `.Len`, `pool.Push(ref range, id)`, `pool.Get(range, idx)`, `pool.Clear(ref range)`, and `foreach (var id in pool.Iter(range))`.
+  - `SliceBuilder<R>.Init(cap)` allocates a VM-backed staging buffer supporting `sb.Push(id)`, `sb.Get(idx)`, `sb.Reset()`, `sb.AsSliceRange(off) -> SliceRange<R>`, `sb.Len`, and `foreach (var id in sb)`.
+- **Content-addressed hash-consed regions (`[Interned]`, `M14`):** `[Interned] region R[Cap] { ... }` maintains a VM-backed open-addressed hash index alongside monotonic SoA columns:
+  - `r.Intern(c0, ...) -> Id<R>` (trapping when full) and `r.TryIntern(c0, ...) -> Id<R>?` return the canonical deduplicated handle for identical rows; `r.Find(c0, ...) -> Id<R>?` probes without inserting.
+  - Rows are immutable after creation: writing to any column of an `[Interned]` region fails closed with **`DK-E306`**.
+- **Zero-storage algebraic virtual columns (`derived`, `M15`):** `derived <Type> <Name> = <Expr>;` declares a read-only virtual column occupying **0 bytes in RAM** (excluded from physical column storage and stack/memory budgets):
+  - Works seamlessly in `e.Col`, `r[id].Col`, `foreach`, `query(...) |>`, and `r.Sum(Col)`, with transitive physical column read effects tracked in `DIR`.
+  - Writing to a `derived` column fails closed with **`DK-E306`**; cyclic `derived` column dependencies fail closed with **`DK-E303`**.
+- **Immutable-base / write-delta overlay slabs (`[AppendDelta]`, `M18`):** `[AppendDelta]` or `[AppendDelta(Cap)]` pairs a densely packed base slab with a VM-backed multi-column delta overlay:
+  - `r.FreezeBase()` hardware write-protects (`PROT_READ`) all base columns; subsequent column writes record into the delta overlay while reads transparently shadow base values.
+  - `r.DeltaCount` (`u32`) reports pending delta entries, `r.DiscardDeltas()` rolls back all pending deltas in $O(1)$ clear, and `r.FlushDeltas() -> u32` atomically merges deltas into the base slab and re-freezes base protection.

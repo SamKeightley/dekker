@@ -110,7 +110,7 @@ if ((a && b) || c) {
 | `DK-E303` | Type mismatch | Change the value or the declared type so both sides agree |
 | `DK-E304` | Wrong number of arguments | Pass the declared argument list |
 | `DK-E305` | Missing return value | Return the declared type on every path |
-| `DK-E306` | Write through an `in` / read-only binding | Remove the write, or take the region without `in` |
+| `DK-E306` | Write through an `in` / read-only binding, `[Interned]` column, or `derived` virtual column | Remove the write, or take a mutable non-`[Interned]` region and write a physical column |
 | `DK-E307` | `implement` does not match the `interface` | Implement every method with the declared signature |
 | `DK-E308` | Unknown field, column, or method | Use a member that exists on the receiver |
 | `DK-E309` | `break` / `continue` outside a loop | Move the jump inside `while` / `for` / `foreach` |
@@ -129,6 +129,19 @@ if ((a && b) || c) {
 
 ### `DK-E501` — Data Race in `parallel` Block
 Two branches of a `parallel { ... }` block have conflicting column effects (`W`/`W`, `W`/`R`, or `S`/`*`) on the same region column. Split writes onto disjoint columns or run the dependent step sequentially in a `pipeline`.
+
+### `DK-E502` — Mutable Region Argument Aliasing
+Triggered when the same region variable is passed more than once to a function or method call (including when an implicit `self` receiver aliases an explicit argument) and at least one aliased parameter is mutable (not marked `in`). Mutable region aliasing violates Law 2's column-disjoint non-aliasing guarantees. Pass distinct region variables, or mark all aliased parameters `in` when only read-only access is required.
+
+```dekker
+// BAD (DK-E502):
+void Transfer(Accounts src, Accounts dst) { ... }
+Transfer(accounts, accounts);
+
+// GOOD:
+void ReadBoth(in Accounts a, in Accounts b) { ... }
+ReadBoth(accounts, accounts);
+```
 
 ### `DK-E503` — Quiescent Compaction Violation
 Triggered when `r.Compact(ref deps...)` violates static quiescence or relational foreign-key completeness: an `Id<R>` / `ProvenId<R>` handle or cursor survives `Compact()`, `Compact()` is invoked inside `foreach` / `parallel` / `parallel foreach`, a dependent region containing `Id<R>` / `Id<R>?` columns is omitted from the `ref` argument list, or a dependent region is passed more than once. Finish using all handles and cursors before compacting, move `Compact()` outside loops and `parallel` blocks, and pass every dependent region holding `Id<R>` columns uniquely by `ref`.
