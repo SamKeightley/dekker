@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use dekker_front::ast::{
     format_expr_canonical, AstArena, Attr, AttrArg, ColumnDecl, ContractClause, EffectClause, Expr,
     ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl,
-    InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, Module, ParamDecl, PipelineDecl,
-    ProtocolDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm,
-    SwitchExprArm, SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnitDecl, VariantCaseDecl,
-    WherePred,
+    InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, MigrateClause, MigrateDecl, Module,
+    ParamDecl, PhaseDecl, PipelineDecl, ProtocolDecl, QueryStage, RegionDecl, RegionMember, Stmt,
+    StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeAliasDecl, TypeRef,
+    UnitDecl, VariantCaseDecl, WherePred,
 };
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
 use dekker_front::parser::{parse_standalone_expr, parse_standalone_type};
@@ -28,6 +28,7 @@ enum ItemKind {
     Columns,
     Interface,
     Protocol,
+    Phase,
     Region,
     Fn,
     Pipeline,
@@ -42,6 +43,7 @@ enum LookupContext {
     Unit,
     Schema,
     Interface,
+    Phase,
     FnOnly,
 }
 
@@ -51,6 +53,7 @@ impl LookupContext {
             Self::Unit => kind == ItemKind::Unit,
             Self::Schema => kind == ItemKind::Columns,
             Self::Interface => kind == ItemKind::Interface,
+            Self::Phase => kind == ItemKind::Phase,
             Self::FnOnly => kind == ItemKind::Fn,
             Self::Type => matches!(
                 kind,
@@ -60,6 +63,7 @@ impl LookupContext {
                     | ItemKind::Region
                     | ItemKind::Interface
                     | ItemKind::Protocol
+                    | ItemKind::Phase
                     | ItemKind::Columns
                     | ItemKind::VariantTag
             ),
@@ -71,6 +75,7 @@ impl LookupContext {
     fn missing_code(self) -> &'static str {
         match self {
             Self::Unit => "DK-E312",
+            Self::Phase => "DK-E321",
             Self::Type | Self::TypeOrConst | Self::Schema | Self::Interface => "DK-E302",
             Self::Value | Self::FnOnly => "DK-E301",
         }
@@ -105,6 +110,9 @@ struct PackageIndex {
     /// Column names declared inside each `columns` schema per module (for preserving
     /// included column references inside region `derived` expressions).
     module_schema_cols: Vec<BTreeMap<String, BTreeSet<String>>>,
+    /// Column names declared or included on each `region` per module (including `variant` cases),
+    /// for preserving source column names in cross-module `migrate region` clauses.
+    module_region_cols: Vec<BTreeMap<String, BTreeSet<String>>>,
     multi_module: bool,
 }
 
@@ -294,6 +302,9 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
         for p in &m.protocols {
             record_decl(&p.name);
         }
+        for ph in &m.phases {
+            record_decl(&ph.name);
+        }
         for r in &m.regions {
             record_decl(&r.name);
             if r.is_variant {
@@ -433,6 +444,16 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
                 merged,
             );
         }
+        for ph in &m.phases {
+            let merged = pick_decl_name(&ph.name, ph.is_pub, ItemKind::Phase, false);
+            insert_decl(
+                &ph.name,
+                ph.is_pub,
+                ItemKind::Phase,
+                BTreeSet::new(),
+                merged,
+            );
+        }
         for r in &m.regions {
             let r_merged = pick_decl_name(&r.name, r.is_pub, ItemKind::Region, r.is_variant);
             insert_decl(
@@ -474,6 +495,90 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
         module_decls.push(decls);
     }
 
+    // Index flattened column names for every region across all modules (including `include` and `cases`).
+    let mut module_region_cols: Vec<BTreeMap<String, BTreeSet<String>>> =
+        Vec::with_capacity(ordered.len());
+    for (mod_idx, &(m, _)) in ordered.iter().enumerate() {
+        let mut reg_cols_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut imported_mods: Vec<usize> = Vec::new();
+        let mut qualifiers: BTreeMap<String, QualifierTarget> = BTreeMap::new();
+        if !m.namespace.is_empty() {
+            add_qualifier(&mut qualifiers, m.namespace.clone(), mod_idx);
+            if let Some(short) = short_namespace_name(&m.namespace) {
+                add_qualifier(&mut qualifiers, short.to_string(), mod_idx);
+            }
+        }
+        for (path, alias, _) in &m.usings {
+            if let Some(&target_idx) = ns_to_idx.get(path) {
+                if target_idx != mod_idx && !imported_mods.contains(&target_idx) {
+                    imported_mods.push(target_idx);
+                }
+                add_qualifier(&mut qualifiers, path.clone(), target_idx);
+                if let Some(alias_name) = alias {
+                    add_qualifier(&mut qualifiers, alias_name.clone(), target_idx);
+                } else if let Some(short) = short_namespace_name(path) {
+                    add_qualifier(&mut qualifiers, short.to_string(), target_idx);
+                }
+            }
+        }
+        let collect_schema = |schema: &str, out: &mut BTreeSet<String>| {
+            if let Some(dot_idx) = schema.rfind('.') {
+                let qual = &schema[..dot_idx];
+                let sym = &schema[dot_idx + 1..];
+                if let Some(QualifierTarget::Unique(target_idx)) = qualifiers.get(qual) {
+                    if let Some(cols) = module_schema_cols[*target_idx].get(sym) {
+                        out.extend(cols.iter().cloned());
+                    }
+                }
+                return;
+            }
+            if let Some(cols) = module_schema_cols[mod_idx].get(schema) {
+                out.extend(cols.iter().cloned());
+                return;
+            }
+            for &imp_idx in &imported_mods {
+                if module_decls[imp_idx]
+                    .get(schema)
+                    .is_some_and(|e| e.kind == ItemKind::Columns && e.is_pub)
+                {
+                    if let Some(cols) = module_schema_cols[imp_idx].get(schema) {
+                        out.extend(cols.iter().cloned());
+                    }
+                }
+            }
+        };
+        for r in &m.regions {
+            let mut cols = BTreeSet::new();
+            if r.is_variant {
+                cols.insert("Tag".to_string());
+            }
+            for member in &r.members {
+                match member {
+                    RegionMember::Column(c) => {
+                        cols.insert(c.name.clone());
+                    }
+                    RegionMember::Include { schema, .. } => {
+                        collect_schema(schema, &mut cols);
+                    }
+                }
+            }
+            for case_decl in &r.cases {
+                for member in &case_decl.members {
+                    match member {
+                        RegionMember::Column(c) => {
+                            cols.insert(c.name.clone());
+                        }
+                        RegionMember::Include { schema, .. } => {
+                            collect_schema(schema, &mut cols);
+                        }
+                    }
+                }
+            }
+            reg_cols_map.insert(r.name.clone(), cols);
+        }
+        module_region_cols.push(reg_cols_map);
+    }
+
     PackageIndex {
         namespaces,
         ns_to_idx,
@@ -483,6 +588,7 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
         module_units,
         all_units_by_name,
         module_schema_cols,
+        module_region_cols,
         multi_module,
     }
 }
@@ -815,6 +921,20 @@ impl<'a> ModuleRewriter<'a> {
             });
         }
 
+        for ph in &self.src.phases {
+            let name = self.own_merged_decl_name(&ph.name);
+            if name != ph.name {
+                self.changed = true;
+            }
+            out.phases.push(PhaseDecl {
+                attrs: ph.attrs.clone(),
+                is_pub: ph.is_pub,
+                name,
+                stages: ph.stages.clone(),
+                span: ph.span,
+            });
+        }
+
         for r in &self.src.regions {
             let tparams = collect_generic_param_names(&r.generic_params);
             let name = self.own_merged_decl_name(&r.name);
@@ -868,6 +988,14 @@ impl<'a> ModuleRewriter<'a> {
                     }
                 })
                 .collect();
+            let phase = r.phase.as_ref().map(|(ph_name, stage)| {
+                let resolved_ph =
+                    self.resolve_dotted_or_simple(ph_name, LookupContext::Phase, r.span);
+                if resolved_ph != *ph_name {
+                    self.changed = true;
+                }
+                (resolved_ph, stage.clone())
+            });
             out.regions.push(RegionDecl {
                 attrs: r.attrs.clone(),
                 is_pub: r.is_pub,
@@ -876,6 +1004,7 @@ impl<'a> ModuleRewriter<'a> {
                 generic_params,
                 capacity: r.capacity,
                 capacity_const,
+                phase,
                 members,
                 cases,
                 span: r.span,
@@ -936,6 +1065,72 @@ impl<'a> ModuleRewriter<'a> {
                 params,
                 steps,
                 span: p.span,
+            });
+        }
+
+        for mig in &self.src.migrations {
+            let from_region =
+                self.resolve_dotted_or_simple(&mig.from_region, LookupContext::Type, mig.span);
+            let to_region =
+                self.resolve_dotted_or_simple(&mig.to_region, LookupContext::Type, mig.span);
+            if from_region != mig.from_region || to_region != mig.to_region {
+                self.changed = true;
+            }
+            let mut mig_locals = BTreeSet::new();
+            self.collect_region_cols(&mig.from_region, &mut mig_locals);
+            let clauses = mig
+                .clauses
+                .iter()
+                .map(|cl| match cl {
+                    MigrateClause::Keep { col, span } => MigrateClause::Keep {
+                        col: col.clone(),
+                        span: *span,
+                    },
+                    MigrateClause::Rename { from, to, span } => MigrateClause::Rename {
+                        from: from.clone(),
+                        to: to.clone(),
+                        span: *span,
+                    },
+                    MigrateClause::Drop { col, span } => MigrateClause::Drop {
+                        col: col.clone(),
+                        span: *span,
+                    },
+                    MigrateClause::Add { col, expr, span } => {
+                        let mut locals = mig_locals.clone();
+                        let new_expr = self.rewrite_expr(*expr, &mut locals, &empty_tparams);
+                        MigrateClause::Add {
+                            col: col.clone(),
+                            expr: new_expr,
+                            span: *span,
+                        }
+                    }
+                    MigrateClause::Transform {
+                        from,
+                        to,
+                        expr,
+                        span,
+                    } => {
+                        let mut locals = mig_locals.clone();
+                        locals.insert(from.clone());
+                        let new_expr = self.rewrite_expr(*expr, &mut locals, &empty_tparams);
+                        MigrateClause::Transform {
+                            from: from.clone(),
+                            to: to.clone(),
+                            expr: new_expr,
+                            span: *span,
+                        }
+                    }
+                })
+                .collect();
+            let contracts = self.rewrite_contracts(&mig.contracts, &mig_locals);
+            out.migrations.push(MigrateDecl {
+                attrs: mig.attrs.clone(),
+                is_pub: mig.is_pub,
+                from_region,
+                to_region,
+                clauses,
+                contracts,
+                span: mig.span,
             });
         }
 
@@ -1007,6 +1202,33 @@ impl<'a> ModuleRewriter<'a> {
                 .is_some_and(|e| e.kind == ItemKind::Columns && e.is_pub)
             {
                 if let Some(cols) = self.index.module_schema_cols[imp_idx].get(schema) {
+                    out.extend(cols.iter().cloned());
+                }
+            }
+        }
+    }
+
+    fn collect_region_cols(&self, region_ref: &str, out: &mut BTreeSet<String>) {
+        if let Some(dot_idx) = region_ref.rfind('.') {
+            let qual = &region_ref[..dot_idx];
+            let sym = &region_ref[dot_idx + 1..];
+            if let Some(QualifierTarget::Unique(target_idx)) = self.scope.qualifiers.get(qual) {
+                if let Some(cols) = self.index.module_region_cols[*target_idx].get(sym) {
+                    out.extend(cols.iter().cloned());
+                }
+            }
+            return;
+        }
+        if let Some(cols) = self.index.module_region_cols[self.scope.mod_idx].get(region_ref) {
+            out.extend(cols.iter().cloned());
+            return;
+        }
+        for &imp_idx in &self.scope.imported_mods {
+            if self.index.module_decls[imp_idx]
+                .get(region_ref)
+                .is_some_and(|e| e.kind == ItemKind::Region && e.is_pub)
+            {
+                if let Some(cols) = self.index.module_region_cols[imp_idx].get(region_ref) {
                     out.extend(cols.iter().cloned());
                 }
             }
@@ -2209,7 +2431,11 @@ impl<'a> ModuleRewriter<'a> {
         let accessible_sym = self.lookup_accessible_non_unit_sym(prefix);
         if let Some(sym_entry) = accessible_sym {
             match sym_entry.kind {
-                ItemKind::Region if next_seg == "Init" => return false,
+                ItemKind::Region
+                    if matches!(next_seg, "Init" | "OpenPersistent" | "OpenShared") =>
+                {
+                    return false
+                }
                 ItemKind::Enum | ItemKind::VariantTag
                     if sym_entry.enum_variants.contains(next_seg) =>
                 {
@@ -2929,4 +3155,86 @@ fn split_top_level_bang(raw: &str) -> Option<(&str, &str)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dekker_front::ast::format_expr_canonical;
+    use dekker_front::parser::parse_module;
+
+    #[test]
+    fn resolves_cross_module_migrate_preserving_imported_source_columns() {
+        let base_src = r#"
+namespace App.V1;
+
+pub columns BaseCols {
+    u64 UserId;
+}
+
+[Persistent]
+pub region StoreV1[64] {
+    include BaseCols;
+    u32 Score;
+}
+"#;
+        let mig_src = r#"
+namespace App.V2;
+
+using App.V1;
+
+const u32 Score = 999;
+
+[Persistent]
+pub region StoreV2[64] {
+    u64 UserId;
+    u64 Points;
+    u64 Bonus;
+}
+
+migrate region StoreV1 -> StoreV2 {
+    keep UserId;
+    transform Score -> Points = Score.ProvenTo<u64>() * 10;
+    add Bonus = UserId + 1;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let m1 = parse_module(base_src, &mut diags);
+        let m2 = parse_module(mig_src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("parse.dk"));
+
+        let rewritten = resolve_package_visibility(&[(&m1, false), (&m2, false)], &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("vis.dk"));
+        let mig_mod = &rewritten[1];
+        assert_eq!(mig_mod.migrations.len(), 1);
+        let mig = &mig_mod.migrations[0];
+        assert_eq!(mig.from_region, "StoreV1");
+        assert_eq!(mig.to_region, "StoreV2");
+        // Verify source column identifiers `Score` and `UserId` were preserved unmangled
+        // rather than colliding with `App.V2`'s private `const u32 Score`.
+        let transform_expr = mig
+            .clauses
+            .iter()
+            .find_map(|c| match c {
+                MigrateClause::Transform { expr, .. } => Some(*expr),
+                _ => None,
+            })
+            .expect("transform clause");
+        let add_expr = mig
+            .clauses
+            .iter()
+            .find_map(|c| match c {
+                MigrateClause::Add { expr, .. } => Some(*expr),
+                _ => None,
+            })
+            .expect("add clause");
+        assert_eq!(
+            format_expr_canonical(&mig_mod.arena, transform_expr),
+            "Score.ProvenTo<u64>() * 10"
+        );
+        assert_eq!(
+            format_expr_canonical(&mig_mod.arena, add_expr),
+            "UserId + 1"
+        );
+    }
 }

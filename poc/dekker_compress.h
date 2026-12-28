@@ -23,6 +23,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#if defined(__BMI2__) && (defined(__x86_64__) || defined(_M_X64))
+#include <immintrin.h>
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -192,10 +196,196 @@ static inline size_t dk_for64_compressed_bytes(const DkForBlock64 *blk) {
 }
 
 /* -------------------------------------------------------------------------
- * M24: Sub-Word Bit-Field Column Fusion (`PEXT` / `PDEP` Portable Primitives)
+ * M16: Zero-`malloc` VM-Backed Compressed Column (`DkCompressedCol`)
+ * ------------------------------------------------------------------------- */
+
+#ifdef DEKKER_REGION_H
+
+typedef struct DkCompressedCol {
+    uint8_t      *vm_base;
+    size_t        vm_bytes;
+    DkForBlock64 *blocks;
+    uint32_t      capacity;
+    uint32_t      block_count;
+    bool          prefer_delta;
+} DkCompressedCol;
+
+static inline bool dk_compcol_init(DkCompressedCol *col, uint32_t capacity, bool prefer_delta) {
+    if (!col) return false;
+    memset(col, 0, sizeof(*col));
+    if (capacity == 0u || capacity > DK_MAX_SLOTS) return false;
+    uint32_t cap = (uint32_t)dk_align_up((size_t)capacity, DK_FOR_BLOCK_ELEMS);
+    if (cap > DK_MAX_SLOTS) return false;
+    uint32_t n_blocks = cap / DK_FOR_BLOCK_ELEMS;
+    size_t gran = dk_os_page_granularity();
+    size_t nb = (size_t)n_blocks;
+    if (nb > (SIZE_MAX - (gran - 1u)) / sizeof(DkForBlock64)) return false;
+    size_t data_bytes = dk_align_up(nb * sizeof(DkForBlock64), gran);
+    if (data_bytes > SIZE_MAX - 2u * gran) return false;
+    size_t total_bytes = gran + data_bytes + gran;
+    uint8_t *base = (uint8_t *)dk_vm_reserve(total_bytes);
+    if (!base) return false;
+    if (!dk_vm_commit(base + gran, data_bytes)) {
+        dk_vm_release(base, total_bytes);
+        return false;
+    }
+    col->vm_base      = base;
+    col->vm_bytes     = total_bytes;
+    col->blocks       = (DkForBlock64 *)(void *)(base + gran);
+    col->capacity     = cap;
+    col->block_count  = n_blocks;
+    col->prefer_delta = prefer_delta;
+    return true;
+}
+
+static inline void dk_compcol_free(DkCompressedCol *col) {
+    if (!col) return;
+    if (col->vm_base) {
+        dk_vm_release(col->vm_base, col->vm_bytes);
+    }
+    memset(col, 0, sizeof(*col));
+}
+
+static inline bool dk_compcol_encode_block(
+    DkCompressedCol *col,
+    uint32_t block_idx,
+    const uint64_t in[DK_FOR_BLOCK_ELEMS]
+) {
+    if (!col || !col->blocks || !in || block_idx >= col->block_count) return false;
+    if (col->prefer_delta) {
+        dk_for64_encode_delta(in, &col->blocks[block_idx]);
+    } else {
+        dk_for64_encode(in, &col->blocks[block_idx]);
+    }
+    return true;
+}
+
+static inline bool dk_compcol_decode_block(
+    const DkCompressedCol *col,
+    uint32_t block_idx,
+    uint64_t out[DK_FOR_BLOCK_ELEMS]
+) {
+    if (!col || !col->blocks || !out || block_idx >= col->block_count) return false;
+    dk_for64_decode(&col->blocks[block_idx], out);
+    return true;
+}
+
+static inline uint64_t dk_compcol_get_u64(const DkCompressedCol *col, uint32_t slot) {
+    if (!col || !col->blocks || slot >= col->capacity) return 0ULL;
+    uint32_t blk_idx = slot / DK_FOR_BLOCK_ELEMS;
+    uint32_t lane    = slot & (DK_FOR_BLOCK_ELEMS - 1u);
+    const DkForBlock64 *blk = &col->blocks[blk_idx];
+    if (blk->bit_width > 64u) return 0ULL;
+    if (blk->mode == (uint8_t)DK_FOR_RAW_FRAME) {
+        if (blk->bit_width == 0u) return blk->base;
+        if (blk->bit_width == 64u) {
+            uint64_t d = 0ULL;
+            memcpy(&d, blk->payload + (size_t)lane * 8u, 8u);
+            return blk->base + d;
+        }
+        return blk->base + dk_bitstream_read(blk->payload, lane * (uint32_t)blk->bit_width,
+                                             blk->bit_width);
+    }
+    uint64_t tmp[DK_FOR_BLOCK_ELEMS];
+    dk_for64_decode(blk, tmp);
+    return tmp[lane];
+}
+
+static inline bool dk_compcol_set_u64(DkCompressedCol *col, uint32_t slot, uint64_t val) {
+    if (!col || !col->blocks || slot >= col->capacity) return false;
+    uint32_t blk_idx = slot / DK_FOR_BLOCK_ELEMS;
+    uint32_t lane    = slot & (DK_FOR_BLOCK_ELEMS - 1u);
+    uint64_t tmp[DK_FOR_BLOCK_ELEMS];
+    dk_for64_decode(&col->blocks[blk_idx], tmp);
+    tmp[lane] = val;
+    return dk_compcol_encode_block(col, blk_idx, tmp);
+}
+
+static inline size_t dk_compcol_compressed_bytes(const DkCompressedCol *col) {
+    if (!col || !col->blocks) return 0u;
+    size_t total = 0u;
+    for (uint32_t i = 0u; i < col->block_count; i++) {
+        total += dk_for64_compressed_bytes(&col->blocks[i]);
+    }
+    return total;
+}
+
+#endif /* DEKKER_REGION_H */
+
+/* -------------------------------------------------------------------------
+ * M9: AoSoA-16 Tile Helpers & Arbitrary-Width `[PackedBits(W)]` (1..=64)
+ * ------------------------------------------------------------------------- */
+
+#define DK_AOSOA16_WIDTH      16u
+#define DK_AOSOA16_TILE(slot) ((uint32_t)(slot) >> 4)
+#define DK_AOSOA16_LANE(slot) ((uint32_t)(slot) & 15u)
+
+static inline uint32_t dk_aosoa16_tile_count(uint32_t cap) {
+    return (cap / DK_AOSOA16_WIDTH) + ((cap % DK_AOSOA16_WIDTH) != 0u ? 1u : 0u);
+}
+
+static inline uint64_t dk_packed_bits_words(uint32_t cap, uint32_t width) {
+    if (cap == 0u || width == 0u || width > 64u) return 0ULL;
+    uint64_t total_bits = (uint64_t)cap * (uint64_t)width;
+    return (total_bits / 64ULL) + ((total_bits % 64ULL) != 0ULL ? 1ULL : 0ULL);
+}
+
+static inline uint64_t dk_packed_bits_get_u64(
+    const uint64_t *words,
+    uint32_t slot,
+    uint32_t width
+) {
+    if (!words || width == 0u || width > 64u) return 0ULL;
+    if (width == 64u) return words[slot];
+    uint64_t bit_pos  = (uint64_t)slot * (uint64_t)width;
+    size_t   word_idx = (size_t)(bit_pos >> 6);
+    uint32_t bit_off  = (uint32_t)(bit_pos & 63ULL);
+    uint64_t mask     = (UINT64_C(1) << width) - UINT64_C(1);
+    uint64_t lo       = words[word_idx] >> bit_off;
+    if (bit_off + width <= 64u) {
+        return lo & mask;
+    }
+    uint32_t lo_bits = 64u - bit_off;
+    uint64_t hi      = words[word_idx + 1u] << lo_bits;
+    return (lo | hi) & mask;
+}
+
+static inline void dk_packed_bits_set_u64(
+    uint64_t *words,
+    uint32_t slot,
+    uint32_t width,
+    uint64_t val
+) {
+    if (!words || width == 0u || width > 64u) return;
+    if (width == 64u) {
+        words[slot] = val;
+        return;
+    }
+    uint64_t bit_pos  = (uint64_t)slot * (uint64_t)width;
+    size_t   word_idx = (size_t)(bit_pos >> 6);
+    uint32_t bit_off  = (uint32_t)(bit_pos & 63ULL);
+    uint64_t mask     = (UINT64_C(1) << width) - UINT64_C(1);
+    uint64_t v        = val & mask;
+    if (bit_off + width <= 64u) {
+        words[word_idx] = (words[word_idx] & ~(mask << bit_off)) | (v << bit_off);
+        return;
+    }
+    uint32_t lo_bits = 64u - bit_off;
+    uint32_t hi_bits = width - lo_bits;
+    uint64_t lo_mask = ((UINT64_C(1) << lo_bits) - UINT64_C(1)) << bit_off;
+    uint64_t hi_mask = (UINT64_C(1) << hi_bits) - UINT64_C(1);
+    words[word_idx]      = (words[word_idx] & ~lo_mask) | (v << bit_off);
+    words[word_idx + 1u] = (words[word_idx + 1u] & ~hi_mask) | (v >> lo_bits);
+}
+
+/* -------------------------------------------------------------------------
+ * M24: Sub-Word Bit-Field Column Fusion (`PEXT` / `PDEP` BMI2 + SWAR)
  * ------------------------------------------------------------------------- */
 
 static inline uint64_t dk_pext_u64(uint64_t src, uint64_t mask) {
+#if defined(__BMI2__) && (defined(__x86_64__) || defined(_M_X64))
+    return (uint64_t)_pext_u64((unsigned long long)src, (unsigned long long)mask);
+#else
     uint64_t res = 0ULL;
     uint64_t out_bit = 1ULL;
     while (mask != 0ULL) {
@@ -207,9 +397,13 @@ static inline uint64_t dk_pext_u64(uint64_t src, uint64_t mask) {
         out_bit <<= 1;
     }
     return res;
+#endif
 }
 
 static inline uint64_t dk_pdep_u64(uint64_t src, uint64_t mask) {
+#if defined(__BMI2__) && (defined(__x86_64__) || defined(_M_X64))
+    return (uint64_t)_pdep_u64((unsigned long long)src, (unsigned long long)mask);
+#else
     uint64_t res = 0ULL;
     uint64_t in_bit = 1ULL;
     while (mask != 0ULL) {
@@ -221,6 +415,7 @@ static inline uint64_t dk_pdep_u64(uint64_t src, uint64_t mask) {
         in_bit <<= 1;
     }
     return res;
+#endif
 }
 
 static inline uint64_t dk_subword_mask(uint32_t offset, uint32_t width) {

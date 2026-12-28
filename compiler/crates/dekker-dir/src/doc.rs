@@ -19,14 +19,14 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use dekker_front::ast::{format_expr_canonical, Attr, Module};
+use dekker_front::ast::{format_expr_canonical, Attr, MigrateClause, Module};
 use dekker_front::diag::json_escape;
 
 use crate::scan::{
     advance_block_comment, advance_line_comment, advance_quoted_literal, classify_line_comment,
     starts_with_pair, LineCommentKind,
 };
-use crate::{ColumnAccess, DirModule};
+use crate::{ColumnAccess, CompressMode, DirModule, GuardMode};
 
 /// One parsed and lowered `.dk` module with its original source text for doc-comment extraction.
 pub struct DocSourceModule<'a> {
@@ -259,6 +259,9 @@ fn bind_item_docs(module: &Module, blocks: &[DocBlock]) -> BTreeMap<u32, String>
     for proto in &module.protocols {
         item_starts.push(decl_start_offset(&proto.attrs, proto.span.start));
     }
+    for ph in &module.phases {
+        item_starts.push(decl_start_offset(&ph.attrs, ph.span.start));
+    }
     for r in &module.regions {
         item_starts.push(decl_start_offset(&r.attrs, r.span.start));
     }
@@ -270,6 +273,9 @@ fn bind_item_docs(module: &Module, blocks: &[DocBlock]) -> BTreeMap<u32, String>
     }
     for p in &module.pipelines {
         item_starts.push(decl_start_offset(&p.attrs, p.span.start));
+    }
+    for mig in &module.migrations {
+        item_starts.push(decl_start_offset(&mig.attrs, mig.span.start));
     }
     for cl in &module.claims {
         item_starts.push(cl.span.start);
@@ -429,7 +435,15 @@ fn render_module_docs(
             });
 
             // Markdown
-            let _ = writeln!(md, "#### `{} {}[{}]`\n", kind_kw, r.name, r.capacity);
+            let phase_suffix = match (&r.phase_decl, &r.phase_stage) {
+                (Some(ph), Some(st)) => format!(" in {}.{}", ph, st),
+                _ => String::new(),
+            };
+            let _ = writeln!(
+                md,
+                "#### `{} {}[{}]{}`\n",
+                kind_kw, r.name, r.capacity, phase_suffix
+            );
             let mut md_attrs: Vec<String> = Vec::new();
             if r.is_static {
                 md_attrs.push("`[Static]`".to_string());
@@ -480,6 +494,45 @@ fn render_module_docs(
             if let Some(sc) = &r.scrub_period {
                 md_attrs.push(format!("`[Scrub({})]`", sc));
             }
+            if r.is_persistent {
+                md_attrs.push("`[Persistent]`".to_string());
+            }
+            if r.is_shared_cap {
+                md_attrs.push("`[SharedCap]`".to_string());
+            } else if r.is_shared_mem {
+                md_attrs.push("`[SharedMem]`".to_string());
+            }
+            match r.guard_mode {
+                GuardMode::Default => {}
+                GuardMode::Hardened => md_attrs.push("`[HardenedGuard]`".to_string()),
+                GuardMode::Deterministic => md_attrs.push("`[DeterministicAddr]`".to_string()),
+            }
+            if r.is_mpk {
+                md_attrs.push("`[Mpk]`".to_string());
+            }
+            if r.is_mte {
+                md_attrs.push("`[Mte]`".to_string());
+            }
+            if r.is_pin_l2 {
+                md_attrs.push("`[PinL2]`".to_string());
+            }
+            if r.is_tcm {
+                md_attrs.push("`[Tcm]`".to_string());
+            }
+            if r.is_huge_pages {
+                md_attrs.push("`[HugePages]`".to_string());
+            }
+            if let Some(w) = r.aosoa_tile_width {
+                md_attrs.push(format!("`[AoSoA({})]`", w));
+            }
+            if r.columns.iter().any(|c| c.physical_index.is_some())
+                && r.columns
+                    .iter()
+                    .filter(|c| c.physical_index.is_some())
+                    .all(|c| c.is_scratch)
+            {
+                md_attrs.push("`[Scratch]`".to_string());
+            }
             if !md_attrs.is_empty() {
                 let _ = writeln!(md, "- **Attributes:** {}\n", md_attrs.join(", "));
             }
@@ -508,6 +561,40 @@ fn render_module_docs(
                 if let Some(parent) = &col.cascade_from {
                     let _ = write!(backing, ", `[CascadeFrom({})]`", parent);
                 }
+                if col.is_cold {
+                    backing.push_str(", `[Cold]`");
+                }
+                if col.is_bitpacked {
+                    backing.push_str(", `[BitPacked]`");
+                }
+                if let Some(w) = col.packed_bits {
+                    let _ = write!(backing, ", `[PackedBits({})]`", w);
+                }
+                if let Some(cm) = col.compress_mode {
+                    match cm {
+                        CompressMode::Auto => backing.push_str(", `[Compressed]`"),
+                        CompressMode::FoR => backing.push_str(", `[Compressed(FoR)]`"),
+                        CompressMode::Delta => backing.push_str(", `[Compressed(Delta)]`"),
+                    }
+                }
+                if let Some(w) = col.aosoa_tile {
+                    let _ = write!(backing, ", `[AoSoA({})]`", w);
+                }
+                if let Some(fg) = &col.fuse_group {
+                    let _ = write!(backing, ", `[FuseBits({})]`", fg.group);
+                }
+                if col.is_scratch {
+                    backing.push_str(", `[Scratch]`");
+                }
+                if col.is_pin_l2 {
+                    backing.push_str(", `[PinL2]`");
+                }
+                if col.is_tcm {
+                    backing.push_str(", `[Tcm]`");
+                }
+                if col.is_mpk_protected {
+                    backing.push_str(", `[Mpk]`");
+                }
                 let origin = col.from_schema.as_deref().unwrap_or("direct");
                 let _ = writeln!(
                     md,
@@ -524,10 +611,11 @@ fn render_module_docs(
             let _ = writeln!(html, "  <article class=\"card\" id=\"{}\">", anchor);
             let _ = write!(
                 html,
-                "    <div class=\"card-head\"><span class=\"kw\">{}</span> <code class=\"sym\">{}[{}]</code>",
+                "    <div class=\"card-head\"><span class=\"kw\">{}</span> <code class=\"sym\">{}[{}]{}</code>",
                 kind_kw,
                 html_escape(&r.name),
-                r.capacity
+                r.capacity,
+                html_escape(&phase_suffix)
             );
             if r.is_static {
                 html.push_str(" <span class=\"badge\">Static</span>");
@@ -586,6 +674,49 @@ fn render_module_docs(
                     html_escape(sc)
                 );
             }
+            if r.is_persistent {
+                html.push_str(" <span class=\"badge badge-mem\">Persistent</span>");
+            }
+            if r.is_shared_cap {
+                html.push_str(" <span class=\"badge badge-sec\">SharedCap</span>");
+            } else if r.is_shared_mem {
+                html.push_str(" <span class=\"badge badge-mem\">SharedMem</span>");
+            }
+            match r.guard_mode {
+                GuardMode::Default => {}
+                GuardMode::Hardened => {
+                    html.push_str(" <span class=\"badge badge-sec\">HardenedGuard</span>");
+                }
+                GuardMode::Deterministic => {
+                    html.push_str(" <span class=\"badge badge-ok\">DeterministicAddr</span>");
+                }
+            }
+            if r.is_mpk {
+                html.push_str(" <span class=\"badge badge-sec\">Mpk</span>");
+            }
+            if r.is_mte {
+                html.push_str(" <span class=\"badge badge-sec\">Mte</span>");
+            }
+            if r.is_pin_l2 {
+                html.push_str(" <span class=\"badge badge-mem\">PinL2</span>");
+            }
+            if r.is_tcm {
+                html.push_str(" <span class=\"badge badge-mem\">Tcm</span>");
+            }
+            if r.is_huge_pages {
+                html.push_str(" <span class=\"badge badge-mem\">HugePages</span>");
+            }
+            if let Some(w) = r.aosoa_tile_width {
+                let _ = write!(html, " <span class=\"badge badge-mem\">AoSoA({})</span>", w);
+            }
+            if r.columns.iter().any(|c| c.physical_index.is_some())
+                && r.columns
+                    .iter()
+                    .filter(|c| c.physical_index.is_some())
+                    .all(|c| c.is_scratch)
+            {
+                html.push_str(" <span class=\"badge badge-mem\">Scratch</span>");
+            }
             html.push_str("</div>\n");
             if !doc.is_empty() {
                 let _ = writeln!(
@@ -626,6 +757,53 @@ fn render_module_docs(
                         html_escape(parent)
                     );
                 }
+                if col.is_cold {
+                    backing.push_str(" <span class=\"badge\">Cold</span>");
+                }
+                if col.is_bitpacked {
+                    backing.push_str(" <span class=\"badge badge-mem\">BitPacked</span>");
+                }
+                if let Some(w) = col.packed_bits {
+                    let _ = write!(
+                        backing,
+                        " <span class=\"badge badge-mem\">PackedBits({})</span>",
+                        w
+                    );
+                }
+                if let Some(cm) = col.compress_mode {
+                    let label = match cm {
+                        CompressMode::Auto => "Compressed",
+                        CompressMode::FoR => "Compressed(FoR)",
+                        CompressMode::Delta => "Compressed(Delta)",
+                    };
+                    let _ = write!(backing, " <span class=\"badge badge-mem\">{label}</span>");
+                }
+                if let Some(w) = col.aosoa_tile {
+                    let _ = write!(
+                        backing,
+                        " <span class=\"badge badge-mem\">AoSoA({})</span>",
+                        w
+                    );
+                }
+                if let Some(fg) = &col.fuse_group {
+                    let _ = write!(
+                        backing,
+                        " <span class=\"badge badge-mem\">FuseBits({})</span>",
+                        html_escape(&fg.group)
+                    );
+                }
+                if col.is_scratch {
+                    backing.push_str(" <span class=\"badge badge-mem\">Scratch</span>");
+                }
+                if col.is_pin_l2 {
+                    backing.push_str(" <span class=\"badge badge-mem\">PinL2</span>");
+                }
+                if col.is_tcm {
+                    backing.push_str(" <span class=\"badge badge-mem\">Tcm</span>");
+                }
+                if col.is_mpk_protected {
+                    backing.push_str(" <span class=\"badge badge-sec\">Mpk</span>");
+                }
                 let origin = col.from_schema.as_deref().unwrap_or("direct");
                 let _ = write!(
                     html,
@@ -647,7 +825,8 @@ fn render_module_docs(
         || !module.structs.is_empty()
         || !module.columns.is_empty()
         || !module.interfaces.is_empty()
-        || !module.protocols.is_empty();
+        || !module.protocols.is_empty()
+        || !module.phases.is_empty();
     if has_types {
         md.push_str("### Types & Schemas\n\n");
         html.push_str("  <h3>Types &amp; Schemas</h3>\n");
@@ -1030,6 +1209,50 @@ fn render_module_docs(
             }
             html.push_str("</ul></article>\n");
         }
+
+        for ph in &module.phases {
+            let start = decl_start_offset(&ph.attrs, ph.span.start);
+            let doc = item_docs.get(&start).map(String::as_str).unwrap_or("");
+            let anchor = format!("{}-phase-{}", ns_slug, slugify(&ph.name));
+            let _ = write!(
+                sidebar,
+                "<li><a href=\"#{}\">{}</a></li>",
+                anchor,
+                html_escape(&ph.name)
+            );
+            search.push(SearchEntry {
+                name: ph.name.clone(),
+                kind: "phase",
+                namespace: ns.clone(),
+                anchor: anchor.clone(),
+                summary: search_blurb(doc),
+            });
+            let chain = ph.stages.join(" -> ");
+            let _ = writeln!(md, "#### `phase {}`\n", ph.name);
+            if !doc.is_empty() {
+                let _ = writeln!(md, "{}\n", doc);
+            }
+            let _ = writeln!(md, "Stages: `{}`\n", chain);
+
+            let _ = writeln!(
+                html,
+                "  <article class=\"card\" id=\"{}\"><div class=\"card-head\"><span class=\"kw\">phase</span> <code class=\"sym\">{}</code></div>",
+                anchor,
+                html_escape(&ph.name)
+            );
+            if !doc.is_empty() {
+                let _ = writeln!(
+                    html,
+                    "    <div class=\"doc-prose\">{}</div>",
+                    render_doc_html(doc, &anchor, &links)
+                );
+            }
+            let _ = writeln!(
+                html,
+                "    <pre><code>{}</code></pre></article>",
+                html_escape(&chain)
+            );
+        }
         sidebar.push_str("</ul>");
     }
 
@@ -1283,6 +1506,79 @@ fn render_module_docs(
         sidebar.push_str("</ul>");
     }
 
+    // 4b. Live Schema Migrations (`migrate region Old -> New`)
+    if !module.migrations.is_empty() {
+        md.push_str("### Schema Migrations\n\n");
+        html.push_str("  <h3>Schema Migrations</h3>\n");
+        sidebar.push_str("  <div class=\"nav-group\">Migrations</div><ul>");
+        for mig in &module.migrations {
+            let start = decl_start_offset(&mig.attrs, mig.span.start);
+            let doc = item_docs.get(&start).map(String::as_str).unwrap_or("");
+            let label = format!("{} -> {}", mig.from_region, mig.to_region);
+            let anchor = format!(
+                "{}-migrate-{}-{}",
+                ns_slug,
+                slugify(&mig.from_region),
+                slugify(&mig.to_region)
+            );
+            let _ = write!(
+                sidebar,
+                "<li><a href=\"#{}\">{}</a></li>",
+                anchor,
+                html_escape(&label)
+            );
+            search.push(SearchEntry {
+                name: label.clone(),
+                kind: "migrate region",
+                namespace: ns.clone(),
+                anchor: anchor.clone(),
+                summary: search_blurb(doc),
+            });
+            let _ = writeln!(md, "#### `migrate region {}`\n", label);
+            if !doc.is_empty() {
+                let _ = writeln!(md, "{}\n", doc);
+            }
+            let _ = writeln!(
+                html,
+                "  <article class=\"card\" id=\"{}\"><div class=\"card-head\"><span class=\"kw\">migrate region</span> <code class=\"sym\">{}</code></div>",
+                anchor,
+                html_escape(&label)
+            );
+            if !doc.is_empty() {
+                let _ = writeln!(
+                    html,
+                    "    <div class=\"doc-prose\">{}</div>",
+                    render_doc_html(doc, &anchor, &links)
+                );
+            }
+            html.push_str("    <ul class=\"field-list\">");
+            for clause in &mig.clauses {
+                let text = match clause {
+                    MigrateClause::Keep { col, .. } => format!("keep {col};"),
+                    MigrateClause::Rename { from, to, .. } => format!("rename {from} -> {to};"),
+                    MigrateClause::Drop { col, .. } => format!("drop {col};"),
+                    MigrateClause::Add { col, expr, .. } => {
+                        format!(
+                            "add {col} = {};",
+                            format_expr_canonical(effective_arena, *expr)
+                        )
+                    }
+                    MigrateClause::Transform { from, to, expr, .. } => {
+                        format!(
+                            "transform {from} -> {to} = {};",
+                            format_expr_canonical(effective_arena, *expr)
+                        )
+                    }
+                };
+                let _ = writeln!(md, "- `{}`", text);
+                let _ = write!(html, "<li><code>{}</code></li>", html_escape(&text));
+            }
+            md.push('\n');
+            html.push_str("</ul></article>\n");
+        }
+        sidebar.push_str("</ul>");
+    }
+
     // 5. Formal Verification Claims
     if !module.claims.is_empty() {
         md.push_str("### Verification Claims\n\n");
@@ -1400,6 +1696,21 @@ fn build_link_index(ns_slug: &str, module: &Module, dir: &DirModule) -> LinkInde
         links.insert(
             &proto.name,
             format!("{}-protocol-{}", ns_slug, slugify(&proto.name)),
+        );
+    }
+    for ph in &module.phases {
+        links.insert(&ph.name, format!("{}-phase-{}", ns_slug, slugify(&ph.name)));
+    }
+    for mig in &module.migrations {
+        let label = format!("{} -> {}", mig.from_region, mig.to_region);
+        links.insert(
+            &label,
+            format!(
+                "{}-migrate-{}-{}",
+                ns_slug,
+                slugify(&mig.from_region),
+                slugify(&mig.to_region)
+            ),
         );
     }
     for f in &module.functions {
@@ -2452,5 +2763,129 @@ region AuditLog[128] {
         assert!(bundle.index_html.contains(
             "<span class=\"badge badge-mem\">derived</span> <code>derived u32 Perim = (W + H) * 2</code>; <span class=\"meta\">(0-byte virtual)</span>"
         ));
+    }
+
+    #[test]
+    fn p27_docs_render_phases_migrations_and_silicon_badges() {
+        let src = r#"
+namespace P27.Doc;
+
+/// Frame lifetime phases.
+phase Frame { Build -> Read -> Done; }
+
+/// Persistent vault with silicon flags.
+[Static, Persistent, DeterministicAddr, Mpk, Mte, PinL2, Tcm, HugePages]
+region VaultV1[128] in Frame.Build {
+    u64 Key;
+    [Cold] u64 Audit;
+    [BitPacked] bool Active;
+    [PackedBits(12)] u16 Health;
+    [Compressed(FoR)] u64 Tick;
+    [FuseBits(Flags)] bool Ready;
+    [Scratch] u32 Tmp;
+}
+
+/// Upgraded vault.
+[Persistent]
+region VaultV2[128] {
+    u64 Key;
+    u64 Audit;
+    bool Active;
+    u16 Health;
+    u64 Tick;
+    bool Ready;
+    u32 Tmp;
+}
+
+/// AoSoA tiled mesh.
+[AoSoA(16)]
+region Tiled[64] {
+    f32 PosX;
+}
+
+/// Capability-shared bus.
+[SharedCap]
+region Bus[64] {
+    u32 Msg;
+}
+
+/// Migrate V1 to V2.
+migrate region VaultV1 -> VaultV2 {
+    keep Key;
+    keep Audit;
+    keep Active;
+    keep Health;
+    keep Tick;
+    keep Ready;
+    keep Tmp;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("p27_doc.dk"));
+
+        let bundle = generate_docs(
+            "p27_doc_test",
+            &[DocSourceModule {
+                file_path: "p27_doc.dk".to_string(),
+                source: src,
+                module: &module,
+                dir: &dir,
+            }],
+        );
+        for token in [
+            "phase Frame",
+            "Build -> Read -> Done",
+            "in Frame.Build",
+            "migrate region VaultV1 -> VaultV2",
+            "Persistent",
+            "SharedCap",
+            "DeterministicAddr",
+            "Mpk",
+            "Mte",
+            "Cold",
+            "BitPacked",
+            "PackedBits(12)",
+            "Compressed(FoR)",
+            "AoSoA(16)",
+            "FuseBits(Flags)",
+            "PinL2",
+            "Tcm",
+            "Scratch",
+            "HugePages",
+        ] {
+            assert!(
+                bundle.markdown.contains(token),
+                "markdown missing `{token}`:\n{}",
+                bundle.markdown
+            );
+        }
+        for html_token in [
+            "<span class=\"kw\">phase</span> <code class=\"sym\">Frame</code>",
+            "Build -&gt; Read -&gt; Done",
+            "in Frame.Build",
+            "<span class=\"kw\">migrate region</span> <code class=\"sym\">VaultV1 -&gt; VaultV2</code>",
+            "Persistent",
+            "SharedCap",
+            "DeterministicAddr",
+            "Mpk",
+            "Mte",
+            "Cold",
+            "BitPacked",
+            "PackedBits(12)",
+            "Compressed(FoR)",
+            "AoSoA(16)",
+            "FuseBits(Flags)",
+            "PinL2",
+            "Tcm",
+            "Scratch",
+            "HugePages",
+        ] {
+            assert!(
+                bundle.index_html.contains(html_token),
+                "html missing `{html_token}`"
+            );
+        }
     }
 }

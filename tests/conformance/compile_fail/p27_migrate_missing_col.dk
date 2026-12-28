@@ -1,0 +1,24 @@
+// EXPECT_ERROR: DK-E323
+namespace Test.P27MigrateMissingCol;
+
+[Persistent]
+region AccountV1[64] {
+    u64 Balance;
+    u32 LegacyFlag;
+}
+
+[Persistent]
+region AccountV2[64] {
+    u64 Balance;
+    u32 Version;
+}
+
+migrate region AccountV1 -> AccountV2 {
+    keep Balance;
+    add Version = 2;
+}
+
+void Main() {
+    using var v1 = AccountV1.Init();
+    Print(v1.LiveCount);
+}

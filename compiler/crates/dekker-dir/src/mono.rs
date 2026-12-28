@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::comptime::{evaluate_module_constants, ConstValue};
 use dekker_front::ast::{
     AstArena, Attr, AttrArg, ColumnDecl, ColumnsDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl,
-    GenericParam, InterpPart, LambdaBody, LambdaParam, Module, ParamDecl, QueryStage, RegionDecl,
-    RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
-    TypeRef, UnaryOp, VariantCaseDecl,
+    GenericParam, InterpPart, LambdaBody, LambdaParam, MigrateClause, MigrateDecl, Module,
+    ParamDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm,
+    SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -282,10 +282,12 @@ impl<'a> Monomorphizer<'a> {
             columns: Vec::new(),
             interfaces: src.interfaces.clone(),
             protocols: src.protocols.clone(),
+            phases: src.phases.clone(),
             regions: Vec::new(),
             implements: Vec::new(),
             functions: Vec::new(),
             pipelines: Vec::new(),
+            migrations: Vec::new(),
             claims: src.claims.clone(),
             arena: AstArena::new(),
             visibility_resolved: src.visibility_resolved,
@@ -443,6 +445,75 @@ impl<'a> Monomorphizer<'a> {
             pipe_out.params = params;
             pipe_out.steps = steps;
             self.out.pipelines.push(pipe_out);
+        }
+
+        // 6b. Rewrite `migrate region` declarations (remapping `ExprId`s into `out.arena`)
+        for mig in &self.src.migrations {
+            let from_parsed = parse_type_ref_str(&mig.from_region, mig.span);
+            let to_parsed = parse_type_ref_str(&mig.to_region, mig.span);
+            let from_region = self.rewrite_type(&from_parsed, &empty).name;
+            let to_region = self.rewrite_type(&to_parsed, &empty).name;
+            let mut col_names = BTreeSet::new();
+            if let Some(src_reg) = self.src.regions.iter().find(|r| r.name == mig.from_region) {
+                col_names = self.collect_region_col_names(src_reg);
+            }
+            let clauses = mig
+                .clauses
+                .iter()
+                .map(|cl| match cl {
+                    MigrateClause::Keep { col, span } => MigrateClause::Keep {
+                        col: col.clone(),
+                        span: *span,
+                    },
+                    MigrateClause::Rename { from, to, span } => MigrateClause::Rename {
+                        from: from.clone(),
+                        to: to.clone(),
+                        span: *span,
+                    },
+                    MigrateClause::Drop { col, span } => MigrateClause::Drop {
+                        col: col.clone(),
+                        span: *span,
+                    },
+                    MigrateClause::Add { col, expr, span } => {
+                        let mut env = empty.clone();
+                        for cn in &col_names {
+                            env.shadowed.insert(cn.clone());
+                        }
+                        MigrateClause::Add {
+                            col: col.clone(),
+                            expr: self.rewrite_expr(*expr, &mut env),
+                            span: *span,
+                        }
+                    }
+                    MigrateClause::Transform {
+                        from,
+                        to,
+                        expr,
+                        span,
+                    } => {
+                        let mut env = empty.clone();
+                        for cn in &col_names {
+                            env.shadowed.insert(cn.clone());
+                        }
+                        env.shadowed.insert(from.clone());
+                        MigrateClause::Transform {
+                            from: from.clone(),
+                            to: to.clone(),
+                            expr: self.rewrite_expr(*expr, &mut env),
+                            span: *span,
+                        }
+                    }
+                })
+                .collect();
+            self.out.migrations.push(MigrateDecl {
+                attrs: mig.attrs.clone(),
+                is_pub: mig.is_pub,
+                from_region,
+                to_region,
+                clauses,
+                contracts: mig.contracts.clone(),
+                span: mig.span,
+            });
         }
 
         // 7. Drain monomorphization worklist to fixed point
@@ -829,6 +900,7 @@ impl<'a> Monomorphizer<'a> {
                     generic_params: Vec::new(),
                     capacity: cap.unwrap_or(1),
                     capacity_const: None,
+                    phase: None,
                     members,
                     cases: Vec::new(),
                     span: cols_decl.span,
@@ -895,6 +967,7 @@ impl<'a> Monomorphizer<'a> {
                     generic_params: Vec::new(),
                     capacity,
                     capacity_const,
+                    phase: src_reg.phase.clone(),
                     members,
                     cases,
                     span: src_reg.span,
@@ -1016,6 +1089,7 @@ impl<'a> Monomorphizer<'a> {
             generic_params: Vec::new(),
             capacity,
             capacity_const,
+            phase: reg.phase.clone(),
             members,
             cases,
             span: reg.span,

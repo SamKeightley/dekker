@@ -1,0 +1,12 @@
+// EXPECT_ERROR: DK-E706
+namespace Test.P27SharedMissingCapFs;
+
+[SharedMem]
+region SharedBus[64] {
+    u64 Seq;
+}
+
+void Main() {
+    using var bus = SharedBus.OpenShared("p27_missing_cap_fs");
+    Print(bus.LiveCount);
+}

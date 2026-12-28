@@ -17,6 +17,7 @@ pub mod protocol;
 pub mod refinement;
 pub(crate) mod scan;
 pub mod sha256;
+pub mod silicon;
 pub mod span_escape;
 pub mod visibility;
 pub mod wire;
@@ -34,9 +35,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use dekker_front::ast::{
-    AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, Module,
-    ParamMode, PipelineDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchPattern, TypeAliasDecl,
-    TypeRef, UnaryOp,
+    AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
+    MigrateClause, Module, ParamMode, PipelineDecl, RegionMember, Stmt, StmtId, StructDecl,
+    SwitchPattern, TypeAliasDecl, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -63,6 +64,59 @@ impl Default for DirPolicy {
     }
 }
 
+/// M16 in-RAM columnar compression mode (`[Compressed]` / `[Compressed(FoR)]` / `[Compressed(Delta)]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CompressMode {
+    Auto,
+    FoR,
+    Delta,
+}
+
+/// M23 guard-page layout policy (`[HardenedGuard]` vs `[DeterministicAddr]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum GuardMode {
+    #[default]
+    Default,
+    Hardened,
+    Deterministic,
+}
+
+/// M24 static sub-word bitfield slot inside a fused 64-bit physical word column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FusedBitSlot {
+    pub group: String,
+    pub word_phys_idx: usize,
+    pub bit_offset: u8,
+    pub bit_width: u8,
+}
+
+/// M24 fused 64-bit word column group descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FusedWordGroup {
+    pub name: String,
+    pub phys_col_idx: usize,
+    pub total_bits: u8,
+    pub members: Vec<String>,
+}
+
+/// M8 SMT-verified pipeline physical page overlay group for dead-after-wave `[Scratch]` columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayAliasGroup {
+    pub group_id: usize,
+    /// `(region_name, col_name, first_wave, last_wave, byte_size)` members sharing physical pages.
+    pub members: Vec<(String, String, usize, usize, u64)>,
+    pub shared_bytes: u64,
+    pub saved_bytes: u64,
+}
+
+/// F17 verified live schema evolution descriptor (`migrate region Old -> New`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirMigration {
+    pub from_region: String,
+    pub to_region: String,
+    pub ast_index: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct DirColumn {
     pub name: String,
@@ -78,6 +132,26 @@ pub struct DirColumn {
     pub derived_expr: Option<ExprId>,
     /// Transitive set of physical column names read by `derived_expr` (`M15`).
     pub derived_deps: BTreeSet<String>,
+    /// M21 cold-column lazy demand residency (`[Cold]`).
+    pub is_cold: bool,
+    /// M9 1-bit packed `bool` bitset column (`[BitPacked]`).
+    pub is_bitpacked: bool,
+    /// M9/M24 narrow integer bit width (`[PackedBits(W)]`, `1..=64`).
+    pub packed_bits: Option<u8>,
+    /// M16 in-RAM columnar compression mode (`[Compressed]`).
+    pub compress_mode: Option<CompressMode>,
+    /// M24 fused sub-word bitfield slot inside a shared 64-bit word (`[FuseBits(Group)]`).
+    pub fuse_group: Option<FusedBitSlot>,
+    /// M9 AoSoA tile width (e.g. `16` for `[AoSoA(16)]`).
+    pub aosoa_tile: Option<u32>,
+    /// M8 pipeline-overlayable transient scratch column (`[Scratch]`).
+    pub is_scratch: bool,
+    /// M20 hardware L2 cache pinning hint (`[PinL2]`).
+    pub is_pin_l2: bool,
+    /// M20 hardware TCM / SRAM scratchpad placement (`[Tcm]`).
+    pub is_tcm: bool,
+    /// M7 Intel MPK / PKU protection domain flag (`[Mpk]`).
+    pub is_mpk_protected: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,6 +183,29 @@ pub struct DirRegion {
     pub is_append_delta: bool,
     pub delta_capacity: Option<u32>,
     pub has_cascade_cols: bool,
+    /// M6 temporal phase binding (`region R[Cap] in Phase.Stage`).
+    pub phase_decl: Option<String>,
+    pub phase_stage: Option<String>,
+    pub phase_order: Option<u32>,
+    /// M10 / M22 persistent & shared-memory region flags + deterministic schema hash.
+    pub is_persistent: bool,
+    pub is_shared_mem: bool,
+    pub is_shared_cap: bool,
+    pub schema_hash_u64: u64,
+    /// M23 guard-page layout policy (`[HardenedGuard]` / `[DeterministicAddr]`).
+    pub guard_mode: GuardMode,
+    /// M7 hardware-fused capability memory flags (`[Mpk]` / `[Mte]`).
+    pub is_mpk: bool,
+    pub is_mte: bool,
+    /// M20 / U7 cache-set coloring, L2/TCM pinning, huge pages, and AoSoA-16 tile width.
+    pub is_cache_colored: bool,
+    pub cache_color_stride: u32,
+    pub is_pin_l2: bool,
+    pub is_tcm: bool,
+    pub is_huge_pages: bool,
+    pub aosoa_tile_width: Option<u32>,
+    /// M24 fused 64-bit word groups on this region.
+    pub fused_word_groups: Vec<FusedWordGroup>,
     pub is_resizable: bool,
     pub resizable_max_capacity: Option<u32>,
     pub is_tmr: bool,
@@ -138,8 +235,9 @@ impl DirRegion {
     pub fn physical_col_count(&self) -> usize {
         self.columns
             .iter()
-            .filter(|c| c.physical_index.is_some())
-            .count()
+            .filter_map(|c| c.physical_index)
+            .collect::<BTreeSet<_>>()
+            .len()
     }
 
     pub fn physical_columns(&self) -> impl Iterator<Item = &DirColumn> {
@@ -379,6 +477,8 @@ pub struct DirFn {
     pub is_todo: bool,
     pub capabilities: BTreeSet<String>,
     pub inferred_effects: BTreeSet<ColumnEffect>,
+    /// U1 write-only streaming columns (`WriteMask \ ReadMask`) per dense `foreach` `StmtId`.
+    pub stream_write_cols: BTreeMap<StmtId, BTreeSet<(String, String)>>,
     pub ast_index: usize,
 }
 
@@ -412,6 +512,8 @@ pub struct DirPipeline {
     /// Automatic post-wave `[CascadeFrom]` orphan sweeps (`M3`):
     /// `wave_idx -> Vec<(child_param_name, fk_physical_col_idx, parent_param_name)>`.
     pub post_wave_cascades: BTreeMap<usize, Vec<(String, usize, String)>>,
+    /// M8 SMT-verified pipeline physical page overlay groups for dead-after-wave `[Scratch]` columns.
+    pub overlay_groups: Vec<OverlayAliasGroup>,
     pub ast_index: usize,
 }
 
@@ -423,6 +525,8 @@ pub struct DirModule {
     pub variant_tag_enums: BTreeMap<String, Vec<String>>,
     pub type_aliases: BTreeMap<String, refinement::ResolvedTypeAlias>,
     pub protocols: BTreeMap<String, protocol::ProtocolInfo>,
+    /// M6 declared temporal phases: `PhaseName -> ordered Stage names`.
+    pub phases: BTreeMap<String, Vec<String>>,
     pub struct_index: BTreeMap<String, usize>,
     pub wire_layouts: BTreeMap<String, wire::WireLayout>,
     pub interface_index: BTreeMap<String, usize>,
@@ -433,6 +537,8 @@ pub struct DirModule {
     pub impl_method_effects: BTreeMap<String, BTreeSet<ColumnEffect>>,
     pub pipelines: Vec<DirPipeline>,
     pub pipeline_index: BTreeMap<String, usize>,
+    /// F17 validated `migrate region Old -> New` schema evolutions.
+    pub migrations: Vec<DirMigration>,
     pub const_values: BTreeMap<String, comptime::ConstValue>,
     pub comptime_branches: BTreeMap<StmtId, bool>,
     pub local_const_values: BTreeMap<StmtId, (comptime::ConstValue, TypeRef)>,
@@ -535,6 +641,8 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         }
     }
 
+    let phases = silicon::collect_phases(module, diags);
+
     // Flatten `include` directives and `variant region` cases into concrete SoA `DirRegion`s
     let mut regions = Vec::new();
     let mut region_index = BTreeMap::new();
@@ -604,6 +712,16 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 cascade_from: None,
                 derived_expr: None,
                 derived_deps: BTreeSet::new(),
+                is_cold: false,
+                is_bitpacked: false,
+                packed_bits: None,
+                compress_mode: None,
+                fuse_group: None,
+                aosoa_tile: None,
+                is_scratch: false,
+                is_pin_l2: false,
+                is_tcm: false,
+                is_mpk_protected: false,
             });
             next_phys_idx += 1;
         }
@@ -645,6 +763,16 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 cascade_from: attr_first_value(&c.attrs, "CascadeFrom"),
                                 derived_expr: c.derived_expr,
                                 derived_deps: BTreeSet::new(),
+                                is_cold: false,
+                                is_bitpacked: false,
+                                packed_bits: None,
+                                compress_mode: None,
+                                fuse_group: None,
+                                aosoa_tile: None,
+                                is_scratch: false,
+                                is_pin_l2: false,
+                                is_tcm: false,
+                                is_mpk_protected: false,
                             });
                         }
                     } else {
@@ -687,6 +815,16 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                         cascade_from: attr_first_value(&c.attrs, "CascadeFrom"),
                         derived_expr: c.derived_expr,
                         derived_deps: BTreeSet::new(),
+                        is_cold: false,
+                        is_bitpacked: false,
+                        packed_bits: None,
+                        compress_mode: None,
+                        fuse_group: None,
+                        aosoa_tile: None,
+                        is_scratch: false,
+                        is_pin_l2: false,
+                        is_tcm: false,
+                        is_mpk_protected: false,
                     });
                 }
             }
@@ -748,6 +886,16 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                         cascade_from: attr_first_value(&c.attrs, "CascadeFrom"),
                                         derived_expr: c.derived_expr,
                                         derived_deps: BTreeSet::new(),
+                                        is_cold: false,
+                                        is_bitpacked: false,
+                                        packed_bits: None,
+                                        compress_mode: None,
+                                        fuse_group: None,
+                                        aosoa_tile: None,
+                                        is_scratch: false,
+                                        is_pin_l2: false,
+                                        is_tcm: false,
+                                        is_mpk_protected: false,
                                     });
                                 }
                             } else {
@@ -797,6 +945,16 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 cascade_from: attr_first_value(&c.attrs, "CascadeFrom"),
                                 derived_expr: c.derived_expr,
                                 derived_deps: BTreeSet::new(),
+                                is_cold: false,
+                                is_bitpacked: false,
+                                packed_bits: None,
+                                compress_mode: None,
+                                fuse_group: None,
+                                aosoa_tile: None,
+                                is_scratch: false,
+                                is_pin_l2: false,
+                                is_tcm: false,
+                                is_mpk_protected: false,
                             });
                         }
                     }
@@ -872,6 +1030,23 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             is_append_delta,
             delta_capacity,
             has_cascade_cols,
+            phase_decl: None,
+            phase_stage: None,
+            phase_order: None,
+            is_persistent: false,
+            is_shared_mem: false,
+            is_shared_cap: false,
+            schema_hash_u64: 0,
+            guard_mode: GuardMode::Default,
+            is_mpk: false,
+            is_mte: false,
+            is_cache_colored: true,
+            cache_color_stride: 3,
+            is_pin_l2: false,
+            is_tcm: false,
+            is_huge_pages: false,
+            aosoa_tile_width: None,
+            fused_word_groups: Vec::new(),
             is_resizable,
             resizable_max_capacity,
             is_tmr,
@@ -882,6 +1057,23 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             columns: flat_cols,
         });
     }
+
+    silicon::apply_region_silicon_attributes(
+        module,
+        &policy,
+        &phases,
+        &comptime.const_values,
+        &region_index,
+        &struct_index,
+        &enum_index,
+        &variant_tag_enums,
+        &type_aliases,
+        &mut regions,
+        diags,
+    );
+    silicon::validate_cross_phase_fks(module, &regions, &region_index, diags);
+    let migrations =
+        silicon::validate_migrations(module, &regions, &region_index, &type_aliases, diags);
 
     // Verify `implement Interface for Type` references declared interfaces
     for imp in &module.implements {
@@ -990,6 +1182,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             is_todo,
             capabilities,
             inferred_effects: direct_effects,
+            stream_write_cols: BTreeMap::new(),
             ast_index,
         });
         fn_call_edges.push(call_edges);
@@ -1108,13 +1301,18 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                             .get(&eff.region)
                             .cloned()
                             .unwrap_or_else(|| eff.region.clone());
-                        let propagated = ColumnEffect {
-                            region: mapped_region,
-                            column: eff.column.clone(),
-                            access: eff.access,
-                        };
-                        if caller_effs.is_none_or(|cur| !cur.contains(&propagated)) {
-                            additions.push(propagated);
+                        let mut expanded = BTreeSet::new();
+                        expand_mapped_column_effect(
+                            &regions,
+                            mapped_region,
+                            &eff.column,
+                            eff.access,
+                            &mut expanded,
+                        );
+                        for propagated in expanded {
+                            if caller_effs.is_none_or(|cur| !cur.contains(&propagated)) {
+                                additions.push(propagated);
+                            }
                         }
                     }
                 }
@@ -1267,6 +1465,15 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         }
         pipelines.push(dir_pipe);
     }
+    silicon::compute_pipeline_overlays(
+        module,
+        &regions,
+        &region_index,
+        &struct_index,
+        &enum_index,
+        &type_aliases,
+        &mut pipelines,
+    );
 
     // Pass 5: Automatic `[Monotonic]` inference for destroy-free non-`[Frame]` regions
     let mut destroyed_regions: BTreeSet<String> = BTreeSet::new();
@@ -1367,6 +1574,16 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         }
     }
 
+    // Pass 5c: U1 write-only streaming columns for dense `foreach` loops
+    silicon::compute_stream_write_cols(
+        module,
+        comptime_branches,
+        &regions,
+        &mut functions,
+        &resolved_fn_effects,
+        &type_aliases,
+    );
+
     // Pass 6: Static Escape-to-Stack Analysis (M13)
     let stack_promo_ctx = StackPromoCtx {
         module,
@@ -1392,6 +1609,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         variant_tag_enums,
         type_aliases,
         protocols,
+        phases,
         struct_index,
         wire_layouts,
         interface_index,
@@ -1402,6 +1620,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         impl_method_effects,
         pipelines,
         pipeline_index,
+        migrations,
         const_values: comptime.const_values,
         comptime_branches: comptime.branches,
         local_const_values: comptime.local_const_values,
@@ -1507,6 +1726,10 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         out.push_str("}\n");
     }
 
+    for ph in &module.phases {
+        let _ = writeln!(out, "phase {} {{ {}; }}", ph.name, ph.stages.join(" -> "));
+    }
+
     for schema in &module.columns {
         let _ = writeln!(out, "columns {} {{", schema.name);
         for c in &schema.columns {
@@ -1564,6 +1787,37 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         if let Some(sc) = &p.scrub_period {
             tags.push(format!("Scrub({})", sc));
         }
+        if p.is_persistent {
+            tags.push("Persistent".to_string());
+        }
+        if p.is_shared_cap {
+            tags.push("SharedCap".to_string());
+        } else if p.is_shared_mem {
+            tags.push("SharedMem".to_string());
+        }
+        match p.guard_mode {
+            GuardMode::Default => {}
+            GuardMode::Hardened => tags.push("HardenedGuard".to_string()),
+            GuardMode::Deterministic => tags.push("DeterministicAddr".to_string()),
+        }
+        if p.is_mpk {
+            tags.push("Mpk".to_string());
+        }
+        if p.is_mte {
+            tags.push("Mte".to_string());
+        }
+        if p.is_pin_l2 {
+            tags.push("PinL2".to_string());
+        }
+        if p.is_tcm {
+            tags.push("Tcm".to_string());
+        }
+        if p.is_huge_pages {
+            tags.push("HugePages".to_string());
+        }
+        if let Some(w) = p.aosoa_tile_width {
+            tags.push(format!("AoSoA({})", w));
+        }
         if !tags.is_empty() {
             let _ = writeln!(out, "[{}]", tags.join(", "));
         }
@@ -1575,7 +1829,15 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         } else {
             "region"
         };
-        let _ = writeln!(out, "{} {}[{}] {{", r_kw, p.name, p.capacity);
+        let phase_suffix = match (&p.phase_decl, &p.phase_stage) {
+            (Some(ph), Some(st)) => format!(" in {}.{}", ph, st),
+            _ => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "{} {}[{}]{} {{",
+            r_kw, p.name, p.capacity, phase_suffix
+        );
         if p.is_variant {
             let _ = writeln!(
                 out,
@@ -1585,11 +1847,55 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
             );
         }
         for c in &p.columns {
+            let mut ctags = Vec::new();
+            if c.is_cold {
+                ctags.push("Cold".to_string());
+            }
+            if c.is_bitpacked {
+                ctags.push("BitPacked".to_string());
+            }
+            if let Some(w) = c.packed_bits {
+                ctags.push(format!("PackedBits({})", w));
+            }
+            if let Some(cm) = c.compress_mode {
+                match cm {
+                    CompressMode::Auto => ctags.push("Compressed".to_string()),
+                    CompressMode::FoR => ctags.push("Compressed(FoR)".to_string()),
+                    CompressMode::Delta => ctags.push("Compressed(Delta)".to_string()),
+                }
+            }
+            if let Some(fg) = &c.fuse_group {
+                ctags.push(format!("FuseBits({})", fg.group));
+            }
+            if c.is_scratch {
+                ctags.push("Scratch".to_string());
+            }
+            if c.is_pin_l2 {
+                ctags.push("PinL2".to_string());
+            }
+            if c.is_tcm {
+                ctags.push("Tcm".to_string());
+            }
+            if c.is_mpk_protected {
+                ctags.push("Mpk".to_string());
+            }
+            let cprefix = if ctags.is_empty() {
+                String::new()
+            } else {
+                format!("[{}] ", ctags.join(", "))
+            };
             let origin = match &c.from_schema {
                 Some(s) => format!(" // from include {}", s),
                 None => String::new(),
             };
-            let _ = writeln!(out, "    {} {};{}", c.ty.format_dekker(), c.name, origin);
+            let _ = writeln!(
+                out,
+                "    {}{} {};{}",
+                cprefix,
+                c.ty.format_dekker(),
+                c.name,
+                origin
+            );
         }
         out.push_str("}\n");
     }
@@ -1719,7 +2025,32 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
                 names.join(", ")
             );
         }
+        for ov in &pipe.overlay_groups {
+            let cols: Vec<String> = ov
+                .members
+                .iter()
+                .map(|(r, c, fw, lw, _)| format!("{}.{}[{}..{}]", r, c, fw, lw))
+                .collect();
+            let _ = writeln!(
+                out,
+                "    // Overlay #{}: {} (shared {} B, saved {} B)",
+                ov.group_id,
+                cols.join(", "),
+                ov.shared_bytes,
+                ov.saved_bytes
+            );
+        }
         out.push_str("}\n");
+    }
+
+    for mig in &module.migrations {
+        let _ = writeln!(
+            out,
+            "migrate region {} -> {} {{ /* {} clause(s) */ }}",
+            mig.from_region,
+            mig.to_region,
+            mig.clauses.len()
+        );
     }
 
     for cl in &module.claims {
@@ -2131,6 +2462,7 @@ fn schedule_pipeline(
         step_labels,
         step_effects,
         post_wave_cascades,
+        overlay_groups: Vec::new(),
         ast_index,
     }
 }
@@ -2171,11 +2503,13 @@ fn compute_stmt_full_effects(
                     .get(&eff.region)
                     .cloned()
                     .unwrap_or_else(|| eff.region.clone());
-                effects.insert(ColumnEffect {
-                    region: mapped_region,
-                    column: eff.column.clone(),
-                    access: eff.access,
-                });
+                expand_mapped_column_effect(
+                    regions,
+                    mapped_region,
+                    &eff.column,
+                    eff.access,
+                    &mut effects,
+                );
             }
         }
     }
@@ -2898,6 +3232,10 @@ fn collect_expr_builtin_capabilities(
                 if let Some(req_cap) = builtin_required_capability(cname) {
                     caps.insert(req_cap.to_string());
                 }
+            } else if let Expr::Field { field, .. } = arena.expr(*callee) {
+                if matches!(arena.text.resolve(*field), "OpenPersistent" | "OpenShared") {
+                    caps.insert("Fs".to_string());
+                }
             }
             collect_expr_builtin_capabilities(*callee, arena, caps);
             for &a in args {
@@ -3415,7 +3753,7 @@ fn parse_policy(module: &Module) -> DirPolicy {
     policy
 }
 
-fn has_attr(attrs: &[Attr], name: &str) -> bool {
+pub(crate) fn has_attr(attrs: &[Attr], name: &str) -> bool {
     attrs.iter().any(|a| a.name == name)
 }
 
@@ -3431,7 +3769,7 @@ fn parse_align_attr(attrs: &[Attr]) -> Option<u32> {
     attr_first_value(attrs, "Align").and_then(|v| v.replace('_', "").parse::<u32>().ok())
 }
 
-fn parse_u32_attr_value(
+pub(crate) fn parse_u32_attr_value(
     raw: &str,
     const_values: &BTreeMap<String, comptime::ConstValue>,
 ) -> Option<u32> {
@@ -3608,7 +3946,7 @@ fn collect_snapshot_write_masks(
     for &sid in stmts {
         match arena.stmt(sid) {
             Stmt::VarDecl { name, init, .. } => {
-                if let Some(pl_name) = extract_region_init_name(*init, arena) {
+                if let Some(pl_name) = extract_region_ctor_name(*init, arena) {
                     let resolved = resolve_region_alias_name(pl_name, module);
                     if regions.iter().any(|pl| pl.name == resolved) {
                         local_regions.insert(arena.text.resolve(*name).to_string(), resolved);
@@ -3619,11 +3957,16 @@ fn collect_snapshot_write_masks(
                 let target_region = resolve_region_name(*region_expr, arena, local_regions);
                 let mut mask: u64 = 0;
                 if let Some(reg) = regions.iter().find(|r| r.name == target_region) {
-                    let phys_count = reg.physical_col_count();
-                    let all_mask = if phys_count >= 64 {
+                    let phys_slots = reg
+                        .columns
+                        .iter()
+                        .filter_map(|c| c.physical_index)
+                        .max()
+                        .map_or(0, |m| m + 1);
+                    let all_mask = if phys_slots >= 64 {
                         u64::MAX
                     } else {
-                        (1u64 << phys_count) - 1
+                        (1u64 << phys_slots) - 1
                     };
                     let mut body_effects = BTreeSet::new();
                     let mut body_calls = Vec::new();
@@ -3653,11 +3996,13 @@ fn collect_snapshot_write_masks(
                                     .get(&eff.region)
                                     .cloned()
                                     .unwrap_or_else(|| eff.region.clone());
-                                body_effects.insert(ColumnEffect {
-                                    region: mapped_region,
-                                    column: eff.column.clone(),
-                                    access: eff.access,
-                                });
+                                expand_mapped_column_effect(
+                                    regions,
+                                    mapped_region,
+                                    &eff.column,
+                                    eff.access,
+                                    &mut body_effects,
+                                );
                             }
                         }
                     }
@@ -3665,9 +4010,26 @@ fn collect_snapshot_write_masks(
                         if eff.region == target_region && eff.access == ColumnAccess::Write {
                             if eff.column == "*" {
                                 mask = all_mask;
-                            } else if let Some(phys_idx) = reg.physical_col_index(&eff.column) {
-                                if phys_idx < 64 {
-                                    mask |= 1u64 << phys_idx;
+                            } else if let Some(group_name) = eff.column.strip_prefix("@fuse:") {
+                                if let Some(grp) =
+                                    reg.fused_word_groups.iter().find(|g| g.name == group_name)
+                                {
+                                    if grp.phys_col_idx < 64 {
+                                        mask |= 1u64 << grp.phys_col_idx;
+                                    }
+                                }
+                            } else if let Some(col) =
+                                reg.columns.iter().find(|c| c.name == eff.column)
+                            {
+                                let phys_idx = col
+                                    .fuse_group
+                                    .as_ref()
+                                    .map(|fg| fg.word_phys_idx)
+                                    .or(col.physical_index);
+                                if let Some(idx) = phys_idx {
+                                    if idx < 64 {
+                                        mask |= 1u64 << idx;
+                                    }
                                 }
                             }
                         } else if eff.region == "<unknown>" && eff.access == ColumnAccess::Write {
@@ -3886,6 +4248,44 @@ fn collect_snapshot_write_masks(
     }
 }
 
+fn emit_fuse_group_effect(
+    regions: &[DirRegion],
+    region_name: &str,
+    col_name: &str,
+    access: ColumnAccess,
+    effects: &mut BTreeSet<ColumnEffect>,
+) {
+    if !matches!(access, ColumnAccess::Read | ColumnAccess::Write) {
+        return;
+    }
+    if let Some(reg) = regions.iter().find(|r| r.name == region_name) {
+        if let Some(col) = reg.columns.iter().find(|c| c.name == col_name) {
+            if let Some(fg) = &col.fuse_group {
+                effects.insert(ColumnEffect {
+                    region: region_name.to_string(),
+                    column: format!("@fuse:{}", fg.group),
+                    access,
+                });
+            }
+        }
+    }
+}
+
+fn expand_mapped_column_effect(
+    regions: &[DirRegion],
+    mapped_region: String,
+    col_name: &str,
+    access: ColumnAccess,
+    out: &mut BTreeSet<ColumnEffect>,
+) {
+    emit_fuse_group_effect(regions, &mapped_region, col_name, access, out);
+    out.insert(ColumnEffect {
+        region: mapped_region,
+        column: col_name.to_string(),
+        access,
+    });
+}
+
 fn record_column_read_effect(
     regions: &[DirRegion],
     region_name: &str,
@@ -3901,8 +4301,16 @@ fn record_column_read_effect(
                         column: dep.clone(),
                         access: ColumnAccess::Read,
                     });
+                    emit_fuse_group_effect(regions, region_name, dep, ColumnAccess::Read, effects);
                 }
                 return;
+            }
+            if let Some(fg) = &col.fuse_group {
+                effects.insert(ColumnEffect {
+                    region: region_name.to_string(),
+                    column: format!("@fuse:{}", fg.group),
+                    access: ColumnAccess::Read,
+                });
             }
         }
     }
@@ -3910,6 +4318,20 @@ fn record_column_read_effect(
         region: region_name.to_string(),
         column: col_name.to_string(),
         access: ColumnAccess::Read,
+    });
+}
+
+fn record_column_write_effect(
+    regions: &[DirRegion],
+    region_name: &str,
+    col_name: &str,
+    effects: &mut BTreeSet<ColumnEffect>,
+) {
+    emit_fuse_group_effect(regions, region_name, col_name, ColumnAccess::Write, effects);
+    effects.insert(ColumnEffect {
+        region: region_name.to_string(),
+        column: col_name.to_string(),
+        access: ColumnAccess::Write,
     });
 }
 
@@ -4028,14 +4450,14 @@ fn extract_try_get_cursor(
 }
 
 #[derive(Clone, Copy)]
-struct EffectCtx<'a> {
-    module: &'a Module,
-    comptime_branches: &'a BTreeMap<StmtId, bool>,
-    regions: &'a [DirRegion],
-    in_params: &'a BTreeSet<String>,
+pub(crate) struct EffectCtx<'a> {
+    pub(crate) module: &'a Module,
+    pub(crate) comptime_branches: &'a BTreeMap<StmtId, bool>,
+    pub(crate) regions: &'a [DirRegion],
+    pub(crate) in_params: &'a BTreeSet<String>,
 }
 
-fn collect_stmt_effects(
+pub(crate) fn collect_stmt_effects(
     stmt_id: StmtId,
     ctx: EffectCtx<'_>,
     param_region: &mut BTreeMap<String, String>,
@@ -4074,32 +4496,16 @@ fn collect_stmt_effects(
         Stmt::Assign { target, op, value } => {
             if let Some((pl, col)) = resolve_field_access(*target, arena, cursor_region) {
                 if !matches!(op, dekker_front::ast::AssignOp::Assign) {
-                    effects.insert(ColumnEffect {
-                        region: pl.clone(),
-                        column: col.clone(),
-                        access: ColumnAccess::Read,
-                    });
+                    record_column_read_effect(regions, &pl, &col, effects);
                 }
-                effects.insert(ColumnEffect {
-                    region: pl,
-                    column: col,
-                    access: ColumnAccess::Write,
-                });
+                record_column_write_effect(regions, &pl, &col, effects);
             } else if let Some((pl, col, id_expr)) =
                 resolve_indexed_field_access(*target, arena, param_region)
             {
                 if !matches!(op, dekker_front::ast::AssignOp::Assign) {
-                    effects.insert(ColumnEffect {
-                        region: pl.clone(),
-                        column: col.clone(),
-                        access: ColumnAccess::Read,
-                    });
+                    record_column_read_effect(regions, &pl, &col, effects);
                 }
-                effects.insert(ColumnEffect {
-                    region: pl,
-                    column: col,
-                    access: ColumnAccess::Write,
-                });
+                record_column_write_effect(regions, &pl, &col, effects);
                 collect_expr_reads(id_expr, ctx, param_region, cursor_region, effects, calls);
             }
             collect_expr_reads(*value, ctx, param_region, cursor_region, effects, calls);
@@ -4328,29 +4734,13 @@ fn collect_expr_reads(
         }
         Expr::Ref(rhs) => {
             if let Some((pl, col)) = resolve_field_access(*rhs, arena, cursor_region) {
-                effects.insert(ColumnEffect {
-                    region: pl.clone(),
-                    column: col.clone(),
-                    access: ColumnAccess::Read,
-                });
-                effects.insert(ColumnEffect {
-                    region: pl,
-                    column: col,
-                    access: ColumnAccess::Write,
-                });
+                record_column_read_effect(ctx.regions, &pl, &col, effects);
+                record_column_write_effect(ctx.regions, &pl, &col, effects);
             } else if let Some((pl, col, id_expr)) =
                 resolve_indexed_field_access(*rhs, arena, param_region)
             {
-                effects.insert(ColumnEffect {
-                    region: pl.clone(),
-                    column: col.clone(),
-                    access: ColumnAccess::Read,
-                });
-                effects.insert(ColumnEffect {
-                    region: pl,
-                    column: col,
-                    access: ColumnAccess::Write,
-                });
+                record_column_read_effect(ctx.regions, &pl, &col, effects);
+                record_column_write_effect(ctx.regions, &pl, &col, effects);
                 collect_expr_reads(id_expr, ctx, param_region, cursor_region, effects, calls);
             } else {
                 collect_expr_reads(*rhs, ctx, param_region, cursor_region, effects, calls);
@@ -4405,6 +4795,9 @@ fn collect_expr_reads(
                         | "PageFlipSwap"
                         | "SweepOrphans"
                         | "Rollback"
+                        | "Freeze"
+                        | "AdvancePhase"
+                        | "Reclaim"
                 ) {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
@@ -4452,10 +4845,52 @@ fn collect_expr_reads(
                             access: ColumnAccess::Read,
                         });
                     }
-                } else if matches!(method, "FreezeBase" | "FlushDeltas" | "DiscardDeltas") {
+                } else if matches!(
+                    method,
+                    "FreezeBase" | "FlushDeltas" | "DiscardDeltas" | "Sync" | "Commit"
+                ) {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
                         region: pl,
+                        column: "*".to_string(),
+                        access: ColumnAccess::Write,
+                    });
+                } else if method == "DelegateCap" {
+                    let pl = resolve_region_name(*base, arena, param_region);
+                    effects.insert(ColumnEffect {
+                        region: pl,
+                        column: "*".to_string(),
+                        access: ColumnAccess::Read,
+                    });
+                } else if method == "AdviseCold" && args.len() == 1 {
+                    let pl = resolve_region_name(*base, arena, param_region);
+                    if let Expr::Ident(col_sym) = arena.expr(args[0]) {
+                        record_column_read_effect(
+                            ctx.regions,
+                            &pl,
+                            arena.text.resolve(*col_sym),
+                            effects,
+                        );
+                    }
+                } else if method == "MigrateTo" && args.len() == 1 {
+                    let src_pl = resolve_region_name(*base, arena, param_region);
+                    effects.insert(ColumnEffect {
+                        region: src_pl,
+                        column: "*".to_string(),
+                        access: ColumnAccess::Read,
+                    });
+                    let mut au = args[0];
+                    while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(au) {
+                        au = *inner;
+                    }
+                    let dst_pl = resolve_region_name(au, arena, param_region);
+                    effects.insert(ColumnEffect {
+                        region: dst_pl.clone(),
+                        column: "*".to_string(),
+                        access: ColumnAccess::Spawn,
+                    });
+                    effects.insert(ColumnEffect {
+                        region: dst_pl,
                         column: "*".to_string(),
                         access: ColumnAccess::Write,
                     });
@@ -4508,17 +4943,9 @@ fn collect_expr_reads(
                         Expr::Ident(col_sym) => arena.text.resolve(*col_sym).to_string(),
                         _ => "*".to_string(),
                     };
-                    effects.insert(ColumnEffect {
-                        region: pl.clone(),
-                        column: col_name.clone(),
-                        access: ColumnAccess::Read,
-                    });
+                    record_column_read_effect(ctx.regions, &pl, &col_name, effects);
                     if !is_in_param {
-                        effects.insert(ColumnEffect {
-                            region: pl,
-                            column: col_name,
-                            access: ColumnAccess::Write,
-                        });
+                        record_column_write_effect(ctx.regions, &pl, &col_name, effects);
                     }
                 } else if method == "Sum" && args.len() == 1 {
                     let mut bu = *base;
@@ -4536,7 +4963,14 @@ fn collect_expr_reads(
                     }
                 } else if !matches!(
                     method,
-                    "Init" | "Get" | "TryGet" | "TryGetAt" | "Reserve" | "Sum"
+                    "Init"
+                        | "OpenPersistent"
+                        | "OpenShared"
+                        | "Get"
+                        | "TryGet"
+                        | "TryGetAt"
+                        | "Reserve"
+                        | "Sum"
                 ) {
                     let mut b = *base;
                     while let Expr::Grouped(inner) = arena.expr(b) {
@@ -4784,7 +5218,7 @@ fn is_known_builtin_fn(name: &str) -> bool {
     name == "PrintLn" || check::AGENT_BUILTINS.iter().any(|(b, _, _)| *b == name)
 }
 
-fn resolve_region_name(
+pub(crate) fn resolve_region_name(
     expr_id: ExprId,
     arena: &AstArena,
     param_region: &BTreeMap<String, String>,
@@ -4907,7 +5341,7 @@ fn push_opt_str(out: &mut String, opt: Option<&str>) {
     }
 }
 
-fn resolve_region_alias_name(name: &str, module: &Module) -> String {
+pub(crate) fn resolve_region_alias_name(name: &str, module: &Module) -> String {
     let mut cur = name;
     for _ in 0..32 {
         if let Some(ta) = module.type_aliases.iter().find(|t| t.name == cur) {
@@ -4917,6 +5351,39 @@ fn resolve_region_alias_name(name: &str, module: &Module) -> String {
         }
     }
     cur.to_string()
+}
+
+/// If `expr_id` is `<Reg>.Init()`, `<Reg>.OpenPersistent(_)`, or `<Reg>.OpenShared(_)`
+/// (ignoring grouping parentheses), returns `Reg`.
+pub(crate) fn extract_region_ctor_name(mut expr_id: ExprId, arena: &AstArena) -> Option<&str> {
+    while let Expr::Grouped(inner) = arena.expr(expr_id) {
+        expr_id = *inner;
+    }
+    let Expr::Call { callee, args } = arena.expr(expr_id) else {
+        return None;
+    };
+    let mut cu = *callee;
+    while let Expr::Grouped(inner) = arena.expr(cu) {
+        cu = *inner;
+    }
+    let Expr::Field { base, field } = arena.expr(cu) else {
+        return None;
+    };
+    let method = arena.text.resolve(*field);
+    let ok = (method == "Init" && args.is_empty())
+        || (matches!(method, "OpenPersistent" | "OpenShared") && args.len() == 1);
+    if !ok {
+        return None;
+    }
+    let mut bu = *base;
+    while let Expr::Grouped(inner) = arena.expr(bu) {
+        bu = *inner;
+    }
+    if let Expr::Ident(sym) = arena.expr(bu) {
+        Some(arena.text.resolve(*sym))
+    } else {
+        None
+    }
 }
 
 /// If `expr_id` is `<Reg>.Init()` (ignoring grouping parentheses), returns `Reg`.
@@ -4951,22 +5418,22 @@ pub fn extract_region_init_name(mut expr_id: ExprId, arena: &AstArena) -> Option
     }
 }
 
-struct TypeSizeCtx<'a> {
-    module: &'a Module,
-    region_index: &'a BTreeMap<String, usize>,
-    struct_index: &'a BTreeMap<String, usize>,
-    enum_index: &'a BTreeMap<String, usize>,
-    type_aliases: &'a BTreeMap<String, refinement::ResolvedTypeAlias>,
+pub(crate) struct TypeSizeCtx<'a> {
+    pub(crate) module: &'a Module,
+    pub(crate) region_index: &'a BTreeMap<String, usize>,
+    pub(crate) struct_index: &'a BTreeMap<String, usize>,
+    pub(crate) enum_index: &'a BTreeMap<String, usize>,
+    pub(crate) type_aliases: &'a BTreeMap<String, refinement::ResolvedTypeAlias>,
 }
 
-fn align_up_u64(value: u64, alignment: u64) -> u64 {
+pub(crate) fn align_up_u64(value: u64, alignment: u64) -> u64 {
     if alignment <= 1 {
         return value;
     }
     value.div_ceil(alignment).saturating_mul(alignment)
 }
 
-fn estimate_type_size_bytes(
+pub(crate) fn estimate_type_size_bytes(
     ty: &TypeRef,
     ctx: &TypeSizeCtx<'_>,
     visiting: &mut BTreeSet<String>,
@@ -5156,6 +5623,12 @@ fn scan_block_for_stack_promotions(
                                 && !reg.is_interned
                                 && !reg.is_append_delta
                                 && !reg.has_cascade_cols
+                                && !reg.is_persistent
+                                && !reg.is_shared_mem
+                                && !reg.is_shared_cap
+                                && !reg.is_mpk
+                                && reg.phase_decl.is_none()
+                                && reg.guard_mode != GuardMode::Hardened
                             {
                                 let var_name = arena.text.resolve(*name);
                                 let env = LocalInspectEnv {
@@ -6530,6 +7003,17 @@ fn compute_canonical_ast_sha256(
         canonical.push_str(")\n");
     }
 
+    for ph in &module.phases {
+        let _ = write!(canonical, "phase:pub={}:", u8::from(ph.is_pub));
+        push_attrs(&mut canonical, &ph.attrs);
+        push_len_str(&mut canonical, &ph.name);
+        let _ = write!(canonical, "stages[{}](", ph.stages.len());
+        for st in &ph.stages {
+            push_len_str(&mut canonical, st);
+        }
+        canonical.push_str(")\n");
+    }
+
     for schema in &module.columns {
         let _ = write!(canonical, "columns:pub={}:", u8::from(schema.is_pub));
         push_attrs(&mut canonical, &schema.attrs);
@@ -6587,6 +7071,14 @@ fn compute_canonical_ast_sha256(
         );
         push_len_str(&mut canonical, &reg.name);
         push_opt_str(&mut canonical, reg.capacity_const.as_deref());
+        match &reg.phase {
+            Some((ph, st)) => {
+                canonical.push_str("phase=1:");
+                push_len_str(&mut canonical, ph);
+                push_len_str(&mut canonical, st);
+            }
+            None => canonical.push_str("phase=0;"),
+        }
         push_region_members(&mut canonical, &reg.members);
         let _ = write!(canonical, "cases[{}](", reg.cases.len());
         for c in &reg.cases {
@@ -6599,7 +7091,7 @@ fn compute_canonical_ast_sha256(
     for p in regions {
         let _ = write!(
             canonical,
-            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:pf={}:oi={}:sn={}:in={}:ad={}:res={}:tmr={}:gpu={}:scr={}:",
+            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:pf={}:oi={}:sn={}:in={}:ad={}:res={}:tmr={}:gpu={}:scr={}:pers={}:shm={}:shc={}:shash={}:gm={:?}:mpk={}:mte={}:cc={}:ccs={}:pl2={}:tcm={}:hp={}:aosoa={:?}:",
             u8::from(p.is_variant),
             p.capacity,
             u8::from(p.is_static),
@@ -6617,7 +7109,23 @@ fn compute_canonical_ast_sha256(
             u8::from(p.is_tmr),
             u8::from(p.is_gpu),
             u8::from(p.is_scrambled),
+            u8::from(p.is_persistent),
+            u8::from(p.is_shared_mem),
+            u8::from(p.is_shared_cap),
+            p.schema_hash_u64,
+            p.guard_mode,
+            u8::from(p.is_mpk),
+            u8::from(p.is_mte),
+            u8::from(p.is_cache_colored),
+            p.cache_color_stride,
+            u8::from(p.is_pin_l2),
+            u8::from(p.is_tcm),
+            u8::from(p.is_huge_pages),
+            p.aosoa_tile_width,
         );
+        push_opt_str(&mut canonical, p.phase_decl.as_deref());
+        push_opt_str(&mut canonical, p.phase_stage.as_deref());
+        let _ = write!(canonical, "pord={:?};", p.phase_order);
         match p.resizable_max_capacity {
             Some(max_cap) => {
                 let _ = write!(canonical, "rmax=1:{};", max_cap);
@@ -6630,7 +7138,32 @@ fn compute_canonical_ast_sha256(
         for c in &p.columns {
             push_len_str(&mut canonical, &c.name);
             push_type_ref(&mut canonical, &c.ty);
-            let _ = write!(canonical, "tmr={}:align={}:", u8::from(c.is_tmr), c.align);
+            let _ = write!(
+                canonical,
+                "tmr={}:align={}:cold={}:bp={}:pb={:?}:cm={:?}:aosoa={:?}:scr={}:pl2={}:tcm={}:mpk={}:",
+                u8::from(c.is_tmr),
+                c.align,
+                u8::from(c.is_cold),
+                u8::from(c.is_bitpacked),
+                c.packed_bits,
+                c.compress_mode,
+                c.aosoa_tile,
+                u8::from(c.is_scratch),
+                u8::from(c.is_pin_l2),
+                u8::from(c.is_tcm),
+                u8::from(c.is_mpk_protected),
+            );
+            if let Some(fg) = &c.fuse_group {
+                canonical.push_str("fg=1:");
+                push_len_str(&mut canonical, &fg.group);
+                let _ = write!(
+                    canonical,
+                    "{}:{}:{};",
+                    fg.word_phys_idx, fg.bit_offset, fg.bit_width
+                );
+            } else {
+                canonical.push_str("fg=0;");
+            }
             push_opt_str(&mut canonical, c.from_schema.as_deref());
         }
         canonical.push_str(")\n");
@@ -6671,6 +7204,16 @@ fn compute_canonical_ast_sha256(
             let _ = write!(canonical, "{:?};", eff.access);
         }
         canonical.push(')');
+        let _ = write!(canonical, "stream[{}](", f.stream_write_cols.len());
+        for (sid, cols) in &f.stream_write_cols {
+            let _ = write!(canonical, "{}:[", sid.0);
+            for (r, c) in cols {
+                push_len_str(&mut canonical, r);
+                push_len_str(&mut canonical, c);
+            }
+            canonical.push(']');
+        }
+        canonical.push(')');
         if let Some(decl) = module.functions.get(f.ast_index) {
             push_fn_decl(&mut canonical, &module.arena, decl);
         }
@@ -6680,13 +7223,71 @@ fn compute_canonical_ast_sha256(
     for pipe in pipelines {
         canonical.push_str("pipeline:");
         push_len_str(&mut canonical, &pipe.name);
-        let _ = write!(canonical, "waves={:?}:", pipe.waves);
+        let _ = write!(
+            canonical,
+            "waves={:?}:overlays[{}](",
+            pipe.waves,
+            pipe.overlay_groups.len()
+        );
+        for ov in &pipe.overlay_groups {
+            let _ = write!(
+                canonical,
+                "g{}:s={}:sv={}:[",
+                ov.group_id, ov.shared_bytes, ov.saved_bytes
+            );
+            for (r, c, fw, lw, bs) in &ov.members {
+                push_len_str(&mut canonical, r);
+                push_len_str(&mut canonical, c);
+                let _ = write!(canonical, "{}:{}:{};", fw, lw, bs);
+            }
+            canonical.push(']');
+        }
+        canonical.push(')');
         if let Some(decl) = module.pipelines.get(pipe.ast_index) {
             let _ = write!(canonical, "pub={}:", u8::from(decl.is_pub));
             push_attrs(&mut canonical, &decl.attrs);
             push_params(&mut canonical, &decl.params);
             push_stmts(&mut canonical, &module.arena, &decl.steps);
         }
+        canonical.push('\n');
+    }
+
+    for mig in &module.migrations {
+        let _ = write!(canonical, "migrate:pub={}:", u8::from(mig.is_pub));
+        push_attrs(&mut canonical, &mig.attrs);
+        push_len_str(&mut canonical, &mig.from_region);
+        push_len_str(&mut canonical, &mig.to_region);
+        let _ = write!(canonical, "clauses[{}](", mig.clauses.len());
+        for cl in &mig.clauses {
+            match cl {
+                MigrateClause::Keep { col, .. } => {
+                    canonical.push_str("keep:");
+                    push_len_str(&mut canonical, col);
+                }
+                MigrateClause::Rename { from, to, .. } => {
+                    canonical.push_str("rename:");
+                    push_len_str(&mut canonical, from);
+                    push_len_str(&mut canonical, to);
+                }
+                MigrateClause::Drop { col, .. } => {
+                    canonical.push_str("drop:");
+                    push_len_str(&mut canonical, col);
+                }
+                MigrateClause::Add { col, expr, .. } => {
+                    canonical.push_str("add:");
+                    push_len_str(&mut canonical, col);
+                    push_expr(&mut canonical, &module.arena, *expr);
+                }
+                MigrateClause::Transform { from, to, expr, .. } => {
+                    canonical.push_str("transform:");
+                    push_len_str(&mut canonical, from);
+                    push_len_str(&mut canonical, to);
+                    push_expr(&mut canonical, &module.arena, *expr);
+                }
+            }
+        }
+        canonical.push(')');
+        push_contracts(&mut canonical, &mig.contracts);
         canonical.push('\n');
     }
 

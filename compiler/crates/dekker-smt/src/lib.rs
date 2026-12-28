@@ -46,6 +46,7 @@ use dekker_front::diag::json_escape;
 pub mod budget;
 mod proofs;
 mod refinement;
+mod silicon_vc;
 pub mod solver;
 
 pub use proofs::{emit_verified_proofs_json, emit_verified_proofs_json_with_deps};
@@ -532,6 +533,10 @@ pub fn verify_module_with_external_solver(
         }
     }
 
+    // 2b. Verify P2.7 M8 pipeline physical page overlays & F17 schema migrations
+    silicon_vc::verify_pipeline_overlays(dir, solver, &mut obligations);
+    silicon_vc::verify_migrations(module, dir, solver, &mut obligations);
+
     // 3. Verify `claim` blocks (`verify policy(...)` and `verify static_proof(...)`)
     for cl in &module.claims {
         for v in &cl.verifies {
@@ -1010,6 +1015,7 @@ fn walk_expr(
                             | "PageFlipSwap"
                             | "SweepOrphans"
                             | "Rollback"
+                            | "Reclaim"
                     ) {
                         matched_known_fn = true;
                         let base_root = smt_assign_root(*base, arena);
@@ -1096,11 +1102,35 @@ fn walk_expr(
                             let base_root = smt_assign_root(*base, arena);
                             invalidate_region_deltas(walk, dir, r_idx, base_root.as_deref());
                         }
-                    } else if matches!(mname, "FreezeBase" | "Find")
-                        && region_index_of_expr(*base, arena, walk).is_some()
+                    } else if matches!(
+                        mname,
+                        "FreezeBase"
+                            | "Find"
+                            | "Freeze"
+                            | "AdvancePhase"
+                            | "Sync"
+                            | "Commit"
+                            | "AdviseCold"
+                    ) && (region_index_of_expr(*base, arena, walk).is_some()
+                        || (mname == "AdvancePhase"
+                            && matches!(
+                                arena.expr(refinement::unwrap_grouped(*base, arena)),
+                                Expr::Ident(s) if dir.phases.contains_key(arena.text.resolve(*s))
+                            )))
                     {
-                        // Read-only lookup / base-freeze: no column value mutation.
+                        // Read-only lookup / base-freeze / P2.7 non-mutating lifecycle ops:
+                        // preserve column value guards.
                         matched_known_fn = true;
+                    } else if mname == "MigrateTo" {
+                        matched_known_fn = true;
+                        for &arg_id in args {
+                            if let Some(dst_idx) = region_index_of_expr(arg_id, arena, walk) {
+                                let dst_root = smt_assign_root(arg_id, arena);
+                                invalidate_region_facts(walk, dir, dst_idx, dst_root.as_deref());
+                            } else if let Some(root) = smt_assign_root(arg_id, arena) {
+                                invalidate_location(walk, &root);
+                            }
+                        }
                     } else if mname == "ColumnSpan" && args.len() == 1 {
                         matched_known_fn = true;
                         let base_root = smt_assign_root(*base, arena);
@@ -2190,7 +2220,20 @@ fn walk_stmt(
                                         | "Rollback"
                                         | "Intern"
                                         | "TryIntern"
-                                ) && region_index_of_expr(*base, arena, walk).is_some()
+                                        | "Freeze"
+                                        | "AdvancePhase"
+                                        | "Sync"
+                                        | "Commit"
+                                        | "AdviseCold"
+                                        | "Reclaim"
+                                        | "MigrateTo"
+                                ) && (region_index_of_expr(*base, arena, walk).is_some()
+                                    || (arena.text.resolve(*field) == "AdvancePhase"
+                                        && matches!(
+                                            arena.expr(refinement::unwrap_grouped(*base, arena)),
+                                            Expr::Ident(s)
+                                                if dir.phases.contains_key(arena.text.resolve(*s))
+                                        )))
                         )
             );
             walk_expr(*expr, arena, dir, walk, obligations);
@@ -2872,7 +2915,7 @@ fn handle_assign(
         }
     } else if let Expr::Field { base, field } = arena.expr(unwrapped_target) {
         let fname = arena.text.resolve(*field);
-        if let Some((reg_name, col_name, _)) =
+        if let Some((reg_name, col_name, target_key)) =
             resolve_column_target(unwrapped_target, arena, dir, walk)
         {
             if let Some(col) = dir
@@ -2908,6 +2951,19 @@ fn handle_assign(
                             obligations,
                         );
                     }
+                }
+                if col.packed_bits.is_some() {
+                    silicon_vc::verify_packed_bits_write(
+                        &reg_name,
+                        col,
+                        op,
+                        &target_key,
+                        value,
+                        arena,
+                        dir,
+                        walk,
+                        obligations,
+                    );
                 }
             }
         } else if let Some(bty) = infer_expr_type_name(*base, arena, dir, walk) {
@@ -3737,6 +3793,7 @@ fn collect_written_expr_locations(
                             | "PageFlipSwap"
                             | "SweepOrphans"
                             | "Rollback"
+                            | "Reclaim"
                     ) {
                         matched = true;
                         if let Some(root) = smt_assign_root(*base, arena) {
@@ -3753,6 +3810,16 @@ fn collect_written_expr_locations(
                                 if let Some(src_idx) = region_index_of_expr(arg_id, arena, walk) {
                                     collect_region_aliases(walk, src_idx, out);
                                 }
+                            }
+                        }
+                    } else if mname == "MigrateTo" {
+                        matched = true;
+                        for &arg_id in args {
+                            if let Some(root) = smt_assign_root(arg_id, arena) {
+                                out.insert(root);
+                            }
+                            if let Some(dst_idx) = region_index_of_expr(arg_id, arena, walk) {
+                                collect_region_aliases(walk, dst_idx, out);
                             }
                         }
                     } else if mname == "Compact" {
@@ -3802,8 +3869,21 @@ fn collect_written_expr_locations(
                             let base_root = smt_assign_root(*base, arena);
                             collect_region_delta_keys(walk, r_idx, base_root.as_deref(), out);
                         }
-                    } else if matches!(mname, "FreezeBase" | "Find")
-                        && region_index_of_expr(*base, arena, walk).is_some()
+                    } else if matches!(
+                        mname,
+                        "FreezeBase"
+                            | "Find"
+                            | "Freeze"
+                            | "AdvancePhase"
+                            | "Sync"
+                            | "Commit"
+                            | "AdviseCold"
+                    ) && (region_index_of_expr(*base, arena, walk).is_some()
+                        || (mname == "AdvancePhase"
+                            && matches!(
+                                arena.expr(refinement::unwrap_grouped(*base, arena)),
+                                Expr::Ident(s) if dir.phases.contains_key(arena.text.resolve(*s))
+                            )))
                     {
                         matched = true;
                     } else if mname == "ColumnSpan" && args.len() == 1 {

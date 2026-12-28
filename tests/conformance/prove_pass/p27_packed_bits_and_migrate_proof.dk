@@ -1,0 +1,41 @@
+// EXPECT_PROVE: PASS
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.P27PackedBitsAndMigrateProof;
+
+[Static]
+region Gauges[64] {
+    [PackedBits(8)]
+    u32 Level;
+}
+
+[Persistent]
+region LedgerV1[64] {
+    u64 Balance;
+    u32 Tag;
+}
+
+[Persistent]
+region LedgerV2[64] {
+    u64 Amount;
+    u32 Tag;
+    u32 Version;
+}
+
+migrate region LedgerV1 -> LedgerV2 {
+    transform Balance -> Amount = Balance;
+    keep Tag;
+    add Version = 1;
+    ensures(LedgerV2.Sum(Amount) == LedgerV1.Sum(Balance));
+}
+
+void WriteGuardedLevel(Gauges g, ProvenId<Gauges> id, u32 val)
+{
+    if (val <= 255) {
+        g[id].Level = val;
+    }
+}
+
+claim "packed bits guarded write and lossless migration conserve totals" {
+    verify static_proof(WriteGuardedLevel);
+    verify policy(Conformance.P27PackedBitsAndMigrateProof, Deterministic && NoDynamicGrowth);
+}

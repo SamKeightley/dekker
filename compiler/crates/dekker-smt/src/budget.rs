@@ -14,6 +14,7 @@ pub struct MemoryBudgetReport {
     pub recursive_functions: Vec<String>,
     pub total_region_bytes: u64,
     pub total_scratch_arena_bytes: u64,
+    pub overlay_saved_bytes: u64,
     pub total_memory_bytes: u64,
 }
 
@@ -617,13 +618,45 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
         }
         let capacity = u64::from(region.capacity);
         // M15: `derived` virtual columns (`physical_index.is_none()`) occupy 0 bytes of RAM.
-        let columns = region.physical_columns().fold(0u64, |n, col| {
-            n.saturating_add(size_of(&col.ty, module, dir).saturating_mul(if col.is_tmr {
-                3
+        // M9:  `[BitPacked]` 1-bit bool columns occupy `ceil(capacity / 64) * 8` bytes;
+        //      non-fused `[PackedBits(W)]` columns occupy `ceil(capacity * W / 64) * 8` bytes.
+        // M16: `[Compressed]` columns occupy `ceil(capacity / 64) * 528` bytes (`sizeof(DkForBlock64)`).
+        // M24: `[FuseBits]` columns share one 64-bit word per `FusedWordGroup` (`capacity * 8` bytes once per group).
+        let mut fused_groups_tmr: BTreeMap<&str, bool> = BTreeMap::new();
+        for group in &region.fused_word_groups {
+            fused_groups_tmr.insert(group.name.as_str(), region.is_tmr);
+        }
+        let mut column_bytes = 0u64;
+        for col in region.physical_columns() {
+            let tmr_mult = if col.is_tmr { 3u64 } else { 1u64 };
+            if let Some(slot) = &col.fuse_group {
+                let entry = fused_groups_tmr
+                    .entry(slot.group.as_str())
+                    .or_insert(region.is_tmr);
+                *entry |= col.is_tmr;
+            } else if col.is_bitpacked {
+                let bits_bytes = capacity.div_ceil(64).saturating_mul(8);
+                column_bytes = column_bytes.saturating_add(bits_bytes.saturating_mul(tmr_mult));
+            } else if let Some(w) = col.packed_bits {
+                let packed_bytes = capacity
+                    .saturating_mul(u64::from(w))
+                    .div_ceil(64)
+                    .saturating_mul(8);
+                column_bytes = column_bytes.saturating_add(packed_bytes.saturating_mul(tmr_mult));
+            } else if col.compress_mode.is_some() {
+                let block_bytes = capacity.div_ceil(64).saturating_mul(528);
+                column_bytes = column_bytes.saturating_add(block_bytes.saturating_mul(tmr_mult));
             } else {
-                1
-            }))
-        });
+                let elem_bytes = size_of(&col.ty, module, dir);
+                column_bytes = column_bytes
+                    .saturating_add(capacity.saturating_mul(elem_bytes).saturating_mul(tmr_mult));
+            }
+        }
+        for &is_tmr in fused_groups_tmr.values() {
+            let tmr_mult = if is_tmr { 3u64 } else { 1u64 };
+            column_bytes =
+                column_bytes.saturating_add(capacity.saturating_mul(8).saturating_mul(tmr_mult));
+        }
         let metadata = capacity
             .saturating_mul(2)
             .saturating_add(capacity.div_ceil(64).saturating_mul(16));
@@ -658,7 +691,7 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
             0
         };
         total
-            .saturating_add(capacity.saturating_mul(columns))
+            .saturating_add(column_bytes)
             .saturating_add(metadata)
             .saturating_add(intern_bytes)
             .saturating_add(delta_bytes)
@@ -675,6 +708,11 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
         }
         sum
     });
+    let overlay_saved_bytes = dir.pipelines.iter().fold(0u64, |sum, pipe| {
+        pipe.overlay_groups
+            .iter()
+            .fold(sum, |acc, g| acc.saturating_add(g.saved_bytes))
+    });
     let total_memory_bytes = best
         .0
         .saturating_add(total_region_bytes)
@@ -688,6 +726,7 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
             recursive_functions: recursive.into_iter().collect(),
             total_region_bytes,
             total_scratch_arena_bytes,
+            overlay_saved_bytes,
             total_memory_bytes,
         },
         peak_chain: best.1,
@@ -1244,5 +1283,181 @@ void Main() {}
         );
         // Base slab: 656; Delta overlay: 64 + align(64*16, 64) + 32*8 = 64 + 1024 + 256 = 1344.
         assert_eq!(delta_report.total_region_bytes, 656 + 64 + 1024 + 256);
+    }
+
+    #[test]
+    fn p27_bitpacked_fused_compressed_and_overlay_budget_accounting() {
+        use dekker_dir::{CompressMode, FusedBitSlot, FusedWordGroup, OverlayAliasGroup};
+
+        // 1. M9 1-bit bool (`[BitPacked]`): exact 8x reduction vs 1-byte bool array.
+        let mut d_plain = DiagnosticBag::new();
+        let m_plain = parse_module(
+            r#"
+namespace Budget.M9Plain;
+region Flags[128] { bool Active; }
+void Main() {}
+"#,
+            &mut d_plain,
+        );
+        let dir_plain = lower_to_dir(&m_plain, &mut d_plain);
+        assert!(!d_plain.has_errors(), "{}", d_plain.to_human("plain.dk"));
+        let plain_rep = compute_memory_budget(&m_plain, &dir_plain);
+        let meta_128 = 128 * 2 + 128u64.div_ceil(64) * 16;
+        assert_eq!(plain_rep.total_region_bytes, 128 + meta_128);
+
+        let mut d_bp = DiagnosticBag::new();
+        let m_bp = parse_module(
+            r#"
+namespace Budget.M9BitPacked;
+region Flags[128] { [BitPacked] bool Active; }
+void Main() {}
+"#,
+            &mut d_bp,
+        );
+        let mut dir_bp = lower_to_dir(&m_bp, &mut d_bp);
+        assert!(!d_bp.has_errors(), "{}", d_bp.to_human("bp.dk"));
+        dir_bp.regions[0].columns[0].is_bitpacked = true;
+        let bp_rep = compute_memory_budget(&m_bp, &dir_bp);
+        let plain_col_bytes = plain_rep.total_region_bytes - meta_128;
+        let bp_col_bytes = bp_rep.total_region_bytes - meta_128;
+        assert_eq!(bp_col_bytes, 16, "ceil(128 / 64) * 8 = 16 bytes");
+        assert_eq!(plain_col_bytes, bp_col_bytes * 8, "exact 8x reduction");
+
+        // 1b. M9 sub-word `[PackedBits(10)]`: exact runtime `ceil(capacity * 10 / 64) * 8` bytes.
+        let mut d_pb = DiagnosticBag::new();
+        let m_pb = parse_module(
+            r#"
+namespace Budget.M9PackedBits10;
+region Codes[100] { [PackedBits(10)] u32 Code; }
+void Main() {}
+"#,
+            &mut d_pb,
+        );
+        let dir_pb = lower_to_dir(&m_pb, &mut d_pb);
+        assert!(!d_pb.has_errors(), "{}", d_pb.to_human("pb10.dk"));
+        let pb_rep = compute_memory_budget(&m_pb, &dir_pb);
+        let meta_100 = 100 * 2 + 100u64.div_ceil(64) * 16;
+        // ceil(100 * 10 / 64) * 8 = ceil(1000 / 64) * 8 = 16 * 8 = 128 bytes (vs 400 bytes raw u32).
+        assert_eq!(
+            pb_rep.total_region_bytes,
+            128 + meta_100,
+            "[PackedBits(10)] on cap=100 must charge ceil(100 * 10 / 64) * 8 = 128 bytes"
+        );
+
+        // 2. M24 `[FuseBits]`: charge `capacity * 8` ONCE per FusedWordGroup (not per member).
+        let mut d_fuse = DiagnosticBag::new();
+        let m_fuse = parse_module(
+            r#"
+namespace Budget.M24Fused;
+region Entities[64] {
+    [FuseBits(Meta), PackedBits(4)] u32 Kind;
+    [FuseBits(Meta), PackedBits(8)] u32 Team;
+    [FuseBits(Meta), PackedBits(4)] u32 Flags;
+}
+void Main() {}
+"#,
+            &mut d_fuse,
+        );
+        let mut dir_fuse = lower_to_dir(&m_fuse, &mut d_fuse);
+        assert!(!d_fuse.has_errors(), "{}", d_fuse.to_human("fuse.dk"));
+        if dir_fuse.regions[0].fused_word_groups.is_empty() {
+            dir_fuse.regions[0].columns[0].fuse_group = Some(FusedBitSlot {
+                group: "Meta".to_string(),
+                word_phys_idx: 0,
+                bit_offset: 0,
+                bit_width: 4,
+            });
+            dir_fuse.regions[0].columns[1].fuse_group = Some(FusedBitSlot {
+                group: "Meta".to_string(),
+                word_phys_idx: 0,
+                bit_offset: 4,
+                bit_width: 8,
+            });
+            dir_fuse.regions[0].columns[2].fuse_group = Some(FusedBitSlot {
+                group: "Meta".to_string(),
+                word_phys_idx: 0,
+                bit_offset: 12,
+                bit_width: 4,
+            });
+            dir_fuse.regions[0].fused_word_groups.push(FusedWordGroup {
+                name: "Meta".to_string(),
+                phys_col_idx: 0,
+                total_bits: 16,
+                members: vec!["Kind".to_string(), "Team".to_string(), "Flags".to_string()],
+            });
+        }
+        let fuse_rep = compute_memory_budget(&m_fuse, &dir_fuse);
+        let meta_64 = 64 * 2 + 16;
+        assert_eq!(
+            fuse_rep.total_region_bytes,
+            64 * 8 + meta_64,
+            "3 fused columns in 1 group must charge capacity * 8 bytes once"
+        );
+
+        // 3. M16 `[Compressed]`: charge `ceil(capacity / 64) * 528` bytes deterministically.
+        let mut d_cmp = DiagnosticBag::new();
+        let m_cmp = parse_module(
+            r#"
+namespace Budget.M16Compressed;
+region Telemetry[65] { [Compressed] u64 Timestamp; }
+void Main() {}
+"#,
+            &mut d_cmp,
+        );
+        let mut dir_cmp = lower_to_dir(&m_cmp, &mut d_cmp);
+        assert!(!d_cmp.has_errors(), "{}", d_cmp.to_human("cmp.dk"));
+        if dir_cmp.regions[0].columns[0].compress_mode.is_none() {
+            dir_cmp.regions[0].columns[0].compress_mode = Some(CompressMode::Auto);
+        }
+        let cmp_rep = compute_memory_budget(&m_cmp, &dir_cmp);
+        let meta_65 = 65 * 2 + 65u64.div_ceil(64) * 16;
+        assert_eq!(
+            cmp_rep.total_region_bytes,
+            2 * 528 + meta_65,
+            "ceil(65 / 64) * 528 = 1056 bytes"
+        );
+
+        // 4. M8 `overlay_saved_bytes`: sums `g.saved_bytes` across `dir.pipelines`.
+        let mut d_ov = DiagnosticBag::new();
+        let m_ov = parse_module(
+            r#"
+namespace Budget.M8Overlay;
+region Work[64] {
+    [Scratch] u64 TmpA;
+    [Scratch] u64 TmpB;
+}
+void S1(Work w) { foreach (var e in w) { e.TmpA = 1; } }
+void S2(Work w) { foreach (var e in w) { e.TmpB = 2; } }
+pipeline Run(Work w) {
+    S1(w);
+    S2(w);
+}
+"#,
+            &mut d_ov,
+        );
+        let mut dir_ov = lower_to_dir(&m_ov, &mut d_ov);
+        assert!(!d_ov.has_errors(), "{}", d_ov.to_human("ov.dk"));
+        dir_ov.pipelines[0].overlay_groups = vec![
+            OverlayAliasGroup {
+                group_id: 0,
+                members: vec![
+                    ("Work".to_string(), "TmpA".to_string(), 0, 0, 512),
+                    ("Work".to_string(), "TmpB".to_string(), 1, 1, 512),
+                ],
+                shared_bytes: 512,
+                saved_bytes: 512,
+            },
+            OverlayAliasGroup {
+                group_id: 1,
+                members: vec![
+                    ("Work".to_string(), "TmpA".to_string(), 0, 0, 1024),
+                    ("Work".to_string(), "TmpB".to_string(), 2, 2, 1024),
+                ],
+                shared_bytes: 1024,
+                saved_bytes: 1024,
+            },
+        ];
+        let ov_rep = compute_memory_budget(&m_ov, &dir_ov);
+        assert_eq!(ov_rep.overlay_saved_bytes, 1536);
     }
 }

@@ -1,0 +1,13 @@
+// EXPECT_ERROR: DK-E324
+[ModulePolicy(Deterministic = true)]
+namespace Test.P27HardenedDeterministicConflict;
+
+[HardenedGuard]
+region Vault[64] {
+    u64 SecretKey;
+}
+
+void Main() {
+    using var vault = Vault.Init();
+    Print(vault.LiveCount);
+}

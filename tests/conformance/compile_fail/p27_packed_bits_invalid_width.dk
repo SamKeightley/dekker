@@ -1,0 +1,12 @@
+// EXPECT_ERROR: DK-E322
+namespace Test.P27PackedBitsInvalidWidth;
+
+region Sensors[64] {
+    [PackedBits(65)]
+    u64 Reading;
+}
+
+void Main() {
+    using var sensors = Sensors.Init();
+    Print(sensors.LiveCount);
+}

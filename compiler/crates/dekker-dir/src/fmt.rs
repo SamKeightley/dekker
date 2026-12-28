@@ -21,8 +21,9 @@ use std::fmt::Write;
 use dekker_front::ast::{
     AssignOp, AstArena, Attr, BinaryOp, ClaimDecl, ColumnDecl, ColumnsDecl, ContractClause,
     EffectClause, EffectKind, EnumDecl, Expr, ExprId, FnBody, FnDecl, ImplementDecl, InterfaceDecl,
-    InterpPart, LambdaBody, Module, ParamDecl, PatternKind, PipelineDecl, ProtocolDecl, RegionDecl,
-    RegionMember, Stmt, StmtId, StructDecl, SwitchPattern, TypeAliasDecl, UnaryOp, UnitDecl,
+    InterpPart, LambdaBody, MigrateClause, MigrateDecl, Module, ParamDecl, PatternKind, PhaseDecl,
+    PipelineDecl, ProtocolDecl, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchPattern,
+    TypeAliasDecl, UnaryOp, UnitDecl,
 };
 use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_module;
@@ -193,10 +194,12 @@ enum TopItem {
     Columns(usize),
     Interface(usize),
     Protocol(usize),
+    Phase(usize),
     Region(usize),
     Implement(usize),
     Fn(usize),
     Pipeline(usize),
+    Migrate(usize),
     Claim(usize),
 }
 
@@ -302,6 +305,12 @@ impl<'a> Formatter<'a> {
             )
             .chain(
                 self.module
+                    .phases
+                    .iter()
+                    .map(|p| decl_start(&p.attrs, p.span.start)),
+            )
+            .chain(
+                self.module
                     .regions
                     .iter()
                     .map(|r| decl_start(&r.attrs, r.span.start)),
@@ -323,6 +332,12 @@ impl<'a> Formatter<'a> {
                     .pipelines
                     .iter()
                     .map(|p| decl_start(&p.attrs, p.span.start)),
+            )
+            .chain(
+                self.module
+                    .migrations
+                    .iter()
+                    .map(|m| decl_start(&m.attrs, m.span.start)),
             )
             .chain(self.module.claims.iter().map(|c| c.span.start))
             .min();
@@ -396,6 +411,9 @@ impl<'a> Formatter<'a> {
                 TopItem::Protocol(i),
             ));
         }
+        for (i, ph) in self.module.phases.iter().enumerate() {
+            items.push((decl_start(&ph.attrs, ph.span.start), TopItem::Phase(i)));
+        }
         for (i, r) in self.module.regions.iter().enumerate() {
             items.push((decl_start(&r.attrs, r.span.start), TopItem::Region(i)));
         }
@@ -413,6 +431,9 @@ impl<'a> Formatter<'a> {
                 decl_start(&pipe.attrs, pipe.span.start),
                 TopItem::Pipeline(i),
             ));
+        }
+        for (i, mig) in self.module.migrations.iter().enumerate() {
+            items.push((decl_start(&mig.attrs, mig.span.start), TopItem::Migrate(i)));
         }
         for (i, cl) in self.module.claims.iter().enumerate() {
             items.push((cl.span.start, TopItem::Claim(i)));
@@ -435,10 +456,12 @@ impl<'a> Formatter<'a> {
                 TopItem::Columns(i) => self.format_columns(&self.module.columns[i]),
                 TopItem::Interface(i) => self.format_interface(&self.module.interfaces[i]),
                 TopItem::Protocol(i) => self.format_protocol(&self.module.protocols[i]),
+                TopItem::Phase(i) => self.format_phase(&self.module.phases[i]),
                 TopItem::Region(i) => self.format_region(&self.module.regions[i]),
                 TopItem::Implement(i) => self.format_implement(&self.module.implements[i]),
                 TopItem::Fn(i) => self.format_fn(&self.module.functions[i], ""),
                 TopItem::Pipeline(i) => self.format_pipeline(&self.module.pipelines[i]),
+                TopItem::Migrate(i) => self.format_migrate(&self.module.migrations[i]),
                 TopItem::Claim(i) => self.format_claim(&self.module.claims[i]),
             }
             prev_was_unit = is_unit;
@@ -751,14 +774,76 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    fn format_phase(&mut self, ph: &PhaseDecl) {
+        self.format_attrs_line(&ph.attrs, "");
+        let vis = if ph.is_pub { "pub " } else { "" };
+        let stages = ph.stages.join(" -> ");
+        let single = format!("{}phase {} {{ {}; }}", vis, ph.name, stages);
+        if single.len() <= MAX_WIDTH {
+            let _ = writeln!(self.out, "{}", single);
+        } else {
+            let _ = writeln!(self.out, "{}phase {} {{", vis, ph.name);
+            let _ = writeln!(self.out, "    {};", stages);
+            self.out.push_str("}\n");
+        }
+    }
+
+    fn format_migrate(&mut self, mig: &MigrateDecl) {
+        self.format_attrs_line(&mig.attrs, "");
+        let vis = if mig.is_pub { "pub " } else { "" };
+        let head = format!(
+            "{}migrate region {} -> {}",
+            vis, mig.from_region, mig.to_region
+        );
+        if mig.contracts.is_empty() {
+            let _ = writeln!(self.out, "{} {{", head);
+        } else {
+            let _ = writeln!(self.out, "{}", head);
+            for (idx, c) in mig.contracts.iter().enumerate() {
+                self.out.push_str("    ");
+                self.out.push_str(&render_contract(c));
+                if idx + 1 < mig.contracts.len() {
+                    self.out.push('\n');
+                }
+            }
+            self.out.push_str(" {\n");
+        }
+        for clause in &mig.clauses {
+            match clause {
+                MigrateClause::Keep { col, .. } => {
+                    let _ = writeln!(self.out, "    keep {};", col);
+                }
+                MigrateClause::Rename { from, to, .. } => {
+                    let _ = writeln!(self.out, "    rename {} -> {};", from, to);
+                }
+                MigrateClause::Drop { col, .. } => {
+                    let _ = writeln!(self.out, "    drop {};", col);
+                }
+                MigrateClause::Add { col, expr, .. } => {
+                    let expr_s = format_expr(*expr, &self.module.arena);
+                    let _ = writeln!(self.out, "    add {} = {};", col, expr_s);
+                }
+                MigrateClause::Transform { from, to, expr, .. } => {
+                    let expr_s = format_expr(*expr, &self.module.arena);
+                    let _ = writeln!(self.out, "    transform {} -> {} = {};", from, to, expr_s);
+                }
+            }
+        }
+        self.out.push_str("}\n");
+    }
+
     fn format_region(&mut self, r: &RegionDecl) {
         self.format_attrs_line(&r.attrs, "");
         let vis = if r.is_pub { "pub " } else { "" };
         let prefix = if r.is_variant { "variant " } else { "" };
         let gp = format_generic_params(&r.generic_params);
+        let phase_suffix = match &r.phase {
+            Some((ph, st)) => format!(" in {}.{}", ph, st),
+            None => String::new(),
+        };
         let _ = writeln!(
             self.out,
-            "{}{}region {}{}[{}] {{",
+            "{}{}region {}{}[{}]{} {{",
             vis,
             prefix,
             r.name,
@@ -766,7 +851,8 @@ impl<'a> Formatter<'a> {
             r.capacity_const
                 .as_deref()
                 .map(str::to_string)
-                .unwrap_or_else(|| format_grouped_u32(r.capacity))
+                .unwrap_or_else(|| format_grouped_u32(r.capacity)),
+            phase_suffix
         );
         for member in &r.members {
             self.format_region_member(member, "    ");
@@ -3106,6 +3192,50 @@ void RunChunks(ChunkPool<Entities> pool,ChunkRange<Entities> range,SliceBuilder<
             "void RunChunks(ChunkPool<Entities> pool, ChunkRange<Entities> range, SliceBuilder<Entities> sb) {\n"
         ));
         let second = format_source(&first).expect("second p26 format failed");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn p27_formats_phases_phased_regions_and_migrations_idempotently() {
+        let messy = r#"
+namespace P27.Fmt;
+
+pub phase Life{Boot->Active->Persist;}
+
+[Persistent]
+region StoreV1[128] in Life.Active
+{
+    u64 Key;
+    u32 Score;
+    u8 Old;
+}
+
+[Persistent]
+region StoreV2[128] in Life.Persist
+{
+    u64 Key;
+    u64 Points;
+    u32 Bonus;
+}
+
+migrate region StoreV1->StoreV2
+{
+    keep Key;
+    transform Score->Points=Score.ProvenTo<u64>()*2;
+    drop Old;
+    add Bonus=100;
+}
+"#;
+        let first = format_source(messy).expect("p27 format failed");
+        assert!(first.contains("pub phase Life { Boot -> Active -> Persist; }\n"));
+        assert!(first.contains("region StoreV1[128] in Life.Active {\n"));
+        assert!(first.contains("region StoreV2[128] in Life.Persist {\n"));
+        assert!(first.contains("migrate region StoreV1 -> StoreV2 {\n"));
+        assert!(first.contains("    keep Key;\n"));
+        assert!(first.contains("    transform Score -> Points = Score.ProvenTo<u64>() * 2;\n"));
+        assert!(first.contains("    drop Old;\n"));
+        assert!(first.contains("    add Bonus = 100;\n"));
+        let second = format_source(&first).expect("second p27 format failed");
         assert_eq!(first, second);
     }
 }

@@ -470,6 +470,54 @@ pub struct VariantCaseDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhaseDecl {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub name: String,
+    pub stages: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrateClause {
+    Keep {
+        col: String,
+        span: Span,
+    },
+    Rename {
+        from: String,
+        to: String,
+        span: Span,
+    },
+    Drop {
+        col: String,
+        span: Span,
+    },
+    Add {
+        col: String,
+        expr: ExprId,
+        span: Span,
+    },
+    Transform {
+        from: String,
+        to: String,
+        expr: ExprId,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrateDecl {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub from_region: String,
+    pub to_region: String,
+    pub clauses: Vec<MigrateClause>,
+    pub contracts: Vec<ContractClause>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
@@ -478,6 +526,8 @@ pub struct RegionDecl {
     pub generic_params: Vec<GenericParam>,
     pub capacity: u32,
     pub capacity_const: Option<String>,
+    /// Optional M6 temporal phase binding: `region R[Cap] in PhaseName.StageName`.
+    pub phase: Option<(String, String)>,
     pub members: Vec<RegionMember>,
     pub cases: Vec<VariantCaseDecl>,
     pub span: Span,
@@ -937,10 +987,12 @@ pub struct Module {
     pub columns: Vec<ColumnsDecl>,
     pub interfaces: Vec<InterfaceDecl>,
     pub protocols: Vec<ProtocolDecl>,
+    pub phases: Vec<PhaseDecl>,
     pub regions: Vec<RegionDecl>,
     pub implements: Vec<ImplementDecl>,
     pub functions: Vec<FnDecl>,
     pub pipelines: Vec<PipelineDecl>,
+    pub migrations: Vec<MigrateDecl>,
     pub claims: Vec<ClaimDecl>,
     pub arena: AstArena,
     pub visibility_resolved: bool,

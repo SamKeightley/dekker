@@ -133,10 +133,57 @@ static bool test_negative_bounds_and_shift_guards(void) {
     return true;
 }
 
+static bool test_m9_aosoa16_and_packed_bits(void) {
+    CHECK_CMP(DK_AOSOA16_TILE(0u) == 0u && DK_AOSOA16_LANE(0u) == 0u);
+    CHECK_CMP(DK_AOSOA16_TILE(15u) == 0u && DK_AOSOA16_LANE(15u) == 15u);
+    CHECK_CMP(DK_AOSOA16_TILE(16u) == 1u && DK_AOSOA16_LANE(16u) == 0u);
+    CHECK_CMP(DK_AOSOA16_TILE(35u) == 2u && DK_AOSOA16_LANE(35u) == 3u);
+    CHECK_CMP(dk_aosoa16_tile_count(0u) == 0u);
+    CHECK_CMP(dk_aosoa16_tile_count(1u) == 1u);
+    CHECK_CMP(dk_aosoa16_tile_count(16u) == 1u);
+    CHECK_CMP(dk_aosoa16_tile_count(17u) == 2u);
+    CHECK_CMP(dk_aosoa16_tile_count(UINT32_MAX) == 268435456u);
+
+    const uint32_t widths[] = { 1u, 5u, 7u, 13u, 31u, 63u, 64u };
+    uint64_t words[256];
+    for (size_t wi = 0u; wi < sizeof(widths) / sizeof(widths[0]); wi++) {
+        uint32_t w = widths[wi];
+        uint32_t slots = 128u;
+        uint64_t needed = dk_packed_bits_words(slots, w);
+        CHECK_CMP(needed > 0ULL && needed <= 256ULL);
+        memset(words, 0, sizeof(words));
+        uint64_t mask = (w == 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << w) - UINT64_C(1));
+        for (uint32_t s = 0u; s < slots; s++) {
+            uint64_t v = ((uint64_t)(s + 1u) * UINT64_C(0x9E3779B97F4A7C15)) & mask;
+            dk_packed_bits_set_u64(words, s, w, v);
+        }
+        for (uint32_t s = 0u; s < slots; s++) {
+            uint64_t expected = ((uint64_t)(s + 1u) * UINT64_C(0x9E3779B97F4A7C15)) & mask;
+            uint64_t got = dk_packed_bits_get_u64(words, s, w);
+            CHECK_CMP(got == expected);
+        }
+    }
+
+    /* Invalid widths & NULL guards */
+    CHECK_CMP(dk_packed_bits_words(0u, 8u) == 0ULL);
+    CHECK_CMP(dk_packed_bits_words(64u, 0u) == 0ULL);
+    CHECK_CMP(dk_packed_bits_words(64u, 65u) == 0ULL);
+    CHECK_CMP(dk_packed_bits_get_u64(NULL, 0u, 8u) == 0ULL);
+    CHECK_CMP(dk_packed_bits_get_u64(words, 0u, 0u) == 0ULL);
+    CHECK_CMP(dk_packed_bits_get_u64(words, 0u, 65u) == 0ULL);
+    dk_packed_bits_set_u64(NULL, 0u, 8u, 1ULL);
+    dk_packed_bits_set_u64(words, 0u, 0u, 1ULL);
+    dk_packed_bits_set_u64(words, 0u, 65u, 1ULL);
+
+    printf("  [PASS] M9 AoSoA-16 tile helpers & arbitrary-width [PackedBits(1..64)] bitstream\n");
+    return true;
+}
+
 int main(void) {
     printf("=== Dekker M16/M24 Compression & Sub-Word Fusion Verification ===\n");
     if (!test_m16_for_and_delta()) return 1;
     if (!test_m24_pext_pdep_and_subword()) return 1;
     if (!test_negative_bounds_and_shift_guards()) return 1;
+    if (!test_m9_aosoa16_and_packed_bits()) return 1;
     return 0;
 }

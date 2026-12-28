@@ -438,6 +438,68 @@ struct Checker<'a> {
     impl_flips: BTreeMap<(String, String), BTreeSet<String>>,
     fn_compacts: BTreeMap<String, BTreeSet<String>>,
     impl_compacts: BTreeMap<(String, String), BTreeSet<String>>,
+    fn_phase_effects: BTreeMap<String, BTreeMap<usize, PhaseTransition>>,
+    impl_phase_effects: BTreeMap<(String, String), ImplPhaseEffect>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ImplPhaseEffect {
+    self_tr: Option<PhaseTransition>,
+    params: BTreeMap<usize, PhaseTransition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PhaseTransition {
+    MaybeFreeze,
+    Freeze,
+    MaybeAdvance,
+    Advance,
+    Reclaim,
+}
+
+fn apply_phase_transition(cur: PhaseState, tr: PhaseTransition) -> PhaseState {
+    match (cur, tr) {
+        (PhaseState::Reclaimed, _) | (_, PhaseTransition::Reclaim) => PhaseState::Reclaimed,
+        (PhaseState::Active, PhaseTransition::MaybeFreeze | PhaseTransition::MaybeAdvance) => {
+            PhaseState::MaybeFrozen
+        }
+        (PhaseState::Active, PhaseTransition::Freeze | PhaseTransition::Advance) => {
+            PhaseState::Frozen
+        }
+        (PhaseState::MaybeFrozen, PhaseTransition::MaybeFreeze) => PhaseState::MaybeFrozen,
+        (PhaseState::MaybeFrozen, PhaseTransition::Freeze) => PhaseState::Frozen,
+        (
+            PhaseState::MaybeFrozen | PhaseState::Frozen,
+            PhaseTransition::MaybeAdvance | PhaseTransition::Advance,
+        ) => PhaseState::Reclaimed,
+        (PhaseState::Frozen, PhaseTransition::MaybeFreeze | PhaseTransition::Freeze) => {
+            PhaseState::Frozen
+        }
+    }
+}
+
+fn seq_phase_transition(a: PhaseTransition, b: PhaseTransition) -> PhaseTransition {
+    use PhaseTransition::*;
+    match (a, b) {
+        (Reclaim, _) | (_, Reclaim) => Reclaim,
+        (Freeze | MaybeFreeze | Advance | MaybeAdvance, Advance | MaybeAdvance)
+        | (Advance | MaybeAdvance, Freeze | MaybeFreeze) => Reclaim,
+        (Freeze, _) | (_, Freeze) => Freeze,
+        (MaybeFreeze, MaybeFreeze) => MaybeFreeze,
+    }
+}
+
+fn branch_phase_transition(tr: PhaseTransition) -> PhaseTransition {
+    match tr {
+        PhaseTransition::Freeze => PhaseTransition::MaybeFreeze,
+        PhaseTransition::Advance => PhaseTransition::MaybeAdvance,
+        other => other,
+    }
+}
+
+fn loop_backedge_phase_state(cur: PhaseState, tr: PhaseTransition) -> PhaseState {
+    let once = join_phase_state(cur, apply_phase_transition(cur, tr));
+    join_phase_state(once, apply_phase_transition(once, tr))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,6 +524,8 @@ struct RegionInfo {
     derived_columns: BTreeSet<String>,
     cascade_parents: BTreeSet<String>,
     tmr_columns: BTreeSet<String>,
+    cold_columns: BTreeSet<String>,
+    non_span_columns: BTreeSet<String>,
     is_variant: bool,
     is_monotonic: bool,
     is_frame: bool,
@@ -474,6 +538,60 @@ struct RegionInfo {
     is_append_delta: bool,
     #[allow(dead_code)]
     is_resizable: bool,
+    is_phased: bool,
+    is_persistent: bool,
+    is_shared_mem: bool,
+    is_shared_cap: bool,
+    is_aosoa: bool,
+    has_compressed_columns: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhaseState {
+    Active,
+    MaybeFrozen,
+    Frozen,
+    Reclaimed,
+}
+
+fn join_phase_state(a: PhaseState, b: PhaseState) -> PhaseState {
+    if a == b {
+        a
+    } else if a == PhaseState::Reclaimed || b == PhaseState::Reclaimed {
+        PhaseState::Reclaimed
+    } else {
+        PhaseState::MaybeFrozen
+    }
+}
+
+fn join_phase_scopes(
+    a: &[BTreeMap<String, PhaseState>],
+    b: &[BTreeMap<String, PhaseState>],
+) -> Vec<BTreeMap<String, PhaseState>> {
+    a.iter()
+        .zip(b.iter())
+        .map(|(sa, sb)| {
+            let mut out = sa.clone();
+            for (k, &vb) in sb {
+                out.entry(k.clone())
+                    .and_modify(|va| *va = join_phase_state(*va, vb))
+                    .or_insert(vb);
+            }
+            out
+        })
+        .collect()
+}
+
+fn join_phase_many(
+    states: &[Vec<BTreeMap<String, PhaseState>>],
+) -> Option<Vec<BTreeMap<String, PhaseState>>> {
+    let first = states.first()?.clone();
+    Some(
+        states
+            .iter()
+            .skip(1)
+            .fold(first, |acc, next| join_phase_scopes(&acc, next)),
+    )
 }
 
 #[derive(Clone)]
@@ -492,11 +610,13 @@ struct LoopExitState {
     break_proven: Option<Vec<BTreeMap<String, String>>>,
     break_stale: Option<Vec<FrameScopeMap>>,
     break_compact_stale: Option<Vec<FrameScopeMap>>,
+    break_phase: Option<Vec<BTreeMap<String, PhaseState>>>,
     continue_proven: Option<Vec<BTreeMap<String, String>>>,
     continue_frame: Option<Vec<FrameScopeMap>>,
     continue_stale: Option<Vec<FrameScopeMap>>,
     continue_compact: Option<Vec<FrameScopeMap>>,
     continue_compact_stale: Option<Vec<FrameScopeMap>>,
+    continue_phase: Option<Vec<BTreeMap<String, PhaseState>>>,
 }
 
 #[derive(Clone)]
@@ -506,6 +626,7 @@ struct FlowSnapshot {
     stale: Vec<FrameScopeMap>,
     compact: Vec<FrameScopeMap>,
     compact_stale: Vec<FrameScopeMap>,
+    phase: Vec<BTreeMap<String, PhaseState>>,
 }
 
 impl FlowSnapshot {
@@ -516,6 +637,7 @@ impl FlowSnapshot {
             stale: ctx.stale_frame_handles.clone(),
             compact: ctx.compact_handles.clone(),
             compact_stale: ctx.stale_compact_handles.clone(),
+            phase: ctx.phase_states.clone(),
         }
     }
 
@@ -526,6 +648,7 @@ impl FlowSnapshot {
             stale: ctx.stale_frame_handles[..len].to_vec(),
             compact: ctx.compact_handles[..len].to_vec(),
             compact_stale: ctx.stale_compact_handles[..len].to_vec(),
+            phase: ctx.phase_states[..len].to_vec(),
         }
     }
 
@@ -535,12 +658,16 @@ impl FlowSnapshot {
         ctx.stale_frame_handles = self.stale.clone();
         ctx.compact_handles = self.compact.clone();
         ctx.stale_compact_handles = self.compact_stale.clone();
+        ctx.phase_states = self.phase.clone();
     }
 }
 
 struct FnCtx<'a> {
     ret: Ty,
+    enclosing_caps: BTreeSet<String>,
     scopes: Vec<BTreeMap<String, Local>>,
+    phase_states: Vec<BTreeMap<String, PhaseState>>,
+    cursor_source_vars: Vec<BTreeMap<String, String>>,
     proven_handles: Vec<BTreeMap<String, String>>,
     deferred_destroys: Vec<BTreeSet<String>>,
     frame_handles: Vec<FrameScopeMap>,
@@ -580,7 +707,10 @@ impl<'a> FnCtx<'a> {
     fn new(ret: Ty, in_transition: bool, schema_bounds: BTreeMap<String, String>) -> Self {
         Self {
             ret,
+            enclosing_caps: BTreeSet::new(),
             scopes: vec![BTreeMap::new()],
+            phase_states: vec![BTreeMap::new()],
+            cursor_source_vars: vec![BTreeMap::new()],
             proven_handles: vec![BTreeMap::new()],
             deferred_destroys: vec![BTreeSet::new()],
             frame_handles: vec![BTreeMap::new()],
@@ -619,6 +749,8 @@ impl<'a> FnCtx<'a> {
 
     fn push_scope(&mut self) {
         self.scopes.push(BTreeMap::new());
+        self.phase_states.push(BTreeMap::new());
+        self.cursor_source_vars.push(BTreeMap::new());
         self.proven_handles.push(BTreeMap::new());
         self.deferred_destroys.push(BTreeSet::new());
         self.frame_handles.push(BTreeMap::new());
@@ -634,6 +766,8 @@ impl<'a> FnCtx<'a> {
 
     fn pop_scope(&mut self) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
         self.scopes.pop();
+        self.phase_states.pop();
+        self.cursor_source_vars.pop();
         self.proven_handles.pop();
         self.frame_handles.pop();
         self.stale_frame_handles.pop();
@@ -685,6 +819,12 @@ impl<'a> FnCtx<'a> {
     }
 
     fn reset_current_scope_handle_state(&mut self, handle: &str) {
+        if let Some(top) = self.phase_states.last_mut() {
+            top.remove(handle);
+        }
+        if let Some(top) = self.cursor_source_vars.last_mut() {
+            top.remove(handle);
+        }
         if let Some(top) = self.proven_handles.last_mut() {
             top.remove(handle);
         }
@@ -703,6 +843,75 @@ impl<'a> FnCtx<'a> {
         if let Some(top) = self.var_lambda_compacts.last_mut() {
             top.remove(handle);
         }
+    }
+
+    fn set_phase_state_in_current_scope(&mut self, var: String, state: PhaseState) {
+        if let Some(top) = self.phase_states.last_mut() {
+            top.insert(var, state);
+        }
+    }
+
+    fn set_phase_state_at_decl_scope(&mut self, var: &str, state: PhaseState) {
+        let decl_idx = self
+            .scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, scope)| scope.contains_key(var).then_some(idx));
+        if let Some(idx) = decl_idx {
+            self.phase_states[idx].insert(var.to_string(), state);
+        } else {
+            self.set_phase_state_in_current_scope(var.to_string(), state);
+        }
+    }
+
+    fn phase_state_of(&self, var: &str) -> Option<PhaseState> {
+        for (scope, states) in self.scopes.iter().zip(self.phase_states.iter()).rev() {
+            if let Some(&st) = states.get(var) {
+                return Some(st);
+            }
+            if scope.contains_key(var) {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn region_is_uniquely_frozen(&self, region: &str) -> bool {
+        let mut saw_frozen = false;
+        let mut seen_vars = BTreeSet::new();
+        for (scope, states) in self.scopes.iter().zip(self.phase_states.iter()).rev() {
+            for (vname, local) in scope {
+                if !seen_vars.insert(vname.as_str()) {
+                    continue;
+                }
+                if matches!(&local.ty, Ty::Region(r) if r == region) {
+                    match states.get(vname).copied() {
+                        Some(PhaseState::Frozen) => saw_frozen = true,
+                        _ => return false,
+                    }
+                }
+            }
+        }
+        saw_frozen
+    }
+
+    fn set_cursor_source_var(&mut self, var: String, region_var: String) {
+        if let Some(top) = self.cursor_source_vars.last_mut() {
+            top.insert(var, region_var);
+        }
+    }
+
+    fn cursor_source_var_of(&self, var: &str) -> Option<&str> {
+        for (scope, srcs) in self.scopes.iter().zip(self.cursor_source_vars.iter()).rev() {
+            if let Some(src) = srcs.get(var) {
+                return Some(src.as_str());
+            }
+            if scope.contains_key(var) {
+                return None;
+            }
+        }
+        None
     }
 
     fn mark_proven_in_current_scope(&mut self, handle: String, region: String) {
@@ -1135,6 +1344,50 @@ fn collect_frame_handle_regions(
     }
 }
 
+fn extract_ident_var_name(module: &Module, mut expr: ExprId) -> Option<String> {
+    while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) = module.arena.expr(expr)
+    {
+        expr = *inner;
+    }
+    if let Expr::Ident(sym) = module.arena.expr(expr) {
+        Some(module.arena.text.resolve(*sym).to_string())
+    } else {
+        None
+    }
+}
+
+fn extract_region_method_receiver_var(module: &Module, mut expr: ExprId) -> Option<String> {
+    while let Expr::Grouped(inner) = module.arena.expr(expr) {
+        expr = *inner;
+    }
+    let Expr::Call { callee, .. } = module.arena.expr(expr) else {
+        return None;
+    };
+    let mut cu = *callee;
+    while let Expr::Grouped(inner) = module.arena.expr(cu) {
+        cu = *inner;
+    }
+    let Expr::Field { base, field } = module.arena.expr(cu) else {
+        return None;
+    };
+    if matches!(
+        module.arena.text.resolve(*field),
+        "Spawn"
+            | "TrySpawn"
+            | "SpawnDefault"
+            | "TrySpawnDefault"
+            | "AcquireOwned"
+            | "TryAcquireOwned"
+            | "Intern"
+            | "TryIntern"
+            | "Get"
+    ) {
+        extract_ident_var_name(module, *base)
+    } else {
+        None
+    }
+}
+
 fn is_region_init_expr(module: &Module, mut expr: ExprId) -> bool {
     while let Expr::Grouped(inner) = module.arena.expr(expr) {
         expr = *inner;
@@ -1304,6 +1557,8 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         impl_flips: BTreeMap::new(),
         fn_compacts: BTreeMap::new(),
         impl_compacts: BTreeMap::new(),
+        fn_phase_effects: BTreeMap::new(),
+        impl_phase_effects: BTreeMap::new(),
     };
     cx.collect_decls();
     cx.check_type_aliases();
@@ -1313,6 +1568,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
     cx.check_implements();
     cx.check_functions();
     cx.check_pipelines();
+    cx.check_migrations();
     validate_all_refinements(cx.module, &cx.type_aliases, cx.diags);
     ComptimeInfo {
         const_values: cx.const_values,
@@ -3655,7 +3911,12 @@ impl<'a> Checker<'a> {
             let mut physical_columns = Vec::new();
             let mut derived_columns = BTreeSet::new();
             let mut tmr_columns = BTreeSet::new();
+            let mut cold_columns = BTreeSet::new();
+            let mut non_span_columns = BTreeSet::new();
+            let mut has_compressed_columns = false;
             let region_is_tmr = region.attrs.iter().any(|a| a.name == "Tmr");
+            let region_is_bitpacked = region.attrs.iter().any(|a| a.name == "BitPacked");
+            let region_is_aosoa = region.attrs.iter().any(|a| a.name == "AoSoA");
             if region.is_variant {
                 let tag_ty = Ty::Enum(format!("{}Tag", region.name));
                 columns.insert("Tag".into(), tag_ty.clone());
@@ -3665,6 +3926,30 @@ impl<'a> Checker<'a> {
                     tmr_columns.insert("Tag".into());
                 }
             }
+            let mut record_col_silicon_flags =
+                |col: &dekker_front::ast::ColumnDecl, col_ty: &Ty| {
+                    if col.derived_expr.is_some() {
+                        return;
+                    }
+                    if col.attrs.iter().any(|a| a.name == "Cold") {
+                        cold_columns.insert(col.name.clone());
+                    }
+                    if col.attrs.iter().any(|a| a.name == "Compressed") {
+                        has_compressed_columns = true;
+                    }
+                    let has_non_span_attr = col.attrs.iter().any(|a| {
+                        matches!(
+                            a.name.as_str(),
+                            "BitPacked" | "PackedBits" | "Compressed" | "FuseBits"
+                        )
+                    });
+                    if has_non_span_attr
+                        || region_is_aosoa
+                        || (region_is_bitpacked && matches!(col_ty, Ty::Bool))
+                    {
+                        non_span_columns.insert(col.name.clone());
+                    }
+                };
             for member in &region.members {
                 match member {
                     dekker_front::ast::RegionMember::Column(col) => {
@@ -3674,6 +3959,7 @@ impl<'a> Checker<'a> {
                             tmr_columns.insert(col.name.clone());
                         }
                         let cty = self.resolve_type(&col.ty);
+                        record_col_silicon_flags(col, &cty);
                         if contains_fn_ty(&cty) {
                             self.err(
                                 "DK-E303",
@@ -3724,6 +4010,8 @@ impl<'a> Checker<'a> {
                                 {
                                     tmr_columns.insert(col.name.clone());
                                 }
+                                let cty = self.resolve_type(&col.ty);
+                                record_col_silicon_flags(col, &cty);
                             }
                         }
                     }
@@ -3747,6 +4035,7 @@ impl<'a> Checker<'a> {
                                 tmr_columns.insert(col.name.clone());
                             }
                             let cty = self.resolve_type(&col.ty);
+                            record_col_silicon_flags(col, &cty);
                             if contains_fn_ty(&cty) {
                                 self.err(
                                     "DK-E303",
@@ -3825,6 +4114,10 @@ impl<'a> Checker<'a> {
             let is_interned = region.attrs.iter().any(|a| a.name == "Interned");
             let is_append_delta = region.attrs.iter().any(|a| a.name == "AppendDelta");
             let is_resizable = region.attrs.iter().any(|a| a.name == "Resizable");
+            let is_phased = region.phase.is_some();
+            let is_persistent = region.attrs.iter().any(|a| a.name == "Persistent");
+            let is_shared_cap = region.attrs.iter().any(|a| a.name == "SharedCap");
+            let is_shared_mem = region.attrs.iter().any(|a| a.name == "SharedMem") || is_shared_cap;
             for se_attr in region.attrs.iter().filter(|a| a.name == "StrictEpoch") {
                 if !se_attr.args.is_empty() {
                     self.err(
@@ -3945,6 +4238,8 @@ impl<'a> Checker<'a> {
                     derived_columns,
                     cascade_parents: BTreeSet::new(),
                     tmr_columns,
+                    cold_columns,
+                    non_span_columns,
                     is_variant: region.is_variant,
                     is_monotonic,
                     is_frame,
@@ -3955,6 +4250,12 @@ impl<'a> Checker<'a> {
                     is_interned,
                     is_append_delta,
                     is_resizable,
+                    is_phased,
+                    is_persistent,
+                    is_shared_mem,
+                    is_shared_cap,
+                    is_aosoa: region_is_aosoa,
+                    has_compressed_columns,
                 },
             );
         }
@@ -4015,6 +4316,633 @@ impl<'a> Checker<'a> {
         self.compute_fn_effects(ScanEffectKind::Destroy);
         self.compute_fn_effects(ScanEffectKind::Flip);
         self.compute_fn_effects(ScanEffectKind::Compact);
+        self.compute_phase_summaries();
+    }
+
+    fn compute_phase_summaries(&mut self) {
+        type ParamSlot = Option<usize>; // None => `self`, Some(i) => param index i
+        type SummaryMap = BTreeMap<ParamSlot, PhaseTransition>;
+        type CallEdge = (DestroyFnKey, BTreeMap<ParamSlot, ParamSlot>);
+
+        let mut effects: BTreeMap<DestroyFnKey, SummaryMap> = BTreeMap::new();
+        let mut all_edges: BTreeMap<DestroyFnKey, Vec<(CallEdge, bool)>> = BTreeMap::new();
+
+        for func in &self.module.functions {
+            let key = DestroyFnKey::Free(func.name.clone());
+            let mut origins: Vec<BTreeMap<String, ParamSlot>> = vec![BTreeMap::new()];
+            let mut var_regions: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
+            for (idx, p) in func.params.iter().enumerate() {
+                if let Some(reg) = self.resolve_region_name_from_type_ref(&p.ty) {
+                    origins[0].insert(p.name.clone(), Some(idx));
+                    var_regions[0].insert(p.name.clone(), reg);
+                }
+            }
+            let mut direct = BTreeMap::new();
+            let mut edges = Vec::new();
+            if let FnBody::Block(stmts) = &func.body {
+                self.scan_stmts_phase_summary(
+                    stmts,
+                    false,
+                    &mut origins,
+                    &mut var_regions,
+                    &mut direct,
+                    &mut edges,
+                );
+            }
+            if !direct.is_empty() {
+                effects.insert(key.clone(), direct);
+            }
+            if !edges.is_empty() {
+                all_edges.insert(key, edges);
+            }
+        }
+
+        for pipe in &self.module.pipelines {
+            let key = DestroyFnKey::Free(pipe.name.clone());
+            let mut origins: Vec<BTreeMap<String, ParamSlot>> = vec![BTreeMap::new()];
+            let mut var_regions: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
+            for (idx, p) in pipe.params.iter().enumerate() {
+                if let Some(reg) = self.resolve_region_name_from_type_ref(&p.ty) {
+                    origins[0].insert(p.name.clone(), Some(idx));
+                    var_regions[0].insert(p.name.clone(), reg);
+                }
+            }
+            let mut direct = BTreeMap::new();
+            let mut edges = Vec::new();
+            self.scan_stmts_phase_summary(
+                &pipe.steps,
+                false,
+                &mut origins,
+                &mut var_regions,
+                &mut direct,
+                &mut edges,
+            );
+            if !direct.is_empty() {
+                effects.insert(key.clone(), direct);
+            }
+            if !edges.is_empty() {
+                all_edges.insert(key, edges);
+            }
+        }
+
+        for imp in &self.module.implements {
+            for method in &imp.methods {
+                let key = DestroyFnKey::Impl(imp.target_ty.clone(), method.name.clone());
+                let mut origins: Vec<BTreeMap<String, ParamSlot>> = vec![BTreeMap::new()];
+                let mut var_regions: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
+                origins[0].insert("self".to_string(), None);
+                var_regions[0].insert("self".to_string(), imp.target_ty.clone());
+                for (idx, p) in method.params.iter().enumerate() {
+                    if let Some(reg) = self.resolve_region_name_from_type_ref(&p.ty) {
+                        origins[0].insert(p.name.clone(), Some(idx));
+                        var_regions[0].insert(p.name.clone(), reg);
+                    }
+                }
+                let mut direct = BTreeMap::new();
+                let mut edges = Vec::new();
+                if let FnBody::Block(stmts) = &method.body {
+                    self.scan_stmts_phase_summary(
+                        stmts,
+                        false,
+                        &mut origins,
+                        &mut var_regions,
+                        &mut direct,
+                        &mut edges,
+                    );
+                }
+                if !direct.is_empty() {
+                    effects.insert(key.clone(), direct);
+                }
+                if !edges.is_empty() {
+                    all_edges.insert(key, edges);
+                }
+            }
+        }
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (caller, edges) in &all_edges {
+                for ((callee, arg_map), in_branch) in edges {
+                    if let Some(callee_map) = effects.get(callee).cloned() {
+                        let entry = effects.entry(caller.clone()).or_default();
+                        for (callee_slot, tr) in callee_map {
+                            if let Some(&caller_slot) = arg_map.get(&callee_slot) {
+                                let eff_tr = if *in_branch {
+                                    branch_phase_transition(tr)
+                                } else {
+                                    tr
+                                };
+                                let prev = entry.get(&caller_slot).copied();
+                                let next = match prev {
+                                    Some(p) => seq_phase_transition(p, eff_tr),
+                                    None => eff_tr,
+                                };
+                                if prev != Some(next) {
+                                    entry.insert(caller_slot, next);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (key, map) in effects {
+            if map.is_empty() {
+                continue;
+            }
+            match key {
+                DestroyFnKey::Free(name) => {
+                    let params: BTreeMap<usize, PhaseTransition> = map
+                        .into_iter()
+                        .filter_map(|(slot, tr)| slot.map(|idx| (idx, tr)))
+                        .collect();
+                    if !params.is_empty() {
+                        self.fn_phase_effects.insert(name, params);
+                    }
+                }
+                DestroyFnKey::Impl(target, method) => {
+                    let self_tr = map.get(&None).copied();
+                    let params: BTreeMap<usize, PhaseTransition> = map
+                        .into_iter()
+                        .filter_map(|(slot, tr)| slot.map(|idx| (idx, tr)))
+                        .collect();
+                    if self_tr.is_some() || !params.is_empty() {
+                        self.impl_phase_effects
+                            .insert((target, method), ImplPhaseEffect { self_tr, params });
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn scan_stmts_phase_summary(
+        &self,
+        stmts: &[StmtId],
+        in_branch: bool,
+        origins: &mut Vec<BTreeMap<String, Option<usize>>>,
+        var_regions: &mut Vec<BTreeMap<String, String>>,
+        direct: &mut BTreeMap<Option<usize>, PhaseTransition>,
+        edges: &mut Vec<((DestroyFnKey, BTreeMap<Option<usize>, Option<usize>>), bool)>,
+    ) {
+        origins.push(BTreeMap::new());
+        var_regions.push(BTreeMap::new());
+        for &sid in stmts {
+            match self.module.arena.stmt(sid) {
+                Stmt::VarDecl { name, init, ty, .. } => {
+                    self.scan_expr_phase_summary(
+                        *init,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    let vname = self.module.arena.text.resolve(*name).to_string();
+                    if let Some(src_var) = extract_ident_var_name(self.module, *init) {
+                        if let Some(slot) = Self::lookup_param_origin(origins, &src_var) {
+                            origins.last_mut().unwrap().insert(vname.clone(), slot);
+                        }
+                        if let Some(reg) = Self::lookup_var_region(var_regions, &src_var) {
+                            var_regions.last_mut().unwrap().insert(vname, reg);
+                        }
+                    } else if let Some(t) = ty {
+                        if let Some(reg) = self.resolve_region_name_from_type_ref(t) {
+                            var_regions.last_mut().unwrap().insert(vname, reg);
+                        }
+                    } else if let Some(reg) = self.resolve_expr_region(*init, var_regions) {
+                        var_regions.last_mut().unwrap().insert(vname, reg);
+                    }
+                }
+                Stmt::Assign { target, value, .. } => {
+                    self.scan_expr_phase_summary(
+                        *target,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    self.scan_expr_phase_summary(
+                        *value,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                }
+                Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                    self.scan_expr_phase_summary(
+                        *e,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    self.scan_expr_phase_summary(
+                        *cond,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    self.scan_stmts_phase_summary(
+                        then_body,
+                        true,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    self.scan_stmts_phase_summary(
+                        else_body,
+                        true,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                }
+                Stmt::With {
+                    init,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    self.scan_expr_phase_summary(
+                        *init,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    self.scan_stmts_phase_summary(body, true, origins, var_regions, direct, edges);
+                    self.scan_stmts_phase_summary(
+                        else_body,
+                        true,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                }
+                Stmt::Switch { scrutinee, arms } => {
+                    self.scan_expr_phase_summary(
+                        *scrutinee,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    for arm in arms {
+                        if let SwitchPattern::Expr(pe) = arm.pattern {
+                            self.scan_expr_phase_summary(
+                                pe,
+                                true,
+                                origins,
+                                var_regions,
+                                direct,
+                                edges,
+                            );
+                        }
+                        self.scan_stmts_phase_summary(
+                            &arm.body,
+                            true,
+                            origins,
+                            var_regions,
+                            direct,
+                            edges,
+                        );
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    self.scan_expr_phase_summary(*cond, true, origins, var_regions, direct, edges);
+                    self.scan_stmts_phase_summary(body, true, origins, var_regions, direct, edges);
+                }
+                Stmt::For {
+                    init,
+                    cond,
+                    step,
+                    body,
+                } => {
+                    if let Some(i) = init {
+                        self.scan_stmts_phase_summary(
+                            &[*i],
+                            in_branch,
+                            origins,
+                            var_regions,
+                            direct,
+                            edges,
+                        );
+                    }
+                    if let Some(c) = cond {
+                        self.scan_expr_phase_summary(*c, true, origins, var_regions, direct, edges);
+                    }
+                    if let Some(s) = step {
+                        self.scan_stmts_phase_summary(
+                            &[*s],
+                            true,
+                            origins,
+                            var_regions,
+                            direct,
+                            edges,
+                        );
+                    }
+                    self.scan_stmts_phase_summary(body, true, origins, var_regions, direct, edges);
+                }
+                Stmt::ForRange {
+                    start, end, body, ..
+                } => {
+                    self.scan_expr_phase_summary(
+                        *start,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    self.scan_expr_phase_summary(
+                        *end,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    self.scan_stmts_phase_summary(body, true, origins, var_regions, direct, edges);
+                }
+                Stmt::Foreach {
+                    region_expr, body, ..
+                } => {
+                    self.scan_expr_phase_summary(
+                        *region_expr,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    self.scan_stmts_phase_summary(body, true, origins, var_regions, direct, edges);
+                }
+                Stmt::Defer { body } | Stmt::Parallel(body) => {
+                    self.scan_stmts_phase_summary(
+                        body,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                }
+                Stmt::Snapshot { region_expr, body } => {
+                    self.scan_expr_phase_summary(
+                        *region_expr,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                    self.scan_stmts_phase_summary(
+                        body,
+                        in_branch,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                }
+                Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            }
+        }
+        origins.pop();
+        var_regions.pop();
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn scan_expr_phase_summary(
+        &self,
+        eid: ExprId,
+        in_branch: bool,
+        origins: &[BTreeMap<String, Option<usize>>],
+        var_regions: &[BTreeMap<String, String>],
+        direct: &mut BTreeMap<Option<usize>, PhaseTransition>,
+        edges: &mut Vec<((DestroyFnKey, BTreeMap<Option<usize>, Option<usize>>), bool)>,
+    ) {
+        match self.module.arena.expr(eid) {
+            Expr::Call { callee, args } => {
+                let mut cu = *callee;
+                while let Expr::Grouped(inner) = self.module.arena.expr(cu) {
+                    cu = *inner;
+                }
+                match self.module.arena.expr(cu) {
+                    Expr::Field { base, field } => {
+                        let method = self.module.arena.text.resolve(*field);
+                        if matches!(method, "Freeze" | "AdvancePhase" | "Reclaim") {
+                            if let Some(vname) = extract_ident_var_name(self.module, *base) {
+                                if let Some(slot) = Self::lookup_param_origin(origins, &vname) {
+                                    let raw_tr = match method {
+                                        "Freeze" => PhaseTransition::Freeze,
+                                        "AdvancePhase" => PhaseTransition::Advance,
+                                        _ => PhaseTransition::Reclaim,
+                                    };
+                                    let tr = if in_branch {
+                                        branch_phase_transition(raw_tr)
+                                    } else {
+                                        raw_tr
+                                    };
+                                    direct
+                                        .entry(slot)
+                                        .and_modify(|prev| *prev = seq_phase_transition(*prev, tr))
+                                        .or_insert(tr);
+                                }
+                            }
+                        } else if let Some(target_reg) =
+                            self.resolve_expr_region(*base, var_regions)
+                        {
+                            let mut arg_map = BTreeMap::new();
+                            if let Some(vname) = extract_ident_var_name(self.module, *base) {
+                                if let Some(slot) = Self::lookup_param_origin(origins, &vname) {
+                                    arg_map.insert(None, slot);
+                                }
+                            }
+                            for (idx, &arg) in args.iter().enumerate() {
+                                if let Some(vname) = extract_ident_var_name(self.module, arg) {
+                                    if let Some(slot) = Self::lookup_param_origin(origins, &vname) {
+                                        arg_map.insert(Some(idx), slot);
+                                    }
+                                }
+                            }
+                            if !arg_map.is_empty() {
+                                edges.push((
+                                    (DestroyFnKey::Impl(target_reg, method.to_string()), arg_map),
+                                    in_branch,
+                                ));
+                            }
+                        }
+                    }
+                    Expr::Ident(sym) => {
+                        let fname = self.module.arena.text.resolve(*sym);
+                        if self.functions.contains_key(fname) || self.pipelines.contains_key(fname)
+                        {
+                            let mut arg_map = BTreeMap::new();
+                            for (idx, &arg) in args.iter().enumerate() {
+                                if let Some(vname) = extract_ident_var_name(self.module, arg) {
+                                    if let Some(slot) = Self::lookup_param_origin(origins, &vname) {
+                                        arg_map.insert(Some(idx), slot);
+                                    }
+                                }
+                            }
+                            if !arg_map.is_empty() {
+                                edges.push((
+                                    (DestroyFnKey::Free(fname.to_string()), arg_map),
+                                    in_branch,
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.scan_expr_phase_summary(
+                    *callee,
+                    in_branch,
+                    origins,
+                    var_regions,
+                    direct,
+                    edges,
+                );
+                for &a in args {
+                    self.scan_expr_phase_summary(a, in_branch, origins, var_regions, direct, edges);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::Grouped(base)
+            | Expr::Ref(base)
+            | Expr::Move(base)
+            | Expr::Unary { rhs: base, .. }
+            | Expr::Try(base)
+            | Expr::OkVal(Some(base))
+            | Expr::ErrVal(base)
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            }
+            | Expr::NumericConversion { receiver: base, .. } => {
+                self.scan_expr_phase_summary(*base, in_branch, origins, var_regions, direct, edges);
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::BitIndex {
+                base: lhs,
+                bit: rhs,
+            } => {
+                self.scan_expr_phase_summary(*lhs, in_branch, origins, var_regions, direct, edges);
+                self.scan_expr_phase_summary(*rhs, in_branch, origins, var_regions, direct, edges);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.scan_expr_phase_summary(*base, in_branch, origins, var_regions, direct, edges);
+                self.scan_expr_phase_summary(*hi, in_branch, origins, var_regions, direct, edges);
+                self.scan_expr_phase_summary(*lo, in_branch, origins, var_regions, direct, edges);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, v) in fields {
+                    self.scan_expr_phase_summary(v, in_branch, origins, var_regions, direct, edges);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.scan_expr_phase_summary(
+                    *scrutinee,
+                    in_branch,
+                    origins,
+                    var_regions,
+                    direct,
+                    edges,
+                );
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = arm.pattern {
+                        self.scan_expr_phase_summary(pe, true, origins, var_regions, direct, edges);
+                    }
+                    self.scan_expr_phase_summary(
+                        arm.value,
+                        true,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(e) = p {
+                        self.scan_expr_phase_summary(
+                            *e,
+                            in_branch,
+                            origins,
+                            var_regions,
+                            direct,
+                            edges,
+                        );
+                    }
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.scan_expr_phase_summary(
+                    *source,
+                    in_branch,
+                    origins,
+                    var_regions,
+                    direct,
+                    edges,
+                );
+                for st in stages {
+                    self.scan_expr_phase_summary(
+                        st.lambda_body,
+                        true,
+                        origins,
+                        var_regions,
+                        direct,
+                        edges,
+                    );
+                }
+            }
+            Expr::Lambda { .. }
+            | Expr::IntLit(_)
+            | Expr::FloatLit(_)
+            | Expr::StrLit(_)
+            | Expr::CharLit(_, _)
+            | Expr::BoolLit(_)
+            | Expr::NoneLit
+            | Expr::Ident(_)
+            | Expr::GenericInst { .. }
+            | Expr::OutVar(_)
+            | Expr::OkVal(None) => {}
+        }
+    }
+
+    fn lookup_param_origin(
+        origins: &[BTreeMap<String, Option<usize>>],
+        name: &str,
+    ) -> Option<Option<usize>> {
+        for scope in origins.iter().rev() {
+            if let Some(&slot) = scope.get(name) {
+                return Some(slot);
+            }
+        }
+        None
     }
 
     fn compute_fn_effects(&mut self, kind: ScanEffectKind) {
@@ -5478,10 +6406,114 @@ impl<'a> Checker<'a> {
         let pipes = self.module.pipelines.clone();
         for pipe in &pipes {
             let mut ctx = FnCtx::new(Ty::Void, false, BTreeMap::new());
+            ctx.enclosing_caps = crate::extract_capabilities(&pipe.attrs);
             for p in &pipe.params {
                 self.bind_param(&mut ctx, p);
             }
             self.check_stmts(&mut ctx, &pipe.steps);
+        }
+    }
+
+    fn check_migrations(&mut self) {
+        let migrations = self.module.migrations.clone();
+        for mig in &migrations {
+            let from_cols = self
+                .regions
+                .get(&mig.from_region)
+                .map(|r| r.physical_columns.clone())
+                .unwrap_or_default();
+            let to_cols = self
+                .regions
+                .get(&mig.to_region)
+                .map(|r| r.columns.clone())
+                .unwrap_or_default();
+            for clause in &mig.clauses {
+                match clause {
+                    dekker_front::ast::MigrateClause::Add { col, expr, span } => {
+                        let mut ctx = FnCtx::new(Ty::Void, false, BTreeMap::new());
+                        for (cname, cty) in &from_cols {
+                            ctx.scopes[0].insert(
+                                cname.clone(),
+                                Local {
+                                    ty: cty.clone(),
+                                    mode: ParamMode::In,
+                                    mutable_region: false,
+                                    is_constant: true,
+                                    const_value: None,
+                                },
+                            );
+                        }
+                        let expected = to_cols.get(col);
+                        let found = self.check_expr_expected(&mut ctx, *expr, expected);
+                        if let Some(exp) = expected {
+                            if !self.compatible_expr_in_ctx(&ctx, exp, &found, *expr) {
+                                self.err_fix(
+                                    "DK-E323",
+                                    format!(
+                                        "`add {col}` expression in `migrate region {} -> {}` has type `{}`, expected `{}`",
+                                        mig.from_region,
+                                        mig.to_region,
+                                        found.display(),
+                                        exp.display()
+                                    ),
+                                    *span,
+                                    format!(
+                                        "make the `add {col}` expression produce `{}`",
+                                        exp.display()
+                                    ),
+                                    format!("add {col} = {};", default_literal(exp)),
+                                );
+                            }
+                        }
+                    }
+                    dekker_front::ast::MigrateClause::Transform {
+                        from,
+                        to,
+                        expr,
+                        span,
+                    } => {
+                        let mut ctx = FnCtx::new(Ty::Void, false, BTreeMap::new());
+                        for (cname, cty) in &from_cols {
+                            ctx.scopes[0].insert(
+                                cname.clone(),
+                                Local {
+                                    ty: cty.clone(),
+                                    mode: ParamMode::In,
+                                    mutable_region: false,
+                                    is_constant: true,
+                                    const_value: None,
+                                },
+                            );
+                        }
+                        let expected = to_cols.get(to);
+                        let found = self.check_expr_expected(&mut ctx, *expr, expected);
+                        if let Some(exp) = expected {
+                            if !self.compatible_expr_in_ctx(&ctx, exp, &found, *expr) {
+                                self.err_fix(
+                                    "DK-E323",
+                                    format!(
+                                        "`transform {from} -> {to}` expression in `migrate region {} -> {}` has type `{}`, expected `{}`",
+                                        mig.from_region,
+                                        mig.to_region,
+                                        found.display(),
+                                        exp.display()
+                                    ),
+                                    *span,
+                                    format!(
+                                        "make the `transform {from} -> {to}` expression produce `{}`",
+                                        exp.display()
+                                    ),
+                                    format!(
+                                        "transform {from} -> {to} = {};",
+                                        default_literal(exp)
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -5507,6 +6539,7 @@ impl<'a> Checker<'a> {
                 .map(|p| (p.param.clone(), p.target.clone()))
                 .collect(),
         );
+        ctx.enclosing_caps = crate::extract_capabilities(&func.attrs);
         if let Some(target) = implement_self {
             let self_ty = if self.structs.contains_key(&target) {
                 Ty::Struct(target)
@@ -5522,6 +6555,11 @@ impl<'a> Checker<'a> {
             let self_compact_regs = self.compact_handle_regions_of_ty(&self_ty);
             if !self_compact_regs.is_empty() {
                 ctx.compact_handles[0].insert("self".into(), self_compact_regs);
+            }
+            if let Ty::Region(ref rname) = self_ty {
+                if self.regions.get(rname).is_some_and(|info| info.is_phased) {
+                    ctx.phase_states[0].insert("self".into(), PhaseState::Active);
+                }
             }
             ctx.scopes[0].insert(
                 "self".into(),
@@ -5580,6 +6618,11 @@ impl<'a> Checker<'a> {
             let cregs = self.compact_handle_regions_of_ty(&ty);
             if !cregs.is_empty() {
                 ctx.compact_handles[0].insert(p.name.clone(), cregs);
+            }
+        }
+        if let Ty::Region(ref rname) = ty {
+            if self.regions.get(rname).is_some_and(|info| info.is_phased) {
+                ctx.phase_states[0].insert(p.name.clone(), PhaseState::Active);
             }
         }
         ctx.scopes[0].insert(
@@ -5762,6 +6805,11 @@ impl<'a> Checker<'a> {
                     },
                     _ => None,
                 };
+                let bind_region_name = match &bind_ty {
+                    Ty::Region(rname) => Some(rname.clone()),
+                    _ => None,
+                };
+                let spawn_source_var = extract_region_method_receiver_var(self.module, init);
                 ctx.scopes.last_mut().unwrap().insert(
                     vname.clone(),
                     Local {
@@ -5773,6 +6821,17 @@ impl<'a> Checker<'a> {
                     },
                 );
                 ctx.reset_current_scope_handle_state(&vname);
+                if let Some(rname) = bind_region_name {
+                    if self.regions.get(&rname).is_some_and(|info| info.is_phased) {
+                        let inherited_phase = extract_ident_var_name(self.module, init)
+                            .and_then(|src_var| ctx.phase_state_of(&src_var))
+                            .unwrap_or(PhaseState::Active);
+                        ctx.set_phase_state_in_current_scope(vname.clone(), inherited_phase);
+                    }
+                }
+                if let Some(src_var) = spawn_source_var {
+                    ctx.set_cursor_source_var(vname.clone(), src_var);
+                }
                 if let Some(reg) = proven_region {
                     ctx.mark_proven_in_current_scope(vname.clone(), reg);
                 }
@@ -6087,6 +7146,14 @@ impl<'a> Checker<'a> {
                     let assigned_lambda_compacts = self.arg_lambda_compacts(ctx, value);
                     if !assigned_lambda_compacts.is_empty() {
                         ctx.set_lambda_compacts_at_decl_scope(&tname, assigned_lambda_compacts);
+                    }
+                    if let Ty::Region(ref rname) = lty {
+                        if self.regions.get(rname).is_some_and(|info| info.is_phased) {
+                            let inherited_phase = extract_ident_var_name(self.module, value)
+                                .and_then(|src_var| ctx.phase_state_of(&src_var))
+                                .unwrap_or(PhaseState::Active);
+                            ctx.set_phase_state_at_decl_scope(&tname, inherited_phase);
+                        }
                     }
                 }
                 if !matches!(op, AssignOp::Assign) {
@@ -6425,6 +7492,9 @@ impl<'a> Checker<'a> {
                         &survived_else,
                     );
                     if let Some((out_var, region)) = hoisted_try_get_cursor {
+                        if let Some((region_var, _, _)) = extract_try_get(self.module, cond) {
+                            ctx.set_cursor_source_var(out_var.clone(), region_var);
+                        }
                         let regs = BTreeSet::from([region.clone()]);
                         if self.is_frame_region(&region) {
                             if cond_flips.contains(&region) {
@@ -6537,6 +7607,11 @@ impl<'a> Checker<'a> {
                         const_value: None,
                     },
                 );
+                if let Some((recv_expr, _)) = &region_get {
+                    if let Some(rvar) = extract_ident_var_name(self.module, *recv_expr) {
+                        ctx.set_cursor_source_var(vname.clone(), rvar);
+                    }
+                }
                 if !with_frame_regs.is_empty() {
                     let arg_stale = with_proven_handle
                         .as_ref()
@@ -6617,6 +7692,7 @@ impl<'a> Checker<'a> {
                 let mut branch_stales: Vec<Vec<FrameScopeMap>> = Vec::new();
                 let mut branch_compacts: Vec<Vec<FrameScopeMap>> = Vec::new();
                 let mut branch_compact_stales: Vec<Vec<FrameScopeMap>> = Vec::new();
+                let mut branch_phases: Vec<Vec<BTreeMap<String, PhaseState>>> = Vec::new();
                 for arm in arms {
                     before_switch.restore(ctx);
                     ctx.push_scope();
@@ -6639,6 +7715,7 @@ impl<'a> Checker<'a> {
                         branch_stales.push(ctx.stale_frame_handles.clone());
                         branch_compacts.push(ctx.compact_handles.clone());
                         branch_compact_stales.push(ctx.stale_compact_handles.clone());
+                        branch_phases.push(ctx.phase_states.clone());
                     }
                 }
                 if !guaranteed_exhaustive {
@@ -6647,6 +7724,7 @@ impl<'a> Checker<'a> {
                     branch_stales.push(before_switch.stale.clone());
                     branch_compacts.push(before_switch.compact.clone());
                     branch_compact_stales.push(before_switch.compact_stale.clone());
+                    branch_phases.push(before_switch.phase.clone());
                 }
                 if let Some(joined) = intersect_proven_many(&branch_states) {
                     ctx.proven_handles = joined;
@@ -6673,6 +7751,11 @@ impl<'a> Checker<'a> {
                 } else {
                     ctx.stale_compact_handles = before_switch.compact_stale;
                 }
+                if let Some(joined_phase) = join_phase_many(&branch_phases) {
+                    ctx.phase_states = joined_phase;
+                } else {
+                    ctx.phase_states = before_switch.phase;
+                }
             }
             Stmt::While { cond, body } => {
                 let mut before_loop = FlowSnapshot::capture(ctx);
@@ -6682,11 +7765,13 @@ impl<'a> Checker<'a> {
                     break_proven: None,
                     break_stale: None,
                     break_compact_stale: None,
+                    break_phase: None,
                     continue_proven: None,
                     continue_frame: None,
                     continue_stale: None,
                     continue_compact: None,
                     continue_compact_stale: None,
+                    continue_phase: None,
                 });
                 self.pre_invalidate_loop(ctx, Some(cond), None, &body);
                 ctx.push_scope();
@@ -6726,6 +7811,9 @@ impl<'a> Checker<'a> {
                         after_body.compact_stale =
                             union_frame_scopes(&after_body.compact_stale, ccs);
                     }
+                    if let Some(ref cp) = le.continue_phase {
+                        after_body.phase = join_phase_scopes(&after_body.phase, cp);
+                    }
                 }
                 self.apply_cond_exit_effects(ctx, cond, &mut after_body);
                 ctx.proven_handles =
@@ -6735,6 +7823,7 @@ impl<'a> Checker<'a> {
                 ctx.compact_handles = union_frame_scopes(&before_loop.compact, &after_body.compact);
                 ctx.stale_compact_handles =
                     union_frame_scopes(&before_loop.compact_stale, &after_body.compact_stale);
+                ctx.phase_states = join_phase_scopes(&before_loop.phase, &after_body.phase);
                 if let Some(le) = loop_exit {
                     if let Some(bp) = le.break_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &bp);
@@ -6746,6 +7835,9 @@ impl<'a> Checker<'a> {
                     if let Some(bcst) = le.break_compact_stale {
                         ctx.stale_compact_handles =
                             union_frame_scopes(&ctx.stale_compact_handles, &bcst);
+                    }
+                    if let Some(bph) = le.break_phase {
+                        ctx.phase_states = join_phase_scopes(&ctx.phase_states, &bph);
                     }
                 }
             }
@@ -6769,11 +7861,13 @@ impl<'a> Checker<'a> {
                     break_proven: None,
                     break_stale: None,
                     break_compact_stale: None,
+                    break_phase: None,
                     continue_proven: None,
                     continue_frame: None,
                     continue_stale: None,
                     continue_compact: None,
                     continue_compact_stale: None,
+                    continue_phase: None,
                 });
                 self.pre_invalidate_loop(ctx, cond, step, &body);
                 if let Some(c) = cond {
@@ -6797,6 +7891,9 @@ impl<'a> Checker<'a> {
                         ctx.stale_compact_handles =
                             union_frame_scopes(&ctx.stale_compact_handles, ccs);
                     }
+                    if let Some(ref cph) = le.continue_phase {
+                        ctx.phase_states = join_phase_scopes(&ctx.phase_states, cph);
+                    }
                 }
                 if let Some(s) = step {
                     self.check_stmt(ctx, s);
@@ -6813,6 +7910,7 @@ impl<'a> Checker<'a> {
                 ctx.compact_handles = union_frame_scopes(&before_loop.compact, &after_body.compact);
                 ctx.stale_compact_handles =
                     union_frame_scopes(&before_loop.compact_stale, &after_body.compact_stale);
+                ctx.phase_states = join_phase_scopes(&before_loop.phase, &after_body.phase);
                 if let Some(le) = loop_exit {
                     if let Some(bp) = le.break_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &bp);
@@ -6824,6 +7922,9 @@ impl<'a> Checker<'a> {
                     if let Some(bcst) = le.break_compact_stale {
                         ctx.stale_compact_handles =
                             union_frame_scopes(&ctx.stale_compact_handles, &bcst);
+                    }
+                    if let Some(bph) = le.break_phase {
+                        ctx.phase_states = join_phase_scopes(&ctx.phase_states, &bph);
                     }
                 }
                 ctx.pop_scope();
@@ -6844,11 +7945,13 @@ impl<'a> Checker<'a> {
                     break_proven: None,
                     break_stale: None,
                     break_compact_stale: None,
+                    break_phase: None,
                     continue_proven: None,
                     continue_frame: None,
                     continue_stale: None,
                     continue_compact: None,
                     continue_compact_stale: None,
+                    continue_phase: None,
                 });
                 self.pre_invalidate_loop(ctx, None, None, &body);
                 ctx.loop_depth += 1;
@@ -6877,6 +7980,7 @@ impl<'a> Checker<'a> {
                     union_frame_scopes(&before_loop.compact, &ctx.compact_handles);
                 ctx.stale_compact_handles =
                     union_frame_scopes(&before_loop.compact_stale, &ctx.stale_compact_handles);
+                ctx.phase_states = join_phase_scopes(&before_loop.phase, &ctx.phase_states);
                 if let Some(le) = loop_exit {
                     if let Some(cp) = le.continue_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &cp);
@@ -6894,6 +7998,9 @@ impl<'a> Checker<'a> {
                         ctx.stale_compact_handles =
                             union_frame_scopes(&ctx.stale_compact_handles, &ccs);
                     }
+                    if let Some(cph) = le.continue_phase {
+                        ctx.phase_states = join_phase_scopes(&ctx.phase_states, &cph);
+                    }
                     if let Some(bp) = le.break_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &bp);
                     }
@@ -6904,6 +8011,9 @@ impl<'a> Checker<'a> {
                     if let Some(bcst) = le.break_compact_stale {
                         ctx.stale_compact_handles =
                             union_frame_scopes(&ctx.stale_compact_handles, &bcst);
+                    }
+                    if let Some(bph) = le.break_phase {
+                        ctx.phase_states = join_phase_scopes(&ctx.phase_states, &bph);
                     }
                 }
             }
@@ -6971,6 +8081,7 @@ impl<'a> Checker<'a> {
                     let mut jump_stale = ctx.stale_frame_handles.clone();
                     let mut jump_compact = ctx.compact_handles.clone();
                     let mut jump_compact_stale = ctx.stale_compact_handles.clone();
+                    let mut jump_phase = ctx.phase_states.clone();
                     for idx in depth..ctx.scopes.len() {
                         for reg in &ctx.deferred_destroys[idx] {
                             for scope in &mut jump_proven {
@@ -7021,6 +8132,7 @@ impl<'a> Checker<'a> {
                     jump_stale.truncate(depth);
                     jump_compact.truncate(depth);
                     jump_compact_stale.truncate(depth);
+                    jump_phase.truncate(depth);
                     if is_break {
                         loop_state.break_proven = Some(match loop_state.break_proven.take() {
                             Some(prev) => intersect_proven_scopes(&prev, &jump_proven),
@@ -7035,6 +8147,10 @@ impl<'a> Checker<'a> {
                                 Some(prev) => union_frame_scopes(&prev, &jump_compact_stale),
                                 None => jump_compact_stale,
                             });
+                        loop_state.break_phase = Some(match loop_state.break_phase.take() {
+                            Some(prev) => join_phase_scopes(&prev, &jump_phase),
+                            None => jump_phase,
+                        });
                     } else {
                         loop_state.continue_proven =
                             Some(match loop_state.continue_proven.take() {
@@ -7059,6 +8175,10 @@ impl<'a> Checker<'a> {
                                 Some(prev) => union_frame_scopes(&prev, &jump_compact_stale),
                                 None => jump_compact_stale,
                             });
+                        loop_state.continue_phase = Some(match loop_state.continue_phase.take() {
+                            Some(prev) => join_phase_scopes(&prev, &jump_phase),
+                            None => jump_phase,
+                        });
                     }
                 }
             }
@@ -7100,11 +8220,13 @@ impl<'a> Checker<'a> {
                     break_proven: None,
                     break_stale: None,
                     break_compact_stale: None,
+                    break_phase: None,
                     continue_proven: None,
                     continue_frame: None,
                     continue_stale: None,
                     continue_compact: None,
                     continue_compact_stale: None,
+                    continue_phase: None,
                 });
                 self.pre_invalidate_loop(ctx, None, None, &body);
                 ctx.loop_depth += 1;
@@ -7133,6 +8255,11 @@ impl<'a> Checker<'a> {
                         const_value: None,
                     },
                 );
+                if !is_id_iter {
+                    if let Some(rvar) = extract_ident_var_name(self.module, region_expr) {
+                        ctx.set_cursor_source_var(vname.clone(), rvar);
+                    }
+                }
                 if self.is_frame_region(&region) {
                     let regs = BTreeSet::from([region.clone()]);
                     if body_flips.contains(&region) {
@@ -7165,6 +8292,7 @@ impl<'a> Checker<'a> {
                     union_frame_scopes(&before_loop.compact, &ctx.compact_handles);
                 ctx.stale_compact_handles =
                     union_frame_scopes(&before_loop.compact_stale, &ctx.stale_compact_handles);
+                ctx.phase_states = join_phase_scopes(&before_loop.phase, &ctx.phase_states);
                 if let Some(le) = loop_exit {
                     if let Some(cp) = le.continue_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &cp);
@@ -7182,6 +8310,9 @@ impl<'a> Checker<'a> {
                         ctx.stale_compact_handles =
                             union_frame_scopes(&ctx.stale_compact_handles, &ccs);
                     }
+                    if let Some(cph) = le.continue_phase {
+                        ctx.phase_states = join_phase_scopes(&ctx.phase_states, &cph);
+                    }
                     if let Some(bp) = le.break_proven {
                         ctx.proven_handles = intersect_proven_scopes(&ctx.proven_handles, &bp);
                     }
@@ -7192,6 +8323,9 @@ impl<'a> Checker<'a> {
                     if let Some(bcst) = le.break_compact_stale {
                         ctx.stale_compact_handles =
                             union_frame_scopes(&ctx.stale_compact_handles, &bcst);
+                    }
+                    if let Some(bph) = le.break_phase {
+                        ctx.phase_states = join_phase_scopes(&ctx.phase_states, &bph);
                     }
                 }
             }
@@ -7521,6 +8655,7 @@ impl<'a> Checker<'a> {
             ctx.compact_handles = union_frame_scopes(&after_then.compact, &after_else.compact);
             ctx.stale_compact_handles =
                 union_frame_scopes(&after_then.compact_stale, &after_else.compact_stale);
+            ctx.phase_states = join_phase_scopes(&after_then.phase, &after_else.phase);
         }
     }
 
@@ -7711,6 +8846,309 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+        // Pre-apply M6 phase transitions from loop back-edges before checking the loop body.
+        let mut loop_phase_trs: BTreeMap<String, PhaseTransition> = BTreeMap::new();
+        let mut loop_shadowed = BTreeSet::new();
+        if let Some(c) = cond {
+            self.collect_expr_phase_transitions(ctx, c, &loop_shadowed, &mut loop_phase_trs);
+        }
+        if let Some(s) = step {
+            self.collect_stmts_phase_transitions(
+                ctx,
+                &[s],
+                &mut loop_shadowed,
+                &mut loop_phase_trs,
+            );
+        }
+        self.collect_stmts_phase_transitions(ctx, body, &mut loop_shadowed, &mut loop_phase_trs);
+        for (vname, tr) in loop_phase_trs {
+            if let Some(cur) = ctx.phase_state_of(&vname) {
+                let next = loop_backedge_phase_state(cur, tr);
+                ctx.set_phase_state_at_decl_scope(&vname, next);
+                if next == PhaseState::Reclaimed {
+                    if let Some(local) = self.lookup(ctx, &vname) {
+                        if let Ty::Region(rname) = local.ty {
+                            ctx.invalidate_region(&rname);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn collect_stmts_phase_transitions(
+        &self,
+        ctx: &FnCtx<'_>,
+        stmts: &[StmtId],
+        shadowed: &mut BTreeSet<String>,
+        out: &mut BTreeMap<String, PhaseTransition>,
+    ) {
+        let mut inner = shadowed.clone();
+        for &sid in stmts {
+            match self.module.arena.stmt(sid) {
+                Stmt::VarDecl { name, init, .. } => {
+                    self.collect_expr_phase_transitions(ctx, *init, &inner, out);
+                    inner.insert(self.module.arena.text.resolve(*name).to_string());
+                }
+                Stmt::Assign { target, value, .. } => {
+                    self.collect_expr_phase_transitions(ctx, *target, &inner, out);
+                    self.collect_expr_phase_transitions(ctx, *value, &inner, out);
+                }
+                Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                    self.collect_expr_phase_transitions(ctx, *e, &inner, out);
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    self.collect_expr_phase_transitions(ctx, *cond, &inner, out);
+                    let mut st = inner.clone();
+                    self.collect_stmts_phase_transitions(ctx, then_body, &mut st, out);
+                    let mut se = inner.clone();
+                    self.collect_stmts_phase_transitions(ctx, else_body, &mut se, out);
+                }
+                Stmt::With {
+                    var,
+                    init,
+                    body,
+                    else_body,
+                } => {
+                    self.collect_expr_phase_transitions(ctx, *init, &inner, out);
+                    let mut sb = inner.clone();
+                    sb.insert(self.module.arena.text.resolve(*var).to_string());
+                    self.collect_stmts_phase_transitions(ctx, body, &mut sb, out);
+                    let mut se = inner.clone();
+                    self.collect_stmts_phase_transitions(ctx, else_body, &mut se, out);
+                }
+                Stmt::Switch { scrutinee, arms } => {
+                    self.collect_expr_phase_transitions(ctx, *scrutinee, &inner, out);
+                    for arm in arms {
+                        if let SwitchPattern::Expr(pe) = arm.pattern {
+                            self.collect_expr_phase_transitions(ctx, pe, &inner, out);
+                        }
+                        let mut sa = inner.clone();
+                        if let Some(sym) = arm.pattern.binding() {
+                            sa.insert(self.module.arena.text.resolve(sym).to_string());
+                        }
+                        self.collect_stmts_phase_transitions(ctx, &arm.body, &mut sa, out);
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    self.collect_expr_phase_transitions(ctx, *cond, &inner, out);
+                    let mut sb = inner.clone();
+                    self.collect_stmts_phase_transitions(ctx, body, &mut sb, out);
+                }
+                Stmt::For {
+                    init,
+                    cond,
+                    step,
+                    body,
+                } => {
+                    let mut sl = inner.clone();
+                    if let Some(i) = init {
+                        self.collect_stmts_phase_transitions(ctx, &[*i], &mut sl, out);
+                    }
+                    if let Some(c) = cond {
+                        self.collect_expr_phase_transitions(ctx, *c, &sl, out);
+                    }
+                    if let Some(s) = step {
+                        self.collect_stmts_phase_transitions(ctx, &[*s], &mut sl, out);
+                    }
+                    self.collect_stmts_phase_transitions(ctx, body, &mut sl, out);
+                }
+                Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                } => {
+                    self.collect_expr_phase_transitions(ctx, *start, &inner, out);
+                    self.collect_expr_phase_transitions(ctx, *end, &inner, out);
+                    let mut sl = inner.clone();
+                    sl.insert(self.module.arena.text.resolve(*var).to_string());
+                    self.collect_stmts_phase_transitions(ctx, body, &mut sl, out);
+                }
+                Stmt::Foreach {
+                    var,
+                    region_expr,
+                    body,
+                    ..
+                } => {
+                    self.collect_expr_phase_transitions(ctx, *region_expr, &inner, out);
+                    let mut sl = inner.clone();
+                    sl.insert(self.module.arena.text.resolve(*var).to_string());
+                    self.collect_stmts_phase_transitions(ctx, body, &mut sl, out);
+                }
+                Stmt::Defer { body } | Stmt::Parallel(body) => {
+                    let mut sb = inner.clone();
+                    self.collect_stmts_phase_transitions(ctx, body, &mut sb, out);
+                }
+                Stmt::Snapshot { region_expr, body } => {
+                    self.collect_expr_phase_transitions(ctx, *region_expr, &inner, out);
+                    let mut sb = inner.clone();
+                    self.collect_stmts_phase_transitions(ctx, body, &mut sb, out);
+                }
+                Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            }
+        }
+    }
+
+    fn collect_expr_phase_transitions(
+        &self,
+        ctx: &FnCtx<'_>,
+        eid: ExprId,
+        shadowed: &BTreeSet<String>,
+        out: &mut BTreeMap<String, PhaseTransition>,
+    ) {
+        let record =
+            |out: &mut BTreeMap<String, PhaseTransition>, vname: String, tr: PhaseTransition| {
+                out.entry(vname)
+                    .and_modify(|prev| *prev = seq_phase_transition(*prev, tr))
+                    .or_insert(tr);
+            };
+        match self.module.arena.expr(eid) {
+            Expr::Call { callee, args } => {
+                let mut cu = *callee;
+                while let Expr::Grouped(inner) = self.module.arena.expr(cu) {
+                    cu = *inner;
+                }
+                match self.module.arena.expr(cu) {
+                    Expr::Field { base, field } => {
+                        let method = self.module.arena.text.resolve(*field);
+                        if matches!(method, "Freeze" | "AdvancePhase" | "Reclaim") {
+                            if let Some(vname) = extract_ident_var_name(self.module, *base) {
+                                if !shadowed.contains(&vname) {
+                                    let tr = match method {
+                                        "Freeze" => PhaseTransition::Freeze,
+                                        "AdvancePhase" => PhaseTransition::Advance,
+                                        _ => PhaseTransition::Reclaim,
+                                    };
+                                    record(out, vname, tr);
+                                }
+                            }
+                        } else if let Some(vname) = extract_ident_var_name(self.module, *base) {
+                            if !shadowed.contains(&vname) {
+                                if let Some(local) = self.lookup(ctx, &vname) {
+                                    if let Ty::Region(rname) = local.ty {
+                                        if let Some(impl_eff) = self
+                                            .impl_phase_effects
+                                            .get(&(rname, method.to_string()))
+                                        {
+                                            if let Some(tr) = impl_eff.self_tr {
+                                                record(out, vname, tr);
+                                            }
+                                            for (&pidx, &tr) in &impl_eff.params {
+                                                if let Some(&arg) = args.get(pidx) {
+                                                    if let Some(aname) =
+                                                        extract_ident_var_name(self.module, arg)
+                                                    {
+                                                        if !shadowed.contains(&aname) {
+                                                            record(out, aname, tr);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Expr::Ident(sym) => {
+                        let fname = self.module.arena.text.resolve(*sym);
+                        if let Some(param_trs) = self.fn_phase_effects.get(fname) {
+                            for (&pidx, &tr) in param_trs {
+                                if let Some(&arg) = args.get(pidx) {
+                                    if let Some(aname) = extract_ident_var_name(self.module, arg) {
+                                        if !shadowed.contains(&aname) {
+                                            record(out, aname, tr);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.collect_expr_phase_transitions(ctx, *callee, shadowed, out);
+                for &a in args {
+                    self.collect_expr_phase_transitions(ctx, a, shadowed, out);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::Grouped(base)
+            | Expr::Ref(base)
+            | Expr::Move(base)
+            | Expr::Unary { rhs: base, .. }
+            | Expr::Try(base)
+            | Expr::OkVal(Some(base))
+            | Expr::ErrVal(base)
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            }
+            | Expr::NumericConversion { receiver: base, .. } => {
+                self.collect_expr_phase_transitions(ctx, *base, shadowed, out);
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::BitIndex {
+                base: lhs,
+                bit: rhs,
+            } => {
+                self.collect_expr_phase_transitions(ctx, *lhs, shadowed, out);
+                self.collect_expr_phase_transitions(ctx, *rhs, shadowed, out);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.collect_expr_phase_transitions(ctx, *base, shadowed, out);
+                self.collect_expr_phase_transitions(ctx, *hi, shadowed, out);
+                self.collect_expr_phase_transitions(ctx, *lo, shadowed, out);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, v) in fields {
+                    self.collect_expr_phase_transitions(ctx, v, shadowed, out);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.collect_expr_phase_transitions(ctx, *scrutinee, shadowed, out);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = arm.pattern {
+                        self.collect_expr_phase_transitions(ctx, pe, shadowed, out);
+                    }
+                    let mut sa = shadowed.clone();
+                    if let Some(sym) = arm.pattern.binding() {
+                        sa.insert(self.module.arena.text.resolve(sym).to_string());
+                    }
+                    self.collect_expr_phase_transitions(ctx, arm.value, &sa, out);
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(e) = p {
+                        self.collect_expr_phase_transitions(ctx, *e, shadowed, out);
+                    }
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.collect_expr_phase_transitions(ctx, *source, shadowed, out);
+                for st in stages {
+                    let mut ss = shadowed.clone();
+                    ss.insert(self.module.arena.text.resolve(st.lambda_param).to_string());
+                    self.collect_expr_phase_transitions(ctx, st.lambda_body, &ss, out);
+                }
+            }
+            Expr::Lambda { .. }
+            | Expr::IntLit(_)
+            | Expr::FloatLit(_)
+            | Expr::StrLit(_)
+            | Expr::CharLit(_, _)
+            | Expr::BoolLit(_)
+            | Expr::NoneLit
+            | Expr::Ident(_)
+            | Expr::GenericInst { .. }
+            | Expr::OutVar(_)
+            | Expr::OkVal(None) => {}
         }
     }
 
@@ -8484,6 +9922,7 @@ impl<'a> Checker<'a> {
                                 const_value: None,
                             },
                         );
+                        ctx.set_cursor_source_var(out_var.clone(), region_var.clone());
                         if is_frame {
                             let regs = BTreeSet::from([region.clone()]);
                             if cond_flips.contains(&region) {
@@ -8639,6 +10078,30 @@ impl<'a> Checker<'a> {
                                     "finish using `{name}` before calling `{reg}.Compact(...)`, or spawn/assign a fresh handle after compaction"
                                 ),
                             );
+                        } else if ctx.phase_state_of(&name) == Some(PhaseState::Reclaimed) {
+                            self.err_fix(
+                                "DK-E321",
+                                format!("cannot access region `{name}` after `Reclaim()`"),
+                                span,
+                                format!("region `{name}` has been reclaimed and its backing memory is no longer accessible"),
+                                format!("complete all reads and writes on `{name}` before calling `{name}.Reclaim()`"),
+                            );
+                        } else if let Some(src_var) =
+                            ctx.cursor_source_var_of(&name).map(str::to_string)
+                        {
+                            if ctx.phase_state_of(&src_var) == Some(PhaseState::Reclaimed) {
+                                self.err_fix(
+                                    "DK-E321",
+                                    format!(
+                                        "cannot use handle or cursor `{name}` after its region `{src_var}` was reclaimed"
+                                    ),
+                                    span,
+                                    format!(
+                                        "`{name}` references region `{src_var}`, which was reclaimed by `Reclaim()`"
+                                    ),
+                                    format!("finish using `{name}` before calling `{src_var}.Reclaim()`"),
+                                );
+                            }
                         }
                     }
                     return local.ty;
@@ -9013,6 +10476,10 @@ impl<'a> Checker<'a> {
                         }
                     };
                     if let Some(hr) = handle_region {
+                        let base_phase = extract_ident_var_name(self.module, base)
+                            .and_then(|v| ctx.phase_state_of(&v));
+                        let base_is_frozen = base_phase == Some(PhaseState::Frozen);
+                        let base_is_reclaimed = base_phase == Some(PhaseState::Reclaimed);
                         if !hr.is_empty() && hr != region {
                             self.err_fix(
                                 "DK-E303",
@@ -9024,7 +10491,9 @@ impl<'a> Checker<'a> {
                                 format!("use a handle belonging to region `{region}`"),
                                 format!("pass a `ProvenId<{region}>` or `Id<{region}>`"),
                             );
-                        } else if !self.expr_is_proven_for_region(ctx, bit, &region)
+                        } else if !base_is_frozen
+                            && !base_is_reclaimed
+                            && !self.expr_is_proven_for_region(ctx, bit, &region)
                             && !self.expr_uses_stale_frame_handle(ctx, bit)
                             && !self.expr_uses_stale_compact_handle(ctx, bit)
                         {
@@ -10804,6 +12273,108 @@ impl<'a> Checker<'a> {
                 if self.regions.contains_key(&bname) && method == "Init" {
                     return Ty::Region(bname);
                 }
+                if self.regions.contains_key(&bname) && method == "OpenPersistent" {
+                    if !self
+                        .regions
+                        .get(&bname)
+                        .is_some_and(|info| info.is_persistent)
+                    {
+                        self.err_fix(
+                            "DK-E324",
+                            format!(
+                                "`{bname}.OpenPersistent` requires `[Persistent]` on region `{bname}`"
+                            ),
+                            span,
+                            format!("annotate `region {bname}` with `[Persistent]`"),
+                            format!("[Persistent]\nregion {bname}[...] {{ ... }}"),
+                        );
+                    }
+                    if !ctx.enclosing_caps.contains("Fs") {
+                        self.err_fix(
+                            "DK-E706",
+                            format!(
+                                "ambient authority violation: `{bname}.OpenPersistent` requires `[Capability(Fs)]`"
+                            ),
+                            span,
+                            "add `[Capability(Fs)]` to the enclosing function or pipeline",
+                            "[Capability(Fs)]",
+                        );
+                    }
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{bname}.OpenPersistent` expects 1 argument (`str` path), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let pty = self.check_expr_expected(ctx, args[0], Some(&Ty::Str));
+                        if !self.compatible_expr(&Ty::Str, &pty, args[0]) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `{bname}.OpenPersistent` expects `str`, found `{}`",
+                                    pty.display()
+                                ),
+                                self.module.arena.expr_span(args[0]),
+                            );
+                        }
+                    }
+                    return Ty::Region(bname);
+                }
+                if self.regions.contains_key(&bname) && method == "OpenShared" {
+                    if !self
+                        .regions
+                        .get(&bname)
+                        .is_some_and(|info| info.is_shared_mem)
+                    {
+                        self.err_fix(
+                            "DK-E324",
+                            format!(
+                                "`{bname}.OpenShared` requires `[SharedMem]` or `[SharedCap]` on region `{bname}`"
+                            ),
+                            span,
+                            format!("annotate `region {bname}` with `[SharedMem]` or `[SharedCap]`"),
+                            format!("[SharedMem]\nregion {bname}[...] {{ ... }}"),
+                        );
+                    }
+                    if !ctx.enclosing_caps.contains("Fs") {
+                        self.err_fix(
+                            "DK-E706",
+                            format!(
+                                "ambient authority violation: `{bname}.OpenShared` requires `[Capability(Fs)]`"
+                            ),
+                            span,
+                            "add `[Capability(Fs)]` to the enclosing function or pipeline",
+                            "[Capability(Fs)]",
+                        );
+                    }
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{bname}.OpenShared` expects 1 argument (`str` name), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let nty = self.check_expr_expected(ctx, args[0], Some(&Ty::Str));
+                        if !self.compatible_expr(&Ty::Str, &nty, args[0]) {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `{bname}.OpenShared` expects `str`, found `{}`",
+                                    nty.display()
+                                ),
+                                self.module.arena.expr_span(args[0]),
+                            );
+                        }
+                    }
+                    return Ty::Region(bname);
+                }
                 if self.structs.contains_key(&bname)
                     && matches!(method.as_str(), "TryDecode" | "Encode")
                 {
@@ -10962,8 +12533,11 @@ impl<'a> Checker<'a> {
                 && args.len() == 1;
             let is_region_compact = matches!(bty, Ty::Region(_)) && method == "Compact";
             let is_region_page_flip_swap = matches!(bty, Ty::Region(_)) && method == "PageFlipSwap";
+            let is_region_migrate_to = matches!(bty, Ty::Region(_)) && method == "MigrateTo";
             let is_region_column_span = matches!(bty, Ty::Region(_)) && method == "ColumnSpan";
             let is_region_sum = matches!(bty, Ty::Region(_)) && method == "Sum";
+            let is_region_advise_cold = matches!(bty, Ty::Region(_)) && method == "AdviseCold";
+            let is_region_delegate_cap = matches!(bty, Ty::Region(_)) && method == "DelegateCap";
             let is_chunk_pool_ref_arg0 =
                 matches!(bty, Ty::ChunkPool(_)) && matches!(method.as_str(), "Push" | "Clear");
             let interned_expected_cols: Option<Vec<Ty>> = match &bty {
@@ -11008,6 +12582,14 @@ impl<'a> Checker<'a> {
                             | "FreezeBase"
                             | "FlushDeltas"
                             | "DiscardDeltas"
+                            | "Freeze"
+                            | "AdvancePhase"
+                            | "Reclaim"
+                            | "Sync"
+                            | "Commit"
+                            | "AdviseCold"
+                            | "DelegateCap"
+                            | "MigrateTo"
                     ) =>
                 {
                     self.implement_method_sig(target, &method)
@@ -11019,10 +12601,19 @@ impl<'a> Checker<'a> {
                 .iter()
                 .enumerate()
                 .map(|(idx, &a)| {
-                    // out var and `r.ColumnSpan(ColName)` / `r.Sum(ColName)` column identifier are not value expressions
-                    let ty = if (is_region_column_span || is_region_sum)
+                    // out var and `r.ColumnSpan(ColName)` / `r.Sum(ColName)` / `r.AdviseCold(ColName)` column identifier are not value expressions
+                    let is_delegate_mode_ident = is_region_delegate_cap
                         && idx == 0
-                        && matches!(self.module.arena.expr(a), Expr::Ident(_))
+                        && matches!(
+                            self.module.arena.expr(a),
+                            Expr::Ident(sym)
+                                if matches!(self.module.arena.text.resolve(*sym), "Read" | "Write")
+                                    && self.lookup(ctx, self.module.arena.text.resolve(*sym)).is_none()
+                        );
+                    let ty = if ((is_region_column_span || is_region_sum || is_region_advise_cold)
+                        && idx == 0
+                        && matches!(self.module.arena.expr(a), Expr::Ident(_)))
+                        || is_delegate_mode_ident
                     {
                         Ty::Unknown
                     } else if !matches!(self.module.arena.expr(a), Expr::OutVar(_)) {
@@ -11030,7 +12621,7 @@ impl<'a> Checker<'a> {
                             .as_ref()
                             .and_then(|s| s.params.get(idx))
                             .map(|(_, _, m)| *m);
-                        if is_region_compact || is_region_page_flip_swap {
+                        if is_region_compact || is_region_page_flip_swap || is_region_migrate_to {
                             let ref_inner = match self.module.arena.expr(a) {
                                 Expr::Ref(inner) => Some(*inner),
                                 _ => None,
@@ -11284,6 +12875,13 @@ impl<'a> Checker<'a> {
                     &fn_arg_pairs,
                     &fn_param_modes,
                 );
+                for (i, (&a, at)) in args.iter().zip(arg_tys.iter()).enumerate() {
+                    if matches!(at, Ty::Region(_))
+                        && !matches!(sig.params.get(i).map(|(_, _, m)| *m), Some(ParamMode::In))
+                    {
+                        self.require_active_phased_region(ctx, a, self.module.arena.expr_span(a));
+                    }
+                }
                 if sig.type_params.is_empty() && args.len() != sig.params.len() {
                     let expected_args = sig
                         .params
@@ -11397,6 +12995,13 @@ impl<'a> Checker<'a> {
                     for creg in compacted {
                         let mapped = remap.get(&creg).unwrap_or(&creg);
                         self.apply_compacted_region(ctx, mapped, &name, span);
+                    }
+                }
+                if let Some(phase_trs) = self.fn_phase_effects.get(&name).cloned() {
+                    for (pidx, tr) in phase_trs {
+                        if let Some(&arg) = args.get(pidx) {
+                            self.apply_var_phase_transition(ctx, arg, tr);
+                        }
                     }
                 }
                 for (aname, fregs) in out_frame_refreshes {
@@ -12476,7 +14081,23 @@ impl<'a> Checker<'a> {
                         );
                         return Ty::Unknown;
                     }
-                    let readonly = !self.region_expr_mutable(ctx, base) || is_interned;
+                    if self.regions.get(region).is_some_and(|info| {
+                        info.is_aosoa || info.non_span_columns.contains(&col_name)
+                    }) {
+                        self.err_fix(
+                            "DK-E322",
+                            format!(
+                                "cannot create `ColumnSpan` for non-linear column `{region}.{col_name}` (`[BitPacked]`/`[PackedBits]`/`[Compressed]`/`[FuseBits]`/`[AoSoA]`)"
+                            ),
+                            span,
+                            "bit-packed, compressed, fused-bitfield, and AoSoA-tiled columns do not have flat contiguous element storage",
+                            format!("access `{col_name}` via `foreach`, `r[id].{col_name}`, or `TryGet` instead"),
+                        );
+                        return Ty::Unknown;
+                    }
+                    let readonly = !self.region_expr_mutable(ctx, base)
+                        || is_interned
+                        || self.region_expr_frozen(ctx, base);
                     Ty::Span {
                         elem: Box::new(col_ty),
                         readonly,
@@ -13073,6 +14694,346 @@ impl<'a> Checker<'a> {
                         Ty::Void
                     }
                 }
+                "Freeze" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.Freeze` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    if !self.regions.get(region).is_some_and(|info| info.is_phased) {
+                        self.err_fix(
+                            "DK-E321",
+                            format!(
+                                "`Freeze()` is only available on phased regions (`in Phase.Stage`), not `{region}`"
+                            ),
+                            span,
+                            format!("bind `region {region}` to a declared `phase` stage"),
+                            format!("region {region}[...] in Phase.Stage {{ ... }}"),
+                        );
+                    } else {
+                        self.require_non_in_region(ctx, base, span);
+                        if let Some(var_name) = extract_ident_var_name(self.module, base) {
+                            match ctx.phase_state_of(&var_name) {
+                                Some(PhaseState::Frozen) => {
+                                    self.err_fix(
+                                        "DK-E321",
+                                        format!("region `{var_name}` is already frozen"),
+                                        span,
+                                        "a phased region can only be frozen once",
+                                        format!("remove the duplicate `{var_name}.Freeze()` call"),
+                                    );
+                                }
+                                Some(PhaseState::Reclaimed) => {}
+                                _ => {
+                                    ctx.set_phase_state_at_decl_scope(
+                                        &var_name,
+                                        PhaseState::Frozen,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ty::Void
+                }
+                "AdvancePhase" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.AdvancePhase` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    if !self.regions.get(region).is_some_and(|info| info.is_phased) {
+                        self.err_fix(
+                            "DK-E321",
+                            format!(
+                                "`AdvancePhase()` is only available on phased regions (`in Phase.Stage`), not `{region}`"
+                            ),
+                            span,
+                            format!("bind `region {region}` to a declared `phase` stage"),
+                            format!("region {region}[...] in Phase.Stage {{ ... }}"),
+                        );
+                    } else {
+                        self.require_non_in_region(ctx, base, span);
+                        if let Some(var_name) = extract_ident_var_name(self.module, base) {
+                            match ctx.phase_state_of(&var_name) {
+                                Some(PhaseState::Active) | None => {
+                                    ctx.set_phase_state_at_decl_scope(
+                                        &var_name,
+                                        PhaseState::Frozen,
+                                    );
+                                }
+                                Some(PhaseState::Frozen | PhaseState::MaybeFrozen) => {
+                                    ctx.set_phase_state_at_decl_scope(
+                                        &var_name,
+                                        PhaseState::Reclaimed,
+                                    );
+                                    ctx.invalidate_region(region);
+                                }
+                                Some(PhaseState::Reclaimed) => {}
+                            }
+                        }
+                    }
+                    Ty::Void
+                }
+                "Reclaim" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.Reclaim` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    if !self.regions.get(region).is_some_and(|info| info.is_phased) {
+                        self.err_fix(
+                            "DK-E321",
+                            format!(
+                                "`Reclaim()` is only available on phased regions (`in Phase.Stage`), not `{region}`"
+                            ),
+                            span,
+                            format!("bind `region {region}` to a declared `phase` stage"),
+                            format!("region {region}[...] in Phase.Stage {{ ... }}"),
+                        );
+                    } else {
+                        self.require_non_in_region(ctx, base, span);
+                        if let Some(var_name) = extract_ident_var_name(self.module, base) {
+                            ctx.set_phase_state_at_decl_scope(&var_name, PhaseState::Reclaimed);
+                        }
+                        ctx.invalidate_region(region);
+                    }
+                    Ty::Void
+                }
+                "Sync" | "Commit" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.{method}` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    if !self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_persistent || info.is_shared_mem)
+                    {
+                        self.err_fix(
+                            "DK-E324",
+                            format!(
+                                "`{method}()` is only available on `[Persistent]` or `[SharedMem]`/`[SharedCap]` regions, not `{region}`"
+                            ),
+                            span,
+                            format!(
+                                "annotate `region {region}` with `[Persistent]` or `[SharedMem]`"
+                            ),
+                            format!("[Persistent]\nregion {region}[...] {{ ... }}"),
+                        );
+                    }
+                    self.require_mutable_region(ctx, base, span);
+                    Ty::Bool
+                }
+                "AdviseCold" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.AdviseCold` expects 1 argument (column name), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                        return Ty::Void;
+                    }
+                    let mut col_expr = args[0].0;
+                    while let Expr::Grouped(inner) = self.module.arena.expr(col_expr) {
+                        col_expr = *inner;
+                    }
+                    let Expr::Ident(col_sym) = self.module.arena.expr(col_expr) else {
+                        self.err(
+                            "DK-E303",
+                            format!("`{region}.AdviseCold` expects a column name identifier"),
+                            self.module.arena.expr_span(args[0].0),
+                        );
+                        return Ty::Void;
+                    };
+                    let col_name = self.module.arena.text.resolve(*col_sym).to_string();
+                    if self.column_ty(ctx, region, &col_name).is_none() {
+                        self.err_fix(
+                            "DK-E308",
+                            format!("region `{region}` has no column `{col_name}`"),
+                            self.module.arena.expr_span(args[0].0),
+                            format!("use a `[Cold]` column declared on `{region}`"),
+                            format!("replace `{col_name}` with a `[Cold]` column on `{region}`"),
+                        );
+                    } else if !self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.cold_columns.contains(&col_name))
+                    {
+                        self.err_fix(
+                            "DK-E322",
+                            format!(
+                                "`{region}.AdviseCold({col_name})` requires `[Cold]` on column `{region}.{col_name}`"
+                            ),
+                            span,
+                            format!("annotate column `{col_name}` on `{region}` with `[Cold]`"),
+                            format!("[Cold] ... {col_name};"),
+                        );
+                    }
+                    Ty::Void
+                }
+                "DelegateCap" => {
+                    if !self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_shared_cap)
+                    {
+                        self.err_fix(
+                            "DK-E324",
+                            format!(
+                                "`DelegateCap` is only available on `[SharedCap]` regions, not `{region}`"
+                            ),
+                            span,
+                            format!("annotate `region {region}` with `[SharedCap]`"),
+                            format!("[SharedCap]\nregion {region}[...] {{ ... }}"),
+                        );
+                    }
+                    if args.len() > 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.DelegateCap` expects 0 or 1 argument (`bool` write_cap), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else if let Some((arg_expr, arg_ty)) = args.first() {
+                        let mut au = *arg_expr;
+                        while let Expr::Grouped(inner) = self.module.arena.expr(au) {
+                            au = *inner;
+                        }
+                        let wants_write = match self.module.arena.expr(au) {
+                            Expr::BoolLit(b) => *b,
+                            Expr::Ident(sym)
+                                if self.module.arena.text.resolve(*sym) == "Read"
+                                    && self.lookup(ctx, "Read").is_none() =>
+                            {
+                                false
+                            }
+                            Expr::Ident(sym)
+                                if self.module.arena.text.resolve(*sym) == "Write"
+                                    && self.lookup(ctx, "Write").is_none() =>
+                            {
+                                true
+                            }
+                            _ => {
+                                if !matches!(arg_ty, Ty::Bool | Ty::Unknown) {
+                                    self.err(
+                                        "DK-E303",
+                                        format!(
+                                            "argument 1 of `{region}.DelegateCap` expects `bool`, found `{}`",
+                                            arg_ty.display()
+                                        ),
+                                        self.module.arena.expr_span(*arg_expr),
+                                    );
+                                }
+                                true
+                            }
+                        };
+                        if wants_write && !self.region_expr_mutable(ctx, base) {
+                            self.err_fix(
+                                "DK-E324",
+                                format!(
+                                    "cannot grant write capability via `DelegateCap` from read-only `in` region `{}`",
+                                    expr_label(self.module, base)
+                                ),
+                                span,
+                                "a read-only `in` `[SharedCap]` borrow may only delegate read capability (`DelegateCap(false)`)",
+                                "pass `false` to `DelegateCap(false)` or take the region without `in`",
+                            );
+                        }
+                    }
+                    Ty::Bool
+                }
+                "MigrateTo" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.MigrateTo` expects 1 argument (target `[Persistent]` region), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                        return Ty::Bool;
+                    }
+                    let (arg_expr, arg_ty) = &args[0];
+                    let arg_span = self.module.arena.expr_span(*arg_expr);
+                    match arg_ty {
+                        Ty::Region(to_reg) => {
+                            self.require_mutable_region(ctx, *arg_expr, arg_span);
+                            if let (Some(src_var), Some(dst_var)) = (
+                                extract_ident_var_name(self.module, base),
+                                extract_ident_var_name(self.module, *arg_expr),
+                            ) {
+                                if src_var == dst_var {
+                                    self.err_fix(
+                                        "DK-E502",
+                                        format!(
+                                            "mutable region aliasing violation: cannot call `{src_var}.MigrateTo({dst_var})` with the same region variable as both source and target"
+                                        ),
+                                        span,
+                                        "pass a distinct target region variable to `MigrateTo`",
+                                        format!("{src_var}.MigrateTo(other)"),
+                                    );
+                                }
+                            }
+                            let has_decl = self
+                                .module
+                                .migrations
+                                .iter()
+                                .any(|m| m.from_region == *region && m.to_region == *to_reg);
+                            if !has_decl {
+                                self.err_fix(
+                                    "DK-E323",
+                                    format!(
+                                        "no `migrate region {region} -> {to_reg}` declaration found for `MigrateTo`"
+                                    ),
+                                    span,
+                                    format!(
+                                        "declare `migrate region {region} -> {to_reg} {{ ... }}` before calling `MigrateTo`"
+                                    ),
+                                    format!("migrate region {region} -> {to_reg} {{ ... }}"),
+                                );
+                            }
+                        }
+                        Ty::Unknown => {}
+                        other => {
+                            self.err(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `{region}.MigrateTo` expects a target `region`, found `{}`",
+                                    other.display()
+                                ),
+                                arg_span,
+                            );
+                        }
+                    }
+                    Ty::Bool
+                }
                 "Compact" => {
                     self.check_region_compact(ctx, region, args, span, base);
                     Ty::Void
@@ -13126,6 +15087,7 @@ impl<'a> Checker<'a> {
                             args,
                             &impl_modes,
                         );
+                        self.require_active_phased_region(ctx, base, span);
                         let (out_frame_refreshes, out_compact_refreshes) =
                             self.check_implement_method_args(ctx, region, other, &sig, args, span);
                         if let Some(destroyed) = self
@@ -13154,6 +15116,20 @@ impl<'a> Checker<'a> {
                             let callee_label = format!("{region}.{other}");
                             for creg in compacted {
                                 self.apply_compacted_region(ctx, &creg, &callee_label, span);
+                            }
+                        }
+                        if let Some(impl_eff) = self
+                            .impl_phase_effects
+                            .get(&(region.clone(), other.to_string()))
+                            .cloned()
+                        {
+                            if let Some(tr) = impl_eff.self_tr {
+                                self.apply_var_phase_transition(ctx, base, tr);
+                            }
+                            for (pidx, tr) in impl_eff.params {
+                                if let Some(&(arg_id, _)) = args.get(pidx) {
+                                    self.apply_var_phase_transition(ctx, arg_id, tr);
+                                }
                             }
                         }
                         for (aname, fregs) in out_frame_refreshes {
@@ -13973,6 +15949,22 @@ impl<'a> Checker<'a> {
         if self
             .regions
             .get(region)
+            .is_some_and(|info| info.has_compressed_columns)
+        {
+            self.err_fix(
+                "DK-E322",
+                format!(
+                    "cannot call `Compact` on region `{region}` containing `[Compressed]` column(s)"
+                ),
+                span,
+                "`Compact()` performs raw slot-element moves that are incompatible with block-compressed `[Compressed]` columns",
+                "remove `Compact(...)` or remove `[Compressed]` from this region's columns",
+            );
+            return;
+        }
+        if self
+            .regions
+            .get(region)
             .is_some_and(|info| info.is_append_delta)
         {
             self.err_fix(
@@ -14346,6 +16338,9 @@ impl<'a> Checker<'a> {
             return (out_frame_refreshes, out_compact_refreshes);
         }
         for (i, &(arg_id, ref arg_ty)) in args.iter().enumerate() {
+            if matches!(arg_ty, Ty::Region(_)) && !matches!(sig.params[i].2, ParamMode::In) {
+                self.require_active_phased_region(ctx, arg_id, self.module.arena.expr_span(arg_id));
+            }
             if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
                 let arg_span = self.module.arena.expr_span(arg_id);
                 self.check_writable(ctx, arg_id, arg_span);
@@ -14668,6 +16663,9 @@ impl<'a> Checker<'a> {
         {
             return true;
         }
+        if ctx.region_is_uniquely_frozen(region) {
+            return true;
+        }
         if ctx.proven_exprs.get(&expr).map(String::as_str) == Some(region) {
             return true;
         }
@@ -14723,6 +16721,9 @@ impl<'a> Checker<'a> {
             .get(region)
             .is_some_and(|r| r.is_monotonic || r.is_interned)
         {
+            return true;
+        }
+        if ctx.region_is_uniquely_frozen(region) {
             return true;
         }
         while let Expr::Grouped(inner)
@@ -15085,11 +17086,49 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
+                if let Some(rvar) = extract_ident_var_name(self.module, *base) {
+                    if matches!(
+                        ctx.phase_state_of(&rvar),
+                        Some(PhaseState::Frozen | PhaseState::MaybeFrozen)
+                    ) {
+                        self.err_fix(
+                            "DK-E321",
+                            format!("cannot write to frozen phased region `{rvar}`"),
+                            span,
+                            format!(
+                                "region `{rvar}` was frozen via `Freeze()`/`AdvancePhase()` and is hardware read-only"
+                            ),
+                            format!("complete all writes before calling `{rvar}.Freeze()`"),
+                        );
+                        return;
+                    }
+                }
                 self.check_writable(ctx, *base, span);
             }
             Expr::Field { base, field } => {
                 let base = *base;
                 let col_name = self.module.arena.text.resolve(*field).to_string();
+                if let Some(cvar) = extract_ident_var_name(self.module, base) {
+                    if let Some(src_var) = ctx.cursor_source_var_of(&cvar).map(str::to_string) {
+                        if matches!(
+                            ctx.phase_state_of(&src_var),
+                            Some(PhaseState::Frozen | PhaseState::MaybeFrozen)
+                        ) {
+                            self.err_fix(
+                                "DK-E321",
+                                format!(
+                                    "cannot write column `{col_name}` through cursor `{cvar}` on frozen phased region `{src_var}`"
+                                ),
+                                span,
+                                format!(
+                                    "region `{src_var}` was frozen via `Freeze()`/`AdvancePhase()` and is hardware read-only"
+                                ),
+                                format!("complete all writes before calling `{src_var}.Freeze()`"),
+                            );
+                            return;
+                        }
+                    }
+                }
                 if let Some(region) = self.cursor_region_of_expr(ctx, base) {
                     if self
                         .regions
@@ -15186,6 +17225,26 @@ impl<'a> Checker<'a> {
                             );
                             return;
                         }
+                        let is_non_addr = self
+                            .regions
+                            .get(&region)
+                            .is_some_and(|info| info.non_span_columns.contains(&col_name));
+                        if is_non_addr {
+                            self.err_fix(
+                                "DK-E322",
+                                format!(
+                                    "cannot take `ref` to packed/compressed/fused column `{region}.{col_name}`"
+                                ),
+                                span,
+                                format!(
+                                    "`{region}.{col_name}` is bit-packed, compressed, or fused into a sub-word slot and is not byte-addressable by `ref`"
+                                ),
+                                format!(
+                                    "copy `{col_name}` into a local variable, modify it by `ref`, and assign it back to `{region}.{col_name}`"
+                                ),
+                            );
+                            return;
+                        }
                         return;
                     }
                     target = base;
@@ -15195,7 +17254,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn require_mutable_region(&mut self, ctx: &FnCtx<'_>, base: ExprId, span: Span) {
+    fn require_non_in_region(&mut self, ctx: &FnCtx<'_>, base: ExprId, span: Span) {
         let mut cur = base;
         while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
             self.module.arena.expr(cur)
@@ -15218,6 +17277,62 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    fn require_mutable_region(&mut self, ctx: &FnCtx<'_>, base: ExprId, span: Span) {
+        self.require_non_in_region(ctx, base, span);
+        if let Some(name) = extract_ident_var_name(self.module, base) {
+            if matches!(
+                ctx.phase_state_of(&name),
+                Some(PhaseState::Frozen | PhaseState::MaybeFrozen)
+            ) {
+                self.err_fix(
+                    "DK-E321",
+                    format!("cannot mutate frozen phased region `{name}`"),
+                    span,
+                    format!(
+                        "region `{name}` was frozen via `Freeze()`/`AdvancePhase()` and is hardware read-only"
+                    ),
+                    format!("complete all mutations before calling `{name}.Freeze()`"),
+                );
+            }
+        }
+    }
+
+    fn require_active_phased_region(&mut self, ctx: &FnCtx<'_>, base: ExprId, span: Span) {
+        if let Some(name) = extract_ident_var_name(self.module, base) {
+            let is_phased_var = self.lookup(ctx, &name).is_some_and(|l| {
+                matches!(&l.ty, Ty::Region(r) if self.regions.get(r).is_some_and(|i| i.is_phased))
+            });
+            if is_phased_var {
+                self.require_mutable_region(ctx, base, span);
+            }
+        }
+    }
+
+    fn apply_var_phase_transition(&self, ctx: &mut FnCtx<'_>, expr: ExprId, tr: PhaseTransition) {
+        if let Some(vname) = extract_ident_var_name(self.module, expr) {
+            if let Some(cur) = ctx.phase_state_of(&vname) {
+                let next = apply_phase_transition(cur, tr);
+                ctx.set_phase_state_at_decl_scope(&vname, next);
+                if next == PhaseState::Reclaimed {
+                    if let Some(local) = self.lookup(ctx, &vname) {
+                        if let Ty::Region(rname) = local.ty {
+                            ctx.invalidate_region(&rname);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn region_expr_frozen(&self, ctx: &FnCtx<'_>, expr: ExprId) -> bool {
+        extract_ident_var_name(self.module, expr).is_some_and(|name| {
+            matches!(
+                ctx.phase_state_of(&name),
+                Some(PhaseState::Frozen | PhaseState::MaybeFrozen)
+            )
+        })
     }
 
     fn region_expr_mutable(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> bool {
@@ -15456,8 +17571,13 @@ fn type_help(code: &str) -> &'static str {
         "DK-E317" => "follow declared protocol transitions and consume affine handles exactly once",
         "DK-E318" => "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`",
         "DK-E319" => "consume `[Frame]` handles before calling `FlipFrame()`, and do not store them in structs, columns, constants, or escaping returns",
+        "DK-E321" => "respect declared `phase` ordering, do not write after `Freeze`/`AdvancePhase`, and do not access a region after `Reclaim`",
+        "DK-E322" => "use valid `[PackedBits(1..64)]`, `[Compressed]` integer columns, `[FuseBits]` groups summing to <= 64 bits, and compatible layout attributes",
+        "DK-E323" => "migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible clauses",
+        "DK-E324" => "resolve conflicting silicon/storage/isolation attributes (`[HardenedGuard]` vs `Deterministic`, pointer-free `[Persistent]`/`[SharedMem]`/`[SharedCap]`, `[Capability(Fs)]`, or `[Tcm]` on `[Static]`)",
         "DK-E502" => "pass distinct region variables when any aliased parameter is mutable, or mark all aliased parameters `in`",
         "DK-E503" => "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`",
+        "DK-E706" => "add `[Capability(Fs)]` to the function, and allow `Fs` in `[ModulePolicy]`",
         "DK-E707" => "remove `[Resizable]` for fixed-capacity regions, or allow dynamic growth (`NoDynamicGrowth = false`) and drop `[Static]`",
         _ => "fix the type error at the caret",
     }
@@ -15512,6 +17632,10 @@ fn type_repair(code: &str, message: &str) -> String {
         "DK-E317" => "use a valid `[Transition(Proto.Event)]` and drive every `OwnedId<R, Proto.State>` to a terminal state".into(),
         "DK-E318" => "validate with `if (r.TryGet(id, out var e))` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`".into(),
         "DK-E319" => "spawn a fresh handle after `FlipFrame()` or finish using the handle before calling `FlipFrame()`".into(),
+        "DK-E321" => "complete all mutations before `Freeze()`/`AdvancePhase()`, ensure target phases outlive sources, and remove accesses after `Reclaim()`".into(),
+        "DK-E322" => "adjust `[PackedBits(W)]`, `[Compressed]`, `[AoSoA(16)]`, or `[FuseBits(Group)]` attributes or access the column without `ColumnSpan`/`ref`".into(),
+        "DK-E323" => "mark both regions `[Persistent]` and cover every source and target physical column exactly once with type-compatible `migrate region` clauses".into(),
+        "DK-E324" => "remove the conflicting storage/isolation attribute or add `[Static]`/`[Persistent]`/`[SharedMem]`/`[SharedCap]`".into(),
         "DK-E502" => "pass distinct region variables or declare all aliased parameters `in`".into(),
         "DK-E503" => "finish using all `Id<R>`/`Cursor<R>` handles before calling `r.Compact(ref dep, ...)` and pass every dependent region holding `Id<R>` columns uniquely by `ref`".into(),
         "DK-E707" => "remove `[Resizable]` from the region declaration".into(),
@@ -20520,6 +22644,405 @@ void BadOps(
             10,
             "{}",
             bad_diags.to_human("p26_fix_wave1_bad.dk")
+        );
+    }
+
+    #[test]
+    fn p27_phase_flow_freeze_advance_reclaim() {
+        let ok_src = r#"
+namespace P27.PhaseOk;
+
+phase Frame { Build -> Read -> Done; }
+
+region Nodes[64] in Frame.Build
+{
+    u32 Val;
+}
+
+u32 ReadAfterFreeze(Nodes n, Id<Nodes> id)
+{
+    n.Freeze();
+    ProvenId<Nodes> p = id;
+    var v = n[id].Val + n[p].Val;
+    n.AdvancePhase();
+    return v;
+}
+
+u32 AdvanceAndReclaim(Id<Nodes> id)
+{
+    var n = Nodes.Init();
+    n.AdvancePhase();
+    var v = n[id].Val;
+    n.Reclaim();
+    return v;
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p27_phase_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P27.PhaseBad;
+
+phase Frame { Build -> Read -> Done; }
+
+region Nodes[64] in Frame.Build { u32 Val; }
+region Plain[64] { u32 Val; }
+
+void BadWriteAfterFreeze(Nodes n, Id<Nodes> id)
+{
+    n.Freeze();
+    n[id].Val = 1;
+    var s1 = n.Spawn();
+}
+
+u32 BadReadAfterReclaim(Nodes n, Id<Nodes> id)
+{
+    n.Reclaim();
+    return n[id].Val;
+}
+
+void BadFreezeIn(in Nodes n, Plain p)
+{
+    n.Freeze();
+    p.Freeze();
+}
+
+void BadBranchFreeze(Nodes n, bool flag)
+{
+    if (flag) {
+        n.Freeze();
+    }
+    var s2 = n.Spawn();
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e321 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E321")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        assert!(
+            e321 >= 5,
+            "expected >= 5 DK-E321:\n{}",
+            bad_diags.to_human("p27_phase_bad.dk")
+        );
+        assert_eq!(
+            e306,
+            1,
+            "expected 1 DK-E306:\n{}",
+            bad_diags.to_human("p27_phase_bad.dk")
+        );
+    }
+
+    #[test]
+    fn p27_persistent_shared_cold_column_span_and_migrate() {
+        let ok_src = r#"
+namespace P27.SiliconOk;
+
+[Persistent]
+region StoreV1[64]
+{
+    u64 Key;
+    u32 Val;
+    [Cold] u64 Audit;
+}
+
+[Persistent]
+region StoreV2[64]
+{
+    u64 Key;
+    u64 BigVal;
+    u32 Extra;
+}
+
+[SharedCap]
+region SharedBus[64]
+{
+    u32 Msg;
+}
+
+migrate region StoreV1 -> StoreV2
+{
+    keep Key;
+    transform Val -> BigVal = Val.ProvenTo<u64>() * 2;
+    drop Audit;
+    add Extra = 42;
+}
+
+[Capability(Fs)]
+bool RunOk(in SharedBus roBus, SharedBus rwBus)
+{
+    var s1 = StoreV1.OpenPersistent("v1.dkreg");
+    var s2 = StoreV2.OpenPersistent("v2.dkreg");
+    s1.AdviseCold(Audit);
+    var migrated = s1.MigrateTo(s2);
+    var synced = s2.Sync();
+    var committed = s2.Commit();
+    var sh = SharedBus.OpenShared("bus0");
+    var roCap = roBus.DelegateCap(false);
+    var rwCap = rwBus.DelegateCap(true);
+    return migrated && synced && committed && roCap && rwCap;
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("p27_silicon_ok.dk")
+        );
+
+        let bad_src = r#"
+namespace P27.SiliconBad;
+
+[Monotonic]
+region Packed[64]
+{
+    [BitPacked] bool Flag;
+    [Compressed(FoR)] u64 Seq;
+    [FuseBits(G)] bool A;
+    u32 Normal;
+}
+
+[Monotonic, AoSoA(16)]
+region Tiled[64]
+{
+    f32 PosX;
+}
+
+[Persistent]
+region StoreV1[64] { u32 Val; }
+
+[Persistent]
+region StoreV2[64] { u32 Val; u32 Extra; }
+
+migrate region StoreV1 -> StoreV2
+{
+    keep Val;
+    add Extra = "bad_type";
+}
+
+[SharedCap]
+region SharedBus[64] { u32 Msg; }
+
+void BadCalls(Packed p, Tiled t, in SharedBus roBus, StoreV1 s1)
+{
+    var noFs = StoreV1.OpenPersistent("no_cap.dkreg");
+    var notPersist = Packed.OpenPersistent("bad.dkreg");
+    var notShared = Packed.OpenShared("bad_shm");
+    var badCap = roBus.DelegateCap(true);
+    p.AdviseCold(Normal);
+    var sp1 = p.ColumnSpan(Flag);
+    var sp2 = p.ColumnSpan(Seq);
+    var sp3 = p.ColumnSpan(A);
+    var sp4 = t.ColumnSpan(PosX);
+    var badMig = s1.MigrateTo(s1);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        assert!(
+            bad_diags.items().iter().any(|d| d.code == "DK-E706"),
+            "expected DK-E706:\n{}",
+            bad_diags.to_human("p27_silicon_bad.dk")
+        );
+        assert!(
+            bad_diags
+                .items()
+                .iter()
+                .filter(|d| d.code == "DK-E322")
+                .count()
+                >= 5,
+            "expected >= 5 DK-E322:\n{}",
+            bad_diags.to_human("p27_silicon_bad.dk")
+        );
+        assert!(
+            bad_diags
+                .items()
+                .iter()
+                .filter(|d| d.code == "DK-E323")
+                .count()
+                >= 2,
+            "expected >= 2 DK-E323:\n{}",
+            bad_diags.to_human("p27_silicon_bad.dk")
+        );
+        assert!(
+            bad_diags
+                .items()
+                .iter()
+                .filter(|d| d.code == "DK-E324")
+                .count()
+                >= 3,
+            "expected >= 3 DK-E324:\n{}",
+            bad_diags.to_human("p27_silicon_bad.dk")
+        );
+        assert!(
+            bad_diags.items().iter().any(|d| d.code == "DK-E502"),
+            "expected DK-E502 for self-aliasing MigrateTo:\n{}",
+            bad_diags.to_human("p27_silicon_bad.dk")
+        );
+    }
+
+    #[test]
+    fn fix_wave1_m6_phase_flow_and_compact_regressions() {
+        let src = r#"
+namespace FixWave1.M6AndCompact;
+
+phase Frame { Build -> Read -> Done; }
+
+region Nodes[64] in Frame.Build
+{
+    u32 Val;
+}
+
+interface NodeOps
+{
+    void Bump();
+}
+
+implement NodeOps for Nodes
+{
+    void Bump()
+    {
+        var _id = self.Spawn();
+    }
+}
+
+void MutateNodes(Nodes n)
+{
+    var _id = n.Spawn();
+}
+
+void ReadNodes(in Nodes n)
+{
+    var _c = n.LiveCount;
+}
+
+void FreezeHelper(Nodes n)
+{
+    n.Freeze();
+}
+
+void ReclaimHelper(Nodes n)
+{
+    n.Reclaim();
+}
+
+void BadFrozenArg(Nodes a)
+{
+    a.Freeze();
+    MutateNodes(a);
+}
+
+void BadFrozenReceiver(Nodes a)
+{
+    a.Freeze();
+    a.Bump();
+}
+
+void BadReclaimedArg(Nodes a)
+{
+    a.Reclaim();
+    ReadNodes(a);
+}
+
+void BadCalleeFreeze(Nodes a)
+{
+    FreezeHelper(a);
+    var _id = a.Spawn();
+}
+
+u32 BadCalleeReclaim(Nodes a, ProvenId<Nodes> id)
+{
+    ReclaimHelper(a);
+    return a[id].Val;
+}
+
+void BadMoveFrozen(Nodes a)
+{
+    a.Freeze();
+    var b = move a;
+    var _id = b.Spawn();
+}
+
+void BadLoopFreeze(Nodes a, ProvenId<Nodes> id)
+{
+    for (var i in 0..2)
+    {
+        a[id].Val = 1;
+        a.Freeze();
+    }
+}
+
+u32 BadLoopReclaim(Nodes a, ProvenId<Nodes> id)
+{
+    u32 acc = 0;
+    for (var i in 0..2)
+    {
+        acc += a[id].Val;
+        a.Reclaim();
+    }
+    return acc;
+}
+
+[SharedMem]
+region Bus[64]
+{
+    u32 Msg;
+}
+
+void BadOpenSharedNoCap()
+{
+    var _b = Bus.OpenShared("bus_no_cap");
+}
+
+region CompReg[64]
+{
+    [Compressed(Delta)] u64 Seq;
+}
+
+void BadCompactCompressed(CompReg c)
+{
+    c.Compact();
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let m = parse_module(src, &mut diags);
+        typecheck_module(&m, &mut diags);
+        let e321 = diags.items().iter().filter(|d| d.code == "DK-E321").count();
+        let e322 = diags.items().iter().filter(|d| d.code == "DK-E322").count();
+        let e706 = diags.items().iter().filter(|d| d.code == "DK-E706").count();
+        assert!(
+            e321 >= 8,
+            "expected >= 8 DK-E321 across frozen/reclaimed arg, receiver, callee, move, and loop tests:\n{}",
+            diags.to_human("fix_wave1_m6.dk")
+        );
+        assert_eq!(
+            e322,
+            1,
+            "expected 1 DK-E322 for Compact() on [Compressed] region:\n{}",
+            diags.to_human("fix_wave1_m6.dk")
+        );
+        assert_eq!(
+            e706,
+            1,
+            "expected 1 DK-E706 for OpenShared without [Capability(Fs)]:\n{}",
+            diags.to_human("fix_wave1_m6.dk")
         );
     }
 }

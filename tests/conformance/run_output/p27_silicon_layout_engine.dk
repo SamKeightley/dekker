@@ -1,0 +1,235 @@
+// EXPECT_EXIT: 0
+// EXPECT_STDOUT: 40\n1023\n25\n47\n9002\n242\n152\n448\n1000\n4\n
+namespace Test.P27SiliconLayoutEngine;
+
+phase Compile {
+    Parse -> Resolve -> Emit;
+}
+
+region Ast[128] in Compile.Parse {
+    u64 NodeKind;
+}
+
+[CacheColor, HugePages, DeterministicAddr]
+region Telemetry[128] {
+    [BitPacked]
+    bool Active;
+    [PackedBits(10)]
+    u16 Level;
+    [Compressed]
+    u64 Timestamp;
+    [PackedBits(4), FuseBits(Flags)]
+    u8 Mode;
+    [PackedBits(6), FuseBits(Flags)]
+    u8 Priority;
+    [Cold]
+    u64 AuditCode;
+}
+
+[Mpk]
+region Protected[128] {
+    u64 SecretScore;
+    u64 PublicCount;
+}
+
+region Work[128] {
+    u64 Input;
+    [Scratch]
+    u64 StageA;
+    [Scratch]
+    u64 StageB;
+    [Scratch]
+    u64 StageC;
+    u64 Output;
+}
+
+region StreamBuf[128] {
+    u64 Dest;
+}
+
+[Persistent]
+region OldV1[128] {
+    u64 AccountId;
+    u64 Balance;
+    u32 OldCode;
+    u32 Unused;
+}
+
+[Persistent]
+region NewV2[128] {
+    u64 AccountId;
+    u64 Total;
+    u32 NewCode;
+    u32 SchemaVer;
+}
+
+migrate region OldV1 -> NewV2 {
+    keep AccountId;
+    transform Balance -> Total = Balance;
+    rename OldCode -> NewCode;
+    drop Unused;
+    add SchemaVer = 2;
+    ensures(NewV2.Sum(Total) == OldV1.Sum(Balance));
+}
+
+void WriteProtected(Protected p) {
+    foreach (var e in p) {
+        e.SecretScore = e.PublicCount +% 100;
+    }
+}
+
+u64 ReadProtected(in Protected p) {
+    return p.Sum(SecretScore);
+}
+
+void Step1(Work w) {
+    foreach (var e in w) {
+        e.StageA = e.Input *% 2;
+    }
+}
+
+void Step2(Work w) {
+    foreach (var e in w) {
+        e.StageB = e.StageA +% 10;
+    }
+}
+
+void Step3(Work w) {
+    foreach (var e in w) {
+        e.StageC = e.StageB *% 3;
+    }
+}
+
+void Step4(Work w) {
+    foreach (var e in w) {
+        e.Output = e.StageC +% 1;
+    }
+}
+
+pipeline RunOverlay(Work w) {
+    Step1(w);
+    Step2(w);
+    Step3(w);
+    Step4(w);
+}
+
+[StreamWrite]
+void FillStream(StreamBuf buf, u64 seed) {
+    foreach (var e in buf) {
+        e.Dest = seed;
+    }
+}
+
+void Main() {
+    // 1. M6 temporal phase lifecycle (Freeze / Reclaim)
+    using var ast = Ast.Init();
+    var n0 = ast.Spawn();
+    ast[n0].NodeKind = 11;
+    var n1 = ast.Spawn();
+    ast[n1].NodeKind = 29;
+    ast.Freeze();
+    u64 astSum = ast.Sum(NodeKind);
+    Assert(astSum == 40);
+    Print(astSum);
+    ast.Reclaim();
+
+    // 2. M9 [BitPacked] / [PackedBits(10)], M16 [Compressed], M24 [FuseBits(Flags)], M21 [Cold]
+    using var tel = Telemetry.Init();
+    var t0 = tel.Spawn();
+    tel[t0].Active = true;
+    tel[t0].Level = 700;
+    tel[t0].Timestamp = 1000;
+    tel[t0].Mode = 5;
+    tel[t0].Priority = 42;
+    tel[t0].AuditCode = 9001;
+
+    var t1 = tel.Spawn();
+    tel[t1].Active = false;
+    tel[t1].Level = 323;
+    tel[t1].Timestamp = 1025;
+    tel[t1].Mode = 9;
+    tel[t1].Priority = 17;
+    tel[t1].AuditCode = 9002;
+
+    Assert(tel[t0].Active);
+    Assert(!tel[t1].Active);
+    Assert(tel[t0].Level == 700);
+    Assert(tel[t1].Level == 323);
+    Assert(tel[t0].Timestamp == 1000);
+    Assert(tel[t1].Timestamp == 1025);
+    Assert(tel[t0].Mode == 5);
+    Assert(tel[t0].Priority == 42);
+    Assert(tel[t1].Mode == 9);
+    Assert(tel[t1].Priority == 17);
+    tel.AdviseCold(AuditCode);
+    Assert(tel[t0].AuditCode == 9001);
+    Assert(tel[t1].AuditCode == 9002);
+
+    u16 levelSum = tel[t0].Level +% tel[t1].Level;
+    Assert(levelSum == 1023);
+    Print(levelSum);
+    u64 tsDelta = tel[t1].Timestamp -% tel[t0].Timestamp;
+    Assert(tsDelta == 25);
+    Print(tsDelta);
+    u8 fusedCheck = tel[t0].Mode +% tel[t0].Priority;
+    Assert(fusedCheck == 47);
+    Print(fusedCheck);
+    u64 auditVal = tel[t1].AuditCode;
+    Print(auditVal);
+
+    // 3. M7 [Mpk] hardware-gated column protection
+    using var prot = Protected.Init();
+    var p0 = prot.Spawn();
+    prot[p0].PublicCount = 12;
+    var p1 = prot.Spawn();
+    prot[p1].PublicCount = 30;
+    WriteProtected(prot);
+    u64 protSum = ReadProtected(prot);
+    Assert(protSum == 242);
+    Print(protSum);
+
+    // 4. M8 [Scratch] pipeline physical page overlay
+    using var work = Work.Init();
+    var w0 = work.Spawn();
+    work[w0].Input = 5;
+    var w1 = work.Spawn();
+    work[w1].Input = 10;
+    RunOverlay(work);
+    u64 workSum = work.Sum(Output);
+    Assert(workSum == 152);
+    Print(workSum);
+
+    // 5. U1 [StreamWrite] dense write-only loop
+    using var sbuf = StreamBuf.Init();
+    for (var i in 0..64) {
+        var sid = sbuf.Spawn();
+        sbuf[sid].Dest = 0;
+    }
+    FillStream(sbuf, 7);
+    u64 streamSum = sbuf.Sum(Dest);
+    Assert(streamSum == 448);
+    Print(streamSum);
+
+    // 6. F17 migrate region OldV1 -> NewV2 with MigrateTo
+    using var oldR = OldV1.Init();
+    var o0 = oldR.Spawn();
+    oldR[o0].AccountId = 101;
+    oldR[o0].Balance = 250;
+    oldR[o0].OldCode = 7;
+    oldR[o0].Unused = 99;
+    var o1 = oldR.Spawn();
+    oldR[o1].AccountId = 102;
+    oldR[o1].Balance = 750;
+    oldR[o1].OldCode = 8;
+    oldR[o1].Unused = 88;
+
+    using var newR = NewV2.Init();
+    oldR.MigrateTo(newR);
+    Assert(newR.LiveCount == 2);
+    Assert(newR.Sum(AccountId) == 203);
+    Assert(newR.Sum(Total) == 1000);
+    Assert(newR.Sum(NewCode) == 15);
+    Assert(newR.Sum(SchemaVer) == 4);
+    Print(newR.Sum(Total));
+    Print(newR.Sum(SchemaVer));
+}
