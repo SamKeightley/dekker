@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+mod relational_emit;
 mod wire_emit;
 
 use dekker_dir::comptime::{evaluate_expr, ConstValue};
@@ -62,6 +63,13 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("#define _CRT_SECURE_NO_WARNINGS\n");
     out.push_str("#endif\n");
     out.push_str("#include \"dekker_region.h\"\n");
+    if dir
+        .regions
+        .iter()
+        .any(|r| r.is_interned || r.is_append_delta)
+    {
+        out.push_str("#include \"dekker_interned.h\"\n");
+    }
     out.push_str("#include <float.h>\n");
     out.push_str("#include <inttypes.h>\n");
     out.push_str("#include <math.h>\n");
@@ -106,6 +114,8 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("    return (DkSliceRange){ .Offset = offset, .Len = len };\n");
     out.push_str("}\n\n");
 
+    relational_emit::emit_m5_runtime_helpers(&mut out);
+
     out.push_str("DK_MAYBE_UNUSED static inline bool dk_region_try_get_slot(const DkRegion *p, uint32_t slot, uint32_t *out_slot) {\n");
     out.push_str("    if (p->is_monotonic || p->is_frame) {\n");
     out.push_str("        if (slot >= p->live_count) { return false; }\n");
@@ -123,6 +133,14 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("    DkId id = dk_region_try_spawn(p);\n");
     out.push_str("    if (id == DK_ID_NONE) { return DK_ID_NONE; }\n");
     out.push_str("    uint32_t slot = (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);\n");
+    out.push_str("#ifdef DEKKER_INTERNED_H\n");
+    out.push_str("    if (p->is_append_delta && dk_region_delta_is_frozen(p)) {\n");
+    out.push_str("        for (uint32_t c = 0u; c < p->col_count; c++) {\n");
+    out.push_str("            dk_assert(dk_region_delta_zero_slot(p, c, slot), \"append-delta spawn default failed\");\n");
+    out.push_str("        }\n");
+    out.push_str("        return id;\n");
+    out.push_str("    }\n");
+    out.push_str("#endif\n");
     out.push_str("    for (uint32_t c = 0u; c < p->col_count; c++) {\n");
     out.push_str("        DkColMapping *col = &p->cols[c];\n");
     out.push_str("        uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;\n");
@@ -192,14 +210,17 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             }
         }
     }
+    let sum_col_names = relational_emit::collect_sum_col_names(module);
     for plane in &dir.regions {
         emit_region_defs(
             plane,
             module,
+            dir,
             options.library_mode,
             stack_array_regions.contains(&plane.name),
             stack_dk_regions.contains(&plane.name),
             &span_types,
+            &sum_col_names,
             &mut out,
         );
     }
@@ -480,6 +501,13 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     let _ = writeln!(out, "#ifndef DEKKER_{}_H", guard);
     let _ = writeln!(out, "#define DEKKER_{}_H\n", guard);
     out.push_str("#include \"dekker_region.h\"\n");
+    if dir
+        .regions
+        .iter()
+        .any(|r| r.is_interned || r.is_append_delta)
+    {
+        out.push_str("#include \"dekker_interned.h\"\n");
+    }
     out.push_str("#include <stdbool.h>\n");
     out.push_str("#include <stdint.h>\n\n");
     out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
@@ -519,16 +547,22 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
         let upper = plane.name.to_ascii_uppercase();
         let _ = writeln!(out, "/* Region {}[{}] */", plane.name, plane.capacity);
         out.push_str("enum {\n");
-        for (i, col) in plane.columns.iter().enumerate() {
+        for col in plane.physical_columns() {
+            let phys_idx = col.physical_index.unwrap();
             let _ = writeln!(
                 out,
                 "    DK_{}_COL_{} = {},",
                 upper,
                 col.name.to_ascii_uppercase(),
-                i
+                phys_idx
             );
         }
-        let _ = writeln!(out, "    DK_{}_NCOLS = {}", upper, plane.columns.len());
+        let _ = writeln!(
+            out,
+            "    DK_{}_NCOLS = {}",
+            upper,
+            plane.physical_col_count()
+        );
         out.push_str("};\n");
         let _ = writeln!(
             out,
@@ -669,6 +703,22 @@ fn emit_c_param_sig(
             "DkScratchArena * restrict"
         };
         let _ = write!(out, "{} {}", qualifier, param.name);
+    } else if resolved_ty_name == "ChunkPool" {
+        let qualifier = if matches!(param.mode, ParamMode::In) {
+            "const DkChunkPool * restrict"
+        } else {
+            "DkChunkPool * restrict"
+        };
+        let _ = write!(out, "{} {}", qualifier, param.name);
+    } else if resolved_ty_name == "SliceBuilder" {
+        let qualifier = if matches!(param.mode, ParamMode::In) {
+            "const DkSliceBuilder * restrict"
+        } else {
+            "DkSliceBuilder * restrict"
+        };
+        let _ = write!(out, "{} {}", qualifier, param.name);
+    } else if resolved_ty_name == "ChunkRange" && matches!(param.mode, ParamMode::Ref) {
+        let _ = write!(out, "DkChunkRange *{}", param.name);
     } else {
         let _ = write!(out, "{} {}", c_type_of(&param.ty, module), param.name);
     }
@@ -1502,7 +1552,7 @@ fn erase_type_ref_for_c23(
         }
     } else if matches!(
         cur.name.as_str(),
-        "Id" | "OwnedId" | "ProvenId" | "SliceRange"
+        "Id" | "OwnedId" | "ProvenId" | "SliceRange" | "ChunkPool" | "ChunkRange" | "SliceBuilder"
     ) {
         if let Some((region_raw, _, _)) = cur.split_owned_protocol() {
             cur.unit = Some(resolve_c23_alias_name(region_raw, module));
@@ -1811,9 +1861,9 @@ fn collect_span_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, Str
                         if let Expr::Ident(col_sym) = module.arena.expr(args[0]) {
                             let col_name = module.arena.text.resolve(*col_sym);
                             for reg in &dir.regions {
-                                if let Some(col) =
-                                    reg.columns.iter().find(|c| c.name == col_name && !c.is_tmr)
-                                {
+                                if let Some(col) = reg.columns.iter().find(|c| {
+                                    c.name == col_name && !c.is_tmr && c.physical_index.is_some()
+                                }) {
                                     let c_elem = c_type_of(&col.ty, module);
                                     let tag = span_tag_for_c_type(&c_elem);
                                     out.insert((c_elem, tag));
@@ -2075,6 +2125,10 @@ fn fn_param_c_type(param_tr: &TypeRef, module: &Module, dir: &DirModule) -> Stri
         "DkTextPool *".to_string()
     } else if param_tr.name == "Arena" {
         "DkScratchArena *".to_string()
+    } else if param_tr.name == "ChunkPool" {
+        "DkChunkPool *".to_string()
+    } else if param_tr.name == "SliceBuilder" {
+        "DkSliceBuilder *".to_string()
     } else {
         c_type_of(param_tr, module)
     }
@@ -2345,6 +2399,7 @@ fn collect_optional_names_stmts(stmts: &[StmtId], module: &Module, names: &mut B
             | Stmt::ForRange { body, .. }
             | Stmt::Defer { body }
             | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
             | Stmt::Parallel(body) => collect_optional_names_stmts(body, module, names),
             Stmt::For {
                 init, step, body, ..
@@ -2664,8 +2719,21 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
                 {
                     let bname = ctx.module.arena.text.resolve(*bsym);
                     let method = ctx.module.arena.text.resolve(*field);
+                    if ctx.chunk_pool_vars.contains_key(bname) && method == "Get" {
+                        return true;
+                    }
+                    if ctx.slice_builder_vars.contains_key(bname) && method == "Get" {
+                        return true;
+                    }
                     if let Some((plane, _)) = ctx.region_vars.get(bname) {
-                        if matches!(method, "TrySpawn" | "TrySpawnDefault" | "TryAcquireOwned") {
+                        if matches!(
+                            method,
+                            "TrySpawn"
+                                | "TrySpawnDefault"
+                                | "TryAcquireOwned"
+                                | "TryIntern"
+                                | "Find"
+                        ) {
                             return true;
                         }
                         if let Some(m) = lookup_implement_method(ctx.module, &plane.name, method) {
@@ -2784,11 +2852,12 @@ fn region_is_pub(module: &Module, region_name: &str) -> bool {
 }
 
 fn is_linear_region(reg: &DirRegion, module: &Module, library_mode: bool) -> bool {
-    if reg.is_strict_epoch {
+    if reg.is_strict_epoch || reg.is_snapshot || reg.is_append_delta {
         return false;
     }
     reg.is_frame
         || reg.is_explicit_monotonic
+        || reg.is_interned
         || (reg.is_inferred_monotonic && !(library_mode && region_is_pub(module, &reg.name)))
 }
 
@@ -2842,31 +2911,36 @@ fn effective_stack_promotion(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_region_defs(
     plane: &DirRegion,
     module: &Module,
+    dir: &DirModule,
     library_mode: bool,
     needs_stack_arrays: bool,
     needs_stack_dk_region: bool,
     span_types: &BTreeSet<(String, String)>,
+    sum_col_names: &BTreeSet<String>,
     out: &mut String,
 ) {
     let upper = plane.name.to_ascii_uppercase();
     let linear = is_linear_region(plane, module, library_mode);
     let is_frame = plane.is_frame && !plane.is_strict_epoch;
     let is_mono = linear && !is_frame;
+    let phys_cols: Vec<&DirColumn> = plane.physical_columns().collect();
     let _ = writeln!(out, "/* Region {}[{}] */", plane.name, plane.capacity);
     out.push_str("enum {\n");
-    for (i, col) in plane.columns.iter().enumerate() {
+    for col in &phys_cols {
+        let phys_idx = col.physical_index.unwrap();
         let _ = writeln!(
             out,
             "    DK_{}_COL_{} = {},",
             upper,
             col.name.to_ascii_uppercase(),
-            i
+            phys_idx
         );
     }
-    let _ = writeln!(out, "    DK_{}_NCOLS = {}", upper, plane.columns.len());
+    let _ = writeln!(out, "    DK_{}_NCOLS = {}", upper, phys_cols.len());
     out.push_str("};\n\n");
 
     let init_linkage = if library_mode {
@@ -2879,23 +2953,27 @@ fn emit_region_defs(
         "{} dk_init_{}(DkRegion *p, bool eager_commit) {{",
         init_linkage, plane.name
     );
-    let _ = writeln!(out, "    const DkColSpec specs[DK_{}_NCOLS] = {{", upper);
-    for (i, col) in plane.columns.iter().enumerate() {
-        let flag = if col.is_tmr {
-            "DK_COL_TMR"
-        } else {
-            "DK_COL_NORMAL"
-        };
-        let comma = if i + 1 < plane.columns.len() { "," } else { "" };
-        let _ = writeln!(
-            out,
-            "        {{ sizeof({}), {} }}{}",
-            c_type_of(&col.ty, module),
-            flag,
-            comma
-        );
+    if phys_cols.is_empty() {
+        out.push_str("    const DkColSpec specs[1] = { { 1u, DK_COL_NORMAL } };\n");
+    } else {
+        let _ = writeln!(out, "    const DkColSpec specs[DK_{}_NCOLS] = {{", upper);
+        for (i, col) in phys_cols.iter().enumerate() {
+            let flag = if col.is_tmr {
+                "DK_COL_TMR"
+            } else {
+                "DK_COL_NORMAL"
+            };
+            let comma = if i + 1 < phys_cols.len() { "," } else { "" };
+            let _ = writeln!(
+                out,
+                "        {{ sizeof({}), {} }}{}",
+                c_type_of(&col.ty, module),
+                flag,
+                comma
+            );
+        }
+        out.push_str("    };\n");
     }
-    out.push_str("    };\n");
     let init_call = if plane.is_resizable {
         let max_cap = plane.resizable_max_capacity.unwrap_or(0);
         format!(
@@ -2922,10 +3000,34 @@ fn emit_region_defs(
             plane.capacity, upper
         )
     };
-    if plane.is_page_flip {
+    if plane.is_page_flip && !plane.is_snapshot && !plane.is_interned && !plane.is_append_delta {
         let _ = writeln!(out, "    bool dk_ok = {};", init_call);
         out.push_str("    if (dk_ok) { p->is_page_flip = true; }\n");
         out.push_str("    return dk_ok;\n");
+    } else if plane.is_page_flip || plane.is_snapshot || plane.is_interned || plane.is_append_delta
+    {
+        let _ = writeln!(out, "    bool dk_ok = {};", init_call);
+        out.push_str("    if (!dk_ok) { return false; }\n");
+        if plane.is_page_flip {
+            out.push_str("    p->is_page_flip = true;\n");
+        }
+        if plane.is_snapshot {
+            out.push_str("    p->is_snapshot = true;\n");
+        }
+        if plane.is_interned {
+            out.push_str(
+                "    if (!dk_region_intern_init(p)) { dk_region_free(p); return false; }\n",
+            );
+        }
+        if plane.is_append_delta {
+            let cap = plane.delta_capacity.unwrap_or(0);
+            let _ = writeln!(
+                out,
+                "    if (!dk_region_delta_init(p, {}u)) {{ dk_region_free(p); return false; }}",
+                cap
+            );
+        }
+        out.push_str("    return true;\n");
     } else {
         let _ = writeln!(out, "    return {};", init_call);
     }
@@ -2937,7 +3039,7 @@ fn emit_region_defs(
         if !linear {
             size_terms.push("(4u * DK_COL_ALIGN + 64u * sizeof(uint16_t))".to_string());
         }
-        for col in &plane.columns {
+        for col in &phys_cols {
             let cty = c_type_of(&col.ty, module);
             let banks: u32 = if col.is_tmr { 3 } else { 1 };
             size_terms.push(format!(
@@ -2960,23 +3062,27 @@ fn emit_region_defs(
             "DK_MAYBE_UNUSED static inline bool dk_init_stack_{}(DkRegion *p, void *buf, size_t buf_len) {{",
             plane.name
         );
-        let _ = writeln!(out, "    const DkColSpec specs[DK_{}_NCOLS] = {{", upper);
-        for (i, col) in plane.columns.iter().enumerate() {
-            let flag = if col.is_tmr {
-                "DK_COL_TMR"
-            } else {
-                "DK_COL_NORMAL"
-            };
-            let comma = if i + 1 < plane.columns.len() { "," } else { "" };
-            let _ = writeln!(
-                out,
-                "        {{ sizeof({}), {} }}{}",
-                c_type_of(&col.ty, module),
-                flag,
-                comma
-            );
+        if phys_cols.is_empty() {
+            out.push_str("    const DkColSpec specs[1] = { { 1u, DK_COL_NORMAL } };\n");
+        } else {
+            let _ = writeln!(out, "    const DkColSpec specs[DK_{}_NCOLS] = {{", upper);
+            for (i, col) in phys_cols.iter().enumerate() {
+                let flag = if col.is_tmr {
+                    "DK_COL_TMR"
+                } else {
+                    "DK_COL_NORMAL"
+                };
+                let comma = if i + 1 < phys_cols.len() { "," } else { "" };
+                let _ = writeln!(
+                    out,
+                    "        {{ sizeof({}), {} }}{}",
+                    c_type_of(&col.ty, module),
+                    flag,
+                    comma
+                );
+            }
+            out.push_str("    };\n");
         }
-        out.push_str("    };\n");
         if linear {
             let _ = writeln!(
                 out,
@@ -2998,7 +3104,7 @@ fn emit_region_defs(
     if needs_stack_arrays {
         let _ = writeln!(out, "typedef struct DkStack_{} {{", plane.name);
         out.push_str("    uint32_t live_count;\n");
-        for col in &plane.columns {
+        for col in &phys_cols {
             if col.is_tmr {
                 let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
                     "uint64_t"
@@ -3058,7 +3164,7 @@ fn emit_region_defs(
             plane.capacity
         );
         out.push_str("    uint32_t slot = p->live_count++;\n");
-        for col in &plane.columns {
+        for col in &phys_cols {
             if col.is_tmr {
                 for suffix in ["a", "b", "c"] {
                     let _ = writeln!(out, "    p->col_{}_{}[slot] = 0u;", col.name, suffix);
@@ -3085,7 +3191,7 @@ fn emit_region_defs(
             plane.capacity
         );
         out.push_str("    uint32_t slot = p->live_count++;\n");
-        for col in &plane.columns {
+        for col in &phys_cols {
             if col.is_tmr {
                 for suffix in ["a", "b", "c"] {
                     let _ = writeln!(out, "    p->col_{}_{}[slot] = 0u;", col.name, suffix);
@@ -3126,8 +3232,12 @@ fn emit_region_defs(
         }
     }
 
-    // Emit zero-overhead static inline per-column accessors for verified `TryGet` cursors
-    for col in &plane.columns {
+    // Emit zero-overhead static inline per-column accessors for physical columns
+    for col in &phys_cols {
+        if plane.is_append_delta {
+            relational_emit::emit_append_delta_col_helpers(plane, col, module, out);
+            continue;
+        }
         let col_upper = col.name.to_ascii_uppercase();
         let cty = c_type_of(&col.ty, module);
         if col.is_tmr {
@@ -3240,10 +3350,13 @@ fn emit_region_defs(
                 "DK_MAYBE_UNUSED static inline {} dk_{}_get_{}(const DkRegion * restrict p, uint32_t slot) {{",
                 cty, plane.name, col.name
             );
+            let const_ptr = span_const_ptr_decl(&cty);
             let _ = writeln!(
                 out,
-                "    return ((const {} *)dk_region_col_ptr(p, DK_{}_COL_{}))[slot];",
-                cty, upper, col_upper
+                "    return (({})dk_region_col_ptr(p, DK_{}_COL_{}))[slot];",
+                const_ptr.trim_end(),
+                upper,
+                col_upper
             );
             out.push_str("}\n");
             let _ = writeln!(
@@ -3330,6 +3443,25 @@ fn emit_region_defs(
         );
         out.push_str("}\n\n");
     }
+
+    relational_emit::emit_derived_col_helpers(
+        plane,
+        module,
+        dir,
+        library_mode,
+        needs_stack_arrays,
+        out,
+    );
+    relational_emit::emit_cascade_sweep_helpers(plane, out);
+    relational_emit::emit_interned_helpers(plane, module, out);
+    relational_emit::emit_sum_col_helpers(
+        plane,
+        module,
+        library_mode,
+        needs_stack_arrays,
+        sum_col_names,
+        out,
+    );
 }
 
 #[derive(Clone)]
@@ -3347,6 +3479,9 @@ enum ScopeCleanup {
     FreeRegion(String),
     FreeText(String),
     FreeArena(String),
+    FreeChunkPool(String),
+    FreeSliceBuilder(String),
+    SnapshotCommit(String),
     Defer(Vec<StmtId>),
 }
 
@@ -3367,7 +3502,21 @@ struct FnGenCtx<'a> {
     text_vars: BTreeMap<String, bool>,
     /// `Arena` scratch variable name -> is_pointer
     arena_vars: BTreeMap<String, bool>,
-    /// Unified LIFO lexical cleanup stack (`using var` frees + `defer { ... }` blocks)
+    /// `ChunkPool<R>` variable name -> (region_name, is_pointer)
+    chunk_pool_vars: BTreeMap<String, (String, bool)>,
+    /// `ChunkPool<R>` parameter names bound as `in` (`const DkChunkPool *`)
+    const_chunk_pools: BTreeSet<String>,
+    /// `SliceBuilder<R>` variable name -> (region_name, is_pointer)
+    slice_builder_vars: BTreeMap<String, (String, bool)>,
+    /// `SliceBuilder<R>` parameter names bound as `in` (`const DkSliceBuilder *`)
+    const_slice_builders: BTreeSet<String>,
+    /// `ChunkRange<R>` variable name -> target region name
+    chunk_range_regions: BTreeMap<String, String>,
+    /// Enclosing active `snapshot (r)` stack: `(region_var_name, snap_c_var_name)`
+    active_snapshots: Vec<(String, String)>,
+    /// When emitting a `derived` virtual column expression (`M15`): `Some((plane, is_stack_arrays))`
+    derived_col_env: Option<(&'a DirRegion, bool)>,
+    /// Unified LIFO lexical cleanup stack (`using var` frees + `snapshot` + `defer { ... }` blocks)
     scope_cleanups: Vec<ScopeCleanup>,
     /// Stack of cleanup marks for enclosing loops (`break`/`continue` cleanup)
     loop_marks: Vec<usize>,
@@ -3466,6 +3615,34 @@ impl<'a> FnGenCtx<'a> {
         })
     }
 
+    fn chunk_pool_ptr_expr(&self, var_name: &str) -> Option<(String, String)> {
+        self.chunk_pool_vars.get(var_name).map(|(reg, is_ptr)| {
+            let expr = if *is_ptr {
+                var_name.to_string()
+            } else {
+                format!("&{}", var_name)
+            };
+            (reg.clone(), expr)
+        })
+    }
+
+    fn slice_builder_ptr_expr(&self, var_name: &str) -> Option<(String, String)> {
+        self.slice_builder_vars.get(var_name).map(|(reg, is_ptr)| {
+            let expr = if *is_ptr {
+                var_name.to_string()
+            } else {
+                format!("&{}", var_name)
+            };
+            (reg.clone(), expr)
+        })
+    }
+
+    fn has_active_snapshots(&self) -> bool {
+        self.scope_cleanups
+            .iter()
+            .any(|c| matches!(c, ScopeCleanup::SnapshotCommit(_)))
+    }
+
     fn has_owned_resources(&self) -> bool {
         !self.scope_cleanups.is_empty()
     }
@@ -3474,7 +3651,13 @@ impl<'a> FnGenCtx<'a> {
         self.scope_cleanups.len()
     }
 
-    fn emit_cleanup_since(&mut self, mark: usize, indent: &str, out: &mut String) {
+    fn emit_cleanup_since_mode(
+        &mut self,
+        mark: usize,
+        rollback_snapshots: bool,
+        indent: &str,
+        out: &mut String,
+    ) {
         let items: Vec<ScopeCleanup> = self.scope_cleanups[mark..].iter().rev().cloned().collect();
         for item in items {
             match item {
@@ -3487,6 +3670,27 @@ impl<'a> FnGenCtx<'a> {
                 ScopeCleanup::FreeRegion(name) => {
                     let _ = writeln!(out, "{}dk_region_free(&{});", indent, name);
                 }
+                ScopeCleanup::FreeChunkPool(name) => {
+                    let _ = writeln!(out, "{}dk_chunk_pool_free(&{});", indent, name);
+                }
+                ScopeCleanup::FreeSliceBuilder(name) => {
+                    let _ = writeln!(out, "{}dk_slice_builder_free(&{});", indent, name);
+                }
+                ScopeCleanup::SnapshotCommit(snap_var) => {
+                    if rollback_snapshots {
+                        let _ = writeln!(
+                            out,
+                            "{}if (dk_region_snapshot_is_active(&{})) {{ (void)dk_region_snapshot_rollback(&{}); }}",
+                            indent, snap_var, snap_var
+                        );
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "{}if (dk_region_snapshot_is_active(&{})) {{ dk_region_snapshot_commit(&{}); }}",
+                            indent, snap_var, snap_var
+                        );
+                    }
+                }
                 ScopeCleanup::Defer(stmts) => {
                     let _ = writeln!(out, "{}{{", indent);
                     let inner = format!("{}    ", indent);
@@ -3495,6 +3699,14 @@ impl<'a> FnGenCtx<'a> {
                 }
             }
         }
+    }
+
+    fn emit_cleanup_since(&mut self, mark: usize, indent: &str, out: &mut String) {
+        self.emit_cleanup_since_mode(mark, false, indent, out);
+    }
+
+    fn emit_cleanup_error(&mut self, indent: &str, out: &mut String) {
+        self.emit_cleanup_since_mode(0, true, indent, out);
     }
 
     fn pop_scope(&mut self, mark: usize, emit_frees: bool, indent: &str, out: &mut String) {
@@ -3513,7 +3725,13 @@ impl<'a> FnGenCtx<'a> {
                 ScopeCleanup::FreeRegion(name) => {
                     self.region_vars.remove(&name);
                 }
-                ScopeCleanup::Defer(_) => {}
+                ScopeCleanup::FreeChunkPool(name) => {
+                    self.chunk_pool_vars.remove(&name);
+                }
+                ScopeCleanup::FreeSliceBuilder(name) => {
+                    self.slice_builder_vars.remove(&name);
+                }
+                ScopeCleanup::SnapshotCommit(_) | ScopeCleanup::Defer(_) => {}
             }
         }
     }
@@ -3688,7 +3906,10 @@ fn collect_reassigned_vars(
                 collect_reassigned_vars_expr(*end, arena, dir, out);
                 collect_reassigned_vars(body, arena, dir, out);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. } => {
                 collect_reassigned_vars(body, arena, dir, out);
             }
             _ => {}
@@ -3749,6 +3970,11 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     let handle_var_regions_mark = ctx.handle_var_regions.clone();
     let text_vars_mark = ctx.text_vars.clone();
     let arena_vars_mark = ctx.arena_vars.clone();
+    let chunk_pool_vars_mark = ctx.chunk_pool_vars.clone();
+    let const_chunk_pools_mark = ctx.const_chunk_pools.clone();
+    let slice_builder_vars_mark = ctx.slice_builder_vars.clone();
+    let const_slice_builders_mark = ctx.const_slice_builders.clone();
+    let chunk_range_regions_mark = ctx.chunk_range_regions.clone();
     let hoisted_mark = ctx.hoisted_exprs.clone();
     let wire_out_mark = std::mem::take(&mut ctx.wire_out_vars);
     for &s in stmts {
@@ -3769,6 +3995,11 @@ fn emit_scoped_stmts(stmts: &[StmtId], ctx: &mut FnGenCtx<'_>, indent: &str, out
     ctx.handle_var_regions = handle_var_regions_mark;
     ctx.text_vars = text_vars_mark;
     ctx.arena_vars = arena_vars_mark;
+    ctx.chunk_pool_vars = chunk_pool_vars_mark;
+    ctx.const_chunk_pools = const_chunk_pools_mark;
+    ctx.slice_builder_vars = slice_builder_vars_mark;
+    ctx.const_slice_builders = const_slice_builders_mark;
+    ctx.chunk_range_regions = chunk_range_regions_mark;
     ctx.hoisted_exprs = hoisted_mark;
     ctx.wire_out_vars = wire_out_mark;
 }
@@ -3838,6 +4069,12 @@ fn emit_implement_method(
     let mut region_vars: BTreeMap<String, (&DirRegion, bool)> = BTreeMap::new();
     let mut text_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
+    let mut chunk_pool_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut const_chunk_pools: BTreeSet<String> = BTreeSet::new();
+    let mut slice_builder_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut const_slice_builders: BTreeSet<String> = BTreeSet::new();
+    let mut chunk_range_regions: BTreeMap<String, String> = BTreeMap::new();
+    let mut ref_vars: BTreeSet<String> = BTreeSet::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
     let mut const_arenas: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
@@ -3886,9 +4123,47 @@ fn emit_implement_method(
                 "DkScratchArena * restrict"
             };
             let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if param.ty.name == "ChunkPool" {
+            let reg = param
+                .ty
+                .split_chunk_or_slice_region()
+                .map(|(_, r)| r.to_string())
+                .unwrap_or_default();
+            chunk_pool_vars.insert(param.name.clone(), (reg, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_chunk_pools.insert(param.name.clone());
+                "const DkChunkPool * restrict"
+            } else {
+                "DkChunkPool * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if param.ty.name == "SliceBuilder" {
+            let reg = param
+                .ty
+                .split_chunk_or_slice_region()
+                .map(|(_, r)| r.to_string())
+                .unwrap_or_default();
+            slice_builder_vars.insert(param.name.clone(), (reg, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_slice_builders.insert(param.name.clone());
+                "const DkSliceBuilder * restrict"
+            } else {
+                "DkSliceBuilder * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if param.ty.name == "ChunkRange" && matches!(param.mode, ParamMode::Ref) {
+            if let Some((_, r)) = param.ty.split_chunk_or_slice_region() {
+                chunk_range_regions.insert(param.name.clone(), r.to_string());
+            }
+            var_c_types.insert(param.name.clone(), "DkChunkRange".to_string());
+            ref_vars.insert(param.name.clone());
+            let _ = write!(out, "DkChunkRange *{}", param.name);
         } else {
             let cty = c_type_of(&param.ty, module);
             var_c_types.insert(param.name.clone(), cty.clone());
+            if let Some(("ChunkRange", r)) = param.ty.split_chunk_or_slice_region() {
+                chunk_range_regions.insert(param.name.clone(), r.to_string());
+            }
             if param.ty.name == "fn" {
                 fn_vars.insert(param.name.clone(), param.ty.clone());
             }
@@ -3923,6 +4198,13 @@ fn emit_implement_method(
         library_mode: options.library_mode,
         text_vars,
         arena_vars,
+        chunk_pool_vars,
+        const_chunk_pools,
+        slice_builder_vars,
+        const_slice_builders,
+        chunk_range_regions,
+        active_snapshots: Vec::new(),
+        derived_col_env: None,
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
@@ -3930,7 +4212,7 @@ fn emit_implement_method(
         const_arenas,
         var_c_types,
         fn_vars,
-        ref_vars: BTreeSet::new(),
+        ref_vars,
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
@@ -3997,6 +4279,12 @@ fn emit_pipeline_fn(
     let mut region_vars: BTreeMap<String, (&DirRegion, bool)> = BTreeMap::new();
     let mut text_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
+    let mut chunk_pool_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut const_chunk_pools: BTreeSet<String> = BTreeSet::new();
+    let mut slice_builder_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut const_slice_builders: BTreeSet<String> = BTreeSet::new();
+    let mut chunk_range_regions: BTreeMap<String, String> = BTreeMap::new();
+    let mut ref_vars: BTreeSet<String> = BTreeSet::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
     let mut const_arenas: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
@@ -4037,9 +4325,47 @@ fn emit_pipeline_fn(
                 "DkScratchArena * restrict"
             };
             let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if param.ty.name == "ChunkPool" {
+            let reg = param
+                .ty
+                .split_chunk_or_slice_region()
+                .map(|(_, r)| r.to_string())
+                .unwrap_or_default();
+            chunk_pool_vars.insert(param.name.clone(), (reg, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_chunk_pools.insert(param.name.clone());
+                "const DkChunkPool * restrict"
+            } else {
+                "DkChunkPool * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if param.ty.name == "SliceBuilder" {
+            let reg = param
+                .ty
+                .split_chunk_or_slice_region()
+                .map(|(_, r)| r.to_string())
+                .unwrap_or_default();
+            slice_builder_vars.insert(param.name.clone(), (reg, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_slice_builders.insert(param.name.clone());
+                "const DkSliceBuilder * restrict"
+            } else {
+                "DkSliceBuilder * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if param.ty.name == "ChunkRange" && matches!(param.mode, ParamMode::Ref) {
+            if let Some((_, r)) = param.ty.split_chunk_or_slice_region() {
+                chunk_range_regions.insert(param.name.clone(), r.to_string());
+            }
+            var_c_types.insert(param.name.clone(), "DkChunkRange".to_string());
+            ref_vars.insert(param.name.clone());
+            let _ = write!(out, "DkChunkRange *{}", param.name);
         } else {
             let cty = c_type_of(&param.ty, module);
             var_c_types.insert(param.name.clone(), cty.clone());
+            if let Some(("ChunkRange", r)) = param.ty.split_chunk_or_slice_region() {
+                chunk_range_regions.insert(param.name.clone(), r.to_string());
+            }
             if param.ty.name == "fn" {
                 fn_vars.insert(param.name.clone(), param.ty.clone());
             }
@@ -4077,6 +4403,13 @@ fn emit_pipeline_fn(
         library_mode: options.library_mode,
         text_vars,
         arena_vars,
+        chunk_pool_vars,
+        const_chunk_pools,
+        slice_builder_vars,
+        const_slice_builders,
+        chunk_range_regions,
+        active_snapshots: Vec::new(),
+        derived_col_env: None,
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
@@ -4084,7 +4417,7 @@ fn emit_pipeline_fn(
         const_arenas,
         var_c_types,
         fn_vars,
-        ref_vars: BTreeSet::new(),
+        ref_vars,
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
@@ -4121,6 +4454,23 @@ fn emit_pipeline_fn(
         );
         let steps: Vec<StmtId> = wave.iter().map(|&step_idx| p_ast.steps[step_idx]).collect();
         emit_parallel_stmt_group(&steps, &mut ctx, "    ", out, "pipeline wave");
+        if let Some(cascades) = pipe.post_wave_cascades.get(&wave_idx) {
+            for (child_param, fk_phys_col, parent_param) in cascades {
+                let child_ptr = ctx
+                    .region_ptr_expr(child_param)
+                    .map(|(_, p)| p)
+                    .unwrap_or_else(|| child_param.clone());
+                let parent_ptr = ctx
+                    .region_ptr_expr(parent_param)
+                    .map(|(_, p)| p)
+                    .unwrap_or_else(|| parent_param.clone());
+                let _ = writeln!(
+                    out,
+                    "    (void)dk_region_cascade_sweep({}, (uint32_t){}u, {});",
+                    child_ptr, fk_phys_col, parent_ptr
+                );
+            }
+        }
     }
     insert_coalesce_temps(out, locals_pos, &ctx);
     out.push_str("}\n\n");
@@ -4160,6 +4510,12 @@ fn emit_concrete_fn(
     let mut region_vars: BTreeMap<String, (&DirRegion, bool)> = BTreeMap::new();
     let mut text_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
+    let mut chunk_pool_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut const_chunk_pools: BTreeSet<String> = BTreeSet::new();
+    let mut slice_builder_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut const_slice_builders: BTreeSet<String> = BTreeSet::new();
+    let mut chunk_range_regions: BTreeMap<String, String> = BTreeMap::new();
+    let mut ref_vars: BTreeSet<String> = BTreeSet::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
     let mut const_arenas: BTreeSet<String> = BTreeSet::new();
     let mut var_c_types: BTreeMap<String, String> = BTreeMap::new();
@@ -4203,9 +4559,49 @@ fn emit_concrete_fn(
                 "DkScratchArena * restrict"
             };
             let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if resolved_ty_name == "ChunkPool" {
+            let reg = param
+                .ty
+                .split_chunk_or_slice_region()
+                .map(|(_, r)| type_subst.get(r).map_or(r, String::as_str).to_string())
+                .unwrap_or_default();
+            chunk_pool_vars.insert(param.name.clone(), (reg, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_chunk_pools.insert(param.name.clone());
+                "const DkChunkPool * restrict"
+            } else {
+                "DkChunkPool * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if resolved_ty_name == "SliceBuilder" {
+            let reg = param
+                .ty
+                .split_chunk_or_slice_region()
+                .map(|(_, r)| type_subst.get(r).map_or(r, String::as_str).to_string())
+                .unwrap_or_default();
+            slice_builder_vars.insert(param.name.clone(), (reg, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_slice_builders.insert(param.name.clone());
+                "const DkSliceBuilder * restrict"
+            } else {
+                "DkSliceBuilder * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if resolved_ty_name == "ChunkRange" && matches!(param.mode, ParamMode::Ref) {
+            if let Some((_, r)) = param.ty.split_chunk_or_slice_region() {
+                let resolved_r = type_subst.get(r).map_or(r, String::as_str);
+                chunk_range_regions.insert(param.name.clone(), resolved_r.to_string());
+            }
+            var_c_types.insert(param.name.clone(), "DkChunkRange".to_string());
+            ref_vars.insert(param.name.clone());
+            let _ = write!(out, "DkChunkRange *{}", param.name);
         } else {
             let cty = c_type_of(&param.ty, module);
             var_c_types.insert(param.name.clone(), cty.clone());
+            if let Some(("ChunkRange", r)) = param.ty.split_chunk_or_slice_region() {
+                let resolved_r = type_subst.get(r).map_or(r, String::as_str);
+                chunk_range_regions.insert(param.name.clone(), resolved_r.to_string());
+            }
             if param.ty.name == "fn" {
                 fn_vars.insert(param.name.clone(), param.ty.clone());
             }
@@ -4241,6 +4637,13 @@ fn emit_concrete_fn(
         library_mode: options.library_mode,
         text_vars,
         arena_vars,
+        chunk_pool_vars,
+        const_chunk_pools,
+        slice_builder_vars,
+        const_slice_builders,
+        chunk_range_regions,
+        active_snapshots: Vec::new(),
+        derived_col_env: None,
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
@@ -4248,7 +4651,7 @@ fn emit_concrete_fn(
         const_arenas,
         var_c_types,
         fn_vars,
-        ref_vars: BTreeSet::new(),
+        ref_vars,
         const_env: dir.const_values.clone(),
         const_types: module_const_types(module),
         optional_vars: BTreeSet::new(),
@@ -4588,6 +4991,10 @@ fn collect_free_vars_stmts(
                 inner_bound.insert(arena.text.resolve(*var).to_string());
                 collect_free_vars_stmts(body, arena, &inner_bound, free);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                collect_free_vars_expr(*region_expr, arena, &bound, free);
+                collect_free_vars_stmts(body, arena, &bound, free);
+            }
             Stmt::Return(Some(e)) => collect_free_vars_expr(*e, arena, &bound, free),
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
@@ -4679,6 +5086,48 @@ fn collect_par_captures(
             unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
         });
     }
+    for (name, &(_, is_ptr)) in &ctx.chunk_pool_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let ty = if ctx.const_chunk_pools.contains(name) {
+            "const DkChunkPool * restrict"
+        } else {
+            "DkChunkPool * restrict"
+        };
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
+    for (name, &(_, is_ptr)) in &ctx.slice_builder_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let ty = if ctx.const_slice_builders.contains(name) {
+            "const DkSliceBuilder * restrict"
+        } else {
+            "DkSliceBuilder * restrict"
+        };
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
     for (name, cty) in &ctx.var_c_types {
         if !needed.contains(name) || !seen.insert(name.clone()) {
             continue;
@@ -4711,7 +5160,7 @@ fn collect_par_captures(
             });
         }
         if binding.hoisted_foreach {
-            for col in &binding.plane.columns {
+            for col in binding.plane.physical_columns() {
                 if !binding.hoisted_cols.contains(&col.name) {
                     continue;
                 }
@@ -4810,6 +5259,14 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
     for name in ctx.arena_vars.keys() {
         arena_vars.insert(name.clone(), true);
     }
+    let mut chunk_pool_vars = BTreeMap::new();
+    for (name, (reg, _)) in &ctx.chunk_pool_vars {
+        chunk_pool_vars.insert(name.clone(), (reg.clone(), true));
+    }
+    let mut slice_builder_vars = BTreeMap::new();
+    for (name, (reg, _)) in &ctx.slice_builder_vars {
+        slice_builder_vars.insert(name.clone(), (reg.clone(), true));
+    }
     let mut cursors = ctx.cursors.clone();
     for binding in cursors.values_mut() {
         if let Some(stripped) = binding.region_ptr_expr.strip_prefix('&') {
@@ -4832,6 +5289,13 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         library_mode: ctx.library_mode,
         text_vars,
         arena_vars,
+        chunk_pool_vars,
+        const_chunk_pools: ctx.const_chunk_pools.clone(),
+        slice_builder_vars,
+        const_slice_builders: ctx.const_slice_builders.clone(),
+        chunk_range_regions: ctx.chunk_range_regions.clone(),
+        active_snapshots: Vec::new(),
+        derived_col_env: None,
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors,
@@ -5079,6 +5543,7 @@ fn stmt_parallel_foreach_safe(stmt_id: StmtId, arena: &AstArena, cursor_var: &st
         | Stmt::Continue
         | Stmt::Parallel(_)
         | Stmt::Foreach { .. }
+        | Stmt::Snapshot { .. }
         | Stmt::Return(_) => false,
     }
 }
@@ -5124,7 +5589,7 @@ fn emit_parallel_foreach(
         fill: "0u".to_string(),
         unpack: "DK_MAYBE_UNUSED uint32_t dk_idx = 0u;".to_string(),
     });
-    for col in &plane.columns {
+    for col in plane.physical_columns() {
         if !used_cols.contains(&col.name) {
             continue;
         }
@@ -5621,6 +6086,19 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
+            // Case 1c-2: M5 `ChunkPool<R>.Init(max)` / `SliceBuilder<R>.Init(cap)`
+            if relational_emit::try_emit_m5_var_decl(
+                is_using,
+                ty.as_ref(),
+                &vname,
+                init,
+                ctx,
+                indent,
+                out,
+            ) {
+                return;
+            }
+
             // Case 1d: Local `OwnedRegion` / region value from `move src`, implicit move, or function call returning `DkRegion`
             if !matches!(arena.expr(init), Expr::Try(_)) {
                 if let Some(region_name) = infer_region_expr_name(init, ty.as_ref(), ctx) {
@@ -5708,6 +6186,17 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 ctx.handle_var_regions.insert(vname.clone(), reg_name);
             } else {
                 ctx.handle_var_regions.remove(&vname);
+            }
+            if let Some(cr_reg) = expected_ty
+                .as_ref()
+                .and_then(|t| t.split_chunk_or_slice_region())
+                .filter(|(kind, _)| *kind == "ChunkRange")
+                .map(|(_, r)| r.to_string())
+                .or_else(|| relational_emit::match_chunk_range_empty(init, arena))
+            {
+                ctx.chunk_range_regions.insert(vname.clone(), cr_reg);
+            } else {
+                ctx.chunk_range_regions.remove(&vname);
             }
             if let Some(ref ety) = expected_ty {
                 if ety.name == "fn" {
@@ -6762,6 +7251,10 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             body,
         } => {
             let var_name = arena.text.resolve(var).to_string();
+            if relational_emit::try_emit_m5_foreach(&var_name, region_expr, &body, ctx, indent, out)
+            {
+                return;
+            }
             let region_param_name = match arena.expr(region_expr) {
                 Expr::Ident(sym) => arena.text.resolve(*sym).to_string(),
                 _ => "plane".to_string(),
@@ -6813,48 +7306,51 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             let region_is_const = ctx.const_regions.contains(&region_param_name);
             let mut used_cols = BTreeSet::new();
             collect_referenced_cols_stmts(&body, arena, &var_name, &mut used_cols);
+            let hoist_cols = !plane.is_append_delta;
             let _ = writeln!(out, "{}{{", indent);
             let blk_indent = format!("{}    ", indent);
-            for col in &plane.columns {
-                if !used_cols.contains(&col.name) {
-                    continue;
-                }
-                let col_upper = col.name.to_ascii_uppercase();
-                if col.is_tmr {
-                    let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
-                        "uint64_t"
+            if hoist_cols {
+                for col in plane.physical_columns() {
+                    if !used_cols.contains(&col.name) {
+                        continue;
+                    }
+                    let col_upper = col.name.to_ascii_uppercase();
+                    if col.is_tmr {
+                        let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
+                            "uint64_t"
+                        } else {
+                            "uint32_t"
+                        };
+                        for (b_idx, suffix) in [(0u32, "a"), (1u32, "b"), (2u32, "c")] {
+                            if region_is_const {
+                                let _ = writeln!(
+                                    out,
+                                    "{}const {} * restrict col_{}_{} = (const {} *)dk_region_tmr_bank({}, DK_{}_COL_{}, {}u);",
+                                    blk_indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "{}{} * restrict col_{}_{} = ({} *)dk_region_tmr_bank({}, DK_{}_COL_{}, {}u);",
+                                    blk_indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
+                                );
+                            }
+                        }
                     } else {
-                        "uint32_t"
-                    };
-                    for (b_idx, suffix) in [(0u32, "a"), (1u32, "b"), (2u32, "c")] {
+                        let cty = c_type_of(&col.ty, ctx.module);
                         if region_is_const {
                             let _ = writeln!(
                                 out,
-                                "{}const {} * restrict col_{}_{} = (const {} *)dk_region_tmr_bank({}, DK_{}_COL_{}, {}u);",
-                                blk_indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
+                                "{}const {} * restrict col_{} = (const {} *)dk_region_col_ptr({}, DK_{}_COL_{});",
+                                blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
                             );
                         } else {
                             let _ = writeln!(
                                 out,
-                                "{}{} * restrict col_{}_{} = ({} *)dk_region_tmr_bank({}, DK_{}_COL_{}, {}u);",
-                                blk_indent, bank_ty, col.name, suffix, bank_ty, region_ptr_expr, upper, col_upper, b_idx
+                                "{}{} * restrict col_{} = ({} *)dk_region_col_ptr({}, DK_{}_COL_{});",
+                                blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
                             );
                         }
-                    }
-                } else {
-                    let cty = c_type_of(&col.ty, ctx.module);
-                    if region_is_const {
-                        let _ = writeln!(
-                            out,
-                            "{}const {} * restrict col_{} = (const {} *)dk_region_col_ptr({}, DK_{}_COL_{});",
-                            blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
-                        );
-                    } else {
-                        let _ = writeln!(
-                            out,
-                            "{}{} * restrict col_{} = ({} *)dk_region_col_ptr({}, DK_{}_COL_{});",
-                            blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
-                        );
                     }
                 }
             }
@@ -6872,13 +7368,17 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 plane,
                 region_ptr_expr: region_ptr_expr.clone(),
                 slot_var: linear_idx_var.clone(),
-                hoisted_foreach: true,
-                hoisted_cols: used_cols.clone(),
+                hoisted_foreach: hoist_cols,
+                hoisted_cols: if hoist_cols {
+                    used_cols.clone()
+                } else {
+                    BTreeSet::new()
+                },
                 stack_array_access: None,
             };
             let prev = ctx.cursors.insert(var_name.clone(), binding);
 
-            if parallel && parallel_foreach_is_safe(&body, arena, &var_name) {
+            if parallel && hoist_cols && parallel_foreach_is_safe(&body, arena, &var_name) {
                 emit_parallel_foreach(
                     &var_name,
                     &region_ptr_expr,
@@ -6970,6 +7470,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 ctx.cursors.remove(&var_name);
             }
         }
+        Stmt::Snapshot { region_expr, body } => {
+            relational_emit::emit_snapshot_stmt(stmt_id, region_expr, &body, ctx, indent, out);
+        }
         Stmt::Return(None) => {
             ctx.emit_cleanup(indent, out);
             let _ = writeln!(out, "{}return;", indent);
@@ -7003,7 +7506,23 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 } else {
                     let tmp = ctx.next_tmp("ret");
                     let _ = writeln!(out, "{}{} {} = {};", indent, res_name, tmp, ret_val);
-                    ctx.emit_cleanup(indent, out);
+                    if ctx.has_active_snapshots() {
+                        let unwrapped = unwrap_grouped_expr(expr_id, ctx);
+                        match ctx.module.arena.expr(unwrapped) {
+                            Expr::ErrVal(_) => ctx.emit_cleanup_error(indent, out),
+                            Expr::OkVal(_) => ctx.emit_cleanup(indent, out),
+                            _ => {
+                                let inner = format!("{}    ", indent);
+                                let _ = writeln!(out, "{}if (!{}.is_ok) {{", indent, tmp);
+                                ctx.emit_cleanup_error(&inner, out);
+                                let _ = writeln!(out, "{}}} else {{", indent);
+                                ctx.emit_cleanup(&inner, out);
+                                let _ = writeln!(out, "{}}}", indent);
+                            }
+                        }
+                    } else {
+                        ctx.emit_cleanup(indent, out);
+                    }
                     let _ = writeln!(out, "{}return {};", indent, tmp);
                 }
                 return;
@@ -7675,7 +8194,7 @@ fn collect_mutated_root_vars(
                 collect_mutated_root_vars_expr(*cond, arena, &loop_bound, out);
                 collect_mutated_root_vars(body, arena, &loop_bound, out);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Snapshot { body, .. } => {
                 collect_mutated_root_vars(body, arena, &local_bound, out);
             }
             Stmt::For {
@@ -7813,6 +8332,48 @@ fn collect_closure_captures(
             unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
         });
     }
+    for (name, &(_, is_ptr)) in &ctx.chunk_pool_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let ty = if ctx.const_chunk_pools.contains(name) {
+            "const DkChunkPool * restrict"
+        } else {
+            "DkChunkPool * restrict"
+        };
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
+    for (name, &(_, is_ptr)) in &ctx.slice_builder_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let ty = if ctx.const_slice_builders.contains(name) {
+            "const DkSliceBuilder * restrict"
+        } else {
+            "DkSliceBuilder * restrict"
+        };
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
     for (name, cty) in &ctx.var_c_types {
         if !needed.contains(name) || !seen.insert(name.clone()) {
             continue;
@@ -7860,7 +8421,7 @@ fn collect_closure_captures(
             });
         }
         if binding.hoisted_foreach {
-            for col in &binding.plane.columns {
+            for col in binding.plane.physical_columns() {
                 if !binding.hoisted_cols.contains(&col.name) {
                     continue;
                 }
@@ -8009,9 +8570,13 @@ fn emit_lambda_expr(
             helper_ctx.region_vars.remove(&pname);
             helper_ctx.text_vars.remove(&pname);
             helper_ctx.arena_vars.remove(&pname);
+            helper_ctx.chunk_pool_vars.remove(&pname);
+            helper_ctx.slice_builder_vars.remove(&pname);
             helper_ctx.cursors.remove(&pname);
             helper_ctx.const_regions.remove(&pname);
             helper_ctx.const_arenas.remove(&pname);
+            helper_ctx.const_chunk_pools.remove(&pname);
+            helper_ctx.const_slice_builders.remove(&pname);
             helper_ctx.var_c_types.remove(&pname);
             if let Some(&p_idx) = ctx.dir.region_index.get(&p_tr.name) {
                 helper_ctx
@@ -8021,6 +8586,22 @@ fn emit_lambda_expr(
                 helper_ctx.text_vars.insert(pname.clone(), true);
             } else if p_tr.name == "Arena" {
                 helper_ctx.arena_vars.insert(pname.clone(), true);
+            } else if p_tr.name == "ChunkPool" {
+                let reg = p_tr
+                    .split_chunk_or_slice_region()
+                    .map(|(_, r)| r.to_string())
+                    .unwrap_or_default();
+                helper_ctx
+                    .chunk_pool_vars
+                    .insert(pname.clone(), (reg, true));
+            } else if p_tr.name == "SliceBuilder" {
+                let reg = p_tr
+                    .split_chunk_or_slice_region()
+                    .map(|(_, r)| r.to_string())
+                    .unwrap_or_default();
+                helper_ctx
+                    .slice_builder_vars
+                    .insert(pname.clone(), (reg, true));
             } else {
                 helper_ctx.var_c_types.insert(pname.clone(), p_cty);
                 if p_tr.optional && p_tr.error_ty.is_none() {
@@ -8541,7 +9122,7 @@ fn emit_try_early_return(tmp_var: &str, ctx: &mut FnGenCtx<'_>, indent: &str, ou
         let res_name = result_struct_name(&resolved_ret.name, &err_ty.name);
         let _ = writeln!(out, "{}if (!{}.is_ok) {{", indent, tmp_var);
         let inner = format!("{}    ", indent);
-        ctx.emit_cleanup(&inner, out);
+        ctx.emit_cleanup_error(&inner, out);
         let _ = writeln!(
             out,
             "{}return ({}){{ .is_ok = false, .err = {}.err }};",
@@ -8830,8 +9411,9 @@ fn emit_fused_query_return<'a>(
     }
     let _ = writeln!(out, "{}{{", indent);
     let blk_indent = format!("{}    ", indent);
-    if sa_access.is_none() {
-        for col in &plane.columns {
+    let hoist_cols = sa_access.is_none() && !plane.is_append_delta;
+    if hoist_cols {
+        for col in plane.physical_columns() {
             if !used_cols.contains(&col.name) {
                 continue;
             }
@@ -8905,8 +9487,12 @@ fn emit_fused_query_return<'a>(
                     plane,
                     region_ptr_expr: region_ptr_expr.clone(),
                     slot_var: "dk_idx".to_string(),
-                    hoisted_foreach: sa_access.is_none(),
-                    hoisted_cols: used_cols.clone(),
+                    hoisted_foreach: hoist_cols,
+                    hoisted_cols: if hoist_cols {
+                        used_cols.clone()
+                    } else {
+                        BTreeSet::new()
+                    },
                     stack_array_access: sa_access.clone(),
                 },
             );
@@ -8931,8 +9517,12 @@ fn emit_fused_query_return<'a>(
                     plane,
                     region_ptr_expr: region_ptr_expr.clone(),
                     slot_var: "dk_idx".to_string(),
-                    hoisted_foreach: sa_access.is_none(),
-                    hoisted_cols: used_cols.clone(),
+                    hoisted_foreach: hoist_cols,
+                    hoisted_cols: if hoist_cols {
+                        used_cols.clone()
+                    } else {
+                        BTreeSet::new()
+                    },
                     stack_array_access: sa_access.clone(),
                 },
             );
@@ -9320,7 +9910,14 @@ fn emit_optional_field_hoist(
                 slot_tmp.clone()
             } else if let Some(ref sa_prefix) = sa_access {
                 if let Some(col) = col_decl {
-                    emit_stack_array_col_read(sa_prefix, col, &slot_tmp)
+                    if col.derived_expr.is_some() {
+                        format!(
+                            "dk_stack_{}_get_{}({}, {})",
+                            plane.name, col.name, region_ptr_expr, slot_tmp
+                        )
+                    } else {
+                        emit_stack_array_col_read(sa_prefix, col, &slot_tmp)
+                    }
                 } else {
                     format!("{}col_{}[{}]", sa_prefix, field_name, slot_tmp)
                 }
@@ -9648,7 +10245,10 @@ fn collect_referenced_cols_stmts(
                 collect_referenced_cols_expr(*end, arena, cursor_var, out_cols);
                 collect_referenced_cols_stmts(body, arena, cursor_var, out_cols);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. } => {
                 collect_referenced_cols_stmts(body, arena, cursor_var, out_cols);
             }
             Stmt::Return(Some(e)) => {
@@ -9969,6 +10569,16 @@ fn handle_expr_region_name(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> Option<String
                 let method = arena.text.resolve(*field);
                 if let Expr::Ident(bsym) = arena.expr(unwrap_grouped_expr_arena(*base, arena)) {
                     let bname = arena.text.resolve(*bsym);
+                    if let Some((reg, _)) = ctx.chunk_pool_vars.get(bname) {
+                        if method == "Get" && !reg.is_empty() {
+                            return Some(reg.clone());
+                        }
+                    }
+                    if let Some((reg, _)) = ctx.slice_builder_vars.get(bname) {
+                        if method == "Get" && !reg.is_empty() {
+                            return Some(reg.clone());
+                        }
+                    }
                     if let Some((plane, _)) = ctx.region_vars.get(bname) {
                         if matches!(
                             method,
@@ -9978,6 +10588,9 @@ fn handle_expr_region_name(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> Option<String
                                 | "TrySpawnDefault"
                                 | "AcquireOwned"
                                 | "TryAcquireOwned"
+                                | "Intern"
+                                | "TryIntern"
+                                | "Find"
                         ) {
                             return Some(plane.name.clone());
                         }
@@ -10043,6 +10656,17 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         Expr::NoneLit => "DK_ID_NONE".to_string(),
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
+            if let Some((dplane, is_stack)) = ctx.derived_col_env {
+                if let Some(dcol) = dplane.columns.iter().find(|c| c.name == name) {
+                    if is_stack {
+                        if dcol.derived_expr.is_some() {
+                            return format!("dk_stack_{}_get_{}(p, slot)", dplane.name, dcol.name);
+                        }
+                        return emit_stack_array_col_read("p->", dcol, "slot");
+                    }
+                    return format!("dk_{}_get_{}(p, slot)", dplane.name, dcol.name);
+                }
+            }
             if ctx.ref_vars.contains(name) {
                 return format!("(*{})", name);
             }
@@ -10057,6 +10681,18 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
 
             // 1. Cursor column read
             if let Some((cursor, col)) = resolve_cursor_column(expr_id, ctx) {
+                if col.derived_expr.is_some() {
+                    if cursor.stack_array_access.is_some() {
+                        return format!(
+                            "dk_stack_{}_get_{}({}, {})",
+                            cursor.plane.name, col.name, cursor.region_ptr_expr, cursor.slot_var
+                        );
+                    }
+                    return format!(
+                        "dk_{}_get_{}({}, {})",
+                        cursor.plane.name, col.name, cursor.region_ptr_expr, cursor.slot_var
+                    );
+                }
                 if let Some(ref sa_prefix) = cursor.stack_array_access {
                     return emit_stack_array_col_read(sa_prefix, col, &cursor.slot_var);
                 }
@@ -10080,6 +10716,12 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         return slot_expr;
                     }
                     if let Some(col) = plane.columns.iter().find(|c| c.name == col_name) {
+                        if col.derived_expr.is_some() {
+                            return format!(
+                                "dk_stack_{}_get_{}({}, {})",
+                                plane.name, col.name, region_ptr_expr, slot_expr
+                            );
+                        }
                         return emit_stack_array_col_read(&sa_prefix, col, &slot_expr);
                     }
                 }
@@ -10156,6 +10798,21 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             format!("{}.capacity", base_name)
                         };
                     }
+                    if field_name == "DeltaCount" {
+                        let ptr = if is_ptr {
+                            base_name.to_string()
+                        } else {
+                            format!("&{}", base_name)
+                        };
+                        return format!("dk_region_delta_count({})", ptr);
+                    }
+                }
+                if let Some((_, sb_ptr)) = ctx.slice_builder_ptr_expr(base_name) {
+                    match field_name {
+                        "Len" => return format!("({})->len", sb_ptr),
+                        "Capacity" => return format!("({})->capacity", sb_ptr),
+                        _ => {}
+                    }
                 }
                 if let Some(&is_ptr) = ctx.text_vars.get(base_name) {
                     if field_name == "Count" {
@@ -10195,9 +10852,12 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 return format!("((uint32_t)({}) * 1048576u)", emit_expr(*base, ctx));
             }
 
-            // 4c. Span length property: `span.Len` -> `(span).len`
-            if field_name == "Len" && parse_span_c_type(&infer_expr_c_type(*base, ctx)).is_some() {
-                return format!("({}).len", emit_expr(*base, ctx));
+            // 4c. Span / ChunkRange length property: `span.Len` / `range.Len` -> `(x).len`
+            if field_name == "Len" {
+                let base_c_ty = infer_expr_c_type(*base, ctx);
+                if parse_span_c_type(&base_c_ty).is_some() || base_c_ty == "DkChunkRange" {
+                    return format!("({}).len", emit_expr(*base, ctx));
+                }
             }
 
             // 5. Handle slot index extraction: `id.Slot` -> `dk_id_slot(id)` / `dk_id_slot_monotonic(id)`
@@ -10290,6 +10950,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         }
         Expr::Binary { op, lhs, rhs } => emit_binary_expr(expr_id, *op, *lhs, *rhs, ctx),
         Expr::Call { callee, args } => {
+            if let Some(m5_c) = relational_emit::try_emit_m5_call(*callee, args, ctx) {
+                return m5_c;
+            }
             // SliceRange constructor, Span/str/Arena/Region methods
             if let Expr::Field { base, field } = arena.expr(*callee) {
                 let method = arena.text.resolve(*field);
@@ -10599,9 +11262,27 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             if method == "RetiredCount" && args.is_empty() {
                                 return "0u".to_string();
                             }
+                            if method == "Sum" && args.len() == 1 {
+                                if let Expr::Ident(col_sym) =
+                                    arena.expr(unwrap_grouped_expr_arena(args[0], arena))
+                                {
+                                    let col_name = arena.text.resolve(*col_sym);
+                                    if plane.columns.iter().any(|c| c.name == col_name) {
+                                        return format!(
+                                            "dk_stack_{}_sum_{}({})",
+                                            plane.name, col_name, ptr_expr
+                                        );
+                                    }
+                                }
+                            }
                             if method == "Capacity" && args.is_empty() {
                                 return format!("{}u", plane.capacity);
                             }
+                        }
+                        if let Some(p26_c) = relational_emit::try_emit_p26_region_call(
+                            base_name, plane, &ptr_expr, method, args, ctx,
+                        ) {
+                            return p26_c;
                         }
                         let is_frame = plane.is_frame && !plane.is_strict_epoch;
                         if matches!(method, "Spawn" | "AcquireOwned") && args.is_empty() {
@@ -10732,7 +11413,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             if let Expr::Ident(col_sym) = arena.expr(args[0]) {
                                 let col_name = arena.text.resolve(*col_sym);
                                 if plane.columns.iter().any(|c| c.name == col_name) {
-                                    if ctx.const_regions.contains(base_name) {
+                                    if ctx.const_regions.contains(base_name) || plane.is_interned {
                                         return format!(
                                             "dk_{}_col_rospan_{}({})",
                                             plane.name, col_name, ptr_expr
@@ -10747,7 +11428,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         }
                         if method == "Compact" {
                             let mut fk_entries: Vec<(String, usize)> = Vec::new();
-                            for col_idx in dekker_dir::region_fk_col_indices(
+                            for col_idx in dekker_dir::region_fk_physical_col_indices(
                                 plane,
                                 &plane.name,
                                 &ctx.module.type_aliases,
@@ -10761,7 +11442,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                     if let Some((dep_plane, dep_ptr_expr)) =
                                         ctx.region_ptr_expr(dep_name)
                                     {
-                                        for col_idx in dekker_dir::region_fk_col_indices(
+                                        for col_idx in dekker_dir::region_fk_physical_col_indices(
                                             dep_plane,
                                             &plane.name,
                                             &ctx.module.type_aliases,
@@ -10813,6 +11494,14 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                     }
                                     continue;
                                 }
+                                let param_is_ref_chunk_range = m.params.get(i).is_some_and(|p| {
+                                    matches!(p.mode, ParamMode::Ref) && p.ty.name == "ChunkRange"
+                                });
+                                if param_is_ref_chunk_range {
+                                    call_args
+                                        .push(relational_emit::emit_chunk_range_ptr_expr(a, ctx));
+                                    continue;
+                                }
                                 if let Expr::Ident(arg_sym) = arena.expr(unwrapped_a) {
                                     let arg_name = arena.text.resolve(*arg_sym);
                                     if let Some((_, a_ptr)) = ctx.region_ptr_expr(arg_name) {
@@ -10828,6 +11517,14 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                         continue;
                                     }
                                     if let Some(a_ptr) = ctx.arena_ptr_expr(arg_name) {
+                                        call_args.push(a_ptr);
+                                        continue;
+                                    }
+                                    if let Some((_, a_ptr)) = ctx.chunk_pool_ptr_expr(arg_name) {
+                                        call_args.push(a_ptr);
+                                        continue;
+                                    }
+                                    if let Some((_, a_ptr)) = ctx.slice_builder_ptr_expr(arg_name) {
                                         call_args.push(a_ptr);
                                         continue;
                                     }
@@ -10977,6 +11674,14 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                 rendered.push(ptr_expr);
                                 continue;
                             }
+                            if let Some((_, ptr_expr)) = ctx.chunk_pool_ptr_expr(arg_name) {
+                                rendered.push(ptr_expr);
+                                continue;
+                            }
+                            if let Some((_, ptr_expr)) = ctx.slice_builder_ptr_expr(arg_name) {
+                                rendered.push(ptr_expr);
+                                continue;
+                            }
                         }
                         if let Some(p_tr) = param_trs.get(i) {
                             rendered.push(emit_expr_as(a, p_tr, ctx));
@@ -11017,6 +11722,14 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                 }
                                 return emit_expr(*inner, ctx);
                             }
+                            let param_is_ref_chunk_range = callee_fn
+                                .and_then(|func| func.params.get(i))
+                                .is_some_and(|p| {
+                                    matches!(p.mode, ParamMode::Ref) && p.ty.name == "ChunkRange"
+                                });
+                            if param_is_ref_chunk_range {
+                                return relational_emit::emit_chunk_range_ptr_expr(a, ctx);
+                            }
                             if let Expr::Ident(arg_sym) = arena.expr(unwrapped_a) {
                                 let arg_name = arena.text.resolve(*arg_sym);
                                 if let Some((_, ptr_expr)) = ctx.region_ptr_expr(arg_name) {
@@ -11029,6 +11742,12 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                     return ptr_expr;
                                 }
                                 if let Some(ptr_expr) = ctx.arena_ptr_expr(arg_name) {
+                                    return ptr_expr;
+                                }
+                                if let Some((_, ptr_expr)) = ctx.chunk_pool_ptr_expr(arg_name) {
+                                    return ptr_expr;
+                                }
+                                if let Some((_, ptr_expr)) = ctx.slice_builder_ptr_expr(arg_name) {
                                     return ptr_expr;
                                 }
                             }
@@ -11574,7 +12293,15 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     return "uint32_t".to_string();
                 }
                 if ctx.region_vars.contains_key(bname)
-                    && matches!(field_name, "LiveCount" | "RetiredCount" | "Capacity")
+                    && matches!(
+                        field_name,
+                        "LiveCount" | "RetiredCount" | "Capacity" | "DeltaCount"
+                    )
+                {
+                    return "uint32_t".to_string();
+                }
+                if ctx.slice_builder_vars.contains_key(bname)
+                    && matches!(field_name, "Len" | "Capacity")
                 {
                     return "uint32_t".to_string();
                 }
@@ -11610,10 +12337,39 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 if recv_ty == "const char *" && matches!(method, "AsBytes" | "AsSpan") {
                     return "DkROSpan_uint8_t".to_string();
                 }
+                if method == "Empty" {
+                    let base_u = unwrap_grouped_expr_arena(*base, arena);
+                    let is_cr = match arena.expr(base_u) {
+                        Expr::GenericInst { name, .. } | Expr::Ident(name) => {
+                            arena.text.resolve(*name) == "ChunkRange"
+                        }
+                        _ => false,
+                    };
+                    if is_cr {
+                        return "DkChunkRange".to_string();
+                    }
+                }
                 if let Expr::Ident(bsym) = arena.expr(unwrap_grouped_expr_arena(*base, arena)) {
                     let bname = arena.text.resolve(*bsym);
                     if bname == "SliceRange" && method == "New" {
                         return "DkSliceRange".to_string();
+                    }
+                    if ctx.chunk_pool_vars.contains_key(bname) {
+                        match method {
+                            "Push" => return "bool".to_string(),
+                            "Get" => return "DkId".to_string(),
+                            "Clear" => return "void".to_string(),
+                            _ => {}
+                        }
+                    }
+                    if ctx.slice_builder_vars.contains_key(bname) {
+                        match method {
+                            "Push" => return "bool".to_string(),
+                            "Get" => return "DkId".to_string(),
+                            "Reset" => return "void".to_string(),
+                            "AsSliceRange" => return "DkSliceRange".to_string(),
+                            _ => {}
+                        }
                     }
                     if ctx.dir.wire_layouts.contains_key(bname)
                         && matches!(method, "TryDecode" | "Encode")
@@ -11653,11 +12409,23 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                 {
                                     let c_elem = c_type_of(&col.ty, ctx.module);
                                     let tag = span_tag_for_c_type(&c_elem);
-                                    return if ctx.const_regions.contains(bname) {
+                                    return if ctx.const_regions.contains(bname) || plane.is_interned
+                                    {
                                         format!("DkROSpan_{}", tag)
                                     } else {
                                         format!("DkSpan_{}", tag)
                                     };
+                                }
+                            }
+                        }
+                        if method == "Sum" && args.len() == 1 {
+                            if let Expr::Ident(col_sym) =
+                                arena.expr(unwrap_grouped_expr_arena(args[0], arena))
+                            {
+                                let col_name = arena.text.resolve(*col_sym);
+                                if let Some(col) = plane.columns.iter().find(|c| c.name == col_name)
+                                {
+                                    return c_type_of(&col.ty, ctx.module);
                                 }
                             }
                         }
@@ -11674,15 +12442,34 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         | "TrySpawnDefault"
                         | "AcquireOwned"
                         | "TryAcquireOwned"
+                        | "Intern"
+                        | "TryIntern"
+                        | "Find"
                 ) {
                     return "DkId".to_string();
                 }
-                if matches!(method, "LiveCount" | "RetiredCount" | "Capacity") {
+                if matches!(
+                    method,
+                    "LiveCount"
+                        | "RetiredCount"
+                        | "Capacity"
+                        | "SweepOrphans"
+                        | "FlushDeltas"
+                        | "DeltaCount"
+                ) {
                     return "uint32_t".to_string();
                 }
                 if matches!(
                     method,
-                    "FlipFrame" | "Compact" | "Release" | "Drop" | "PageFlip" | "PageFlipSwap"
+                    "FlipFrame"
+                        | "Compact"
+                        | "Release"
+                        | "Drop"
+                        | "PageFlip"
+                        | "PageFlipSwap"
+                        | "Rollback"
+                        | "FreezeBase"
+                        | "DiscardDeltas"
                 ) {
                     return "void".to_string();
                 }
@@ -11919,6 +12706,9 @@ fn c_scalar_type(name: &str, module: Option<&Module>) -> String {
         "f64" => "double".to_string(),
         "Id" | "OwnedId" | "ProvenId" => "DkId".to_string(),
         "SliceRange" => "DkSliceRange".to_string(),
+        "ChunkPool" => "DkChunkPool".to_string(),
+        "ChunkRange" => "DkChunkRange".to_string(),
+        "SliceBuilder" => "DkSliceBuilder".to_string(),
         "TextId" => "DkTextId".to_string(),
         "str" => "const char *".to_string(),
         other => {
@@ -15509,5 +16299,745 @@ void Main() {
             "M3 pattern region binding or Span<Struct> field assign mismatch:\n{c23}"
         );
         assert_compiles_strict_c11(&c23);
+    }
+
+    fn assert_compiles_and_runs_strict_c11(c23: &str, test_tag: &str) {
+        use std::path::PathBuf;
+        use std::process::Command;
+
+        let poc_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("poc");
+        let tmp_dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let c_path = tmp_dir.join(format!("dekker_c23_{test_tag}_{pid}.c"));
+        let exe_ext = if cfg!(windows) { ".exe" } else { "" };
+        let exe_path = tmp_dir.join(format!("dekker_c23_{test_tag}_{pid}{exe_ext}"));
+        std::fs::write(&c_path, c23).expect("write temp C file");
+
+        let mut cmd = Command::new("clang");
+        cmd.args([
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-Wtype-limits",
+            "-Werror",
+            "-I",
+            poc_dir.to_str().unwrap(),
+            c_path.to_str().unwrap(),
+            "-o",
+            exe_path.to_str().unwrap(),
+        ]);
+        if !cfg!(windows) {
+            cmd.args(["-lm", "-lpthread"]);
+        }
+        let Ok(compile_out) = cmd.output() else {
+            let _ = std::fs::remove_file(&c_path);
+            return;
+        };
+        if !compile_out.status.success() {
+            let _ = std::fs::remove_file(&c_path);
+            let _ = std::fs::remove_file(&exe_path);
+            panic!(
+                "clang strict C11 compile failed ({test_tag}):\n{}\n--- C23 ---\n{}",
+                String::from_utf8_lossy(&compile_out.stderr),
+                c23
+            );
+        }
+
+        let run_out = Command::new(&exe_path)
+            .output()
+            .expect("execute compiled strict C11 binary");
+        let _ = std::fs::remove_file(&c_path);
+        let _ = std::fs::remove_file(&exe_path);
+        assert!(
+            run_out.status.success(),
+            "compiled binary failed ({test_tag}):\nstdout:\n{}\nstderr:\n{}\n--- C23 ---\n{}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr),
+            c23
+        );
+    }
+
+    #[test]
+    fn p2_6_cascade_from_explicit_sweep_and_pipeline_post_wave_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue10.Cascade;
+
+region Users[64] {
+    u64 Balance;
+}
+
+region Orders[64] {
+    [CascadeFrom(Users)] Id<Users> Owner;
+    u64 Amount;
+}
+
+region Transfers[64] {
+    [CascadeFrom(Users)] Id<Users> From;
+    [CascadeFrom(Users)] Id<Users> To;
+    u64 Amount;
+}
+
+void PruneUser(Users u, Id<Users> deadId) {
+    u.Destroy(deadId);
+}
+
+pipeline CleanupUsers(Users u, Orders o, Id<Users> deadId) {
+    PruneUser(u, deadId);
+}
+
+void Main() {
+    using var users = Users.Init();
+    using var orders = Orders.Init();
+    using var transfers = Transfers.Init();
+
+    var u1 = users.Spawn();
+    var u2 = users.Spawn();
+    var u3 = users.Spawn();
+    users[u1].Balance = 100;
+    users[u2].Balance = 200;
+    users[u3].Balance = 300;
+
+    var o1 = orders.Spawn();
+    orders[o1].Owner = u1;
+    orders[o1].Amount = 10;
+    var o2 = orders.Spawn();
+    orders[o2].Owner = u2;
+    orders[o2].Amount = 20;
+    var o3 = orders.Spawn();
+    orders[o3].Owner = u3;
+    orders[o3].Amount = 30;
+
+    var t1 = transfers.Spawn();
+    transfers[t1].From = u1;
+    transfers[t1].To = u2;
+    transfers[t1].Amount = 5;
+    var t2 = transfers.Spawn();
+    transfers[t2].From = u2;
+    transfers[t2].To = u3;
+    transfers[t2].Amount = 7;
+
+    // Explicit single-FK SweepOrphans
+    Assert(users.Destroy(u1));
+    var sweptOrders = orders.SweepOrphans(users);
+    Assert(sweptOrders == 1 && orders.LiveCount == 2);
+
+    // Explicit multi-FK SweepOrphans helper
+    var sweptTransfers = transfers.SweepOrphans(users);
+    Assert(sweptTransfers == 1 && transfers.LiveCount == 1);
+
+    // Automatic post-wave pipeline cascade sweep
+    CleanupUsers(users, orders, u2);
+    Assert(users.LiveCount == 1 && orders.LiveCount == 1);
+}
+"#;
+        let c23 = emit_src(src, "p2_6_cascade.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_cascade_sweep(&orders, (uint32_t)DK_ORDERS_COL_OWNER, &users)")
+                && c23.contains("dk_Transfers_sweep_orphans_Users(&transfers, &users)")
+                && c23.contains("(void)dk_region_cascade_sweep(o, (uint32_t)0u, u);"),
+            "CascadeFrom explicit/helper/pipeline lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_6_cascade");
+    }
+
+    #[test]
+    fn p2_6_snapshot_commit_rollback_early_try_and_write_mask_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue10.Snapshot;
+
+enum TxErr : u8 {
+    Failed = 1,
+    Aborted = 2,
+}
+
+[Snapshot]
+region Ledger[64] {
+    u64 Balance;
+    u64 AuditTag;
+}
+
+void ! TxErr CheckFlag(bool shouldFail) {
+    if (shouldFail) {
+        return err TxErr.Failed;
+    }
+    return ok;
+}
+
+void ! TxErr TryUpdate(Ledger ledger, Id<Ledger> id, bool shouldFail) {
+    snapshot (ledger) {
+        with (var e = ledger.Get(id)) {
+            e.Balance = 777;
+        }
+        CheckFlag(shouldFail)?;
+        return ok;
+    }
+}
+
+void ! TxErr AbortUpdate(Ledger ledger, Id<Ledger> id) {
+    snapshot (ledger) {
+        with (var e = ledger.Get(id)) {
+            e.Balance = 888;
+        }
+        return err TxErr.Aborted;
+    }
+}
+
+void Main() {
+    using var ledger = Ledger.Init();
+    var a = ledger.Spawn();
+    with (var e = ledger.Get(a)) {
+        e.Balance = 100;
+        e.AuditTag = 42;
+    }
+
+    // Explicit Rollback() on single-column WriteMask (only Balance = bit 0 = 0x1)
+    snapshot (ledger) {
+        with (var e = ledger.Get(a)) {
+            e.Balance = 999;
+        }
+        ledger.Rollback();
+    }
+    Assert((ledger.Get(a)?.Balance ?? 0) == 100);
+    Assert((ledger.Get(a)?.AuditTag ?? 0) == 42);
+
+    // Normal scope-exit commit
+    snapshot (ledger) {
+        with (var e = ledger.Get(a)) {
+            e.Balance = 250;
+        }
+    }
+    Assert((ledger.Get(a)?.Balance ?? 0) == 250);
+
+    // Early `?` error propagation rolls back snapshot
+    Assert(TryUpdate(ledger, a, true) is err);
+    Assert((ledger.Get(a)?.Balance ?? 0) == 250);
+
+    // Direct `return err` rolls back snapshot
+    Assert(AbortUpdate(ledger, a) is err);
+    Assert((ledger.Get(a)?.Balance ?? 0) == 250);
+
+    // Successful `?` path commits snapshot
+    Assert(TryUpdate(ledger, a, false) is ok);
+    Assert((ledger.Get(a)?.Balance ?? 0) == 777);
+}
+"#;
+        let c23 = emit_src(src, "p2_6_snapshot.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("p->is_snapshot = true;")
+                && c23.contains("dk_region_snapshot_begin(&ledger, UINT64_C(0x1), &dk_snap_")
+                && c23.contains("dk_region_snapshot_restore(&dk_snap_")
+                && c23.contains("dk_region_snapshot_rollback(&dk_snap_")
+                && c23.contains("dk_region_snapshot_commit(&dk_snap_"),
+            "Snapshot begin/write_mask/restore/rollback/commit lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_6_snapshot");
+    }
+
+    #[test]
+    fn p2_6_chunk_pool_chunk_range_and_slice_builder_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue10.ChunkAndSlice;
+
+region Nodes[64] {
+    u64 Val;
+    ChunkRange<Nodes> Children;
+}
+
+void PushViaRef(ChunkPool<Nodes> pool, ref ChunkRange<Nodes> range, Id<Nodes> item) {
+    Assert(pool.Push(ref range, item));
+}
+
+u64 SumChunkRange(in Nodes nodes, in ChunkPool<Nodes> pool, ChunkRange<Nodes> range) {
+    u64 total = 0;
+    foreach (var id in pool.Iter(range)) {
+        total += nodes.Get(id)?.Val ?? 0;
+    }
+    return total;
+}
+
+u64 SumBuilder(in Nodes nodes, in SliceBuilder<Nodes> sb) {
+    u64 total = 0;
+    foreach (var id in sb) {
+        total += nodes.Get(id)?.Val ?? 0;
+    }
+    return total;
+}
+
+void Main() {
+    using var nodes = Nodes.Init();
+    using var pool = ChunkPool<Nodes>.Init(32);
+    using var sb = SliceBuilder<Nodes>.Init(16);
+
+    var range = ChunkRange<Nodes>.Empty();
+    Assert(range.Len == 0 && sb.Len == 0 && sb.Capacity == 16);
+
+    // Push 10 nodes (> DK_CHUNK_SLOTS = 8) to exercise multi-chunk chaining
+    var root = nodes.Spawn();
+    nodes[root].Val = 1000;
+    nodes[root].Children = ChunkRange<Nodes>.Empty();
+
+    for (u64 i = 1; i <= 10; i += 1) {
+        var n = nodes.Spawn();
+        nodes[n].Val = i;
+        nodes[n].Children = ChunkRange<Nodes>.Empty();
+        if (i <= 5) {
+            Assert(pool.Push(ref range, n));
+        } else {
+            PushViaRef(pool, ref range, n);
+        }
+        with (var r = nodes.Get(root)) {
+            Assert(pool.Push(ref r.Children, n));
+        }
+        Assert(sb.Push(n));
+    }
+
+    Assert(range.Len == 10 && sb.Len == 10);
+    if (pool.Get(range, 0) is some var firstId) {
+        Assert((nodes.Get(firstId)?.Val ?? 0) == 1);
+    } else {
+        Assert(false);
+    }
+    if (pool.Get(range, 9) is some var lastId) {
+        Assert((nodes.Get(lastId)?.Val ?? 0) == 10);
+    } else {
+        Assert(false);
+    }
+    if (pool.Get(range, 99) is some var oob) {
+        Assert(false);
+    }
+
+    // Sum 1..=10 == 55 across both standalone ChunkRange and column-stored ChunkRange
+    Assert(SumChunkRange(nodes, pool, range) == 55);
+    with (var r = nodes.Get(root)) {
+        Assert(r.Children.Len == 10);
+        Assert(SumChunkRange(nodes, pool, r.Children) == 55);
+        pool.Clear(ref r.Children);
+        Assert(r.Children.Len == 0);
+    }
+    pool.Clear(ref range);
+    Assert(range.Len == 0);
+
+    // SliceBuilder Get, foreach, AsSliceRange, Reset
+    if (sb.Get(2) is some var thirdId) {
+        Assert((nodes.Get(thirdId)?.Val ?? 0) == 3);
+    } else {
+        Assert(false);
+    }
+    if (sb.Get(99) is some var badSb) {
+        Assert(false);
+    }
+    Assert(SumBuilder(nodes, sb) == 55);
+    var sr = sb.AsSliceRange(4);
+    Assert(sr.Offset == 4 && sr.Len == 10);
+    sb.Reset();
+    Assert(sb.Len == 0);
+}
+"#;
+        let c23 = emit_src(src, "p2_6_chunk_slice.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_chunk_pool_init(&pool, (uint32_t)(32))")
+                && c23.contains("dk_chunk_pool_free(&pool);")
+                && c23.contains("dk_slice_builder_init(&sb, (uint32_t)(16))")
+                && c23.contains("dk_slice_builder_free(&sb);")
+                && c23.contains("dk_chunk_get_opt(")
+                && c23.contains("dk_slice_builder_get_opt(")
+                && !c23.contains("DK_CHUNK_FOREACH"),
+            "ChunkPool/ChunkRange/SliceBuilder lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_6_chunk_slice");
+    }
+
+    #[test]
+    fn p2_6_interned_dedup_find_float_str_struct_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue10.Interned;
+
+struct TagPair {
+    u8 Kind;
+    u32 Code;
+}
+
+[Interned]
+region Symbols[64] {
+    str Name;
+    f32 Weight;
+    TagPair Meta;
+}
+
+void Main() {
+    using var syms = Symbols.Init();
+    var a1 = syms.Intern("alpha", 1.5f, TagPair { Kind = 1, Code = 42 });
+    var a2 = syms.Intern("alpha", 1.5f, TagPair { Kind = 1, Code = 42 });
+    Assert(a1 == a2 && syms.LiveCount == 1);
+
+    if (syms.TryIntern("beta", 2.5f, TagPair { Kind = 2, Code = 99 }) is some var b1) {
+        Assert(b1 != a1 && syms.LiveCount == 2);
+        var b2 = syms.Intern("beta", 2.5f, TagPair { Kind = 2, Code = 99 });
+        Assert(b1 == b2 && syms.LiveCount == 2);
+    } else {
+        Assert(false);
+    }
+
+    if (syms.Find("alpha", 1.5f, TagPair { Kind = 1, Code = 42 }) is some var found) {
+        Assert(found == a1);
+        Assert(StrEq(syms[found].Name, "alpha"));
+        Assert(syms[found].Meta.Code == 42);
+    } else {
+        Assert(false);
+    }
+
+    if (syms.Find("missing", 0.0f, TagPair { Kind = 0, Code = 0 }) is some var nope) {
+        Assert(false);
+    }
+}
+"#;
+        let c23 = emit_src(src, "p2_6_interned.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        let row_eq = c23
+            .split("dk_Symbols_row_eq(")
+            .nth(1)
+            .expect("dk_Symbols_row_eq expected")
+            .split("dk_Symbols_find(")
+            .next()
+            .unwrap();
+        assert!(
+            c23.contains("#include \"dekker_interned.h\"")
+                && c23.contains("dk_region_init_monotonic(p, 64u, specs, DK_SYMBOLS_NCOLS")
+                && c23.contains("dk_region_intern_init(p)")
+                && c23.contains("dk_Symbols_row_hash(")
+                && c23.contains("dk_Symbols_row_eq(")
+                && c23.contains("dk_Symbols_intern(&syms,")
+                && c23.contains("dk_Symbols_try_intern(&syms,")
+                && c23.contains("dk_Symbols_find(&syms,")
+                && !row_eq.contains("memcmp(")
+                && row_eq.contains("dk_str_eq(")
+                && row_eq.contains("memcpy("),
+            "Interned UB-free hash/eq/intern/find lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_6_interned");
+    }
+
+    #[test]
+    fn p2_6_derived_virtual_columns_and_stack_arrays_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue10.Derived;
+
+region Targets[128] {
+    u32 Tag;
+}
+
+region BodiesHeap[128] {
+    i32 Mass;
+    derived i32 TwiceMass = Mass * 2;
+    Id<Targets> Target;
+    i32 Vel;
+    derived i32 Momentum = Mass * Vel;
+    derived i32 DoubleMomentum = Momentum * 2;
+}
+
+[Monotonic]
+region SmallBodies[16] {
+    i32 Mass;
+    i32 Vel;
+    derived i32 Momentum = Mass * Vel;
+    derived i32 DoubleMomentum = Momentum * 2;
+}
+
+i32 QueryMomentumSum(in BodiesHeap b) {
+    return query(b) |> where(e => e.TwiceMass > 0) |> sum(e => e.Momentum) ?? 0;
+}
+
+i32 ForeachDoubleSum(in BodiesHeap b) {
+    i32 acc = 0;
+    foreach (var e in b) {
+        acc += e.DoubleMomentum;
+    }
+    return acc;
+}
+
+void Main() {
+    using var targets = Targets.Init();
+    using var bodies = BodiesHeap.Init();
+
+    var t0 = targets.Spawn();
+    var t1 = targets.Spawn();
+    targets[t0].Tag = 10;
+    targets[t1].Tag = 20;
+
+    var b0 = bodies.Spawn();
+    bodies[b0].Mass = 3;
+    bodies[b0].Target = t0;
+    bodies[b0].Vel = 4;
+
+    var b1 = bodies.Spawn();
+    bodies[b1].Mass = 5;
+    bodies[b1].Target = t1;
+    bodies[b1].Vel = 6;
+
+    // Cursor, direct index, optional field, foreach, query, Sum on derived columns
+    with (var e = bodies.Get(b0)) {
+        Assert(e.TwiceMass == 6 && e.Momentum == 12 && e.DoubleMomentum == 24);
+    }
+    Assert(bodies[b1].Momentum == 30 && bodies[b1].DoubleMomentum == 60);
+    Assert((bodies.Get(b1)?.DoubleMomentum ?? 0) == 60);
+    Assert(QueryMomentumSum(bodies) == 42);
+    Assert(ForeachDoubleSum(bodies) == 84);
+    Assert(bodies.Sum(DoubleMomentum) == 84);
+
+    // Compact must remap FK using physical column index (Target = phys 1, not logical 2)
+    Assert(targets.Destroy(t0));
+    targets.Compact(ref bodies);
+    Assert(targets.LiveCount == 1);
+    with (var eb1 = bodies.Get(b1)) {
+        Assert((targets.Get(eb1.Target)?.Tag ?? 0) == 20);
+    }
+
+    // M13 StackArrays region with derived virtual columns
+    using var sb = SmallBodies.Init();
+    var s0 = sb.Spawn();
+    sb[s0].Mass = 7;
+    sb[s0].Vel = 3;
+    Assert(sb[s0].Momentum == 21 && sb[s0].DoubleMomentum == 42);
+    Assert((sb.Get(s0)?.DoubleMomentum ?? 0) == 42);
+    i32 stackSum = 0;
+    foreach (var se in sb) {
+        stackSum += se.DoubleMomentum;
+    }
+    Assert(stackSum == 42);
+}
+"#;
+        let c23 = emit_src(src, "p2_6_derived.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("DK_BODIESHEAP_COL_MASS = 0")
+                && c23.contains("DK_BODIESHEAP_COL_TARGET = 1")
+                && c23.contains("DK_BODIESHEAP_COL_VEL = 2")
+                && c23.contains("DK_BODIESHEAP_NCOLS = 3")
+                && !c23.contains("DK_BODIESHEAP_COL_MOMENTUM")
+                && c23.contains("{ &bodies, 1u }")
+                && c23.contains("dk_BodiesHeap_get_Momentum(")
+                && c23.contains("dk_BodiesHeap_get_DoubleMomentum(")
+                && c23.contains("dk_BodiesHeap_sum_DoubleMomentum(&bodies)")
+                && c23.contains("typedef struct DkStack_SmallBodies")
+                && c23.contains("dk_stack_SmallBodies_get_Momentum(")
+                && c23.contains("dk_stack_SmallBodies_get_DoubleMomentum("),
+            "Derived virtual column / physical index / StackArrays lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_6_derived");
+    }
+
+    #[test]
+    fn p2_6_append_delta_freeze_overlay_discard_flush_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue10.AppendDelta;
+
+[AppendDelta(64)]
+region Metrics[64] {
+    u64 Hits;
+    u64 Score;
+}
+
+u64 QueryTotalScore(in Metrics m) {
+    return query(m) |> where(e => e.Hits > 0) |> sum(e => e.Score) ?? 0;
+}
+
+void Main() {
+    using var m = Metrics.Init();
+    var m0 = m.Spawn();
+    var m1 = m.Spawn();
+    m[m0].Hits = 10;
+    m[m0].Score = 100;
+    m[m1].Hits = 20;
+    m[m1].Score = 200;
+
+    m.FreezeBase();
+    Assert(m.DeltaCount == 0);
+
+    // Overlay writes via cursor, direct index compound +=, and foreach
+    with (var e = m.Get(m0)) {
+        e.Hits = 25;
+    }
+    m[m0].Score += 50;
+    foreach (var e in m) {
+        e.Hits += 5;
+    }
+    Assert(m.DeltaCount == 3);
+    Assert(m[m0].Hits == 30 && m[m0].Score == 150);
+    Assert(m[m1].Hits == 25 && m[m1].Score == 200);
+    Assert(QueryTotalScore(m) == 350);
+
+    // DiscardDeltas reverts reads to immutable frozen base
+    m.DiscardDeltas();
+    Assert(m.DeltaCount == 0);
+    Assert(m[m0].Hits == 10 && m[m0].Score == 100);
+    Assert(m[m1].Hits == 20 && m[m1].Score == 200);
+    Assert(QueryTotalScore(m) == 300);
+
+    // FlushDeltas commits overlay into base and re-freezes base
+    m[m0].Hits = 42;
+    Assert(m.DeltaCount == 1);
+    var flushed = m.FlushDeltas();
+    Assert(flushed == 1 && m.DeltaCount == 0);
+    Assert(m[m0].Hits == 42 && m[m0].Score == 100);
+}
+"#;
+        let c23 = emit_src(src, "p2_6_append_delta.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("#include \"dekker_interned.h\"")
+                && c23.contains("dk_region_delta_init(p, 64u)")
+                && c23.contains("dk_Metrics_delta_read_Hits(")
+                && c23.contains("dk_Metrics_delta_write_Hits(")
+                && c23.contains("dk_region_delta_freeze_base(&m)")
+                && c23.contains("dk_region_delta_flush(&m)")
+                && c23.contains("dk_region_delta_discard(&m)")
+                && c23.contains("dk_region_delta_count(&m)"),
+            "AppendDelta lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_6_append_delta");
+    }
+
+    #[test]
+    fn p2_6_wave1_verifier_fixes_double_rollback_interned_rospan_and_append_delta_tmr_runs_strict_c11(
+    ) {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue10.Wave1Fixes;
+
+enum SnapErr : u8 {
+    Aborted = 1,
+}
+
+[Snapshot]
+region Vault[64] {
+    u64 Val;
+}
+
+[Interned]
+region Syms[64] {
+    str Name;
+    u32 Code;
+}
+
+[AppendDelta(64), Tmr]
+region Counters[64] {
+    u32 Val;
+}
+
+void ! SnapErr RollbackThenMutateAndFail(Vault v, Id<Vault> id, bool doFirstRollback) {
+    snapshot (v) {
+        with (var e = v.Get(id)) {
+            e.Val = 555;
+        }
+        if (doFirstRollback) {
+            v.Rollback();
+            Assert((v.Get(id)?.Val ?? 0) == 100);
+        }
+        with (var e = v.Get(id)) {
+            e.Val = 999;
+        }
+        return err SnapErr.Aborted;
+    }
+}
+
+void Main() {
+    // Finding 7: repeated Rollback() + Rollback() followed by mutate and `return err`
+    using var vault = Vault.Init();
+    var vid = vault.Spawn();
+    with (var e = vault.Get(vid)) {
+        e.Val = 100;
+    }
+    snapshot (vault) {
+        with (var e = vault.Get(vid)) {
+            e.Val = 200;
+        }
+        vault.Rollback();
+        Assert((vault.Get(vid)?.Val ?? 0) == 100);
+        with (var e = vault.Get(vid)) {
+            e.Val = 300;
+        }
+        vault.Rollback();
+        Assert((vault.Get(vid)?.Val ?? 0) == 100);
+    }
+    Assert((vault.Get(vid)?.Val ?? 0) == 100);
+    Assert(RollbackThenMutateAndFail(vault, vid, true) is err);
+    Assert((vault.Get(vid)?.Val ?? 0) == 100);
+
+    // Finding 5: ColumnSpan on mutable [Interned] region lowers to DkROSpan_*
+    using var syms = Syms.Init();
+    var s0 = syms.Intern("first", 42);
+    var s1 = syms.Intern("second", 99);
+    Assert(s0 != s1);
+    var sp = syms.ColumnSpan(Code);
+    ReadOnlySpan<u32> ro = syms.ColumnSpan(Code);
+    Assert(sp.Len == 2 && sp[0] == 42 && sp[1] == 99);
+    Assert(ro.Len == 2 && ro[0] == 42 && ro[1] == 99);
+
+    // Finding 2.1: [AppendDelta, Tmr] SpawnDefault() after FreezeBase() + Destroy/Spawn zero stale delta leakage
+    using var ctrs = Counters.Init();
+    var a = ctrs.Spawn();
+    with (var ea = ctrs.Get(a)) {
+        ea.Val = 111;
+    }
+    ctrs.FreezeBase();
+    var b = ctrs.SpawnDefault();
+    Assert((ctrs.Get(b)?.Val ?? 999) == 0);
+    with (var eb = ctrs.Get(b)) {
+        eb.Val = 777;
+    }
+    Assert((ctrs.Get(b)?.Val ?? 0) == 777);
+    Assert(ctrs.Destroy(b));
+    var c = ctrs.Spawn();
+    Assert((ctrs.Get(c)?.Val ?? 999) == 0);
+    Assert((ctrs.Get(a)?.Val ?? 0) == 111);
+}
+"#;
+        let c23 = emit_src(src, "p2_6_wave1_fixes.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_delta_zero_slot(p, c, slot)")
+                && c23.contains("dk_region_snapshot_restore(&dk_snap_")
+                && c23.contains("dk_Syms_col_rospan_Code(&syms)")
+                && c23.contains("DkROSpan_uint32_t sp = dk_Syms_col_rospan_Code(&syms);")
+                && c23.contains("DkROSpan_uint32_t ro = dk_Syms_col_rospan_Code(&syms);"),
+            "Wave 1 verifier fixes lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_6_wave1_fixes");
     }
 }

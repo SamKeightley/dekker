@@ -1064,10 +1064,37 @@ fn merge_modules(
         }
         merged.enums.extend(m.enums.iter().cloned());
         merged.structs.extend(m.structs.iter().cloned());
-        merged.columns.extend(m.columns.iter().cloned());
+        for cols in &m.columns {
+            let mut c_cloned = cols.clone();
+            for col in &mut c_cloned.columns {
+                col.derived_expr = col
+                    .derived_expr
+                    .map(|e| remap_expr(e, &m.arena, &mut merged.arena));
+            }
+            merged.columns.push(c_cloned);
+        }
         merged.interfaces.extend(m.interfaces.iter().cloned());
         merged.protocols.extend(m.protocols.iter().cloned());
-        merged.regions.extend(m.regions.iter().cloned());
+        for reg in &m.regions {
+            let mut r_cloned = reg.clone();
+            for member in &mut r_cloned.members {
+                if let dekker_front::ast::RegionMember::Column(col) = member {
+                    col.derived_expr = col
+                        .derived_expr
+                        .map(|e| remap_expr(e, &m.arena, &mut merged.arena));
+                }
+            }
+            for case_decl in &mut r_cloned.cases {
+                for member in &mut case_decl.members {
+                    if let dekker_front::ast::RegionMember::Column(col) = member {
+                        col.derived_expr = col
+                            .derived_expr
+                            .map(|e| remap_expr(e, &m.arena, &mut merged.arena));
+                    }
+                }
+            }
+            merged.regions.push(r_cloned);
+        }
 
         for imp in &m.implements {
             let mut imp_cloned = imp.clone();
@@ -1212,6 +1239,10 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
         } => Stmt::Foreach {
             parallel: *parallel,
             var: remap_sym(*var, src, dst),
+            region_expr: remap_expr(*region_expr, src, dst),
+            body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
+        },
+        Stmt::Snapshot { region_expr, body } => Stmt::Snapshot {
             region_expr: remap_expr(*region_expr, src, dst),
             body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
         },

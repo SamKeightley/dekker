@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::comptime::{evaluate_module_constants, ConstValue};
 use dekker_front::ast::{
-    AstArena, Attr, ColumnDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, InterpPart,
-    LambdaBody, LambdaParam, Module, ParamDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
-    StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
+    AstArena, Attr, AttrArg, ColumnDecl, ColumnsDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl,
+    GenericParam, InterpPart, LambdaBody, LambdaParam, Module, ParamDecl, QueryStage, RegionDecl,
+    RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
+    TypeRef, UnaryOp, VariantCaseDecl,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -92,7 +93,17 @@ pub fn has_monomorphizable_generics(module: &Module) -> bool {
         return true;
     }
     if module.arena.exprs.iter().any(|e| match e {
-        Expr::GenericInst { .. } => true,
+        Expr::GenericInst { name, type_args } => {
+            let n = module.arena.text.resolve(*name);
+            if matches!(
+                n,
+                "ChunkPool" | "ChunkRange" | "SliceBuilder" | "SliceRange"
+            ) {
+                type_args.iter().any(|a| a.contains("OwnedRegion"))
+            } else {
+                true
+            }
+        }
         Expr::StructLit { type_args, .. } => !type_args.is_empty(),
         Expr::Lambda { params, .. } => params
             .iter()
@@ -268,7 +279,7 @@ impl<'a> Monomorphizer<'a> {
             consts: Vec::new(),
             enums: src.enums.clone(),
             structs: Vec::new(),
-            columns: src.columns.clone(),
+            columns: Vec::new(),
             interfaces: src.interfaces.clone(),
             protocols: src.protocols.clone(),
             regions: Vec::new(),
@@ -351,6 +362,30 @@ impl<'a> Monomorphizer<'a> {
                 generic_params: Vec::new(),
                 fields,
                 span: st.span,
+            });
+        }
+
+        // 2b. Copy & rewrite `columns` schemas (types, `[CascadeFrom]`, and `derived_expr` into `out.arena`)
+        for schema in &self.src.columns {
+            let col_names: BTreeSet<String> =
+                schema.columns.iter().map(|c| c.name.clone()).collect();
+            let columns = schema
+                .columns
+                .iter()
+                .map(|col| ColumnDecl {
+                    attrs: self.rewrite_column_attrs(&col.attrs, &empty),
+                    ty: self.rewrite_type(&col.ty, &empty),
+                    name: col.name.clone(),
+                    derived_expr: self.rewrite_derived_expr(col.derived_expr, &col_names, &empty),
+                    span: col.span,
+                })
+                .collect();
+            self.out.columns.push(ColumnsDecl {
+                attrs: schema.attrs.clone(),
+                is_pub: schema.is_pub,
+                name: schema.name.clone(),
+                columns,
+                span: schema.span,
             });
         }
 
@@ -686,16 +721,24 @@ impl<'a> Monomorphizer<'a> {
     fn expand_owned_region_members(
         &mut self,
         members: &[RegionMember],
+        col_names: &BTreeSet<String>,
         self_env: &SubstEnv,
+        from_out_arena: bool,
     ) -> Vec<RegionMember> {
         let mut out = Vec::new();
         for member in members {
             match member {
                 RegionMember::Column(col) => {
+                    let derived_expr = if from_out_arena {
+                        col.derived_expr
+                    } else {
+                        self.rewrite_derived_expr(col.derived_expr, col_names, self_env)
+                    };
                     out.push(RegionMember::Column(ColumnDecl {
-                        attrs: col.attrs.clone(),
+                        attrs: self.rewrite_column_attrs(&col.attrs, self_env),
                         ty: self.rewrite_type(&col.ty, self_env),
                         name: col.name.clone(),
+                        derived_expr,
                         span: col.span,
                     }));
                 }
@@ -705,9 +748,14 @@ impl<'a> Monomorphizer<'a> {
                     {
                         for col in &cols_decl.columns {
                             out.push(RegionMember::Column(ColumnDecl {
-                                attrs: col.attrs.clone(),
+                                attrs: self.rewrite_column_attrs(&col.attrs, self_env),
                                 ty: self.rewrite_type(&col.ty, self_env),
                                 name: col.name.clone(),
+                                derived_expr: self.rewrite_derived_expr(
+                                    col.derived_expr,
+                                    col_names,
+                                    self_env,
+                                ),
                                 span: col.span,
                             }));
                         }
@@ -754,14 +802,21 @@ impl<'a> Monomorphizer<'a> {
 
         let synthesized =
             if let Some(cols_decl) = self.src.columns.iter().find(|c| c.name == schema).cloned() {
+                let col_names: BTreeSet<String> =
+                    cols_decl.columns.iter().map(|c| c.name.clone()).collect();
                 let members: Vec<RegionMember> = cols_decl
                     .columns
                     .iter()
                     .map(|col| {
                         RegionMember::Column(ColumnDecl {
-                            attrs: col.attrs.clone(),
+                            attrs: self.rewrite_column_attrs(&col.attrs, &self_env),
                             ty: self.rewrite_type(&col.ty, &self_env),
                             name: col.name.clone(),
+                            derived_expr: self.rewrite_derived_expr(
+                                col.derived_expr,
+                                &col_names,
+                                &self_env,
+                            ),
                             span: col.span,
                         })
                     })
@@ -778,14 +833,25 @@ impl<'a> Monomorphizer<'a> {
                     cases: Vec::new(),
                     span: cols_decl.span,
                 }
-            } else if let Some(src_reg) = self
+            } else if let Some((src_reg, from_out_arena)) = self
                 .src
                 .regions
                 .iter()
                 .find(|r| r.name == schema && r.generic_params.is_empty())
-                .or_else(|| self.emitted_regions.iter().find(|r| r.name == schema))
-                .or_else(|| self.out.regions.iter().find(|r| r.name == schema))
-                .cloned()
+                .map(|r| (r.clone(), false))
+                .or_else(|| {
+                    self.emitted_regions
+                        .iter()
+                        .find(|r| r.name == schema)
+                        .map(|r| (r.clone(), true))
+                })
+                .or_else(|| {
+                    self.out
+                        .regions
+                        .iter()
+                        .find(|r| r.name == schema)
+                        .map(|r| (r.clone(), true))
+                })
             {
                 let (capacity, capacity_const) = if let Some(c) = cap {
                     (c, None)
@@ -800,13 +866,24 @@ impl<'a> Monomorphizer<'a> {
                 } else {
                     (src_reg.capacity, src_reg.capacity_const.clone())
                 };
-                let members = self.expand_owned_region_members(&src_reg.members, &self_env);
+                let col_names = self.collect_region_col_names(&src_reg);
+                let members = self.expand_owned_region_members(
+                    &src_reg.members,
+                    &col_names,
+                    &self_env,
+                    from_out_arena,
+                );
                 let cases = src_reg
                     .cases
                     .iter()
                     .map(|c| VariantCaseDecl {
                         name: c.name.clone(),
-                        members: self.expand_owned_region_members(&c.members, &self_env),
+                        members: self.expand_owned_region_members(
+                            &c.members,
+                            &col_names,
+                            &self_env,
+                            from_out_arena,
+                        ),
                         span: c.span,
                     })
                     .collect();
@@ -836,6 +913,74 @@ impl<'a> Monomorphizer<'a> {
         self.emitted_regions.push(synthesized);
     }
 
+    fn collect_region_col_names(&self, reg: &RegionDecl) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let mut collect_members = |members: &[RegionMember]| {
+            for m in members {
+                match m {
+                    RegionMember::Column(c) => {
+                        names.insert(c.name.clone());
+                    }
+                    RegionMember::Include { schema, .. } => {
+                        if let Some(cols) = self.src.columns.iter().find(|cs| cs.name == *schema) {
+                            for c in &cols.columns {
+                                names.insert(c.name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        collect_members(&reg.members);
+        for c in &reg.cases {
+            collect_members(&c.members);
+        }
+        names
+    }
+
+    fn rewrite_derived_expr(
+        &mut self,
+        derived_expr: Option<ExprId>,
+        col_names: &BTreeSet<String>,
+        env: &SubstEnv,
+    ) -> Option<ExprId> {
+        derived_expr.map(|e| {
+            let mut col_env = env.clone();
+            for name in col_names {
+                col_env.shadowed.insert(name.clone());
+            }
+            self.rewrite_expr(e, &mut col_env)
+        })
+    }
+
+    fn rewrite_column_attrs(&mut self, attrs: &[Attr], env: &SubstEnv) -> Vec<Attr> {
+        attrs
+            .iter()
+            .map(|a| {
+                if a.name != "CascadeFrom" {
+                    return a.clone();
+                }
+                let args = a
+                    .args
+                    .iter()
+                    .map(|arg| {
+                        let parsed = parse_type_ref_str(&arg.value, a.span);
+                        let rewritten = self.rewrite_type(&parsed, env).format_dekker();
+                        AttrArg {
+                            key: arg.key.clone(),
+                            value: rewritten,
+                        }
+                    })
+                    .collect();
+                Attr {
+                    name: a.name.clone(),
+                    args,
+                    span: a.span,
+                }
+            })
+            .collect()
+    }
+
     fn rewrite_region_decl(
         &mut self,
         reg: &RegionDecl,
@@ -844,10 +989,11 @@ impl<'a> Monomorphizer<'a> {
         capacity_const: Option<String>,
         env: &SubstEnv,
     ) -> RegionDecl {
+        let col_names = self.collect_region_col_names(reg);
         let members = reg
             .members
             .iter()
-            .map(|m| self.rewrite_region_member(m, env))
+            .map(|m| self.rewrite_region_member(m, &col_names, env))
             .collect();
         let cases = reg
             .cases
@@ -857,7 +1003,7 @@ impl<'a> Monomorphizer<'a> {
                 members: c
                     .members
                     .iter()
-                    .map(|m| self.rewrite_region_member(m, env))
+                    .map(|m| self.rewrite_region_member(m, &col_names, env))
                     .collect(),
                 span: c.span,
             })
@@ -876,16 +1022,22 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
-    fn rewrite_region_member(&mut self, member: &RegionMember, env: &SubstEnv) -> RegionMember {
+    fn rewrite_region_member(
+        &mut self,
+        member: &RegionMember,
+        col_names: &BTreeSet<String>,
+        env: &SubstEnv,
+    ) -> RegionMember {
         match member {
             RegionMember::Include { schema, span } => RegionMember::Include {
                 schema: schema.clone(),
                 span: *span,
             },
             RegionMember::Column(col) => RegionMember::Column(ColumnDecl {
-                attrs: col.attrs.clone(),
+                attrs: self.rewrite_column_attrs(&col.attrs, env),
                 ty: self.rewrite_type(&col.ty, env),
                 name: col.name.clone(),
+                derived_expr: self.rewrite_derived_expr(col.derived_expr, col_names, env),
                 span: col.span,
             }),
         }
@@ -1181,6 +1333,20 @@ impl<'a> Monomorphizer<'a> {
             return TypeRef {
                 name: ty.name.clone(),
                 unit: Some(rewritten_elem),
+                optional: ty.optional,
+                refinement: substituted_refinement,
+                error_ty,
+                span: ty.span,
+            };
+        }
+
+        // Handle `ChunkPool<R>` / `ChunkRange<R>` / `SliceBuilder<R>` region type rewriting
+        if let Some((_, reg_raw)) = ty.split_chunk_or_slice_region() {
+            let reg_ty = parse_type_ref_str(reg_raw, ty.span);
+            let rewritten_reg = self.rewrite_type(&reg_ty, env).format_dekker();
+            return TypeRef {
+                name: ty.name.clone(),
+                unit: Some(rewritten_reg),
                 optional: ty.optional,
                 refinement: substituted_refinement,
                 error_ty,
@@ -1502,6 +1668,18 @@ impl<'a> Monomorphizer<'a> {
                     body: new_body,
                 }
             }
+            Stmt::Snapshot { region_expr, body } => {
+                let new_reg = self.rewrite_expr(region_expr, env);
+                let mut body_env = env.clone();
+                let new_body = body
+                    .iter()
+                    .map(|&s| self.rewrite_stmt(s, &mut body_env))
+                    .collect();
+                Stmt::Snapshot {
+                    region_expr: new_reg,
+                    body: new_body,
+                }
+            }
             Stmt::Return(opt) => Stmt::Return(opt.map(|e| self.rewrite_expr(e, env))),
         };
         let new_id = self.out.arena.alloc_stmt(mapped, span);
@@ -1596,9 +1774,26 @@ impl<'a> Monomorphizer<'a> {
             }
             Expr::GenericInst { name, type_args } => {
                 let gname = self.src.arena.text.resolve(name).to_string();
-                let mangled = self.resolve_generic_inst(&gname, &type_args, env, span);
-                let sym = self.out.arena.text.intern(&mangled);
-                Expr::Ident(sym)
+                if matches!(
+                    gname.as_str(),
+                    "ChunkPool" | "ChunkRange" | "SliceBuilder" | "SliceRange"
+                ) {
+                    let new_args = type_args
+                        .iter()
+                        .map(|a| {
+                            let parsed = parse_type_ref_str(a, span);
+                            self.rewrite_type(&parsed, env).format_dekker()
+                        })
+                        .collect();
+                    Expr::GenericInst {
+                        name: self.remap_sym(name),
+                        type_args: new_args,
+                    }
+                } else {
+                    let mangled = self.resolve_generic_inst(&gname, &type_args, env, span);
+                    let sym = self.out.arena.text.intern(&mangled);
+                    Expr::Ident(sym)
+                }
             }
             Expr::Field { base, field } => Expr::Field {
                 base: self.rewrite_expr(base, env),
@@ -1991,10 +2186,17 @@ impl<'a> Monomorphizer<'a> {
             self.unify_pattern_type(pe, ae, params, bound_types, bound_consts, span);
         }
 
-        // Match `Id<Ring<T, N>>` / `ProvenId<Ring<T, N>>` / `Span<T>` / `ReadOnlySpan<T>` against concrete types
+        // Match `Id<Ring<T, N>>` / `ProvenId<Ring<T, N>>` / `ChunkPool<Ring<T, N>>` / `Span<T>` against concrete types
         if matches!(
             pattern.name.as_str(),
-            "Id" | "ProvenId" | "OwnedId" | "SliceRange" | "Span" | "ReadOnlySpan"
+            "Id" | "ProvenId"
+                | "OwnedId"
+                | "SliceRange"
+                | "ChunkPool"
+                | "ChunkRange"
+                | "SliceBuilder"
+                | "Span"
+                | "ReadOnlySpan"
         ) && pattern.name == actual.name
         {
             if let (Some((pr, _, _)), Some((ar, _, _))) = (
@@ -2146,6 +2348,22 @@ impl<'a> Monomorphizer<'a> {
                     .cloned(),
                 Expr::Field { base, field } => {
                     let method = self.out.arena.text.resolve(*field);
+                    if let Expr::GenericInst { name, type_args } = self.out.arena.expr(*base) {
+                        let gname = self.out.arena.text.resolve(*name);
+                        if method == "Init"
+                            && matches!(gname, "ChunkPool" | "SliceBuilder")
+                            && !type_args.is_empty()
+                        {
+                            return Some(TypeRef {
+                                name: gname.to_string(),
+                                unit: Some(type_args[0].clone()),
+                                optional: false,
+                                refinement: None,
+                                error_ty: None,
+                                span,
+                            });
+                        }
+                    }
                     if let Expr::Ident(bsym) = self.out.arena.expr(*base) {
                         let bname = self.out.arena.text.resolve(*bsym);
                         if method == "Init"

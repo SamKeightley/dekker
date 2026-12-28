@@ -1534,6 +1534,13 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
                 self.parallel_scope_depth = prev_par;
                 false
             }
+            Stmt::Snapshot { region_expr, body } => {
+                self.walk_expr(region_expr);
+                self.push_scope();
+                let exited = self.check_stmts(&body);
+                self.pop_scope(!exited, span);
+                exited
+            }
             Stmt::Defer { body } => {
                 if let Some(top) = self.defer_scopes.last_mut() {
                     top.push((body, span));
@@ -2429,6 +2436,14 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
                     | "TrySpawnDefault"
                     | "Destroy"
                     | "Compact"
+                    | "SweepOrphans"
+                    | "Rollback"
+                    | "Intern"
+                    | "TryIntern"
+                    | "Find"
+                    | "FreezeBase"
+                    | "FlushDeltas"
+                    | "DiscardDeltas"
             ) && reg_name.is_some()
             {
                 self.walk_expr(base);
@@ -3298,6 +3313,11 @@ fn collect_ident_refs_stmts(
                 let mut b = bound.clone();
                 collect_ident_refs_stmts(body, arena, &mut b, targets, out, moved_out);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                collect_ident_refs_expr(*region_expr, arena, bound, targets, out, moved_out);
+                let mut b = bound.clone();
+                collect_ident_refs_stmts(body, arena, &mut b, targets, out, moved_out);
+            }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
@@ -3750,5 +3770,53 @@ u32 ! AppErr MightFail(u32 x) {
             }}\n"
         );
         assert_err_code(&negated_untracked_binding, "DK-E316");
+    }
+
+    #[test]
+    fn snapshot_scope_enforces_affine_soundness() {
+        let header = r#"
+namespace Affine.Snapshot;
+
+[Snapshot]
+region World[16] {
+    u32 Val;
+}
+"#;
+        let ok_src = format!(
+            "{header}\n\
+            void Ok(World w, bool fail) {{\n\
+                snapshot (w) {{\n\
+                    OwnedId<World> h = w.AcquireOwned();\n\
+                    if (fail) {{\n\
+                        w.Rollback();\n\
+                    }}\n\
+                    w.Release(move h);\n\
+                }}\n\
+            }}\n"
+        );
+        assert_ok(&ok_src);
+
+        let leak_src = format!(
+            "{header}\n\
+            void BadLeak(World w) {{\n\
+                snapshot (w) {{\n\
+                    OwnedId<World> h = w.AcquireOwned();\n\
+                    w.Rollback();\n\
+                }}\n\
+            }}\n"
+        );
+        assert_err_code(&leak_src, "DK-E316");
+
+        let uaf_src = format!(
+            "{header}\n\
+            void BadUaf(World w) {{\n\
+                OwnedId<World> h = w.AcquireOwned();\n\
+                snapshot (w) {{\n\
+                    w.Release(move h);\n\
+                }}\n\
+                Print(h.Slot);\n\
+            }}\n"
+        );
+        assert_err_code(&uaf_src, "DK-E315");
     }
 }

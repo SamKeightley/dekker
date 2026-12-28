@@ -70,6 +70,14 @@ pub struct DirColumn {
     pub is_tmr: bool,
     pub align: u32,
     pub from_schema: Option<String>,
+    /// Physical SoA column index (`0..physical_col_count`), or `None` for zero-storage `derived` columns (`M15`).
+    pub physical_index: Option<usize>,
+    /// `[CascadeFrom(Parent)]` foreign-key parent region name (`M3`).
+    pub cascade_from: Option<String>,
+    /// Algebraic expression for `derived` virtual columns (`M15`).
+    pub derived_expr: Option<ExprId>,
+    /// Transitive set of physical column names read by `derived_expr` (`M15`).
+    pub derived_deps: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +104,11 @@ pub struct DirRegion {
     pub is_strict_epoch: bool,
     pub is_page_flip: bool,
     pub is_owned_island: bool,
+    pub is_snapshot: bool,
+    pub is_interned: bool,
+    pub is_append_delta: bool,
+    pub delta_capacity: Option<u32>,
+    pub has_cascade_cols: bool,
     pub is_resizable: bool,
     pub resizable_max_capacity: Option<u32>,
     pub is_tmr: bool,
@@ -113,6 +126,30 @@ impl DirRegion {
 
     pub fn column_index(&self, col_name: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.name == col_name)
+    }
+
+    pub fn physical_col_index(&self, col_name: &str) -> Option<usize> {
+        self.columns
+            .iter()
+            .find(|c| c.name == col_name)
+            .and_then(|c| c.physical_index)
+    }
+
+    pub fn physical_col_count(&self) -> usize {
+        self.columns
+            .iter()
+            .filter(|c| c.physical_index.is_some())
+            .count()
+    }
+
+    pub fn physical_columns(&self) -> impl Iterator<Item = &DirColumn> {
+        self.columns.iter().filter(|c| c.physical_index.is_some())
+    }
+
+    pub fn is_derived_column(&self, col_name: &str) -> bool {
+        self.columns
+            .iter()
+            .any(|c| c.name == col_name && c.derived_expr.is_some())
     }
 }
 
@@ -162,8 +199,8 @@ pub fn fk_target_region_of_type(ty: &TypeRef, type_aliases: &[TypeAliasDecl]) ->
     Some(reg_name)
 }
 
-/// Returns the deterministic list of column indices in `region.columns` whose type is
-/// a direct foreign-key handle (`Id<target>`, `Id<target>?`, etc.) targeting `target_region`.
+/// Returns the deterministic list of logical column indices in `region.columns` whose type is
+/// a direct physical foreign-key handle (`Id<target>`, `Id<target>?`, etc.) targeting `target_region`.
 pub fn region_fk_col_indices(
     region: &DirRegion,
     target_region: &str,
@@ -174,8 +211,28 @@ pub fn region_fk_col_indices(
         .iter()
         .enumerate()
         .filter_map(|(idx, col)| {
+            (col.physical_index.is_some()
+                && fk_target_region_of_type(&col.ty, type_aliases).as_deref()
+                    == Some(target_region))
+            .then_some(idx)
+        })
+        .collect()
+}
+
+/// Returns the deterministic list of **physical** SoA column indices (`DkColMapping` index)
+/// in `region` whose type is a direct foreign-key handle targeting `target_region`.
+pub fn region_fk_physical_col_indices(
+    region: &DirRegion,
+    target_region: &str,
+    type_aliases: &[TypeAliasDecl],
+) -> Vec<usize> {
+    region
+        .columns
+        .iter()
+        .filter_map(|col| {
+            let phys = col.physical_index?;
             (fk_target_region_of_type(&col.ty, type_aliases).as_deref() == Some(target_region))
-                .then_some(idx)
+                .then_some(phys)
         })
         .collect()
 }
@@ -352,6 +409,9 @@ pub struct DirPipeline {
     pub waves: Vec<Vec<usize>>,
     pub step_labels: Vec<String>,
     pub step_effects: Vec<BTreeSet<ColumnEffect>>,
+    /// Automatic post-wave `[CascadeFrom]` orphan sweeps (`M3`):
+    /// `wave_idx -> Vec<(child_param_name, fk_physical_col_idx, parent_param_name)>`.
+    pub post_wave_cascades: BTreeMap<usize, Vec<(String, usize, String)>>,
     pub ast_index: usize,
 }
 
@@ -379,6 +439,8 @@ pub struct DirModule {
     pub expr_types: BTreeMap<ExprId, TypeRef>,
     pub resolved_struct_lits: BTreeMap<ExprId, String>,
     pub stack_promoted_locals: BTreeMap<StmtId, StackPromotionKind>,
+    /// Computed M4 `WriteMask` (bit per physical column index) for each `Stmt::Snapshot`.
+    pub snapshot_write_masks: BTreeMap<StmtId, u64>,
     pub mono_module: Option<Module>,
     pub ast_sha256: String,
 }
@@ -482,14 +544,25 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         let is_static = has_attr(&p.attrs, "Static");
         let is_explicit_monotonic = has_attr(&p.attrs, "Monotonic");
         let is_frame = has_attr(&p.attrs, "Frame");
-        let has_resizable_attr = has_attr(&p.attrs, "Resizable");
-        let resizable_max_capacity = parse_resizable_max_capacity(&p.attrs, &comptime.const_values);
-        let is_resizable = has_resizable_attr
-            || (policy.environment == "Std.Env.App" && !policy.no_dynamic_growth && !is_static);
+        let is_snapshot = has_attr(&p.attrs, "Snapshot");
+        let is_interned = has_attr(&p.attrs, "Interned");
+        let is_append_delta = has_attr(&p.attrs, "AppendDelta");
+        let delta_capacity = parse_append_delta_capacity(&p.attrs, &comptime.const_values);
         let is_tmr = has_attr(&p.attrs, "Tmr");
         let is_strict_epoch = has_attr(&p.attrs, "StrictEpoch");
         let is_page_flip = has_attr(&p.attrs, "PageFlip");
         let is_owned_island = has_attr(&p.attrs, "OwnedIsland");
+        let has_resizable_attr = has_attr(&p.attrs, "Resizable");
+        let resizable_max_capacity = parse_resizable_max_capacity(&p.attrs, &comptime.const_values);
+        let is_resizable = has_resizable_attr
+            || (policy.environment == "Std.Env.App"
+                && !policy.no_dynamic_growth
+                && !is_static
+                && !is_frame
+                && !is_page_flip
+                && !is_snapshot
+                && !is_interned
+                && !is_append_delta);
         let is_gpu = has_attr(&p.attrs, "Gpu");
         let is_scrambled = has_attr(&p.attrs, "Scrambled");
         let scrub_period = attr_first_value(&p.attrs, "Scrub");
@@ -498,6 +571,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         let mut col_types: BTreeMap<String, String> = BTreeMap::new();
         let mut included_schemas: BTreeSet<String> = BTreeSet::new();
         let mut variant_cases = Vec::new();
+        let mut next_phys_idx: usize = 0;
 
         if p.is_variant {
             if p.cases.is_empty() {
@@ -526,7 +600,12 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 is_tmr,
                 align: 64,
                 from_schema: None,
+                physical_index: Some(next_phys_idx),
+                cascade_from: None,
+                derived_expr: None,
+                derived_deps: BTreeSet::new(),
             });
+            next_phys_idx += 1;
         }
 
         for member in &p.members {
@@ -548,12 +627,24 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 continue;
                             }
                             col_types.insert(c.name.clone(), c.ty.format_dekker());
+                            let phys = if c.derived_expr.is_some() {
+                                None
+                            } else {
+                                let i = next_phys_idx;
+                                next_phys_idx += 1;
+                                Some(i)
+                            };
                             flat_cols.push(DirColumn {
                                 name: c.name.clone(),
                                 ty: c.ty.clone(),
-                                is_tmr: is_tmr || has_attr(&c.attrs, "Tmr"),
+                                is_tmr: c.derived_expr.is_none()
+                                    && (is_tmr || has_attr(&c.attrs, "Tmr")),
                                 align: parse_align_attr(&c.attrs).unwrap_or(64),
                                 from_schema: Some(schema.clone()),
+                                physical_index: phys,
+                                cascade_from: attr_first_value(&c.attrs, "CascadeFrom"),
+                                derived_expr: c.derived_expr,
+                                derived_deps: BTreeSet::new(),
                             });
                         }
                     } else {
@@ -579,12 +670,23 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                         continue;
                     }
                     col_types.insert(c.name.clone(), c.ty.format_dekker());
+                    let phys = if c.derived_expr.is_some() {
+                        None
+                    } else {
+                        let i = next_phys_idx;
+                        next_phys_idx += 1;
+                        Some(i)
+                    };
                     flat_cols.push(DirColumn {
                         name: c.name.clone(),
                         ty: c.ty.clone(),
-                        is_tmr: is_tmr || has_attr(&c.attrs, "Tmr"),
+                        is_tmr: c.derived_expr.is_none() && (is_tmr || has_attr(&c.attrs, "Tmr")),
                         align: parse_align_attr(&c.attrs).unwrap_or(64),
                         from_schema: None,
+                        physical_index: phys,
+                        cascade_from: attr_first_value(&c.attrs, "CascadeFrom"),
+                        derived_expr: c.derived_expr,
+                        derived_deps: BTreeSet::new(),
                     });
                 }
             }
@@ -628,12 +730,24 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                         continue;
                                     }
                                     col_types.insert(c.name.clone(), ty_fmt);
+                                    let phys = if c.derived_expr.is_some() {
+                                        None
+                                    } else {
+                                        let i = next_phys_idx;
+                                        next_phys_idx += 1;
+                                        Some(i)
+                                    };
                                     flat_cols.push(DirColumn {
                                         name: c.name.clone(),
                                         ty: c.ty.clone(),
-                                        is_tmr: is_tmr || has_attr(&c.attrs, "Tmr"),
+                                        is_tmr: c.derived_expr.is_none()
+                                            && (is_tmr || has_attr(&c.attrs, "Tmr")),
                                         align: parse_align_attr(&c.attrs).unwrap_or(64),
                                         from_schema: Some(schema.clone()),
+                                        physical_index: phys,
+                                        cascade_from: attr_first_value(&c.attrs, "CascadeFrom"),
+                                        derived_expr: c.derived_expr,
+                                        derived_deps: BTreeSet::new(),
                                     });
                                 }
                             } else {
@@ -665,12 +779,24 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 continue;
                             }
                             col_types.insert(c.name.clone(), ty_fmt);
+                            let phys = if c.derived_expr.is_some() {
+                                None
+                            } else {
+                                let i = next_phys_idx;
+                                next_phys_idx += 1;
+                                Some(i)
+                            };
                             flat_cols.push(DirColumn {
                                 name: c.name.clone(),
                                 ty: c.ty.clone(),
-                                is_tmr: is_tmr || has_attr(&c.attrs, "Tmr"),
+                                is_tmr: c.derived_expr.is_none()
+                                    && (is_tmr || has_attr(&c.attrs, "Tmr")),
                                 align: parse_align_attr(&c.attrs).unwrap_or(64),
                                 from_schema: None,
+                                physical_index: phys,
+                                cascade_from: attr_first_value(&c.attrs, "CascadeFrom"),
+                                derived_expr: c.derived_expr,
+                                derived_deps: BTreeSet::new(),
                             });
                         }
                     }
@@ -678,6 +804,9 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             }
             variant_tag_enums.insert(format!("{}Tag", p.name), variant_cases.clone());
         }
+
+        populate_derived_col_deps(&mut flat_cols, &module.arena);
+        let has_cascade_cols = flat_cols.iter().any(|c| c.cascade_from.is_some());
 
         let idx = regions.len();
         if region_index.insert(p.name.clone(), idx).is_some() {
@@ -731,13 +860,18 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 p.capacity
             },
             is_static,
-            is_monotonic: is_explicit_monotonic,
+            is_monotonic: is_explicit_monotonic || is_interned,
             is_explicit_monotonic,
             is_inferred_monotonic: false,
             is_frame,
             is_strict_epoch,
             is_page_flip,
             is_owned_island,
+            is_snapshot,
+            is_interned,
+            is_append_delta,
+            delta_capacity,
+            has_cascade_cols,
             is_resizable,
             resizable_max_capacity,
             is_tmr,
@@ -1159,6 +1293,10 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             && !r.is_strict_epoch
             && !r.is_page_flip
             && !r.is_owned_island
+            && !r.is_snapshot
+            && !r.is_interned
+            && !r.is_append_delta
+            && !r.has_cascade_cols
         {
             let is_destroyed = has_unknown_destroy
                 || destroyed_regions.contains(&r.name)
@@ -1168,6 +1306,63 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             if !is_destroyed {
                 r.is_inferred_monotonic = true;
                 r.is_monotonic = true;
+            }
+        }
+    }
+
+    // Pass 5b: Compute M4 `WriteMask` (bit per physical column) for every `Stmt::Snapshot`
+    let mut snapshot_write_masks: BTreeMap<StmtId, u64> = BTreeMap::new();
+    for (f_idx, dfn) in functions.iter().enumerate() {
+        let func = &module.functions[dfn.ast_index];
+        if let FnBody::Block(stmts) = &func.body {
+            let in_params: BTreeSet<String> = func
+                .params
+                .iter()
+                .filter(|p| matches!(p.mode, dekker_front::ast::ParamMode::In))
+                .map(|p| p.name.clone())
+                .collect();
+            let mut local_regions = fn_param_regions[f_idx].clone();
+            let mut cursor_regions = BTreeMap::new();
+            collect_snapshot_write_masks(
+                stmts,
+                module,
+                comptime_branches,
+                &regions,
+                &mut local_regions,
+                &mut cursor_regions,
+                &in_params,
+                &resolved_fn_effects,
+                &mut snapshot_write_masks,
+            );
+        }
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            if let FnBody::Block(stmts) = &method.body {
+                let mut local_regions = BTreeMap::new();
+                let mut cursor_regions = BTreeMap::new();
+                let mut in_params = BTreeSet::new();
+                local_regions.insert("self".to_string(), imp.target_ty.clone());
+                for p in &method.params {
+                    if matches!(p.mode, dekker_front::ast::ParamMode::In) {
+                        in_params.insert(p.name.clone());
+                    }
+                    let pname = refinement::unwrap_alias_type_ref(&p.ty, &type_aliases).name;
+                    if regions.iter().any(|r| r.name == pname) {
+                        local_regions.insert(p.name.clone(), pname);
+                    }
+                }
+                collect_snapshot_write_masks(
+                    stmts,
+                    module,
+                    comptime_branches,
+                    &regions,
+                    &mut local_regions,
+                    &mut cursor_regions,
+                    &in_params,
+                    &resolved_fn_effects,
+                    &mut snapshot_write_masks,
+                );
             }
         }
     }
@@ -1213,6 +1408,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         expr_types: comptime.expr_types,
         resolved_struct_lits: comptime.resolved_struct_lits,
         stack_promoted_locals,
+        snapshot_write_masks,
         mono_module,
         ast_sha256,
     }
@@ -1335,6 +1531,19 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         }
         if p.is_page_flip {
             tags.push("PageFlip".to_string());
+        }
+        if p.is_snapshot {
+            tags.push("Snapshot".to_string());
+        }
+        if p.is_interned {
+            tags.push("Interned".to_string());
+        }
+        if p.is_append_delta {
+            if let Some(dcap) = p.delta_capacity {
+                tags.push(format!("AppendDelta({})", dcap));
+            } else {
+                tags.push("AppendDelta".to_string());
+            }
         }
         if p.is_resizable {
             if let Some(max_cap) = p.resizable_max_capacity {
@@ -1708,7 +1917,8 @@ fn check_parallel_blocks(
             | Stmt::For { body, .. }
             | Stmt::ForRange { body, .. }
             | Stmt::Defer { body }
-            | Stmt::Foreach { body, .. } => {
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. } => {
                 check_parallel_blocks(
                     body,
                     module,
@@ -1766,12 +1976,90 @@ fn schedule_pipeline(
         ));
     }
 
-    // Build deterministic sequential-preserving dependency DAG (edge i -> j for i < j on conflict)
+    // Pre-compute mutable `[CascadeFrom(Parent)]` pairs among this pipeline's parameters
+    // so wave ordering accounts for automatic post-wave orphan sweeps (M3).
+    // Only auto-schedule when the pipeline has a UNIQUE parameter of type `Parent`,
+    // avoiding cross-sweeping children against an unrelated second parent parameter.
+    let mut region_param_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for p in &pipe.params {
+        if let Some(rname) = param_region.get(&p.name) {
+            *region_param_counts.entry(rname.as_str()).or_insert(0) += 1;
+        }
+    }
+    let mut cascade_edges: Vec<(String, String, usize, String)> = Vec::new();
+    for cp in &pipe.params {
+        if matches!(cp.mode, dekker_front::ast::ParamMode::In) {
+            continue;
+        }
+        let Some(child_rname) = param_region.get(&cp.name) else {
+            continue;
+        };
+        let Some(child_reg) = regions.iter().find(|r| &r.name == child_rname) else {
+            continue;
+        };
+        for col in &child_reg.columns {
+            let (Some(parent_rname), Some(phys_idx)) = (&col.cascade_from, col.physical_index)
+            else {
+                continue;
+            };
+            if region_param_counts
+                .get(parent_rname.as_str())
+                .copied()
+                .unwrap_or(0)
+                != 1
+            {
+                continue;
+            }
+            for pp in &pipe.params {
+                if pp.name != cp.name
+                    && param_region.get(&pp.name).map(String::as_str) == Some(parent_rname.as_str())
+                {
+                    cascade_edges.push((
+                        parent_rname.clone(),
+                        cp.name.clone(),
+                        phys_idx,
+                        pp.name.clone(),
+                    ));
+                }
+            }
+        }
+    }
+
+    // Build deterministic sequential-preserving dependency DAG (edge i -> j for i < j on conflict),
+    // also ordering any step `j` that accesses a cascaded child after step `i` that destroys its parent.
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut in_degree: Vec<usize> = vec![0; n];
     for i in 0..n {
+        let mut destroyed_parents: BTreeSet<&str> = BTreeSet::new();
+        for eff in &step_effects[i] {
+            if eff.access == ColumnAccess::Destroy {
+                destroyed_parents.insert(eff.region.as_str());
+            }
+        }
+        // Transitively expand destroyed parents along `cascade_edges`
+        let mut expanded = true;
+        while expanded {
+            expanded = false;
+            for (parent_r, child_param, _, _) in &cascade_edges {
+                if destroyed_parents.contains(parent_r.as_str()) {
+                    if let Some(child_r) = param_region.get(child_param) {
+                        if destroyed_parents.insert(child_r.as_str()) {
+                            expanded = true;
+                        }
+                    }
+                }
+            }
+        }
         for j in (i + 1)..n {
-            if find_first_conflict(&step_effects[i], &step_effects[j]).is_some() {
+            let direct_conflict = find_first_conflict(&step_effects[i], &step_effects[j]).is_some();
+            let cascade_conflict = !destroyed_parents.is_empty()
+                && cascade_edges.iter().any(|(parent_r, child_param, _, _)| {
+                    destroyed_parents.contains(parent_r.as_str())
+                        && param_region.get(child_param).is_some_and(|child_r| {
+                            step_effects[j].iter().any(|e| &e.region == child_r)
+                        })
+                });
+            if direct_conflict || cascade_conflict {
                 adj[i].push(j);
                 in_degree[j] += 1;
             }
@@ -1798,11 +2086,51 @@ fn schedule_pipeline(
         ready = next_ready;
     }
 
+    // Populate automatic post-wave `[CascadeFrom]` sweeps in topological parent->child order
+    let mut post_wave_cascades: BTreeMap<usize, Vec<(String, usize, String)>> = BTreeMap::new();
+    if !cascade_edges.is_empty() {
+        for (wave_idx, wave) in waves.iter().enumerate() {
+            let mut destroyed: BTreeSet<String> = BTreeSet::new();
+            for &step_i in wave {
+                for eff in &step_effects[step_i] {
+                    if eff.access == ColumnAccess::Destroy {
+                        destroyed.insert(eff.region.clone());
+                    }
+                }
+            }
+            if destroyed.is_empty() {
+                continue;
+            }
+            let mut sweeps: Vec<(String, usize, String)> = Vec::new();
+            let mut seen: BTreeSet<(String, usize, String)> = BTreeSet::new();
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for (parent_r, child_param, phys_idx, parent_param) in &cascade_edges {
+                    if destroyed.contains(parent_r) {
+                        let entry = (child_param.clone(), *phys_idx, parent_param.clone());
+                        if seen.insert(entry.clone()) {
+                            sweeps.push(entry);
+                            if let Some(child_r) = param_region.get(child_param) {
+                                destroyed.insert(child_r.clone());
+                            }
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !sweeps.is_empty() {
+                post_wave_cascades.insert(wave_idx, sweeps);
+            }
+        }
+    }
+
     DirPipeline {
         name: pipe.name.clone(),
         waves,
         step_labels,
         step_effects,
+        post_wave_cascades,
         ast_index,
     }
 }
@@ -2076,6 +2404,10 @@ fn check_stmts_camel_case(
                 if !is_canonical_camel_case(vname) {
                     emit_camel_case_diag(diags, "loop variable", vname, span);
                 }
+                check_expr_bindings_camel_case(*region_expr, arena, diags);
+                check_stmts_camel_case(body, arena, comptime_branches, diags);
+            }
+            Stmt::Snapshot { region_expr, body } => {
                 check_expr_bindings_camel_case(*region_expr, arena, diags);
                 check_stmts_camel_case(body, arena, comptime_branches, diags);
             }
@@ -2387,7 +2719,8 @@ fn check_builtin_capabilities(
             }
             Stmt::Foreach {
                 region_expr, body, ..
-            } => {
+            }
+            | Stmt::Snapshot { region_expr, body } => {
                 check_expr_builtin_caps(*region_expr, arena, fn_name, declared_caps, diags);
                 check_builtin_capabilities(
                     body,
@@ -2543,7 +2876,8 @@ pub(crate) fn collect_stmt_builtin_capabilities(
             }
             Stmt::Foreach {
                 region_expr, body, ..
-            } => {
+            }
+            | Stmt::Snapshot { region_expr, body } => {
                 collect_expr_builtin_capabilities(*region_expr, arena, caps);
                 collect_stmt_builtin_capabilities(body, arena, caps);
             }
@@ -3029,7 +3363,10 @@ fn check_switch_exhaustiveness(
                 check_expr_switch_exhaustiveness(*end, arena, enum_variants, diags);
                 check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::Foreach { body, .. } => {
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. } => {
                 check_switch_exhaustiveness(body, arena, comptime_branches, enum_variants, diags);
             }
             _ => {}
@@ -3136,6 +3473,446 @@ fn parse_resizable_max_capacity(
     parse_u32_attr_value(&arg.value, const_values)
 }
 
+fn parse_append_delta_capacity(
+    attrs: &[Attr],
+    const_values: &BTreeMap<String, comptime::ConstValue>,
+) -> Option<u32> {
+    let attr = attrs.iter().find(|a| a.name == "AppendDelta")?;
+    if attr.args.len() != 1 {
+        return None;
+    }
+    let arg = &attr.args[0];
+    if let Some(key) = &arg.key {
+        if key != "Capacity" && key != "Max" {
+            return None;
+        }
+    }
+    parse_u32_attr_value(&arg.value, const_values)
+}
+
+fn collect_expr_ident_names(expr_id: ExprId, arena: &AstArena, out: &mut BTreeSet<String>) {
+    match arena.expr(expr_id) {
+        Expr::Ident(sym) => {
+            out.insert(arena.text.resolve(*sym).to_string());
+        }
+        Expr::Field { base, .. } | Expr::OptionalField { base, .. } => {
+            collect_expr_ident_names(*base, arena, out);
+        }
+        Expr::BitIndex { base, bit } => {
+            collect_expr_ident_names(*base, arena, out);
+            collect_expr_ident_names(*bit, arena, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_expr_ident_names(*base, arena, out);
+            collect_expr_ident_names(*hi, arena, out);
+            collect_expr_ident_names(*lo, arena, out);
+        }
+        Expr::Grouped(inner)
+        | Expr::Ref(inner)
+        | Expr::Move(inner)
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::Try(inner)
+        | Expr::OkVal(Some(inner))
+        | Expr::ErrVal(inner)
+        | Expr::NumericConversion {
+            receiver: inner, ..
+        } => {
+            collect_expr_ident_names(*inner, arena, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_ident_names(*lhs, arena, out);
+            collect_expr_ident_names(*rhs, arena, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_expr_ident_names(*callee, arena, out);
+            for &a in args {
+                collect_expr_ident_names(a, arena, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_expr_ident_names(*v, arena, out);
+            }
+        }
+        Expr::IsPattern { scrutinee, .. } => {
+            collect_expr_ident_names(*scrutinee, arena, out);
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_expr_ident_names(*scrutinee, arena, out);
+            for arm in arms {
+                if let SwitchPattern::Expr(p) = arm.pattern {
+                    collect_expr_ident_names(p, arena, out);
+                }
+                collect_expr_ident_names(arm.value, arena, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn populate_derived_col_deps(cols: &mut [DirColumn], arena: &AstArena) {
+    let mut direct: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let col_names: BTreeSet<String> = cols.iter().map(|c| c.name.clone()).collect();
+    let physical_names: BTreeSet<String> = cols
+        .iter()
+        .filter(|c| c.physical_index.is_some())
+        .map(|c| c.name.clone())
+        .collect();
+    for col in cols.iter() {
+        if let Some(expr_id) = col.derived_expr {
+            let mut idents = BTreeSet::new();
+            collect_expr_ident_names(expr_id, arena, &mut idents);
+            idents.retain(|n| col_names.contains(n));
+            direct.insert(col.name.clone(), idents);
+        }
+    }
+    for col in cols.iter_mut() {
+        if col.derived_expr.is_none() {
+            continue;
+        }
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut work: Vec<String> = direct
+            .get(&col.name)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        while let Some(cur) = work.pop() {
+            if !visited.insert(cur.clone()) {
+                continue;
+            }
+            if physical_names.contains(&cur) {
+                col.derived_deps.insert(cur);
+            } else if let Some(nexts) = direct.get(&cur) {
+                for n in nexts {
+                    if !visited.contains(n) {
+                        work.push(n.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_snapshot_write_masks(
+    stmts: &[StmtId],
+    module: &Module,
+    comptime_branches: &BTreeMap<StmtId, bool>,
+    regions: &[DirRegion],
+    local_regions: &mut BTreeMap<String, String>,
+    cursor_regions: &mut BTreeMap<String, String>,
+    in_params: &BTreeSet<String>,
+    fn_effects: &BTreeMap<String, BTreeSet<ColumnEffect>>,
+    out: &mut BTreeMap<StmtId, u64>,
+) {
+    let arena = &module.arena;
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { name, init, .. } => {
+                if let Some(pl_name) = extract_region_init_name(*init, arena) {
+                    let resolved = resolve_region_alias_name(pl_name, module);
+                    if regions.iter().any(|pl| pl.name == resolved) {
+                        local_regions.insert(arena.text.resolve(*name).to_string(), resolved);
+                    }
+                }
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                let target_region = resolve_region_name(*region_expr, arena, local_regions);
+                let mut mask: u64 = 0;
+                if let Some(reg) = regions.iter().find(|r| r.name == target_region) {
+                    let phys_count = reg.physical_col_count();
+                    let all_mask = if phys_count >= 64 {
+                        u64::MAX
+                    } else {
+                        (1u64 << phys_count) - 1
+                    };
+                    let mut body_effects = BTreeSet::new();
+                    let mut body_calls = Vec::new();
+                    let mut body_regions = local_regions.clone();
+                    let mut body_cursors = cursor_regions.clone();
+                    let eff_ctx = EffectCtx {
+                        module,
+                        comptime_branches,
+                        regions,
+                        in_params,
+                    };
+                    for &b in body {
+                        collect_stmt_effects(
+                            b,
+                            eff_ctx,
+                            &mut body_regions,
+                            &mut body_cursors,
+                            &mut body_effects,
+                            &mut body_calls,
+                        );
+                    }
+                    for edge in body_calls {
+                        if let Some(callee_effs) = fn_effects.get(&edge.callee) {
+                            for eff in callee_effs {
+                                let mapped_region = edge
+                                    .region_remap
+                                    .get(&eff.region)
+                                    .cloned()
+                                    .unwrap_or_else(|| eff.region.clone());
+                                body_effects.insert(ColumnEffect {
+                                    region: mapped_region,
+                                    column: eff.column.clone(),
+                                    access: eff.access,
+                                });
+                            }
+                        }
+                    }
+                    for eff in body_effects {
+                        if eff.region == target_region && eff.access == ColumnAccess::Write {
+                            if eff.column == "*" {
+                                mask = all_mask;
+                            } else if let Some(phys_idx) = reg.physical_col_index(&eff.column) {
+                                if phys_idx < 64 {
+                                    mask |= 1u64 << phys_idx;
+                                }
+                            }
+                        } else if eff.region == "<unknown>" && eff.access == ColumnAccess::Write {
+                            mask = all_mask;
+                        }
+                    }
+                }
+                out.insert(sid, mask);
+                let mut inner_regions = local_regions.clone();
+                let mut inner_cursors = cursor_regions.clone();
+                collect_snapshot_write_masks(
+                    body,
+                    module,
+                    comptime_branches,
+                    regions,
+                    &mut inner_regions,
+                    &mut inner_cursors,
+                    in_params,
+                    fn_effects,
+                    out,
+                );
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if let Some((cursor_var, pl_name, negated)) =
+                    extract_try_get_cursor(*cond, arena, local_regions)
+                {
+                    if negated {
+                        let mut then_regions = local_regions.clone();
+                        let mut then_cursors = cursor_regions.clone();
+                        collect_snapshot_write_masks(
+                            then_body,
+                            module,
+                            comptime_branches,
+                            regions,
+                            &mut then_regions,
+                            &mut then_cursors,
+                            in_params,
+                            fn_effects,
+                            out,
+                        );
+                        cursor_regions.insert(cursor_var, pl_name);
+                        let mut else_regions = local_regions.clone();
+                        let mut else_cursors = cursor_regions.clone();
+                        collect_snapshot_write_masks(
+                            else_body,
+                            module,
+                            comptime_branches,
+                            regions,
+                            &mut else_regions,
+                            &mut else_cursors,
+                            in_params,
+                            fn_effects,
+                            out,
+                        );
+                    } else {
+                        let mut then_regions = local_regions.clone();
+                        let mut then_cursors = cursor_regions.clone();
+                        then_cursors.insert(cursor_var, pl_name);
+                        collect_snapshot_write_masks(
+                            then_body,
+                            module,
+                            comptime_branches,
+                            regions,
+                            &mut then_regions,
+                            &mut then_cursors,
+                            in_params,
+                            fn_effects,
+                            out,
+                        );
+                        let mut else_regions = local_regions.clone();
+                        let mut else_cursors = cursor_regions.clone();
+                        collect_snapshot_write_masks(
+                            else_body,
+                            module,
+                            comptime_branches,
+                            regions,
+                            &mut else_regions,
+                            &mut else_cursors,
+                            in_params,
+                            fn_effects,
+                            out,
+                        );
+                    }
+                } else {
+                    let mut then_regions = local_regions.clone();
+                    let mut then_cursors = cursor_regions.clone();
+                    collect_snapshot_write_masks(
+                        then_body,
+                        module,
+                        comptime_branches,
+                        regions,
+                        &mut then_regions,
+                        &mut then_cursors,
+                        in_params,
+                        fn_effects,
+                        out,
+                    );
+                    let mut else_regions = local_regions.clone();
+                    let mut else_cursors = cursor_regions.clone();
+                    collect_snapshot_write_masks(
+                        else_body,
+                        module,
+                        comptime_branches,
+                        regions,
+                        &mut else_regions,
+                        &mut else_cursors,
+                        in_params,
+                        fn_effects,
+                        out,
+                    );
+                }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let mut body_regions = local_regions.clone();
+                let mut body_cursors = cursor_regions.clone();
+                let var_name = arena.text.resolve(*var).to_string();
+                if let Some(pl) = extract_region_get_call(*init, arena, local_regions) {
+                    body_cursors.insert(var_name, pl);
+                } else {
+                    body_cursors.remove(&var_name);
+                }
+                collect_snapshot_write_masks(
+                    body,
+                    module,
+                    comptime_branches,
+                    regions,
+                    &mut body_regions,
+                    &mut body_cursors,
+                    in_params,
+                    fn_effects,
+                    out,
+                );
+                let mut else_regions = local_regions.clone();
+                let mut else_cursors = cursor_regions.clone();
+                collect_snapshot_write_masks(
+                    else_body,
+                    module,
+                    comptime_branches,
+                    regions,
+                    &mut else_regions,
+                    &mut else_cursors,
+                    in_params,
+                    fn_effects,
+                    out,
+                );
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                let mut body_regions = local_regions.clone();
+                let mut body_cursors = cursor_regions.clone();
+                let target = resolve_region_name(*region_expr, arena, local_regions);
+                body_cursors.insert(arena.text.resolve(*var).to_string(), target);
+                collect_snapshot_write_masks(
+                    body,
+                    module,
+                    comptime_branches,
+                    regions,
+                    &mut body_regions,
+                    &mut body_cursors,
+                    in_params,
+                    fn_effects,
+                    out,
+                );
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    let mut arm_regions = local_regions.clone();
+                    let mut arm_cursors = cursor_regions.clone();
+                    collect_snapshot_write_masks(
+                        &arm.body,
+                        module,
+                        comptime_branches,
+                        regions,
+                        &mut arm_regions,
+                        &mut arm_cursors,
+                        in_params,
+                        fn_effects,
+                        out,
+                    );
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body) => {
+                let mut body_regions = local_regions.clone();
+                let mut body_cursors = cursor_regions.clone();
+                collect_snapshot_write_masks(
+                    body,
+                    module,
+                    comptime_branches,
+                    regions,
+                    &mut body_regions,
+                    &mut body_cursors,
+                    in_params,
+                    fn_effects,
+                    out,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn record_column_read_effect(
+    regions: &[DirRegion],
+    region_name: &str,
+    col_name: &str,
+    effects: &mut BTreeSet<ColumnEffect>,
+) {
+    if let Some(reg) = regions.iter().find(|r| r.name == region_name) {
+        if let Some(col) = reg.columns.iter().find(|c| c.name == col_name) {
+            if col.derived_expr.is_some() {
+                for dep in &col.derived_deps {
+                    effects.insert(ColumnEffect {
+                        region: region_name.to_string(),
+                        column: dep.clone(),
+                        access: ColumnAccess::Read,
+                    });
+                }
+                return;
+            }
+        }
+    }
+    effects.insert(ColumnEffect {
+        region: region_name.to_string(),
+        column: col_name.to_string(),
+        access: ColumnAccess::Read,
+    });
+}
+
 fn extract_capabilities(attrs: &[Attr]) -> BTreeSet<String> {
     let mut caps = BTreeSet::new();
     for attr in attrs {
@@ -3183,23 +3960,42 @@ fn infer_fn_direct_effects(
         }
     }
 
-    if let FnBody::Block(stmts) = &func.body {
-        let mut cursor_region: BTreeMap<String, String> = BTreeMap::new();
-        let ctx = EffectCtx {
-            module,
-            comptime_branches,
-            regions,
-            in_params: &in_params,
-        };
-        for &stmt_id in stmts {
-            collect_stmt_effects(
-                stmt_id,
-                ctx,
-                &mut param_region,
-                &mut cursor_region,
-                &mut effects,
-                &mut calls,
-            );
+    match &func.body {
+        FnBody::Block(stmts) => {
+            let mut cursor_region: BTreeMap<String, String> = BTreeMap::new();
+            let ctx = EffectCtx {
+                module,
+                comptime_branches,
+                regions,
+                in_params: &in_params,
+            };
+            for &stmt_id in stmts {
+                collect_stmt_effects(
+                    stmt_id,
+                    ctx,
+                    &mut param_region,
+                    &mut cursor_region,
+                    &mut effects,
+                    &mut calls,
+                );
+            }
+        }
+        FnBody::Todo => {
+            // Unimplemented / extern functions may read/write any mutable region argument passed to them.
+            for (pname, rname) in &param_region {
+                effects.insert(ColumnEffect {
+                    region: rname.clone(),
+                    column: "*".to_string(),
+                    access: ColumnAccess::Read,
+                });
+                if !in_params.contains(pname) {
+                    effects.insert(ColumnEffect {
+                        region: rname.clone(),
+                        column: "*".to_string(),
+                        access: ColumnAccess::Write,
+                    });
+                }
+            }
         }
     }
     (effects, calls, param_region)
@@ -3450,6 +4246,25 @@ fn collect_stmt_effects(
                 collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
         }
+        Stmt::Snapshot { region_expr, body } => {
+            collect_expr_reads(
+                *region_expr,
+                ctx,
+                param_region,
+                cursor_region,
+                effects,
+                calls,
+            );
+            let target = resolve_region_name(*region_expr, arena, param_region);
+            effects.insert(ColumnEffect {
+                region: target,
+                column: "*".to_string(),
+                access: ColumnAccess::Destroy,
+            });
+            for &s in body {
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
+            }
+        }
     }
 }
 
@@ -3472,11 +4287,7 @@ fn collect_expr_reads(
             if let Expr::Ident(base_sym) = arena.expr(b) {
                 let base_name = arena.text.resolve(*base_sym);
                 if let Some(pl) = cursor_region.get(base_name) {
-                    effects.insert(ColumnEffect {
-                        region: pl.clone(),
-                        column: arena.text.resolve(*field).to_string(),
-                        access: ColumnAccess::Read,
-                    });
+                    record_column_read_effect(ctx.regions, pl, arena.text.resolve(*field), effects);
                     return;
                 }
             } else if let Expr::BitIndex {
@@ -3485,11 +4296,12 @@ fn collect_expr_reads(
             } = arena.expr(b)
             {
                 if let Some(pl) = resolve_known_region_var(*reg_expr, arena, param_region) {
-                    effects.insert(ColumnEffect {
-                        region: pl,
-                        column: arena.text.resolve(*field).to_string(),
-                        access: ColumnAccess::Read,
-                    });
+                    record_column_read_effect(
+                        ctx.regions,
+                        &pl,
+                        arena.text.resolve(*field),
+                        effects,
+                    );
                     collect_expr_reads(*id_expr, ctx, param_region, cursor_region, effects, calls);
                     return;
                 }
@@ -3498,11 +4310,7 @@ fn collect_expr_reads(
         }
         Expr::OptionalField { base, field } => {
             if let Some(pl) = extract_region_get_call(*base, arena, param_region) {
-                effects.insert(ColumnEffect {
-                    region: pl,
-                    column: arena.text.resolve(*field).to_string(),
-                    access: ColumnAccess::Read,
-                });
+                record_column_read_effect(ctx.regions, &pl, arena.text.resolve(*field), effects);
             }
             collect_expr_reads(*base, ctx, param_region, cursor_region, effects, calls);
         }
@@ -3518,11 +4326,37 @@ fn collect_expr_reads(
             collect_expr_reads(*hi, ctx, param_region, cursor_region, effects, calls);
             collect_expr_reads(*lo, ctx, param_region, cursor_region, effects, calls);
         }
-        Expr::Grouped(rhs)
-        | Expr::Ref(rhs)
-        | Expr::Move(rhs)
-        | Expr::Unary { rhs, .. }
-        | Expr::Try(rhs) => {
+        Expr::Ref(rhs) => {
+            if let Some((pl, col)) = resolve_field_access(*rhs, arena, cursor_region) {
+                effects.insert(ColumnEffect {
+                    region: pl.clone(),
+                    column: col.clone(),
+                    access: ColumnAccess::Read,
+                });
+                effects.insert(ColumnEffect {
+                    region: pl,
+                    column: col,
+                    access: ColumnAccess::Write,
+                });
+            } else if let Some((pl, col, id_expr)) =
+                resolve_indexed_field_access(*rhs, arena, param_region)
+            {
+                effects.insert(ColumnEffect {
+                    region: pl.clone(),
+                    column: col.clone(),
+                    access: ColumnAccess::Read,
+                });
+                effects.insert(ColumnEffect {
+                    region: pl,
+                    column: col,
+                    access: ColumnAccess::Write,
+                });
+                collect_expr_reads(id_expr, ctx, param_region, cursor_region, effects, calls);
+            } else {
+                collect_expr_reads(*rhs, ctx, param_region, cursor_region, effects, calls);
+            }
+        }
+        Expr::Grouped(rhs) | Expr::Move(rhs) | Expr::Unary { rhs, .. } | Expr::Try(rhs) => {
             collect_expr_reads(*rhs, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::Binary { lhs, rhs, .. } => {
@@ -3544,16 +4378,33 @@ fn collect_expr_reads(
                         | "TrySpawnDefault"
                         | "AcquireOwned"
                         | "TryAcquireOwned"
+                        | "Intern"
+                        | "TryIntern"
                 ) {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
-                        region: pl,
+                        region: pl.clone(),
                         column: "*".to_string(),
                         access: ColumnAccess::Spawn,
                     });
+                    if matches!(method, "SpawnDefault" | "TrySpawnDefault") {
+                        // `*Default` zeroes every physical column on the allocated/reused slot.
+                        effects.insert(ColumnEffect {
+                            region: pl,
+                            column: "*".to_string(),
+                            access: ColumnAccess::Write,
+                        });
+                    }
                 } else if matches!(
                     method,
-                    "Destroy" | "FlipFrame" | "Release" | "Drop" | "PageFlip" | "PageFlipSwap"
+                    "Destroy"
+                        | "FlipFrame"
+                        | "Release"
+                        | "Drop"
+                        | "PageFlip"
+                        | "PageFlipSwap"
+                        | "SweepOrphans"
+                        | "Rollback"
                 ) {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
@@ -3561,7 +4412,22 @@ fn collect_expr_reads(
                         column: "*".to_string(),
                         access: ColumnAccess::Destroy,
                     });
-                    if matches!(method, "PageFlip" | "PageFlipSwap") {
+                    if method == "SweepOrphans" {
+                        for &arg_id in args {
+                            let mut au = arg_id;
+                            while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+                                arena.expr(au)
+                            {
+                                au = *inner;
+                            }
+                            let parent_pl = resolve_region_name(au, arena, param_region);
+                            effects.insert(ColumnEffect {
+                                region: parent_pl,
+                                column: "*".to_string(),
+                                access: ColumnAccess::Read,
+                            });
+                        }
+                    } else if matches!(method, "PageFlip" | "PageFlipSwap") {
                         for &arg_id in args {
                             let mut au = arg_id;
                             while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
@@ -3577,6 +4443,22 @@ fn collect_expr_reads(
                             });
                         }
                     }
+                } else if method == "Find" {
+                    let pl = resolve_region_name(*base, arena, param_region);
+                    if ctx.regions.iter().any(|r| r.name == pl) {
+                        effects.insert(ColumnEffect {
+                            region: pl,
+                            column: "*".to_string(),
+                            access: ColumnAccess::Read,
+                        });
+                    }
+                } else if matches!(method, "FreezeBase" | "FlushDeltas" | "DiscardDeltas") {
+                    let pl = resolve_region_name(*base, arena, param_region);
+                    effects.insert(ColumnEffect {
+                        region: pl,
+                        column: "*".to_string(),
+                        access: ColumnAccess::Write,
+                    });
                 } else if method == "Compact" {
                     let mut bu = *base;
                     while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(bu) {
@@ -3637,6 +4519,20 @@ fn collect_expr_reads(
                             column: col_name,
                             access: ColumnAccess::Write,
                         });
+                    }
+                } else if method == "Sum" && args.len() == 1 {
+                    let mut bu = *base;
+                    while let Expr::Grouped(inner) = arena.expr(bu) {
+                        bu = *inner;
+                    }
+                    let pl = resolve_region_name(bu, arena, param_region);
+                    if let Expr::Ident(col_sym) = arena.expr(args[0]) {
+                        record_column_read_effect(
+                            ctx.regions,
+                            &pl,
+                            arena.text.resolve(*col_sym),
+                            effects,
+                        );
                     }
                 } else if !matches!(
                     method,
@@ -3721,12 +4617,47 @@ fn collect_expr_reads(
                         callee: callee_name.to_string(),
                         region_remap,
                     });
-                } else if !is_known_builtin_fn(callee_name)
-                    && !module.pipelines.iter().any(|p| p.name == callee_name)
+                } else if let Some(callee_pipe) =
+                    module.pipelines.iter().find(|p| p.name == callee_name)
                 {
-                    // Opaque closure call: fail closed by assuming `Destroy` (`S-`) on every
-                    // non-`[Monotonic]` region in scope.
-                    for reg_name in param_region.values() {
+                    for (idx, param) in callee_pipe.params.iter().enumerate() {
+                        if let Some(&arg_id) = args.get(idx) {
+                            let mut au = arg_id;
+                            while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+                                arena.expr(au)
+                            {
+                                au = *inner;
+                            }
+                            if let Expr::Ident(arg_sym) = arena.expr(au) {
+                                let arg_name = arena.text.resolve(*arg_sym);
+                                if let Some(caller_pl) = param_region.get(arg_name) {
+                                    effects.insert(ColumnEffect {
+                                        region: caller_pl.clone(),
+                                        column: "*".to_string(),
+                                        access: ColumnAccess::Read,
+                                    });
+                                    if !matches!(param.mode, dekker_front::ast::ParamMode::In) {
+                                        effects.insert(ColumnEffect {
+                                            region: caller_pl.clone(),
+                                            column: "*".to_string(),
+                                            access: ColumnAccess::Write,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if !is_known_builtin_fn(callee_name) {
+                    // Opaque closure call: fail closed by assuming `Write` on mutable regions and
+                    // `Destroy` (`S-`) on every non-`[Monotonic]` region in scope.
+                    for (pname, reg_name) in param_region.iter() {
+                        if !ctx.in_params.contains(pname) {
+                            effects.insert(ColumnEffect {
+                                region: reg_name.clone(),
+                                column: "*".to_string(),
+                                access: ColumnAccess::Write,
+                            });
+                        }
                         let is_mono = module
                             .regions
                             .iter()
@@ -4221,6 +5152,10 @@ fn scan_block_for_stack_promotions(
                                 && !reg.is_static
                                 && !reg.is_page_flip
                                 && !reg.is_owned_island
+                                && !reg.is_snapshot
+                                && !reg.is_interned
+                                && !reg.is_append_delta
+                                && !reg.has_cascade_cols
                             {
                                 let var_name = arena.text.resolve(*name);
                                 let env = LocalInspectEnv {
@@ -4334,7 +5269,8 @@ fn scan_block_for_stack_promotions(
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
             | Stmt::ForRange { body, .. }
-            | Stmt::Defer { body } => {
+            | Stmt::Defer { body }
+            | Stmt::Snapshot { body, .. } => {
                 scan_block_for_stack_promotions(
                     body,
                     in_parallel,
@@ -4654,6 +5590,14 @@ fn inspect_stmts_for_local_region(
                 if arena.text.resolve(*var) != env.var_name {
                     inspect_stmts_for_local_region(body, loop_env, summary);
                 }
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                if expr_is_ident(*region_expr, env.var_name, arena) {
+                    summary.escaped = true;
+                } else {
+                    inspect_expr_for_local_region(*region_expr, env, summary);
+                }
+                inspect_stmts_for_local_region(body, env, summary);
             }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
@@ -5434,6 +6378,12 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
             push_stmts(out, arena, body);
             out.push(')');
         }
+        Stmt::Snapshot { region_expr, body } => {
+            out.push_str("snap(");
+            push_expr(out, arena, *region_expr);
+            push_stmts(out, arena, body);
+            out.push(')');
+        }
         Stmt::Return(opt) => match opt {
             Some(expr) => {
                 out.push_str("ret(1:");
@@ -5649,7 +6599,7 @@ fn compute_canonical_ast_sha256(
     for p in regions {
         let _ = write!(
             canonical,
-            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:pf={}:oi={}:res={}:tmr={}:gpu={}:scr={}:",
+            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:pf={}:oi={}:sn={}:in={}:ad={}:res={}:tmr={}:gpu={}:scr={}:",
             u8::from(p.is_variant),
             p.capacity,
             u8::from(p.is_static),
@@ -5660,6 +6610,9 @@ fn compute_canonical_ast_sha256(
             u8::from(p.is_strict_epoch),
             u8::from(p.is_page_flip),
             u8::from(p.is_owned_island),
+            u8::from(p.is_snapshot),
+            u8::from(p.is_interned),
+            u8::from(p.is_append_delta),
             u8::from(p.is_resizable),
             u8::from(p.is_tmr),
             u8::from(p.is_gpu),
@@ -7480,6 +8433,120 @@ void OkParallelReads(in Data d) {
             1,
             "expected exactly 1 DK-E501 (Race fails, OkParallelReads passes), got:\n{}",
             diags.to_human("col_span_race.dk")
+        );
+    }
+
+    #[test]
+    fn p26_snapshot_write_mask_sum_race_and_multi_parent_cascade_soundness() {
+        let src = r#"
+namespace Effects.P26Verifier;
+
+[Snapshot]
+region Ledger[32] {
+    u64 Balance;
+    u64 Memo;
+}
+
+region Parents[16] {
+    u32 Tag;
+}
+
+region Children[32] {
+    [CascadeFrom(Parents)]
+    Id<Parents> ParentId;
+    u32 Val;
+}
+
+void SnapSequentialCursor(Ledger l, Id<Ledger> id) {
+    snapshot (l) {
+        if (!l.TryGet(id, out var e)) {
+            return;
+        }
+        e.Balance = 999;
+    }
+}
+
+void SnapOuterCursor(Ledger l, Id<Ledger> id) {
+    with (var e = l.Get(id)) {
+        snapshot (l) {
+            e.Memo = 77;
+        }
+    }
+}
+
+void SnapSpawnDefault(Ledger l) {
+    snapshot (l) {
+        var x = l.SpawnDefault();
+        if (x == x) {}
+    }
+}
+
+void DestroyOne(Parents p, Id<Parents> id) {
+    p.Destroy(id);
+}
+
+pipeline MultiParentPipe(Parents p1, Parents p2, Children c, Id<Parents> id) {
+    DestroyOne(p1, id);
+}
+
+void WriteVal(Children c) {
+    foreach (var e in c) {
+        e.Val = 1;
+    }
+}
+
+void SumRace(Children c) {
+    parallel {
+        var s = c.Sum(Val);
+        WriteVal(c);
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+
+        // Finding 9: `c.Sum(Val)` vs `WriteVal(c)` must emit DK-E501
+        let e501: Vec<_> = diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E501")
+            .collect();
+        assert_eq!(
+            e501.len(),
+            1,
+            "expected DK-E501 on Sum(Val) vs WriteVal, got:\n{}",
+            diags.to_human("p26_verif.dk")
+        );
+
+        // Finding 1: All 3 snapshots must have exact non-zero WriteMasks:
+        // SnapSequentialCursor -> bit 0 (Balance = 0b01)
+        // SnapOuterCursor -> bit 1 (Memo = 0b10)
+        // SnapSpawnDefault -> bits 0|1 (all = 0b11)
+        let masks: Vec<u64> = dir.snapshot_write_masks.values().copied().collect();
+        assert_eq!(masks.len(), 3, "expected 3 snapshot masks, got {:?}", masks);
+        assert!(
+            masks.contains(&0b01),
+            "sequential cursor Balance mask missing: {:?}",
+            masks
+        );
+        assert!(
+            masks.contains(&0b10),
+            "outer with cursor Memo mask missing: {:?}",
+            masks
+        );
+        assert!(
+            masks.contains(&0b11),
+            "SpawnDefault all-cols mask missing: {:?}",
+            masks
+        );
+
+        // Finding 6: MultiParentPipe has 2 Parents params -> must NOT auto-cascade
+        let pipe = &dir.pipelines[dir.pipeline_index["MultiParentPipe"]];
+        assert!(
+            pipe.post_wave_cascades.is_empty(),
+            "ambiguous multi-parent pipeline must not auto-schedule cascades: {:?}",
+            pipe.post_wave_cascades
         );
     }
 }

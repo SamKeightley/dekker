@@ -1538,6 +1538,13 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                 self.parallel_scope_depth = prev_par;
                 false
             }
+            Stmt::Snapshot { region_expr, body } => {
+                self.walk_expr(region_expr);
+                self.push_scope();
+                let exited = self.check_stmts(&body);
+                self.pop_scope(!exited, span);
+                exited
+            }
             Stmt::Defer { body } => {
                 if let Some(top) = self.defer_scopes.last_mut() {
                     top.push((body, span));
@@ -3049,6 +3056,11 @@ fn collect_ident_refs_stmts(
                 }
             }
             Stmt::Defer { body } | Stmt::Parallel(body) => {
+                let mut b = bound.clone();
+                collect_ident_refs_stmts(body, arena, &mut b, targets, out);
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                collect_ident_refs_expr(*region_expr, arena, bound, targets, out);
                 let mut b = bound.clone();
                 collect_ident_refs_stmts(body, arena, &mut b, targets, out);
             }

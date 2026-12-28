@@ -972,6 +972,10 @@ fn walk_expr(
                                     invalidate_region_spawn_metadata(walk, dir, r_idx, None);
                                     taint_region_conservation(walk, dir, r_idx);
                                 }
+                            } else if eff.access == dekker_dir::ColumnAccess::Write {
+                                if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                    invalidate_region_delta_count(walk, dir, r_idx, None);
+                                }
                             }
                         }
                     } else if let Some(fn_ty) = walk.ref_env.var_fn_types.get(cname).cloned() {
@@ -998,7 +1002,14 @@ fn walk_expr(
                     let mname = arena.text.resolve(*field);
                     if matches!(
                         mname,
-                        "FlipFrame" | "Destroy" | "Release" | "Drop" | "PageFlip" | "PageFlipSwap"
+                        "FlipFrame"
+                            | "Destroy"
+                            | "Release"
+                            | "Drop"
+                            | "PageFlip"
+                            | "PageFlipSwap"
+                            | "SweepOrphans"
+                            | "Rollback"
                     ) {
                         matched_known_fn = true;
                         let base_root = smt_assign_root(*base, arena);
@@ -1049,6 +1060,8 @@ fn walk_expr(
                             | "TrySpawnDefault"
                             | "AcquireOwned"
                             | "TryAcquireOwned"
+                            | "Intern"
+                            | "TryIntern"
                     ) && region_index_of_expr(*base, arena, walk).is_some()
                     {
                         matched_known_fn = true;
@@ -1062,13 +1075,32 @@ fn walk_expr(
                             );
                             if matches!(
                                 mname,
-                                "Spawn" | "TrySpawn" | "AcquireOwned" | "TryAcquireOwned"
+                                "Spawn"
+                                    | "TrySpawn"
+                                    | "AcquireOwned"
+                                    | "TryAcquireOwned"
+                                    | "Intern"
+                                    | "TryIntern"
                             ) {
                                 // Raw `Spawn` / `TrySpawn` / `AcquireOwned` may recycle slots with non-zero
-                                // previous column values; only `*Default` zeroes all banks.
+                                // previous column values, and `Intern` / `TryIntern` populates a new row's
+                                // columns; only `*Default` zeroes all banks.
                                 taint_region_conservation(walk, dir, r_idx);
                             }
                         }
+                    } else if matches!(mname, "FlushDeltas" | "DiscardDeltas")
+                        && region_index_of_expr(*base, arena, walk).is_some()
+                    {
+                        matched_known_fn = true;
+                        if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                            let base_root = smt_assign_root(*base, arena);
+                            invalidate_region_deltas(walk, dir, r_idx, base_root.as_deref());
+                        }
+                    } else if matches!(mname, "FreezeBase" | "Find")
+                        && region_index_of_expr(*base, arena, walk).is_some()
+                    {
+                        // Read-only lookup / base-freeze: no column value mutation.
+                        matched_known_fn = true;
                     } else if mname == "ColumnSpan" && args.len() == 1 {
                         matched_known_fn = true;
                         let base_root = smt_assign_root(*base, arena);
@@ -1135,6 +1167,10 @@ fn walk_expr(
                                             );
                                             taint_region_conservation(walk, dir, r_idx);
                                         }
+                                    } else if eff.access == dekker_dir::ColumnAccess::Write {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            invalidate_region_delta_count(walk, dir, r_idx, None);
+                                        }
                                     }
                                 }
                             }
@@ -1153,6 +1189,10 @@ fn walk_expr(
                                                 walk, dir, r_idx, None,
                                             );
                                             taint_region_conservation(walk, dir, r_idx);
+                                        }
+                                    } else if eff.access == dekker_dir::ColumnAccess::Write {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            invalidate_region_delta_count(walk, dir, r_idx, None);
                                         }
                                     }
                                 }
@@ -1584,6 +1624,10 @@ fn collect_mutated_vars_stmts(
                 loop_bound.insert(arena.text.resolve(*var).to_string());
                 collect_mutated_vars_stmts(body, arena, &loop_bound, out);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                collect_mutated_vars_expr(*region_expr, arena, &local_bound, out);
+                collect_mutated_vars_stmts(body, arena, &local_bound, out);
+            }
             Stmt::Defer { body } | Stmt::Parallel(body) => {
                 collect_mutated_vars_stmts(body, arena, &local_bound, out);
             }
@@ -1785,9 +1829,12 @@ fn infer_expr_type_name(
                     return None;
                 }
             }
-            // Region metadata properties (`LiveCount`, `Capacity`, `RetiredCount` are `u32`).
+            // Region metadata properties (`LiveCount`, `Capacity`, `RetiredCount`, `DeltaCount` are `u32`).
             if region_index_of_expr(*base, arena, walk).is_some()
-                && matches!(fname, "LiveCount" | "Capacity" | "RetiredCount")
+                && matches!(
+                    fname,
+                    "LiveCount" | "Capacity" | "RetiredCount" | "DeltaCount"
+                )
             {
                 return Some("u32".to_string());
             }
@@ -2125,18 +2172,29 @@ fn walk_stmt(
             handle_assign(*target, *op, *value, arena, dir, walk, obligations);
         }
         Stmt::ExprStmt(expr) => {
-            let is_known_region_compact = matches!(
+            let is_precise_region_call = matches!(
                 arena.expr(refinement::unwrap_grouped(*expr, arena)),
-                Expr::Call { callee, .. }
-                    if matches!(
-                        arena.expr(refinement::unwrap_grouped(*callee, arena)),
-                        Expr::Field { base, field }
-                            if arena.text.resolve(*field) == "Compact"
-                                && region_index_of_expr(*base, arena, walk).is_some()
-                    )
+                Expr::Call { callee, args }
+                    if !args.iter().any(|&a| expr_has_call(a, arena))
+                        && matches!(
+                            arena.expr(refinement::unwrap_grouped(*callee, arena)),
+                            Expr::Field { base, field }
+                                if matches!(
+                                    arena.text.resolve(*field),
+                                    "Compact"
+                                        | "FreezeBase"
+                                        | "Find"
+                                        | "FlushDeltas"
+                                        | "DiscardDeltas"
+                                        | "SweepOrphans"
+                                        | "Rollback"
+                                        | "Intern"
+                                        | "TryIntern"
+                                ) && region_index_of_expr(*base, arena, walk).is_some()
+                        )
             );
             walk_expr(*expr, arena, dir, walk, obligations);
-            if !is_known_region_compact {
+            if !is_precise_region_call {
                 // Calls may mutate tracked locations; drop guards fail-closed.
                 walk.guards.clear();
             }
@@ -2423,6 +2481,33 @@ fn walk_stmt(
             walk.conservation_tainted.extend(tainted);
             invalidate_locations(walk, &written);
             walk.guards.clear();
+            walk.conversion_bounds.clear();
+        }
+        Stmt::Snapshot { region_expr, body } => {
+            walk_expr(*region_expr, arena, dir, walk, obligations);
+            let snap = walk.snapshot();
+            walk.nest_depth = snap.nest_depth + 1;
+            walk_stmts(body, arena, dir, walk, obligations);
+            let mut written = BTreeSet::new();
+            collect_written_locations(body, arena, dir, walk, &mut written);
+            let mut tainted = walk.conservation_tainted.clone();
+            for col in walk.col_deltas.keys() {
+                if walk.col_deltas.get(col) != snap.col_deltas.get(col) {
+                    tainted.insert(col.clone());
+                }
+            }
+            walk.restore(snap);
+            walk.conservation_tainted.extend(tainted);
+            invalidate_locations(walk, &written);
+            let target_root = smt_assign_root(*region_expr, arena);
+            if let Some(r_idx) = region_index_of_expr(*region_expr, arena, walk) {
+                invalidate_region_facts(walk, dir, r_idx, target_root.as_deref());
+            } else if let Some(root) = target_root {
+                invalidate_location(walk, &root);
+                walk.guards.clear();
+            } else {
+                walk.guards.clear();
+            }
             walk.conversion_bounds.clear();
         }
     }
@@ -2967,6 +3052,17 @@ fn handle_assign(
             }
         }
     }
+    let written_append_delta_region = if let Some((reg_name, col_name, target_key)) =
+        resolve_column_target(unwrapped_target, arena, dir, walk)
+    {
+        invalidate_dependent_derived_columns(walk, dir, &reg_name, &col_name, &target_key);
+        dir.region_index.get(&reg_name).copied()
+    } else {
+        region_index_of_assign_target(unwrapped_target, arena, walk)
+    };
+    if let Some(r_idx) = written_append_delta_region {
+        invalidate_region_delta_count(walk, dir, r_idx, None);
+    }
     if let Some(ref vname) = assign_ident {
         if walk.parallel_depth == 0 {
             if matches!(op, AssignOp::Assign) {
@@ -3304,6 +3400,154 @@ fn invalidate_region_column_span(
     }
 }
 
+fn collect_region_delta_count_keys(
+    walk: &FnWalk<'_>,
+    r_idx: usize,
+    base_root: Option<&str>,
+    out: &mut BTreeSet<String>,
+) {
+    let mut aliases = BTreeSet::new();
+    if let Some(root) = base_root {
+        aliases.insert(root.to_string());
+    }
+    for (name, &idx) in &walk.param_regions {
+        if idx == r_idx {
+            aliases.insert(name.clone());
+        }
+    }
+    for alias in aliases {
+        out.insert(format!("{alias}.DeltaCount"));
+    }
+}
+
+fn invalidate_region_delta_count(
+    walk: &mut FnWalk<'_>,
+    dir: &DirModule,
+    r_idx: usize,
+    base_root: Option<&str>,
+) {
+    if dir.regions.get(r_idx).is_some_and(|r| r.is_append_delta) {
+        let mut keys = BTreeSet::new();
+        collect_region_delta_count_keys(walk, r_idx, base_root, &mut keys);
+        invalidate_locations(walk, &keys);
+    }
+}
+
+fn region_index_of_assign_target(
+    expr_id: ExprId,
+    arena: &AstArena,
+    walk: &FnWalk<'_>,
+) -> Option<usize> {
+    match arena.expr(expr_id) {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            region_index_of_assign_target(*inner, arena, walk)
+        }
+        Expr::Field { base, .. } | Expr::BitIndex { base, .. } | Expr::BitSlice { base, .. } => {
+            region_index_of_assign_target(*base, arena, walk)
+        }
+        Expr::Ident(sym) => {
+            let name = arena.text.resolve(*sym);
+            walk.cursors
+                .get(name)
+                .copied()
+                .or_else(|| walk.param_regions.get(name).copied())
+        }
+        _ => None,
+    }
+}
+
+fn collect_region_delta_keys(
+    walk: &FnWalk<'_>,
+    r_idx: usize,
+    base_root: Option<&str>,
+    out: &mut BTreeSet<String>,
+) {
+    collect_region_column_span_keys(walk, r_idx, base_root, None, out);
+    collect_region_delta_count_keys(walk, r_idx, base_root, out);
+}
+
+fn invalidate_region_deltas(
+    walk: &mut FnWalk<'_>,
+    dir: &DirModule,
+    r_idx: usize,
+    base_root: Option<&str>,
+) {
+    let mut keys = BTreeSet::new();
+    collect_region_delta_keys(walk, r_idx, base_root, &mut keys);
+    invalidate_locations(walk, &keys);
+    walk.ref_env.premises.retain(|p| {
+        !p.vars
+            .iter()
+            .any(|v| keys.iter().any(|k| key_mentions_var(v, k)))
+    });
+    taint_region_conservation(walk, dir, r_idx);
+}
+
+fn collect_dependent_derived_keys(
+    walk: &FnWalk<'_>,
+    dir: &DirModule,
+    reg_name: &str,
+    written_col: &str,
+    out: &mut BTreeSet<String>,
+) {
+    let Some(&r_idx) = dir.region_index.get(reg_name) else {
+        return;
+    };
+    let Some(reg) = dir.regions.get(r_idx) else {
+        return;
+    };
+    for col in &reg.columns {
+        if col.derived_expr.is_some() && col.derived_deps.contains(written_col) {
+            for (alias, &idx) in &walk.param_regions {
+                if idx == r_idx {
+                    out.insert(format!("{alias}[].{}", col.name));
+                }
+            }
+            for (cur, &idx) in &walk.cursors {
+                if idx == r_idx {
+                    out.insert(format!("{cur}.{}", col.name));
+                }
+            }
+        }
+    }
+}
+
+fn invalidate_dependent_derived_columns(
+    walk: &mut FnWalk<'_>,
+    dir: &DirModule,
+    reg_name: &str,
+    written_col: &str,
+    target_key: &str,
+) {
+    let Some(&r_idx) = dir.region_index.get(reg_name) else {
+        return;
+    };
+    let Some(reg) = dir.regions.get(r_idx) else {
+        return;
+    };
+    let dependent_cols: Vec<String> = reg
+        .columns
+        .iter()
+        .filter(|c| c.derived_expr.is_some() && c.derived_deps.contains(written_col))
+        .map(|c| c.name.clone())
+        .collect();
+    if dependent_cols.is_empty() {
+        return;
+    }
+    let key_prefix = target_key
+        .strip_suffix(written_col)
+        .and_then(|s| s.strip_suffix('.'));
+    let mut keys = BTreeSet::new();
+    for dcol in &dependent_cols {
+        walk.conservation_tainted.insert(dcol.clone());
+        if let Some(prefix) = key_prefix {
+            keys.insert(format!("{prefix}.{dcol}"));
+        }
+    }
+    collect_dependent_derived_keys(walk, dir, reg_name, written_col, &mut keys);
+    invalidate_locations(walk, &keys);
+}
+
 fn collect_region_compact_keys(
     walk: &FnWalk<'_>,
     dir: &DirModule,
@@ -3467,6 +3711,12 @@ fn collect_written_expr_locations(
                                 if let Some(&r_idx) = dir.region_index.get(&eff.region) {
                                     collect_region_spawn_metadata_keys(walk, dir, r_idx, None, out);
                                 }
+                            } else if eff.access == dekker_dir::ColumnAccess::Write {
+                                if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                    if dir.regions.get(r_idx).is_some_and(|r| r.is_append_delta) {
+                                        collect_region_delta_count_keys(walk, r_idx, None, out);
+                                    }
+                                }
                             }
                         }
                     } else if !is_known_smt_builtin(cname)
@@ -3479,7 +3729,14 @@ fn collect_written_expr_locations(
                     let mname = arena.text.resolve(*field);
                     if matches!(
                         mname,
-                        "FlipFrame" | "Destroy" | "Release" | "Drop" | "PageFlip" | "PageFlipSwap"
+                        "FlipFrame"
+                            | "Destroy"
+                            | "Release"
+                            | "Drop"
+                            | "PageFlip"
+                            | "PageFlipSwap"
+                            | "SweepOrphans"
+                            | "Rollback"
                     ) {
                         matched = true;
                         if let Some(root) = smt_assign_root(*base, arena) {
@@ -3522,6 +3779,8 @@ fn collect_written_expr_locations(
                             | "TrySpawnDefault"
                             | "AcquireOwned"
                             | "TryAcquireOwned"
+                            | "Intern"
+                            | "TryIntern"
                     ) && region_index_of_expr(*base, arena, walk).is_some()
                     {
                         matched = true;
@@ -3535,6 +3794,18 @@ fn collect_written_expr_locations(
                                 out,
                             );
                         }
+                    } else if matches!(mname, "FlushDeltas" | "DiscardDeltas")
+                        && region_index_of_expr(*base, arena, walk).is_some()
+                    {
+                        matched = true;
+                        if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                            let base_root = smt_assign_root(*base, arena);
+                            collect_region_delta_keys(walk, r_idx, base_root.as_deref(), out);
+                        }
+                    } else if matches!(mname, "FreezeBase" | "Find")
+                        && region_index_of_expr(*base, arena, walk).is_some()
+                    {
+                        matched = true;
                     } else if mname == "ColumnSpan" && args.len() == 1 {
                         matched = true;
                         let base_root = smt_assign_root(*base, arena);
@@ -3571,6 +3842,13 @@ fn collect_written_expr_locations(
                                             walk, dir, r_idx, None, out,
                                         );
                                     }
+                                } else if eff.access == dekker_dir::ColumnAccess::Write {
+                                    if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                        if dir.regions.get(r_idx).is_some_and(|r| r.is_append_delta)
+                                        {
+                                            collect_region_delta_count_keys(walk, r_idx, None, out);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3587,6 +3865,18 @@ fn collect_written_expr_locations(
                                             collect_region_spawn_metadata_keys(
                                                 walk, dir, r_idx, None, out,
                                             );
+                                        }
+                                    } else if eff.access == dekker_dir::ColumnAccess::Write {
+                                        if let Some(&r_idx) = dir.region_index.get(&eff.region) {
+                                            if dir
+                                                .regions
+                                                .get(r_idx)
+                                                .is_some_and(|r| r.is_append_delta)
+                                            {
+                                                collect_region_delta_count_keys(
+                                                    walk, r_idx, None, out,
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -3673,6 +3963,19 @@ fn collect_written_locations(
                 if let Some(root) = smt_assign_root(*target, arena) {
                     out.insert(root);
                 }
+                let written_region = if let Some((reg_name, col_name, _)) =
+                    resolve_column_target(*target, arena, dir, walk)
+                {
+                    collect_dependent_derived_keys(walk, dir, &reg_name, &col_name, out);
+                    dir.region_index.get(&reg_name).copied()
+                } else {
+                    region_index_of_assign_target(*target, arena, walk)
+                };
+                if let Some(r_idx) = written_region {
+                    if dir.regions.get(r_idx).is_some_and(|r| r.is_append_delta) {
+                        collect_region_delta_count_keys(walk, r_idx, None, out);
+                    }
+                }
                 collect_written_expr_locations(*value, arena, dir, walk, out);
             }
             Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
@@ -3715,6 +4018,16 @@ fn collect_written_locations(
                 collect_written_locations(body, arena, dir, walk, out);
             }
             Stmt::Defer { body } | Stmt::Foreach { body, .. } | Stmt::Parallel(body) => {
+                collect_written_locations(body, arena, dir, walk, out);
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                collect_written_expr_locations(*region_expr, arena, dir, walk, out);
+                if let Some(root) = smt_assign_root(*region_expr, arena) {
+                    out.insert(root);
+                }
+                if let Some(r_idx) = region_index_of_expr(*region_expr, arena, walk) {
+                    collect_region_aliases(walk, r_idx, out);
+                }
                 collect_written_locations(body, arena, dir, walk, out);
             }
             Stmt::For {
@@ -4148,6 +4461,13 @@ fn calls_pass_positive(
             }
             Stmt::Parallel(body) => {
                 if !calls_pass_positive(body, module, callee, param_idx, saw_call) {
+                    return false;
+                }
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                if !expr_calls_ok(*region_expr, module, callee, param_idx, saw_call)
+                    || !calls_pass_positive(body, module, callee, param_idx, saw_call)
+                {
                     return false;
                 }
             }
@@ -4655,9 +4975,11 @@ fn push_obligation(
 }
 
 fn body_always_exits(stmts: &[StmtId], arena: &AstArena) -> bool {
-    stmts
-        .last()
-        .is_some_and(|&sid| matches!(arena.stmt(sid), Stmt::Return(_)))
+    stmts.last().is_some_and(|&sid| match arena.stmt(sid) {
+        Stmt::Return(_) => true,
+        Stmt::Snapshot { body, .. } => body_always_exits(body, arena),
+        _ => false,
+    })
 }
 
 fn extract_try_get(expr_id: ExprId, arena: &AstArena) -> Option<(String, String, bool)> {
@@ -7275,6 +7597,551 @@ u32 LoopReleaseInvalidatesLiveCountGuard(Jobs j, u32 x) {
             loop_rel_fail.iter().any(|o| o.status == ProofStatus::Failed),
             "Release/TryAcquireOwned inside loop must invalidate pre-loop x >= j.LiveCount guard: {:?}",
             loop_rel_fail
+        );
+    }
+
+    #[test]
+    fn p26_snapshot_sweep_deltas_intern_and_derived_invalidation_soundness() {
+        let src = r#"
+namespace Proof.P26SmtSoundness;
+
+[Snapshot]
+region Accounts[64] {
+    u64 Balance;
+    u64 Bonus;
+    derived u64 Total = Balance + Bonus;
+}
+
+region Parents[64] {
+    u64 Tag;
+}
+
+region Children[64] {
+    [CascadeFrom(Parents)]
+    Id<Parents> Parent;
+    u64 Balance;
+}
+
+[AppendDelta(32)]
+region DeltaLedger[64] {
+    u64 Balance;
+}
+
+[Interned]
+region Symbols[64] {
+    u64 Hash;
+}
+
+void SnapshotRollbackInvalidatesTargetGuard(
+    Accounts a,
+    Id<Accounts> id,
+    u64 amt,
+    u64 unrelated,
+) {
+    if (!a.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Balance < amt) {
+        return;
+    }
+    if (unrelated < amt) {
+        return;
+    }
+    snapshot (a) {
+        a.Rollback();
+    }
+    cur.Balance -= amt;
+    unrelated -= amt;
+}
+
+void SnapshotTaintsConservation(Accounts a, Id<Accounts> id, u64 amt)
+    ensures(a.Sum(Balance) == old(a.Sum(Balance)))
+{
+    snapshot (a) {
+        if (a.TryGet(id, out var cur)) {
+            if (cur.Balance >= amt) {
+                cur.Balance -= amt;
+            }
+        }
+        a.Rollback();
+    }
+}
+
+void SweepOrphansInvalidatesChildAndPreservesParent(
+    Children c,
+    Parents p,
+    u32 c_budget,
+    u32 p_budget,
+)
+    ensures(c.Sum(Balance) == old(c.Sum(Balance)))
+{
+    if (c_budget < c.LiveCount) {
+        return;
+    }
+    if (p_budget < p.LiveCount) {
+        return;
+    }
+    c.SweepOrphans(p);
+    c_budget -= c.LiveCount;
+    p_budget -= p.LiveCount;
+}
+
+void FlushAndDiscardDeltasInvalidateColumnsAndConservation(
+    DeltaLedger d,
+    Id<DeltaLedger> id,
+    u64 amt,
+    u32 budget,
+)
+    ensures(d.Sum(Balance) == old(d.Sum(Balance)))
+{
+    if (!d.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Balance < amt) {
+        return;
+    }
+    if (budget < d.LiveCount) {
+        return;
+    }
+    d.FreezeBase();
+    d.FlushDeltas();
+    cur.Balance -= amt;
+    budget -= d.LiveCount;
+}
+
+void DiscardDeltasInvalidatesColumnGuard(
+    DeltaLedger d,
+    Id<DeltaLedger> id,
+    u64 amt,
+)
+    ensures(d.Sum(Balance) == old(d.Sum(Balance)))
+{
+    if (!d.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Balance < amt) {
+        return;
+    }
+    d.DiscardDeltas();
+    cur.Balance -= amt;
+}
+
+void FreezeBasePreservesGuardAndConservation(
+    DeltaLedger d,
+    Id<DeltaLedger> id,
+    u64 x,
+)
+    ensures(d.Sum(Balance) == old(d.Sum(Balance)))
+{
+    if (!d.TryGet(id, out var cur)) {
+        return;
+    }
+    if (x < cur.Balance) {
+        return;
+    }
+    d.FreezeBase();
+    x -= cur.Balance;
+}
+
+void InternInvalidatesLiveCountAndConservation(
+    Symbols s,
+    u32 budget,
+    u64 key,
+)
+    ensures(s.Sum(Hash) == old(s.Sum(Hash)))
+{
+    if (budget < s.LiveCount) {
+        return;
+    }
+    var _ = s.Intern(key);
+    budget -= s.LiveCount;
+}
+
+void FindPreservesGuardAndConservation(
+    Symbols s,
+    u32 budget,
+    u64 key,
+)
+    ensures(s.Sum(Hash) == old(s.Sum(Hash)))
+{
+    if (budget < s.LiveCount) {
+        return;
+    }
+    var _ = s.Find(key);
+    budget -= s.LiveCount;
+}
+
+void DerivedColumnReadAndDependencyInvalidation(
+    Accounts a,
+    Id<Accounts> id,
+    u64 x,
+    u64 y,
+) {
+    if (!a.TryGet(id, out var cur)) {
+        return;
+    }
+    if (x < cur.Total) {
+        return;
+    }
+    x -= cur.Total;
+    if (y < cur.Total) {
+        return;
+    }
+    cur.Balance = 0;
+    y -= cur.Total;
+}
+"#;
+        let mut parse_diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut parse_diags);
+        assert!(
+            !parse_diags.has_errors(),
+            "parse errors:\n{}",
+            parse_diags.to_human("p26_smt.dk")
+        );
+        let mut lower_diags = DiagnosticBag::new();
+        let dir = lower_to_dir(&module, &mut lower_diags);
+
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        // 1. Snapshot + Rollback invalidates target region guard (`cur.Balance`) while preserving unrelated scalar guard (`unrelated`).
+        let snap_guards: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "SnapshotRollbackInvalidatesTargetGuard" && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(snap_guards.len(), 2);
+        assert_eq!(
+            snap_guards[0].status,
+            ProofStatus::Failed,
+            "cur.Balance guard must be invalidated across snapshot/Rollback"
+        );
+        assert_eq!(
+            snap_guards[1].status,
+            ProofStatus::Proven,
+            "unrelated scalar guard must survive snapshot/Rollback: {:?}",
+            snap_guards[1].counterexample
+        );
+
+        let snap_cons: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "SnapshotTaintsConservation" && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(snap_cons.len(), 1);
+        assert_eq!(
+            snap_cons[0].status,
+            ProofStatus::Failed,
+            "snapshot/Rollback must taint region column conservation"
+        );
+
+        // 2. SweepOrphans invalidates child guard + conservation while preserving parent guard.
+        let sweep_guards: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "SweepOrphansInvalidatesChildAndPreservesParent"
+                    && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(sweep_guards.len(), 2);
+        assert_eq!(
+            sweep_guards[0].status,
+            ProofStatus::Failed,
+            "child LiveCount guard must be invalidated by SweepOrphans"
+        );
+        assert_eq!(
+            sweep_guards[1].status,
+            ProofStatus::Proven,
+            "parent LiveCount guard must survive child.SweepOrphans(parent): {:?}",
+            sweep_guards[1].counterexample
+        );
+        let sweep_cons: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "SweepOrphansInvalidatesChildAndPreservesParent"
+                    && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(sweep_cons.len(), 1);
+        assert_eq!(
+            sweep_cons[0].status,
+            ProofStatus::Failed,
+            "SweepOrphans must taint child conservation"
+        );
+
+        // 3. FlushDeltas & DiscardDeltas invalidate column guards & conservation, while preserving LiveCount;
+        //    FreezeBase preserves guards & conservation.
+        let flush_guards: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "FlushAndDiscardDeltasInvalidateColumnsAndConservation"
+                    && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(flush_guards.len(), 2);
+        assert_eq!(
+            flush_guards[0].status,
+            ProofStatus::Failed,
+            "FlushDeltas must invalidate column guard"
+        );
+        assert_eq!(
+            flush_guards[1].status,
+            ProofStatus::Proven,
+            "FlushDeltas must preserve LiveCount guard: {:?}",
+            flush_guards[1].counterexample
+        );
+        let flush_cons: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "FlushAndDiscardDeltasInvalidateColumnsAndConservation"
+                    && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(flush_cons.len(), 1);
+        assert_eq!(flush_cons[0].status, ProofStatus::Failed);
+
+        let discard_guard: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "DiscardDeltasInvalidatesColumnGuard" && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(discard_guard.len(), 1);
+        assert_eq!(discard_guard[0].status, ProofStatus::Failed);
+        let discard_cons: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "DiscardDeltasInvalidatesColumnGuard"
+                    && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(discard_cons.len(), 1);
+        assert_eq!(discard_cons[0].status, ProofStatus::Failed);
+
+        let freeze_guard: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "FreezeBasePreservesGuardAndConservation"
+                    && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(freeze_guard.len(), 1);
+        assert_eq!(
+            freeze_guard[0].status,
+            ProofStatus::Proven,
+            "FreezeBase must not spuriously clear column guards: {:?}",
+            freeze_guard[0].counterexample
+        );
+        let freeze_cons: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "FreezeBasePreservesGuardAndConservation"
+                    && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(freeze_cons.len(), 1);
+        assert_eq!(
+            freeze_cons[0].status,
+            ProofStatus::Proven,
+            "FreezeBase must preserve conservation: {:?}",
+            freeze_cons[0].counterexample
+        );
+
+        // 4. Intern invalidates LiveCount & conservation; Find preserves both.
+        let intern_guard: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "InternInvalidatesLiveCountAndConservation"
+                    && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(intern_guard.len(), 1);
+        assert_eq!(intern_guard[0].status, ProofStatus::Failed);
+        let intern_cons: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "InternInvalidatesLiveCountAndConservation"
+                    && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(intern_cons.len(), 1);
+        assert_eq!(intern_cons[0].status, ProofStatus::Failed);
+
+        let find_guard: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "FindPreservesGuardAndConservation" && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(find_guard.len(), 1);
+        assert_eq!(
+            find_guard[0].status,
+            ProofStatus::Proven,
+            "Find must not spuriously clear LiveCount guard: {:?}",
+            find_guard[0].counterexample
+        );
+        let find_cons: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "FindPreservesGuardAndConservation" && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(find_cons.len(), 1);
+        assert_eq!(
+            find_cons[0].status,
+            ProofStatus::Proven,
+            "Find must preserve conservation: {:?}",
+            find_cons[0].counterexample
+        );
+
+        // 5. Derived column guards work cleanly and invalidate when a dependency column is mutated.
+        let derived_guards: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "DerivedColumnReadAndDependencyInvalidation"
+                    && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(derived_guards.len(), 2);
+        assert_eq!(
+            derived_guards[0].status,
+            ProofStatus::Proven,
+            "guard on derived column `cur.Total` must prove: {:?}",
+            derived_guards[0].counterexample
+        );
+        assert_eq!(
+            derived_guards[1].status,
+            ProofStatus::Failed,
+            "mutating dependency `cur.Balance` must invalidate guard on derived `cur.Total`"
+        );
+    }
+
+    #[test]
+    fn append_delta_column_write_invalidates_delta_count_guard() {
+        let src = r#"
+namespace Proof.P26DeltaCountWrite;
+
+[AppendDelta(32)]
+region DeltaLedger[64] {
+    u64 Balance;
+}
+
+void DirectIndexWriteInvalidatesDeltaCountGuard(
+    DeltaLedger d,
+    ProvenId<DeltaLedger> id,
+    u32 budget,
+) {
+    d.FreezeBase();
+    if (budget < d.DeltaCount) {
+        return;
+    }
+    d[id].Balance = 1;
+    budget -= d.DeltaCount;
+}
+
+void CursorWriteInvalidatesDeltaCountGuard(
+    DeltaLedger d,
+    Id<DeltaLedger> id,
+    u32 budget,
+) {
+    d.FreezeBase();
+    if (!d.TryGet(id, out var cur)) {
+        return;
+    }
+    if (budget < d.DeltaCount) {
+        return;
+    }
+    cur.Balance = 1;
+    budget -= d.DeltaCount;
+}
+
+void ConditionalCursorWriteInvalidatesDeltaCountGuard(
+    DeltaLedger d,
+    Id<DeltaLedger> id,
+    u32 budget,
+    bool flag,
+) {
+    d.FreezeBase();
+    if (!d.TryGet(id, out var cur)) {
+        return;
+    }
+    if (budget < d.DeltaCount) {
+        return;
+    }
+    if (flag) {
+        cur.Balance = 1;
+    }
+    budget -= d.DeltaCount;
+}
+
+void CursorWritePreservesLiveCountGuard(
+    DeltaLedger d,
+    Id<DeltaLedger> id,
+    u32 budget,
+) {
+    d.FreezeBase();
+    if (!d.TryGet(id, out var cur)) {
+        return;
+    }
+    if (budget < d.LiveCount) {
+        return;
+    }
+    cur.Balance = 1;
+    budget -= d.LiveCount;
+}
+"#;
+        let (module, dir) = parse_ok(src);
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        for fail_fn in [
+            "DirectIndexWriteInvalidatesDeltaCountGuard",
+            "CursorWriteInvalidatesDeltaCountGuard",
+            "ConditionalCursorWriteInvalidatesDeltaCountGuard",
+        ] {
+            let obs: Vec<_> = report
+                .obligations
+                .iter()
+                .filter(|o| o.subject == fail_fn && o.kind == "underflow_guard")
+                .collect();
+            assert_eq!(obs.len(), 1, "expected 1 underflow VC for {fail_fn}");
+            assert_eq!(
+                obs[0].status,
+                ProofStatus::Failed,
+                "writing a column of [AppendDelta] region in {fail_fn} must invalidate pre-write DeltaCount guard"
+            );
+        }
+
+        let live_ok: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "CursorWritePreservesLiveCountGuard" && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert_eq!(live_ok.len(), 1);
+        assert_eq!(
+            live_ok[0].status,
+            ProofStatus::Proven,
+            "column write on [AppendDelta] region should not spuriously clear LiveCount guard: {:?}",
+            live_ok[0].counterexample
         );
     }
 }

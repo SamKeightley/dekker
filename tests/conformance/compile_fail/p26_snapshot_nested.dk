@@ -1,0 +1,19 @@
+// EXPECT_ERROR: DK-E303
+namespace Test.P26SnapshotNested;
+
+[Snapshot]
+region Accounts[64] {
+    u64 Balance;
+}
+
+void Main() {
+    using var accounts = Accounts.Init();
+    var id = accounts.Spawn();
+    accounts[id].Balance = 100;
+    snapshot (accounts) {
+        accounts[id].Balance = 200;
+        snapshot (accounts) {
+            accounts[id].Balance = 300;
+        }
+    }
+}

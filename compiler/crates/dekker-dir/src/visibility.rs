@@ -102,6 +102,9 @@ struct PackageIndex {
     /// Separate namespace for physical `unit` declarations per module.
     module_units: Vec<BTreeMap<String, DeclEntry>>,
     all_units_by_name: BTreeMap<String, Vec<usize>>,
+    /// Column names declared inside each `columns` schema per module (for preserving
+    /// included column references inside region `derived` expressions).
+    module_schema_cols: Vec<BTreeMap<String, BTreeSet<String>>>,
     multi_module: bool,
 }
 
@@ -309,6 +312,7 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
     let mut all_by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut module_units = Vec::with_capacity(ordered.len());
     let mut all_units_by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut module_schema_cols = Vec::with_capacity(ordered.len());
 
     for (mod_idx, &(m, _)) in ordered.iter().enumerate() {
         let mut units: BTreeMap<String, DeclEntry> = BTreeMap::new();
@@ -459,6 +463,14 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
                 merged,
             );
         }
+        let mut schema_cols: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for c in &m.columns {
+            schema_cols.insert(
+                c.name.clone(),
+                c.columns.iter().map(|col| col.name.clone()).collect(),
+            );
+        }
+        module_schema_cols.push(schema_cols);
         module_decls.push(decls);
     }
 
@@ -470,6 +482,7 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
         all_by_name,
         module_units,
         all_units_by_name,
+        module_schema_cols,
         multi_module,
     }
 }
@@ -546,6 +559,9 @@ fn is_builtin_value_name(name: &str) -> bool {
             | "Text"
             | "Arena"
             | "SliceRange"
+            | "ChunkPool"
+            | "ChunkRange"
+            | "SliceBuilder"
             | "u8"
             | "u16"
             | "u32"
@@ -716,11 +732,18 @@ impl<'a> ModuleRewriter<'a> {
             let columns = schema
                 .columns
                 .iter()
-                .map(|c| ColumnDecl {
-                    attrs: c.attrs.clone(),
-                    ty: self.rewrite_type_ref_with_locals(&c.ty, &empty_tparams, &col_locals),
-                    name: c.name.clone(),
-                    span: c.span,
+                .map(|c| {
+                    let derived_expr = c.derived_expr.map(|e| {
+                        let mut expr_locals = col_locals.clone();
+                        self.rewrite_expr(e, &mut expr_locals, &empty_tparams)
+                    });
+                    ColumnDecl {
+                        attrs: self.rewrite_column_attrs(&c.attrs, &empty_tparams),
+                        ty: self.rewrite_type_ref_with_locals(&c.ty, &empty_tparams, &col_locals),
+                        name: c.name.clone(),
+                        derived_expr,
+                        span: c.span,
+                    }
                 })
                 .collect();
             out.columns.push(dekker_front::ast::ColumnsDecl {
@@ -813,8 +836,13 @@ impl<'a> ModuleRewriter<'a> {
                 }
             }
             for m in &r.members {
-                if let RegionMember::Column(col) = m {
-                    reg_locals.insert(col.name.clone());
+                match m {
+                    RegionMember::Column(col) => {
+                        reg_locals.insert(col.name.clone());
+                    }
+                    RegionMember::Include { schema, .. } => {
+                        self.collect_included_schema_cols(schema, &mut reg_locals);
+                    }
                 }
             }
             let members = self.rewrite_region_members(&r.members, &tparams, &reg_locals);
@@ -824,8 +852,13 @@ impl<'a> ModuleRewriter<'a> {
                 .map(|c| {
                     let mut case_locals = reg_locals.clone();
                     for m in &c.members {
-                        if let RegionMember::Column(col) = m {
-                            case_locals.insert(col.name.clone());
+                        match m {
+                            RegionMember::Column(col) => {
+                                case_locals.insert(col.name.clone());
+                            }
+                            RegionMember::Include { schema, .. } => {
+                                self.collect_included_schema_cols(schema, &mut case_locals);
+                            }
                         }
                     }
                     VariantCaseDecl {
@@ -953,6 +986,64 @@ impl<'a> ModuleRewriter<'a> {
             .collect()
     }
 
+    fn collect_included_schema_cols(&self, schema: &str, out: &mut BTreeSet<String>) {
+        if let Some(dot_idx) = schema.rfind('.') {
+            let qual = &schema[..dot_idx];
+            let sym = &schema[dot_idx + 1..];
+            if let Some(QualifierTarget::Unique(target_idx)) = self.scope.qualifiers.get(qual) {
+                if let Some(cols) = self.index.module_schema_cols[*target_idx].get(sym) {
+                    out.extend(cols.iter().cloned());
+                }
+            }
+            return;
+        }
+        if let Some(cols) = self.index.module_schema_cols[self.scope.mod_idx].get(schema) {
+            out.extend(cols.iter().cloned());
+            return;
+        }
+        for &imp_idx in &self.scope.imported_mods {
+            if self.index.module_decls[imp_idx]
+                .get(schema)
+                .is_some_and(|e| e.kind == ItemKind::Columns && e.is_pub)
+            {
+                if let Some(cols) = self.index.module_schema_cols[imp_idx].get(schema) {
+                    out.extend(cols.iter().cloned());
+                }
+            }
+        }
+    }
+
+    fn rewrite_column_attrs(&mut self, attrs: &[Attr], tparams: &BTreeSet<String>) -> Vec<Attr> {
+        attrs
+            .iter()
+            .map(|a| {
+                if a.name != "CascadeFrom" {
+                    return a.clone();
+                }
+                let args = a
+                    .args
+                    .iter()
+                    .map(|arg| {
+                        let raw = arg.value.trim();
+                        let rewritten = self.rewrite_type_str(raw, tparams, a.span);
+                        if rewritten != arg.value {
+                            self.changed = true;
+                        }
+                        AttrArg {
+                            key: arg.key.clone(),
+                            value: rewritten,
+                        }
+                    })
+                    .collect();
+                Attr {
+                    name: a.name.clone(),
+                    args,
+                    span: a.span,
+                }
+            })
+            .collect()
+    }
+
     fn rewrite_region_members(
         &mut self,
         members: &[RegionMember],
@@ -973,12 +1064,19 @@ impl<'a> ModuleRewriter<'a> {
                         span: *span,
                     }
                 }
-                RegionMember::Column(c) => RegionMember::Column(ColumnDecl {
-                    attrs: c.attrs.clone(),
-                    ty: self.rewrite_type_ref_with_locals(&c.ty, tparams, locals),
-                    name: c.name.clone(),
-                    span: c.span,
-                }),
+                RegionMember::Column(c) => {
+                    let derived_expr = c.derived_expr.map(|e| {
+                        let mut expr_locals = locals.clone();
+                        self.rewrite_expr(e, &mut expr_locals, tparams)
+                    });
+                    RegionMember::Column(ColumnDecl {
+                        attrs: self.rewrite_column_attrs(&c.attrs, tparams),
+                        ty: self.rewrite_type_ref_with_locals(&c.ty, tparams, locals),
+                        name: c.name.clone(),
+                        derived_expr,
+                        span: c.span,
+                    })
+                }
             })
             .collect()
     }
@@ -1493,6 +1591,12 @@ impl<'a> ModuleRewriter<'a> {
                 self.changed = true;
             }
             out.unit = Some(joined);
+        } else if let Some((_, reg_raw)) = ty.split_chunk_or_slice_region() {
+            let rewritten_reg = self.rewrite_type_str(reg_raw, tparams, ty.span);
+            if out.unit.as_deref() != Some(rewritten_reg.as_str()) {
+                self.changed = true;
+            }
+            out.unit = Some(rewritten_reg);
         } else {
             if !tparams.contains(&ty.name) && !is_builtin_type_or_container(&ty.name) {
                 let resolved =
@@ -2344,6 +2448,15 @@ impl<'a> ModuleRewriter<'a> {
                 Stmt::Foreach {
                     parallel: *parallel,
                     var: new_var,
+                    region_expr: new_reg,
+                    body: new_body,
+                }
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                let new_reg = self.rewrite_expr(*region_expr, locals, tparams);
+                let mut snap_locals = locals.clone();
+                let new_body = self.rewrite_stmt_block(body, &mut snap_locals, tparams);
+                Stmt::Snapshot {
                     region_expr: new_reg,
                     body: new_body,
                 }

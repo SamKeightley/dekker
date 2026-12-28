@@ -1,0 +1,23 @@
+// EXPECT_ERROR: DK-E502
+namespace Test.P26RegionAliasSelfMethod;
+
+region Accounts[64] {
+    u64 Balance;
+}
+
+interface Mergeable {
+    void MergeFrom(Accounts other);
+}
+
+implement Mergeable for Accounts {
+    void MergeFrom(Accounts other) {
+        foreach (var e in self) {
+            e.Balance = e.Balance;
+        }
+    }
+}
+
+void Main() {
+    using var accounts = Accounts.Init();
+    accounts.MergeFrom(accounts);
+}

@@ -1,0 +1,16 @@
+// EXPECT_ERROR: DK-E306
+namespace Test.P26DerivedWrite;
+
+region Rects[64] {
+    u64 Width;
+    u64 Height;
+    derived u64 Area = Width * Height;
+}
+
+void Main() {
+    using var rects = Rects.Init();
+    var id = rects.Spawn();
+    rects[id].Width = 4;
+    rects[id].Height = 5;
+    rects[id].Area = 20;
+}

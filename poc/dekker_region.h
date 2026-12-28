@@ -363,6 +363,14 @@ typedef struct DkRegion {
     bool         is_frame;          /* Epoch-free transient slab reset via dk_region_frame_flip */
     bool         is_resizable;      /* VA-bounded physical page growth up to virtual_capacity */
     bool         is_page_flip;      /* [PageFlip] zero-copy VM ownership transfer slab (M17) */
+    bool         is_snapshot;       /* [Snapshot] transactional columnar CoW slab (M4) */
+    bool         is_interned;       /* [Interned] hash-consed immutable SoA slab (M14) */
+    bool         is_append_delta;   /* [AppendDelta] immutable-base + delta overlay slab (M18) */
+    void        *intern_state;      /* Optional M14 DkRegionInternIndex* owned by region */
+    void       (*intern_free_fn)(void *);
+    void        *delta_state;       /* Optional M18 DkRegionDeltaOverlay* owned by region */
+    void       (*delta_free_fn)(void *);
+    void       (*delta_on_destroy_fn)(void *, uint32_t);
 #ifdef _WIN32
     HANDLE       persist_file;
     HANDLE       persist_mapping;
@@ -1240,7 +1248,19 @@ static inline bool dk_region_close_persistent(DkRegion *p) {
 }
 
 static inline void dk_region_free(DkRegion *p) {
-    if (p && p->vm_base) {
+    if (!p) return;
+    if (p->intern_state && p->intern_free_fn) {
+        p->intern_free_fn(p->intern_state);
+        p->intern_state = NULL;
+        p->intern_free_fn = NULL;
+    }
+    if (p->delta_state && p->delta_free_fn) {
+        p->delta_free_fn(p->delta_state);
+        p->delta_state = NULL;
+        p->delta_free_fn = NULL;
+        p->delta_on_destroy_fn = NULL;
+    }
+    if (p->vm_base) {
         if (p->is_persistent) {
             (void)dk_region_close_persistent(p);
             return;
@@ -1449,6 +1469,9 @@ static inline bool dk_region_destroy(DkRegion *p, DkId id) {
     if (!p || p->is_monotonic || p->is_frame) return false;
     uint32_t slot = 0u;
     if (!p->live_count || !dk_region_try_get(p, id, &slot)) return false;
+    if (p->delta_state && p->delta_on_destroy_fn) {
+        p->delta_on_destroy_fn(p->delta_state, slot);
+    }
 
     uint32_t w  = slot >> 6;
     uint32_t b0 = slot & 63u;
@@ -1482,7 +1505,7 @@ typedef struct DkFkColRef {
 static inline bool dk_region_compact(DkRegion *p, const DkFkColRef *fk_cols,
                                     uint32_t fk_count, uint32_t *scratch_remap,
                                     uint32_t scratch_cap) {
-    if (!p || !p->vm_base || p->is_monotonic || p->is_frame || !p->liveness ||
+    if (!p || !p->vm_base || p->is_monotonic || p->is_frame || p->is_append_delta || !p->liveness ||
         p->frozen_col_mask || !scratch_remap || scratch_cap < p->capacity ||
         (fk_count && !fk_cols)) return false;
     for (uint32_t k = 0u; k < fk_count; k++) {
@@ -1728,6 +1751,59 @@ static inline void dk_chunk_clear(DkChunkPool *pool, DkChunkRange *range) {
         }                                                                       \
     } while (0)
 
+/* M5: Zero-malloc guard-paged staging builder for contiguous SliceRange<R> handles. */
+typedef struct DkSliceBuilder {
+    DkId    *items;
+    size_t   vm_bytes;
+    uint32_t capacity;
+    uint32_t len;
+} DkSliceBuilder;
+
+static inline bool dk_slice_builder_init(DkSliceBuilder *sb, uint32_t capacity) {
+    if (!sb || capacity == 0u || capacity > DK_MAX_SLOTS) return false;
+    memset(sb, 0, sizeof(*sb));
+    size_t gran = dk_os_page_granularity();
+    size_t data_bytes = (size_t)capacity * sizeof(DkId);
+    if (data_bytes > SIZE_MAX - (gran - 1u)) return false;
+    size_t mapped = dk_align_up(data_bytes, gran);
+    void *vm = dk_vm_reserve(mapped);
+    if (!vm) return false;
+    if (!dk_vm_commit(vm, mapped)) {
+        dk_vm_release(vm, mapped);
+        return false;
+    }
+    sb->items = (DkId *)vm;
+    sb->vm_bytes = mapped;
+    sb->capacity = capacity;
+    sb->len = 0u;
+    return true;
+}
+
+static inline void dk_slice_builder_free(DkSliceBuilder *sb) {
+    if (!sb) return;
+    if (sb->items) {
+        dk_vm_release(sb->items, sb->vm_bytes);
+    }
+    memset(sb, 0, sizeof(*sb));
+}
+
+static inline bool dk_slice_builder_push(DkSliceBuilder *sb, DkId item) {
+    if (!sb || !sb->items || sb->len >= sb->capacity) return false;
+    sb->items[sb->len++] = item;
+    return true;
+}
+
+static inline bool dk_slice_builder_get(const DkSliceBuilder *sb, uint32_t index, DkId *out_item) {
+    if (!sb || !sb->items || !out_item || index >= sb->len) return false;
+    *out_item = sb->items[index];
+    return true;
+}
+
+static inline void dk_slice_builder_reset(DkSliceBuilder *sb) {
+    if (!sb) return;
+    sb->len = 0u;
+}
+
 static inline uint32_t dk_bitcol_words(uint32_t cap) {
     return cap / 64u + (cap % 64u != 0u);
 }
@@ -1794,7 +1870,10 @@ static inline uint32_t dk_region_cascade_sweep(DkRegion *child, uint32_t fk_col_
                 ids[0] = dk_tmr_vote_u32(ids[0], ids[1], ids[2]);
             }
             uint32_t ignored;
-            if (!dk_region_try_get(parent, ids[0], &ignored) &&
+            bool parent_alive = (parent->is_monotonic || parent->is_frame)
+                ? dk_region_try_get_monotonic(parent, ids[0], &ignored)
+                : dk_region_try_get(parent, ids[0], &ignored);
+            if (!parent_alive &&
                 dk_region_destroy(child, dk_id_pack(slot, child->generations[slot])))
                 reclaimed++;
         }
@@ -1813,15 +1892,21 @@ typedef struct DkRegionSnapshot {
     size_t shadow_bytes;
 } DkRegionSnapshot;
 
+static inline bool dk_region_snapshot_is_active(const DkRegionSnapshot *snap) {
+    return snap && snap->shadow_vm != NULL;
+}
+
 /* Exclusive access is required until commit/rollback. The caller must include
  * every modified column in the mask, discard handles created during a rollback,
  * and not free the plane or start another snapshot before finishing this one.
  * Rollback retains any physical pages committed during the snapshot for reuse. */
 static inline bool dk_region_snapshot_begin(DkRegion *p, uint64_t write_col_mask,
                                             DkRegionSnapshot *snap) {
-    if (!p || !p->vm_base || p->is_monotonic || p->is_frame || !p->liveness || !snap ||
+    if (!p || !p->vm_base || p->is_monotonic || p->is_frame || p->is_resizable ||
+        !p->liveness || !snap ||
         (p->col_count < 64u && (write_col_mask >> p->col_count))) return false;
     memset(snap, 0, sizeof(*snap));
+    size_t gran = dk_os_page_granularity();
     size_t words = p->committed_slots / 64u;
     size_t bytes = ((size_t)p->summary_l1_words + p->summary_l2_words +
                     2u * words) * sizeof(uint64_t) +
@@ -1833,8 +1918,9 @@ static inline bool dk_region_snapshot_begin(DkRegion *p, uint64_t write_col_mask
             (SIZE_MAX - bytes) / p->committed_slots / banks) return false;
         bytes += (size_t)p->committed_slots * p->cols[c].elem_size * banks;
     }
-    if (bytes > SIZE_MAX - (p->granularity - 1u)) return false;
-    size_t mapped = dk_align_up(bytes, p->granularity);
+    if (bytes == 0u) bytes = gran;
+    if (bytes > SIZE_MAX - (gran - 1u)) return false;
+    size_t mapped = dk_align_up(bytes, gran);
     uint8_t *shadow = (uint8_t *)dk_vm_reserve(mapped);
     if (!shadow) return false;
     if (!dk_vm_commit(shadow, mapped)) {
@@ -1875,7 +1961,9 @@ static inline void dk_region_snapshot_commit(DkRegionSnapshot *snap) {
     memset(snap, 0, sizeof(*snap));
 }
 
-static inline bool dk_region_snapshot_rollback(DkRegionSnapshot *snap) {
+/* Restore region metadata & WriteMask columns from shadow WITHOUT releasing shadow_vm,
+ * so repeated `r.Rollback()` calls or subsequent error exits remain active until scope exit. */
+static inline bool dk_region_snapshot_restore(DkRegionSnapshot *snap) {
     if (!snap || !snap->shadow_vm) return false;
     DkRegion *p = snap->target;
     if (p->frozen_col_mask & snap->write_mask) return false;
@@ -1907,6 +1995,11 @@ static inline bool dk_region_snapshot_rollback(DkRegionSnapshot *snap) {
     p->high_water_word = snap->saved_high_water;
     p->committed_slots = snap->saved_committed_slots;
     dk_region_persist_counts(p);
+    return true;
+}
+
+static inline bool dk_region_snapshot_rollback(DkRegionSnapshot *snap) {
+    if (!dk_region_snapshot_restore(snap)) return false;
     dk_region_snapshot_commit(snap);
     return true;
 }

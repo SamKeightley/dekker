@@ -1,0 +1,14 @@
+// EXPECT_ERROR: DK-E306
+namespace Test.P26InternedMutateCol;
+
+[Interned]
+region TypeKeys[64] {
+    u32 Kind;
+    u64 Hash;
+}
+
+void Main() {
+    using var keys = TypeKeys.Init();
+    var id = keys.Intern(1, 42);
+    keys[id].Hash = 99;
+}

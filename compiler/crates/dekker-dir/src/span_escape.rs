@@ -1377,6 +1377,16 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
                 self.pop_scope(!exited);
                 exited
             }
+            Stmt::Snapshot { region_expr, body } => {
+                self.check_expr(region_expr);
+                if let Some(owner) = extract_root_ident(self.arena(), region_expr) {
+                    self.invalidate_owner_by_name(&owner, format!("`snapshot ({owner})`"));
+                }
+                self.push_scope();
+                let exited = self.check_stmts(&body);
+                self.pop_scope(!exited);
+                exited
+            }
             Stmt::Return(opt_val) => {
                 if let Some(val) = opt_val {
                     self.check_expr(val);
@@ -1671,7 +1681,8 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
             }
 
             match method.as_str() {
-                "Reset" | "Restore" | "FlipFrame" | "Compact" | "Drop" | "Destroy" | "Release" => {
+                "Reset" | "Restore" | "FlipFrame" | "Compact" | "Drop" | "Destroy" | "Release"
+                | "Rollback" | "SweepOrphans" => {
                     if let Some(owner) = extract_root_ident(self.arena(), base) {
                         self.invalidate_owner_by_name(&owner, format!("`{owner}.{method}(...)`"));
                     }
@@ -2437,6 +2448,19 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
                 let mut inner = shadowed.clone();
                 self.scan_stmts_invalidations(body, &mut inner, invs);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                self.scan_expr_invalidations(*region_expr, shadowed, invs);
+                if let Some(owner) = extract_root_ident(self.arena(), *region_expr) {
+                    self.record_scanned_owner_invalidation(
+                        &owner,
+                        format!("`snapshot ({owner})`"),
+                        shadowed,
+                        invs,
+                    );
+                }
+                let mut inner = shadowed.clone();
+                self.scan_stmts_invalidations(body, &mut inner, invs);
+            }
             Stmt::Return(Some(e)) => self.scan_expr_invalidations(*e, shadowed, invs),
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
@@ -2515,7 +2539,7 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
                     let method = self.arena().text.resolve(*field);
                     match method {
                         "Reset" | "Restore" | "FlipFrame" | "Compact" | "Drop" | "Destroy"
-                        | "Release" => {
+                        | "Release" | "Rollback" | "SweepOrphans" => {
                             if let Some(owner) = extract_root_ident(self.arena(), *base) {
                                 self.record_scanned_owner_invalidation(
                                     &owner,
@@ -3055,6 +3079,18 @@ fn collect_direct_param_invalidations(
                 let mut inner = shadowed.clone();
                 collect_direct_param_invalidations(ctx, body, &mut inner, out);
             }
+            Stmt::Snapshot { region_expr, body } => {
+                collect_expr_param_invalidations(ctx, *region_expr, shadowed, out);
+                if let Some(owner) = extract_root_ident(arena, *region_expr) {
+                    if !shadowed.contains(&owner) {
+                        if let Some(&idx) = ctx.pmap.get(owner.as_str()) {
+                            out.insert(idx);
+                        }
+                    }
+                }
+                let mut inner = shadowed.clone();
+                collect_direct_param_invalidations(ctx, body, &mut inner, out);
+            }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
@@ -3096,6 +3132,8 @@ fn collect_expr_param_invalidations(
                         | "Drop"
                         | "Destroy"
                         | "Release"
+                        | "Rollback"
+                        | "SweepOrphans"
                         | "PageFlip"
                         | "PageFlipSwap"
                 ) {
@@ -3901,6 +3939,43 @@ void DoWipe(Scratch r) {
 u32 BadTransitive(Scratch scratch) {
     var sp = scratch.ColumnSpan(Val);
     DoWipe(scratch);
+    return sp[0];
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn snapshot_invalidates_active_span_derived_from_region() {
+        assert_span_err(
+            r#"
+namespace SpanSnapshotInside;
+[Snapshot]
+region World[16] {
+    u32 Val;
+}
+u32 BadInside(World w) {
+    var sp = w.ColumnSpan(Val);
+    snapshot (w) {
+        return sp[0];
+    }
+    return 0;
+}
+"#,
+        );
+
+        assert_span_err(
+            r#"
+namespace SpanSnapshotAfter;
+[Snapshot]
+region World[16] {
+    u32 Val;
+}
+u32 BadAfter(World w) {
+    var sp = w.ColumnSpan(Val);
+    snapshot (w) {
+        w.Rollback();
+    }
     return sp[0];
 }
 "#,
