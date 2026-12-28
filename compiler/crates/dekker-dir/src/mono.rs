@@ -319,6 +319,7 @@ impl<'a> Monomorphizer<'a> {
             claims: src.claims.clone(),
             arena: AstArena::new(),
             visibility_resolved: src.visibility_resolved,
+            ..Module::default()
         };
 
         Self {

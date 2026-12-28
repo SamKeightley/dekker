@@ -39,10 +39,8 @@ listed primary code.
 | `negative/e_export_missing.bck` | `E_EXPORT_MISSING` |
 | `negative/e_ref_escape.bck` | `E_REF_ESCAPE` |
 
-The freeze-aligned Rosetta suite in [`../rosetta/`](../rosetta/) is also
-positive. Original v2.2 programs live in [`../rosetta/v2.2/`](../rosetta/v2.2/)
-and may use deferred syntax.
+The freeze-aligned Rosetta suite in [`rosetta/`](./rosetta/) is also
+positive.
 
-Run `python prototype/bck_ll1.py` to check this corpus. Paper review of
-each negative file is recorded in
-[typechecks/negative.md](../typechecks/negative.md).
+Run `python scripts/conformance.py --only-binchkn` to check this corpus
+with Stage 0 (`dekker0`).

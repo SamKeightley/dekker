@@ -8,6 +8,7 @@
 
 pub mod affine;
 pub mod autodiff_tensor;
+pub mod bck_check;
 pub mod check;
 pub mod comptime;
 pub mod crdt_perf;
@@ -16,6 +17,7 @@ pub mod fmt;
 pub mod fusion_query;
 pub mod manifest;
 pub mod mono;
+pub mod outline;
 pub mod par_reduce_chan;
 pub mod poly_effects;
 pub mod protocol;
@@ -24,6 +26,7 @@ pub(crate) mod scan;
 pub mod sha256;
 pub mod silicon;
 pub mod span_escape;
+pub mod view;
 pub mod visibility;
 pub mod wire;
 
@@ -43,9 +46,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use dekker_front::ast::{
-    AstArena, Attr, ColumnDecl, EffectKind, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
-    LatticeColSpec, MigrateClause, Module, ParamMode, PipelineDecl, RegionMember, Stmt, StmtId,
-    StructDecl, SwitchPattern, TypeAliasDecl, TypeRef, UnaryOp,
+    AstArena, Attr, ColumnDecl, EffectKind, ExecProfile, Expr, ExprId, FnBody, FnDecl, InterpPart,
+    LambdaBody, LatticeColSpec, MigrateClause, Module, ParamMode, PipelineDecl, RegionMember, Stmt,
+    StmtId, StructDecl, SwitchPattern, SyntaxStyle, TypeAliasDecl, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -600,13 +603,156 @@ pub struct DirModule {
     /// Computed M4 `WriteMask` (bit per physical column index) for each `Stmt::Snapshot`.
     pub snapshot_write_masks: BTreeMap<StmtId, u64>,
     pub mono_module: Option<Module>,
+    pub bck_holes: Vec<bck_check::BckHoleInfo>,
     pub ast_sha256: String,
+}
+
+fn lower_clean_bck_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
+    let bck_out = bck_check::check_bck_module_full(module, diags);
+    let mut policy = parse_policy(module);
+    match module.profile {
+        Some(ExecProfile::Freestanding) => {
+            policy.environment = "Std.Env.Freestanding".to_string();
+            policy.no_dynamic_growth = true;
+        }
+        Some(ExecProfile::Systems) => {
+            policy.environment = "Std.Env.Sys".to_string();
+        }
+        Some(ExecProfile::App) => {
+            policy.environment = "Std.Env.App".to_string();
+        }
+        Some(ExecProfile::Script) => {
+            policy.environment = "Std.Env.Script".to_string();
+        }
+        None => {
+            if module.namespace.is_empty() {
+                policy.environment = "Std.Env.Script".to_string();
+            }
+        }
+    }
+
+    let mut alias_diags = DiagnosticBag::new();
+    let type_aliases = refinement::resolve_type_aliases(module, &mut alias_diags);
+
+    let mut enum_index = BTreeMap::new();
+    for (idx, en) in module.enums.iter().enumerate() {
+        enum_index.entry(en.name.clone()).or_insert(idx);
+    }
+
+    let mut struct_index = BTreeMap::new();
+    for (idx, st) in module.structs.iter().enumerate() {
+        struct_index.entry(st.name.clone()).or_insert(idx);
+    }
+
+    let mut interface_index = BTreeMap::new();
+    for (idx, iface) in module.interfaces.iter().enumerate() {
+        interface_index.entry(iface.name.clone()).or_insert(idx);
+    }
+
+    let mut functions = Vec::with_capacity(module.functions.len());
+    let mut fn_index = BTreeMap::new();
+    for (ast_index, func) in module.functions.iter().enumerate() {
+        let is_vectorize = has_attr(&func.attrs, "Vectorize") || has_attr(&func.attrs, "vectorize");
+        let is_hot = has_attr(&func.attrs, "Hot") || has_attr(&func.attrs, "hot");
+        let is_seal_logic = has_attr(&func.attrs, "SealLogic");
+        let is_diff_fn = has_attr(&func.attrs, "Diff");
+        let is_todo = matches!(func.body, FnBody::Todo);
+        let mut capabilities = extract_capabilities(&func.attrs);
+        if let Some(fmeta) = module.arena.bck_fn_meta.get(&func.name) {
+            for cap in &fmeta.using_caps {
+                capabilities.insert(cap.clone());
+            }
+        }
+        let f_idx = functions.len();
+        fn_index.entry(func.name.clone()).or_insert(f_idx);
+        functions.push(DirFn {
+            name: func.name.clone(),
+            is_vectorize,
+            is_hot,
+            is_seal_logic,
+            is_todo,
+            is_diff_fn,
+            is_ghost: func.is_ghost,
+            capabilities,
+            inferred_effects: BTreeSet::new(),
+            stream_write_cols: BTreeMap::new(),
+            vectorizable_loops: BTreeSet::new(),
+            ast_index,
+        });
+    }
+
+    let regions = Vec::new();
+    let pipelines = Vec::new();
+    let ast_sha256 =
+        compute_canonical_ast_sha256(module, &policy, &regions, &functions, &pipelines);
+
+    DirModule {
+        namespace: module.namespace.clone(),
+        policy,
+        enum_index,
+        variant_tag_enums: BTreeMap::new(),
+        type_aliases,
+        protocols: BTreeMap::new(),
+        phases: BTreeMap::new(),
+        struct_index,
+        wire_layouts: BTreeMap::new(),
+        interface_index,
+        regions,
+        region_index: BTreeMap::new(),
+        functions,
+        fn_index,
+        impl_method_effects: BTreeMap::new(),
+        pipelines,
+        pipeline_index: BTreeMap::new(),
+        migrations: Vec::new(),
+        multi_query_plans: BTreeMap::new(),
+        einsum_plans: BTreeMap::new(),
+        autodiff_fn_plans: BTreeMap::new(),
+        const_values: bck_out.const_values,
+        comptime_branches: BTreeMap::new(),
+        local_const_values: BTreeMap::new(),
+        expr_types: bck_out.expr_types,
+        resolved_struct_lits: bck_out.resolved_struct_lits,
+        stack_promoted_locals: BTreeMap::new(),
+        snapshot_write_masks: BTreeMap::new(),
+        mono_module: None,
+        bck_holes: bck_out.holes,
+        ast_sha256,
+    }
+}
+
+fn module_has_bck_origin_decls(module: &Module) -> bool {
+    !module.states.is_empty()
+        || !module.variants.is_empty()
+        || !module.effects.is_empty()
+        || !module.verifies.is_empty()
+        || !module.exports.is_empty()
+        || module.profile.is_some()
+        || !module.arena.bck_schema_meta.is_empty()
+        || !module.arena.bck_fn_meta.is_empty()
+        || !module.arena.bck_ret_meta.is_empty()
+        || module
+            .structs
+            .iter()
+            .any(|s| has_attr(&s.attrs, "__bck_origin_ns"))
+        || module
+            .functions
+            .iter()
+            .any(|f| has_attr(&f.attrs, "__bck_origin_ns"))
 }
 
 /// Lowers a parsed `Module` into `DirModule`, performing type indexing, schema
 /// flattening, policy/capability verification, anti-abuse checks, interprocedural
 /// column-effect propagation, `parallel` race verification, and `pipeline` wave scheduling.
 pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
+    if module.syntax_style == SyntaxStyle::Clean {
+        return lower_clean_bck_to_dir(module, diags);
+    }
+    let mixed_bck_holes = if module_has_bck_origin_decls(module) {
+        bck_check::check_bck_module(module, diags)
+    } else {
+        Vec::new()
+    };
     let resolved_single = visibility::resolve_single_module_qualifiers(module, diags);
     let pre_mono = resolved_single.as_ref().unwrap_or(module);
     let mono_module = mono::monomorphize_module(pre_mono, diags).or(resolved_single);
@@ -1197,9 +1343,13 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         }
     }
     for func in &module.functions {
-        check_params_camel_case(&func.params, diags);
-        if let FnBody::Block(stmts) = &func.body {
-            check_stmts_camel_case(stmts, &module.arena, comptime_branches, diags);
+        if !module.arena.bck_fn_meta.contains_key(&func.name)
+            && !has_attr(&func.attrs, "__bck_origin_ns")
+        {
+            check_params_camel_case(&func.params, diags);
+            if let FnBody::Block(stmts) = &func.body {
+                check_stmts_camel_case(stmts, &module.arena, comptime_branches, diags);
+            }
         }
     }
     for lat in &module.lattices {
@@ -1850,6 +2000,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         stack_promoted_locals,
         snapshot_write_masks,
         mono_module,
+        bck_holes: mixed_bck_holes,
         ast_sha256,
     }
 }
@@ -7768,6 +7919,132 @@ fn compute_canonical_ast_sha256(
             push_len_str(&mut canonical, &v.args);
         }
         canonical.push_str(")\n");
+    }
+
+    if module.syntax_style == SyntaxStyle::Clean {
+        canonical.push_str("style:clean\n");
+        canonical.push_str("profile:");
+        match module.profile {
+            Some(ExecProfile::Freestanding) => canonical.push_str("freestanding"),
+            Some(ExecProfile::Systems) => canonical.push_str("systems"),
+            Some(ExecProfile::App) => canonical.push_str("app"),
+            Some(ExecProfile::Script) => canonical.push_str("script"),
+            None => canonical.push_str("none"),
+        }
+        canonical.push('\n');
+
+        let _ = write!(canonical, "exports[{}](", module.exports.len());
+        for (exp, _) in &module.exports {
+            push_len_str(&mut canonical, exp);
+        }
+        canonical.push_str(")\n");
+
+        for st in &module.states {
+            canonical.push_str("state_set:");
+            push_len_str(&mut canonical, &st.name);
+            let _ = write!(canonical, "states[{}](", st.states.len());
+            for s in &st.states {
+                push_len_str(&mut canonical, s);
+            }
+            canonical.push_str(")\n");
+        }
+
+        for var in &module.variants {
+            let _ = write!(canonical, "value_variant:pub={}:", u8::from(var.is_pub));
+            push_attrs(&mut canonical, &var.attrs);
+            push_len_str(&mut canonical, &var.name);
+            let _ = write!(canonical, "tparams[{}](", var.type_params.len());
+            for tp in &var.type_params {
+                push_len_str(&mut canonical, tp);
+            }
+            canonical.push(')');
+            let _ = write!(canonical, "arms[{}](", var.arms.len());
+            for arm in &var.arms {
+                push_len_str(&mut canonical, &arm.name);
+                let _ = write!(canonical, "fields[{}](", arm.fields.len());
+                for (fname, fty) in &arm.fields {
+                    push_len_str(&mut canonical, fname);
+                    push_type_ref(&mut canonical, fty);
+                }
+                canonical.push(')');
+            }
+            canonical.push_str(")\n");
+        }
+
+        for eff in &module.effects {
+            let _ = write!(canonical, "effect_decl:pub={}:", u8::from(eff.is_pub));
+            push_attrs(&mut canonical, &eff.attrs);
+            push_len_str(&mut canonical, &eff.name);
+            let _ = write!(canonical, "tparams[{}](", eff.type_params.len());
+            for tp in &eff.type_params {
+                push_len_str(&mut canonical, tp);
+            }
+            canonical.push(')');
+            let _ = write!(canonical, "methods[{}](", eff.methods.len());
+            for m in &eff.methods {
+                push_attrs(&mut canonical, &m.attrs);
+                push_type_ref(&mut canonical, &m.ret_ty);
+                push_len_str(&mut canonical, &m.name);
+                push_params(&mut canonical, &m.params);
+                push_effects(&mut canonical, &m.effects);
+                push_contracts(&mut canonical, &module.arena, &m.contracts);
+            }
+            canonical.push_str(")\n");
+        }
+
+        for ver in &module.verifies {
+            canonical.push_str("verify_block:");
+            push_len_str(&mut canonical, &ver.name);
+            push_stmts(&mut canonical, &module.arena, &ver.body);
+            canonical.push('\n');
+        }
+
+        if !module.top_stmts.is_empty() {
+            canonical.push_str("top_stmts:");
+            push_stmts(&mut canonical, &module.arena, &module.top_stmts);
+            canonical.push('\n');
+        }
+
+        for (sname, smeta) in &module.arena.bck_schema_meta {
+            canonical.push_str("bck_schema_meta:");
+            push_len_str(&mut canonical, sname);
+            if let Some((base, picks)) = &smeta.pick_source {
+                canonical.push_str("pick=1:");
+                push_len_str(&mut canonical, base);
+                let _ = write!(canonical, "[{}](", picks.len());
+                for p in picks {
+                    push_len_str(&mut canonical, p);
+                }
+                canonical.push(')');
+            } else {
+                canonical.push_str("pick=0;");
+            }
+            push_contracts(&mut canonical, &module.arena, &smeta.invariants);
+            canonical.push('\n');
+        }
+
+        for (fname, fmeta) in &module.arena.bck_fn_meta {
+            canonical.push_str("bck_fn_meta:");
+            push_len_str(&mut canonical, fname);
+            let _ = write!(
+                canonical,
+                "tail={}:isr={:?}:stack={:?}:scratch={:?}:",
+                u8::from(fmeta.is_tail),
+                fmeta.isr_vector,
+                fmeta.isr_max_stack,
+                fmeta.max_scratch,
+            );
+            let _ = write!(canonical, "brands[{}](", fmeta.brands.len());
+            for b in &fmeta.brands {
+                push_len_str(&mut canonical, b);
+            }
+            canonical.push(')');
+            let _ = write!(canonical, "using[{}](", fmeta.using_caps.len());
+            for u in &fmeta.using_caps {
+                push_len_str(&mut canonical, u);
+            }
+            canonical.push_str(")\n");
+        }
     }
 
     sha256::sha256_hex(canonical.as_bytes())
