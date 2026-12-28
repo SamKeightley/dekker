@@ -70,6 +70,10 @@ pub struct AstArena {
     pub stmt_spans: Vec<Span>,
     pub const_stmts: BTreeSet<StmtId>,
     pub comptime_if_stmts: BTreeSet<StmtId>,
+    /// Typed `invariant(...)` / `decreases(...)` contracts attached to loop statements.
+    pub loop_contracts: BTreeMap<StmtId, Vec<ContractClause>>,
+    /// Statement IDs marked `ghost` (zero-runtime-cost verification declarations/mutations).
+    pub ghost_stmts: BTreeSet<StmtId>,
 }
 
 impl AstArena {
@@ -505,6 +509,7 @@ pub struct LatticeColSpec {
 pub struct ColumnDecl {
     pub attrs: Vec<Attr>,
     pub lattice_spec: Option<LatticeColSpec>,
+    pub is_ghost: bool,
     pub ty: TypeRef,
     pub name: String,
     pub derived_expr: Option<ExprId>,
@@ -520,6 +525,7 @@ pub struct ColumnsDecl {
     pub span: Span,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegionMember {
     Include { schema: String, span: Span },
@@ -716,6 +722,7 @@ pub enum ContractKind {
     Requires,
     Ensures,
     Invariant,
+    Decreases,
 }
 
 impl ContractKind {
@@ -724,6 +731,7 @@ impl ContractKind {
             Self::Requires => "requires",
             Self::Ensures => "ensures",
             Self::Invariant => "invariant",
+            Self::Decreases => "decreases",
         }
     }
 }
@@ -731,6 +739,11 @@ impl ContractKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractClause {
     pub kind: ContractKind,
+    /// Primary typed AST expression parsed inside the contract (`None` only on parse error).
+    pub expr: Option<ExprId>,
+    /// Additional lexicographic tuple expressions for `decreases(a, b, ...)`.
+    pub extra_exprs: Vec<ExprId>,
+    /// Deterministic canonical Dekker expression text (for diagnostics, docs, and SMT comments).
     pub expr_text: String,
     pub span: Span,
 }
@@ -745,6 +758,7 @@ pub enum FnBody {
 pub struct FnDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    pub is_ghost: bool,
     pub ret_ty: TypeRef,
     pub name: String,
     pub type_params: Vec<String>,
@@ -804,6 +818,8 @@ pub enum BinaryOp {
     Shl,
     Shr,
     Coalesce,
+    /// Logical implication `lhs => rhs` inside specification contracts.
+    Implies,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1073,6 +1089,8 @@ pub enum Stmt {
         region_expr: ExprId,
         body: Vec<StmtId>,
     },
+    /// Zero-runtime-cost verification-only block (`R046`): `ghost { ... }`.
+    GhostBlock(Vec<StmtId>),
     Return(Option<ExprId>),
 }
 
@@ -1202,12 +1220,32 @@ pub fn format_expr_canonical(arena: &AstArena, id: ExprId) -> String {
                 BinaryOp::Shl => "<<",
                 BinaryOp::Shr => ">>",
                 BinaryOp::Coalesce => "??",
+                BinaryOp::Implies => "=>",
             };
             format!(
                 "{} {sym} {}",
                 format_expr_canonical(arena, *lhs),
                 format_expr_canonical(arena, *rhs)
             )
+        }
+        Expr::IsPattern {
+            scrutinee,
+            kind,
+            binding,
+        } => {
+            let kstr = match kind {
+                PatternKind::Ok => "ok",
+                PatternKind::Err => "err",
+                PatternKind::Some => "some",
+            };
+            match binding {
+                Some(sym) => format!(
+                    "{} is {kstr} var {}",
+                    format_expr_canonical(arena, *scrutinee),
+                    arena.text.resolve(*sym)
+                ),
+                None => format!("{} is {kstr}", format_expr_canonical(arena, *scrutinee)),
+            }
         }
         Expr::Call { callee, args } => {
             let arg_s: Vec<String> = args

@@ -537,6 +537,9 @@ fn find_direct_impurity_in_stmts(
 ) -> Option<(String, Span)> {
     let arena = &module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         let span = arena.stmt_span(sid);
         match arena.stmt(sid) {
             Stmt::VarDecl { init, .. } => {
@@ -791,7 +794,7 @@ fn find_direct_impurity_in_stmts(
                     span,
                 ));
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
     None
@@ -1543,6 +1546,9 @@ pub fn validate_crdt_regions_and_merges_with_impls(
                 continue;
             }
 
+            if col.is_ghost {
+                continue;
+            }
             if col.derived_expr.is_some() {
                 if let Some(spec) = &col.lattice_spec {
                     emit_crdt_err(
@@ -2248,7 +2254,7 @@ fn scan_stmts_for_merges_and_calls(
                     callees,
                 );
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
 }
@@ -3071,6 +3077,9 @@ fn scan_loop_blockers_stmts(
 ) {
     let arena = &module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { init, .. } => scan_loop_blockers_expr(*init, module, out),
             Stmt::Assign { target, value, .. } => {
@@ -3134,6 +3143,7 @@ fn scan_loop_blockers_stmts(
             Stmt::Defer { body } | Stmt::Snapshot { body, .. } => {
                 scan_loop_blockers_stmts(body, module, comptime_branches, out);
             }
+            Stmt::GhostBlock(_) => {}
         }
     }
 }
@@ -3277,6 +3287,9 @@ fn check_fn_perf_stmts(
     let arena = &module.arena;
     let fn_wants_simd = dir_fn.is_hot || dir_fn.is_vectorize;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { ty, name, init, .. } => {
                 if loop_depth > 0 {
@@ -3511,7 +3524,7 @@ fn check_fn_perf_stmts(
                 let mut b_vars = var_regions.clone();
                 check_fn_perf_stmts(body, module, dir, dir_fn, &mut b_vars, loop_depth, diags);
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
 }

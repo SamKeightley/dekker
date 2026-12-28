@@ -433,6 +433,9 @@ fn emit_primal_expr_in_dual(expr_id: ExprId, env: &DualGenEnv<'_>) -> String {
         Expr::Binary { op, lhs, rhs } => {
             let l = emit_primal_expr_in_dual(*lhs, env);
             let r = emit_primal_expr_in_dual(*rhs, env);
+            if matches!(op, BinaryOp::Implies) {
+                return format!("((!({l})) || ({r}))");
+            }
             let op_s = match op {
                 BinaryOp::Add | BinaryOp::AddWrap | BinaryOp::AddSat => "+",
                 BinaryOp::Sub | BinaryOp::SubWrap | BinaryOp::SubSat => "-",
@@ -447,6 +450,7 @@ fn emit_primal_expr_in_dual(expr_id: ExprId, env: &DualGenEnv<'_>) -> String {
                 BinaryOp::Ge => ">=",
                 BinaryOp::And => "&&",
                 BinaryOp::Or => "||",
+                BinaryOp::Implies => "||",
                 BinaryOp::BitAnd => "&",
                 BinaryOp::BitOr => "|",
                 BinaryOp::BitXor => "^",
@@ -623,7 +627,11 @@ fn emit_dual_expr(expr_id: ExprId, target_bits: u8, env: &DualGenEnv<'_>) -> Str
 fn emit_dual_stmts(stmts: &[StmtId], env: &mut DualGenEnv<'_>, indent: &str, out: &mut String) {
     let arena = &env.module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { ty, name, init, .. } => {
                 let vname = arena.text.resolve(*name).to_string();
                 let explicit_cty = ty.as_ref().map(|t| super::c_type_of(t, env.module));
@@ -749,7 +757,9 @@ fn stmts_definitely_return(
     arena: &AstArena,
     comptime_branches: &BTreeMap<StmtId, bool>,
 ) -> bool {
-    let Some(&last) = stmts.last() else {
+    let Some(&last) = stmts.iter().rev().find(|&&sid| {
+        !arena.ghost_stmts.contains(&sid) && !matches!(arena.stmt(sid), Stmt::GhostBlock(_))
+    }) else {
         return false;
     };
     match arena.stmt(last) {
@@ -1053,6 +1063,9 @@ impl<'a> SlotTapeBuilder<'a> {
             Expr::Binary { op, lhs, rhs } => {
                 let l = self.emit_primal_cond_c(*lhs, env, ops);
                 let r = self.emit_primal_cond_c(*rhs, env, ops);
+                if matches!(op, BinaryOp::Implies) {
+                    return format!("((!({l})) || ({r}))");
+                }
                 let op_s = match op {
                     BinaryOp::Add => "+",
                     BinaryOp::Sub => "-",
@@ -1365,7 +1378,11 @@ impl<'a> SlotTapeBuilder<'a> {
     ) {
         let arena = &self.module.arena;
         for &sid in stmts {
+            if arena.ghost_stmts.contains(&sid) {
+                continue;
+            }
             match arena.stmt(sid) {
+                Stmt::GhostBlock(_) => {}
                 Stmt::VarDecl { ty, name, init, .. } => {
                     let vname = arena.text.resolve(*name).to_string();
                     let is_flt = ty
@@ -1503,7 +1520,11 @@ fn collect_referenced_cols_in_kernel_stmts(
     cols: &mut BTreeSet<String>,
 ) {
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { init, .. } => {
                 collect_referenced_cols_in_kernel_expr(*init, arena, cursor_var, cols);
             }
@@ -1742,7 +1763,11 @@ fn emit_columnar_reverse_diff_fn(
     let mut top_scalars: Vec<(String, String, ExprId, bool)> = Vec::new();
     let mut foreach_loops: Vec<(String, &[StmtId])> = Vec::new();
     for &sid in body_stmts {
+        if module.arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match module.arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { ty, name, init, .. } => {
                 let vname = module.arena.text.resolve(*name).to_string();
                 let cty = ty

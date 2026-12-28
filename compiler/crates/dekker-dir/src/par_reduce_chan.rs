@@ -709,6 +709,9 @@ fn find_mentioned_acc_in_stmt_raw<'a>(
     arena: &AstArena,
     accs: &'a BTreeMap<String, ReduceOp>,
 ) -> Option<(&'a str, Span)> {
+    if arena.ghost_stmts.contains(&stmt_id) {
+        return None;
+    }
     match arena.stmt(stmt_id) {
         Stmt::VarDecl { name, init, .. } => {
             let vname = arena.text.resolve(*name);
@@ -839,7 +842,7 @@ fn find_mentioned_acc_in_stmt_raw<'a>(
                     .find_map(|&s| find_mentioned_acc_in_stmt_raw(s, arena, accs))
             })
         }
-        Stmt::Break | Stmt::Continue | Stmt::Return(None) => None,
+        Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => None,
     }
 }
 
@@ -1148,6 +1151,9 @@ fn verify_reduce_body_stmts(
 ) {
     let arena = &checker.module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         if match_reduction_update_stmt(sid, arena, accs).is_some() {
             continue;
         }
@@ -1545,7 +1551,7 @@ fn verify_reduce_body_stmts(
                     );
                 }
             }
-            Stmt::Continue => {}
+            Stmt::Continue | Stmt::GhostBlock(_) => {}
             Stmt::Return(_) | Stmt::Snapshot { .. } | Stmt::Defer { .. } => {
                 checker.err(
                     "DK-E504",
@@ -1990,6 +1996,9 @@ fn stmts_are_simd_vectorizable(
     local_vars: &mut BTreeSet<String>,
 ) -> bool {
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         if !reduce_accs.is_empty() {
             if let Some((_, _, contrib)) = match_reduction_update_stmt(sid, arena, reduce_accs) {
                 if !expr_is_simd_vectorizable(
@@ -2042,7 +2051,7 @@ fn stmts_are_simd_vectorizable(
                     // Sub-word bitfield writes RMW a shared 64-bit word across adjacent slots and
                     // must not receive `ivdep` / forced SIMD vectorization.
                     if col.physical_index.is_none()
-                        || col.derived_expr.is_some()
+                        || col.is_virtual()
                         || col.is_bitpacked
                         || col.packed_bits.is_some()
                         || col.fuse_group.is_some()
@@ -2184,6 +2193,7 @@ fn stmts_are_simd_vectorizable(
                     }
                 }
             }
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { is_using: true, .. }
             | Stmt::With { .. }
             | Stmt::While { .. }
@@ -2286,6 +2296,9 @@ fn collect_vectorizable_loops_in_stmts(
 ) {
     let arena = &module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { ty, name, init, .. } => {
                 let vname = arena.text.resolve(*name).to_string();
@@ -2393,6 +2406,7 @@ fn collect_vectorizable_loops_in_stmts(
                     );
                 }
             }
+            Stmt::GhostBlock(_) => {}
             Stmt::While { body, .. }
             | Stmt::ForRange { body, .. }
             | Stmt::Defer { body }

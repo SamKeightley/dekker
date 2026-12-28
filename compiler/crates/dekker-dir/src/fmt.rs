@@ -700,14 +700,16 @@ impl<'a> Formatter<'a> {
             .lattice_spec
             .as_ref()
             .map_or_else(String::new, render_lattice_spec);
+        let ghost_prefix = if c.is_ghost { "ghost " } else { "" };
         if let Some(expr_id) = c.derived_expr {
             let expr_s = format_expr(expr_id, &self.module.arena);
             let _ = writeln!(
                 self.out,
-                "{}{}{}derived {} {} = {};",
+                "{}{}{}{}derived {} {} = {};",
                 indent,
                 prefix,
                 lat_prefix,
+                ghost_prefix,
                 c.ty.format_dekker(),
                 c.name,
                 expr_s
@@ -715,10 +717,11 @@ impl<'a> Formatter<'a> {
         } else {
             let _ = writeln!(
                 self.out,
-                "{}{}{}{} {};",
+                "{}{}{}{}{} {};",
                 indent,
                 prefix,
                 lat_prefix,
+                ghost_prefix,
                 c.ty.format_dekker(),
                 c.name
             );
@@ -746,12 +749,7 @@ impl<'a> Formatter<'a> {
                 let _ = write!(single, " {}", render_effect(eff));
             }
             for c in &m.contracts {
-                let _ = write!(
-                    single,
-                    " {}({})",
-                    c.kind.as_str(),
-                    canonicalize_fragment(&c.expr_text)
-                );
+                let _ = write!(single, " {}", render_contract(c, &self.module.arena));
             }
             single.push(';');
             if single.len() <= MAX_WIDTH || m.params.is_empty() {
@@ -778,12 +776,7 @@ impl<'a> Formatter<'a> {
                     let _ = write!(self.out, " {}", render_effect(eff));
                 }
                 for c in &m.contracts {
-                    let _ = write!(
-                        self.out,
-                        " {}({})",
-                        c.kind.as_str(),
-                        canonicalize_fragment(&c.expr_text)
-                    );
+                    let _ = write!(self.out, " {}", render_contract(c, &self.module.arena));
                 }
                 self.out.push_str(";\n");
             }
@@ -829,7 +822,7 @@ impl<'a> Formatter<'a> {
             let _ = writeln!(self.out, "{}", head);
             for (idx, c) in mig.contracts.iter().enumerate() {
                 self.out.push_str("    ");
-                self.out.push_str(&render_contract(c));
+                self.out.push_str(&render_contract(c, &self.module.arena));
                 if idx + 1 < mig.contracts.len() {
                     self.out.push('\n');
                 }
@@ -919,11 +912,13 @@ impl<'a> Formatter<'a> {
     fn format_fn_with_kw(&mut self, f: &FnDecl, indent: &str, kw_prefix: &str) {
         self.format_attrs_line(&f.attrs, indent);
         let vis = if f.is_pub { "pub " } else { "" };
+        let ghost = if f.is_ghost { "ghost " } else { "" };
         let mut head = format!(
-            "{}{}{}{} {}",
+            "{}{}{}{}{} {}",
             indent,
             vis,
             kw_prefix,
+            ghost,
             f.ret_ty.format_dekker(),
             f.name
         );
@@ -992,7 +987,7 @@ impl<'a> Formatter<'a> {
             for c in &f.contracts {
                 idx += 1;
                 self.out.push_str(&clause_indent);
-                self.out.push_str(&render_contract(c));
+                self.out.push_str(&render_contract(c, &self.module.arena));
                 if idx < total {
                     self.out.push('\n');
                 }
@@ -1185,7 +1180,8 @@ impl<'a> Formatter<'a> {
                 let _ = writeln!(self.out, "{}}}", indent);
             }
             Stmt::While { cond, body } => {
-                self.write_cond_header(indent, "while", *cond);
+                self.write_cond_header_no_brace(indent, "while", *cond);
+                self.write_loop_contracts_and_open_brace(stmt_id, indent);
                 let inner = format!("{}    ", indent);
                 self.format_stmt_list(body, &inner);
                 let _ = writeln!(self.out, "{}}}", indent);
@@ -1203,11 +1199,12 @@ impl<'a> Formatter<'a> {
                 let step_s = step
                     .map(|s| format_simple_stmt(s, arena))
                     .unwrap_or_default();
-                let _ = writeln!(
+                let _ = write!(
                     self.out,
-                    "{}for ({}; {}; {}) {{",
+                    "{}for ({}; {}; {})",
                     indent, init_s, cond_s, step_s
                 );
+                self.write_loop_contracts_and_open_brace(stmt_id, indent);
                 let inner = format!("{}    ", indent);
                 self.format_stmt_list(body, &inner);
                 let _ = writeln!(self.out, "{}}}", indent);
@@ -1221,11 +1218,12 @@ impl<'a> Formatter<'a> {
                 let var_name = arena.text.resolve(*var);
                 let start_s = format_expr(*start, arena);
                 let end_s = format_expr(*end, arena);
-                let _ = writeln!(
+                let _ = write!(
                     self.out,
-                    "{}for (var {} in {}..{}) {{",
+                    "{}for (var {} in {}..{})",
                     indent, var_name, start_s, end_s
                 );
+                self.write_loop_contracts_and_open_brace(stmt_id, indent);
                 let inner = format!("{}    ", indent);
                 self.format_stmt_list(body, &inner);
                 let _ = writeln!(self.out, "{}}}", indent);
@@ -1253,11 +1251,12 @@ impl<'a> Formatter<'a> {
                 let var_name = arena.text.resolve(*var);
                 let reg_s = format_expr(*region_expr, arena);
                 let red_s = render_reductions(reductions, arena);
-                let _ = writeln!(
+                let _ = write!(
                     self.out,
-                    "{}{}foreach (var {} in {}){} {{",
+                    "{}{}foreach (var {} in {}){}",
                     indent, par, var_name, reg_s, red_s
                 );
+                self.write_loop_contracts_and_open_brace(stmt_id, indent);
                 let inner = format!("{}    ", indent);
                 self.format_stmt_list(body, &inner);
                 let _ = writeln!(self.out, "{}}}", indent);
@@ -1276,15 +1275,26 @@ impl<'a> Formatter<'a> {
                 self.format_stmt_list(body, &inner);
                 let _ = writeln!(self.out, "{}}}", indent);
             }
+            Stmt::GhostBlock(body) => {
+                let _ = writeln!(self.out, "{}ghost {{", indent);
+                let inner = format!("{}    ", indent);
+                self.format_stmt_list(body, &inner);
+                let _ = writeln!(self.out, "{}}}", indent);
+            }
         }
     }
 
     fn write_cond_header(&mut self, indent: &str, kw: &str, cond: ExprId) {
+        self.write_cond_header_no_brace(indent, kw, cond);
+        self.out.push_str(" {\n");
+    }
+
+    fn write_cond_header_no_brace(&mut self, indent: &str, kw: &str, cond: ExprId) {
         let arena = &self.module.arena;
         let cond_s = format_expr(cond, arena);
-        let single = format!("{}{} ({}) {{", indent, kw, cond_s);
-        if single.len() <= MAX_WIDTH {
-            let _ = writeln!(self.out, "{}", single);
+        let single = format!("{}{} ({})", indent, kw, cond_s);
+        if single.len() + " {".len() <= MAX_WIDTH {
+            self.out.push_str(&single);
             return;
         }
         if let Some((op_str, parts)) = flatten_logical_chain(cond, arena) {
@@ -1298,11 +1308,32 @@ impl<'a> Formatter<'a> {
                     let _ = writeln!(self.out, "{}{} {}", inner, op_str, p_s);
                 }
             }
-            let _ = writeln!(self.out, "{}) {{", indent);
+            let _ = write!(self.out, "{})", indent);
         } else {
             let cond_w = format_expr_wrapped(cond, arena, indent, indent.len() + kw.len() + 2, 3);
-            let _ = writeln!(self.out, "{}{} ({}) {{", indent, kw, cond_w);
+            let _ = write!(self.out, "{}{} ({})", indent, kw, cond_w);
         }
+    }
+
+    fn write_loop_contracts_and_open_brace(&mut self, stmt_id: StmtId, indent: &str) {
+        let Some(contracts) = self.module.arena.loop_contracts.get(&stmt_id) else {
+            self.out.push_str(" {\n");
+            return;
+        };
+        if contracts.is_empty() {
+            self.out.push_str(" {\n");
+            return;
+        }
+        let clause_indent = format!("{}    ", indent);
+        self.out.push('\n');
+        for (idx, c) in contracts.iter().enumerate() {
+            self.out.push_str(&clause_indent);
+            self.out.push_str(&render_contract(c, &self.module.arena));
+            if idx + 1 < contracts.len() {
+                self.out.push('\n');
+            }
+        }
+        self.out.push_str(" {\n");
     }
 
     fn format_else_if(&mut self, stmt_id: StmtId, indent: &str) {
@@ -1357,6 +1388,17 @@ impl<'a> Formatter<'a> {
 
 fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
     let mut best = arena.stmt_span(stmt_id).end;
+    if let Some(cs) = arena.loop_contracts.get(&stmt_id) {
+        for c in cs {
+            best = best.max(c.span.end);
+            if let Some(e) = c.expr {
+                best = best.max(expr_end_offset(e, arena));
+            }
+            for &e in &c.extra_exprs {
+                best = best.max(expr_end_offset(e, arena));
+            }
+        }
+    }
     match arena.stmt(stmt_id) {
         Stmt::VarDecl { init, .. } => {
             best = consume_stmt_semi(source, best.max(expr_end_offset(*init, arena)));
@@ -1456,7 +1498,7 @@ fn stmt_end_offset(stmt_id: StmtId, arena: &AstArena, source: &str) -> u32 {
             }
             best = consume_closing_brace(source, best);
         }
-        Stmt::Defer { body } | Stmt::Parallel(body) => {
+        Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
             for &s in body {
                 best = best.max(stmt_end_offset(s, arena, source));
             }
@@ -1732,12 +1774,33 @@ fn render_effect(eff: &EffectClause) -> String {
     format!("{}({})", kw, eff.targets.join(", "))
 }
 
-fn render_contract(c: &ContractClause) -> String {
-    format!(
-        "{}({})",
-        c.kind.as_str(),
+fn render_contract(c: &ContractClause, arena: &AstArena) -> String {
+    let body = if let Some(first_id) = c.expr {
+        let mut parts = Vec::with_capacity(1 + c.extra_exprs.len());
+        parts.push(format_expr(first_id, arena));
+        for &extra_id in &c.extra_exprs {
+            parts.push(format_expr(extra_id, arena));
+        }
+        parts.join(", ")
+    } else {
         canonicalize_fragment(&c.expr_text)
-    )
+    };
+    format!("{}({})", c.kind.as_str(), body)
+}
+
+fn render_loop_contracts_inline(stmt_id: StmtId, arena: &AstArena) -> String {
+    let Some(contracts) = arena.loop_contracts.get(&stmt_id) else {
+        return String::new();
+    };
+    if contracts.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for c in contracts {
+        out.push(' ');
+        out.push_str(&render_contract(c, arena));
+    }
+    out
 }
 
 fn format_grouped_u32(val: u32) -> String {
@@ -1760,6 +1823,11 @@ fn format_grouped_u32(val: u32) -> String {
 }
 
 fn format_simple_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
+    let ghost_p = if arena.ghost_stmts.contains(&stmt_id) {
+        "ghost "
+    } else {
+        ""
+    };
     match arena.stmt(stmt_id) {
         Stmt::VarDecl {
             is_using,
@@ -1772,21 +1840,32 @@ fn format_simple_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
             let init_s = format_expr(*init, arena);
             match ty {
                 Some(t) if arena.const_stmts.contains(&stmt_id) => {
-                    format!("const {} {} = {}", t.format_dekker(), vname, init_s)
+                    format!(
+                        "{ghost_p}const {} {} = {}",
+                        t.format_dekker(),
+                        vname,
+                        init_s
+                    )
                 }
-                Some(t) => format!("{}{} {} = {}", using_p, t.format_dekker(), vname, init_s),
-                None => format!("{}var {} = {}", using_p, vname, init_s),
+                Some(t) => format!(
+                    "{ghost_p}{}{} {} = {}",
+                    using_p,
+                    t.format_dekker(),
+                    vname,
+                    init_s
+                ),
+                None => format!("{ghost_p}{}var {} = {}", using_p, vname, init_s),
             }
         }
         Stmt::Assign { target, op, value } => {
             format!(
-                "{} {} {}",
+                "{ghost_p}{} {} {}",
                 format_expr(*target, arena),
                 assign_op_str(*op),
                 format_expr(*value, arena)
             )
         }
-        Stmt::ExprStmt(e) => format_expr(*e, arena),
+        Stmt::ExprStmt(e) => format!("{ghost_p}{}", format_expr(*e, arena)),
         _ => String::new(),
     }
 }
@@ -1802,6 +1881,11 @@ fn format_simple_stmt_wrapped(stmt_id: StmtId, arena: &AstArena, indent: &str) -
     if !force_multiline && indent.len() + single.len() < MAX_WIDTH {
         return single;
     }
+    let ghost_p = if arena.ghost_stmts.contains(&stmt_id) {
+        "ghost "
+    } else {
+        ""
+    };
     match arena.stmt(stmt_id) {
         Stmt::VarDecl {
             is_using,
@@ -1813,20 +1897,27 @@ fn format_simple_stmt_wrapped(stmt_id: StmtId, arena: &AstArena, indent: &str) -
             let vname = arena.text.resolve(*name);
             let lhs = match ty {
                 Some(t) if arena.const_stmts.contains(&stmt_id) => {
-                    format!("const {} {} = ", t.format_dekker(), vname)
+                    format!("{ghost_p}const {} {} = ", t.format_dekker(), vname)
                 }
-                Some(t) => format!("{}{} {} = ", using_p, t.format_dekker(), vname),
-                None => format!("{}var {} = ", using_p, vname),
+                Some(t) => format!("{ghost_p}{}{} {} = ", using_p, t.format_dekker(), vname),
+                None => format!("{ghost_p}{}var {} = ", using_p, vname),
             };
             let rhs = format_expr_wrapped(*init, arena, indent, indent.len() + lhs.len(), 1);
             format!("{}{}", lhs, rhs)
         }
         Stmt::Assign { target, op, value } => {
-            let lhs = format!("{} {} ", format_expr(*target, arena), assign_op_str(*op));
+            let lhs = format!(
+                "{ghost_p}{} {} ",
+                format_expr(*target, arena),
+                assign_op_str(*op)
+            );
             let rhs = format_expr_wrapped(*value, arena, indent, indent.len() + lhs.len(), 1);
             format!("{}{}", lhs, rhs)
         }
-        Stmt::ExprStmt(e) => format_expr_wrapped(*e, arena, indent, indent.len(), 1),
+        Stmt::ExprStmt(e) => format!(
+            "{ghost_p}{}",
+            format_expr_wrapped(*e, arena, indent, indent.len() + ghost_p.len(), 1)
+        ),
         _ => single,
     }
 }
@@ -2094,6 +2185,7 @@ fn format_expr(expr_id: ExprId, arena: &AstArena) -> String {
                 BinaryOp::Shl => "<<",
                 BinaryOp::Shr => ">>",
                 BinaryOp::Coalesce => "??",
+                BinaryOp::Implies => "=>",
             };
             format!(
                 "{} {} {}",
@@ -2265,8 +2357,9 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
             s
         }
         Stmt::While { cond, body } => format!(
-            "while ({}) {}",
+            "while ({}){} {}",
             format_expr(*cond, arena),
+            render_loop_contracts_inline(stmt_id, arena),
             format_lambda_block_stmts(body, arena)
         ),
         Stmt::For {
@@ -2283,10 +2376,11 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
                 .map(|s| format_simple_stmt(s, arena))
                 .unwrap_or_default();
             format!(
-                "for ({}; {}; {}) {}",
+                "for ({}; {}; {}){} {}",
                 init_s,
                 cond_s,
                 step_s,
+                render_loop_contracts_inline(stmt_id, arena),
                 format_lambda_block_stmts(body, arena)
             )
         }
@@ -2296,10 +2390,11 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
             end,
             body,
         } => format!(
-            "for (var {} in {}..{}) {}",
+            "for (var {} in {}..{}){} {}",
             arena.text.resolve(*var),
             format_expr(*start, arena),
             format_expr(*end, arena),
+            render_loop_contracts_inline(stmt_id, arena),
             format_lambda_block_stmts(body, arena)
         ),
         Stmt::Foreach {
@@ -2312,11 +2407,12 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
             let pfx = if *parallel { "parallel " } else { "" };
             let red_s = render_reductions(reductions, arena);
             format!(
-                "{}foreach (var {} in {}){} {}",
+                "{}foreach (var {} in {}){}{} {}",
                 pfx,
                 arena.text.resolve(*var),
                 format_expr(*region_expr, arena),
                 red_s,
+                render_loop_contracts_inline(stmt_id, arena),
                 format_lambda_block_stmts(body, arena)
             )
         }
@@ -2344,6 +2440,7 @@ fn format_lambda_block_stmt(stmt_id: StmtId, arena: &AstArena) -> String {
             format_expr(*region_expr, arena),
             format_lambda_block_stmts(body, arena)
         ),
+        Stmt::GhostBlock(body) => format!("ghost {}", format_lambda_block_stmts(body, arena)),
         _ => format!("{};", format_simple_stmt(stmt_id, arena)),
     }
 }
@@ -3402,6 +3499,110 @@ u64 Run(in Nodes n,in Orders o)
         assert!(first.contains("|> join(o, (a, b) => a.Key == b.NodeKey)"));
         assert!(first.contains("|> sum((a, b) => b.Amount)"));
         let second = format_source(&first).expect("second p29 format failed");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn p31_formats_typed_contracts_loop_contracts_and_ghost_items_idempotently() {
+        let messy = r#"
+namespace P31.Fmt;
+
+columns AuditCols
+{
+    ghost u64 ShadowTotal;
+}
+
+region Accounts[64]
+{
+    include AuditCols;
+    u64 Balance;
+    ghost u64 GhostCount;
+}
+
+interface Meter
+{
+    u64 Measure(u64 x,u64 y)requires(x>0=>y>0)decreases(x);
+}
+
+pub ghost u64 SpecAdd(u64 a,u64 b)requires(a>0=>b>=0)ensures(result==a+b)decreases(a,b)
+{
+    return a+b;
+}
+
+u64 Accumulate(Accounts a,u64 n)requires(n>0=>n<=100)ensures(result>=old(n))decreases(n)
+{
+    ghost u64 seen=0;
+    u64 total=n;
+    u64 i=0;
+    while(i<n)invariant(i<=n)decreases(n-i)
+    {
+        ghost{seen+=1;}
+        i+=1;
+    }
+    for(u64 j=0;j<n;j+=1)invariant(j<=n)decreases(n-j)
+    {
+        ghost seen+=1;
+    }
+    for(var k in 0..n)invariant(k<=n)decreases(n-k)
+    {
+        total+=k;
+    }
+    foreach(var e in a)invariant(total>=0)
+    {
+        total+=e.Balance;
+    }
+    return total;
+}
+"#;
+        let first = format_source(messy).expect("p31 format failed");
+        assert!(first.contains("    ghost u64 ShadowTotal;\n"), "{first}");
+        assert!(first.contains("    ghost u64 GhostCount;\n"), "{first}");
+        assert!(
+            first
+                .contains("    u64 Measure(u64 x, u64 y) requires(x > 0 => y > 0) decreases(x);\n"),
+            "{first}"
+        );
+        assert!(
+            first.contains(
+                "pub ghost u64 SpecAdd(u64 a, u64 b)\n    requires(a > 0 => b >= 0)\n    ensures(result == a + b)\n    decreases(a, b) {\n"
+            ),
+            "{first}"
+        );
+        assert!(
+            first.contains(
+                "u64 Accumulate(Accounts a, u64 n)\n    requires(n > 0 => n <= 100)\n    ensures(result >= old(n))\n    decreases(n) {\n"
+            ),
+            "{first}"
+        );
+        assert!(first.contains("    ghost u64 seen = 0;\n"), "{first}");
+        assert!(
+            first.contains(
+                "    while (i < n)\n        invariant(i <= n)\n        decreases(n - i) {\n"
+            ),
+            "{first}"
+        );
+        assert!(
+            first.contains("        ghost {\n            seen += 1;\n        }\n"),
+            "{first}"
+        );
+        assert!(
+            first.contains(
+                "    for (u64 j = 0; j < n; j += 1)\n        invariant(j <= n)\n        decreases(n - j) {\n"
+            ),
+            "{first}"
+        );
+        assert!(first.contains("        ghost seen += 1;\n"), "{first}");
+        assert!(
+            first.contains(
+                "    for (var k in 0..n)\n        invariant(k <= n)\n        decreases(n - k) {\n"
+            ),
+            "{first}"
+        );
+        assert!(
+            first.contains("    foreach (var e in a)\n        invariant(total >= 0) {\n"),
+            "{first}"
+        );
+        let second = format_source(&first).expect("second p31 format failed");
         assert_eq!(first, second);
     }
 }

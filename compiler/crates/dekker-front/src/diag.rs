@@ -731,6 +731,7 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E323", "migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible clauses"),
     ("DK-E324", "resolve conflicting silicon/storage/isolation attributes (`[HardenedGuard]` vs `Deterministic`, pointer-free `[Persistent]`/`[SharedMem]`/`[SharedCap]`, `[Capability(Fs)]`, or `[Tcm]` on `[Static]`)"),
     ("DK-E325", "use valid `[Diff]` float columns/functions, shape-consistent `einsum(...)` contractions, `[Replicated]` `lattice(...)` columns, and valid multi-region `query |>` stages"),
+    ("DK-E326", "keep `requires`/`ensures`/`invariant` boolean and pure, `decreases` integer-valued, restrict `result`/`old(...)`/`ok` to `ensures`, and obey `ghost` non-interference"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E502", "pass distinct region variables when any parameter is mutable, or mark all aliased parameters `in`"),
     ("DK-E503", "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`"),

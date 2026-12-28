@@ -357,10 +357,14 @@ fn exec_sym_stmts(
     // inner-scope shadowing never leaks out into enclosing scopes or `merge_branch_states`.
     let mut saved_outer: BTreeMap<String, Option<SymVal>> = BTreeMap::new();
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         if matches!(state.returned, Some(SymBool::Const(true))) {
             break;
         }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl { name, init, .. } => {
                 let v = if let Some((cv, _)) = ctx.dir.local_const_values.get(&sid) {
                     match cv {
@@ -740,7 +744,11 @@ fn eval_sym_expr(
                         })
                     }
                 },
-                BinaryOp::MulSat | BinaryOp::Div | BinaryOp::Rem | BinaryOp::Coalesce => None,
+                BinaryOp::MulSat
+                | BinaryOp::Div
+                | BinaryOp::Rem
+                | BinaryOp::Coalesce
+                | BinaryOp::Implies => None,
             }
         }
         Expr::Switch { scrutinee, arms } => {
@@ -1573,7 +1581,7 @@ fn builtin_template_for_kind(kind: &str, domain: LatDomain) -> Option<SymVal> {
 }
 
 fn column_unsigned_hi(col: &DirColumn, dir: &DirModule) -> Option<i128> {
-    if col.physical_index.is_none() || col.derived_expr.is_some() {
+    if col.physical_index.is_none() || col.is_virtual() {
         return None;
     }
     match domain_of_type_ref(&col.ty, col.packed_bits, dir)? {
@@ -1902,7 +1910,7 @@ pub(crate) fn verify_crdt_lattices(
         }
         let mut region_ok = true;
         for col in &region.columns {
-            if col.derived_expr.is_some() || col.is_synthesized_grad_for.is_some() {
+            if col.is_virtual() || col.is_synthesized_grad_for.is_some() {
                 continue;
             }
             let Some(spec) = &col.lattice_spec else {

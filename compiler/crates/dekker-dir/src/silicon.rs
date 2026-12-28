@@ -581,8 +581,11 @@ pub fn apply_region_silicon_attributes(
                 .get(&col.name)
                 .cloned()
                 .unwrap_or_else(|| (Vec::new(), col.ty.span));
+            if col.is_ghost {
+                continue;
+            }
             let cctx = format!("column `{}.{}`", reg.name, col.name);
-            let is_derived = col.derived_expr.is_some();
+            let is_derived = col.is_virtual();
             let unwrapped_ty = unwrap_alias_type_ref(&col.ty, type_aliases);
 
             // M10 / M22 pointer-free fixed-size enforcement
@@ -1090,7 +1093,7 @@ pub fn apply_region_silicon_attributes(
                 let mut next_phys: usize = 0;
                 let mut group_phys_idx: BTreeMap<String, usize> = BTreeMap::new();
                 for (c_idx, col) in reg.columns.iter_mut().enumerate() {
-                    if col.derived_expr.is_some() {
+                    if col.is_virtual() {
                         col.physical_index = None;
                         continue;
                     }
@@ -1777,6 +1780,9 @@ pub fn compute_stream_write_cols(
 
     for dfn in functions.iter_mut() {
         let func = &module.functions[dfn.ast_index];
+        if func.is_ghost {
+            continue;
+        }
         let FnBody::Block(stmts) = &func.body else {
             continue;
         };
@@ -1838,6 +1844,9 @@ fn scan_stmts_for_stream_writes(
 ) {
     let arena = &ctx.module.arena;
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::VarDecl { name, init, .. } => {
                 if let Some(rname) = crate::extract_region_ctor_name(*init, arena) {
@@ -2021,6 +2030,7 @@ fn scan_stmts_for_stream_writes(
             }
             Stmt::Assign { .. }
             | Stmt::ExprStmt(_)
+            | Stmt::GhostBlock(_)
             | Stmt::Return(_)
             | Stmt::Break
             | Stmt::Continue => {}

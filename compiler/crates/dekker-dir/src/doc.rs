@@ -9,7 +9,7 @@
 //! - Flattened SoA `region` / `variant region` column layout tables (`[Tmr]`, `[Align]`, `include` origin)
 //! - Compiler-inferred interprocedural column effects (`reads`, `writes`, `mutates_layout`)
 //! - Zero-`S(R)` static epoch elision eligibility
-//! - `requires` / `ensures` contracts, `[Capability(...)]` badges, Kahn pipeline waves, and `claim`s
+//! - `requires` / `ensures` / `invariant` / `decreases` contracts, `ghost` badges, `[Capability(...)]` badges, Kahn pipeline waves, and `claim`s
 //! - `rustdoc`-style Markdown sections (`# Examples`, `# Errors`, `# Returns`, `# Panics`/`# Traps`, `# Safety`)
 //! - Intra-doc links such as `[Transfer]` and `[Ledger.Transfer]`
 //!
@@ -561,6 +561,8 @@ fn render_module_docs(
                     let expr_s =
                         format_expr_canonical(effective_arena, expr_id).replace('|', "\\|");
                     format!("derived (0-byte virtual) `= {}`", expr_s)
+                } else if col.is_ghost {
+                    "ghost (0-byte verification-only)".to_string()
                 } else if col.is_tmr {
                     format!("TMR (3-bank), align {}", col.align)
                 } else {
@@ -610,13 +612,15 @@ fn render_module_docs(
                     let _ = write!(backing, ", `{}`", format_lattice_spec_doc(lat));
                 }
                 let origin = col.from_schema.as_deref().unwrap_or("direct");
+                let ty_md = if col.is_ghost {
+                    format!("ghost {}", col.ty.format_dekker())
+                } else {
+                    col.ty.format_dekker()
+                };
                 let _ = writeln!(
                     md,
                     "| `{}` | `{}` | {} | `{}` |",
-                    col.name,
-                    col.ty.format_dekker(),
-                    backing,
-                    origin
+                    col.name, ty_md, backing, origin
                 );
             }
             md.push('\n');
@@ -759,6 +763,9 @@ fn render_module_docs(
                         "<span class=\"badge badge-mem\">derived</span> 0-byte virtual <code>= {}</code>",
                         html_escape(&expr_s)
                     )
+                } else if col.is_ghost {
+                    "<span class=\"badge badge-sec\">ghost</span> 0-byte verification-only"
+                        .to_string()
                 } else if col.is_tmr {
                     format!("TMR (3-bank), align {}", col.align)
                 } else {
@@ -829,11 +836,16 @@ fn render_module_docs(
                     );
                 }
                 let origin = col.from_schema.as_deref().unwrap_or("direct");
+                let ty_html = if col.is_ghost {
+                    format!("ghost {}", col.ty.format_dekker())
+                } else {
+                    col.ty.format_dekker()
+                };
                 let _ = write!(
                     html,
                     "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td><code>{}</code></td></tr>",
                     html_escape(&col.name),
-                    html_escape(&col.ty.format_dekker()),
+                    html_escape(&ty_html),
                     backing,
                     html_escape(origin)
                 );
@@ -1050,6 +1062,15 @@ fn render_module_docs(
                         cascade_md,
                         lat_md
                     );
+                } else if c.is_ghost {
+                    let _ = writeln!(
+                        md,
+                        "- `{}`: `ghost {}` *(0-byte verification-only)*{}{}",
+                        c.name,
+                        c.ty.format_dekker(),
+                        cascade_md,
+                        lat_md
+                    );
                 } else {
                     let _ = writeln!(
                         md,
@@ -1108,6 +1129,15 @@ fn render_module_docs(
                         html_escape(&c.ty.format_dekker()),
                         html_escape(&c.name),
                         html_escape(&expr_s),
+                        cascade_html,
+                        lat_html
+                    );
+                } else if c.is_ghost {
+                    let _ = write!(
+                        html,
+                        "<li><span class=\"badge badge-sec\">ghost</span> <code>ghost {} {}</code>; <span class=\"meta\">(0-byte verification-only)</span>{}{}</li>",
+                        html_escape(&c.ty.format_dekker()),
+                        html_escape(&c.name),
                         cascade_html,
                         lat_html
                     );
@@ -1184,11 +1214,15 @@ fn render_module_docs(
                     };
                     let _ = write!(sig, " {}({})", kw, eff.targets.join(", "));
                 }
+                for c in &m.contracts {
+                    let _ = write!(sig, " {}({})", c.kind.as_str(), c.expr_text);
+                }
                 let _ = writeln!(md, "- `{}`", sig);
                 let _ = write!(html, "<li><code>{}</code>;</li>", html_escape(&sig));
             }
+            html.push_str("</ul>");
             md.push('\n');
-            html.push_str("</ul></article>\n");
+            html.push_str("</article>\n");
         }
 
         for proto in &module.protocols {
@@ -1323,15 +1357,17 @@ fn render_module_docs(
                 anchor,
                 html_escape(&f.name)
             );
+            let is_ghost = f.is_ghost || dfn.is_ghost;
             search.push(SearchEntry {
                 name: f.name.clone(),
-                kind: "fn",
+                kind: if is_ghost { "ghost fn" } else { "fn" },
                 namespace: ns.clone(),
                 anchor: anchor.clone(),
                 summary: search_blurb(doc),
             });
 
-            let mut sig = format!("{} {}", f.ret_ty.format_dekker(), f.name);
+            let ghost_prefix = if is_ghost { "ghost " } else { "" };
+            let mut sig = format!("{}{} {}", ghost_prefix, f.ret_ty.format_dekker(), f.name);
             if !f.generic_params.is_empty() {
                 let gp: Vec<String> = f.generic_params.iter().map(|p| p.format_dekker()).collect();
                 let _ = write!(sig, "<{}>", gp.join(", "));
@@ -1392,6 +1428,12 @@ fn render_module_docs(
             if !doc.is_empty() {
                 let _ = writeln!(md, "{}\n", doc);
             }
+            if is_ghost {
+                let _ = writeln!(
+                    md,
+                    "- **Verification:** `ghost` *(zero-runtime-cost specification function)*"
+                );
+            }
             if !dfn.capabilities.is_empty() {
                 let caps: Vec<&str> = dfn.capabilities.iter().map(String::as_str).collect();
                 let _ = writeln!(
@@ -1428,6 +1470,9 @@ fn render_module_docs(
                 "    <div class=\"card-head\"><code class=\"sig\">{}</code>",
                 html_escape(&sig)
             );
+            if is_ghost {
+                html.push_str(" <span class=\"badge badge-sec\">ghost</span>");
+            }
             for cap in &dfn.capabilities {
                 let _ = write!(
                     html,
@@ -1624,8 +1669,18 @@ fn render_module_docs(
                 let _ = writeln!(md, "- `{}`", text);
                 let _ = write!(html, "<li><code>{}</code></li>", html_escape(&text));
             }
+            html.push_str("</ul>");
+            for c in &mig.contracts {
+                let _ = writeln!(md, "- **Contract:** `{}({})`", c.kind.as_str(), c.expr_text);
+                let _ = writeln!(
+                    html,
+                    "    <div class=\"contract\"><code>{}({})</code></div>",
+                    c.kind.as_str(),
+                    html_escape(&c.expr_text)
+                );
+            }
             md.push('\n');
-            html.push_str("</ul></article>\n");
+            html.push_str("</article>\n");
         }
         sidebar.push_str("</ul>");
     }
@@ -3026,5 +3081,108 @@ migrate region VaultV1 -> VaultV2 {
                 "html missing `{html_token}`"
             );
         }
+    }
+
+    #[test]
+    fn p31_docs_surface_ghost_columns_ghost_functions_and_decreases_contracts() {
+        let src = r#"
+namespace P31.Doc;
+
+/// Verification-only columns.
+columns SpecCols {
+    ghost u64 ShadowTotal;
+}
+
+/// Account region with a ghost verification column.
+region Accounts[64] {
+    u64 Balance;
+    ghost u64 GhostAudit;
+}
+
+/// Pure ghost specification helper.
+pub ghost u64 SpecStep(u64 n)
+    requires(n > 0 => n <= 100)
+    ensures(result <= n)
+    decreases(n) {
+    return n;
+}
+
+/// Runtime countdown with termination measure.
+u64 Countdown(u64 n)
+    decreases(n) {
+    return n;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("p31_doc.dk"));
+
+        let bundle = generate_docs(
+            "p31_doc_test",
+            &[DocSourceModule {
+                file_path: "p31_doc.dk".to_string(),
+                source: src,
+                module: &module,
+                dir: &dir,
+            }],
+        );
+
+        assert!(
+            bundle
+                .markdown
+                .contains("- `ShadowTotal`: `ghost u64` *(0-byte verification-only)*"),
+            "{}",
+            bundle.markdown
+        );
+        assert!(
+            bundle.markdown.contains(
+                "| `GhostAudit` | `ghost u64` | ghost (0-byte verification-only) | `direct` |"
+            ),
+            "{}",
+            bundle.markdown
+        );
+        assert!(
+            bundle.markdown.contains("#### `ghost u64 SpecStep(u64 n)`"),
+            "{}",
+            bundle.markdown
+        );
+        assert!(
+            bundle.markdown.contains(
+                "- **Verification:** `ghost` *(zero-runtime-cost specification function)*"
+            ),
+            "{}",
+            bundle.markdown
+        );
+        assert!(
+            bundle
+                .markdown
+                .contains("- **Contract:** `requires(n > 0 => n <= 100)`"),
+            "{}",
+            bundle.markdown
+        );
+        assert!(
+            bundle.markdown.contains("- **Contract:** `decreases(n)`"),
+            "{}",
+            bundle.markdown
+        );
+
+        assert!(bundle
+            .index_html
+            .contains("<span class=\"badge badge-sec\">ghost</span> 0-byte verification-only"));
+        assert!(bundle.index_html.contains(
+            "<span class=\"badge badge-sec\">ghost</span> <code>ghost u64 ShadowTotal</code>"
+        ));
+        assert!(bundle.index_html.contains(
+            "<code class=\"sig\">ghost u64 SpecStep(u64 n)</code> <span class=\"badge badge-sec\">ghost</span>"
+        ));
+        assert!(bundle.index_html.contains("<code>decreases(n)</code>"));
+        assert!(
+            bundle
+                .search_index_json
+                .contains("\"name\":\"SpecStep\",\"kind\":\"ghost fn\""),
+            "{}",
+            bundle.search_index_json
+        );
     }
 }

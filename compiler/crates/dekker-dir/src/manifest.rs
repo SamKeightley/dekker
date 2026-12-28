@@ -10,8 +10,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use dekker_front::ast::{
-    AstArena, Attr, AttrArg, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, LambdaParam,
-    Module, Stmt, StmtId, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
+    AstArena, Attr, AttrArg, ContractClause, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
+    LambdaParam, Module, Stmt, StmtId, SwitchArm, SwitchExprArm, SwitchPattern, SymId,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 use dekker_front::parser::parse_module;
@@ -1079,7 +1079,13 @@ fn merge_modules(
             }
             merged.columns.push(c_cloned);
         }
-        merged.interfaces.extend(m.interfaces.iter().cloned());
+        for iface in &m.interfaces {
+            let mut iface_cloned = iface.clone();
+            for meth in &mut iface_cloned.methods {
+                meth.contracts = remap_contracts(&meth.contracts, &m.arena, &mut merged.arena);
+            }
+            merged.interfaces.push(iface_cloned);
+        }
         merged.protocols.extend(m.protocols.iter().cloned());
         merged.phases.extend(m.phases.iter().cloned());
         for reg in &m.regions {
@@ -1146,6 +1152,7 @@ fn merge_modules(
                     | dekker_front::ast::MigrateClause::Drop { .. } => {}
                 }
             }
+            mig_cloned.contracts = remap_contracts(&mig.contracts, &m.arena, &mut merged.arena);
             merged.migrations.push(mig_cloned);
         }
 
@@ -1161,8 +1168,34 @@ fn remap_sym(sym: SymId, src: &AstArena, dst: &mut AstArena) -> SymId {
     dst.text.intern(src.text.resolve(sym))
 }
 
+fn remap_contract(c: &ContractClause, src: &AstArena, dst: &mut AstArena) -> ContractClause {
+    ContractClause {
+        kind: c.kind,
+        expr: c.expr.map(|e| remap_expr(e, src, dst)),
+        extra_exprs: c
+            .extra_exprs
+            .iter()
+            .map(|&e| remap_expr(e, src, dst))
+            .collect(),
+        expr_text: c.expr_text.clone(),
+        span: c.span,
+    }
+}
+
+fn remap_contracts(
+    contracts: &[ContractClause],
+    src: &AstArena,
+    dst: &mut AstArena,
+) -> Vec<ContractClause> {
+    contracts
+        .iter()
+        .map(|c| remap_contract(c, src, dst))
+        .collect()
+}
+
 fn remap_fn(f: &FnDecl, src: &AstArena, dst: &mut AstArena) -> FnDecl {
     let mut out = f.clone();
+    out.contracts = remap_contracts(&f.contracts, src, dst);
     out.body = match &f.body {
         FnBody::Todo => FnBody::Todo,
         FnBody::Block(stmts) => {
@@ -1176,6 +1209,11 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
     let span = src.stmt_span(stmt_id);
     let is_const = src.const_stmts.contains(&stmt_id);
     let is_comptime_if = src.comptime_if_stmts.contains(&stmt_id);
+    let is_ghost = src.ghost_stmts.contains(&stmt_id);
+    let remapped_loop_contracts = src
+        .loop_contracts
+        .get(&stmt_id)
+        .map(|cs| remap_contracts(cs, src, dst));
     let mapped = match src.stmt(stmt_id) {
         Stmt::VarDecl {
             is_using,
@@ -1283,6 +1321,9 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
             region_expr: remap_expr(*region_expr, src, dst),
             body: body.iter().map(|&s| remap_stmt(s, src, dst)).collect(),
         },
+        Stmt::GhostBlock(body) => {
+            Stmt::GhostBlock(body.iter().map(|&s| remap_stmt(s, src, dst)).collect())
+        }
         Stmt::Return(opt) => Stmt::Return(opt.map(|e| remap_expr(e, src, dst))),
     };
     let remapped_id = dst.alloc_stmt(mapped, span);
@@ -1291,6 +1332,12 @@ fn remap_stmt(stmt_id: StmtId, src: &AstArena, dst: &mut AstArena) -> StmtId {
     }
     if is_comptime_if {
         dst.comptime_if_stmts.insert(remapped_id);
+    }
+    if is_ghost {
+        dst.ghost_stmts.insert(remapped_id);
+    }
+    if let Some(cs) = remapped_loop_contracts {
+        dst.loop_contracts.insert(remapped_id, cs);
     }
     remapped_id
 }
@@ -2904,5 +2951,156 @@ i32 Main() {
         assert!(!dir.policy.no_dynamic_growth);
         assert!(dir.regions[dir.region_index["DynamicItems"]].is_resizable);
         assert!(!dir.regions[dir.region_index["StaticItems"]].is_resizable);
+    }
+
+    #[test]
+    fn remaps_typed_contracts_loop_contracts_and_ghost_stmts_when_merging() {
+        let m1_src = r#"
+namespace MergeP31.Lib;
+
+pub const u64 MaxSteps = 32;
+
+pub interface Runner {
+    u64 Run(u64 n) requires(n <= MaxSteps) decreases(n);
+}
+
+pub ghost u64 SpecId(u64 x)
+    ensures(result == x) {
+    return x;
+}
+"#;
+        let m2_src = r#"
+namespace MergeP31.App;
+
+using MergeP31.Lib;
+
+region Counter[16] {
+    u64 Val;
+    ghost u64 Audit;
+}
+
+pub u64 Walk(u64 n)
+    requires(n <= Lib.MaxSteps)
+    ensures(result == Lib.SpecId(n))
+    decreases(n, 1) {
+    ghost u64 steps = 0;
+    u64 i = 0;
+    while (i < n)
+        invariant(i <= n)
+        decreases(n - i, 1) {
+        ghost {
+            steps += 1;
+        }
+        i += 1;
+    }
+    return i;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let m1 = parse_module(m1_src, &mut diags);
+        let m2 = parse_module(m2_src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("parse.dk"));
+
+        let merged = merge_modules(
+            &[(&m1, false), (&m2, false)],
+            "MergeP31.App",
+            &DekkerManifest::default(),
+            &mut diags,
+        );
+        assert!(!diags.has_errors(), "{}", diags.to_human("merge.dk"));
+
+        let iface_meth = &merged.interfaces[0].methods[0];
+        assert_eq!(iface_meth.contracts.len(), 2);
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(
+                &merged.arena,
+                iface_meth.contracts[0].expr.unwrap()
+            ),
+            "n <= MaxSteps"
+        );
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(
+                &merged.arena,
+                iface_meth.contracts[1].expr.unwrap()
+            ),
+            "n"
+        );
+
+        let spec_fn = merged
+            .functions
+            .iter()
+            .find(|f| f.name == "SpecId")
+            .expect("SpecId");
+        assert!(spec_fn.is_ghost);
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(
+                &merged.arena,
+                spec_fn.contracts[0].expr.unwrap()
+            ),
+            "result == x"
+        );
+
+        let walk_fn = merged
+            .functions
+            .iter()
+            .find(|f| f.name == "Walk")
+            .expect("Walk");
+        assert_eq!(walk_fn.contracts.len(), 3);
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(
+                &merged.arena,
+                walk_fn.contracts[0].expr.unwrap()
+            ),
+            "n <= MaxSteps"
+        );
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(
+                &merged.arena,
+                walk_fn.contracts[1].expr.unwrap()
+            ),
+            "result == SpecId(n)"
+        );
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(
+                &merged.arena,
+                walk_fn.contracts[2].expr.unwrap()
+            ),
+            "n"
+        );
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(
+                &merged.arena,
+                walk_fn.contracts[2].extra_exprs[0]
+            ),
+            "1"
+        );
+
+        let FnBody::Block(stmts) = &walk_fn.body else {
+            panic!("expected Walk body");
+        };
+        assert!(merged.arena.ghost_stmts.contains(&stmts[0]));
+        let while_id = stmts[2];
+        let loop_cs = merged
+            .arena
+            .loop_contracts
+            .get(&while_id)
+            .expect("merged loop contracts");
+        assert_eq!(loop_cs.len(), 2);
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(&merged.arena, loop_cs[0].expr.unwrap()),
+            "i <= n"
+        );
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(&merged.arena, loop_cs[1].expr.unwrap()),
+            "n - i"
+        );
+        assert_eq!(
+            dekker_front::ast::format_expr_canonical(&merged.arena, loop_cs[1].extra_exprs[0]),
+            "1"
+        );
+        let Stmt::While { body, .. } = merged.arena.stmt(while_id) else {
+            panic!("expected While");
+        };
+        assert!(matches!(merged.arena.stmt(body[0]), Stmt::GhostBlock(_)));
     }
 }

@@ -1,0 +1,10 @@
+// EXPECT_ERROR: DK-E326
+namespace Conformance.P31GhostMutatesRuntime;
+
+u64 MutateRuntime(u64 x) {
+    u64 runtimeVal = x;
+    ghost {
+        runtimeVal = 42;
+    }
+    return runtimeVal;
+}

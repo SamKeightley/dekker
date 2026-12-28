@@ -259,6 +259,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E323" => ("A `migrate region` schema evolution declaration is incomplete or invalid.", "`migrate region Old -> New` requires `[Persistent]` source and target regions and must account for every source and target physical column exactly once with type-compatible clauses.", "[Persistent]\nregion Old[64] { u64 Balance; u32 Tier; }\n[Persistent]\nregion New[64] { u64 Balance; }\nmigrate region Old -> New { keep Balance; }", "[Persistent]\nregion Old[64] { u64 Balance; u32 Tier; }\n[Persistent]\nregion New[64] { u64 Balance; }\nmigrate region Old -> New { keep Balance; drop Tier; }"),
         "DK-E324" => ("Silicon, storage, or isolation attributes conflict with module policy or column types.", "`[HardenedGuard]` conflicts with `Deterministic = true`, `[Persistent]`/`[SharedMem]`/`[SharedCap]` require pointer-free columns and permitted capabilities, and `[Tcm]` requires `[Static]`.", "[ModulePolicy(Deterministic = true)]\nnamespace Example;\n[HardenedGuard]\nregion Items[64] { u64 Value; }", "[ModulePolicy(Deterministic = true)]\nnamespace Example;\n[DeterministicAddr]\nregion Items[64] { u64 Value; }"),
         "DK-E325" => ("An AutoDiff `[Diff]`, tensor `[Shape]`/`einsum`, CRDT `[Replicated]`/`lattice`, or multi-region `query |>` contract is invalid.", "`[Diff]` requires physical `f32`/`f64` columns and differentiable kernels, `[Shape]` dimensions must multiply to region capacity, `lattice(...)` columns require `[Replicated]` regions, and multi-region `query |>` stages must target valid regions and predicates.", "region Items[64] { lattice(Max) u64 Score; }", "[Replicated]\nregion Items[64] { lattice(Max) u64 Score; }"),
+        "DK-E326" => ("A typed contract (`requires`/`ensures`/`invariant`/`decreases`) or `ghost` non-interference rule was violated.", "`requires`/`ensures`/`invariant` clauses must be pure `bool` expressions, `decreases(...)` clauses must be integer-valued, `result`/`old(...)`/`ok` are valid only inside `ensures`, and `ghost` declarations cannot influence runtime control flow or mutate runtime state.", "u64 Bad(u64 x) requires(x + 1) { return x; }", "u64 Good(u64 x) requires(x > 0) { return x; }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
         "DK-E502" => ("Aliased region arguments are passed to a call with a mutable parameter.", "Passing the same region variable more than once when any parameter is mutable violates column-disjoint non-aliasing guarantees (Law 2); pass distinct region variables or mark all aliased parameters `in`.", "region Items[64] { u64 Value; }\nvoid Transfer(Items src, Items dst) { }\nvoid Bad(Items items) { Transfer(items, items); }", "region Items[64] { u64 Value; }\nvoid ReadBoth(in Items a, in Items b) { }\nvoid Good(Items items) { ReadBoth(items, items); }"),
         "DK-E503" => ("A region compaction violates quiescence or foreign-key completeness.", "Quiescent compaction moves live slots and rewrites foreign-key columns, so no handles or cursors may survive `Compact()` and every dependent region holding `Id<R>` columns must be passed uniquely by `ref`.", "region Items[64] { u64 Value; }\nu64 Bad(Items items) { var h = items.Spawn(); items.Compact(); return items.Get(h)?.Value ?? 0; }", "region Items[64] { u64 Value; }\nu64 Good(Items items) { var h = items.Spawn(); with (var e = items.Get(h)) { e.Value = 7; } u64 v = items.Get(h)?.Value ?? 0; items.Compact(); return v; }"),
@@ -679,17 +680,35 @@ fn render_inspection(
                 .unwrap();
             }
             for col in &region.columns {
-                let size = known_element_size(&col.ty, module);
-                let banks = if col.is_tmr { 3u32 } else { 1u32 };
-                let raw_bank = capacity
-                    .zip(size)
-                    .and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem)));
-                payload_total = payload_total.and_then(|total| {
-                    raw_bank
-                        .and_then(|n| n.checked_mul(u64::from(banks)))
-                        .and_then(|n| total.checked_add(n))
-                });
-                let raw_total = raw_bank.and_then(|n| n.checked_mul(u64::from(banks)));
+                let is_virtual = col.physical_index.is_none() || col.is_virtual();
+                let size = if is_virtual {
+                    Some(0u32)
+                } else {
+                    known_element_size(&col.ty, module)
+                };
+                let banks = if is_virtual {
+                    0u32
+                } else if col.is_tmr {
+                    3u32
+                } else {
+                    1u32
+                };
+                let raw_bank = if is_virtual {
+                    Some(0u64)
+                } else {
+                    capacity
+                        .zip(size)
+                        .and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem)))
+                };
+                let raw_total = if is_virtual {
+                    Some(0u64)
+                } else {
+                    raw_bank.and_then(|n| n.checked_mul(u64::from(banks)))
+                };
+                if !is_virtual {
+                    payload_total = payload_total
+                        .and_then(|total| raw_total.and_then(|n| total.checked_add(n)));
+                }
                 writeln!(out,
                     "    {}: type={}, declared_align={} B, element_size={} B, banks={}, raw_payload_per_bank={} B, raw_payload_total={} B; each bank allocation is rounded to unknown target granularity",
                     col.name,
@@ -706,6 +725,12 @@ fn render_inspection(
                         .unwrap_or_else(|| "unknown".to_string())
                 ).unwrap();
                 let mut col_attrs = Vec::new();
+                if col.is_ghost {
+                    col_attrs.push("ghost".to_string());
+                }
+                if col.derived_expr.is_some() {
+                    col_attrs.push("derived".to_string());
+                }
                 if col.is_cold {
                     col_attrs.push("cold".to_string());
                 }
@@ -914,6 +939,9 @@ fn inspect_json(
             let capacity = effective_layout_capacity(region.capacity);
             let raw_payload = capacity.and_then(|capacity| {
                 region.columns.iter().try_fold(0u64, |sum, col| {
+                    if col.physical_index.is_none() || col.is_virtual() {
+                        return Some(sum);
+                    }
                     let banks = if col.is_tmr { 3u64 } else { 1 };
                     let bytes = u64::from(capacity)
                         .checked_mul(u64::from(known_element_size(&col.ty, module)?))?;
@@ -988,7 +1016,31 @@ fn inspect_json(
                 if col_index > 0 {
                     out.push(',');
                 }
-                let size = known_element_size(&col.ty, module);
+                let is_virtual = col.physical_index.is_none() || col.is_virtual();
+                let size = if is_virtual {
+                    Some(0u32)
+                } else {
+                    known_element_size(&col.ty, module)
+                };
+                let banks: u64 = if is_virtual {
+                    0
+                } else if col.is_tmr {
+                    3
+                } else {
+                    1
+                };
+                let raw_per_bank = if is_virtual {
+                    Some(0u64)
+                } else {
+                    capacity
+                        .zip(size)
+                        .and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem)))
+                };
+                let raw_total = if is_virtual {
+                    Some(0u64)
+                } else {
+                    raw_per_bank.and_then(|n| n.checked_mul(banks))
+                };
                 let compress_json = col
                     .compress_mode
                     .map(|m| format!("\"{}\"", compress_mode_str(m)))
@@ -1008,14 +1060,14 @@ fn inspect_json(
                     .unwrap_or_else(|| "null".to_string());
                 writeln!(
                     out,
-                    "      {{\"name\":\"{}\",\"type\":\"{}\",\"declared_alignment_bytes\":{},\"abi_alignment_bytes\":null,\"element_size_bytes\":{},\"banks\":{},\"raw_payload_per_bank_bytes\":{},\"raw_payload_total_bytes\":{},\"cold\":{},\"bitpacked\":{},\"packed_bits\":{},\"compress_mode\":{},\"fuse_group\":{},\"aosoa_tile\":{},\"scratch\":{},\"pin_l2\":{},\"tcm\":{},\"mpk_protected\":{}}}",
+                    "      {{\"name\":\"{}\",\"type\":\"{}\",\"declared_alignment_bytes\":{},\"abi_alignment_bytes\":null,\"element_size_bytes\":{},\"banks\":{},\"raw_payload_per_bank_bytes\":{},\"raw_payload_total_bytes\":{},\"cold\":{},\"bitpacked\":{},\"packed_bits\":{},\"compress_mode\":{},\"fuse_group\":{},\"aosoa_tile\":{},\"scratch\":{},\"pin_l2\":{},\"tcm\":{},\"mpk_protected\":{},\"ghost\":{}}}",
                     json_escape(&col.name),
                     json_escape(&col.ty.format_dekker()),
                     col.align,
                     size.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
-                    if col.is_tmr { 3 } else { 1 },
-                    capacity.zip(size).and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem))).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
-                    capacity.zip(size).and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem))).and_then(|n| n.checked_mul(if col.is_tmr { 3 } else { 1 })).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
+                    banks,
+                    raw_per_bank.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
+                    raw_total.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
                     col.is_cold,
                     col.is_bitpacked,
                     col.packed_bits.map(|w| w.to_string()).unwrap_or_else(|| "null".to_string()),
@@ -1025,7 +1077,8 @@ fn inspect_json(
                     col.is_scratch,
                     col.is_pin_l2,
                     col.is_tcm,
-                    col.is_mpk_protected
+                    col.is_mpk_protected,
+                    col.is_ghost
                 )
                 .unwrap();
             }
@@ -1458,6 +1511,14 @@ fn plan_safe_renames(source: &str, diags: &DiagnosticBag, filename: &str) -> Saf
         for param in &function.params {
             bindings.push(param.name.clone());
         }
+        for contract in &function.contracts {
+            if let Some(expr) = contract.expr {
+                collect_expr_names_and_refs(expr, &module, &mut bindings, &mut refs);
+            }
+            for &extra in &contract.extra_exprs {
+                collect_expr_names_and_refs(extra, &module, &mut bindings, &mut refs);
+            }
+        }
         if let FnBody::Block(stmts) = &function.body {
             collect_function_names_and_refs(stmts, &module, &mut bindings, &mut refs);
         }
@@ -1612,6 +1673,7 @@ fn collect_local_declarations(
             | Stmt::ForRange { body, .. }
             | Stmt::Defer { body }
             | Stmt::Parallel(body)
+            | Stmt::GhostBlock(body)
             | Stmt::Foreach { body, .. }
             | Stmt::Snapshot { body, .. } => {
                 collect_local_declarations(body, module, source, tokens, out);
@@ -1667,6 +1729,16 @@ fn collect_function_names_and_refs(
     refs: &mut Vec<(String, Span)>,
 ) {
     for &sid in stmts {
+        if let Some(contracts) = module.arena.loop_contracts.get(&sid) {
+            for c in contracts {
+                if let Some(expr) = c.expr {
+                    collect_expr_names_and_refs(expr, module, bindings, refs);
+                }
+                for &extra in &c.extra_exprs {
+                    collect_expr_names_and_refs(extra, module, bindings, refs);
+                }
+            }
+        }
         match module.arena.stmt(sid) {
             Stmt::VarDecl { name, init, .. } => {
                 bindings.push(module.arena.text.resolve(*name).to_string());
@@ -1747,7 +1819,7 @@ fn collect_function_names_and_refs(
                 collect_expr_names_and_refs(*end, module, bindings, refs);
                 collect_function_names_and_refs(body, module, bindings, refs);
             }
-            Stmt::Defer { body } | Stmt::Parallel(body) => {
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
                 collect_function_names_and_refs(body, module, bindings, refs);
             }
             Stmt::Foreach {
@@ -3329,6 +3401,23 @@ mod agent_spec_tests {
         }
 
         #[test]
+        fn safely_renames_parameter_used_in_function_contracts() {
+            let source = "namespace Demo;\nu64 Check(u64 BadParam) requires(BadParam > 0) ensures(result == BadParam) { return BadParam; }\n";
+            let diags = naming_diagnostics(source);
+            let (fixed, renames, skipped) = plan_safe_renames(source, &diags, "contract_rename.dk");
+            assert!(skipped.is_empty(), "{skipped:?}");
+            assert_eq!(
+                renames,
+                vec![("BadParam".to_string(), "badParam".to_string())]
+            );
+            assert!(
+                fixed.contains("u64 Check(u64 badParam) requires(badParam > 0) ensures(result == badParam) { return badParam; }"),
+                "unexpected renamed source:\n{fixed}"
+            );
+            assert!(!introduces_errors(&diags, &analyze_source(&fixed)));
+        }
+
+        #[test]
         fn refuses_rename_when_suggestion_collides_or_binding_is_shadowed() {
             let collision = "namespace Demo;\nvoid Run(u32 BadParam, u32 badParam) { u32 result = BadParam; }\n";
             let collision_diags = naming_diagnostics(collision);
@@ -3665,6 +3754,57 @@ pipeline RunWork(Work w) {
             assert!(!json.contains("\"pipelines\":"));
         }
 
+        #[test]
+        fn inspect_layout_reports_zero_payload_and_ghost_flag_for_ghost_columns() {
+            let source = r#"
+namespace Inspect.P31GhostLayout;
+
+region Accounts[64] {
+    u64 Balance;
+    ghost u64 AuditShadow;
+}
+"#;
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(source, &mut diags);
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors(), "{}", diags.to_human("p31_ghost.dk"));
+
+            let human = render_inspection("p31_ghost.dk", &module, &dir, true, false);
+            assert!(
+                human.contains("AuditShadow: type=u64, declared_align=64 B, element_size=0 B, banks=0, raw_payload_per_bank=0 B/bank B, raw_payload_total=0 B"),
+                "expected 0-byte virtual payload for ghost column:\n{human}"
+            );
+            assert!(
+                human.contains("layout_attrs: [ghost]"),
+                "expected ghost layout attr in human output:\n{human}"
+            );
+            assert!(
+                human.contains("total_raw_column_payload: 512 B"),
+                "ghost column must not contribute to region raw payload (64 * 8 = 512 B):\n{human}"
+            );
+
+            let json = inspect_json("p31_ghost.dk", &module, &dir, &diags, true, false);
+            assert!(
+                json.contains("\"raw_column_payload_bytes\":512"),
+                "region JSON payload must exclude ghost column:\n{json}"
+            );
+            assert!(
+                json.contains("\"name\":\"Balance\"")
+                    && json.contains("\"raw_payload_total_bytes\":512")
+                    && json.contains("\"ghost\":false"),
+                "physical column must report ghost=false:\n{json}"
+            );
+            assert!(
+                json.contains("\"name\":\"AuditShadow\"")
+                    && json.contains("\"element_size_bytes\":0")
+                    && json.contains("\"banks\":0")
+                    && json.contains("\"raw_payload_per_bank_bytes\":0")
+                    && json.contains("\"raw_payload_total_bytes\":0")
+                    && json.contains("\"ghost\":true"),
+                "ghost column must report ghost=true and 0 payload bytes:\n{json}"
+            );
+        }
+
         #[cfg(unix)]
         #[test]
         fn atomic_replacement_refuses_symbolic_links() {
@@ -3714,12 +3854,12 @@ pipeline RunWork(Work w) {
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
                 "DK-E311", "DK-E312", "DK-E313", "DK-E314", "DK-E315", "DK-E316", "DK-E317",
                 "DK-E318", "DK-E319", "DK-E320", "DK-E321", "DK-E322", "DK-E323", "DK-E324",
-                "DK-E325", "DK-E501", "DK-E502", "DK-E503", "DK-E504", "DK-E701", "DK-E702",
-                "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707", "DK-E709", "DK-E710",
-                "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911", "DK-P001",
-                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
-                "DK-T008", "DK-T009", "DK-T010", "DK-T011", "DK-W801", "DK-W802", "DK-W803",
-                "DK-W804",
+                "DK-E325", "DK-E326", "DK-E501", "DK-E502", "DK-E503", "DK-E504", "DK-E701",
+                "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707", "DK-E709",
+                "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911",
+                "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006",
+                "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011", "DK-W801", "DK-W802",
+                "DK-W803", "DK-W804",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3744,10 +3884,10 @@ pipeline RunWork(Work w) {
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
                 "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E311", "DK-E312",
                 "DK-E315", "DK-E316", "DK-E317", "DK-E318", "DK-E319", "DK-E320", "DK-E321",
-                "DK-E322", "DK-E323", "DK-E324", "DK-E325", "DK-E501", "DK-E502", "DK-E503",
-                "DK-E504", "DK-E701", "DK-E706", "DK-E707", "DK-E910", "DK-E911", "DK-T001",
-                "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008",
-                "DK-T009", "DK-T010", "DK-T011",
+                "DK-E322", "DK-E323", "DK-E324", "DK-E325", "DK-E326", "DK-E501", "DK-E502",
+                "DK-E503", "DK-E504", "DK-E701", "DK-E706", "DK-E707", "DK-E910", "DK-E911",
+                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
+                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {

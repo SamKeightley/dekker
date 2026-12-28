@@ -377,7 +377,7 @@ pub(crate) fn emit_sum_col_helpers(
     }
     let linear = is_linear_region(plane, module, library_mode);
     for col in &plane.columns {
-        if !sum_col_names.contains(&col.name) {
+        if col.is_ghost || !sum_col_names.contains(&col.name) {
             continue;
         }
         let cty = c_type_of(&col.ty, module);
@@ -1473,7 +1473,11 @@ pub(crate) fn try_emit_p26_region_call(
             let arg_u = unwrap_grouped_expr_arena(args[0], arena);
             if let Expr::Ident(col_sym) = arena.expr(arg_u) {
                 let col_name = arena.text.resolve(*col_sym);
-                if plane.columns.iter().any(|c| c.name == col_name) {
+                if plane
+                    .columns
+                    .iter()
+                    .any(|c| c.name == col_name && !c.is_ghost)
+                {
                     if ctx.stack_array_access(base_name).is_some() {
                         return Some(format!(
                             "dk_stack_{}_sum_{}({})",

@@ -143,6 +143,9 @@ fn collect_active_stmts(
     out: &mut Vec<StmtId>,
 ) {
     for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) || matches!(arena.stmt(sid), Stmt::GhostBlock(_)) {
+            continue;
+        }
         match arena.stmt(sid) {
             Stmt::If {
                 then_body,
@@ -326,7 +329,11 @@ fn stage_is_simd_pure(
     let mut active = Vec::new();
     collect_active_stmts(stage.body, arena, dir, &mut active);
     for sid in active {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::VarDecl {
                 is_using: false,
                 ty,
@@ -1055,6 +1062,9 @@ fn emit_query_expr_c(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         Expr::Binary { op, lhs, rhs } => {
             let l = emit_query_expr_c(*lhs, ctx);
             let r = emit_query_expr_c(*rhs, ctx);
+            if matches!(op, BinaryOp::Implies) {
+                return format!("((!({})) || ({}))", l, r);
+            }
             let sym = match op {
                 BinaryOp::Eq => "==",
                 BinaryOp::Ne => "!=",

@@ -13,8 +13,9 @@ use crate::refinement::{
     resolve_type_aliases, unwrap_alias_type_ref, validate_all_refinements, ResolvedTypeAlias,
 };
 use dekker_front::ast::{
-    AssignOp, BinaryOp, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, LambdaParam, Module,
-    ParamMode, PatternKind, Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
+    AssignOp, BinaryOp, ContractClause, ContractKind, EffectKind, Expr, ExprId, FnBody, FnDecl,
+    InterpPart, LambdaBody, LambdaParam, Module, ParamMode, PatternKind, Stmt, StmtId,
+    SwitchPattern, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
 
@@ -411,11 +412,22 @@ fn mismatch_code(expected: &Ty, found: &Ty) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContractMode {
+    None,
+    Requires,
+    Ensures,
+    Invariant,
+    Decreases,
+}
+
 #[derive(Clone)]
 pub(crate) struct FnSig {
     pub(crate) params: Vec<(String, Ty, ParamMode)>,
     pub(crate) ret: Ty,
     pub(crate) type_params: Vec<String>,
+    pub(crate) is_ghost: bool,
+    pub(crate) has_caps: bool,
 }
 
 pub(crate) struct Checker<'a> {
@@ -431,6 +443,7 @@ pub(crate) struct Checker<'a> {
     pub(crate) pipelines: BTreeMap<String, FnSig>,
     pub(crate) schemas: BTreeMap<String, BTreeMap<String, Ty>>,
     pub(crate) schema_derived_columns: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) schema_ghost_columns: BTreeMap<String, BTreeSet<String>>,
     pub(crate) interfaces: BTreeMap<String, Vec<(String, FnSig)>>,
     pub(crate) protocols: BTreeMap<String, crate::protocol::ProtocolInfo>,
     pub(crate) const_types: BTreeMap<String, Ty>,
@@ -448,6 +461,8 @@ pub(crate) struct Checker<'a> {
     impl_compacts: BTreeMap<(String, String), BTreeSet<String>>,
     fn_phase_effects: BTreeMap<String, BTreeMap<usize, PhaseTransition>>,
     impl_phase_effects: BTreeMap<(String, String), ImplPhaseEffect>,
+    fn_is_impure: BTreeSet<String>,
+    impl_is_impure: BTreeSet<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -530,6 +545,7 @@ pub(crate) struct RegionInfo {
     pub(crate) column_type_refs: Vec<(String, TypeRef)>,
     pub(crate) physical_columns: Vec<(String, Ty)>,
     pub(crate) derived_columns: BTreeSet<String>,
+    pub(crate) ghost_columns: BTreeSet<String>,
     pub(crate) cascade_parents: BTreeSet<String>,
     pub(crate) tmr_columns: BTreeSet<String>,
     pub(crate) cold_columns: BTreeSet<String>,
@@ -609,6 +625,7 @@ pub(crate) struct Local {
     pub(crate) mutable_region: bool,
     pub(crate) is_constant: bool,
     pub(crate) const_value: Option<ConstValue>,
+    pub(crate) is_ghost: bool,
 }
 
 type FrameScopeMap = BTreeMap<String, BTreeSet<String>>;
@@ -704,9 +721,14 @@ pub(crate) struct FnCtx<'a> {
     suppress_stale_ident: Option<ExprId>,
     pub(crate) loop_depth: u32,
     defer_base_loop_depth: Option<u32>,
+    ghost_base_loop_depth: Option<u32>,
     allow_interp_expr: Option<ExprId>,
     pub(crate) in_parallel: bool,
     pub(crate) in_transition: bool,
+    pub(crate) contract_mode: ContractMode,
+    pub(crate) in_old: bool,
+    pub(crate) in_ghost: bool,
+    pub(crate) in_ghost_fn: bool,
     pub(crate) schema_bounds: BTreeMap<String, String>,
     _marker: std::marker::PhantomData<&'a ()>,
 }
@@ -747,9 +769,14 @@ impl<'a> FnCtx<'a> {
             suppress_stale_ident: None,
             loop_depth: 0,
             defer_base_loop_depth: None,
+            ghost_base_loop_depth: None,
             allow_interp_expr: None,
             in_parallel: false,
             in_transition,
+            contract_mode: ContractMode::None,
+            in_old: false,
+            in_ghost: false,
+            in_ghost_fn: false,
             schema_bounds,
             _marker: std::marker::PhantomData,
         }
@@ -1558,6 +1585,7 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         pipelines: BTreeMap::new(),
         schemas: BTreeMap::new(),
         schema_derived_columns: BTreeMap::new(),
+        schema_ghost_columns: BTreeMap::new(),
         interfaces: BTreeMap::new(),
         protocols: BTreeMap::new(),
         const_types: BTreeMap::new(),
@@ -1575,12 +1603,15 @@ pub fn typecheck_module(module: &Module, diags: &mut DiagnosticBag) -> ComptimeI
         impl_compacts: BTreeMap::new(),
         fn_phase_effects: BTreeMap::new(),
         impl_phase_effects: BTreeMap::new(),
+        fn_is_impure: BTreeSet::new(),
+        impl_is_impure: BTreeSet::new(),
     };
     cx.collect_decls();
     cx.check_type_aliases();
     cx.check_module_constants();
     cx.check_resizable_regions();
     cx.check_relational_regions();
+    cx.check_interfaces();
     cx.check_implements();
     cx.check_functions();
     cx.check_pipelines();
@@ -2159,6 +2190,9 @@ impl<'a> Checker<'a> {
         active: &mut BTreeSet<String>,
         stale: &mut BTreeSet<String>,
     ) {
+        if self.module.arena.ghost_stmts.contains(&sid) {
+            return;
+        }
         match self.module.arena.stmt(sid) {
             Stmt::VarDecl { name, init, .. } => {
                 self.collect_expr_captured_frame_regions(ctx, *init, shadowed, active, stale);
@@ -2312,7 +2346,7 @@ impl<'a> Checker<'a> {
                 );
                 self.collect_stmts_captured_frame_regions(ctx, body, shadowed, active, stale);
             }
-            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
 
@@ -2639,6 +2673,9 @@ impl<'a> Checker<'a> {
         active: &mut BTreeSet<String>,
         stale: &mut BTreeSet<String>,
     ) {
+        if self.module.arena.ghost_stmts.contains(&sid) {
+            return;
+        }
         match self.module.arena.stmt(sid) {
             Stmt::VarDecl { name, init, .. } => {
                 self.collect_expr_captured_compact_regions(ctx, *init, shadowed, active, stale);
@@ -2822,7 +2859,7 @@ impl<'a> Checker<'a> {
                 );
                 self.collect_stmts_captured_compact_regions(ctx, body, shadowed, active, stale);
             }
-            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
 
@@ -3197,6 +3234,11 @@ impl<'a> Checker<'a> {
                     .or_insert_with(|| self.resolve_type(&col.ty));
             }
             let cyclic = self.check_derived_cycles(&schema.name, &derived_map, &all_col_names);
+            let ghost_cols = self
+                .schema_ghost_columns
+                .get(&schema.name)
+                .cloned()
+                .unwrap_or_default();
             for col in &schema.columns {
                 if let Some(expr_id) = col.derived_expr {
                     if !cyclic.contains(&col.name) {
@@ -3207,6 +3249,7 @@ impl<'a> Checker<'a> {
                                 col_ty,
                                 expr_id,
                                 &all_cols,
+                                &ghost_cols,
                             );
                         }
                     }
@@ -3517,7 +3560,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     "DK-E303",
                     format!(
-                        "region `{}` must declare at least one physical (non-derived) column",
+                        "region `{}` must declare at least one physical (non-derived, non-ghost) column",
                         region.name
                     ),
                     region.span,
@@ -3530,6 +3573,11 @@ impl<'a> Checker<'a> {
                     .get(&region.name)
                     .map(|info| info.columns.clone())
                     .unwrap_or_default();
+                let ghost_cols = self
+                    .regions
+                    .get(&region.name)
+                    .map(|info| info.ghost_columns.clone())
+                    .unwrap_or_default();
                 let all_col_names: BTreeSet<String> = all_cols.keys().cloned().collect();
                 let cyclic = self.check_derived_cycles(&region.name, &all_derived, &all_col_names);
                 for (cname, expr_id) in own_derived {
@@ -3541,6 +3589,7 @@ impl<'a> Checker<'a> {
                                 col_ty,
                                 expr_id,
                                 &all_cols,
+                                &ghost_cols,
                             );
                         }
                     }
@@ -3745,6 +3794,7 @@ impl<'a> Checker<'a> {
         col_ty: &Ty,
         expr_id: ExprId,
         all_cols: &BTreeMap<String, Ty>,
+        ghost_cols: &BTreeSet<String>,
     ) {
         let mut ctx = FnCtx::new(col_ty.clone(), false, BTreeMap::new());
         ctx.in_derived_expr = true;
@@ -3760,6 +3810,7 @@ impl<'a> Checker<'a> {
                     mutable_region: false,
                     is_constant: true,
                     const_value: None,
+                    is_ghost: ghost_cols.contains(name),
                 },
             );
         }
@@ -3876,7 +3927,12 @@ impl<'a> Checker<'a> {
         for schema in &self.module.columns {
             let mut cols = BTreeMap::new();
             let mut derived_set = BTreeSet::new();
+            let mut ghost_set = BTreeSet::new();
             for c in &schema.columns {
+                if c.is_ghost {
+                    self.validate_ghost_column_decl(&schema.name, c);
+                    ghost_set.insert(c.name.clone());
+                }
                 let cty = self.resolve_type(&c.ty);
                 if contains_fn_ty(&cty) {
                     self.err(
@@ -3927,6 +3983,10 @@ impl<'a> Checker<'a> {
                 self.schema_derived_columns
                     .insert(schema.name.clone(), derived_set);
             }
+            if !ghost_set.is_empty() {
+                self.schema_ghost_columns
+                    .insert(schema.name.clone(), ghost_set);
+            }
         }
 
         for region in &self.module.regions {
@@ -3941,6 +4001,7 @@ impl<'a> Checker<'a> {
             let mut column_type_refs = Vec::new();
             let mut physical_columns = Vec::new();
             let mut derived_columns = BTreeSet::new();
+            let mut ghost_columns = BTreeSet::new();
             let mut tmr_columns = BTreeSet::new();
             let mut cold_columns = BTreeSet::new();
             let mut non_span_columns = BTreeSet::new();
@@ -3959,7 +4020,7 @@ impl<'a> Checker<'a> {
             }
             let mut record_col_silicon_flags =
                 |col: &dekker_front::ast::ColumnDecl, col_ty: &Ty| {
-                    if col.derived_expr.is_some() {
+                    if col.derived_expr.is_some() || col.is_ghost {
                         return;
                     }
                     if col.attrs.iter().any(|a| a.name == "Cold") {
@@ -3984,7 +4045,11 @@ impl<'a> Checker<'a> {
             for member in &region.members {
                 match member {
                     dekker_front::ast::RegionMember::Column(col) => {
+                        if col.is_ghost {
+                            self.validate_ghost_column_decl(&region.name, col);
+                        }
                         if col.derived_expr.is_none()
+                            && !col.is_ghost
                             && (region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr"))
                         {
                             tmr_columns.insert(col.name.clone());
@@ -4037,6 +4102,7 @@ impl<'a> Checker<'a> {
                         {
                             for col in &schema_decl.columns {
                                 if col.derived_expr.is_none()
+                                    && !col.is_ghost
                                     && (region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr"))
                                 {
                                     tmr_columns.insert(col.name.clone());
@@ -4053,6 +4119,7 @@ impl<'a> Checker<'a> {
                     &mut column_type_refs,
                     &mut physical_columns,
                     &mut derived_columns,
+                    &mut ghost_columns,
                     region.span,
                 );
             }
@@ -4060,7 +4127,11 @@ impl<'a> Checker<'a> {
                 for member in &case.members {
                     match member {
                         dekker_front::ast::RegionMember::Column(col) => {
+                            if col.is_ghost {
+                                self.validate_ghost_column_decl(&region.name, col);
+                            }
                             if col.derived_expr.is_none()
+                                && !col.is_ghost
                                 && (region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr"))
                             {
                                 tmr_columns.insert(col.name.clone());
@@ -4113,6 +4184,7 @@ impl<'a> Checker<'a> {
                             {
                                 for col in &schema_decl.columns {
                                     if col.derived_expr.is_none()
+                                        && !col.is_ghost
                                         && (region_is_tmr
                                             || col.attrs.iter().any(|a| a.name == "Tmr"))
                                     {
@@ -4128,6 +4200,7 @@ impl<'a> Checker<'a> {
                         &mut column_type_refs,
                         &mut physical_columns,
                         &mut derived_columns,
+                        &mut ghost_columns,
                         case.span,
                     );
                 }
@@ -4267,6 +4340,7 @@ impl<'a> Checker<'a> {
                     column_type_refs,
                     physical_columns,
                     derived_columns,
+                    ghost_columns,
                     cascade_parents: BTreeSet::new(),
                     tmr_columns,
                     cold_columns,
@@ -4304,6 +4378,8 @@ impl<'a> Checker<'a> {
                             .collect(),
                         ret: self.resolve_type(&m.ret_ty),
                         type_params: Vec::new(),
+                        is_ghost: false,
+                        has_caps: !crate::extract_capabilities(&m.attrs).is_empty(),
                     },
                 ));
             }
@@ -4352,6 +4428,8 @@ impl<'a> Checker<'a> {
                     params,
                     ret: Ty::Void,
                     type_params: Vec::new(),
+                    is_ghost: false,
+                    has_caps: !crate::extract_capabilities(&pipe.attrs).is_empty(),
                 },
             );
         }
@@ -4360,6 +4438,454 @@ impl<'a> Checker<'a> {
         self.compute_fn_effects(ScanEffectKind::Flip);
         self.compute_fn_effects(ScanEffectKind::Compact);
         self.compute_phase_summaries();
+        self.compute_fn_impurities();
+    }
+
+    fn validate_ghost_column_decl(&mut self, owner: &str, col: &dekker_front::ast::ColumnDecl) {
+        if col.derived_expr.is_some() {
+            self.err(
+                "DK-E326",
+                format!(
+                    "`ghost` column `{owner}.{}` cannot also be a `derived` column",
+                    col.name
+                ),
+                col.span,
+            );
+        }
+        if col.lattice_spec.is_some() {
+            self.err(
+                "DK-E326",
+                format!(
+                    "`ghost` column `{owner}.{}` cannot declare `lattice(...)`",
+                    col.name
+                ),
+                col.span,
+            );
+        }
+        for attr in &col.attrs {
+            if matches!(
+                attr.name.as_str(),
+                "Tmr"
+                    | "Cold"
+                    | "BitPacked"
+                    | "PackedBits"
+                    | "Compressed"
+                    | "FuseBits"
+                    | "AoSoA"
+                    | "Scratch"
+                    | "PinL2"
+                    | "Tcm"
+                    | "Mpk"
+                    | "Mte"
+                    | "Diff"
+                    | "CascadeFrom"
+            ) {
+                self.err(
+                    "DK-E326",
+                    format!(
+                        "`ghost` column `{owner}.{}` cannot carry physical layout/hardware attribute `[{}]`",
+                        col.name, attr.name
+                    ),
+                    attr.span,
+                );
+            }
+        }
+    }
+
+    fn compute_fn_impurities(&mut self) {
+        let mut fn_edges: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+        let mut impl_edges: BTreeMap<(String, String), (BTreeSet<String>, BTreeSet<String>)> =
+            BTreeMap::new();
+
+        for func in &self.module.functions {
+            if func.is_ghost {
+                continue;
+            }
+            let mut impure = !crate::extract_capabilities(&func.attrs).is_empty()
+                || func
+                    .attrs
+                    .iter()
+                    .any(|a| matches!(a.name.as_str(), "Extern" | "Transition"))
+                || func
+                    .effects
+                    .iter()
+                    .any(|e| matches!(e.kind, EffectKind::Writes | EffectKind::MutatesLayout));
+            if matches!(func.body, FnBody::Todo)
+                && func.params.iter().any(|p| {
+                    matches!(p.mode, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                        || (!matches!(p.mode, ParamMode::In)
+                            && self.regions.contains_key(&p.ty.name))
+                })
+            {
+                impure = true;
+            }
+            let mut callees = BTreeSet::new();
+            let mut called_methods = BTreeSet::new();
+            if let FnBody::Block(stmts) = &func.body {
+                if self.stmts_have_direct_impurity(stmts, &mut callees, &mut called_methods) {
+                    impure = true;
+                }
+            }
+            if impure {
+                self.fn_is_impure.insert(func.name.clone());
+            }
+            fn_edges.insert(func.name.clone(), (callees, called_methods));
+        }
+
+        for imp in &self.module.implements {
+            for method in &imp.methods {
+                let key = (imp.target_ty.clone(), method.name.clone());
+                if method.is_ghost {
+                    continue;
+                }
+                let mut impure = !crate::extract_capabilities(&method.attrs).is_empty()
+                    || method
+                        .attrs
+                        .iter()
+                        .any(|a| matches!(a.name.as_str(), "Extern" | "Transition"))
+                    || method
+                        .effects
+                        .iter()
+                        .any(|e| matches!(e.kind, EffectKind::Writes | EffectKind::MutatesLayout));
+                if matches!(method.body, FnBody::Todo) && self.regions.contains_key(&imp.target_ty)
+                {
+                    impure = true;
+                }
+                let mut callees = BTreeSet::new();
+                let mut called_methods = BTreeSet::new();
+                if let FnBody::Block(stmts) = &method.body {
+                    if self.stmts_have_direct_impurity(stmts, &mut callees, &mut called_methods) {
+                        impure = true;
+                    }
+                }
+                if impure {
+                    self.impl_is_impure.insert(key.clone());
+                }
+                impl_edges.insert(key, (callees, called_methods));
+            }
+        }
+
+        loop {
+            let mut changed = false;
+            let impure_method_names: BTreeSet<String> =
+                self.impl_is_impure.iter().map(|(_, m)| m.clone()).collect();
+            for (fname, (callees, called_methods)) in &fn_edges {
+                if !self.fn_is_impure.contains(fname)
+                    && (callees
+                        .iter()
+                        .any(|c| self.fn_is_impure.contains(c) || self.pipelines.contains_key(c))
+                        || called_methods
+                            .iter()
+                            .any(|m| impure_method_names.contains(m)))
+                {
+                    self.fn_is_impure.insert(fname.clone());
+                    changed = true;
+                }
+            }
+            for (mkey, (callees, called_methods)) in &impl_edges {
+                if !self.impl_is_impure.contains(mkey)
+                    && (callees
+                        .iter()
+                        .any(|c| self.fn_is_impure.contains(c) || self.pipelines.contains_key(c))
+                        || called_methods
+                            .iter()
+                            .any(|m| impure_method_names.contains(m)))
+                {
+                    self.impl_is_impure.insert(mkey.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn stmts_have_direct_impurity(
+        &self,
+        stmts: &[StmtId],
+        callees: &mut BTreeSet<String>,
+        called_methods: &mut BTreeSet<String>,
+    ) -> bool {
+        let mut impure = false;
+        let arena = &self.module.arena;
+        for &sid in stmts {
+            if arena.ghost_stmts.contains(&sid) {
+                continue;
+            }
+            match arena.stmt(sid) {
+                Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+                Stmt::VarDecl { init, .. } | Stmt::ExprStmt(init) | Stmt::Return(Some(init)) => {
+                    if self.expr_has_direct_impurity(*init, callees, called_methods) {
+                        impure = true;
+                    }
+                }
+                Stmt::Assign { target, value, .. } => {
+                    let mut u = *target;
+                    while let Expr::Grouped(inner) = arena.expr(u) {
+                        u = *inner;
+                    }
+                    if !matches!(arena.expr(u), Expr::Ident(_)) {
+                        // Writing to a column/field/index may mutate region or reference state.
+                        impure = true;
+                    }
+                    if self.expr_has_direct_impurity(*target, callees, called_methods)
+                        || self.expr_has_direct_impurity(*value, callees, called_methods)
+                    {
+                        impure = true;
+                    }
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    if self.expr_has_direct_impurity(*cond, callees, called_methods)
+                        || self.stmts_have_direct_impurity(then_body, callees, called_methods)
+                        || self.stmts_have_direct_impurity(else_body, callees, called_methods)
+                    {
+                        impure = true;
+                    }
+                }
+                Stmt::With {
+                    init,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    if self.expr_has_direct_impurity(*init, callees, called_methods)
+                        || self.stmts_have_direct_impurity(body, callees, called_methods)
+                        || self.stmts_have_direct_impurity(else_body, callees, called_methods)
+                    {
+                        impure = true;
+                    }
+                }
+                Stmt::Switch { scrutinee, arms } => {
+                    if self.expr_has_direct_impurity(*scrutinee, callees, called_methods) {
+                        impure = true;
+                    }
+                    for arm in arms {
+                        if let SwitchPattern::Expr(pe) = arm.pattern {
+                            if self.expr_has_direct_impurity(pe, callees, called_methods) {
+                                impure = true;
+                            }
+                        }
+                        if self.stmts_have_direct_impurity(&arm.body, callees, called_methods) {
+                            impure = true;
+                        }
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    if self.expr_has_direct_impurity(*cond, callees, called_methods)
+                        || self.stmts_have_direct_impurity(body, callees, called_methods)
+                    {
+                        impure = true;
+                    }
+                }
+                Stmt::For {
+                    init,
+                    cond,
+                    step,
+                    body,
+                } => {
+                    if init.is_some_and(|i| {
+                        self.stmts_have_direct_impurity(&[i], callees, called_methods)
+                    }) || cond
+                        .is_some_and(|c| self.expr_has_direct_impurity(c, callees, called_methods))
+                        || step.is_some_and(|s| {
+                            self.stmts_have_direct_impurity(&[s], callees, called_methods)
+                        })
+                        || self.stmts_have_direct_impurity(body, callees, called_methods)
+                    {
+                        impure = true;
+                    }
+                }
+                Stmt::ForRange {
+                    start, end, body, ..
+                } => {
+                    if self.expr_has_direct_impurity(*start, callees, called_methods)
+                        || self.expr_has_direct_impurity(*end, callees, called_methods)
+                        || self.stmts_have_direct_impurity(body, callees, called_methods)
+                    {
+                        impure = true;
+                    }
+                }
+                Stmt::Foreach {
+                    region_expr, body, ..
+                } => {
+                    if self.expr_has_direct_impurity(*region_expr, callees, called_methods)
+                        || self.stmts_have_direct_impurity(body, callees, called_methods)
+                    {
+                        impure = true;
+                    }
+                }
+                Stmt::Defer { body } | Stmt::Parallel(body) => {
+                    if self.stmts_have_direct_impurity(body, callees, called_methods) {
+                        impure = true;
+                    }
+                }
+                Stmt::Snapshot { region_expr, body } => {
+                    impure = true;
+                    let _ = self.expr_has_direct_impurity(*region_expr, callees, called_methods);
+                    let _ = self.stmts_have_direct_impurity(body, callees, called_methods);
+                }
+            }
+        }
+        impure
+    }
+
+    fn expr_has_direct_impurity(
+        &self,
+        eid: ExprId,
+        callees: &mut BTreeSet<String>,
+        called_methods: &mut BTreeSet<String>,
+    ) -> bool {
+        let arena = &self.module.arena;
+        match arena.expr(eid) {
+            Expr::Call { callee, args } => {
+                let mut impure = false;
+                let mut cu = *callee;
+                while let Expr::Grouped(inner) = arena.expr(cu) {
+                    cu = *inner;
+                }
+                match arena.expr(cu) {
+                    Expr::Ident(sym) => {
+                        let name = arena.text.resolve(*sym);
+                        if is_impure_builtin(name)
+                            || (name == "einsum" && einsum_writes_output(arena, args))
+                            || self.pipelines.contains_key(name)
+                        {
+                            impure = true;
+                        } else if self.functions.contains_key(name) {
+                            callees.insert(name.to_string());
+                        } else if !is_known_pure_builtin(name) {
+                            // Indirect call through a `fn(...)` parameter or local closure variable:
+                            // conservatively treat as impure.
+                            impure = true;
+                        }
+                    }
+                    Expr::Field { base, field } => {
+                        let mname = arena.text.resolve(*field);
+                        let has_impl_method = self
+                            .module
+                            .implements
+                            .iter()
+                            .any(|imp| imp.methods.iter().any(|m| m.name == mname));
+                        let iface_declares_write = self.module.interfaces.iter().any(|iface| {
+                            iface.methods.iter().any(|m| {
+                                m.name == mname
+                                    && m.effects.iter().any(|e| {
+                                        matches!(
+                                            e.kind,
+                                            EffectKind::Writes | EffectKind::MutatesLayout
+                                        )
+                                    })
+                            })
+                        });
+                        if is_mutating_region_method(mname)
+                            || matches!(
+                                mname,
+                                "OpenPersistent"
+                                    | "OpenShared"
+                                    | "Encode"
+                                    | "Append"
+                                    | "AppendStr"
+                                    | "Format"
+                                    | "Reset"
+                                    | "Restore"
+                                    | "ColumnSpan"
+                            )
+                            || iface_declares_write
+                        {
+                            impure = true;
+                        } else if has_impl_method {
+                            called_methods.insert(mname.to_string());
+                        } else if !is_known_pure_builtin_method(mname) {
+                            // Unknown or unimplemented interface method: fail closed as impure.
+                            impure = true;
+                        }
+                        if self.expr_has_direct_impurity(*base, callees, called_methods) {
+                            impure = true;
+                        }
+                    }
+                    _ => {
+                        // Arbitrary indirect call expression: fail closed as impure.
+                        impure = true;
+                        let _ = self.expr_has_direct_impurity(cu, callees, called_methods);
+                    }
+                }
+                for &a in args {
+                    if self.expr_has_direct_impurity(a, callees, called_methods) {
+                        impure = true;
+                    }
+                }
+                impure
+            }
+            Expr::Ref(inner) | Expr::Move(inner) => {
+                let _ = self.expr_has_direct_impurity(*inner, callees, called_methods);
+                true
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::Grouped(base)
+            | Expr::Unary { rhs: base, .. }
+            | Expr::Try(base)
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            }
+            | Expr::OkVal(Some(base))
+            | Expr::ErrVal(base)
+            | Expr::NumericConversion { receiver: base, .. } => {
+                self.expr_has_direct_impurity(*base, callees, called_methods)
+            }
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::BitIndex {
+                base: lhs,
+                bit: rhs,
+            } => {
+                self.expr_has_direct_impurity(*lhs, callees, called_methods)
+                    || self.expr_has_direct_impurity(*rhs, callees, called_methods)
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.expr_has_direct_impurity(*base, callees, called_methods)
+                    || self.expr_has_direct_impurity(*hi, callees, called_methods)
+                    || self.expr_has_direct_impurity(*lo, callees, called_methods)
+            }
+            Expr::StructLit { fields, .. } => fields
+                .iter()
+                .any(|&(_, v)| self.expr_has_direct_impurity(v, callees, called_methods)),
+            Expr::Switch { scrutinee, arms } => {
+                self.expr_has_direct_impurity(*scrutinee, callees, called_methods)
+                    || arms.iter().any(|a| {
+                        let pat = match a.pattern {
+                            SwitchPattern::Expr(pe) => {
+                                self.expr_has_direct_impurity(pe, callees, called_methods)
+                            }
+                            _ => false,
+                        };
+                        pat || self.expr_has_direct_impurity(a.value, callees, called_methods)
+                    })
+            }
+            Expr::InterpStr(parts) => parts.iter().any(|p| match p {
+                InterpPart::Expr(e) => self.expr_has_direct_impurity(*e, callees, called_methods),
+                InterpPart::Literal(_) => false,
+            }),
+            Expr::Query { source, stages } => {
+                self.expr_has_direct_impurity(*source, callees, called_methods)
+                    || stages.iter().any(|st| {
+                        st.rhs_region.is_some_and(|r| {
+                            self.expr_has_direct_impurity(r, callees, called_methods)
+                        }) || self.expr_has_direct_impurity(st.lambda_body, callees, called_methods)
+                    })
+            }
+            Expr::Lambda { body, .. } => match body {
+                LambdaBody::Expr(e) => self.expr_has_direct_impurity(*e, callees, called_methods),
+                LambdaBody::Block(stmts) => {
+                    self.stmts_have_direct_impurity(stmts, callees, called_methods)
+                }
+            },
+            _ => false,
+        }
     }
 
     fn compute_phase_summaries(&mut self) {
@@ -4534,6 +5060,9 @@ impl<'a> Checker<'a> {
         origins.push(BTreeMap::new());
         var_regions.push(BTreeMap::new());
         for &sid in stmts {
+            if self.module.arena.ghost_stmts.contains(&sid) {
+                continue;
+            }
             match self.module.arena.stmt(sid) {
                 Stmt::VarDecl { name, init, ty, .. } => {
                     self.scan_expr_phase_summary(
@@ -4769,7 +5298,7 @@ impl<'a> Checker<'a> {
                         edges,
                     );
                 }
-                Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+                Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
             }
         }
         origins.pop();
@@ -5225,6 +5754,9 @@ impl<'a> Checker<'a> {
         direct: &mut BTreeSet<String>,
         edges: &mut Vec<DestroyEdge>,
     ) {
+        if self.module.arena.ghost_stmts.contains(&sid) {
+            return;
+        }
         match self.module.arena.stmt(sid) {
             Stmt::VarDecl { ty, name, init, .. } => {
                 self.scan_expr_effects(kind, *init, var_regions, lambda_compacts, direct, edges);
@@ -5360,6 +5892,7 @@ impl<'a> Checker<'a> {
                 );
                 self.scan_stmts_effects(kind, body, var_regions, lambda_compacts, direct, edges);
             }
+            Stmt::GhostBlock(_) => {}
             Stmt::Foreach {
                 region_expr, body, ..
             } => {
@@ -5871,6 +6404,7 @@ impl<'a> Checker<'a> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_region_member(
         &mut self,
         member: &dekker_front::ast::RegionMember,
@@ -5878,6 +6412,7 @@ impl<'a> Checker<'a> {
         column_type_refs: &mut Vec<(String, TypeRef)>,
         physical_columns: &mut Vec<(String, Ty)>,
         derived_columns: &mut BTreeSet<String>,
+        ghost_columns: &mut BTreeSet<String>,
         span: Span,
     ) {
         match member {
@@ -5897,11 +6432,16 @@ impl<'a> Checker<'a> {
                             .unwrap_or_else(|| self.resolve_type(&c.ty));
                         let is_new = !columns.contains_key(&c.name);
                         columns.insert(c.name.clone(), cty.clone());
-                        column_type_refs.push((c.name.clone(), c.ty.clone()));
-                        if c.derived_expr.is_some() {
+                        if c.is_ghost {
+                            ghost_columns.insert(c.name.clone());
+                        } else if c.derived_expr.is_some() {
+                            column_type_refs.push((c.name.clone(), c.ty.clone()));
                             derived_columns.insert(c.name.clone());
-                        } else if is_new {
-                            physical_columns.push((c.name.clone(), cty));
+                        } else {
+                            column_type_refs.push((c.name.clone(), c.ty.clone()));
+                            if is_new {
+                                physical_columns.push((c.name.clone(), cty));
+                            }
                         }
                     }
                 } else if !schema.contains('.') {
@@ -5916,11 +6456,16 @@ impl<'a> Checker<'a> {
                 let cty = self.resolve_type(&col.ty);
                 let is_new = !columns.contains_key(&col.name);
                 columns.insert(col.name.clone(), cty.clone());
-                column_type_refs.push((col.name.clone(), col.ty.clone()));
-                if col.derived_expr.is_some() {
+                if col.is_ghost {
+                    ghost_columns.insert(col.name.clone());
+                } else if col.derived_expr.is_some() {
+                    column_type_refs.push((col.name.clone(), col.ty.clone()));
                     derived_columns.insert(col.name.clone());
-                } else if is_new {
-                    physical_columns.push((col.name.clone(), cty));
+                } else {
+                    column_type_refs.push((col.name.clone(), col.ty.clone()));
+                    if is_new {
+                        physical_columns.push((col.name.clone(), cty));
+                    }
                 }
             }
         }
@@ -5936,6 +6481,8 @@ impl<'a> Checker<'a> {
                 .collect(),
             ret: self.resolve_type(&func.ret_ty),
             type_params: func.type_params.clone(),
+            is_ghost: func.is_ghost,
+            has_caps: !crate::extract_capabilities(&func.attrs).is_empty(),
         }
     }
 
@@ -6368,6 +6915,125 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_interfaces(&mut self) {
+        let interfaces = self.module.interfaces.clone();
+        for iface in &interfaces {
+            for m in &iface.methods {
+                if m.contracts.is_empty() {
+                    continue;
+                }
+                let ret_ty = self.resolve_type(&m.ret_ty);
+                let mut ctx = FnCtx::new(ret_ty, false, BTreeMap::new());
+                ctx.enclosing_caps = crate::extract_capabilities(&m.attrs);
+                ctx.scopes[0].insert(
+                    "self".into(),
+                    Local {
+                        ty: Ty::Unknown,
+                        mode: ParamMode::Default,
+                        mutable_region: true,
+                        is_constant: false,
+                        const_value: None,
+                        is_ghost: false,
+                    },
+                );
+                for p in &m.params {
+                    self.bind_param(&mut ctx, p, false);
+                }
+                let subject = format!("{}.{}", iface.name, m.name);
+                self.check_contract_clauses(&mut ctx, &m.contracts, &subject, false);
+            }
+        }
+    }
+
+    fn check_contract_clauses(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        clauses: &[ContractClause],
+        subject: &str,
+        is_loop: bool,
+    ) {
+        let saved_flow = FlowSnapshot::capture(ctx);
+        for clause in clauses {
+            self.check_contract_clause(ctx, clause, subject, is_loop);
+        }
+        saved_flow.restore(ctx);
+    }
+
+    fn check_contract_clause(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        clause: &ContractClause,
+        subject: &str,
+        is_loop: bool,
+    ) {
+        if is_loop && matches!(clause.kind, ContractKind::Requires | ContractKind::Ensures) {
+            self.err(
+                "DK-E326",
+                format!(
+                    "`{}` contract is not allowed on a loop ({subject}); use `invariant(...)` or `decreases(...)`",
+                    clause.kind.as_str()
+                ),
+                clause.span,
+            );
+            return;
+        }
+        if !is_loop && clause.kind == ContractKind::Invariant {
+            self.err(
+                "DK-E326",
+                format!(
+                    "`invariant` contract is only allowed on loops, not on `{subject}`; use `requires(...)` or `ensures(...)`"
+                ),
+                clause.span,
+            );
+            return;
+        }
+        let Some(expr_id) = clause.expr else {
+            return;
+        };
+        let prev_mode = ctx.contract_mode;
+        let prev_old = ctx.in_old;
+        ctx.in_old = false;
+        ctx.contract_mode = match clause.kind {
+            ContractKind::Requires => ContractMode::Requires,
+            ContractKind::Ensures => ContractMode::Ensures,
+            ContractKind::Invariant => ContractMode::Invariant,
+            ContractKind::Decreases => ContractMode::Decreases,
+        };
+        match clause.kind {
+            ContractKind::Requires | ContractKind::Ensures | ContractKind::Invariant => {
+                let ty = self.check_expr_expected(ctx, expr_id, Some(&Ty::Bool));
+                if !matches!(ty, Ty::Bool | Ty::Unknown) {
+                    self.err(
+                        "DK-E326",
+                        format!(
+                            "`{}` contract on `{subject}` must have type `bool`, found `{}`",
+                            clause.kind.as_str(),
+                            ty.display()
+                        ),
+                        self.module.arena.expr_span(expr_id),
+                    );
+                }
+            }
+            ContractKind::Decreases => {
+                for &eid in std::iter::once(&expr_id).chain(clause.extra_exprs.iter()) {
+                    let ty = self.check_expr(ctx, eid);
+                    if !matches!(ty, Ty::Int { .. } | Ty::IntLit | Ty::Unknown) {
+                        self.err(
+                            "DK-E326",
+                            format!(
+                                "`decreases` measure on `{subject}` must have an integer type, found `{}`",
+                                ty.display()
+                            ),
+                            self.module.arena.expr_span(eid),
+                        );
+                    }
+                }
+            }
+        }
+        ctx.contract_mode = prev_mode;
+        ctx.in_old = prev_old;
+    }
+
     fn check_implements(&mut self) {
         for imp in &self.module.implements {
             if !self.interfaces.contains_key(&imp.interface_name) {
@@ -6492,7 +7158,7 @@ impl<'a> Checker<'a> {
             let mut ctx = FnCtx::new(Ty::Void, false, BTreeMap::new());
             ctx.enclosing_caps = crate::extract_capabilities(&pipe.attrs);
             for p in &pipe.params {
-                self.bind_param(&mut ctx, p);
+                self.bind_param(&mut ctx, p, false);
             }
             self.check_stmts(&mut ctx, &pipe.steps);
         }
@@ -6505,6 +7171,11 @@ impl<'a> Checker<'a> {
                 .regions
                 .get(&mig.from_region)
                 .map(|r| r.physical_columns.clone())
+                .unwrap_or_default();
+            let from_all_cols = self
+                .regions
+                .get(&mig.from_region)
+                .map(|r| r.columns.clone())
                 .unwrap_or_default();
             let to_cols = self
                 .regions
@@ -6524,6 +7195,7 @@ impl<'a> Checker<'a> {
                                     mutable_region: false,
                                     is_constant: true,
                                     const_value: None,
+                                    is_ghost: false,
                                 },
                             );
                         }
@@ -6566,6 +7238,7 @@ impl<'a> Checker<'a> {
                                     mutable_region: false,
                                     is_constant: true,
                                     const_value: None,
+                                    is_ghost: false,
                                 },
                             );
                         }
@@ -6598,10 +7271,103 @@ impl<'a> Checker<'a> {
                     _ => {}
                 }
             }
+            if !mig.contracts.is_empty() {
+                let subject = format!("migrate {} -> {}", mig.from_region, mig.to_region);
+                let from_ty = if self.regions.contains_key(&mig.from_region) {
+                    Ty::Region(mig.from_region.clone())
+                } else {
+                    Ty::Unknown
+                };
+                let to_ty = if self.regions.contains_key(&mig.to_region) {
+                    Ty::Region(mig.to_region.clone())
+                } else {
+                    Ty::Unknown
+                };
+                for contract in &mig.contracts {
+                    let mut ctx = FnCtx::new(Ty::Void, false, BTreeMap::new());
+                    match contract.kind {
+                        ContractKind::Requires => {
+                            for (cname, cty) in &from_all_cols {
+                                ctx.scopes[0].insert(
+                                    cname.clone(),
+                                    Local {
+                                        ty: cty.clone(),
+                                        mode: ParamMode::In,
+                                        mutable_region: false,
+                                        is_constant: true,
+                                        const_value: None,
+                                        is_ghost: false,
+                                    },
+                                );
+                            }
+                        }
+                        ContractKind::Ensures => {
+                            for (alias, rty) in [
+                                ("Old".to_string(), from_ty.clone()),
+                                (mig.from_region.clone(), from_ty.clone()),
+                                ("New".to_string(), to_ty.clone()),
+                                (mig.to_region.clone(), to_ty.clone()),
+                            ] {
+                                ctx.scopes[0].insert(
+                                    alias,
+                                    Local {
+                                        ty: rty,
+                                        mode: ParamMode::In,
+                                        mutable_region: false,
+                                        is_constant: true,
+                                        const_value: None,
+                                        is_ghost: false,
+                                    },
+                                );
+                            }
+                        }
+                        ContractKind::Invariant | ContractKind::Decreases => {
+                            for (cname, cty) in &from_all_cols {
+                                ctx.scopes[0].insert(
+                                    cname.clone(),
+                                    Local {
+                                        ty: cty.clone(),
+                                        mode: ParamMode::In,
+                                        mutable_region: false,
+                                        is_constant: true,
+                                        const_value: None,
+                                        is_ghost: false,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    self.check_contract_clause(&mut ctx, contract, &subject, false);
+                }
+            }
         }
     }
 
     fn check_fn(&mut self, func: &FnDecl, implement_self: Option<String>) {
+        if func.is_ghost {
+            if !crate::extract_capabilities(&func.attrs).is_empty() {
+                self.err(
+                    "DK-E326",
+                    format!(
+                        "`ghost` function `{}` cannot declare `[Capability(...)]`",
+                        func.name
+                    ),
+                    func.span,
+                );
+            }
+            for attr in &func.attrs {
+                if matches!(attr.name.as_str(), "Transition" | "Diff") {
+                    self.err(
+                        "DK-E326",
+                        format!(
+                            "`ghost` function `{}` cannot carry `[{}]`",
+                            func.name, attr.name
+                        ),
+                        attr.span,
+                    );
+                }
+            }
+        }
         let ret_ty = self.resolve_type(&func.ret_ty);
         if contains_fn_ty(&ret_ty) {
             self.err(
@@ -6624,6 +7390,8 @@ impl<'a> Checker<'a> {
                 .collect(),
         );
         ctx.enclosing_caps = crate::extract_capabilities(&func.attrs);
+        ctx.in_ghost = func.is_ghost;
+        ctx.in_ghost_fn = func.is_ghost;
         if let Some(target) = implement_self {
             let self_ty = if self.structs.contains_key(&target) {
                 Ty::Struct(target)
@@ -6653,11 +7421,15 @@ impl<'a> Checker<'a> {
                     mutable_region: true,
                     is_constant: false,
                     const_value: None,
+                    is_ghost: false,
                 },
             );
         }
         for p in &func.params {
-            self.bind_param(&mut ctx, p);
+            self.bind_param(&mut ctx, p, func.is_ghost);
+        }
+        if !func.contracts.is_empty() {
+            self.check_contract_clauses(&mut ctx, &func.contracts, &func.name, false);
         }
         if let FnBody::Block(stmts) = &func.body {
             self.check_stmts(&mut ctx, stmts);
@@ -6685,9 +7457,15 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn bind_param(&mut self, ctx: &mut FnCtx<'_>, p: &dekker_front::ast::ParamDecl) {
+    fn bind_param(
+        &mut self,
+        ctx: &mut FnCtx<'_>,
+        p: &dekker_front::ast::ParamDecl,
+        in_ghost_fn: bool,
+    ) {
         let ty = self.resolve_type(&p.ty);
         let mutable_region = !matches!(p.mode, ParamMode::In);
+        let is_ghost = in_ghost_fn && !matches!(ty, Ty::Region(_));
         if let Some(region) = proven_id_region_of_ty(&ty).or_else(|| owned_id_region_of_ty(&ty)) {
             ctx.proven_handles[0].insert(p.name.clone(), region.to_string());
         }
@@ -6717,6 +7495,7 @@ impl<'a> Checker<'a> {
                 mutable_region,
                 is_constant: false,
                 const_value: None,
+                is_ghost,
             },
         );
     }
@@ -6730,6 +7509,16 @@ impl<'a> Checker<'a> {
     }
 
     fn check_stmt(&mut self, ctx: &mut FnCtx<'_>, sid: StmtId) {
+        let is_ghost_stmt = self.module.arena.ghost_stmts.contains(&sid);
+        let prev_ghost = ctx.in_ghost;
+        if is_ghost_stmt {
+            ctx.in_ghost = true;
+        }
+        self.check_stmt_inner(ctx, sid);
+        ctx.in_ghost = prev_ghost;
+    }
+
+    fn check_stmt_inner(&mut self, ctx: &mut FnCtx<'_>, sid: StmtId) {
         let span = self.module.arena.stmt_span(sid);
         match self.module.arena.stmt(sid).clone() {
             Stmt::VarDecl { ty, name, init, .. } => {
@@ -6902,6 +7691,7 @@ impl<'a> Checker<'a> {
                         mutable_region: true,
                         is_constant: false,
                         const_value: None,
+                        is_ghost: ctx.in_ghost,
                     },
                 );
                 ctx.reset_current_scope_handle_state(&vname);
@@ -7379,6 +8169,7 @@ impl<'a> Checker<'a> {
                         mutable_region: true,
                         is_constant: false,
                         const_value: None,
+                        is_ghost: ctx.in_ghost,
                     };
                     if then_exits {
                         ctx.scopes
@@ -7537,6 +8328,7 @@ impl<'a> Checker<'a> {
                                             mutable_region: local.mutable_region,
                                             is_constant: false,
                                             const_value: None,
+                                            is_ghost: ctx.in_ghost,
                                         },
                                     );
                                 }
@@ -7690,6 +8482,7 @@ impl<'a> Checker<'a> {
                         mutable_region,
                         is_constant: false,
                         const_value: None,
+                        is_ghost: ctx.in_ghost,
                     },
                 );
                 if let Some((recv_expr, _)) = &region_get {
@@ -7873,6 +8666,9 @@ impl<'a> Checker<'a> {
                         "while (value != 0) { ... }",
                     );
                 }
+                if let Some(contracts) = self.module.arena.loop_contracts.get(&sid).cloned() {
+                    self.check_contract_clauses(ctx, &contracts, "while loop", true);
+                }
                 ctx.loop_depth += 1;
                 self.check_stmts(ctx, &body);
                 ctx.loop_depth -= 1;
@@ -7957,6 +8753,9 @@ impl<'a> Checker<'a> {
                 self.pre_invalidate_loop(ctx, cond, step, &body);
                 if let Some(c) = cond {
                     self.check_expr(ctx, c);
+                }
+                if let Some(contracts) = self.module.arena.loop_contracts.get(&sid).cloned() {
+                    self.check_contract_clauses(ctx, &contracts, "for loop", true);
                 }
                 self.check_stmts(ctx, &body);
                 if let Some(le) = ctx.loop_exits.last() {
@@ -8050,8 +8849,12 @@ impl<'a> Checker<'a> {
                         mutable_region: false,
                         is_constant: false,
                         const_value: None,
+                        is_ghost: ctx.in_ghost,
                     },
                 );
+                if let Some(contracts) = self.module.arena.loop_contracts.get(&sid).cloned() {
+                    self.check_contract_clauses(ctx, &contracts, "for-in loop", true);
+                }
                 self.check_stmts(ctx, &body);
                 ctx.pop_scope();
                 ctx.loop_depth -= 1;
@@ -8103,6 +8906,13 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Defer { body } => {
+                if ctx.in_ghost {
+                    self.err(
+                        "DK-E326",
+                        "`defer` is forbidden inside `ghost` code".into(),
+                        span,
+                    );
+                }
                 let defer_destroys = self.stmts_destroyed_regions(ctx, &body);
                 let defer_flips = self.stmts_flipped_regions(ctx, &body);
                 let defer_compacts = self.stmts_compacted_regions(ctx, &body);
@@ -8156,6 +8966,17 @@ impl<'a> Checker<'a> {
                     self.err(
                         "DK-E309",
                         "`break`/`continue` cannot escape a `defer` block".into(),
+                        span,
+                    );
+                } else if ctx.in_ghost
+                    && !ctx.in_ghost_fn
+                    && ctx
+                        .ghost_base_loop_depth
+                        .is_some_and(|base| ctx.loop_depth <= base)
+                {
+                    self.err(
+                        "DK-E326",
+                        "`break`/`continue` cannot escape a `ghost` block into non-ghost control flow".into(),
                         span,
                     );
                 } else if let Some(loop_state) = ctx.loop_exits.last_mut() {
@@ -8268,6 +9089,13 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Parallel(body) => {
+                if ctx.in_ghost {
+                    self.err(
+                        "DK-E326",
+                        "`parallel` is forbidden inside `ghost` code".into(),
+                        span,
+                    );
+                }
                 let prev_par = ctx.in_parallel;
                 ctx.in_parallel = true;
                 self.check_stmts(ctx, &body);
@@ -8339,6 +9167,7 @@ impl<'a> Checker<'a> {
                         mutable_region,
                         is_constant: false,
                         const_value: None,
+                        is_ghost: ctx.in_ghost,
                     },
                 );
                 if !is_id_iter {
@@ -8361,6 +9190,9 @@ impl<'a> Checker<'a> {
                     } else {
                         ctx.mark_compact_handles_in_current_scope(vname, regs);
                     }
+                }
+                if let Some(contracts) = self.module.arena.loop_contracts.get(&sid).cloned() {
+                    self.check_contract_clauses(ctx, &contracts, "foreach loop", true);
                 }
                 self.check_stmts(ctx, &body);
                 crate::par_reduce_chan::check_foreach_reductions(
@@ -8427,6 +9259,13 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Snapshot { region_expr, body } => {
+                if ctx.in_ghost {
+                    self.err(
+                        "DK-E326",
+                        "`snapshot` is forbidden inside `ghost` code".into(),
+                        span,
+                    );
+                }
                 if ctx.in_parallel {
                     self.err(
                         "DK-E501",
@@ -8502,7 +9341,29 @@ impl<'a> Checker<'a> {
                     ctx.active_snapshots.pop();
                 }
             }
+            Stmt::GhostBlock(body) => {
+                let saved_flow = FlowSnapshot::capture(ctx);
+                let prev_ghost = ctx.in_ghost;
+                let prev_ghost_depth = ctx.ghost_base_loop_depth;
+                ctx.in_ghost = true;
+                if prev_ghost_depth.is_none() {
+                    ctx.ghost_base_loop_depth = Some(ctx.loop_depth);
+                }
+                self.check_stmts(ctx, &body);
+                ctx.in_ghost = prev_ghost;
+                ctx.ghost_base_loop_depth = prev_ghost_depth;
+                saved_flow.restore(ctx);
+            }
             Stmt::Return(None) => {
+                if ctx.in_ghost && !ctx.in_ghost_fn {
+                    self.err(
+                        "DK-E326",
+                        "`return` is forbidden inside a `ghost` block of a non-ghost function"
+                            .into(),
+                        span,
+                    );
+                    return;
+                }
                 if ctx.defer_base_loop_depth.is_some() {
                     self.err(
                         "DK-E309",
@@ -8526,6 +9387,15 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Return(Some(e)) => {
+                if ctx.in_ghost && !ctx.in_ghost_fn {
+                    self.err(
+                        "DK-E326",
+                        "`return` is forbidden inside a `ghost` block of a non-ghost function"
+                            .into(),
+                        span,
+                    );
+                    return;
+                }
                 let expected_ret = ctx.ret.clone();
                 let ety = self.check_expr_expected(ctx, e, Some(&expected_ret));
                 if contains_fn_ty(&ety) {
@@ -8983,6 +9853,9 @@ impl<'a> Checker<'a> {
     ) {
         let mut inner = shadowed.clone();
         for &sid in stmts {
+            if self.module.arena.ghost_stmts.contains(&sid) {
+                continue;
+            }
             match self.module.arena.stmt(sid) {
                 Stmt::VarDecl { name, init, .. } => {
                     self.collect_expr_phase_transitions(ctx, *init, &inner, out);
@@ -9087,7 +9960,7 @@ impl<'a> Checker<'a> {
                     let mut sb = inner.clone();
                     self.collect_stmts_phase_transitions(ctx, body, &mut sb, out);
                 }
-                Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+                Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
             }
         }
     }
@@ -9300,6 +10173,9 @@ impl<'a> Checker<'a> {
         out: &mut BTreeSet<String>,
         all_written: &mut BTreeSet<String>,
     ) {
+        if self.module.arena.ghost_stmts.contains(&sid) {
+            return;
+        }
         match self.module.arena.stmt(sid) {
             Stmt::VarDecl { ty, name, init, .. } => {
                 self.collect_expr_reassigned_handles(
@@ -9576,7 +10452,7 @@ impl<'a> Checker<'a> {
                     all_written,
                 );
             }
-            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
 
@@ -9990,6 +10866,7 @@ impl<'a> Checker<'a> {
                 mutable_region: false,
                 is_constant: true,
                 const_value: value,
+                is_ghost: ctx.in_ghost,
             },
         );
     }
@@ -10035,6 +10912,7 @@ impl<'a> Checker<'a> {
                                 mutable_region: local.mutable_region,
                                 is_constant: false,
                                 const_value: None,
+                                is_ghost: ctx.in_ghost,
                             },
                         );
                         ctx.set_cursor_source_var(out_var.clone(), region_var.clone());
@@ -10161,7 +11039,58 @@ impl<'a> Checker<'a> {
             }
             Expr::Ident(sym) => {
                 let name = self.module.arena.text.resolve(sym).to_string();
+                if name == "result" && ctx.contract_mode != ContractMode::None {
+                    if ctx.contract_mode == ContractMode::Ensures {
+                        let result_ty = match &ctx.ret {
+                            Ty::Void => {
+                                self.err(
+                                    "DK-E326",
+                                    "`result` cannot be used in `ensures(...)` of a `void` function"
+                                        .into(),
+                                    span,
+                                );
+                                return Ty::Unknown;
+                            }
+                            Ty::Result { ok, .. } => {
+                                if matches!(ok.as_ref(), Ty::Void) {
+                                    self.err(
+                                        "DK-E326",
+                                        "`result` cannot be used in `ensures(...)` of a `void ! E` function"
+                                            .into(),
+                                        span,
+                                    );
+                                    return Ty::Unknown;
+                                }
+                                ok.as_ref().clone()
+                            }
+                            other => other.clone(),
+                        };
+                        if ctx.in_old {
+                            self.err(
+                                "DK-E326",
+                                "`result` cannot be used inside `old(...)`".into(),
+                                span,
+                            );
+                        }
+                        return result_ty;
+                    }
+                    if self.lookup(ctx, "result").is_none() {
+                        self.err(
+                            "DK-E326",
+                            "`result` is only allowed inside `ensures(...)` postconditions".into(),
+                            span,
+                        );
+                        return Ty::Unknown;
+                    }
+                }
                 if let Some(local) = self.lookup(ctx, &name) {
+                    if local.is_ghost && !ctx.in_ghost && ctx.contract_mode == ContractMode::None {
+                        self.err(
+                            "DK-E326",
+                            format!("non-ghost code cannot access `ghost` variable `{name}`"),
+                            span,
+                        );
+                    }
                     if ctx.suppress_stale_ident != Some(eid) {
                         if let Some(reg) = ctx.stale_frame_region_of(&name) {
                             let reg = reg.to_string();
@@ -10340,6 +11269,18 @@ impl<'a> Checker<'a> {
                             };
                         }
                         if let Some(col) = self.column_ty(ctx, region, &fname) {
+                            if self.is_ghost_column_on(ctx, region, &fname)
+                                && !ctx.in_ghost
+                                && ctx.contract_mode == ContractMode::None
+                            {
+                                self.err(
+                                    "DK-E326",
+                                    format!(
+                                        "non-ghost code cannot access `ghost` column `{region}.{fname}`"
+                                    ),
+                                    span,
+                                );
+                            }
                             return col;
                         }
                         if let Some(grad_ty) = crate::autodiff_tensor::try_check_cursor_grad_field(
@@ -10462,6 +11403,18 @@ impl<'a> Checker<'a> {
                                     bits: 32,
                                 }
                             } else if let Some(col) = self.column_ty(ctx, region, &fname) {
+                                if self.is_ghost_column_on(ctx, region, &fname)
+                                    && !ctx.in_ghost
+                                    && ctx.contract_mode == ContractMode::None
+                                {
+                                    self.err(
+                                        "DK-E326",
+                                        format!(
+                                            "non-ghost code cannot access `ghost` column `{region}.{fname}`"
+                                        ),
+                                        span,
+                                    );
+                                }
                                 col
                             } else if let Some(grad_ty) =
                                 crate::autodiff_tensor::try_check_cursor_grad_field(
@@ -10624,6 +11577,8 @@ impl<'a> Checker<'a> {
                             );
                         } else if !base_is_frozen
                             && !base_is_reclaimed
+                            && ctx.contract_mode == ContractMode::None
+                            && !ctx.in_ghost
                             && !self.expr_is_proven_for_region(ctx, bit, &region)
                             && !self.expr_uses_stale_frame_handle(ctx, bit)
                             && !self.expr_uses_stale_compact_handle(ctx, bit)
@@ -10801,6 +11756,30 @@ impl<'a> Checker<'a> {
                         }
                         Ty::Bool
                     }
+                    BinaryOp::Implies => {
+                        if ctx.contract_mode == ContractMode::None {
+                            self.err(
+                                "DK-E326",
+                                "`=>` implication operator is only allowed inside specification contracts (`requires`/`ensures`/`invariant`)"
+                                    .into(),
+                                span,
+                            );
+                        }
+                        if !matches!(lt, Ty::Bool | Ty::Unknown)
+                            || !matches!(rt, Ty::Bool | Ty::Unknown)
+                        {
+                            self.err(
+                                "DK-E326",
+                                format!(
+                                    "`=>` implication requires `bool` operands, found `{}` and `{}`",
+                                    lt.display(),
+                                    rt.display()
+                                ),
+                                span,
+                            );
+                        }
+                        Ty::Bool
+                    }
                     BinaryOp::Coalesce => unreachable!(),
                     _ => {
                         let bitwise = matches!(
@@ -10947,6 +11926,25 @@ impl<'a> Checker<'a> {
                 self.check_switch_expr(ctx, eid, scrutinee, &arms, expected, span)
             }
             Expr::Try(inner) => {
+                if ctx.contract_mode != ContractMode::None {
+                    self.err(
+                        "DK-E326",
+                        "`?` error propagation is forbidden inside specification contracts".into(),
+                        span,
+                    );
+                    let _ = self.check_expr(ctx, inner);
+                    return Ty::Unknown;
+                }
+                if ctx.in_ghost && !ctx.in_ghost_fn {
+                    self.err(
+                        "DK-E326",
+                        "`?` error propagation cannot escape a `ghost` block into non-ghost control flow"
+                            .into(),
+                        span,
+                    );
+                    let _ = self.check_expr(ctx, inner);
+                    return Ty::Unknown;
+                }
                 if ctx.in_derived_expr {
                     self.err(
                         "DK-E303",
@@ -10978,6 +11976,14 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::OutVar(sym) => {
+                if ctx.contract_mode != ContractMode::None {
+                    self.err(
+                        "DK-E326",
+                        "`out var` is forbidden inside specification contracts".into(),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 if ctx.in_derived_expr {
                     self.err(
                         "DK-E303",
@@ -10994,6 +12000,14 @@ impl<'a> Checker<'a> {
             }
             Expr::Ref(inner) => {
                 let inner_ty = self.check_expr_expected(ctx, inner, expected);
+                if ctx.contract_mode != ContractMode::None {
+                    self.err(
+                        "DK-E326",
+                        "`ref` mutation is forbidden inside specification contracts".into(),
+                        span,
+                    );
+                    return inner_ty;
+                }
                 self.err_fix(
                     "DK-E303",
                     "`ref` modifier is only allowed for `ref` parameters, `Compact(ref ...)`, or `PageFlipSwap(ref ...)` arguments"
@@ -11005,6 +12019,15 @@ impl<'a> Checker<'a> {
                 inner_ty
             }
             Expr::Move(inner) => {
+                if ctx.contract_mode != ContractMode::None {
+                    self.err(
+                        "DK-E326",
+                        "`move` ownership transfer is forbidden inside specification contracts"
+                            .into(),
+                        span,
+                    );
+                    return self.check_expr_expected(ctx, inner, expected);
+                }
                 if ctx.in_derived_expr {
                     self.err(
                         "DK-E303",
@@ -11025,7 +12048,13 @@ impl<'a> Checker<'a> {
                 if let Some(sym) = inner_ident {
                     let name = self.module.arena.text.resolve(sym).to_string();
                     if let Some(local) = self.lookup(ctx, &name) {
-                        if local.is_constant {
+                        if ctx.in_ghost && !local.is_ghost {
+                            self.err(
+                                "DK-E326",
+                                format!("`ghost` code cannot `move` non-ghost variable `{name}`"),
+                                span,
+                            );
+                        } else if local.is_constant {
                             self.err_fix(
                                 "DK-E306",
                                 format!("cannot `move` immutable constant `{name}`"),
@@ -11112,6 +12141,7 @@ impl<'a> Checker<'a> {
                             mutable_region: true,
                             is_constant: false,
                             const_value: None,
+                            is_ghost: ctx.in_ghost,
                         },
                     );
                     ctx.reset_current_scope_handle_state(&bname);
@@ -11142,6 +12172,14 @@ impl<'a> Checker<'a> {
                 crate::fusion_query::check_query_expr(self, ctx, eid, source, &stages, span)
             }
             Expr::Lambda { params, body } => {
+                if ctx.contract_mode != ContractMode::None {
+                    self.err(
+                        "DK-E326",
+                        "closures are forbidden inside specification contracts".into(),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 if ctx.in_derived_expr {
                     self.err(
                         "DK-E303",
@@ -11153,6 +12191,25 @@ impl<'a> Checker<'a> {
                 self.check_lambda_expr(ctx, eid, &params, &body, expected, span)
             }
             Expr::OkVal(inner) => {
+                if inner.is_none() && ctx.contract_mode == ContractMode::Ensures {
+                    if ctx.in_old {
+                        self.err(
+                            "DK-E326",
+                            "`ok` postcondition predicate cannot be used inside `old(...)`".into(),
+                            span,
+                        );
+                        return Ty::Bool;
+                    }
+                    if matches!(ctx.ret, Ty::Result { .. }) {
+                        return Ty::Bool;
+                    }
+                    self.err(
+                        "DK-E326",
+                        "bare `ok` in `ensures(...)` requires a `T ! E` Result return type".into(),
+                        span,
+                    );
+                    return Ty::Unknown;
+                }
                 let target_res = match expected {
                     Some(Ty::Result { ok, err }) => {
                         Some((ok.as_ref().clone(), err.as_ref().clone()))
@@ -11336,6 +12393,7 @@ impl<'a> Checker<'a> {
                         mutable_region: true,
                         is_constant: false,
                         const_value: None,
+                        is_ghost: ctx.in_ghost,
                     },
                 );
                 if !p_frame_regs.is_empty() {
@@ -11644,6 +12702,7 @@ impl<'a> Checker<'a> {
                             mutable_region: true,
                             is_constant: false,
                             const_value: None,
+                            is_ghost: ctx.in_ghost,
                         },
                     );
                     if !b_frame_regs.is_empty() {
@@ -11706,6 +12765,7 @@ impl<'a> Checker<'a> {
                             mutable_region: true,
                             is_constant: false,
                             const_value: None,
+                            is_ghost: ctx.in_ghost,
                         },
                     );
                     if !b_frame_regs.is_empty() {
@@ -11760,6 +12820,7 @@ impl<'a> Checker<'a> {
                             mutable_region: true,
                             is_constant: false,
                             const_value: None,
+                            is_ghost: ctx.in_ghost,
                         },
                     );
                     if !b_frame_regs.is_empty() {
@@ -12366,6 +13427,15 @@ impl<'a> Checker<'a> {
                     return Ty::Region(bname);
                 }
                 if self.regions.contains_key(&bname) && method == "OpenPersistent" {
+                    if ctx.contract_mode != ContractMode::None || ctx.in_ghost {
+                        self.err(
+                            "DK-E326",
+                            format!(
+                                "`{bname}.OpenPersistent` is forbidden inside specification contracts and `ghost` code"
+                            ),
+                            span,
+                        );
+                    }
                     if !self
                         .regions
                         .get(&bname)
@@ -12417,6 +13487,15 @@ impl<'a> Checker<'a> {
                     return Ty::Region(bname);
                 }
                 if self.regions.contains_key(&bname) && method == "OpenShared" {
+                    if ctx.contract_mode != ContractMode::None || ctx.in_ghost {
+                        self.err(
+                            "DK-E326",
+                            format!(
+                                "`{bname}.OpenShared` is forbidden inside specification contracts and `ghost` code"
+                            ),
+                            span,
+                        );
+                    }
                     if !self
                         .regions
                         .get(&bname)
@@ -12470,6 +13549,17 @@ impl<'a> Checker<'a> {
                 if self.structs.contains_key(&bname)
                     && matches!(method.as_str(), "TryDecode" | "Encode")
                 {
+                    if ctx.contract_mode != ContractMode::None
+                        || (ctx.in_ghost && method == "Encode")
+                    {
+                        self.err(
+                            "DK-E326",
+                            format!(
+                                "`{bname}.{method}` is forbidden inside specification contracts / `ghost` code"
+                            ),
+                            span,
+                        );
+                    }
                     if !self.wire_structs.contains(&bname) {
                         self.err(
                             "DK-E314",
@@ -12533,6 +13623,7 @@ impl<'a> Checker<'a> {
                                     mutable_region: true,
                                     is_constant: false,
                                     const_value: None,
+                                    is_ghost: ctx.in_ghost,
                                 },
                             );
                         } else {
@@ -12665,6 +13756,7 @@ impl<'a> Checker<'a> {
                             | "Get"
                             | "TryGet"
                             | "TryGetAt"
+                            | "IsAlive"
                             | "SweepOrphans"
                             | "Rollback"
                             | "Intern"
@@ -12689,6 +13781,65 @@ impl<'a> Checker<'a> {
                 Ty::Struct(target) => self.implement_method_sig(target, &method),
                 _ => None,
             };
+            if let Some(ref isig) = impl_sig {
+                if isig.is_ghost && !ctx.in_ghost && ctx.contract_mode == ContractMode::None {
+                    self.err(
+                        "DK-E326",
+                        format!("non-ghost code cannot call `ghost` method `{method}`"),
+                        span,
+                    );
+                }
+            }
+            if ctx.contract_mode != ContractMode::None || ctx.in_ghost {
+                let mutating_call = is_mutating_region_method(&method)
+                    || method == "ColumnSpan"
+                    || (ctx.contract_mode != ContractMode::None
+                        && matches!(method.as_str(), "TryGet" | "TryGetAt"))
+                    || (matches!(bty, Ty::Arena | Ty::Text)
+                        && matches!(
+                            method.as_str(),
+                            "Append" | "AppendStr" | "Format" | "Reset" | "Restore" | "Intern"
+                        ));
+                if mutating_call {
+                    let context = if ctx.contract_mode != ContractMode::None {
+                        "specification contracts"
+                    } else {
+                        "`ghost` code"
+                    };
+                    self.err(
+                        "DK-E326",
+                        format!("mutating method `{method}` is forbidden inside {context}"),
+                        span,
+                    );
+                } else if let Some(ref isig) = impl_sig {
+                    let target_name = match &bty {
+                        Ty::Region(t) | Ty::Struct(t) => Some(t.clone()),
+                        _ => None,
+                    };
+                    let impl_impure = target_name.as_ref().is_some_and(|t| {
+                        self.impl_is_impure.contains(&(t.clone(), method.clone()))
+                    });
+                    let has_mut_param = isig.params.iter().any(|(_, _, m)| {
+                        matches!(m, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                    });
+                    if !isig.is_ghost
+                        && (isig.has_caps
+                            || impl_impure
+                            || (ctx.contract_mode != ContractMode::None && has_mut_param))
+                    {
+                        let context = if ctx.contract_mode != ContractMode::None {
+                            "specification contracts"
+                        } else {
+                            "`ghost` code"
+                        };
+                        self.err(
+                            "DK-E326",
+                            format!("impure method `{method}` cannot be called inside {context}"),
+                            span,
+                        );
+                    }
+                }
+            }
             let checked_args: Vec<(ExprId, Ty)> = args
                 .iter()
                 .enumerate()
@@ -12719,6 +13870,14 @@ impl<'a> Checker<'a> {
                                 _ => None,
                             };
                             if let Some(inner) = ref_inner {
+                                if ctx.contract_mode != ContractMode::None {
+                                    self.err(
+                                        "DK-E326",
+                                        "`ref` mutation is forbidden inside specification contracts"
+                                            .into(),
+                                        self.module.arena.expr_span(a),
+                                    );
+                                }
                                 let t = self.check_expr(ctx, inner);
                                 self.record_expr_type(a, &t);
                                 t
@@ -12733,6 +13892,14 @@ impl<'a> Checker<'a> {
                                 _ => None,
                             };
                             if let Some(inner) = ref_inner {
+                                if ctx.contract_mode != ContractMode::None {
+                                    self.err(
+                                        "DK-E326",
+                                        "`ref` mutation is forbidden inside specification contracts"
+                                            .into(),
+                                        self.module.arena.expr_span(a),
+                                    );
+                                }
                                 if !is_lvalue_expr(self.module, inner) {
                                     self.err_fix(
                                         "DK-E303",
@@ -12773,6 +13940,13 @@ impl<'a> Checker<'a> {
                             t
                         }
                     } else {
+                        if ctx.contract_mode != ContractMode::None {
+                            self.err(
+                                "DK-E326",
+                                "`out var` is forbidden inside specification contracts".into(),
+                                self.module.arena.expr_span(a),
+                            );
+                        }
                         Ty::Unknown
                     };
                     (a, ty)
@@ -12783,8 +13957,77 @@ impl<'a> Checker<'a> {
 
         if let Expr::Ident(sym) = self.module.arena.expr(callee) {
             let name = self.module.arena.text.resolve(*sym).to_string();
+            if name == "old"
+                && self.lookup(ctx, "old").is_none()
+                && !self.functions.contains_key("old")
+                && !self.pipelines.contains_key("old")
+            {
+                if ctx.contract_mode != ContractMode::Ensures {
+                    self.err(
+                        "DK-E326",
+                        "`old(...)` is only allowed inside `ensures(...)` postconditions".into(),
+                        span,
+                    );
+                    for &a in args {
+                        self.check_expr(ctx, a);
+                    }
+                    return Ty::Unknown;
+                }
+                if ctx.in_old {
+                    self.err(
+                        "DK-E326",
+                        "nested `old(old(...))` is forbidden in `ensures(...)` postconditions"
+                            .into(),
+                        span,
+                    );
+                    for &a in args {
+                        self.check_expr(ctx, a);
+                    }
+                    return Ty::Unknown;
+                }
+                if args.len() != 1 {
+                    self.err(
+                        "DK-E326",
+                        format!(
+                            "`old(...)` expects exactly 1 argument, found {}",
+                            args.len()
+                        ),
+                        span,
+                    );
+                    for &a in args {
+                        self.check_expr(ctx, a);
+                    }
+                    return Ty::Unknown;
+                }
+                let prev_old = ctx.in_old;
+                ctx.in_old = true;
+                let inner_ty = self.check_expr_expected(ctx, args[0], expected);
+                ctx.in_old = prev_old;
+                return inner_ty;
+            }
             if let Some(local) = self.lookup(ctx, &name) {
                 if let Ty::Fn { params, ret } = local.ty {
+                    if ctx.contract_mode != ContractMode::None {
+                        self.err(
+                            "DK-E326",
+                            format!(
+                                "closure `{name}` cannot be invoked inside specification contracts"
+                            ),
+                            span,
+                        );
+                    } else if ctx.in_ghost && !local.is_ghost {
+                        self.err(
+                            "DK-E326",
+                            format!("`ghost` code cannot invoke non-ghost closure `{name}`"),
+                            span,
+                        );
+                    } else if local.is_ghost && !ctx.in_ghost {
+                        self.err(
+                            "DK-E326",
+                            format!("non-ghost code cannot invoke `ghost` closure `{name}`"),
+                            span,
+                        );
+                    }
                     if let Some(reg) = ctx.stale_frame_region_of(&name) {
                         let reg = reg.to_string();
                         self.err_fix(
@@ -12896,6 +14139,58 @@ impl<'a> Checker<'a> {
                 .cloned()
                 .or_else(|| self.pipelines.get(&name).cloned())
             {
+                let is_pipeline = self.pipelines.contains_key(&name);
+                if sig.is_ghost && !ctx.in_ghost && ctx.contract_mode == ContractMode::None {
+                    self.err(
+                        "DK-E326",
+                        format!("non-ghost code cannot call `ghost` function `{name}`"),
+                        span,
+                    );
+                }
+                if ctx.contract_mode != ContractMode::None || ctx.in_ghost {
+                    let context = if ctx.contract_mode != ContractMode::None {
+                        "specification contracts"
+                    } else {
+                        "`ghost` code"
+                    };
+                    if is_pipeline {
+                        self.err(
+                            "DK-E326",
+                            format!("pipeline `{name}` cannot be called inside {context}"),
+                            span,
+                        );
+                    } else if !sig.is_ghost {
+                        if sig.has_caps {
+                            self.err(
+                                "DK-E326",
+                                format!(
+                                    "function `{name}` with `[Capability(...)]` cannot be called inside {context}"
+                                ),
+                                span,
+                            );
+                        } else if self.fn_is_impure.contains(&name) {
+                            self.err(
+                                "DK-E326",
+                                format!(
+                                    "impure function `{name}` cannot be called inside {context}"
+                                ),
+                                span,
+                            );
+                        } else if ctx.contract_mode != ContractMode::None
+                            && sig.params.iter().any(|(_, _, m)| {
+                                matches!(m, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                            })
+                        {
+                            self.err(
+                                "DK-E326",
+                                format!(
+                                    "function `{name}` taking `ref`/`out`/`move` parameters cannot be called inside specification contracts"
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                }
                 let arg_tys: Vec<Ty> = args
                     .iter()
                     .enumerate()
@@ -12912,6 +14207,14 @@ impl<'a> Checker<'a> {
                                 _ => None,
                             };
                             if let Some(inner) = ref_inner {
+                                if ctx.contract_mode != ContractMode::None {
+                                    self.err(
+                                        "DK-E326",
+                                        "`ref` mutation is forbidden inside specification contracts"
+                                            .into(),
+                                        self.module.arena.expr_span(a),
+                                    );
+                                }
                                 if !is_lvalue_expr(self.module, inner) {
                                     self.err_fix(
                                         "DK-E303",
@@ -12942,12 +14245,6 @@ impl<'a> Checker<'a> {
                         }
                         let t = self.check_expr_expected(ctx, a, expected_arg);
                         ctx.suppress_stale_ident = prev_suppress;
-                        if !sig.type_params.is_empty()
-                            && matches!(param_mode, Some(ParamMode::Ref | ParamMode::Out))
-                        {
-                            let a_span = self.module.arena.expr_span(a);
-                            self.check_ref_column_addressable(ctx, a, a_span);
-                        }
                         t
                     })
                     .collect();
@@ -12972,6 +14269,33 @@ impl<'a> Checker<'a> {
                         && !matches!(sig.params.get(i).map(|(_, _, m)| *m), Some(ParamMode::In))
                     {
                         self.require_active_phased_region(ctx, a, self.module.arena.expr_span(a));
+                    }
+                }
+                for (i, &a) in args.iter().enumerate() {
+                    if let Some((_, _, mode)) = sig.params.get(i) {
+                        if matches!(mode, ParamMode::Ref | ParamMode::Out) {
+                            let a_span = self.module.arena.expr_span(a);
+                            self.check_writable(ctx, a, a_span);
+                            if !matches!(self.module.arena.expr(a), Expr::Ref(_)) {
+                                self.check_ref_column_addressable(ctx, a, a_span);
+                            }
+                        }
+                        if ctx.in_ghost
+                            && matches!(mode, ParamMode::Move)
+                            && !matches!(self.module.arena.expr(a), Expr::Move(_))
+                        {
+                            if let Some(aname) = extract_ident_var_name(self.module, a) {
+                                if self.lookup(ctx, &aname).is_some_and(|l| !l.is_ghost) {
+                                    self.err(
+                                        "DK-E326",
+                                        format!(
+                                            "`ghost` code cannot pass non-ghost variable `{aname}` via `move`"
+                                        ),
+                                        self.module.arena.expr_span(a),
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 if sig.type_params.is_empty() && args.len() != sig.params.len() {
@@ -13001,13 +14325,6 @@ impl<'a> Checker<'a> {
                 } else if sig.type_params.is_empty() {
                     for (i, &a) in args.iter().enumerate() {
                         let at = &arg_tys[i];
-                        if matches!(sig.params[i].2, ParamMode::Ref | ParamMode::Out) {
-                            let a_span = self.module.arena.expr_span(a);
-                            self.check_writable(ctx, a, a_span);
-                            if !matches!(self.module.arena.expr(a), Expr::Ref(_)) {
-                                self.check_ref_column_addressable(ctx, a, a_span);
-                            }
-                        }
                         if !self.compatible_expr_in_ctx(ctx, &sig.params[i].1, at, a) {
                             let code = self.mismatch_code_expr(ctx, &sig.params[i].1, at, a);
                             let repair = if code == "DK-E318" {
@@ -13112,6 +14429,19 @@ impl<'a> Checker<'a> {
                     span,
                 );
                 return sig.ret;
+            }
+            if (ctx.contract_mode != ContractMode::None || ctx.in_ghost) && is_impure_builtin(&name)
+            {
+                let context = if ctx.contract_mode != ContractMode::None {
+                    "specification contracts"
+                } else {
+                    "`ghost` code"
+                };
+                self.err(
+                    "DK-E326",
+                    format!("impure builtin `{name}` cannot be called inside {context}"),
+                    span,
+                );
             }
             if let Some(p29_ty) = crate::autodiff_tensor::try_check_builtin_call(
                 self,
@@ -14145,6 +15475,16 @@ impl<'a> Checker<'a> {
                         );
                         return Ty::Unknown;
                     };
+                    if self.is_ghost_column_on(ctx, region, &col_name) {
+                        self.err(
+                            "DK-E326",
+                            format!(
+                                "cannot create `ColumnSpan` for `ghost` column `{region}.{col_name}` (ghost columns have no physical backing buffer)"
+                            ),
+                            span,
+                        );
+                        return Ty::Unknown;
+                    }
                     if self.is_derived_column_on(ctx, region, &col_name) {
                         self.err_fix(
                             "DK-E303",
@@ -14780,7 +16120,21 @@ impl<'a> Checker<'a> {
                         );
                         return Ty::Unknown;
                     };
-                    if !is_arithmetic_numeric(&col_ty) {
+                    if self.is_ghost_column_on(ctx, region, &col_name)
+                        && !ctx.in_ghost
+                        && ctx.contract_mode == ContractMode::None
+                    {
+                        self.err(
+                            "DK-E326",
+                            format!(
+                                "non-ghost code cannot call `{region}.Sum({col_name})` on `ghost` column"
+                            ),
+                            span,
+                        );
+                    }
+                    let sum_ok = is_arithmetic_numeric(&col_ty)
+                        || (ctx.contract_mode != ContractMode::None && col_ty.is_numeric());
+                    if !sum_ok {
                         self.err(
                             "DK-E303",
                             format!(
@@ -14791,7 +16145,14 @@ impl<'a> Checker<'a> {
                         );
                         return Ty::Unknown;
                     }
-                    col_ty
+                    if ctx.contract_mode != ContractMode::None {
+                        match col_ty {
+                            Ty::Int { signed, .. } => Ty::Int { signed, bits: 64 },
+                            other => other,
+                        }
+                    } else {
+                        col_ty
+                    }
                 }
                 "FreezeBase" | "FlushDeltas" | "DiscardDeltas" => {
                     if !args.is_empty() {
@@ -15210,6 +16571,43 @@ impl<'a> Checker<'a> {
                     }))
                 }
                 "TryGet" | "TryGetAt" => Ty::Bool,
+                "IsAlive" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.IsAlive` expects 1 argument, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let (arg_expr, arg_ty) = &args[0];
+                        let valid = match arg_ty {
+                            Ty::Id { region: hr }
+                            | Ty::ProvenId { region: hr }
+                            | Ty::OwnedId { region: hr }
+                            | Ty::OwnedProto { region: hr, .. } => hr.is_empty() || hr == region,
+                            Ty::Unknown => true,
+                            _ => false,
+                        };
+                        if !valid {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `{region}.IsAlive` expects `Id<{region}>`, found `{}`",
+                                    arg_ty.display()
+                                ),
+                                self.module.arena.expr_span(*arg_expr),
+                                format!(
+                                    "pass an `Id<{region}>` or `ProvenId<{region}>` to `{region}.IsAlive(...)`"
+                                ),
+                                format!("{region}.IsAlive(id)"),
+                            );
+                        }
+                    }
+                    Ty::Bool
+                }
                 other => {
                     if let Some(crdt_ty) = crate::crdt_perf::try_check_region_method(
                         self, ctx, base, recv, region, other, args, span,
@@ -16494,6 +17892,22 @@ impl<'a> Checker<'a> {
                 self.check_writable(ctx, arg_id, arg_span);
                 self.check_ref_column_addressable(ctx, arg_id, arg_span);
             }
+            if ctx.in_ghost
+                && matches!(sig.params[i].2, ParamMode::Move)
+                && !matches!(self.module.arena.expr(arg_id), Expr::Move(_))
+            {
+                if let Some(aname) = extract_ident_var_name(self.module, arg_id) {
+                    if self.lookup(ctx, &aname).is_some_and(|l| !l.is_ghost) {
+                        self.err(
+                            "DK-E326",
+                            format!(
+                                "`ghost` code cannot pass non-ghost variable `{aname}` via `move`"
+                            ),
+                            self.module.arena.expr_span(arg_id),
+                        );
+                    }
+                }
+            }
             if !self.compatible_expr_in_ctx(ctx, &sig.params[i].1, arg_ty, arg_id) {
                 let code = self.mismatch_code_expr(ctx, &sig.params[i].1, arg_ty, arg_id);
                 let repair = if code == "DK-E318" {
@@ -17105,6 +18519,19 @@ impl<'a> Checker<'a> {
         false
     }
 
+    fn is_ghost_column_on(&self, ctx: &FnCtx<'_>, region: &str, col: &str) -> bool {
+        if let Some(info) = self.regions.get(region) {
+            return info.ghost_columns.contains(col);
+        }
+        if let Some(schema) = ctx.schema_bounds.get(region) {
+            return self
+                .schema_ghost_columns
+                .get(schema)
+                .is_some_and(|cols| cols.contains(col));
+        }
+        false
+    }
+
     fn cursor_region_of_expr(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> Option<String> {
         while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
             expr = *inner;
@@ -17143,6 +18570,7 @@ impl<'a> Checker<'a> {
                     mutable_region: true,
                     is_constant: false,
                     const_value: None,
+                    is_ghost: ctx.in_ghost,
                 },
             );
         }
@@ -17223,11 +18651,39 @@ impl<'a> Checker<'a> {
         false
     }
 
+    fn is_any_span_expr(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> bool {
+        while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
+            expr = *inner;
+        }
+        if self
+            .expr_types
+            .get(&expr)
+            .is_some_and(|tr| matches!(tr.name.as_str(), "Span" | "ReadOnlySpan"))
+        {
+            return true;
+        }
+        if let Expr::Ident(sym) = self.module.arena.expr(expr) {
+            let name = self.module.arena.text.resolve(*sym);
+            if let Some(local) = self.lookup(ctx, name) {
+                return matches!(local.ty, Ty::Span { .. });
+            }
+        }
+        false
+    }
+
     fn check_writable(&mut self, ctx: &mut FnCtx<'_>, target: ExprId, span: Span) {
         match self.module.arena.expr(target) {
             Expr::Ident(sym) => {
                 let name = self.module.arena.text.resolve(*sym);
                 if let Some(local) = self.lookup(ctx, name) {
+                    if ctx.in_ghost && !local.is_ghost {
+                        self.err(
+                            "DK-E326",
+                            format!("`ghost` code cannot mutate non-ghost variable `{name}`"),
+                            span,
+                        );
+                        return;
+                    }
                     if local.is_constant {
                         self.err_fix(
                             "DK-E306",
@@ -17258,6 +18714,17 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::BitIndex { base, .. } => {
+                if ctx.in_ghost && self.is_any_span_expr(ctx, *base) {
+                    self.err(
+                        "DK-E326",
+                        format!(
+                            "`ghost` code cannot write through `Span` `{}`",
+                            expr_label(self.module, *base)
+                        ),
+                        span,
+                    );
+                    return;
+                }
                 if self.is_readonly_span_expr(ctx, *base) {
                     self.err_fix(
                         "DK-E306",
@@ -17315,6 +18782,25 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if let Some(region) = self.cursor_region_of_expr(ctx, base) {
+                    if ctx.in_ghost {
+                        if !self.is_ghost_column_on(ctx, &region, &col_name) {
+                            self.err(
+                                "DK-E326",
+                                format!(
+                                    "`ghost` code cannot mutate non-ghost column `{region}.{col_name}`"
+                                ),
+                                span,
+                            );
+                            return;
+                        }
+                        // Ghost column write: verify underlying region/cursor mutability without
+                        // rejecting the non-ghost cursor/region binding itself.
+                        let prev_ghost = ctx.in_ghost;
+                        ctx.in_ghost = false;
+                        self.check_writable(ctx, base, span);
+                        ctx.in_ghost = prev_ghost;
+                        return;
+                    }
                     if self
                         .regions
                         .get(&region)
@@ -17768,6 +19254,7 @@ fn type_help(code: &str) -> &'static str {
         "DK-E322" => "use valid `[PackedBits(1..64)]`, `[Compressed]` integer columns, `[FuseBits]` groups summing to <= 64 bits, and compatible layout attributes",
         "DK-E323" => "migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible clauses",
         "DK-E324" => "resolve conflicting silicon/storage/isolation attributes (`[HardenedGuard]` vs `Deterministic`, pointer-free `[Persistent]`/`[SharedMem]`/`[SharedCap]`, `[Capability(Fs)]`, or `[Tcm]` on `[Static]`)",
+        "DK-E326" => "ensure specification contracts are pure and well-typed (`bool` for `requires`/`ensures`/`invariant`, integer for `decreases`), and keep `ghost` verification state non-interfering with runtime code",
         "DK-E502" => "pass distinct region variables when any aliased parameter is mutable, or mark all aliased parameters `in`",
         "DK-E503" => "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`",
         "DK-E706" => "add `[Capability(Fs)]` to the function, and allow `Fs` in `[ModulePolicy]`",
@@ -17829,6 +19316,7 @@ fn type_repair(code: &str, message: &str) -> String {
         "DK-E322" => "adjust `[PackedBits(W)]`, `[Compressed]`, `[AoSoA(16)]`, or `[FuseBits(Group)]` attributes or access the column without `ColumnSpan`/`ref`".into(),
         "DK-E323" => "mark both regions `[Persistent]` and cover every source and target physical column exactly once with type-compatible `migrate region` clauses".into(),
         "DK-E324" => "remove the conflicting storage/isolation attribute or add `[Static]`/`[Persistent]`/`[SharedMem]`/`[SharedCap]`".into(),
+        "DK-E326" => "fix the contract type/purity or move `ghost` accesses into `ghost` / contract scope".into(),
         "DK-E502" => "pass distinct region variables or declare all aliased parameters `in`".into(),
         "DK-E503" => "finish using all `Id<R>`/`Cursor<R>` handles before calling `r.Compact(ref dep, ...)` and pass every dependent region holding `Id<R>` columns uniquely by `ref`".into(),
         "DK-E707" => "remove `[Resizable]` from the region declaration".into(),
@@ -17953,6 +19441,131 @@ fn is_printable_ty(ty: &Ty) -> bool {
             | Ty::FloatLit { .. }
             | Ty::Unknown
     )
+}
+
+fn is_mutating_region_method(method: &str) -> bool {
+    matches!(
+        method,
+        "Spawn"
+            | "TrySpawn"
+            | "SpawnDefault"
+            | "TrySpawnDefault"
+            | "AcquireOwned"
+            | "TryAcquireOwned"
+            | "Release"
+            | "Destroy"
+            | "Compact"
+            | "FlipFrame"
+            | "Freeze"
+            | "AdvancePhase"
+            | "Reclaim"
+            | "Drop"
+            | "Clear"
+            | "Merge"
+            | "MergeFrom"
+            | "MigrateTo"
+            | "Send"
+            | "TrySend"
+            | "Recv"
+            | "TryRecv"
+            | "Close"
+            | "Push"
+            | "Commit"
+            | "Sync"
+            | "FlushDeltas"
+            | "DiscardDeltas"
+            | "FreezeBase"
+            | "ZeroGrads"
+            | "PageFlip"
+            | "PageFlipSwap"
+            | "Intern"
+            | "TryIntern"
+            | "SweepOrphans"
+            | "Rollback"
+            | "AdviseCold"
+            | "DelegateCap"
+    )
+}
+
+fn is_impure_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "Print"
+            | "PrintStr"
+            | "PrintU64"
+            | "PrintI64"
+            | "PrintF32"
+            | "Assert"
+            | "FsReadFile"
+            | "FsWriteFile"
+            | "FsWriteArena"
+            | "CliArgCount"
+            | "CliArgAt"
+            | "Merge"
+            | "GradBackward"
+    )
+}
+
+fn is_known_pure_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "StrLen"
+            | "StrByteAt"
+            | "StrEq"
+            | "old"
+            | "Min"
+            | "Max"
+            | "Abs"
+            | "Sqrt"
+            | "Sin"
+            | "Cos"
+            | "Exp"
+            | "Log"
+            | "Grad"
+            | "einsum"
+    )
+}
+
+fn is_known_pure_builtin_method(method: &str) -> bool {
+    matches!(
+        method,
+        "Init"
+            | "Get"
+            | "TryGet"
+            | "TryGetAt"
+            | "IsAlive"
+            | "Find"
+            | "Sum"
+            | "Slice"
+            | "AsReadOnly"
+            | "AsBytes"
+            | "Iter"
+            | "Mark"
+            | "New"
+            | "Scratch"
+            | "TryDecode"
+            | "TryTo"
+            | "ClampTo"
+            | "ProvenTo"
+            | "Chunk"
+    )
+}
+
+fn einsum_writes_output(arena: &dekker_front::ast::AstArena, args: &[ExprId]) -> bool {
+    let Some(&first) = args.first() else {
+        return true;
+    };
+    let mut cur = first;
+    while let Expr::Grouped(inner) = arena.expr(cur) {
+        cur = *inner;
+    }
+    let Expr::StrLit(spec) = arena.expr(cur) else {
+        return true;
+    };
+    match spec.split_once("->") {
+        Some((_, rhs)) => !rhs.trim().is_empty(),
+        None => true,
+    }
 }
 
 fn is_integer_operand(ty: &Ty) -> bool {
@@ -18365,7 +19978,11 @@ fn block_returns(
     comptime_branches: &BTreeMap<StmtId, bool>,
 ) -> bool {
     for &sid in stmts {
+        if module.arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
         match module.arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
             Stmt::Return(_) | Stmt::Break | Stmt::Continue => return true,
             Stmt::If {
                 then_body,
@@ -23262,6 +24879,549 @@ void BadCompactCompressed(CompReg c)
             1,
             "expected 1 DK-E706 for OpenShared without [Capability(Fs)]:\n{}",
             diags.to_human("fix_wave1_m6.dk")
+        );
+    }
+
+    #[test]
+    fn p31_typed_contracts_valid_functions_interfaces_migrations_and_loops() {
+        let src = r#"
+namespace Test.P31.ContractsValid;
+
+enum TxErr : u8 {
+    Insufficient = 1,
+}
+
+[Persistent]
+region AccountsV1[64] {
+    u64 Dollars;
+}
+
+[Persistent]
+region AccountsV2[64] {
+    u64 Cents;
+}
+
+[AppendDelta]
+region Ledger[64] {
+    u64 Balance;
+}
+
+interface Counter {
+    u32 Count()
+        requires(true)
+        ensures(result >= 0);
+}
+
+migrate region AccountsV1 -> AccountsV2
+    requires(Dollars > 0)
+    ensures(New.Sum(Cents) == Old.Sum(Dollars) * 100)
+    ensures(AccountsV2.Sum(Cents) == AccountsV1.Sum(Dollars) * 100)
+{
+    transform Dollars -> Cents = Dollars * 100;
+}
+
+implement Counter for Ledger {
+    u32 Count()
+        requires(self.LiveCount <= self.Capacity)
+        ensures(result == self.LiveCount)
+    {
+        return self.LiveCount;
+    }
+}
+
+u64 PureDouble(u64 x) {
+    return x + x;
+}
+
+void ! TxErr Transfer(Ledger a, Id<Ledger> from, Id<Ledger> to, u64 amt)
+    requires(amt > 0 && a.IsAlive(from) && a.IsAlive(to))
+    requires(a.DeltaCount <= a.Capacity && a.RetiredCount <= a.Capacity)
+    requires(a[from].Balance >= amt && PureDouble(amt) >= amt)
+    ensures(ok => a.Sum(Balance) == old(a.Sum(Balance)))
+    ensures(ok => a[from].Balance == old(a[from].Balance) - amt)
+{
+    return err TxErr.Insufficient;
+}
+
+u32 LexRec(u32 a, u32 b)
+    requires(a <= 10 && b <= 10)
+    ensures(result >= 0)
+    decreases(a, b)
+{
+    if (b > 0) {
+        return LexRec(a, b - 1);
+    }
+    if (a > 0) {
+        return LexRec(a - 1, 10);
+    }
+    return 0;
+}
+
+u32 LoopContracts(Ledger a, u32 n)
+    requires(n <= 100)
+    ensures(result >= 0)
+{
+    u32 i = 0;
+    while (i < n)
+        invariant(i <= n)
+        decreases(n - i)
+    {
+        i += 1;
+    }
+    for (u32 j = 0; j < n; j += 1)
+        invariant(j <= n)
+        decreases(n - j)
+    {
+        i += 0;
+    }
+    for (var k in 0..n)
+        invariant(k <= n)
+    {
+        i += 0;
+    }
+    foreach (var e in a)
+        invariant(e.Balance >= 0)
+    {
+        i += 0;
+    }
+    return i;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let m = parse_module(src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("p31_valid.dk"));
+        typecheck_module(&m, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "expected valid typed contracts to pass check.rs:\n{}",
+            diags.to_human("p31_valid.dk")
+        );
+    }
+
+    #[test]
+    fn p31_typed_contracts_reject_ill_typed_scoping_and_impure_with_dk_e326() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "non_bool_requires",
+                "namespace T; void F() requires(42) { return; }",
+            ),
+            (
+                "non_bool_ensures",
+                "namespace T; u32 F() ensures(42) { return 0; }",
+            ),
+            (
+                "non_bool_invariant",
+                "namespace T; void F(u32 n) { u32 i = 0; while (i < n) invariant(42) { i += 1; } }",
+            ),
+            (
+                "non_int_decreases",
+                "namespace T; void F(bool b) decreases(b) { return; }",
+            ),
+            (
+                "non_int_lex_decreases",
+                "namespace T; void F(u32 a, bool b) decreases(a, b) { return; }",
+            ),
+            (
+                "result_in_requires",
+                "namespace T; u32 F() requires(result > 0) { return 1; }",
+            ),
+            (
+                "result_in_void_ensures",
+                "namespace T; void F() ensures(result == 0) { return; }",
+            ),
+            (
+                "result_in_old",
+                "namespace T; u32 F() ensures(old(result) == 0) { return 0; }",
+            ),
+            (
+                "old_in_requires",
+                "namespace T; void F(u32 x) requires(old(x) > 0) { return; }",
+            ),
+            (
+                "nested_old",
+                "namespace T; void F(u32 x) ensures(old(old(x)) == x) { return; }",
+            ),
+            (
+                "old_wrong_arity",
+                "namespace T; void F(u32 x, u32 y) ensures(old(x, y) == x) { return; }",
+            ),
+            (
+                "implies_non_bool_lhs",
+                "namespace T; void F() requires(42 => true) { return; }",
+            ),
+            (
+                "implies_non_bool_rhs",
+                "namespace T; void F() requires(true => 42) { return; }",
+            ),
+            (
+                "ok_on_non_result_ensures",
+                "namespace T; void F() ensures(ok => true) { return; }",
+            ),
+            (
+                "impure_spawn_in_requires",
+                "namespace T; region R[8] { u32 V; } void F(R r, Id<R> id) requires(r.Spawn() == id) { return; }",
+            ),
+            (
+                "cap_fn_in_requires",
+                "namespace T; [Capability(Fs)] u32 ReadFs() { return 1; } void F() requires(ReadFs() > 0) { return; }",
+            ),
+            (
+                "impure_writer_in_requires",
+                "namespace T; region R[8] { u32 V; } u32 Mut(R r, ProvenId<R> id) { r[id].V = 1; return 1; } void F(R r, ProvenId<R> id) requires(Mut(r, id) > 0) { return; }",
+            ),
+        ];
+
+        for &(label, src) in cases {
+            let mut diags = DiagnosticBag::new();
+            let m = parse_module(src, &mut diags);
+            assert!(
+                !diags.has_errors(),
+                "case `{label}` failed to parse:\n{}",
+                diags.to_human(label)
+            );
+            typecheck_module(&m, &mut diags);
+            assert!(
+                diags.items().iter().any(|d| d.code == "DK-E326"),
+                "case `{label}` must emit DK-E326, got:\n{}",
+                diags.to_human(label)
+            );
+        }
+    }
+
+    #[test]
+    fn p31_ghost_layer_valid_vars_blocks_columns_functions_and_contracts() {
+        let src = r#"
+namespace Test.P31.GhostValid;
+
+columns AuditCols {
+    ghost u64 AuditTag;
+}
+
+region Accounts[64] {
+    include AuditCols;
+    u64 Balance;
+    ghost u64 Shadow;
+}
+
+ghost u64 TotalShadow(Accounts a) {
+    return a.Sum(Shadow) + a.Sum(AuditTag);
+}
+
+u64 PureAdd(u64 x, u64 y) {
+    return x + y;
+}
+
+void Deposit(Accounts a, Id<Accounts> id, u64 amt)
+    requires(amt > 0)
+    ensures(TotalShadow(a) >= old(TotalShadow(a)))
+{
+    ghost u64 steps = 0;
+    ghost steps = PureAdd(steps, 1);
+    with (var e = a.Get(id)) {
+        e.Balance += amt;
+        ghost e.Shadow = e.Balance;
+        ghost {
+            var snap = e.Balance;
+            e.AuditTag = snap;
+            steps = PureAdd(steps, snap);
+            var _t = TotalShadow(a);
+        }
+    }
+    u32 i = 0;
+    while (i < 4)
+        invariant(i <= 4 && steps >= 0)
+        decreases(4 - i)
+    {
+        i += 1;
+        ghost steps = steps + 1;
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let m = parse_module(src, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("p31_ghost_valid.dk")
+        );
+        typecheck_module(&m, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "expected valid ghost layer program to pass check.rs:\n{}",
+            diags.to_human("p31_ghost_valid.dk")
+        );
+    }
+
+    #[test]
+    fn p31_ghost_layer_rejects_non_interference_and_attr_violations_with_dk_e326() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "nonghost_reads_ghost_var",
+                "namespace T; u64 F() { ghost u64 g = 1; return g; }",
+            ),
+            (
+                "nonghost_writes_ghost_var",
+                "namespace T; void F() { ghost u64 g = 1; g = 2; }",
+            ),
+            (
+                "nonghost_reads_ghost_col_cursor",
+                "namespace T; region R[8] { u64 V; ghost u64 G; } u64 F(R r, Id<R> id) { with (var e = r.Get(id)) { return e.G; } return 0; }",
+            ),
+            (
+                "nonghost_reads_ghost_col_index",
+                "namespace T; [Monotonic] region R[8] { u64 V; ghost u64 G; } u64 F(R r, Id<R> id) { return r[id].G; }",
+            ),
+            (
+                "nonghost_reads_ghost_col_optfield",
+                "namespace T; region R[8] { u64 V; ghost u64 G; } u64? F(R r, Id<R> id) { return r.Get(id)?.G; }",
+            ),
+            (
+                "nonghost_sums_ghost_col",
+                "namespace T; region R[8] { u64 V; ghost u64 G; } u64 F(R r) { return r.Sum(G); }",
+            ),
+            (
+                "nonghost_calls_ghost_fn",
+                "namespace T; ghost u64 Helper() { return 1; } u64 F() { return Helper(); }",
+            ),
+            (
+                "column_span_on_ghost_col_in_ghost",
+                "namespace T; [Monotonic] region R[8] { u64 V; ghost u64 G; } void F(R r) { ghost { var _s = r.ColumnSpan(G); } }",
+            ),
+            (
+                "ghost_mutates_nonghost_var",
+                "namespace T; void F() { u64 x = 0; ghost x = 1; }",
+            ),
+            (
+                "ghost_block_mutates_nonghost_var",
+                "namespace T; void F() { u64 x = 0; ghost { x = 1; } }",
+            ),
+            (
+                "ghost_mutates_nonghost_col",
+                "namespace T; region R[8] { u64 V; ghost u64 G; } void F(R r, Id<R> id) { with (var e = r.Get(id)) { ghost e.V = 1; } }",
+            ),
+            (
+                "ghost_passes_nonghost_by_ref",
+                "namespace T; ghost void Bump(ref u64 v) { v = v + 1; } void F() { u64 x = 0; ghost { Bump(ref x); } }",
+            ),
+            (
+                "ghost_moves_nonghost_var",
+                "namespace T; void F() { u64 x = 0; ghost { var _y = move x; } }",
+            ),
+            (
+                "ghost_calls_spawn",
+                "namespace T; region R[8] { u64 V; } void F(R r) { ghost { var _id = r.Spawn(); } }",
+            ),
+            (
+                "ghost_calls_cap_fn",
+                "namespace T; [Capability(Fs)] u64 ReadFs() { return 1; } void F() { ghost { var _x = ReadFs(); } }",
+            ),
+            (
+                "ghost_calls_impure_fn",
+                "namespace T; region R[8] { u64 V; } void Mut(R r) { var _id = r.Spawn(); } void F(R r) { ghost { Mut(r); } }",
+            ),
+            (
+                "ghost_col_with_tmr_attr",
+                "namespace T; region R[8] { [Tmr] ghost u64 G; }",
+            ),
+            (
+                "ghost_col_with_cold_attr",
+                "namespace T; region R[8] { [Cold] ghost u64 G; }",
+            ),
+            (
+                "ghost_fn_with_capability",
+                "namespace T; [Capability(Fs)] ghost u64 Bad() { return 0; }",
+            ),
+            (
+                "ghost_fn_with_diff",
+                "namespace T; [Diff] ghost f32 Bad(f32 x) { return x; }",
+            ),
+        ];
+
+        for &(label, src) in cases {
+            let mut diags = DiagnosticBag::new();
+            let m = parse_module(src, &mut diags);
+            assert!(
+                !diags.has_errors(),
+                "case `{label}` failed to parse:\n{}",
+                diags.to_human(label)
+            );
+            typecheck_module(&m, &mut diags);
+            assert!(
+                diags.items().iter().any(|d| d.code == "DK-E326"),
+                "case `{label}` must emit DK-E326, got:\n{}",
+                diags.to_human(label)
+            );
+        }
+    }
+
+    #[test]
+    fn p31_wave2_fix_regressions_derived_ghost_try_span_impurity_result_invariant_generics() {
+        // 1. Valid cases: unwrapped `result` on `T ! E`, pure impl wrapper, scalar einsum in ghost
+        let valid_src = r#"
+namespace Test.P31.Wave2Valid;
+
+enum MathErr : u8 {
+    Overflow = 1,
+}
+
+[Shape(4)]
+region Vec4[4] {
+    f32 V;
+}
+
+region Ledger[16] {
+    u64 Balance;
+    ghost u64 Shadow;
+}
+
+interface Counter {
+    u32 Count();
+}
+
+implement Counter for Ledger {
+    u32 Count() {
+        return self.LiveCount;
+    }
+}
+
+u32 WrapPureCount(Ledger a) {
+    return a.Count();
+}
+
+u64 ! MathErr SafeDouble(u64 x)
+    requires(x < 1000)
+    ensures(ok => result == x + x)
+{
+    return ok x + x;
+}
+
+void UsePureInContractsAndGhost(Ledger a, in Vec4 v)
+    requires(WrapPureCount(a) <= a.Capacity)
+{
+    ghost {
+        var _c = WrapPureCount(a);
+        var _dot = einsum("i,i->", v, v);
+    }
+}
+"#;
+        let mut valid_diags = DiagnosticBag::new();
+        let valid_m = parse_module(valid_src, &mut valid_diags);
+        assert!(
+            !valid_diags.has_errors(),
+            "valid Wave 2 cases failed to parse:\n{}",
+            valid_diags.to_human("p31_wave2_valid.dk")
+        );
+        typecheck_module(&valid_m, &mut valid_diags);
+        assert!(
+            !valid_diags.has_errors(),
+            "valid Wave 2 cases must pass check.rs:\n{}",
+            valid_diags.to_human("p31_wave2_valid.dk")
+        );
+
+        // 2. Rejected cases (all must emit DK-E326)
+        let e326_cases: &[(&str, &str)] = &[
+            // A-C6: derived column reading ghost column in region & schema
+            (
+                "derived_reads_ghost_in_region",
+                "namespace T; region R[8] { u64 V; ghost u64 G; derived u64 D = G + 1; }",
+            ),
+            (
+                "derived_reads_ghost_in_schema",
+                "namespace T; columns S { u64 V; ghost u64 G; derived u64 D = G + 1; }",
+            ),
+            // A-H1a: `?` escaping ghost block in non-ghost function
+            (
+                "try_escapes_ghost_block",
+                "namespace T; enum E : u8 { Fail = 1, } u64 ! E Maybe() { return ok 1; } u64 ! E F() { ghost { var _v = Maybe()?; } return ok 0; }",
+            ),
+            // A-H1b: ColumnSpan on physical column in ghost & mutable Span write through ghost alias
+            (
+                "column_span_physical_in_ghost",
+                "namespace T; [Monotonic] region R[8] { u64 V; } void F(R r) { ghost { var _sp = r.ColumnSpan(V); } }",
+            ),
+            (
+                "mutable_span_write_through_ghost_alias",
+                "namespace T; [Monotonic] region R[8] { u64 V; } void F(R r) { var sp = r.ColumnSpan(V); ghost { var gsp = sp; gsp[0] = 99; } }",
+            ),
+            // A-H1c: impure impl method wrapper, indirect fn param wrapper, mutating einsum direct & wrapped
+            (
+                "wrapper_calling_impure_impl_in_ghost",
+                "namespace T; region R[8] { u64 V; } interface Mut { void Bump(); } implement Mut for R { void Bump() { var _id = self.Spawn(); } } void Wrap(R r) { r.Bump(); } void F(R r) { ghost { Wrap(r); } }",
+            ),
+            (
+                "wrapper_calling_fn_param_in_requires",
+                "namespace T; u32 WrapCb(fn() -> u32 cb) { return cb(); } void F(fn() -> u32 cb) requires(WrapCb(cb) > 0) { return; }",
+            ),
+            (
+                "mutating_einsum_in_ghost",
+                "namespace T; [Shape(2, 2)] region Mat[4] { f32 V; } void F(in Mat a, in Mat b, Mat c) { ghost { einsum(\"ik,kj->ij\", a, b, c); } }",
+            ),
+            (
+                "wrapper_calling_mutating_einsum_in_ghost",
+                "namespace T; [Shape(2, 2)] region Mat[4] { f32 V; } void RunMul(in Mat a, in Mat b, Mat c) { einsum(\"ik,kj->ij\", a, b, c); } void F(in Mat a, in Mat b, Mat c) { ghost { RunMul(a, b, c); } }",
+            ),
+            // A-H1d: non-ghost calling ghost impl method & ghost passing non-ghost via move to impl method
+            (
+                "nonghost_calls_ghost_impl_method",
+                "namespace T; region R[8] { u64 V; } interface Spec { u64 Check(); } implement Spec for R { ghost u64 Check() { return 1; } } u64 F(R r) { return r.Check(); }",
+            ),
+            (
+                "ghost_moves_nonghost_to_impl_method",
+                "namespace T; region R[8] { u64 V; } interface Sink { void Take(move u64 x); } implement Sink for R { ghost void Take(move u64 x) { return; } } void F(R r) { u64 x = 1; ghost { r.Take(x); } }",
+            ),
+            // A-M1: bare `result` on `void ! E` function
+            (
+                "result_on_void_result_fn",
+                "namespace T; enum E : u8 { Bad = 1, } void ! E F() ensures(ok => result == 0) { return ok; }",
+            ),
+            // A-M3: invariant(...) on non-loops (function and interface method)
+            (
+                "invariant_on_function",
+                "namespace T; void F() invariant(true) { return; }",
+            ),
+            (
+                "invariant_on_interface_method",
+                "namespace T; interface I { void M() invariant(true); }",
+            ),
+            // A-L2: generic call ref/move enforcement inside ghost
+            (
+                "generic_ref_non_ghost_in_ghost",
+                "namespace T; ghost void GenRef<T>(ref T v) { return; } void F() { u64 x = 0; ghost { GenRef(ref x); } }",
+            ),
+            (
+                "generic_move_non_ghost_in_ghost",
+                "namespace T; ghost void GenMove<T>(move T v) { return; } void F() { u64 x = 0; ghost { GenMove(x); } }",
+            ),
+        ];
+
+        for &(label, src) in e326_cases {
+            let mut diags = DiagnosticBag::new();
+            let m = parse_module(src, &mut diags);
+            assert!(
+                !diags.has_errors(),
+                "Wave 2 case `{label}` failed to parse:\n{}",
+                diags.to_human(label)
+            );
+            typecheck_module(&m, &mut diags);
+            assert!(
+                diags.items().iter().any(|d| d.code == "DK-E326"),
+                "Wave 2 case `{label}` must emit DK-E326, got:\n{}",
+                diags.to_human(label)
+            );
+        }
+
+        // 3. B-L2: zero-physical-column message mentions non-ghost
+        let ghost_only_src = "namespace T; region GhostOnly[8] { ghost u64 G; }";
+        let mut b_diags = DiagnosticBag::new();
+        let b_m = parse_module(ghost_only_src, &mut b_diags);
+        typecheck_module(&b_m, &mut b_diags);
+        assert!(
+            b_diags
+                .items()
+                .iter()
+                .any(|d| d.code == "DK-E303" && d.message.contains("non-derived, non-ghost")),
+            "expected DK-E303 mentioning `non-derived, non-ghost`, got:\n{}",
+            b_diags.to_human("ghost_only.dk")
         );
     }
 }

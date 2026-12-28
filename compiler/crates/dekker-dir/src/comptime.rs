@@ -257,6 +257,9 @@ impl<'a> Evaluator<'a> {
                 if op == BinaryOp::Or && left == ConstValue::Bool(true) {
                     return Ok(ConstValue::Bool(true));
                 }
+                if op == BinaryOp::Implies && left == ConstValue::Bool(false) {
+                    return Ok(ConstValue::Bool(true));
+                }
                 let right = self.eval_at(rhs, depth + 1, domain)?;
                 eval_binary(op, left, right, domain)
             }
@@ -367,6 +370,7 @@ fn eval_binary(
             Ne => Ok(ConstValue::Bool(a != b)),
             And => Ok(ConstValue::Bool(a && b)),
             Or => Ok(ConstValue::Bool(a || b)),
+            Implies => Ok(ConstValue::Bool(!a || b)),
             _ => Err(EvalError::TypeMismatch),
         },
         (ConstValue::Int(a), ConstValue::Int(b)) => {
@@ -447,7 +451,7 @@ fn eval_binary(
                     }
                     ConstValue::Int(a >> shift)
                 }
-                And | Or | Coalesce => return Err(EvalError::TypeMismatch),
+                And | Or | Coalesce | Implies => return Err(EvalError::TypeMismatch),
             };
             if let (ConstValue::Int(number), Some(domain)) = (value, domain) {
                 ensure_in_domain(number, domain)?;
@@ -688,5 +692,52 @@ mod tests {
             .errors
             .iter()
             .any(|(_, err)| *err == EvalError::StepLimit));
+    }
+
+    #[test]
+    fn evaluates_boolean_implication_and_short_circuits_false_antecedent() {
+        let mut module = Module::default();
+        let span = Span::default();
+        let t = module.arena.alloc_expr(Expr::BoolLit(true), span);
+        let f = module.arena.alloc_expr(Expr::BoolLit(false), span);
+        let one = module.arena.alloc_expr(Expr::IntLit("1".into()), span);
+        let zero = module.arena.alloc_expr(Expr::IntLit("0".into()), span);
+        let div0 = module.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Div,
+                lhs: one,
+                rhs: zero,
+            },
+            span,
+        );
+        let rhs_div0 = module.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Eq,
+                lhs: div0,
+                rhs: zero,
+            },
+            span,
+        );
+
+        for (lhs, rhs, expected) in [
+            (t, t, true),
+            (t, f, false),
+            (f, t, true),
+            (f, f, true),
+            (f, rhs_div0, true),
+        ] {
+            let imp = module.arena.alloc_expr(
+                Expr::Binary {
+                    op: BinaryOp::Implies,
+                    lhs,
+                    rhs,
+                },
+                span,
+            );
+            assert_eq!(
+                evaluate_expr(&module, imp, &BTreeMap::new()),
+                Ok(ConstValue::Bool(expected))
+            );
+        }
     }
 }
