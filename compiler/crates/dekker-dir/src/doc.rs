@@ -19,7 +19,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use dekker_front::ast::{format_expr_canonical, Attr, MigrateClause, Module};
+use dekker_front::ast::{
+    format_expr_canonical, Attr, EffectKind, LatticeColSpec, MigrateClause, Module,
+};
 use dekker_front::diag::json_escape;
 
 use crate::scan::{
@@ -270,6 +272,12 @@ fn bind_item_docs(module: &Module, blocks: &[DocBlock]) -> BTreeMap<u32, String>
     }
     for f in &module.functions {
         item_starts.push(decl_start_offset(&f.attrs, f.ret_ty.span.start));
+    }
+    for f in &module.lattices {
+        item_starts.push(decl_start_offset(
+            &f.attrs,
+            f.span.start.min(f.ret_ty.span.start),
+        ));
     }
     for p in &module.pipelines {
         item_starts.push(decl_start_offset(&p.attrs, p.span.start));
@@ -595,6 +603,12 @@ fn render_module_docs(
                 if col.is_mpk_protected {
                     backing.push_str(", `[Mpk]`");
                 }
+                if col.is_diff {
+                    backing.push_str(", `[Diff]`");
+                }
+                if let Some(lat) = &col.lattice_spec {
+                    let _ = write!(backing, ", `{}`", format_lattice_spec_doc(lat));
+                }
                 let origin = col.from_schema.as_deref().unwrap_or("direct");
                 let _ = writeln!(
                     md,
@@ -804,6 +818,16 @@ fn render_module_docs(
                 if col.is_mpk_protected {
                     backing.push_str(" <span class=\"badge badge-sec\">Mpk</span>");
                 }
+                if col.is_diff {
+                    backing.push_str(" <span class=\"badge badge-ok\">Diff</span>");
+                }
+                if let Some(lat) = &col.lattice_spec {
+                    let _ = write!(
+                        backing,
+                        " <span class=\"badge badge-ok\">{}</span>",
+                        html_escape(&format_lattice_spec_doc(lat))
+                    );
+                }
                 let origin = col.from_schema.as_deref().unwrap_or("direct");
                 let _ = write!(
                     html,
@@ -1010,23 +1034,30 @@ fn render_module_docs(
                     .and_then(|a| a.args.first())
                     .map(|arg| format!(" `[CascadeFrom({})]`", arg.value))
                     .unwrap_or_default();
+                let lat_md = c
+                    .lattice_spec
+                    .as_ref()
+                    .map(|lat| format!(" `{}`", format_lattice_spec_doc(lat)))
+                    .unwrap_or_default();
                 if let Some(expr_id) = c.derived_expr {
                     let expr_s = format_expr_canonical(&module.arena, expr_id);
                     let _ = writeln!(
                         md,
-                        "- `{}`: `derived {} = {}` *(0-byte virtual)*{}",
+                        "- `{}`: `derived {} = {}` *(0-byte virtual)*{}{}",
                         c.name,
                         c.ty.format_dekker(),
                         expr_s,
-                        cascade_md
+                        cascade_md,
+                        lat_md
                     );
                 } else {
                     let _ = writeln!(
                         md,
-                        "- `{}`: `{}`{}",
+                        "- `{}`: `{}`{}{}",
                         c.name,
                         c.ty.format_dekker(),
-                        cascade_md
+                        cascade_md,
+                        lat_md
                     );
                 }
             }
@@ -1059,23 +1090,35 @@ fn render_module_docs(
                         )
                     })
                     .unwrap_or_default();
+                let lat_html = c
+                    .lattice_spec
+                    .as_ref()
+                    .map(|lat| {
+                        format!(
+                            " <span class=\"badge badge-ok\">{}</span>",
+                            html_escape(&format_lattice_spec_doc(lat))
+                        )
+                    })
+                    .unwrap_or_default();
                 if let Some(expr_id) = c.derived_expr {
                     let expr_s = format_expr_canonical(&module.arena, expr_id);
                     let _ = write!(
                         html,
-                        "<li><span class=\"badge badge-mem\">derived</span> <code>derived {} {} = {}</code>; <span class=\"meta\">(0-byte virtual)</span>{}</li>",
+                        "<li><span class=\"badge badge-mem\">derived</span> <code>derived {} {} = {}</code>; <span class=\"meta\">(0-byte virtual)</span>{}{}</li>",
                         html_escape(&c.ty.format_dekker()),
                         html_escape(&c.name),
                         html_escape(&expr_s),
-                        cascade_html
+                        cascade_html,
+                        lat_html
                     );
                 } else {
                     let _ = write!(
                         html,
-                        "<li><code>{} {}</code>;{}</li>",
+                        "<li><code>{} {}</code>;{}{}</li>",
                         html_escape(&c.ty.format_dekker()),
                         html_escape(&c.name),
-                        cascade_html
+                        cascade_html,
+                        lat_html
                     );
                 }
             }
@@ -1118,7 +1161,7 @@ fn render_module_docs(
             }
             html.push_str("    <ul class=\"field-list\">");
             for m in &iface.methods {
-                let sig = format!(
+                let mut sig = format!(
                     "{} {}({})",
                     m.ret_ty.format_dekker(),
                     m.name,
@@ -1133,6 +1176,14 @@ fn render_module_docs(
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
+                for eff in &m.effects {
+                    let kw = match eff.kind {
+                        EffectKind::Reads => "reads",
+                        EffectKind::Writes => "writes",
+                        EffectKind::MutatesLayout => "mutates_layout",
+                    };
+                    let _ = write!(sig, " {}({})", kw, eff.targets.join(", "));
+                }
                 let _ = writeln!(md, "- `{}`", sig);
                 let _ = write!(html, "<li><code>{}</code>;</li>", html_escape(&sig));
             }
@@ -1579,6 +1630,75 @@ fn render_module_docs(
         sidebar.push_str("</ul>");
     }
 
+    // 4c. CRDT Lattice Join Functions (`lattice RetTy Name(a, b)`)
+    if !module.lattices.is_empty() {
+        md.push_str("### Lattice Join Functions\n\n");
+        html.push_str("  <h3>Lattice Join Functions</h3>\n");
+        sidebar.push_str("  <div class=\"nav-group\">Lattices</div><ul>");
+        for lat in &module.lattices {
+            let start = decl_start_offset(&lat.attrs, lat.span.start.min(lat.ret_ty.span.start));
+            let doc = item_docs.get(&start).map(String::as_str).unwrap_or("");
+            let anchor = format!("{}-lattice-{}", ns_slug, slugify(&lat.name));
+            let _ = write!(
+                sidebar,
+                "<li><a href=\"#{}\">{}</a></li>",
+                anchor,
+                html_escape(&lat.name)
+            );
+            search.push(SearchEntry {
+                name: lat.name.clone(),
+                kind: "lattice",
+                namespace: ns.clone(),
+                anchor: anchor.clone(),
+                summary: search_blurb(doc),
+            });
+            let params_s = lat
+                .params
+                .iter()
+                .map(|p| format!("{}{} {}", p.mode.as_prefix(), p.ty.format_dekker(), p.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sig = format!(
+                "lattice {} {}({})",
+                lat.ret_ty.format_dekker(),
+                lat.name,
+                params_s
+            );
+            let _ = writeln!(md, "#### `{}`\n", sig);
+            if !doc.is_empty() {
+                let _ = writeln!(md, "{}\n", doc);
+            }
+            for c in &lat.contracts {
+                let _ = writeln!(md, "- **Contract:** `{}({})`", c.kind.as_str(), c.expr_text);
+            }
+            md.push('\n');
+
+            let _ = writeln!(
+                html,
+                "  <article class=\"card\" id=\"{}\"><div class=\"card-head\"><code class=\"sig\">{}</code> <span class=\"badge badge-ok\">Semilattice</span></div>",
+                anchor,
+                html_escape(&sig)
+            );
+            if !doc.is_empty() {
+                let _ = writeln!(
+                    html,
+                    "    <div class=\"doc-prose\">{}</div>",
+                    render_doc_html(doc, &anchor, &links)
+                );
+            }
+            for c in &lat.contracts {
+                let _ = writeln!(
+                    html,
+                    "    <div class=\"contract\"><code>{}({})</code></div>",
+                    c.kind.as_str(),
+                    html_escape(&c.expr_text)
+                );
+            }
+            html.push_str("  </article>\n");
+        }
+        sidebar.push_str("</ul>");
+    }
+
     // 5. Formal Verification Claims
     if !module.claims.is_empty() {
         md.push_str("### Verification Claims\n\n");
@@ -1716,6 +1836,9 @@ fn build_link_index(ns_slug: &str, module: &Module, dir: &DirModule) -> LinkInde
     for f in &module.functions {
         links.insert(&f.name, format!("{}-fn-{}", ns_slug, slugify(&f.name)));
     }
+    for f in &module.lattices {
+        links.insert(&f.name, format!("{}-lattice-{}", ns_slug, slugify(&f.name)));
+    }
     for pipe in &dir.pipelines {
         links.insert(
             &pipe.name,
@@ -1723,6 +1846,22 @@ fn build_link_index(ns_slug: &str, module: &Module, dir: &DirModule) -> LinkInde
         );
     }
     links
+}
+
+fn format_lattice_spec_doc(spec: &LatticeColSpec) -> String {
+    if spec.args.is_empty() {
+        format!("lattice({})", spec.kind)
+    } else {
+        let args: Vec<String> = spec
+            .args
+            .iter()
+            .map(|a| match &a.key {
+                Some(k) => format!("{k} = {}", a.value),
+                None => a.value.clone(),
+            })
+            .collect();
+        format!("lattice({}, {})", spec.kind, args.join(", "))
+    }
 }
 
 fn slugify(s: &str) -> String {

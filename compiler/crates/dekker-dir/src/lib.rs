@@ -7,12 +7,17 @@
 //! topological-sort `pipeline` wave scheduling, and `dekker context` skeleton emission.
 
 pub mod affine;
+pub mod autodiff_tensor;
 pub mod check;
 pub mod comptime;
+pub mod crdt_perf;
 pub mod doc;
 pub mod fmt;
+pub mod fusion_query;
 pub mod manifest;
 pub mod mono;
+pub mod par_reduce_chan;
+pub mod poly_effects;
 pub mod protocol;
 pub mod refinement;
 pub(crate) mod scan;
@@ -21,6 +26,9 @@ pub mod silicon;
 pub mod span_escape;
 pub mod visibility;
 pub mod wire;
+
+pub use autodiff_tensor::{AutoDiffFnPlan, EinsumPlan};
+pub use fusion_query::MultiRegionQueryPlan;
 
 pub const AGENT_POLICY_KEYS: &[(&str, &str)] = &[
     ("Environment", "selects the execution environment"),
@@ -35,9 +43,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use dekker_front::ast::{
-    AstArena, Attr, ColumnDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
-    MigrateClause, Module, ParamMode, PipelineDecl, RegionMember, Stmt, StmtId, StructDecl,
-    SwitchPattern, TypeAliasDecl, TypeRef, UnaryOp,
+    AstArena, Attr, ColumnDecl, EffectKind, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
+    LatticeColSpec, MigrateClause, Module, ParamMode, PipelineDecl, RegionMember, Stmt, StmtId,
+    StructDecl, SwitchPattern, TypeAliasDecl, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -117,6 +125,15 @@ pub struct DirMigration {
     pub ast_index: usize,
 }
 
+/// `F2`/`U3` polyhedral pipeline wave fusion group descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FusedWaveGroup {
+    pub start_wave: usize,
+    pub end_wave: usize,
+    pub pipeline_region_param: String,
+    pub stage_calls: Vec<ExprId>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DirColumn {
     pub name: String,
@@ -152,6 +169,14 @@ pub struct DirColumn {
     pub is_tcm: bool,
     /// M7 Intel MPK / PKU protection domain flag (`[Mpk]`).
     pub is_mpk_protected: bool,
+    /// `F14` differentiable float column flag (`[Diff]`).
+    pub is_diff: bool,
+    /// `F14` synthesized shadow adjoint column name (e.g. `"__dk_grad_<Col>"`).
+    pub diff_grad_col: Option<String>,
+    /// `F14` marks a synthesized shadow adjoint `DirColumn` back to its primal column name.
+    pub is_synthesized_grad_for: Option<String>,
+    /// `F22` CRDT semilattice column merge specifier (`lattice(Kind, ...)`).
+    pub lattice_spec: Option<LatticeColSpec>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -212,6 +237,10 @@ pub struct DirRegion {
     pub is_gpu: bool,
     pub is_scrambled: bool,
     pub scrub_period: Option<String>,
+    /// `F22` CRDT replicated region flag (`[Replicated]`).
+    pub is_replicated: bool,
+    /// `F19` static tensor shape dimensions (`[Shape(D0, D1, ...)]`).
+    pub tensor_shape: Option<Vec<u32>>,
     pub included_schemas: BTreeSet<String>,
     pub columns: Vec<DirColumn>,
 }
@@ -475,10 +504,14 @@ pub struct DirFn {
     pub is_hot: bool,
     pub is_seal_logic: bool,
     pub is_todo: bool,
+    /// `F14` reverse-mode differentiable function flag (`[Diff]`).
+    pub is_diff_fn: bool,
     pub capabilities: BTreeSet<String>,
     pub inferred_effects: BTreeSet<ColumnEffect>,
     /// U1 write-only streaming columns (`WriteMask \ ReadMask`) per dense `foreach` `StmtId`.
     pub stream_write_cols: BTreeMap<StmtId, BTreeSet<(String, String)>>,
+    /// `R031` loops proven safe for SIMD `#pragma` emission.
+    pub vectorizable_loops: BTreeSet<StmtId>,
     pub ast_index: usize,
 }
 
@@ -514,6 +547,8 @@ pub struct DirPipeline {
     pub post_wave_cascades: BTreeMap<usize, Vec<(String, usize, String)>>,
     /// M8 SMT-verified pipeline physical page overlay groups for dead-after-wave `[Scratch]` columns.
     pub overlay_groups: Vec<OverlayAliasGroup>,
+    /// `F2`/`U3` polyhedral fused single-pass pipeline wave groups.
+    pub fused_wave_groups: Vec<FusedWaveGroup>,
     pub ast_index: usize,
 }
 
@@ -539,6 +574,12 @@ pub struct DirModule {
     pub pipeline_index: BTreeMap<String, usize>,
     /// F17 validated `migrate region Old -> New` schema evolutions.
     pub migrations: Vec<DirMigration>,
+    /// `F7` multi-region & extended `query |>` execution plans keyed by `ExprId`.
+    pub multi_query_plans: BTreeMap<ExprId, MultiRegionQueryPlan>,
+    /// `F19` statically verified `einsum` contraction plans keyed by `ExprId`.
+    pub einsum_plans: BTreeMap<ExprId, EinsumPlan>,
+    /// `F14` reverse-mode autodiff function plans keyed by function name.
+    pub autodiff_fn_plans: BTreeMap<String, AutoDiffFnPlan>,
     pub const_values: BTreeMap<String, comptime::ConstValue>,
     pub comptime_branches: BTreeMap<StmtId, bool>,
     pub local_const_values: BTreeMap<StmtId, (comptime::ConstValue, TypeRef)>,
@@ -562,7 +603,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     let mut alias_diags = DiagnosticBag::new();
     let type_aliases = refinement::resolve_type_aliases(module, &mut alias_diags);
     let protocols = protocol::validate_protocols(module, diags);
-    let comptime = check::typecheck_module(module, diags);
+    let mut comptime = check::typecheck_module(module, diags);
     protocol::verify_protocol_usage(
         module,
         &protocols,
@@ -585,7 +626,8 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         &comptime.expr_types,
         diags,
     );
-    let comptime_branches = &comptime.branches;
+    let comptime_branches_owned = comptime.branches.clone();
+    let comptime_branches = &comptime_branches_owned;
     let policy = parse_policy(module);
 
     let mut enum_index = BTreeMap::new();
@@ -673,6 +715,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 && !is_append_delta);
         let is_gpu = has_attr(&p.attrs, "Gpu");
         let is_scrambled = has_attr(&p.attrs, "Scrambled");
+        let is_replicated = has_attr(&p.attrs, "Replicated");
         let scrub_period = attr_first_value(&p.attrs, "Scrub");
 
         let mut flat_cols = Vec::new();
@@ -722,6 +765,10 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                 is_pin_l2: false,
                 is_tcm: false,
                 is_mpk_protected: false,
+                is_diff: false,
+                diff_grad_col: None,
+                is_synthesized_grad_for: None,
+                lattice_spec: None,
             });
             next_phys_idx += 1;
         }
@@ -773,6 +820,10 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 is_pin_l2: false,
                                 is_tcm: false,
                                 is_mpk_protected: false,
+                                is_diff: has_attr(&c.attrs, "Diff"),
+                                diff_grad_col: None,
+                                is_synthesized_grad_for: None,
+                                lattice_spec: c.lattice_spec.clone(),
                             });
                         }
                     } else {
@@ -825,6 +876,10 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                         is_pin_l2: false,
                         is_tcm: false,
                         is_mpk_protected: false,
+                        is_diff: has_attr(&c.attrs, "Diff"),
+                        diff_grad_col: None,
+                        is_synthesized_grad_for: None,
+                        lattice_spec: c.lattice_spec.clone(),
                     });
                 }
             }
@@ -896,6 +951,10 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                         is_pin_l2: false,
                                         is_tcm: false,
                                         is_mpk_protected: false,
+                                        is_diff: has_attr(&c.attrs, "Diff"),
+                                        diff_grad_col: None,
+                                        is_synthesized_grad_for: None,
+                                        lattice_spec: c.lattice_spec.clone(),
                                     });
                                 }
                             } else {
@@ -955,6 +1014,10 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                                 is_pin_l2: false,
                                 is_tcm: false,
                                 is_mpk_protected: false,
+                                is_diff: has_attr(&c.attrs, "Diff"),
+                                diff_grad_col: None,
+                                is_synthesized_grad_for: None,
+                                lattice_spec: c.lattice_spec.clone(),
                             });
                         }
                     }
@@ -1053,6 +1116,8 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             is_gpu,
             is_scrambled,
             scrub_period,
+            is_replicated,
+            tensor_shape: None,
             included_schemas,
             columns: flat_cols,
         });
@@ -1068,6 +1133,12 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         &enum_index,
         &variant_tag_enums,
         &type_aliases,
+        &mut regions,
+        diags,
+    );
+    autodiff_tensor::apply_region_diff_and_shape_attrs(
+        module,
+        &comptime.const_values,
         &mut regions,
         diags,
     );
@@ -1110,6 +1181,12 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             check_stmts_camel_case(stmts, &module.arena, comptime_branches, diags);
         }
     }
+    for lat in &module.lattices {
+        check_params_camel_case(&lat.params, diags);
+        if let FnBody::Block(stmts) = &lat.body {
+            check_stmts_camel_case(stmts, &module.arena, comptime_branches, diags);
+        }
+    }
     if !module.visibility_resolved {
         for decl in &module.consts {
             if !is_canonical_pascal_case(&decl.name) {
@@ -1139,6 +1216,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         let is_vectorize = has_attr(&func.attrs, "Vectorize");
         let is_hot = has_attr(&func.attrs, "Hot");
         let is_seal_logic = has_attr(&func.attrs, "SealLogic");
+        let is_diff_fn = has_attr(&func.attrs, "Diff");
         let is_todo = matches!(func.body, FnBody::Todo);
         let capabilities = extract_capabilities(&func.attrs);
 
@@ -1180,13 +1258,38 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             is_hot,
             is_seal_logic,
             is_todo,
+            is_diff_fn,
             capabilities,
             inferred_effects: direct_effects,
             stream_write_cols: BTreeMap::new(),
+            vectorizable_loops: BTreeSet::new(),
             ast_index,
         });
         fn_call_edges.push(call_edges);
         fn_param_regions.push(param_map);
+    }
+
+    for lat in &module.lattices {
+        let capabilities = extract_capabilities(&lat.attrs);
+        check_callable_policy_and_seal(
+            "lattice",
+            &lat.name,
+            &lat.attrs,
+            &capabilities,
+            &policy,
+            lat.span,
+            diags,
+        );
+        if let FnBody::Block(stmts) = &lat.body {
+            check_builtin_capabilities(
+                stmts,
+                &module.arena,
+                comptime_branches,
+                &lat.name,
+                &capabilities,
+                diags,
+            );
+        }
     }
 
     let mut impl_method_effects: BTreeMap<String, BTreeSet<ColumnEffect>> = BTreeMap::new();
@@ -1340,6 +1443,75 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         }
     }
 
+    // Pass 2b: P2.9 Wave 1 submodule hooks — compute AutoDiff/Einsum, Reduce/Channel/SIMD, and
+    // CRDT effects (including `implement` methods) BEFORE `poly_effects` validates `DK-E504`
+    // declared/interface contracts so `Merge`/`ZeroGrads`/`Grad`/`GradBackward`/`einsum` are exact.
+    let (autodiff_fn_plans, einsum_plans) = autodiff_tensor::plan_autodiff_and_einsum_with_impls(
+        module,
+        &policy,
+        &mut regions,
+        &region_index,
+        &type_aliases,
+        &comptime.const_values,
+        comptime_branches,
+        &mut comptime.expr_types,
+        &mut functions,
+        &fn_index,
+        &mut impl_method_effects,
+        diags,
+    );
+    par_reduce_chan::analyze_reduce_chan_and_simd(
+        module,
+        &policy,
+        &regions,
+        &region_index,
+        &type_aliases,
+        &comptime.const_values,
+        comptime_branches,
+        &comptime.expr_types,
+        &mut functions,
+        diags,
+    );
+    crdt_perf::validate_crdt_regions_and_merges_with_impls(
+        module,
+        &policy,
+        &mut regions,
+        &region_index,
+        &struct_index,
+        &enum_index,
+        &type_aliases,
+        comptime_branches,
+        &comptime.expr_types,
+        &mut functions,
+        &mut impl_method_effects,
+        diags,
+    );
+    for f in &functions {
+        resolved_fn_effects.insert(f.name.clone(), f.inferred_effects.clone());
+    }
+    for (k, effs) in &impl_method_effects {
+        resolved_fn_effects.insert(k.clone(), effs.clone());
+    }
+    poly_effects::validate_declared_and_poly_effects(
+        module,
+        &regions,
+        &region_index,
+        &interface_index,
+        &type_aliases,
+        comptime_branches,
+        &comptime.expr_types,
+        &mut functions,
+        &mut impl_method_effects,
+        &mut resolved_fn_effects,
+        diags,
+    );
+    for f in &functions {
+        resolved_fn_effects.insert(f.name.clone(), f.inferred_effects.clone());
+    }
+    for (k, effs) in &impl_method_effects {
+        resolved_fn_effects.insert(k.clone(), effs.clone());
+    }
+
     // Pass 3: Verify every `parallel { S1; S2; ... }` block is column-disjoint (DK-E501)
     for (f_idx, dfn) in functions.iter().enumerate() {
         let func = &module.functions[dfn.ast_index];
@@ -1401,6 +1573,17 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     }
     for func in &module.functions {
         if let FnBody::Block(stmts) = &func.body {
+            check_switch_exhaustiveness(
+                stmts,
+                &module.arena,
+                comptime_branches,
+                &all_enum_variants,
+                diags,
+            );
+        }
+    }
+    for lat in &module.lattices {
+        if let FnBody::Block(stmts) = &lat.body {
             check_switch_exhaustiveness(
                 stmts,
                 &module.arena,
@@ -1473,6 +1656,19 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         &enum_index,
         &type_aliases,
         &mut pipelines,
+    );
+    let multi_query_plans = fusion_query::plan_pipeline_fusion_and_multi_queries(
+        module,
+        &policy,
+        &regions,
+        &region_index,
+        &functions,
+        &fn_index,
+        &type_aliases,
+        comptime_branches,
+        &mut comptime.expr_types,
+        &mut pipelines,
+        diags,
     );
 
     // Pass 5: Automatic `[Monotonic]` inference for destroy-free non-`[Frame]` regions
@@ -1621,6 +1817,9 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         pipelines,
         pipeline_index,
         migrations,
+        multi_query_plans,
+        einsum_plans,
+        autodiff_fn_plans,
         const_values: comptime.const_values,
         comptime_branches: comptime.branches,
         local_const_values: comptime.local_const_values,
@@ -1700,6 +1899,14 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
                 );
             }
             line.push(')');
+            for eff in &m.effects {
+                let kw = match eff.kind {
+                    EffectKind::Reads => "reads",
+                    EffectKind::Writes => "writes",
+                    EffectKind::MutatesLayout => "mutates_layout",
+                };
+                let _ = write!(line, " {}({})", kw, eff.targets.join(", "));
+            }
             for c in &m.contracts {
                 let _ = write!(line, " {}({})", c.kind.as_str(), c.expr_text);
             }
@@ -1733,7 +1940,11 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
     for schema in &module.columns {
         let _ = writeln!(out, "columns {} {{", schema.name);
         for c in &schema.columns {
-            let _ = writeln!(out, "    {} {};", c.ty.format_dekker(), c.name);
+            let lat_pfx = c
+                .lattice_spec
+                .as_ref()
+                .map_or_else(String::new, |lat| format!("lattice({}) ", lat.kind));
+            let _ = writeln!(out, "    {}{} {};", lat_pfx, c.ty.format_dekker(), c.name);
         }
         out.push_str("}\n");
     }
@@ -1818,6 +2029,13 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         if let Some(w) = p.aosoa_tile_width {
             tags.push(format!("AoSoA({})", w));
         }
+        if p.is_replicated {
+            tags.push("Replicated".to_string());
+        }
+        if let Some(shape) = &p.tensor_shape {
+            let dims: Vec<String> = shape.iter().map(u32::to_string).collect();
+            tags.push(format!("Shape({})", dims.join(", ")));
+        }
         if !tags.is_empty() {
             let _ = writeln!(out, "[{}]", tags.join(", "));
         }
@@ -1879,11 +2097,17 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
             if c.is_mpk_protected {
                 ctags.push("Mpk".to_string());
             }
-            let cprefix = if ctags.is_empty() {
+            if c.is_diff {
+                ctags.push("Diff".to_string());
+            }
+            let mut cprefix = if ctags.is_empty() {
                 String::new()
             } else {
                 format!("[{}] ", ctags.join(", "))
             };
+            if let Some(lat) = &c.lattice_spec {
+                cprefix.push_str(&format!("lattice({}) ", lat.kind));
+            }
             let origin = match &c.from_schema {
                 Some(s) => format!(" // from include {}", s),
                 None => String::new(),
@@ -2050,6 +2274,21 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
             mig.from_region,
             mig.to_region,
             mig.clauses.len()
+        );
+    }
+
+    for lat in &module.lattices {
+        let params_s: Vec<String> = lat
+            .params
+            .iter()
+            .map(|p| format!("{}{} {}", p.mode.as_prefix(), p.ty.format_dekker(), p.name))
+            .collect();
+        let _ = writeln!(
+            out,
+            "lattice {} {}({}) {{ /* body elided */ }}",
+            lat.ret_ty.format_dekker(),
+            lat.name,
+            params_s.join(", ")
         );
     }
 
@@ -2463,6 +2702,7 @@ fn schedule_pipeline(
         step_effects,
         post_wave_cascades,
         overlay_groups: Vec::new(),
+        fused_wave_groups: Vec::new(),
         ast_index,
     }
 }
@@ -2840,9 +3080,18 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
         Expr::Query { source, stages } => {
             check_expr_bindings_camel_case(*source, arena, diags);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    check_expr_bindings_camel_case(rhs, arena, diags);
+                }
                 let vname = arena.text.resolve(st.lambda_param);
                 if !is_canonical_camel_case(vname) {
                     emit_camel_case_diag(diags, "query lambda parameter", vname, st.span);
+                }
+                if let Some(sp) = st.second_param {
+                    let sp_name = arena.text.resolve(sp);
+                    if !is_canonical_camel_case(sp_name) {
+                        emit_camel_case_diag(diags, "query lambda parameter", sp_name, st.span);
+                    }
                 }
                 check_expr_bindings_camel_case(st.lambda_body, arena, diags);
             }
@@ -3290,6 +3539,9 @@ fn collect_expr_builtin_capabilities(
         Expr::Query { source, stages } => {
             collect_expr_builtin_capabilities(*source, arena, caps);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    collect_expr_builtin_capabilities(rhs, arena, caps);
+                }
                 collect_expr_builtin_capabilities(st.lambda_body, arena, caps);
             }
         }
@@ -3396,6 +3648,9 @@ fn check_expr_builtin_caps(
         Expr::Query { source, stages } => {
             check_expr_builtin_caps(*source, arena, fn_name, declared_caps, diags);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    check_expr_builtin_caps(rhs, arena, fn_name, declared_caps, diags);
+                }
                 check_expr_builtin_caps(st.lambda_body, arena, fn_name, declared_caps, diags);
             }
         }
@@ -3550,6 +3805,9 @@ fn check_expr_switch_exhaustiveness(
         Expr::Query { source, stages } => {
             check_expr_switch_exhaustiveness(*source, arena, enum_variants, diags);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    check_expr_switch_exhaustiveness(rhs, arena, enum_variants, diags);
+                }
                 check_expr_switch_exhaustiveness(st.lambda_body, arena, enum_variants, diags);
             }
         }
@@ -5081,7 +5339,9 @@ fn collect_expr_reads(
                             }
                         }
                     }
-                } else if !is_known_builtin_fn(callee_name) {
+                } else if !is_known_builtin_fn(callee_name)
+                    && !module.lattices.iter().any(|l| l.name == callee_name)
+                {
                     // Opaque closure call: fail closed by assuming `Write` on mutable regions and
                     // `Destroy` (`S-`) on every non-`[Monotonic]` region in scope.
                     for (pname, reg_name) in param_region.iter() {
@@ -5130,10 +5390,35 @@ fn collect_expr_reads(
             collect_expr_reads(*scrutinee, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::Query { source, stages } => {
+            collect_expr_reads(*source, ctx, param_region, cursor_region, effects, calls);
             let target_region = resolve_region_name(*source, arena, param_region);
+            let mut joined_region: Option<String> = None;
             for stage in stages {
+                let stage_rhs = if let Some(rhs) = stage.rhs_region {
+                    collect_expr_reads(rhs, ctx, param_region, cursor_region, effects, calls);
+                    let rname = resolve_region_name(rhs, arena, param_region);
+                    if stage.op == "join" {
+                        joined_region = Some(rname.clone());
+                    }
+                    Some(rname)
+                } else {
+                    None
+                };
                 let var_name = arena.text.resolve(stage.lambda_param).to_string();
                 let prev = cursor_region.insert(var_name.clone(), target_region.clone());
+                let second_region = if stage.op == "semi_join" {
+                    stage_rhs.as_ref()
+                } else {
+                    joined_region.as_ref()
+                };
+                let prev2 = match (stage.second_param, second_region) {
+                    (Some(sp), Some(jr)) => {
+                        let sp_name = arena.text.resolve(sp).to_string();
+                        let old = cursor_region.insert(sp_name.clone(), jr.clone());
+                        Some((sp_name, old))
+                    }
+                    _ => None,
+                };
                 collect_expr_reads(
                     stage.lambda_body,
                     ctx,
@@ -5146,6 +5431,13 @@ fn collect_expr_reads(
                     cursor_region.insert(var_name, old);
                 } else {
                     cursor_region.remove(&var_name);
+                }
+                if let Some((sp_name, old2)) = prev2 {
+                    if let Some(o) = old2 {
+                        cursor_region.insert(sp_name, o);
+                    } else {
+                        cursor_region.remove(&sp_name);
+                    }
                 }
             }
         }
@@ -6047,6 +6339,7 @@ fn inspect_stmts_for_local_region(
                 parallel,
                 var,
                 region_expr,
+                reductions: _,
                 body,
             } => {
                 let loop_env = LocalInspectEnv {
@@ -6344,7 +6637,22 @@ fn inspect_expr_for_local_region(
                 ..env
             };
             for st in stages {
-                if arena.text.resolve(st.lambda_param) != env.var_name {
+                if let Some(rhs) = st.rhs_region {
+                    if expr_is_ident(rhs, env.var_name, arena) {
+                        if env.in_parallel || env.in_lambda {
+                            summary.escaped = true;
+                        } else {
+                            summary.used_non_array_op = true;
+                        }
+                    } else {
+                        inspect_expr_for_local_region(rhs, env, summary);
+                    }
+                }
+                let shadowed = arena.text.resolve(st.lambda_param) == env.var_name
+                    || st
+                        .second_param
+                        .is_some_and(|sp| arena.text.resolve(sp) == env.var_name);
+                if !shadowed {
                     inspect_expr_for_local_region(st.lambda_body, lam_env, summary);
                 }
             }
@@ -6433,6 +6741,34 @@ fn push_contracts(out: &mut String, contracts: &[dekker_front::ast::ContractClau
     out.push(')');
 }
 
+fn push_lattice_spec(out: &mut String, spec: &Option<LatticeColSpec>) {
+    match spec {
+        Some(lat) => {
+            out.push_str("lat=1:");
+            push_len_str(out, &lat.kind);
+            let _ = write!(out, "args[{}](", lat.args.len());
+            for arg in &lat.args {
+                push_opt_str(out, arg.key.as_deref());
+                push_len_str(out, &arg.value);
+            }
+            out.push(')');
+        }
+        None => out.push_str("lat=0;"),
+    }
+}
+
+fn push_effects(out: &mut String, effects: &[dekker_front::ast::EffectClause]) {
+    let _ = write!(out, "effs[{}](", effects.len());
+    for eff in effects {
+        let _ = write!(out, "{:?}[{}](", eff.kind, eff.targets.len());
+        for t in &eff.targets {
+            push_len_str(out, t);
+        }
+        out.push(')');
+    }
+    out.push(')');
+}
+
 fn push_region_members(out: &mut String, members: &[RegionMember]) {
     let _ = write!(out, "members[{}](", members.len());
     for member in members {
@@ -6444,6 +6780,7 @@ fn push_region_members(out: &mut String, members: &[RegionMember]) {
             RegionMember::Column(col) => {
                 out.push_str("col:");
                 push_attrs(out, &col.attrs);
+                push_lattice_spec(out, &col.lattice_spec);
                 push_type_ref(out, &col.ty);
                 push_len_str(out, &col.name);
             }
@@ -6629,7 +6966,15 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
             push_expr(out, arena, *source);
             for stage in stages {
                 push_len_str(out, &stage.op);
+                match stage.rhs_region {
+                    Some(rhs) => {
+                        out.push_str("rhs=1:");
+                        push_expr(out, arena, rhs);
+                    }
+                    None => out.push_str("rhs=0;"),
+                }
                 push_len_str(out, arena.text.resolve(stage.lambda_param));
+                push_opt_str(out, stage.second_param.map(|sp| arena.text.resolve(sp)));
                 push_expr(out, arena, stage.lambda_body);
             }
             out.push(')');
@@ -6843,11 +7188,18 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
             parallel,
             var,
             region_expr,
+            reductions,
             body,
         } => {
             let _ = write!(out, "fe(p={}:", u8::from(*parallel));
             push_len_str(out, arena.text.resolve(*var));
             push_expr(out, arena, *region_expr);
+            let _ = write!(out, "red[{}](", reductions.len());
+            for r in reductions {
+                push_len_str(out, arena.text.resolve(r.acc));
+                push_len_str(out, r.op.as_str());
+            }
+            out.push(')');
             push_stmts(out, arena, body);
             out.push(')');
         }
@@ -7021,6 +7373,7 @@ fn compute_canonical_ast_sha256(
         let _ = write!(canonical, "cols[{}](", schema.columns.len());
         for col in &schema.columns {
             push_attrs(&mut canonical, &col.attrs);
+            push_lattice_spec(&mut canonical, &col.lattice_spec);
             push_type_ref(&mut canonical, &col.ty);
             push_len_str(&mut canonical, &col.name);
         }
@@ -7037,6 +7390,7 @@ fn compute_canonical_ast_sha256(
             push_type_ref(&mut canonical, &m.ret_ty);
             push_len_str(&mut canonical, &m.name);
             push_params(&mut canonical, &m.params);
+            push_effects(&mut canonical, &m.effects);
             push_contracts(&mut canonical, &m.contracts);
         }
         canonical.push_str(")\n");
@@ -7288,6 +7642,12 @@ fn compute_canonical_ast_sha256(
         }
         canonical.push(')');
         push_contracts(&mut canonical, &mig.contracts);
+        canonical.push('\n');
+    }
+
+    for lat in &module.lattices {
+        canonical.push_str("lattice:");
+        push_fn_decl(&mut canonical, &module.arena, lat);
         canonical.push('\n');
     }
 
@@ -9149,5 +9509,139 @@ void SumRace(Children c) {
             "ambiguous multi-parent pipeline must not auto-schedule cascades: {:?}",
             pipe.post_wave_cascades
         );
+    }
+
+    #[test]
+    fn p29_wave0_contracts_mono_channel_multiquery_effects_and_docs() {
+        let src = r#"
+namespace Demo.P29Wave0;
+
+const u32 ChanCap = 16;
+
+/// Monotonic max join semilattice.
+pub lattice u64 MaxJoin(u64 a, u64 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+pub interface Scorer {
+    void Apply(Nodes n) reads(n.Key) writes(n.Score);
+}
+
+[Replicated]
+pub region Nodes[64] {
+    lattice(Max) u32 Key;
+    lattice(MaxJoin) u64 Score;
+    [Diff] lattice(LWW, clock = Ts, replica = NodeId) f32 Weight;
+    u64 Ts;
+    u32 NodeId;
+}
+
+pub region Orders[64] {
+    u32 NodeKey;
+    u64 Amount;
+}
+
+[Diff]
+pub f32 EvalWeight(f32 x) {
+    return x * x + 1.0f;
+}
+
+pub u64 QueryAndReduce(in Nodes n, in Orders o, Channel<OwnedId<Nodes>, ChanCap> ch) {
+    u64 total = 0;
+    parallel foreach (var e in n) reduce(total : +) {
+        total += e.Score;
+    }
+    u32 cnt = query(n) |> count();
+    u64 joined = query(n)
+        |> join(o, (a, b) => a.Key == b.NodeKey)
+        |> sum((a, b) => b.Amount)
+        ?? 0;
+    return total + joined + cnt.ProvenTo<u64>();
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "unexpected diagnostics:\n{}",
+            diags.to_human("p29_wave0.dk")
+        );
+
+        // 1. Monomorphizer resolved `ChanCap` -> `16` inside `Channel<OwnedId<Nodes>, 16>`
+        let mono = dir
+            .mono_module
+            .as_ref()
+            .expect("symbolic Channel cap must run mono");
+        let qr_ast = mono
+            .functions
+            .iter()
+            .find(|f| f.name == "QueryAndReduce")
+            .unwrap();
+        assert_eq!(qr_ast.params[2].ty.split_channel(), Some(("Nodes", "16")));
+        assert_eq!(mono.lattices.len(), 1);
+        assert_eq!(mono.lattices[0].name, "MaxJoin");
+
+        // 2. DIR metadata populated for `[Replicated]`, `lattice(...)`, `[Diff]` column & `[Diff]` fn
+        let nodes_reg = &dir.regions[dir.region_index["Nodes"]];
+        assert!(nodes_reg.is_replicated);
+        let score_col = nodes_reg
+            .columns
+            .iter()
+            .find(|c| c.name == "Score")
+            .unwrap();
+        assert_eq!(
+            score_col.lattice_spec.as_ref().map(|s| s.kind.as_str()),
+            Some("MaxJoin")
+        );
+        let weight_col = nodes_reg
+            .columns
+            .iter()
+            .find(|c| c.name == "Weight")
+            .unwrap();
+        assert!(weight_col.is_diff);
+        let eval_fn = &dir.functions[dir.fn_index["EvalWeight"]];
+        assert!(eval_fn.is_diff_fn);
+
+        // 3. Multi-region `query |> join(o, (a, b) => ...)` records Read effects on both Nodes & Orders
+        let qr_fn = &dir.functions[dir.fn_index["QueryAndReduce"]];
+        assert!(qr_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Nodes".to_string(),
+            column: "Key".to_string(),
+            access: ColumnAccess::Read,
+        }));
+        assert!(qr_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Orders".to_string(),
+            column: "NodeKey".to_string(),
+            access: ColumnAccess::Read,
+        }));
+        assert!(qr_fn.inferred_effects.contains(&ColumnEffect {
+            region: "Orders".to_string(),
+            column: "Amount".to_string(),
+            access: ColumnAccess::Read,
+        }));
+
+        // 4. Docs & context skeleton render interface effects, lattice columns, and top-level lattices
+        let bundle = doc::generate_docs(
+            "P29Wave0",
+            &[doc::DocSourceModule {
+                file_path: "p29_wave0.dk".to_string(),
+                source: src,
+                module: &module,
+                dir: &dir,
+            }],
+        );
+        assert!(bundle.markdown.contains("reads(n.Key) writes(n.Score)"));
+        assert!(bundle.markdown.contains("lattice(MaxJoin)"));
+        assert!(bundle
+            .markdown
+            .contains("lattice u64 MaxJoin(u64 a, u64 b)"));
+        let skel = emit_context_skeleton(&module, &dir);
+        assert!(skel.contains("reads(n.Key) writes(n.Score)"));
+        assert!(skel.contains("lattice(MaxJoin) u64 Score;"));
+        assert!(skel.contains("lattice u64 MaxJoin(u64 a, u64 b)"));
     }
 }

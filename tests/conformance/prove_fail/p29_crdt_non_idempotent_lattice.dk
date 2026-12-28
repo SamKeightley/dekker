@@ -1,0 +1,11 @@
+// EXPECT_PROVE: FAIL
+namespace Conformance.P29CrdtNonIdempotentLattice;
+
+lattice u64 BadSum(u64 a, u64 b) {
+    return a +% b;
+}
+
+[Replicated]
+region Counters[16] {
+    lattice(BadSum) u64 Hits;
+}

@@ -1,0 +1,19 @@
+// EXPECT_PROVE: PASS
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.P29CrdtCustomLatticeLaws;
+
+lattice u64 MaxU64(u64 a, u64 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+[Replicated]
+region Counters[16] {
+    lattice(MaxU64) u64 Hits;
+}
+
+claim "custom MaxU64 join-semilattice satisfies idempotence, commutativity, and associativity" {
+    verify policy(Conformance.P29CrdtCustomLatticeLaws, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,10 @@
+// EXPECT_ERROR: DK-E504
+namespace Test.P29ChannelNonPow2Cap;
+
+region Items[16] {
+    u64 Val;
+}
+
+void Main() {
+    using var ch = Channel<OwnedId<Items>, 3>.Init();
+}

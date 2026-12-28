@@ -730,9 +730,11 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E322", "use valid `[PackedBits(1..64)]`, `[Compressed]` integer columns, `[FuseBits]` groups summing to <= 64 bits, and compatible layout attributes"),
     ("DK-E323", "migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible clauses"),
     ("DK-E324", "resolve conflicting silicon/storage/isolation attributes (`[HardenedGuard]` vs `Deterministic`, pointer-free `[Persistent]`/`[SharedMem]`/`[SharedCap]`, `[Capability(Fs)]`, or `[Tcm]` on `[Static]`)"),
+    ("DK-E325", "use valid `[Diff]` float columns/functions, shape-consistent `einsum(...)` contractions, `[Replicated]` `lattice(...)` columns, and valid multi-region `query |>` stages"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E502", "pass distinct region variables when any parameter is mutable, or mark all aliased parameters `in`"),
     ("DK-E503", "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`"),
+    ("DK-E504", "keep inferred column effects within declared `reads`/`writes`/`mutates_layout` and `interface` contracts, use `reduce(...)` only on `parallel foreach` with matching accumulator updates, and size `Channel<OwnedId<R>, Cap>` to a power of two >= 2"),
     ("DK-E701", "remove the forbidden capability, or relax `[ModulePolicy]`"),
     ("DK-E706", "add `[Capability(Fs)]` to the function, and allow `Fs` in `[ModulePolicy]`"),
     ("DK-E707", "remove `[Resizable]` or set `NoDynamicGrowth = false` in `[ModulePolicy]` / `dekker.toml` (and do not combine `[Resizable]` with `[Static]`)"),
@@ -748,6 +750,10 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-T008", "replace the preprocessor directive with `using`, `const`, or `comptime if`"),
     ("DK-T009", "replace `trait` with `interface Name { ... }`"),
     ("DK-T010", "replace `impl` with `implement Name for Target { ... }`"),
+    ("DK-W801", "hoist scalar branches out of hot `foreach` loops or use branchless/predicated arithmetic for SIMD vectorization"),
+    ("DK-W802", "remove cross-slot lookups or split phases so consecutive pipeline waves can fuse via `F2`"),
+    ("DK-W803", "keep `[PackedBits]` / `[Compressed]` / `[Tmr]` columns out of inner SIMD loops or stage them into flat columns"),
+    ("DK-W804", "prefer `DirectForeignKey` (`o.Fk == rhs`) or indexed lookups over `NestedLiveScan` joins in `query |>`"),
 ];
 
 pub fn agent_diagnostic_help(code: &str) -> Option<&'static str> {
@@ -904,6 +910,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         "DK-E324" => {
             out.push("remove the conflicting silicon/storage attribute, remove pointer/`str` columns from persistent/shared regions, or add `[Capability(Fs)]`".to_string());
         }
+        "DK-E325" => {
+            out.push("annotate CRDT regions with `[Replicated]`, apply `[Diff]` only to physical `f32`/`f64` columns and differentiable functions, and match `[Shape(...)]`/`einsum` ranks and dimensions".to_string());
+        }
         "DK-E501" => {
             out.push("run the conflicting steps sequentially in a `pipeline`".to_string());
         }
@@ -912,6 +921,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         }
         "DK-E503" => {
             out.push("finish using all `Id<R>`/`Cursor<R>` handles before calling `r.Compact(ref dep, ...)` and pass every dependent region holding `Id<R>` columns uniquely by `ref`".to_string());
+        }
+        "DK-E504" => {
+            out.push("align `reads`/`writes`/`mutates_layout` clauses with inferred column effects, place `reduce(acc : op)` on `parallel foreach`, and use a power-of-two `Channel` capacity >= 2".to_string());
         }
         "DK-E706" => {
             if let Some(fname) = extract_function_name(&d.message) {

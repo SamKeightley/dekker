@@ -11,6 +11,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+mod autodiff_einsum_emit;
+mod crdt_emit;
+mod par_fusion_emit;
+mod par_reduce_chan_emit;
 mod relational_emit;
 mod silicon_emit;
 mod wire_emit;
@@ -72,6 +76,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
         out.push_str("#endif\n");
     }
     out.push_str("#include \"dekker_region.h\"\n");
+    out.push_str("#include \"dekker_region_par.h\"\n");
     if dir
         .regions
         .iter()
@@ -133,6 +138,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("}\n\n");
 
     relational_emit::emit_m5_runtime_helpers(&mut out);
+    par_reduce_chan_emit::emit_runtime_helpers(module, dir, &mut out);
 
     out.push_str("DK_MAYBE_UNUSED static inline bool dk_region_try_get_slot(const DkRegion *p, uint32_t slot, uint32_t *out_slot) {\n");
     out.push_str("    if (p->is_monotonic || p->is_frame) {\n");
@@ -245,7 +251,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
 
     // 5. Build function return-type lookup table for `?` and `is ok/err` lowering
     let mut fn_ret_types: BTreeMap<String, &TypeRef> = BTreeMap::new();
-    for f in &module.functions {
+    for f in module.functions.iter().chain(module.lattices.iter()) {
         fn_ret_types.insert(f.name.clone(), &f.ret_ty);
     }
 
@@ -293,6 +299,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             }
         }
     }
+
     for pipe in &dir.pipelines {
         let p_ast = &module.pipelines[pipe.ast_index];
         let linkage = if options.library_mode {
@@ -312,7 +319,10 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
         }
         out.push_str(");\n");
     }
+    crdt_emit::emit_lattice_protos(module, dir, options, &mut out);
+    autodiff_einsum_emit::emit_autodiff_and_einsum_protos(module, dir, options, &mut out);
     out.push('\n');
+    par_fusion_emit::emit_module_helpers(module, dir, &mut out);
     silicon_emit::emit_migration_fns(module, dir, &fn_ret_types, options.library_mode, &mut out);
     let par_insert_at = out.len();
     let mut par_types = String::new();
@@ -422,6 +432,27 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
         }
     }
 
+    // 6a. Emit P2.9 CRDT `lattice` join functions & `[Replicated]` region `Merge` helpers,
+    //     plus reverse-mode autodiff adjoints & `einsum` contraction helpers
+    crdt_emit::emit_lattice_and_merge_fns(
+        module,
+        dir,
+        &fn_ret_types,
+        options,
+        &mut par_next_id,
+        &mut par_types,
+        &mut par_protos,
+        &mut par_helpers,
+        &mut out,
+    );
+    autodiff_einsum_emit::emit_autodiff_and_einsum_fns(
+        module,
+        dir,
+        &fn_ret_types,
+        options,
+        &mut out,
+    );
+
     // 6b. Emit Kahn-scheduled `pipeline` functions
     for pipe in &dir.pipelines {
         emit_pipeline_fn(
@@ -523,6 +554,7 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     let _ = writeln!(out, "#ifndef DEKKER_{}_H", guard);
     let _ = writeln!(out, "#define DEKKER_{}_H\n", guard);
     out.push_str("#include \"dekker_region.h\"\n");
+    out.push_str("#include \"dekker_region_par.h\"\n");
     if dir
         .regions
         .iter()
@@ -680,6 +712,24 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
         }
     }
 
+    for lat in &module.lattices {
+        if !lat.is_pub || matches!(lat.body, FnBody::Todo) {
+            continue;
+        }
+        let ret_c = c_return_type(&lat.ret_ty, module);
+        let _ = write!(out, "{} dk_{}(", ret_c, lat.name);
+        for (i, param) in lat.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            emit_c_param_sig(param, None, module, dir, &mut out);
+        }
+        if lat.params.is_empty() {
+            out.push_str("void");
+        }
+        out.push_str(");\n");
+    }
+
     for pipe in &dir.pipelines {
         let p_ast = &module.pipelines[pipe.ast_index];
         let _ = write!(out, "void dk_{}(", pipe.name);
@@ -747,6 +797,13 @@ fn emit_c_param_sig(
             "const DkSliceBuilder * restrict"
         } else {
             "DkSliceBuilder * restrict"
+        };
+        let _ = write!(out, "{} {}", qualifier, param.name);
+    } else if resolved_ty_name == "Channel" {
+        let qualifier = if matches!(param.mode, ParamMode::In) {
+            "const DkChannel * restrict"
+        } else {
+            "DkChannel * restrict"
         };
         let _ = write!(out, "{} {}", qualifier, param.name);
     } else if resolved_ty_name == "ChunkRange" && matches!(param.mode, ParamMode::Ref) {
@@ -1592,6 +1649,9 @@ fn erase_type_ref_for_c23(
             let resolved = resolve_c23_alias_name(inner.trim(), module);
             cur.unit = Some(resolved);
         }
+    } else if let Some((reg_raw, cap_raw)) = cur.split_channel() {
+        let resolved_reg = resolve_c23_alias_name(reg_raw, module);
+        cur.unit = Some(format!("OwnedId<{resolved_reg}>, {cap_raw}"));
     } else if let Some((_, elem_raw)) = cur.split_span_elem() {
         let elem_ty = parse_c23_type_ref(elem_raw);
         let erased_elem = erase_type_ref_for_c23(&elem_ty, module, false, depth + 1);
@@ -1701,7 +1761,7 @@ fn erase_type_aliases_for_c23(module: &Module, dir: &DirModule) -> Option<(Modul
             }
         }
     }
-    for f in &mut m.functions {
+    for f in m.functions.iter_mut().chain(m.lattices.iter_mut()) {
         f.ret_ty = erase_type_ref_for_c23(&f.ret_ty, module, true, 0);
         for p in &mut f.params {
             p.ty = erase_type_ref_for_c23(&p.ty, module, true, 0);
@@ -2161,6 +2221,8 @@ fn fn_param_c_type(param_tr: &TypeRef, module: &Module, dir: &DirModule) -> Stri
         "DkChunkPool *".to_string()
     } else if param_tr.name == "SliceBuilder" {
         "DkSliceBuilder *".to_string()
+    } else if param_tr.name == "Channel" {
+        "DkChannel *".to_string()
     } else {
         c_type_of(param_tr, module)
     }
@@ -2711,7 +2773,10 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
         return true;
     }
     match ctx.module.arena.expr(expr_id) {
-        Expr::NoneLit | Expr::Query { .. } | Expr::OptionalField { .. } => true,
+        Expr::NoneLit | Expr::OptionalField { .. } => true,
+        Expr::Query { stages, .. } => !stages
+            .last()
+            .is_some_and(|st| matches!(st.op.as_str(), "count" | "any")),
         Expr::NumericConversion { method, .. } => ctx.module.arena.text.resolve(*method) == "TryTo",
         Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
             expr_is_optional(*inner, ctx)
@@ -3490,6 +3555,8 @@ enum ScopeCleanup {
     FreeArena(String),
     FreeChunkPool(String),
     FreeSliceBuilder(String),
+    #[allow(dead_code)]
+    FreeChannel(String),
     SnapshotCommit(String),
     ExitMpkScope(String),
     StreamFence,
@@ -3521,6 +3588,10 @@ struct FnGenCtx<'a> {
     slice_builder_vars: BTreeMap<String, (String, bool)>,
     /// `SliceBuilder<R>` parameter names bound as `in` (`const DkSliceBuilder *`)
     const_slice_builders: BTreeSet<String>,
+    /// `Channel<OwnedId<R>, Cap>` variable name -> (region_name, cap, is_pointer)
+    channel_vars: BTreeMap<String, (String, u32, bool)>,
+    /// `Channel<OwnedId<R>, Cap>` parameter names bound as `in` (`const DkChannel *`)
+    const_channels: BTreeSet<String>,
     /// `ChunkRange<R>` variable name -> target region name
     chunk_range_regions: BTreeMap<String, String>,
     /// Enclosing active `snapshot (r)` stack: `(region_var_name, snap_c_var_name)`
@@ -3529,6 +3600,9 @@ struct FnGenCtx<'a> {
     derived_col_env: Option<(&'a DirRegion, bool)>,
     /// U1 write-only streaming columns (`StmtId -> {(Region, Col)}`) for the enclosing function
     fn_stream_write_cols: Option<&'a BTreeMap<StmtId, BTreeSet<(String, String)>>>,
+    /// `R031` loops proven vectorizable (`DirFn.vectorizable_loops`) for the enclosing function
+    #[allow(dead_code)]
+    fn_vectorizable_loops: Option<&'a BTreeSet<StmtId>>,
     /// Inferred column effects for the enclosing function or `implement` method (used for local M7 `[Mpk]` scopes)
     fn_inferred_effects: Option<&'a BTreeSet<dekker_dir::ColumnEffect>>,
     /// Unified LIFO lexical cleanup stack (`using var` frees + `snapshot` + `defer { ... }` blocks)
@@ -3656,6 +3730,17 @@ impl<'a> FnGenCtx<'a> {
         })
     }
 
+    fn channel_ptr_expr(&self, var_name: &str) -> Option<(String, u32, String)> {
+        self.channel_vars.get(var_name).map(|(reg, cap, is_ptr)| {
+            let expr = if *is_ptr {
+                var_name.to_string()
+            } else {
+                format!("&{}", var_name)
+            };
+            (reg.clone(), *cap, expr)
+        })
+    }
+
     fn has_active_snapshots(&self) -> bool {
         self.scope_cleanups
             .iter()
@@ -3701,6 +3786,9 @@ impl<'a> FnGenCtx<'a> {
                 }
                 ScopeCleanup::FreeSliceBuilder(name) => {
                     let _ = writeln!(out, "{}dk_slice_builder_free(&{});", indent, name);
+                }
+                ScopeCleanup::FreeChannel(name) => {
+                    par_reduce_chan_emit::emit_free_channel(&name, indent, out);
                 }
                 ScopeCleanup::SnapshotCommit(snap_var) => {
                     if rollback_snapshots {
@@ -3764,6 +3852,9 @@ impl<'a> FnGenCtx<'a> {
                 }
                 ScopeCleanup::FreeSliceBuilder(name) => {
                     self.slice_builder_vars.remove(&name);
+                }
+                ScopeCleanup::FreeChannel(name) => {
+                    self.channel_vars.remove(&name);
                 }
                 ScopeCleanup::SnapshotCommit(_)
                 | ScopeCleanup::ExitMpkScope(_)
@@ -4110,6 +4201,8 @@ fn emit_implement_method(
     let mut const_chunk_pools: BTreeSet<String> = BTreeSet::new();
     let mut slice_builder_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
     let mut const_slice_builders: BTreeSet<String> = BTreeSet::new();
+    let mut channel_vars: BTreeMap<String, (String, u32, bool)> = BTreeMap::new();
+    let mut const_channels: BTreeSet<String> = BTreeSet::new();
     let mut chunk_range_regions: BTreeMap<String, String> = BTreeMap::new();
     let mut ref_vars: BTreeSet<String> = BTreeSet::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
@@ -4188,6 +4281,31 @@ fn emit_implement_method(
                 "DkSliceBuilder * restrict"
             };
             let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if param.ty.name == "Channel" {
+            let (reg, cap) = param
+                .ty
+                .split_channel()
+                .map(|(r, c)| {
+                    let parsed = c
+                        .replace('_', "")
+                        .parse::<u32>()
+                        .ok()
+                        .or_else(|| match dir.const_values.get(c.trim()) {
+                            Some(ConstValue::Int(v)) => u32::try_from(*v).ok(),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    (r.to_string(), parsed)
+                })
+                .unwrap_or_default();
+            channel_vars.insert(param.name.clone(), (reg, cap, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_channels.insert(param.name.clone());
+                "const DkChannel * restrict"
+            } else {
+                "DkChannel * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
         } else if param.ty.name == "ChunkRange" && matches!(param.mode, ParamMode::Ref) {
             if let Some((_, r)) = param.ty.split_chunk_or_slice_region() {
                 chunk_range_regions.insert(param.name.clone(), r.to_string());
@@ -4239,10 +4357,13 @@ fn emit_implement_method(
         const_chunk_pools,
         slice_builder_vars,
         const_slice_builders,
+        channel_vars,
+        const_channels,
         chunk_range_regions,
         active_snapshots: Vec::new(),
         derived_col_env: None,
         fn_stream_write_cols: None,
+        fn_vectorizable_loops: None,
         fn_inferred_effects: dir
             .impl_method_effects
             .get(&format!("{}.{}", target_ty, method.name)),
@@ -4341,6 +4462,8 @@ fn emit_pipeline_fn(
     let mut const_chunk_pools: BTreeSet<String> = BTreeSet::new();
     let mut slice_builder_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
     let mut const_slice_builders: BTreeSet<String> = BTreeSet::new();
+    let mut channel_vars: BTreeMap<String, (String, u32, bool)> = BTreeMap::new();
+    let mut const_channels: BTreeSet<String> = BTreeSet::new();
     let mut chunk_range_regions: BTreeMap<String, String> = BTreeMap::new();
     let mut ref_vars: BTreeSet<String> = BTreeSet::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
@@ -4411,6 +4534,31 @@ fn emit_pipeline_fn(
                 "DkSliceBuilder * restrict"
             };
             let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if param.ty.name == "Channel" {
+            let (reg, cap) = param
+                .ty
+                .split_channel()
+                .map(|(r, c)| {
+                    let parsed = c
+                        .replace('_', "")
+                        .parse::<u32>()
+                        .ok()
+                        .or_else(|| match dir.const_values.get(c.trim()) {
+                            Some(ConstValue::Int(v)) => u32::try_from(*v).ok(),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    (r.to_string(), parsed)
+                })
+                .unwrap_or_default();
+            channel_vars.insert(param.name.clone(), (reg, cap, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_channels.insert(param.name.clone());
+                "const DkChannel * restrict"
+            } else {
+                "DkChannel * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
         } else if param.ty.name == "ChunkRange" && matches!(param.mode, ParamMode::Ref) {
             if let Some((_, r)) = param.ty.split_chunk_or_slice_region() {
                 chunk_range_regions.insert(param.name.clone(), r.to_string());
@@ -4465,10 +4613,13 @@ fn emit_pipeline_fn(
         const_chunk_pools,
         slice_builder_vars,
         const_slice_builders,
+        channel_vars,
+        const_channels,
         chunk_range_regions,
         active_snapshots: Vec::new(),
         derived_col_env: None,
         fn_stream_write_cols: None,
+        fn_vectorizable_loops: None,
         fn_inferred_effects: None,
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
@@ -4508,8 +4659,52 @@ fn emit_pipeline_fn(
 
     silicon_emit::emit_mpk_pipeline_scopes(pipe, p_ast, &mut ctx, "    ", out);
     let overlay_plan = silicon_emit::emit_pipeline_overlay_prelude(pipe, p_ast, &ctx, out);
-    for (wave_idx, wave) in pipe.waves.iter().enumerate() {
+    let mut wave_idx = 0usize;
+    while wave_idx < pipe.waves.len() {
+        if pipe
+            .fused_wave_groups
+            .iter()
+            .any(|g| g.start_wave == wave_idx)
+        {
+            let mut fused_body = String::new();
+            if let Some(end_wave) = par_fusion_emit::try_emit_fused_wave_at(
+                pipe,
+                p_ast,
+                wave_idx,
+                &mut ctx,
+                "    ",
+                &mut fused_body,
+            ) {
+                for w in wave_idx..=end_wave {
+                    silicon_emit::emit_pipeline_overlay_pre_wave(&overlay_plan, w, out);
+                }
+                out.push_str(&fused_body);
+                for w in wave_idx..=end_wave {
+                    if let Some(cascades) = pipe.post_wave_cascades.get(&w) {
+                        for (child_param, fk_phys_col, parent_param) in cascades {
+                            let child_ptr = ctx
+                                .region_ptr_expr(child_param)
+                                .map(|(_, p)| p)
+                                .unwrap_or_else(|| child_param.clone());
+                            let parent_ptr = ctx
+                                .region_ptr_expr(parent_param)
+                                .map(|(_, p)| p)
+                                .unwrap_or_else(|| parent_param.clone());
+                            let _ = writeln!(
+                                out,
+                                "    (void)dk_region_cascade_sweep({}, (uint32_t){}u, {});",
+                                child_ptr, fk_phys_col, parent_ptr
+                            );
+                        }
+                    }
+                    silicon_emit::emit_pipeline_overlay_post_wave(&overlay_plan, w, out);
+                }
+                wave_idx = end_wave + 1;
+                continue;
+            }
+        }
         silicon_emit::emit_pipeline_overlay_pre_wave(&overlay_plan, wave_idx, out);
+        let wave = &pipe.waves[wave_idx];
         let names: Vec<&str> = wave.iter().map(|&s| pipe.step_labels[s].as_str()).collect();
         let _ = writeln!(
             out,
@@ -4537,6 +4732,7 @@ fn emit_pipeline_fn(
             }
         }
         silicon_emit::emit_pipeline_overlay_post_wave(&overlay_plan, wave_idx, out);
+        wave_idx += 1;
     }
     silicon_emit::emit_pipeline_overlay_epilogue(&overlay_plan, out);
     if ctx.has_owned_resources() {
@@ -4585,6 +4781,8 @@ fn emit_concrete_fn(
     let mut const_chunk_pools: BTreeSet<String> = BTreeSet::new();
     let mut slice_builder_vars: BTreeMap<String, (String, bool)> = BTreeMap::new();
     let mut const_slice_builders: BTreeSet<String> = BTreeSet::new();
+    let mut channel_vars: BTreeMap<String, (String, u32, bool)> = BTreeMap::new();
+    let mut const_channels: BTreeSet<String> = BTreeSet::new();
     let mut chunk_range_regions: BTreeMap<String, String> = BTreeMap::new();
     let mut ref_vars: BTreeSet<String> = BTreeSet::new();
     let mut const_regions: BTreeSet<String> = BTreeSet::new();
@@ -4658,6 +4856,32 @@ fn emit_concrete_fn(
                 "DkSliceBuilder * restrict"
             };
             let _ = write!(out, "{} {}", qualifier, param.name);
+        } else if resolved_ty_name == "Channel" {
+            let (reg, cap) = param
+                .ty
+                .split_channel()
+                .map(|(r, c)| {
+                    let resolved_r = type_subst.get(r).map_or(r, String::as_str).to_string();
+                    let parsed = c
+                        .replace('_', "")
+                        .parse::<u32>()
+                        .ok()
+                        .or_else(|| match dir.const_values.get(c.trim()) {
+                            Some(ConstValue::Int(v)) => u32::try_from(*v).ok(),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    (resolved_r, parsed)
+                })
+                .unwrap_or_default();
+            channel_vars.insert(param.name.clone(), (reg, cap, true));
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                const_channels.insert(param.name.clone());
+                "const DkChannel * restrict"
+            } else {
+                "DkChannel * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
         } else if resolved_ty_name == "ChunkRange" && matches!(param.mode, ParamMode::Ref) {
             if let Some((_, r)) = param.ty.split_chunk_or_slice_region() {
                 let resolved_r = type_subst.get(r).map_or(r, String::as_str);
@@ -4712,10 +4936,13 @@ fn emit_concrete_fn(
         const_chunk_pools,
         slice_builder_vars,
         const_slice_builders,
+        channel_vars,
+        const_channels,
         chunk_range_regions,
         active_snapshots: Vec::new(),
         derived_col_env: None,
         fn_stream_write_cols: dfn.map(|d| &d.stream_write_cols),
+        fn_vectorizable_loops: dfn.map(|d| &d.vectorizable_loops),
         fn_inferred_effects: dfn.map(|d| &d.inferred_effects),
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
@@ -4863,8 +5090,14 @@ fn collect_free_vars_expr(
         Expr::Query { source, stages } => {
             collect_free_vars_expr(*source, arena, bound, free);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    collect_free_vars_expr(rhs, arena, bound, free);
+                }
                 let mut stage_bound = bound.clone();
                 stage_bound.insert(arena.text.resolve(st.lambda_param).to_string());
+                if let Some(sp) = st.second_param {
+                    stage_bound.insert(arena.text.resolve(sp).to_string());
+                }
                 collect_free_vars_expr(st.lambda_body, arena, &stage_bound, free);
             }
         }
@@ -5059,10 +5292,17 @@ fn collect_free_vars_stmts(
             Stmt::Foreach {
                 var,
                 region_expr,
+                reductions,
                 body,
                 ..
             } => {
                 collect_free_vars_expr(*region_expr, arena, &bound, free);
+                for r in reductions {
+                    let acc_name = arena.text.resolve(r.acc);
+                    if !bound.contains(acc_name) {
+                        free.insert(acc_name.to_string());
+                    }
+                }
                 let mut inner_bound = bound.clone();
                 inner_bound.insert(arena.text.resolve(*var).to_string());
                 collect_free_vars_stmts(body, arena, &inner_bound, free);
@@ -5191,6 +5431,27 @@ fn collect_par_captures(
             "const DkSliceBuilder * restrict"
         } else {
             "DkSliceBuilder * restrict"
+        };
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
+    for (name, &(_, _, is_ptr)) in &ctx.channel_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let ty = if ctx.const_channels.contains(name) {
+            "const DkChannel * restrict"
+        } else {
+            "DkChannel * restrict"
         };
         let fill = if is_ptr {
             name.clone()
@@ -5343,6 +5604,10 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
     for (name, (reg, _)) in &ctx.slice_builder_vars {
         slice_builder_vars.insert(name.clone(), (reg.clone(), true));
     }
+    let mut channel_vars = BTreeMap::new();
+    for (name, &(ref reg, cap, _)) in &ctx.channel_vars {
+        channel_vars.insert(name.clone(), (reg.clone(), cap, true));
+    }
     let mut cursors = ctx.cursors.clone();
     for binding in cursors.values_mut() {
         if let Some(stripped) = binding.region_ptr_expr.strip_prefix('&') {
@@ -5369,10 +5634,13 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         const_chunk_pools: ctx.const_chunk_pools.clone(),
         slice_builder_vars,
         const_slice_builders: ctx.const_slice_builders.clone(),
+        channel_vars,
+        const_channels: ctx.const_channels.clone(),
         chunk_range_regions: ctx.chunk_range_regions.clone(),
         active_snapshots: Vec::new(),
         derived_col_env: None,
         fn_stream_write_cols: ctx.fn_stream_write_cols,
+        fn_vectorizable_loops: ctx.fn_vectorizable_loops,
         fn_inferred_effects: ctx.fn_inferred_effects,
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
@@ -5712,6 +5980,9 @@ fn estimate_expr_work_weight(expr_id: ExprId, arena: &AstArena) -> u32 {
         Expr::Query { source, stages } => {
             let mut cost = estimate_expr_work_weight(*source, arena);
             for stage in stages {
+                if let Some(rhs) = stage.rhs_region {
+                    cost = cost.saturating_add(estimate_expr_work_weight(rhs, arena));
+                }
                 cost = cost
                     .saturating_add(4u32)
                     .saturating_add(estimate_expr_work_weight(stage.lambda_body, arena));
@@ -6243,6 +6514,12 @@ fn try_emit_region_reassign(
 fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut String) {
     let stmt_line = ctx.module.arena.stmt_span(stmt_id).line;
     ctx.maybe_emit_line_directive(stmt_line, out);
+    if autodiff_einsum_emit::try_emit_stmt(stmt_id, ctx, indent, out) {
+        return;
+    }
+    if crdt_emit::try_emit_crdt_stmt(stmt_id, ctx, indent, out) {
+        return;
+    }
     let module = ctx.module;
     let dir = ctx.dir;
     let arena = &module.arena;
@@ -6373,7 +6650,18 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
-            // Case 1c-2: M5 `ChunkPool<R>.Init(max)` / `SliceBuilder<R>.Init(cap)`
+            // Case 1c-2: M5 `ChunkPool<R>.Init(max)` / `SliceBuilder<R>.Init(cap)` & R030 `Channel<OwnedId<R>, Cap>.Init()`
+            if par_reduce_chan_emit::try_emit_channel_var_decl(
+                is_using,
+                ty.as_ref(),
+                &vname,
+                init,
+                ctx,
+                indent,
+                out,
+            ) {
+                return;
+            }
             if relational_emit::try_emit_m5_var_decl(
                 is_using,
                 ty.as_ref(),
@@ -6761,6 +7049,11 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 } else if !else_body.is_empty() {
                     emit_scoped_stmts(&else_body, ctx, indent, out);
                 }
+                return;
+            }
+            if par_reduce_chan_emit::try_emit_channel_if_stmt(
+                cond, &then_body, &else_body, ctx, indent, out,
+            ) {
                 return;
             }
             // Special case A: `if (region.TryGet(id, out var v))` / `TryGetAt(idx, out var v)`
@@ -7346,12 +7639,15 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             emit_switch_stmt(scrutinee, &arms, ctx, indent, out);
         }
         Stmt::While { cond, body } => {
+            if par_reduce_chan_emit::try_emit_channel_while_stmt(cond, &body, ctx, indent, out) {
+                return;
+            }
             let inner = format!("{}    ", indent);
             let saved_vars = ctx.var_c_types.clone();
             let saved_refs = ctx.ref_vars.clone();
             let saved_wire_out = ctx.wire_out_vars.clone();
             let cond_hoisted_wire = expr_has_wire_try_decode(cond, arena, dir);
-            if expr_needs_hoisting(cond, arena) {
+            if expr_needs_hoisting(cond, arena, dir) {
                 let _ = writeln!(out, "{}while (true) {{", indent);
                 let saved_hoisted = ctx.hoisted_exprs.clone();
                 ctx.wire_out_vars.clear();
@@ -7405,7 +7701,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
             let body_pad = format!("{}    ", inner);
             let cond_hoisted_wire = cond.is_some_and(|c| expr_has_wire_try_decode(c, arena, dir));
-            if let Some(c) = cond.filter(|&c| expr_needs_hoisting(c, arena)) {
+            if let Some(c) = cond.filter(|&c| expr_needs_hoisting(c, arena, dir)) {
                 let _ = writeln!(out, "{}while (true) {{", inner);
                 let saved_hoisted = ctx.hoisted_exprs.clone();
                 ctx.wire_out_vars.clear();
@@ -7565,9 +7861,23 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             parallel,
             var,
             region_expr,
+            reductions,
             body,
         } => {
             let var_name = arena.text.resolve(var).to_string();
+            if par_reduce_chan_emit::try_emit_reduce_or_simd_foreach(
+                stmt_id,
+                parallel,
+                &var_name,
+                region_expr,
+                &reductions,
+                &body,
+                ctx,
+                indent,
+                out,
+            ) {
+                return;
+            }
             if relational_emit::try_emit_m5_foreach(&var_name, region_expr, &body, ctx, indent, out)
             {
                 return;
@@ -8343,7 +8653,12 @@ fn is_negated_wire_try_decode(expr_id: ExprId, arena: &AstArena, dir: &DirModule
     false
 }
 
-fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
+fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena, dir: &DirModule) -> bool {
+    if par_fusion_emit::expr_needs_multi_query_hoist(expr_id, arena, dir)
+        || autodiff_einsum_emit::expr_needs_hoist(expr_id, arena, dir)
+    {
+        return true;
+    }
     match arena.expr(expr_id) {
         Expr::Switch { .. } | Expr::Lambda { .. } | Expr::OptionalField { .. } => true,
         Expr::Field { base, .. }
@@ -8357,17 +8672,17 @@ fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
         | Expr::IsPattern {
             scrutinee: base, ..
         }
-        | Expr::NumericConversion { receiver: base, .. } => expr_needs_hoisting(*base, arena),
+        | Expr::NumericConversion { receiver: base, .. } => expr_needs_hoisting(*base, arena, dir),
         Expr::BitIndex { base, bit } => {
-            expr_needs_hoisting(*base, arena) || expr_needs_hoisting(*bit, arena)
+            expr_needs_hoisting(*base, arena, dir) || expr_needs_hoisting(*bit, arena, dir)
         }
         Expr::BitSlice { base, hi, lo } => {
-            expr_needs_hoisting(*base, arena)
-                || expr_needs_hoisting(*hi, arena)
-                || expr_needs_hoisting(*lo, arena)
+            expr_needs_hoisting(*base, arena, dir)
+                || expr_needs_hoisting(*hi, arena, dir)
+                || expr_needs_hoisting(*lo, arena, dir)
         }
         Expr::Binary { lhs, rhs, .. } => {
-            expr_needs_hoisting(*lhs, arena) || expr_needs_hoisting(*rhs, arena)
+            expr_needs_hoisting(*lhs, arena, dir) || expr_needs_hoisting(*rhs, arena, dir)
         }
         Expr::Call { callee, args } => {
             if let Expr::Field { field, .. } = arena.expr(*callee) {
@@ -8375,17 +8690,23 @@ fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
                     return true;
                 }
             }
-            expr_needs_hoisting(*callee, arena)
-                || args.iter().any(|&a| expr_needs_hoisting(a, arena))
+            expr_needs_hoisting(*callee, arena, dir)
+                || args.iter().any(|&a| expr_needs_hoisting(a, arena, dir))
         }
-        Expr::StructLit { fields, .. } => {
-            fields.iter().any(|&(_, v)| expr_needs_hoisting(v, arena))
-        }
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|&(_, v)| expr_needs_hoisting(v, arena, dir)),
         Expr::InterpStr(parts) => parts.iter().any(|p| match p {
-            InterpPart::Expr(e) => expr_needs_hoisting(*e, arena),
+            InterpPart::Expr(e) => expr_needs_hoisting(*e, arena, dir),
             InterpPart::Literal(_) => false,
         }),
-        Expr::Query { source, .. } => expr_needs_hoisting(*source, arena),
+        Expr::Query { source, stages } => {
+            expr_needs_hoisting(*source, arena, dir)
+                || stages.iter().any(|st| {
+                    st.rhs_region
+                        .is_some_and(|rhs| expr_needs_hoisting(rhs, arena, dir))
+                })
+        }
         _ => false,
     }
 }
@@ -8740,6 +9061,27 @@ fn collect_closure_captures(
             unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
         });
     }
+    for (name, &(_, _, is_ptr)) in &ctx.channel_vars {
+        if !needed.contains(name) || !seen.insert(name.clone()) {
+            continue;
+        }
+        let ty = if ctx.const_channels.contains(name) {
+            "const DkChannel * restrict"
+        } else {
+            "DkChannel * restrict"
+        };
+        let fill = if is_ptr {
+            name.clone()
+        } else {
+            format!("&{}", name)
+        };
+        fields.push(ParCapField {
+            name: name.clone(),
+            decl: format!("{} {}", ty, name),
+            fill,
+            unpack: format!("DK_MAYBE_UNUSED {} {} = dk_cap->{};", ty, name, name),
+        });
+    }
     for (name, cty) in &ctx.var_c_types {
         if !needed.contains(name) || !seen.insert(name.clone()) {
             continue;
@@ -8943,6 +9285,8 @@ fn emit_lambda_expr(
             helper_ctx.const_arenas.remove(&pname);
             helper_ctx.const_chunk_pools.remove(&pname);
             helper_ctx.const_slice_builders.remove(&pname);
+            helper_ctx.const_channels.remove(&pname);
+            helper_ctx.channel_vars.remove(&pname);
             helper_ctx.var_c_types.remove(&pname);
             if let Some(&p_idx) = ctx.dir.region_index.get(&p_tr.name) {
                 helper_ctx
@@ -8968,6 +9312,30 @@ fn emit_lambda_expr(
                 helper_ctx
                     .slice_builder_vars
                     .insert(pname.clone(), (reg, true));
+            } else if p_tr.name == "Channel" {
+                let (reg, cap) = p_tr
+                    .split_channel()
+                    .map(|(r, c)| {
+                        let parsed = c
+                            .trim()
+                            .replace('_', "")
+                            .parse::<u32>()
+                            .ok()
+                            .or_else(|| {
+                                ctx.dir.const_values.get(c.trim()).and_then(|v| match v {
+                                    dekker_dir::comptime::ConstValue::Int(n) => {
+                                        u32::try_from(*n).ok()
+                                    }
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or(0);
+                        (r.to_string(), parsed)
+                    })
+                    .unwrap_or_default();
+                helper_ctx
+                    .channel_vars
+                    .insert(pname.clone(), (reg, cap, true));
             } else {
                 helper_ctx.var_c_types.insert(pname.clone(), p_cty);
                 if p_tr.optional && p_tr.error_ty.is_none() {
@@ -9101,7 +9469,7 @@ fn hoist_switch_exprs(
         }
         Expr::Binary { op, lhs, rhs } => {
             if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce)
-                && expr_needs_hoisting(rhs, &ctx.module.arena)
+                && expr_needs_hoisting(rhs, &ctx.module.arena, ctx.dir)
             {
                 let tmp =
                     emit_short_circuit_hoist(expr_id, op, lhs, rhs, expected_ty, ctx, indent, out);
@@ -9112,6 +9480,9 @@ fn hoist_switch_exprs(
             }
         }
         Expr::Call { callee, args } => {
+            if autodiff_einsum_emit::try_hoist_expr(expr_id, expected_ty, ctx, indent, out) {
+                return;
+            }
             if let Some(tmp) = try_hoist_arena_format(expr_id, callee, &args, ctx, indent, out) {
                 ctx.hoisted_exprs.insert(expr_id, tmp);
                 return;
@@ -9162,7 +9533,16 @@ fn hoist_switch_exprs(
                 hoist_switch_exprs(v, None, ctx, indent, out);
             }
         }
-        Expr::Query { source, .. } => hoist_switch_exprs(source, None, ctx, indent, out),
+        Expr::Query { source, stages } => {
+            hoist_switch_exprs(source, None, ctx, indent, out);
+            for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    hoist_switch_exprs(rhs, None, ctx, indent, out);
+                }
+            }
+            let _ =
+                par_fusion_emit::try_hoist_multi_query_expr(expr_id, expected_ty, ctx, indent, out);
+        }
         Expr::IntLit(_)
         | Expr::CharLit(_, _)
         | Expr::FloatLit(_)
@@ -9748,6 +10128,9 @@ fn emit_fused_query_return<'a>(
     indent: &str,
     out: &mut String,
 ) {
+    if par_fusion_emit::try_emit_multi_query_return(query_expr_id, fallback, ctx, indent, out) {
+        return;
+    }
     let module = ctx.module;
     let arena = &module.arena;
     let Expr::Query { source, stages } = arena.expr(query_expr_id).clone() else {
@@ -10696,8 +11079,14 @@ fn collect_referenced_cols_expr(
         Expr::Query { source, stages } => {
             collect_referenced_cols_expr(*source, arena, cursor_var, out_cols);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    collect_referenced_cols_expr(rhs, arena, cursor_var, out_cols);
+                }
                 let stage_var = arena.text.resolve(st.lambda_param);
-                collect_referenced_cols_expr(st.lambda_body, arena, stage_var, out_cols);
+                let second_var = st.second_param.map(|s| arena.text.resolve(s));
+                if stage_var != cursor_var && second_var != Some(cursor_var) {
+                    collect_referenced_cols_expr(st.lambda_body, arena, cursor_var, out_cols);
+                }
             }
         }
         Expr::InterpStr(parts) => {
@@ -11245,6 +11634,15 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 return format!("{}({})", slot_fn, emit_expr(*base, ctx));
             }
 
+            if let Some(ch_f) = par_reduce_chan_emit::try_emit_channel_field(*base, field_name, ctx)
+            {
+                return ch_f;
+            }
+            if let Some(ad_f) =
+                autodiff_einsum_emit::try_emit_field(expr_id, *base, field_name, ctx)
+            {
+                return ad_f;
+            }
             format!("{}.{}", emit_expr(*base, ctx), field_name)
         }
         Expr::BitIndex { base, bit } => {
@@ -11319,6 +11717,15 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         }
         Expr::Binary { op, lhs, rhs } => emit_binary_expr(expr_id, *op, *lhs, *rhs, ctx),
         Expr::Call { callee, args } => {
+            if let Some(ch_c) = par_reduce_chan_emit::try_emit_channel_call(*callee, args, ctx) {
+                return ch_c;
+            }
+            if let Some(ad_c) = autodiff_einsum_emit::try_emit_call(expr_id, *callee, args, ctx) {
+                return ad_c;
+            }
+            if let Some(crdt_c) = crdt_emit::try_emit_crdt_call(expr_id, *callee, args, ctx) {
+                return crdt_c;
+            }
             if let Some(m5_c) = relational_emit::try_emit_m5_call(*callee, args, ctx) {
                 return m5_c;
             }
@@ -11660,6 +12067,11 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         ) {
                             return p27_c;
                         }
+                        if let Some(crdt_c) = crdt_emit::try_emit_crdt_region_call(
+                            base_name, plane, &ptr_expr, method, args, ctx,
+                        ) {
+                            return crdt_c;
+                        }
                         let is_frame = plane.is_frame && !plane.is_strict_epoch;
                         if matches!(method, "Spawn" | "AcquireOwned") && args.is_empty() {
                             if is_frame {
@@ -11916,6 +12328,10 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                         call_args.push(a_ptr);
                                         continue;
                                     }
+                                    if let Some((_, _, a_ptr)) = ctx.channel_ptr_expr(arg_name) {
+                                        call_args.push(a_ptr);
+                                        continue;
+                                    }
                                 }
                                 if let Some(param) = m.params.get(i) {
                                     call_args.push(emit_expr_as(a, &param.ty, ctx));
@@ -12084,8 +12500,14 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 // and monomorphize `where P : has Schema` generic calls to `dk_<Fn>_<RegionName>`.
                 if ctx.dir.fn_index.contains_key(fn_name)
                     || ctx.dir.pipeline_index.contains_key(fn_name)
+                    || ctx.module.lattices.iter().any(|l| l.name == fn_name)
                 {
-                    let callee_fn = ctx.module.functions.iter().find(|f| f.name == fn_name);
+                    let callee_fn = ctx
+                        .module
+                        .functions
+                        .iter()
+                        .chain(ctx.module.lattices.iter())
+                        .find(|f| f.name == fn_name);
                     let c_fn_name = resolve_direct_call_c_name(fn_name, callee_fn, args, ctx);
                     let rendered: Vec<String> = args
                         .iter()
@@ -12136,6 +12558,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                     return ptr_expr;
                                 }
                                 if let Some((_, ptr_expr)) = ctx.slice_builder_ptr_expr(arg_name) {
+                                    return ptr_expr;
+                                }
+                                if let Some((_, _, ptr_expr)) = ctx.channel_ptr_expr(arg_name) {
                                     return ptr_expr;
                                 }
                             }
@@ -12209,7 +12634,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 }
             }
         }
-        Expr::IsPattern { .. } | Expr::Query { .. } => "0".to_string(),
+        Expr::IsPattern { .. } => "0".to_string(),
+        Expr::Query { .. } => par_fusion_emit::try_emit_multi_query_expr(expr_id, ctx)
+            .unwrap_or_else(|| "0".to_string()),
         Expr::OkVal(Some(e)) => emit_region_move_expr(*e, ctx),
         Expr::OkVal(None) => "0".to_string(),
         Expr::ErrVal(e) => emit_expr(*e, ctx),
@@ -12617,7 +13044,7 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             .map(|s| arena.text.resolve(s).to_string())
             .or_else(|| ctx.dir.resolved_struct_lits.get(&expr_id).cloned())
             .unwrap_or_else(|| "uint64_t".to_string()),
-        Expr::Switch { .. } | Expr::Lambda { .. } => ctx
+        Expr::Switch { .. } | Expr::Lambda { .. } | Expr::Query { .. } => ctx
             .dir
             .expr_types
             .get(&expr_id)
@@ -12864,6 +13291,9 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         | "Reclaim"
                         | "AdvancePhase"
                         | "AdviseCold"
+                        | "ZeroGrads"
+                        | "Merge"
+                        | "MergeFrom"
                 ) {
                     return "void".to_string();
                 }
@@ -13106,6 +13536,7 @@ fn c_scalar_type(name: &str, module: Option<&Module>) -> String {
         "ChunkPool" => "DkChunkPool".to_string(),
         "ChunkRange" => "DkChunkRange".to_string(),
         "SliceBuilder" => "DkSliceBuilder".to_string(),
+        "Channel" => "DkChannel".to_string(),
         "TextId" => "DkTextId".to_string(),
         "str" => "const char *".to_string(),
         other => {

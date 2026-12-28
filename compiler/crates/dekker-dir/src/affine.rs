@@ -464,6 +464,10 @@ pub fn verify_affine_usage(
         let mut checker = FnAffineChecker::new(&env, diags);
         checker.check_pipeline(pipe);
     }
+    for lat in &module.lattices {
+        let mut checker = FnAffineChecker::new(&env, diags);
+        checker.check_function(lat, None);
+    }
 }
 
 fn validate_error_slot(
@@ -1463,10 +1467,10 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
             }
             Stmt::While { cond, body } => {
                 let before = self.scopes.clone();
-                self.walk_expr(cond);
+                let cond_res = self.eval_if_cond_for_pattern(cond, span);
                 self.check_loop_cond_no_consume(&before, span);
                 self.scopes = before;
-                self.check_loop_body(&body, None, span);
+                self.check_loop_body_with_cond_binds(&body, None, &cond_res.then_actions, span);
                 false
             }
             Stmt::For {
@@ -1508,6 +1512,7 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
                 parallel,
                 var,
                 region_expr,
+                reductions: _,
                 body,
             } => {
                 self.walk_expr(region_expr);
@@ -1636,6 +1641,16 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
     }
 
     fn check_loop_body(&mut self, body: &[StmtId], step: Option<StmtId>, span: Span) {
+        self.check_loop_body_with_cond_binds(body, step, &[], span);
+    }
+
+    fn check_loop_body_with_cond_binds(
+        &mut self,
+        body: &[StmtId],
+        step: Option<StmtId>,
+        cond_binds: &[IfCondAction],
+        span: Span,
+    ) {
         let before = self.scopes.clone();
         let before_regions = self.region_scopes.clone();
         let before_defers = self.defer_scopes.clone();
@@ -1648,6 +1663,28 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
         });
 
         self.push_scope();
+        for action in cond_binds {
+            if let IfCondAction::BindThen {
+                name,
+                kind,
+                wrap,
+                span: bspan,
+            } = action
+            {
+                let auto_drop = kind.default_auto_drop(false);
+                self.bind_affine(
+                    name.clone(),
+                    SlotState::Live {
+                        kind: kind.clone(),
+                        wrap: *wrap,
+                        auto_drop,
+                        borrowed: false,
+                        span: *bspan,
+                    },
+                    *bspan,
+                );
+            }
+        }
         let body_exits = self.check_stmts(body);
         if !body_exits {
             if let Some(st) = step {
@@ -1938,9 +1975,49 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
                 }
             },
             _ => {
+                let mut then_actions = Vec::new();
+                if let Expr::Call { callee, args } = self.env.module.arena.expr(u).clone() {
+                    let has_affine_out = args.iter().any(|&arg_id| {
+                        matches!(self.env.module.arena.expr(arg_id), Expr::OutVar(_))
+                            && self
+                                .env
+                                .expr_types
+                                .get(&arg_id)
+                                .and_then(|t| self.env.extract_affine(t))
+                                .is_some()
+                    });
+                    if has_affine_out {
+                        self.walk_expr(callee);
+                        for arg_id in args {
+                            if let Expr::OutVar(sym) = self.env.module.arena.expr(arg_id) {
+                                if let Some((akind, wrap)) = self
+                                    .env
+                                    .expr_types
+                                    .get(&arg_id)
+                                    .and_then(|t| self.env.extract_affine(t))
+                                {
+                                    let bname =
+                                        self.env.module.arena.text.resolve(*sym).to_string();
+                                    then_actions.push(IfCondAction::BindThen {
+                                        name: bname,
+                                        kind: akind,
+                                        wrap,
+                                        span: self.env.module.arena.expr_span(arg_id),
+                                    });
+                                    continue;
+                                }
+                            }
+                            self.walk_expr(arg_id);
+                        }
+                        return IfCondResult {
+                            then_actions,
+                            else_states: vec![self.scopes.clone()],
+                        };
+                    }
+                }
                 self.walk_expr(u);
                 IfCondResult {
-                    then_actions: Vec::new(),
+                    then_actions,
                     else_states: vec![self.scopes.clone()],
                 }
             }
@@ -2453,6 +2530,33 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
                 return None;
             }
 
+            // `Channel<OwnedId<R>, Cap>.Send(move id)` / `.TrySend(move id)`
+            // Note: `TrySend(move id)` returns `OwnedId<R>?` (`none` on enqueue success,
+            // `some(id)` on full ring), so returning its affine optional type ensures
+            // zero-leak ownership transfer when checked with `is some var unsent` or `??`.
+            let base_u = unwrap_grouped_expr(base, &self.env.module.arena);
+            if matches!(method.as_str(), "Send" | "TrySend")
+                && self
+                    .env
+                    .expr_types
+                    .get(&base_u)
+                    .or_else(|| self.env.expr_types.get(&base))
+                    .is_some_and(|t| unwrap_alias_type_ref(t, self.env.aliases).name == "Channel")
+            {
+                self.walk_expr(base);
+                if let Some(&first_arg) = args.first() {
+                    let _ = self.eval_expr_for_affine(first_arg, true);
+                }
+                for &a in args.iter().skip(1) {
+                    self.walk_expr(a);
+                }
+                return self
+                    .env
+                    .expr_types
+                    .get(&call_expr_id)
+                    .and_then(|t| self.env.extract_affine(t));
+            }
+
             // `implement Interface for Target` method call
             let recv_ty = reg_name.or_else(|| {
                 self.env
@@ -2722,6 +2826,9 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
             Expr::Query { source, stages } => {
                 self.walk_expr(source);
                 for st in stages {
+                    if let Some(rhs) = st.rhs_region {
+                        self.walk_expr(rhs);
+                    }
                     self.walk_expr(st.lambda_body);
                 }
             }
@@ -2806,13 +2913,31 @@ impl<'a, 'd> FnAffineChecker<'a, 'd> {
                 let mut sub = FnAffineChecker::new(self.env, self.diags);
                 sub.check_lambda(&params, &body, span);
             }
+            Expr::OutVar(_) => {
+                if let Some((akind, _)) = self
+                    .env
+                    .expr_types
+                    .get(&expr_id)
+                    .and_then(|t| self.env.extract_affine(t))
+                {
+                    self.diags.error(
+                        "DK-E316",
+                        "affine",
+                        format!(
+                            "`out var` binding of {} `{}` is only valid in a positive `if` or `while` condition",
+                            akind.label(),
+                            akind.display()
+                        ),
+                        span,
+                    );
+                }
+            }
             Expr::IntLit(_)
             | Expr::CharLit(_, _)
             | Expr::FloatLit(_)
             | Expr::StrLit(_)
             | Expr::BoolLit(_)
             | Expr::NoneLit
-            | Expr::OutVar(_)
             | Expr::GenericInst { .. }
             | Expr::OkVal(None) => {}
         }
@@ -3177,8 +3302,14 @@ fn collect_ident_refs_expr(
         Expr::Query { source, stages } => {
             collect_ident_refs_expr(*source, arena, bound, targets, out, moved_out);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    collect_ident_refs_expr(rhs, arena, bound, targets, out, moved_out);
+                }
                 let mut b = bound.clone();
                 b.insert(arena.text.resolve(st.lambda_param).to_string());
+                if let Some(sp) = st.second_param {
+                    b.insert(arena.text.resolve(sp).to_string());
+                }
                 collect_ident_refs_expr(st.lambda_body, arena, &b, targets, out, moved_out);
             }
         }

@@ -1,0 +1,18 @@
+// EXPECT_ERROR: DK-E504
+namespace Test.P29InterfaceEffectViolation;
+
+region Items[16] {
+    u64 Val;
+}
+
+interface Reader {
+    void Inspect() reads(self.Val);
+}
+
+implement Reader for Items {
+    void Inspect() {
+        foreach (var e in self) {
+            e.Val = 1;
+        }
+    }
+}

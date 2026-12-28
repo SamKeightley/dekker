@@ -60,7 +60,7 @@ fn strip_smt_comments(script: &str) -> String {
 const MAX_BV_WIDTH: u32 = 128;
 const MAX_SAT_VARS: usize = 250_000;
 const MAX_SAT_CLAUSES: usize = 1_000_000;
-const MAX_CDCL_CONFLICTS: usize = 2_000_000;
+const MAX_CDCL_CONFLICTS: usize = 12_000;
 const MAX_ENUM_BITS: u32 = 16;
 const MAX_LIA_BRANCHES: u32 = 20_000;
 
@@ -2030,8 +2030,10 @@ impl Cdcl {
         while self.qhead < self.trail.len() {
             let lit = self.trail[self.qhead];
             self.qhead += 1;
-            let watched = self.occ[lit_index(-lit)].clone();
-            for ci in watched {
+            let occ_idx = lit_index(-lit);
+            let occ_len = self.occ[occ_idx].len();
+            for pos in 0..occ_len {
+                let ci = self.occ[occ_idx][pos];
                 let mut undef = None;
                 let mut sat = false;
                 let mut undef_count = 0usize;
@@ -2545,6 +2547,9 @@ fn lia_witness(formula: &LiaForm, branches: &mut u32, max_branches: u32) -> Opti
     if *branches > max_branches {
         return None;
     }
+    if flat_prefix_unsat(formula) {
+        return None;
+    }
     if let Some((left, right)) = find_or(formula) {
         if let Some(witness) = lia_witness(&simplify_lia(left), branches, max_branches) {
             return Some(witness);
@@ -3002,6 +3007,9 @@ fn lia_decide(form: &LiaForm, branches: &mut u32, max_branches: u32) -> SmtAnswe
         | LiaForm::AtomEq(_)
         | LiaForm::BoolVar(_)
         | LiaForm::Not(_) => {
+            if flat_prefix_unsat(form) {
+                return SmtAnswer::Unsat;
+            }
             if let Some(split) = find_or(form) {
                 let (left, right) = split;
                 match lia_decide(&simplify_lia(left), branches, max_branches) {
@@ -3021,6 +3029,74 @@ fn lia_decide(form: &LiaForm, branches: &mut u32, max_branches: u32) -> SmtAnswe
     }
 }
 
+/// Checks whether the already-flat (non-disjunctive) literals in a conjunction are
+/// unsatisfiable over the rationals (a sound over-approximation of integer feasibility),
+/// pruning dead subtrees before splitting deeper `Or` nodes.
+fn flat_prefix_unsat(form: &LiaForm) -> bool {
+    let LiaForm::And(xs) = form else {
+        return false;
+    };
+    let mut eqs = Vec::new();
+    let mut les = Vec::new();
+    let mut t = BTreeSet::new();
+    let mut f = BTreeSet::new();
+    let mut has_or = false;
+    for x in xs {
+        match x {
+            LiaForm::Or(_) => has_or = true,
+            LiaForm::True => {}
+            LiaForm::False => return true,
+            LiaForm::AtomLe(l) => les.push(l.clone()),
+            LiaForm::AtomEq(l) => eqs.push(l.clone()),
+            LiaForm::BoolVar(v) => {
+                t.insert(v.clone());
+            }
+            LiaForm::Not(inner) => match inner.as_ref() {
+                LiaForm::BoolVar(v) => {
+                    f.insert(v.clone());
+                }
+                LiaForm::True => return true,
+                _ => has_or = true,
+            },
+            LiaForm::And(_) => has_or = true,
+        }
+    }
+    if !has_or {
+        return false;
+    }
+    if t.iter().any(|b| f.contains(b)) {
+        return true;
+    }
+    if eqs.is_empty() && les.is_empty() {
+        return false;
+    }
+    if !substitute_equalities(&mut eqs, &mut les) {
+        return false;
+    }
+    for e in &eqs {
+        if e.is_constant() && !e.constant.is_zero() {
+            return true;
+        }
+        if !e.is_constant() {
+            les.push(e.clone());
+            let Some(neg) = e.checked_scale(Rat::int(-1)) else {
+                return false;
+            };
+            les.push(neg);
+        }
+    }
+    matches!(fm_sample(&les), FmResult::Unsat)
+}
+
+fn or_branch_count(form: &LiaForm) -> Option<usize> {
+    match form {
+        LiaForm::Or(xs) if !xs.is_empty() => Some(xs.len()),
+        LiaForm::Not(x) => or_branch_count(x),
+        LiaForm::And(xs) => xs.iter().filter_map(or_branch_count).min(),
+        _ => None,
+    }
+}
+
 fn find_or(form: &LiaForm) -> Option<(LiaForm, LiaForm)> {
     match form {
         LiaForm::Or(xs) if !xs.is_empty() => {
@@ -3033,16 +3109,19 @@ fn find_or(form: &LiaForm) -> Option<(LiaForm, LiaForm)> {
             Some((left, right))
         }
         LiaForm::And(xs) => {
-            for (i, x) in xs.iter().enumerate() {
-                if let Some((l, r)) = find_or(x) {
-                    let mut left = xs.clone();
-                    left[i] = l;
-                    let mut right = xs.clone();
-                    right[i] = r;
-                    return Some((LiaForm::And(left), LiaForm::And(right)));
-                }
-            }
-            None
+            // MRV heuristic: split the disjunctive clause with the fewest branches first.
+            let best_idx = xs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, x)| or_branch_count(x).map(|n| (n, i)))
+                .min_by_key(|&(n, i)| (n, i))
+                .map(|(_, i)| i)?;
+            let (l, r) = find_or(&xs[best_idx])?;
+            let mut left = xs.clone();
+            left[best_idx] = l;
+            let mut right = xs.clone();
+            right[best_idx] = r;
+            Some((LiaForm::And(left), LiaForm::And(right)))
         }
         LiaForm::Not(x) => {
             find_or(x).map(|(l, r)| (LiaForm::Not(Box::new(l)), LiaForm::Not(Box::new(r))))
@@ -3266,24 +3345,50 @@ enum FmResult {
     Unknown,
 }
 
-fn fm_sample(les: &[Lin]) -> FmResult {
-    let mut vars = BTreeSet::new();
+const MAX_FM_INEQS: usize = 256;
+
+fn fm_normalize_and_filter(les: &[Lin]) -> Result<Vec<Lin>, FmResult> {
+    let mut out: Vec<Lin> = Vec::with_capacity(les.len());
     for l in les {
+        let mut norm = l.clone();
+        norm.cleanup();
+        if norm.is_constant() {
+            match norm.constant.cmp_rat(Rat::zero()) {
+                Some(std::cmp::Ordering::Greater) => return Err(FmResult::Unsat),
+                Some(_) => continue,
+                None => return Err(FmResult::Unknown),
+            }
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.constant == norm.constant && existing.coeffs == norm.coeffs)
+        {
+            out.push(norm);
+            if out.len() > MAX_FM_INEQS {
+                return Err(FmResult::Unknown);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn fm_sample(les: &[Lin]) -> FmResult {
+    let filtered = match fm_normalize_and_filter(les) {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let mut vars = BTreeSet::new();
+    for l in &filtered {
         for v in l.coeffs.keys() {
             vars.insert(v.clone());
         }
-        if l.coeffs.values().any(|c| !c.is_integer())
-            || !l.constant.is_integer() && l.constant.d != 1
-        {
-            // rational coeffs allowed
-        }
     }
     let vars: Vec<String> = vars.into_iter().collect();
-    fm_elim(&vars, les, 0)
+    fm_elim(&vars, &filtered)
 }
 
-fn fm_elim(vars: &[String], les: &[Lin], idx: usize) -> FmResult {
-    if idx >= vars.len() {
+fn fm_elim(vars: &[String], les: &[Lin]) -> FmResult {
+    if vars.is_empty() {
         for l in les {
             if !l.is_constant() {
                 return FmResult::Unknown;
@@ -3296,8 +3401,36 @@ fn fm_elim(vars: &[String], les: &[Lin], idx: usize) -> FmResult {
         }
         return FmResult::Sat(BTreeMap::new());
     }
-    let x = &vars[idx];
-    let mut lowers: Vec<Lin> = Vec::new(); // x >= bound  stored as bound - x <= 0? we'll store expressions for bounds
+    // Minimum fill-in heuristic: eliminate the variable minimizing |lowers| * |uppers|.
+    let mut best_idx = 0usize;
+    let mut best_cost = usize::MAX;
+    for (vi, v) in vars.iter().enumerate() {
+        let mut lo_n = 0usize;
+        let mut hi_n = 0usize;
+        for l in les {
+            if let Some(&c) = l.coeffs.get(v) {
+                match c.cmp_rat(Rat::zero()) {
+                    Some(std::cmp::Ordering::Greater) => hi_n += 1,
+                    Some(std::cmp::Ordering::Less) => lo_n += 1,
+                    _ => {}
+                }
+            }
+        }
+        let cost = lo_n.saturating_mul(hi_n);
+        if cost < best_cost {
+            best_cost = cost;
+            best_idx = vi;
+            if cost == 0 {
+                break;
+            }
+        }
+    }
+    let x = &vars[best_idx];
+    let mut remaining_vars = Vec::with_capacity(vars.len() - 1);
+    remaining_vars.extend_from_slice(&vars[..best_idx]);
+    remaining_vars.extend_from_slice(&vars[best_idx + 1..]);
+
+    let mut lowers: Vec<Lin> = Vec::new();
     let mut uppers: Vec<Lin> = Vec::new();
     let mut rest: Vec<Lin> = Vec::new();
     for l in les {
@@ -3332,13 +3465,28 @@ fn fm_elim(vars: &[String], les: &[Lin], idx: usize) -> FmResult {
     for lo in &lowers {
         for hi in &uppers {
             // lo <= hi <=> lo - hi <= 0
-            let Some(diff) = lo.checked_sub(hi) else {
+            let Some(mut diff) = lo.checked_sub(hi) else {
                 return FmResult::Unknown;
             };
-            rest.push(diff);
+            diff.cleanup();
+            if diff.is_constant() {
+                match diff.constant.cmp_rat(Rat::zero()) {
+                    Some(std::cmp::Ordering::Greater) => return FmResult::Unsat,
+                    Some(_) => continue,
+                    None => return FmResult::Unknown,
+                }
+            }
+            if !rest.iter().any(|existing| {
+                existing.constant == diff.constant && existing.coeffs == diff.coeffs
+            }) {
+                rest.push(diff);
+                if rest.len() > MAX_FM_INEQS {
+                    return FmResult::Unknown;
+                }
+            }
         }
     }
-    match fm_elim(vars, &rest, idx + 1) {
+    match fm_elim(&remaining_vars, &rest) {
         FmResult::Unsat => FmResult::Unsat,
         FmResult::Unknown => FmResult::Unknown,
         FmResult::Sat(mut sample) => {

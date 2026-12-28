@@ -1302,6 +1302,7 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
                 parallel: _,
                 var,
                 region_expr,
+                reductions: _,
                 body,
             } => {
                 self.check_expr(region_expr);
@@ -1582,6 +1583,9 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
             Expr::Query { source, stages } => {
                 self.check_expr(source);
                 for stage in stages {
+                    if let Some(rhs) = stage.rhs_region {
+                        self.check_expr(rhs);
+                    }
                     self.push_scope();
                     let d = self.current_depth();
                     let pname = self.arena().text.resolve(stage.lambda_param).to_string();
@@ -1596,6 +1600,20 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
                             lambda_summary: None,
                         },
                     );
+                    if let Some(sp) = stage.second_param {
+                        let sp_name = self.arena().text.resolve(sp).to_string();
+                        self.bind_var(
+                            sp_name,
+                            VarInfo {
+                                decl_depth: d,
+                                is_span: false,
+                                is_out_or_ref_param: false,
+                                span_origin: None,
+                                str_backing_owners: BTreeSet::new(),
+                                lambda_summary: None,
+                            },
+                        );
+                    }
                     self.check_expr(stage.lambda_body);
                     self.pop_scope(false);
                 }
@@ -2656,8 +2674,14 @@ impl<'a, 'd> FnSpanChecker<'a, 'd> {
             Expr::Query { source, stages } => {
                 self.scan_expr_invalidations(*source, shadowed, invs);
                 for st in stages {
+                    if let Some(rhs) = st.rhs_region {
+                        self.scan_expr_invalidations(rhs, shadowed, invs);
+                    }
                     let mut sh = shadowed.clone();
                     sh.insert(self.arena().text.resolve(st.lambda_param).to_string());
+                    if let Some(sp) = st.second_param {
+                        sh.insert(self.arena().text.resolve(sp).to_string());
+                    }
                     self.scan_expr_invalidations(st.lambda_body, &sh, invs);
                 }
             }
@@ -3250,6 +3274,9 @@ fn collect_expr_param_invalidations(
         Expr::Query { source, stages } => {
             collect_expr_param_invalidations(ctx, *source, shadowed, out);
             for st in stages {
+                if let Some(rhs) = st.rhs_region {
+                    collect_expr_param_invalidations(ctx, rhs, shadowed, out);
+                }
                 collect_expr_param_invalidations(ctx, st.lambda_body, shadowed, out);
             }
         }

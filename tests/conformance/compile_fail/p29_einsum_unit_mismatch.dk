@@ -1,0 +1,25 @@
+// EXPECT_ERROR: DK-E312
+namespace Test.P29EinsumUnitMismatch;
+
+unit N;
+unit m;
+unit J = N * m;
+
+[Shape(2, 2)]
+region MatForce[4] {
+    f64<N> Val;
+}
+
+[Shape(2, 2)]
+region MatDisp[4] {
+    f64<m> Val;
+}
+
+[Shape(2, 2)]
+region MatBad[4] {
+    f64<N> Val;
+}
+
+void BadWork(in MatForce a, in MatDisp b, MatBad bad) {
+    einsum("ik,kj->ij", a, b, bad);
+}

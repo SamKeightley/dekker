@@ -44,6 +44,7 @@ use dekker_front::ast::{
 use dekker_front::diag::json_escape;
 
 pub mod budget;
+pub mod crdt_vc;
 mod proofs;
 mod refinement;
 mod silicon_vc;
@@ -537,6 +538,9 @@ pub fn verify_module_with_external_solver(
     silicon_vc::verify_pipeline_overlays(dir, solver, &mut obligations);
     silicon_vc::verify_migrations(module, dir, solver, &mut obligations);
 
+    // 2c. Verify P2.9 F22 CRDT join-semilattice laws (`lattice` join functions & `[Replicated]` columns)
+    crdt_vc::verify_crdt_lattices(module, dir, solver, mode, &mut fn_proven, &mut obligations);
+
     // 3. Verify `claim` blocks (`verify policy(...)` and `verify static_proof(...)`)
     for cl in &module.claims {
         for v in &cl.verifies {
@@ -554,6 +558,7 @@ pub fn verify_module_with_external_solver(
                         || module
                             .functions
                             .iter()
+                            .chain(module.lattices.iter())
                             .any(|f| f.name == target && matches!(f.body, FnBody::Todo));
                     let smt2 = format!(
                         "; Dekker Claim: {}\n; verify static_proof({})\n(set-logic QF_UF)\n(declare-const all_vcs_proven Bool)\n(assert (= all_vcs_proven {}))\n(assert (not all_vcs_proven))\n(check-sat)\n",
@@ -613,6 +618,7 @@ pub fn verify_module_with_external_solver(
                         || module
                             .functions
                             .iter()
+                            .chain(module.lattices.iter())
                             .any(|f| f.name == target && matches!(f.body, FnBody::Todo));
                     let smt2 = format!(
                         "; Dekker Claim: {}\n; verify {}({})\n(set-logic QF_UF)\n(declare-const unknown_claim_holds Bool)\n(assert (= unknown_claim_holds false))\n(assert (not unknown_claim_holds))\n(check-sat)\n",
@@ -664,7 +670,7 @@ pub fn verify_module_with_external_solver(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn verify_function(
+pub(crate) fn verify_function(
     func: &FnDecl,
     subject: &str,
     implement_self_region: Option<&str>,
@@ -1394,8 +1400,14 @@ fn walk_expr(
             // Lambda bodies may execute after mutations and on multiple iterations.
             walk.conversion_bounds.clear();
             for stage in stages {
+                if let Some(rhs) = stage.rhs_region {
+                    walk_expr(rhs, arena, dir, walk, obligations);
+                }
                 let types = walk.var_types.clone();
                 forget_binding(stage.lambda_param, arena, walk);
+                if let Some(sp) = stage.second_param {
+                    forget_binding(sp, arena, walk);
+                }
                 walk_expr(stage.lambda_body, arena, dir, walk, obligations);
                 walk.var_types = types;
                 walk.conversion_bounds.clear();
@@ -5835,6 +5847,7 @@ u32 Nested(u8 x) {
                 parallel: false,
                 var: x,
                 region_expr: ident,
+                reductions: Vec::new(),
                 body: vec![expr_stmt],
             },
             span,
@@ -5864,6 +5877,7 @@ u32 Nested(u8 x) {
                 parallel: true,
                 var: item,
                 region_expr: ident,
+                reductions: Vec::new(),
                 body: vec![guarded],
             },
             span,
@@ -5873,8 +5887,11 @@ u32 Nested(u8 x) {
                 source: ident,
                 stages: vec![QueryStage {
                     op: "Select".into(),
+                    rhs_region: None,
                     lambda_param: x,
+                    second_param: None,
                     lambda_body: conversion,
+                    is_zero_arg: false,
                     span,
                 }],
             },

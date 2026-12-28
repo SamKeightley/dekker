@@ -13,8 +13,8 @@ use crate::comptime::{evaluate_module_constants, ConstValue};
 use dekker_front::ast::{
     AstArena, Attr, AttrArg, ColumnDecl, ColumnsDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl,
     GenericParam, InterpPart, LambdaBody, LambdaParam, MigrateClause, MigrateDecl, Module,
-    ParamDecl, QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm,
-    SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
+    ParamDecl, QueryStage, ReduceClause, RegionDecl, RegionMember, Stmt, StmtId, StructDecl,
+    SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeRef, UnaryOp, VariantCaseDecl,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -69,6 +69,11 @@ fn type_ref_mentions_owned_region(ty: &TypeRef) -> bool {
     if ty.name == "OwnedRegion" {
         return true;
     }
+    if let Some((_, cap)) = ty.split_channel() {
+        if !cap.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+            return true;
+        }
+    }
     if ty
         .unit
         .as_deref()
@@ -89,13 +94,23 @@ pub fn has_monomorphizable_generics(module: &Module) -> bool {
             .functions
             .iter()
             .any(|f| !f.generic_params.is_empty() && !is_has_schema_fn(f))
+        || module
+            .lattices
+            .iter()
+            .any(|f| !f.generic_params.is_empty() && !is_has_schema_fn(f))
     {
         return true;
     }
     if module.arena.exprs.iter().any(|e| match e {
         Expr::GenericInst { name, type_args } => {
             let n = module.arena.text.resolve(*name);
-            if matches!(
+            if n == "Channel" {
+                type_args.iter().any(|a| a.contains("OwnedRegion"))
+                    || type_args.get(1).is_some_and(|cap| {
+                        let t = cap.trim();
+                        !t.is_empty() && !t.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+                    })
+            } else if matches!(
                 n,
                 "ChunkPool" | "ChunkRange" | "SliceBuilder" | "SliceRange"
             ) {
@@ -164,6 +179,12 @@ pub fn has_monomorphizable_generics(module: &Module) -> bool {
             })
         })
         || module.functions.iter().any(|f| {
+            type_ref_mentions_owned_region(&f.ret_ty)
+                || f.params
+                    .iter()
+                    .any(|p| type_ref_mentions_owned_region(&p.ty))
+        })
+        || module.lattices.iter().any(|f| {
             type_ref_mentions_owned_region(&f.ret_ty)
                 || f.params
                     .iter()
@@ -267,6 +288,11 @@ impl<'a> Monomorphizer<'a> {
                 fn_ret_map.insert(f.name.clone(), f.ret_ty.clone());
             }
         }
+        for f in &src.lattices {
+            if f.generic_params.is_empty() || is_has_schema_fn(f) {
+                fn_ret_map.insert(f.name.clone(), f.ret_ty.clone());
+            }
+        }
 
         let out = Module {
             policy: src.policy.clone(),
@@ -286,6 +312,7 @@ impl<'a> Monomorphizer<'a> {
             regions: Vec::new(),
             implements: Vec::new(),
             functions: Vec::new(),
+            lattices: Vec::new(),
             pipelines: Vec::new(),
             migrations: Vec::new(),
             claims: src.claims.clone(),
@@ -376,6 +403,7 @@ impl<'a> Monomorphizer<'a> {
                 .iter()
                 .map(|col| ColumnDecl {
                     attrs: self.rewrite_column_attrs(&col.attrs, &empty),
+                    lattice_spec: col.lattice_spec.clone(),
                     ty: self.rewrite_type(&col.ty, &empty),
                     name: col.name.clone(),
                     derived_expr: self.rewrite_derived_expr(col.derived_expr, &col_names, &empty),
@@ -412,7 +440,7 @@ impl<'a> Monomorphizer<'a> {
             self.out.implements.push(imp_out);
         }
 
-        // 5. Rewrite non-generic functions (and `where P : has Schema` functions)
+        // 5. Rewrite non-generic functions (and `where P : has Schema` functions) & `lattice` functions
         for f in &self.src.functions {
             if !f.generic_params.is_empty() && !is_has_schema_fn(f) {
                 continue;
@@ -421,6 +449,12 @@ impl<'a> Monomorphizer<'a> {
             self.fn_ret_map
                 .insert(rewritten.name.clone(), rewritten.ret_ty.clone());
             self.out.functions.push(rewritten);
+        }
+        for f in &self.src.lattices {
+            let rewritten = self.rewrite_fn_decl(f, f.name.clone(), &empty);
+            self.fn_ret_map
+                .insert(rewritten.name.clone(), rewritten.ret_ty.clone());
+            self.out.lattices.push(rewritten);
         }
 
         // 6. Rewrite pipelines
@@ -807,6 +841,7 @@ impl<'a> Monomorphizer<'a> {
                     };
                     out.push(RegionMember::Column(ColumnDecl {
                         attrs: self.rewrite_column_attrs(&col.attrs, self_env),
+                        lattice_spec: col.lattice_spec.clone(),
                         ty: self.rewrite_type(&col.ty, self_env),
                         name: col.name.clone(),
                         derived_expr,
@@ -820,6 +855,7 @@ impl<'a> Monomorphizer<'a> {
                         for col in &cols_decl.columns {
                             out.push(RegionMember::Column(ColumnDecl {
                                 attrs: self.rewrite_column_attrs(&col.attrs, self_env),
+                                lattice_spec: col.lattice_spec.clone(),
                                 ty: self.rewrite_type(&col.ty, self_env),
                                 name: col.name.clone(),
                                 derived_expr: self.rewrite_derived_expr(
@@ -881,6 +917,7 @@ impl<'a> Monomorphizer<'a> {
                     .map(|col| {
                         RegionMember::Column(ColumnDecl {
                             attrs: self.rewrite_column_attrs(&col.attrs, &self_env),
+                            lattice_spec: col.lattice_spec.clone(),
                             ty: self.rewrite_type(&col.ty, &self_env),
                             name: col.name.clone(),
                             derived_expr: self.rewrite_derived_expr(
@@ -1109,6 +1146,7 @@ impl<'a> Monomorphizer<'a> {
             },
             RegionMember::Column(col) => RegionMember::Column(ColumnDecl {
                 attrs: self.rewrite_column_attrs(&col.attrs, env),
+                lattice_spec: col.lattice_spec.clone(),
                 ty: self.rewrite_type(&col.ty, env),
                 name: col.name.clone(),
                 derived_expr: self.rewrite_derived_expr(col.derived_expr, col_names, env),
@@ -1407,6 +1445,25 @@ impl<'a> Monomorphizer<'a> {
             return TypeRef {
                 name: ty.name.clone(),
                 unit: Some(rewritten_elem),
+                optional: ty.optional,
+                refinement: substituted_refinement,
+                error_ty,
+                span: ty.span,
+            };
+        }
+
+        // Handle `Channel<OwnedId<R>, Cap>` region & `const` capacity rewriting
+        if let Some((reg_raw, cap_raw)) = ty.split_channel() {
+            let reg_ty = parse_type_ref_str(reg_raw, ty.span);
+            let rewritten_reg = self.rewrite_type(&reg_ty, env).format_dekker();
+            let rewritten_cap = if let Some(val) = self.eval_const_arg(cap_raw.trim(), env) {
+                val.to_string()
+            } else {
+                cap_raw.trim().to_string()
+            };
+            return TypeRef {
+                name: "Channel".to_string(),
+                unit: Some(format!("OwnedId<{rewritten_reg}>, {rewritten_cap}")),
                 optional: ty.optional,
                 refinement: substituted_refinement,
                 error_ty,
@@ -1725,9 +1782,18 @@ impl<'a> Monomorphizer<'a> {
                 parallel,
                 var,
                 region_expr,
+                reductions,
                 body,
             } => {
                 let new_reg = self.rewrite_expr(region_expr, env);
+                let new_reductions = reductions
+                    .iter()
+                    .map(|r| ReduceClause {
+                        acc: self.remap_sym(r.acc),
+                        op: r.op,
+                        span: r.span,
+                    })
+                    .collect();
                 let mut body_env = env.clone();
                 let vname = self.src.arena.text.resolve(var).to_string();
                 body_env.shadowed.insert(vname);
@@ -1739,6 +1805,7 @@ impl<'a> Monomorphizer<'a> {
                     parallel,
                     var: self.remap_sym(var),
                     region_expr: new_reg,
+                    reductions: new_reductions,
                     body: new_body,
                 }
             }
@@ -1848,7 +1915,26 @@ impl<'a> Monomorphizer<'a> {
             }
             Expr::GenericInst { name, type_args } => {
                 let gname = self.src.arena.text.resolve(name).to_string();
-                if matches!(
+                if gname == "Channel" {
+                    let new_args = type_args
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, a)| {
+                            if idx == 0 {
+                                let parsed = parse_type_ref_str(a, span);
+                                self.rewrite_type(&parsed, env).format_dekker()
+                            } else if let Some(val) = self.eval_const_arg(a.trim(), env) {
+                                val.to_string()
+                            } else {
+                                a.trim().to_string()
+                            }
+                        })
+                        .collect();
+                    Expr::GenericInst {
+                        name: self.remap_sym(name),
+                        type_args: new_args,
+                    }
+                } else if matches!(
                     gname.as_str(),
                     "ChunkPool" | "ChunkRange" | "SliceBuilder" | "SliceRange"
                 ) {
@@ -2033,14 +2119,23 @@ impl<'a> Monomorphizer<'a> {
                 let new_stages = stages
                     .iter()
                     .map(|st| {
+                        let new_rhs = st.rhs_region.map(|rhs| self.rewrite_expr(rhs, env));
                         let mut stage_env = env.clone();
                         stage_env
                             .shadowed
                             .insert(self.src.arena.text.resolve(st.lambda_param).to_string());
+                        if let Some(sp) = st.second_param {
+                            stage_env
+                                .shadowed
+                                .insert(self.src.arena.text.resolve(sp).to_string());
+                        }
                         QueryStage {
                             op: st.op.clone(),
+                            rhs_region: new_rhs,
                             lambda_param: self.remap_sym(st.lambda_param),
+                            second_param: st.second_param.map(|s| self.remap_sym(s)),
                             lambda_body: self.rewrite_expr(st.lambda_body, &mut stage_env),
+                            is_zero_arg: st.is_zero_arg,
                             span: st.span,
                         }
                     })
@@ -2260,6 +2355,46 @@ impl<'a> Monomorphizer<'a> {
             self.unify_pattern_type(pe, ae, params, bound_types, bound_consts, span);
         }
 
+        if pattern.name == "Channel" && actual.name == "Channel" {
+            if let (Some((pr, pcap)), Some((ar, acap))) =
+                (pattern.split_channel(), actual.split_channel())
+            {
+                let p_inner = parse_type_ref_str(pr, span);
+                let a_inner = parse_type_ref_str(ar, span);
+                self.unify_pattern_type(
+                    &p_inner,
+                    &a_inner,
+                    params,
+                    bound_types,
+                    bound_consts,
+                    span,
+                );
+                let trimmed = pcap.trim();
+                if params
+                    .iter()
+                    .any(|p| matches!(p, GenericParam::Const { name, .. } if name == trimmed))
+                {
+                    if let Some(val) = self.eval_const_arg(acap.trim(), &SubstEnv::default()) {
+                        if let Some(&prev) = bound_consts.get(trimmed) {
+                            if prev != val {
+                                self.diags.error(
+                                    "DK-E303",
+                                    "generics",
+                                    format!(
+                                        "conflicting inferred const values for `{trimmed}`: `{prev}` vs `{val}`"
+                                    ),
+                                    span,
+                                );
+                            }
+                        } else {
+                            bound_consts.insert(trimmed.to_string(), val);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         // Match `Id<Ring<T, N>>` / `ProvenId<Ring<T, N>>` / `ChunkPool<Ring<T, N>>` / `Span<T>` against concrete types
         if matches!(
             pattern.name.as_str(),
@@ -2424,6 +2559,16 @@ impl<'a> Monomorphizer<'a> {
                     let method = self.out.arena.text.resolve(*field);
                     if let Expr::GenericInst { name, type_args } = self.out.arena.expr(*base) {
                         let gname = self.out.arena.text.resolve(*name);
+                        if method == "Init" && gname == "Channel" && type_args.len() == 2 {
+                            return Some(TypeRef {
+                                name: "Channel".to_string(),
+                                unit: Some(format!("{}, {}", type_args[0], type_args[1])),
+                                optional: false,
+                                refinement: None,
+                                error_ty: None,
+                                span,
+                            });
+                        }
                         if method == "Init"
                             && matches!(gname, "ChunkPool" | "SliceBuilder")
                             && !type_args.is_empty()
