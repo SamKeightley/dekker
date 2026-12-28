@@ -94,7 +94,7 @@ if ((a && b) || c) {
 }
 ```
 
-## Type, Schema & Exhaustiveness Errors (`DK-E211`–`DK-E320`)
+## Type, Schema, Phase & Silicon-Layout Errors (`DK-E211`–`DK-E324`)
 
 | Code | Meaning | Fix |
 |---|---|---|
@@ -124,6 +124,10 @@ if ((a && b) || c) {
 | `DK-E318` | Direct `r[id].Col` indexing on an unproven `Id<R>` handle or after an `S-(R)` (`Destroy`) invalidation | Validate with `with (var e = r.Get(id)) { ... }`, `r.Get(id)?.Col ?? fallback`, or `TryGet(id, out var e)` in an `S-`-free scope, accept `ProvenId<R>`, or mark the region `[Monotonic]` |
 | `DK-E319` | Cross-frame `[Frame]` handle leak (using a `[Frame]` handle after `FlipFrame()`, returning it, or storing it in a `struct` field or `region` column) | Consume `[Frame]` handles strictly before `FlipFrame()`, or copy scalar values out instead of persisting `Id<R>` |
 | `DK-E320` | Non-exhaustive `switch` over an `enum` or `variant region` tag | Add the missing `case` arm(s) or an explicit `default: { ... }` |
+| `DK-E321` | Temporal `phase` ordering violation, write or mutable call on a region after `Freeze()`/`AdvancePhase()`, or any access after `Reclaim()` (`M6`) | Declare valid `phase` stages in order, finish writes and mutable calls before `Freeze()`/`AdvancePhase()`, and remove all accesses after `Reclaim()` |
+| `DK-E322` | Invalid column layout, bit-packing, compression, or bit-fusion attribute (`[BitPacked]` on non-`bool`, `[PackedBits(W)]` outside `1..=64` or column type width, `[Compressed]` on non-integer or with `Compact()`, `[FuseBits(Group)]` summing to `> 64` bits, `[AppendDelta]` combined with packed/compressed/fused/AoSoA columns, or invalid `[AoSoA(W)]`) (`M9`/`M16`/`M24`) | Use valid `[PackedBits(1..64)]` within backing type width, `[Compressed]` integer columns without `Compact()`, `[FuseBits]` groups totaling `<= 64` bits, and compatible layout attributes |
+| `DK-E323` | Invalid `migrate region Old -> New` schema evolution declaration (non-`[Persistent]` endpoint, missing/duplicate source or target physical column coverage, or incompatible clause types) (`F17`) | Migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible `keep`/`rename`/`drop`/`add`/`transform` clauses |
+| `DK-E324` | Silicon, storage, or isolation policy conflict (`[HardenedGuard]` with `Deterministic = true` or `[DeterministicAddr]`, pointer-bearing columns like `str` in `[Persistent]`/`[SharedMem]`/`[SharedCap]`, missing `[Capability(Fs)]`, or `[Tcm]` without `[Static]`) (`M7`/`M10`/`M20`/`M22`/`M23`) | Use `[DeterministicAddr]` under `Deterministic = true`, keep `[Persistent]`/`[SharedMem]`/`[SharedCap]` columns strictly pointer-free, grant required capabilities, and pair `[Tcm]` with `[Static]` |
 
 ## Concurrency & Compaction Errors (`DK-E501`–`DK-E503`)
 
@@ -155,7 +159,7 @@ Triggered when `r.Compact(ref deps...)` violates static quiescence or relational
 | `DK-E703` | Dependency does not satisfy a `require = [...]` policy in `dekker.toml` |
 | `DK-E704` | Dependency weakens root `deterministic`, `no_dynamic_growth`, or `constant_time` policy |
 | `DK-E705` | Dependency exceeds root `max_stack_bytes` ceiling |
-| `DK-E706` | Ambient authority violation: calling `FsReadFile`/`FsWriteFile`/`FsWriteArena` without `[Capability(Fs)]` |
+| `DK-E706` | Ambient authority violation: calling `FsReadFile`/`FsWriteFile`/`FsWriteArena`, `R.OpenPersistent`, or `R.OpenShared` without `[Capability(Fs)]` |
 | `DK-E707` | `[Resizable]` region declared in a module with `[ModulePolicy(NoDynamicGrowth = true)]` |
 | `DK-E711` | Malformed `dekker.toml` section or key/value entry |
 | `DK-E712` | Prohibited `[build-dependencies]` or `build` script in `dekker.toml` |
