@@ -1,0 +1,13 @@
+// EXPECT_ERROR: DK-E324
+namespace Test.P27PersistentStrCol;
+
+[Persistent]
+region Users[64] {
+    u64 UserId;
+    str Name;
+}
+
+void Main() {
+    using var users = Users.Init();
+    Print(users.LiveCount);
+}

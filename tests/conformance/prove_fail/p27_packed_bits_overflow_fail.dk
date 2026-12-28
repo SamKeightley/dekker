@@ -1,0 +1,12 @@
+// EXPECT_PROVE: FAIL
+namespace Conformance.P27PackedBitsOverflowFail;
+
+[Static]
+region Flags[64] {
+    [PackedBits(4)]
+    u32 Nibble;
+}
+
+void WriteUnguardedNibble(Flags f, ProvenId<Flags> id, u32 val) {
+    f[id].Nibble = val;
+}

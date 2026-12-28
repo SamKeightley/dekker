@@ -83,9 +83,37 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <pthread.h>
+#if defined(__linux__) && defined(__x86_64__) && \
+    (defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE) || defined(__USE_MISC))
+#include <sys/syscall.h>
+#endif
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
 #define MAP_ANONYMOUS MAP_ANON
 #endif
+#endif
+
+#if defined(__linux__) && defined(__x86_64__) && \
+    (defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE) || defined(__USE_MISC)) && \
+    defined(SYS_pkey_alloc) && defined(SYS_pkey_mprotect) && defined(SYS_pkey_free) && \
+    (defined(__GNUC__) || defined(__clang__))
+#define DK_HAVE_LINUX_MPK 1
+
+static inline uint32_t dk_x86_rdpkru(void) {
+    uint32_t eax = 0u;
+    uint32_t edx = 0u;
+    uint32_t ecx = 0u;
+    __asm__ __volatile__(".byte 0x0f, 0x01, 0xee" : "=a"(eax), "=d"(edx) : "c"(ecx));
+    (void)edx;
+    return eax;
+}
+
+static inline void dk_x86_wrpkru(uint32_t pkru) {
+    uint32_t ecx = 0u;
+    uint32_t edx = 0u;
+    __asm__ __volatile__(".byte 0x0f, 0x01, 0xef" : : "a"(pkru), "c"(ecx), "d"(edx) : "memory");
+}
+#else
+#define DK_HAVE_LINUX_MPK 0
 #endif
 
 #ifdef __cplusplus
@@ -224,6 +252,69 @@ static inline void dk_stream_fill_u64(void *dst, uint64_t value, size_t count) {
     }
 }
 
+/* U1: Non-temporal streaming stores & store fence (strict-aliasing compliant). */
+static inline void dk_stream_fence(void) {
+#if defined(__SSE2__) || defined(_M_X64)
+    _mm_sfence();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER)
+    __dmb(_ARM64_BARRIER_ST);
+#else
+    __asm__ __volatile__("dmb ishst" : : : "memory");
+#endif
+#elif defined(__cplusplus)
+    std::atomic_thread_fence(std::memory_order_release);
+#elif !defined(_WIN32)
+    atomic_thread_fence(memory_order_release);
+#else
+    MemoryBarrier();
+#endif
+}
+
+static inline void dk_stream_store_u32(uint32_t *dst, uint32_t val) {
+    if (!dst) return;
+#if defined(__SSE2__) || defined(_M_X64)
+    int bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    _mm_stream_si32((int *)(void *)dst, bits);
+#else
+    *dst = val;
+#endif
+}
+
+static inline void dk_stream_store_u64(uint64_t *dst, uint64_t val) {
+    if (!dst) return;
+#if (defined(__x86_64__) && defined(__SSE2__)) || defined(_M_X64)
+    long long bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    _mm_stream_si64((long long *)(void *)dst, bits);
+#else
+    *dst = val;
+#endif
+}
+
+static inline void dk_stream_store_f32(float *dst, float val) {
+    if (!dst) return;
+#if defined(__SSE2__) || defined(_M_X64)
+    int bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    _mm_stream_si32((int *)(void *)dst, bits);
+#else
+    *dst = val;
+#endif
+}
+
+static inline void dk_stream_store_f64(double *dst, double val) {
+    if (!dst) return;
+#if (defined(__x86_64__) && defined(__SSE2__)) || defined(_M_X64)
+    long long bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    _mm_stream_si64((long long *)(void *)dst, bits);
+#else
+    *dst = val;
+#endif
+}
+
 static inline size_t dk_os_page_granularity(void) {
 #ifdef _WIN32
     SYSTEM_INFO si;
@@ -290,6 +381,16 @@ static inline bool dk_vm_protect_rw(void *addr, size_t bytes) {
 #endif
 }
 
+static inline bool dk_vm_protect_none(void *addr, size_t bytes) {
+    if (!bytes) return true;
+#ifdef _WIN32
+    DWORD old;
+    return VirtualProtect(addr, bytes, PAGE_NOACCESS, &old) != 0;
+#else
+    return mprotect(addr, bytes, PROT_NONE) == 0;
+#endif
+}
+
 static inline void dk_vm_release(void *base, size_t total_bytes) {
     if (!base) return;
 #ifdef _WIN32
@@ -305,9 +406,75 @@ static inline void dk_vm_release(void *base, size_t total_bytes) {
  * ------------------------------------------------------------------------- */
 
 typedef enum DkColFlags {
-    DK_COL_NORMAL = 0u,
-    DK_COL_TMR    = 1u << 0  /* [Tmr] Triple Modular Redundancy (3 guard-isolated banks) */
+    DK_COL_NORMAL      = 0u,
+    DK_COL_TMR         = 1u << 0,  /* [Tmr] Triple Modular Redundancy (3 guard-isolated banks) */
+    DK_COL_BITPACKED   = 1u << 1,  /* M9: 1-bit packed boolean column */
+    DK_COL_COLD        = 1u << 2,  /* M21: Cold column eligible for MADV_COLD demand advise */
+    DK_COL_PIN_L2      = 1u << 3,  /* M20: Pin/prefer L2 cache residency / prime cache coloring */
+    DK_COL_TCM         = 1u << 4,  /* M20: Tightly-coupled memory / cache-colored hot slab */
+    DK_COL_MPK         = 1u << 5,  /* M7: Hardware MPK/PKU protection-key column */
+    DK_COL_COMPRESSED  = 1u << 6,  /* M16: Frame-of-Reference / delta compressed column */
+    DK_COL_AOSOA16     = 1u << 7,  /* M9: 16-lane AoSoA tiled column */
+    DK_COL_FUSED_BITS  = 1u << 8,  /* M24: Sub-word fused bit-field column */
+    DK_COL_PACKED_BITS = 1u << 11, /* M9: Arbitrary-width [PackedBits(W)] column */
+    DK_COL_CACHE_COLOR = 1u << 12  /* M20: Explicit [CacheColor(N)] stride */
 } DkColFlags;
+
+#define DK_COL_PACKED_BITS_W(w) ((uint32_t)DK_COL_PACKED_BITS | (((uint32_t)(w) & 0x7Fu) << 16))
+#define DK_COL_PACKED_WIDTH(f)  (((uint32_t)(f) >> 16) & 0x7Fu)
+#define DK_COL_COLOR_STRIDE(n)  ((uint32_t)DK_COL_CACHE_COLOR | (((uint32_t)(n) & 0x7Fu) << 24))
+#define DK_COL_COLOR_LINES(f)   (((uint32_t)(f) >> 24) & 0x7Fu)
+
+static inline size_t dk_col_data_bytes(uint32_t slots, size_t elem_size, uint32_t flags) {
+    if ((flags & (uint32_t)DK_COL_BITPACKED) != 0u) {
+        return (((size_t)slots + 63u) / 64u) * sizeof(uint64_t);
+    }
+    if ((flags & (uint32_t)DK_COL_PACKED_BITS) != 0u) {
+        uint32_t w = DK_COL_PACKED_WIDTH(flags);
+        if (w == 0u || w > 64u) w = 64u;
+        uint64_t total_bits = (uint64_t)slots * (uint64_t)w;
+        return (size_t)(((total_bits + 63ULL) / 64ULL) * sizeof(uint64_t));
+    }
+    if ((flags & (uint32_t)DK_COL_COMPRESSED) != 0u) {
+        return (((size_t)slots + 63u) / 64u) * elem_size;
+    }
+    return (size_t)slots * elem_size;
+}
+
+static inline bool dk_col_data_bytes_checked(
+    uint32_t slots,
+    size_t elem_size,
+    uint32_t flags,
+    size_t align,
+    size_t *out_bytes
+) {
+    if (!out_bytes || elem_size == 0u || align == 0u) return false;
+    size_t limit = SIZE_MAX - (align - 1u);
+    if ((flags & (uint32_t)DK_COL_BITPACKED) != 0u) {
+        uint64_t words = ((uint64_t)slots + 63ULL) / 64ULL;
+        if (words > (uint64_t)(limit / sizeof(uint64_t))) return false;
+        *out_bytes = (size_t)words * sizeof(uint64_t);
+        return true;
+    }
+    if ((flags & (uint32_t)DK_COL_PACKED_BITS) != 0u) {
+        uint32_t w = DK_COL_PACKED_WIDTH(flags);
+        if (w == 0u || w > 64u) w = 64u;
+        uint64_t total_bits = (uint64_t)slots * (uint64_t)w;
+        uint64_t words = (total_bits + 63ULL) / 64ULL;
+        if (words > (uint64_t)(limit / sizeof(uint64_t))) return false;
+        *out_bytes = (size_t)words * sizeof(uint64_t);
+        return true;
+    }
+    if ((flags & (uint32_t)DK_COL_COMPRESSED) != 0u) {
+        uint64_t blocks = ((uint64_t)slots + 63ULL) / 64ULL;
+        if (blocks > (uint64_t)(limit / elem_size)) return false;
+        *out_bytes = (size_t)blocks * elem_size;
+        return true;
+    }
+    if (slots != 0u && elem_size > limit / (size_t)slots) return false;
+    *out_bytes = (size_t)slots * elem_size;
+    return true;
+}
 
 typedef struct DkColSpec {
     size_t   elem_size;
@@ -326,10 +493,24 @@ typedef struct DkPersistHeader {
 typedef struct DkColMapping {
     size_t   elem_size;
     uint32_t flags;
-    size_t   bank_reserved_bytes;   /* Page-aligned size of one bank */
+    size_t   bank_reserved_bytes;   /* Page-aligned reserved size of one bank */
     size_t   bank_committed_bytes;  /* Currently committed bytes per bank */
     uint8_t *banks[3];              /* banks[0] for NORMAL; banks[0..2] for TMR */
+    uint8_t *bank_alloc_base[3];    /* Page-aligned base for mprotect/VirtualProtect/madvise (M20) */
+    size_t   color_offset;          /* Prime cache-line offset inside bank (M20), < page_size */
 } DkColMapping;
+
+static inline uint8_t *dk_col_vm_base(const DkColMapping *col, uint32_t bank) {
+    return col->bank_alloc_base[bank] ? col->bank_alloc_base[bank] : col->banks[bank];
+}
+
+static inline size_t dk_col_color_offset(uint32_t col_idx, uint32_t stride_lines, size_t page_size) {
+    if (page_size <= DK_COL_ALIGN) return 0u;
+    if (stride_lines == 0u) stride_lines = 3u;
+    size_t lines_per_page = page_size / DK_COL_ALIGN;
+    size_t line = ((size_t)col_idx * (size_t)stride_lines + 1u) % lines_per_page;
+    return line * DK_COL_ALIGN;
+}
 
 typedef struct DkRegion {
     DK_ALIGNAS(64) uint8_t *vm_base;
@@ -378,6 +559,18 @@ typedef struct DkRegion {
     int          persist_fd;
 #endif
     DkColMapping cols[DK_MAX_COLUMNS];
+    /* P2.7 Silicon & Layout trailing fields (all zero-init safe) */
+    uint32_t     phase_state;       /* 0 = Active, 1 = Frozen, 2 = Reclaimed (M6) */
+    uint32_t     mpk_key_plus1;     /* 0 = disabled, k + 1 = pkey k (M7) */
+    uint32_t     mte_tag_seed;      /* Deterministic 4-bit MTE slot tag seed (M7) */
+    uint32_t     cache_color_stride;/* Cache-set coloring stride in bytes (M20) */
+    bool         is_shared_mem;     /* File-backed MAP_SHARED / CreateFileMapping (M10) */
+    bool         is_shared_cap;     /* Non-owning capability-delegated view (M22) */
+    bool         is_huge_pages;     /* Transparent hugepage hint requested (U7) */
+    uint64_t     cap_read_mask;     /* Allowed readable column bitmask (M22) */
+    uint64_t     cap_write_mask;    /* Allowed writable column bitmask (M22) */
+    uint64_t     cap_orig_frozen_mask; /* Source frozen_col_mask snapshot at attach (M22) */
+    uint64_t     overlaid_col_mask; /* Columns rebound to external DkScratchOverlay (M8) */
 } DkRegion;
 
 static inline bool dk_region_set_col_frozen(DkRegion *p, uint32_t c, bool frozen) {
@@ -388,13 +581,15 @@ static inline bool dk_region_set_col_frozen(DkRegion *p, uint32_t c, bool frozen
     uint32_t banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
     uint32_t b = 0u;
     for (; b < banks; b++) {
-        bool ok = frozen ? dk_vm_protect_ro(col->banks[b], col->bank_committed_bytes)
-                         : dk_vm_protect_rw(col->banks[b], col->bank_committed_bytes);
+        uint8_t *base = dk_col_vm_base(col, b);
+        bool ok = frozen ? dk_vm_protect_ro(base, col->bank_committed_bytes)
+                         : dk_vm_protect_rw(base, col->bank_committed_bytes);
         if (!ok) {
             while (b > 0u) {
                 --b;
-                if (frozen) (void)dk_vm_protect_rw(col->banks[b], col->bank_committed_bytes);
-                else (void)dk_vm_protect_ro(col->banks[b], col->bank_committed_bytes);
+                uint8_t *prev = dk_col_vm_base(col, b);
+                if (frozen) (void)dk_vm_protect_rw(prev, col->bank_committed_bytes);
+                else (void)dk_vm_protect_ro(prev, col->bank_committed_bytes);
             }
             return false;
         }
@@ -442,22 +637,39 @@ static inline bool dk_region_commit_slots(DkRegion *p, uint32_t target_slots) {
 
     for (uint32_t c = 0u; c < p->col_count; c++) {
         DkColMapping *col = &p->cols[c];
-        size_t need = dk_align_up((size_t)aligned_slots * col->elem_size, p->granularity);
+        size_t data_need = dk_col_data_bytes(aligned_slots, col->elem_size, col->flags);
+        if ((p->overlaid_col_mask & (UINT64_C(1) << c)) != 0ULL) {
+            if (data_need > col->bank_committed_bytes) return false;
+            continue;
+        }
+        size_t need = dk_align_up(col->color_offset + data_need, p->granularity);
         if (need > col->bank_reserved_bytes) need = col->bank_reserved_bytes;
 
         if (need > col->bank_committed_bytes) {
             size_t delta = need - col->bank_committed_bytes;
             uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
+            bool frozen = (p->frozen_col_mask & (UINT64_C(1) << c)) != 0ULL;
             for (uint32_t b = 0u; b < n_banks; b++) {
-                if (!dk_vm_commit(col->banks[b] + col->bank_committed_bytes, delta)) {
+                uint8_t *base = dk_col_vm_base(col, b);
+                if (!dk_vm_commit(base + col->bank_committed_bytes, delta)) {
                     return false;
                 }
-                if ((p->frozen_col_mask & (UINT64_C(1) << c)) &&
-                    !dk_vm_protect_ro(col->banks[b] + col->bank_committed_bytes, delta))
+#if DK_HAVE_LINUX_MPK
+                if (p->mpk_key_plus1 != 0u) {
+                    int prot = frozen ? PROT_READ : (PROT_READ | PROT_WRITE);
+                    if (syscall(SYS_pkey_mprotect, base + col->bank_committed_bytes, delta,
+                                prot, (int)(p->mpk_key_plus1 - 1u)) != 0) {
+                        return false;
+                    }
+                } else
+#endif
+                if (frozen && !dk_vm_protect_ro(base + col->bank_committed_bytes, delta)) {
                     return false;
-#if defined(__linux__) && defined(MADV_HUGEPAGE)
-                if (need >= 2u * 1024u * 1024u)
-                    (void)madvise(col->banks[b], need, MADV_HUGEPAGE);
+                }
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && \
+    (defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE) || defined(__USE_MISC))
+                if (p->is_huge_pages || need >= 2u * 1024u * 1024u)
+                    (void)madvise(base, need, MADV_HUGEPAGE);
 #endif
             }
             col->bank_committed_bytes = need;
@@ -530,22 +742,51 @@ static inline bool dk_region_init_layout(
     size_t cursor = gran + meta_sz + gran;
     size_t col_offsets[DK_MAX_COLUMNS][3];
     size_t col_sizes[DK_MAX_COLUMNS];
+    size_t col_colors[DK_MAX_COLUMNS];
     const size_t page_size = dk_os_page_size();
+    bool has_prime_color = false;
+    uint32_t region_color_stride_lines = 0u;
 
     for (uint32_t c = 0u; c < col_count; c++) {
-        if (specs[c].elem_size == 0u ||
-            specs[c].elem_size > (SIZE_MAX - (gran - 1u)) / cap) return false;
-        size_t bank_sz = dk_align_up((size_t)cap * specs[c].elem_size, gran);
-        col_sizes[c] = bank_sz;
+        size_t raw_sz = 0u;
+        if (!dk_col_data_bytes_checked(cap, specs[c].elem_size, specs[c].flags, gran, &raw_sz)) {
+            return false;
+        }
+        size_t bank_sz = dk_align_up(raw_sz, gran);
+        if (bank_sz == 0u) bank_sz = gran;
+        bool is_colored = (specs[c].flags &
+            ((uint32_t)DK_COL_PIN_L2 | (uint32_t)DK_COL_TCM | (uint32_t)DK_COL_CACHE_COLOR)) != 0u;
+        size_t alloc_sz = bank_sz;
+        size_t guard_pad = gran;
+        if (is_colored) {
+            if (alloc_sz > SIZE_MAX - page_size || guard_pad > SIZE_MAX - page_size) return false;
+            alloc_sz += page_size;
+            guard_pad += page_size;
+            uint32_t stride_lines = DK_COL_COLOR_LINES(specs[c].flags);
+            if (stride_lines == 0u) stride_lines = 3u;
+            col_colors[c] = dk_col_color_offset(c, stride_lines, page_size);
+            if (!has_prime_color || (specs[c].flags & (uint32_t)DK_COL_CACHE_COLOR) != 0u) {
+                if (region_color_stride_lines == 0u ||
+                    (specs[c].flags & (uint32_t)DK_COL_CACHE_COLOR) != 0u) {
+                    region_color_stride_lines = stride_lines;
+                }
+            }
+            has_prime_color = true;
+        } else {
+            col_colors[c] = 0u;
+        }
+        col_sizes[c] = alloc_sz;
         uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < n_banks; b++) {
             uint8_t random = 0u;
             if (layout == DK_REGION_HARDENED && !dk_guard_random_byte(&random)) return false;
             size_t extra = (size_t)c * page_size + (size_t)random * gran;
-            if (cursor > SIZE_MAX - extra || cursor + extra > SIZE_MAX - bank_sz ||
-                cursor + extra + bank_sz > SIZE_MAX - 2u * gran) return false;
+            if (cursor > SIZE_MAX - extra ||
+                cursor + extra > SIZE_MAX - alloc_sz ||
+                cursor + extra + alloc_sz > SIZE_MAX - guard_pad ||
+                cursor + extra + alloc_sz + guard_pad > SIZE_MAX - (gran - 1u)) return false;
             col_offsets[c][b] = cursor + extra;
-            cursor = dk_align_up(col_offsets[c][b] + bank_sz + gran, gran);
+            cursor = dk_align_up(col_offsets[c][b] + alloc_sz + guard_pad, gran);
         }
     }
 
@@ -573,6 +814,9 @@ static inline bool dk_region_init_layout(
     p->retired          = (uint64_t *)(meta_base + off_ret);
     p->generations      = (uint16_t *)(meta_base + off_gen);
     p->col_count        = col_count;
+    p->cache_color_stride = has_prime_color
+        ? (region_color_stride_lines * (uint32_t)DK_COL_ALIGN)
+        : (uint32_t)page_size;
 
     /* Initialize summary masks: every valid liveness word starts free */
     for (uint32_t w = 0u; w < liv_w; w++) {
@@ -591,9 +835,11 @@ static inline bool dk_region_init_layout(
         p->cols[c].flags                = specs[c].flags;
         p->cols[c].bank_reserved_bytes  = col_sizes[c];
         p->cols[c].bank_committed_bytes = 0u;
+        p->cols[c].color_offset         = col_colors[c];
         uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < n_banks; b++) {
-            p->cols[c].banks[b] = base + col_offsets[c][b];
+            p->cols[c].bank_alloc_base[b] = base + col_offsets[c][b];
+            p->cols[c].banks[b]           = p->cols[c].bank_alloc_base[b] + col_colors[c];
         }
     }
 
@@ -623,11 +869,12 @@ static inline size_t dk_region_stack_bytes_needed(uint32_t cap, const DkColSpec 
         return 0u;
     size_t cursor = 4u * DK_COL_ALIGN + 64u * sizeof(uint16_t);
     for (uint32_t c = 0u; c < col_count; c++) {
-        if (!specs[c].elem_size || specs[c].elem_size > SIZE_MAX / 64u) return 0u;
-        size_t bank = 64u * specs[c].elem_size;
+        size_t raw = 0u;
+        if (!dk_col_data_bytes_checked(64u, specs[c].elem_size, specs[c].flags,
+                                       DK_COL_ALIGN, &raw)) return 0u;
         uint32_t banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
-        if (bank > SIZE_MAX - (DK_COL_ALIGN - 1u)) return 0u;
-        bank = dk_align_up(bank, DK_COL_ALIGN);
+        size_t bank = dk_align_up(raw, DK_COL_ALIGN);
+        if (bank == 0u) bank = DK_COL_ALIGN;
         if (bank > (SIZE_MAX - cursor) / banks) return 0u;
         cursor += bank * banks;
     }
@@ -664,10 +911,13 @@ static inline bool dk_region_init_stack(DkRegion *p, uint32_t capacity,
         DkColMapping *col = &p->cols[c];
         col->elem_size = specs[c].elem_size;
         col->flags = specs[c].flags;
-        col->bank_reserved_bytes = col->bank_committed_bytes =
-            dk_align_up(64u * col->elem_size, DK_COL_ALIGN);
+        size_t bank = dk_align_up(dk_col_data_bytes(64u, col->elem_size, col->flags), DK_COL_ALIGN);
+        if (bank == 0u) bank = DK_COL_ALIGN;
+        col->bank_reserved_bytes = col->bank_committed_bytes = bank;
+        col->color_offset = 0u;
         uint32_t banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < banks; b++) {
+            col->bank_alloc_base[b] = base + cursor;
             col->banks[b] = base + cursor;
             cursor += col->bank_reserved_bytes;
         }
@@ -682,11 +932,12 @@ static inline size_t dk_region_stack_bytes_needed_linear(uint32_t cap, const DkC
         return 0u;
     size_t cursor = 0u;
     for (uint32_t c = 0u; c < col_count; c++) {
-        if (!specs[c].elem_size || specs[c].elem_size > SIZE_MAX / 64u) return 0u;
-        size_t bank = (size_t)cap * specs[c].elem_size;
+        size_t raw = 0u;
+        if (!dk_col_data_bytes_checked(cap, specs[c].elem_size, specs[c].flags,
+                                       DK_COL_ALIGN, &raw)) return 0u;
         uint32_t banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
-        if (bank > SIZE_MAX - (DK_COL_ALIGN - 1u)) return 0u;
-        bank = dk_align_up(bank, DK_COL_ALIGN);
+        size_t bank = dk_align_up(raw, DK_COL_ALIGN);
+        if (bank == 0u) bank = DK_COL_ALIGN;
         if (bank > (SIZE_MAX - cursor) / banks) return 0u;
         cursor += bank * banks;
     }
@@ -717,10 +968,13 @@ static inline bool dk_region_init_stack_linear(DkRegion *p, uint32_t cap,
         DkColMapping *col = &p->cols[c];
         col->elem_size = specs[c].elem_size;
         col->flags = specs[c].flags;
-        col->bank_reserved_bytes = col->bank_committed_bytes =
-            dk_align_up((size_t)cap * col->elem_size, DK_COL_ALIGN);
+        size_t bank = dk_align_up(dk_col_data_bytes(cap, col->elem_size, col->flags), DK_COL_ALIGN);
+        if (bank == 0u) bank = DK_COL_ALIGN;
+        col->bank_reserved_bytes = col->bank_committed_bytes = bank;
+        col->color_offset = 0u;
         uint32_t banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < banks; b++) {
+            col->bank_alloc_base[b] = base + cursor;
             col->banks[b] = base + cursor;
             cursor += col->bank_reserved_bytes;
         }
@@ -728,8 +982,8 @@ static inline bool dk_region_init_stack_linear(DkRegion *p, uint32_t cap,
     return true;
 }
 
-/* Epoch-free guard-paged monotonic or [Frame] slab (zero metadata VM pages, full 32-bit slots). */
-static inline bool dk_region_init_linear_internal(
+/* Epoch-free guard-paged monotonic or [Frame] slab with M23 layout variant. */
+static inline bool dk_region_init_linear_layout(
     DkRegion *p,
     uint32_t initial_capacity,
     uint32_t max_virtual_capacity,
@@ -737,12 +991,14 @@ static inline bool dk_region_init_linear_internal(
     uint32_t col_count,
     bool eager_commit,
     bool is_frame,
-    bool is_resizable
+    bool is_resizable,
+    DkRegionLayout layout
 ) {
     if (!p) return false;
     memset(p, 0, sizeof(*p));
     if (!specs || initial_capacity == 0u || initial_capacity > DK_MONOTONIC_MAX_SLOTS ||
-        col_count == 0u || col_count > DK_MAX_COLUMNS) {
+        col_count == 0u || col_count > DK_MAX_COLUMNS ||
+        (layout != DK_REGION_DETERMINISTIC && layout != DK_REGION_HARDENED)) {
         return false;
     }
     if (max_virtual_capacity < initial_capacity) max_virtual_capacity = initial_capacity;
@@ -761,23 +1017,50 @@ static inline bool dk_region_init_linear_internal(
     size_t cursor = gran;
     size_t col_offsets[DK_MAX_COLUMNS][3];
     size_t col_sizes[DK_MAX_COLUMNS];
+    size_t col_colors[DK_MAX_COLUMNS];
+    bool has_prime_color = false;
+    uint32_t region_color_stride_lines = 0u;
 
     for (uint32_t c = 0u; c < col_count; c++) {
-        if (specs[c].elem_size == 0u ||
-            specs[c].elem_size > (SIZE_MAX - (gran - 1u)) / (size_t)max_cap) {
+        size_t raw_sz = 0u;
+        if (!dk_col_data_bytes_checked(max_cap, specs[c].elem_size, specs[c].flags, gran, &raw_sz)) {
             return false;
         }
-        size_t bank_sz = dk_align_up((size_t)max_cap * specs[c].elem_size, gran);
-        col_sizes[c] = bank_sz;
+        size_t bank_sz = dk_align_up(raw_sz, gran);
+        if (bank_sz == 0u) bank_sz = gran;
+        bool is_colored = (specs[c].flags &
+            ((uint32_t)DK_COL_PIN_L2 | (uint32_t)DK_COL_TCM | (uint32_t)DK_COL_CACHE_COLOR)) != 0u;
+        size_t alloc_sz = bank_sz;
+        size_t guard_pad = gran;
+        if (is_colored) {
+            if (alloc_sz > SIZE_MAX - page_size || guard_pad > SIZE_MAX - page_size) return false;
+            alloc_sz += page_size;
+            guard_pad += page_size;
+            uint32_t stride_lines = DK_COL_COLOR_LINES(specs[c].flags);
+            if (stride_lines == 0u) stride_lines = 3u;
+            col_colors[c] = dk_col_color_offset(c, stride_lines, page_size);
+            if (region_color_stride_lines == 0u ||
+                (specs[c].flags & (uint32_t)DK_COL_CACHE_COLOR) != 0u) {
+                region_color_stride_lines = stride_lines;
+            }
+            has_prime_color = true;
+        } else {
+            col_colors[c] = 0u;
+        }
+        col_sizes[c] = alloc_sz;
         uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < n_banks; b++) {
-            size_t extra = (size_t)c * page_size;
-            if (cursor > SIZE_MAX - extra || cursor + extra > SIZE_MAX - bank_sz ||
-                cursor + extra + bank_sz > SIZE_MAX - 2u * gran) {
+            uint8_t random = 0u;
+            if (layout == DK_REGION_HARDENED && !dk_guard_random_byte(&random)) return false;
+            size_t extra = (size_t)c * page_size + (size_t)random * gran;
+            if (cursor > SIZE_MAX - extra ||
+                cursor + extra > SIZE_MAX - alloc_sz ||
+                cursor + extra + alloc_sz > SIZE_MAX - guard_pad ||
+                cursor + extra + alloc_sz + guard_pad > SIZE_MAX - (gran - 1u)) {
                 return false;
             }
             col_offsets[c][b] = cursor + extra;
-            cursor = dk_align_up(col_offsets[c][b] + bank_sz + gran, gran);
+            cursor = dk_align_up(col_offsets[c][b] + alloc_sz + guard_pad, gran);
         }
     }
 
@@ -793,15 +1076,20 @@ static inline bool dk_region_init_linear_internal(
     p->is_monotonic     = !is_frame;
     p->is_frame         = is_frame;
     p->is_resizable     = is_resizable;
+    p->cache_color_stride = has_prime_color
+        ? (region_color_stride_lines * (uint32_t)DK_COL_ALIGN)
+        : (uint32_t)page_size;
 
     for (uint32_t c = 0u; c < col_count; c++) {
         p->cols[c].elem_size            = specs[c].elem_size;
         p->cols[c].flags                = specs[c].flags;
         p->cols[c].bank_reserved_bytes  = col_sizes[c];
         p->cols[c].bank_committed_bytes = 0u;
+        p->cols[c].color_offset         = col_colors[c];
         uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < n_banks; b++) {
-            p->cols[c].banks[b] = base + col_offsets[c][b];
+            p->cols[c].bank_alloc_base[b] = base + col_offsets[c][b];
+            p->cols[c].banks[b]           = p->cols[c].bank_alloc_base[b] + col_colors[c];
         }
     }
 
@@ -818,15 +1106,17 @@ static inline bool dk_region_init_linear_internal(
 static inline bool dk_region_init_monotonic(DkRegion *p, uint32_t requested_capacity,
                                             const DkColSpec *specs, uint32_t col_count,
                                             bool eager_commit) {
-    return dk_region_init_linear_internal(p, requested_capacity, requested_capacity, specs,
-                                          col_count, eager_commit, false, false);
+    return dk_region_init_linear_layout(p, requested_capacity, requested_capacity, specs,
+                                        col_count, eager_commit, false, false,
+                                        DK_REGION_DETERMINISTIC);
 }
 
 static inline bool dk_region_init_frame(DkRegion *p, uint32_t requested_capacity,
                                         const DkColSpec *specs, uint32_t col_count,
                                         bool eager_commit) {
-    return dk_region_init_linear_internal(p, requested_capacity, requested_capacity, specs,
-                                          col_count, eager_commit, true, false);
+    return dk_region_init_linear_layout(p, requested_capacity, requested_capacity, specs,
+                                        col_count, eager_commit, true, false,
+                                        DK_REGION_DETERMINISTIC);
 }
 
 static inline bool dk_region_commit_epoch_meta(DkRegion *p, uint32_t target_cap) {
@@ -867,7 +1157,7 @@ static inline bool dk_region_commit_epoch_meta(DkRegion *p, uint32_t target_cap)
     return true;
 }
 
-static inline bool dk_region_init_resizable(
+static inline bool dk_region_init_resizable_layout(
     DkRegion *p,
     uint32_t initial_capacity,
     uint32_t max_virtual_capacity,
@@ -875,8 +1165,12 @@ static inline bool dk_region_init_resizable(
     uint32_t col_count,
     bool eager_commit,
     bool is_monotonic,
-    bool is_frame
+    bool is_frame,
+    DkRegionLayout layout
 ) {
+    if (layout != DK_REGION_DETERMINISTIC && layout != DK_REGION_HARDENED) {
+        return false;
+    }
     if (is_monotonic || is_frame) {
         if (max_virtual_capacity == 0u) {
             uint64_t scaled = (uint64_t)initial_capacity * 16u;
@@ -884,8 +1178,8 @@ static inline bool dk_region_init_resizable(
             if (scaled > (uint64_t)DK_MONOTONIC_MAX_SLOTS) scaled = (uint64_t)DK_MONOTONIC_MAX_SLOTS;
             max_virtual_capacity = (uint32_t)scaled;
         }
-        return dk_region_init_linear_internal(p, initial_capacity, max_virtual_capacity, specs,
-                                              col_count, eager_commit, is_frame, true);
+        return dk_region_init_linear_layout(p, initial_capacity, max_virtual_capacity, specs,
+                                            col_count, eager_commit, is_frame, true, layout);
     }
 
     if (!p) return false;
@@ -931,22 +1225,49 @@ static inline bool dk_region_init_resizable(
 
     size_t col_offsets[DK_MAX_COLUMNS][3];
     size_t col_sizes[DK_MAX_COLUMNS];
+    size_t col_colors[DK_MAX_COLUMNS];
+    bool has_prime_color = false;
+    uint32_t region_color_stride_lines = 0u;
     for (uint32_t c = 0u; c < col_count; c++) {
-        if (specs[c].elem_size == 0u ||
-            specs[c].elem_size > (SIZE_MAX - (gran - 1u)) / (size_t)max_cap) {
+        size_t raw_sz = 0u;
+        if (!dk_col_data_bytes_checked(max_cap, specs[c].elem_size, specs[c].flags, gran, &raw_sz)) {
             return false;
         }
-        size_t bank_sz = dk_align_up((size_t)max_cap * specs[c].elem_size, gran);
-        col_sizes[c] = bank_sz;
+        size_t bank_sz = dk_align_up(raw_sz, gran);
+        if (bank_sz == 0u) bank_sz = gran;
+        bool is_colored = (specs[c].flags &
+            ((uint32_t)DK_COL_PIN_L2 | (uint32_t)DK_COL_TCM | (uint32_t)DK_COL_CACHE_COLOR)) != 0u;
+        size_t alloc_sz = bank_sz;
+        size_t guard_pad = gran;
+        if (is_colored) {
+            if (alloc_sz > SIZE_MAX - page_size || guard_pad > SIZE_MAX - page_size) return false;
+            alloc_sz += page_size;
+            guard_pad += page_size;
+            uint32_t stride_lines = DK_COL_COLOR_LINES(specs[c].flags);
+            if (stride_lines == 0u) stride_lines = 3u;
+            col_colors[c] = dk_col_color_offset(c, stride_lines, page_size);
+            if (region_color_stride_lines == 0u ||
+                (specs[c].flags & (uint32_t)DK_COL_CACHE_COLOR) != 0u) {
+                region_color_stride_lines = stride_lines;
+            }
+            has_prime_color = true;
+        } else {
+            col_colors[c] = 0u;
+        }
+        col_sizes[c] = alloc_sz;
         uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < n_banks; b++) {
-            size_t extra = (size_t)c * page_size;
-            if (cursor > SIZE_MAX - extra || cursor + extra > SIZE_MAX - bank_sz ||
-                cursor + extra + bank_sz > SIZE_MAX - 2u * gran) {
+            uint8_t random = 0u;
+            if (layout == DK_REGION_HARDENED && !dk_guard_random_byte(&random)) return false;
+            size_t extra = (size_t)c * page_size + (size_t)random * gran;
+            if (cursor > SIZE_MAX - extra ||
+                cursor + extra > SIZE_MAX - alloc_sz ||
+                cursor + extra + alloc_sz > SIZE_MAX - guard_pad ||
+                cursor + extra + alloc_sz + guard_pad > SIZE_MAX - (gran - 1u)) {
                 return false;
             }
             col_offsets[c][b] = cursor + extra;
-            cursor = dk_align_up(col_offsets[c][b] + bank_sz + gran, gran);
+            cursor = dk_align_up(col_offsets[c][b] + alloc_sz + guard_pad, gran);
         }
     }
 
@@ -971,15 +1292,20 @@ static inline bool dk_region_init_resizable(
     p->generations      = (uint16_t *)(base + off_gen);
     p->col_count        = col_count;
     p->is_resizable     = true;
+    p->cache_color_stride = has_prime_color
+        ? (region_color_stride_lines * (uint32_t)DK_COL_ALIGN)
+        : (uint32_t)page_size;
 
     for (uint32_t c = 0u; c < col_count; c++) {
         p->cols[c].elem_size            = specs[c].elem_size;
         p->cols[c].flags                = specs[c].flags;
         p->cols[c].bank_reserved_bytes  = col_sizes[c];
         p->cols[c].bank_committed_bytes = 0u;
+        p->cols[c].color_offset         = col_colors[c];
         uint32_t n_banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0u; b < n_banks; b++) {
-            p->cols[c].banks[b] = base + col_offsets[c][b];
+            p->cols[c].bank_alloc_base[b] = base + col_offsets[c][b];
+            p->cols[c].banks[b]           = p->cols[c].bank_alloc_base[b] + col_colors[c];
         }
     }
 
@@ -999,8 +1325,24 @@ static inline bool dk_region_init_resizable(
     return true;
 }
 
+static inline bool dk_region_init_resizable(
+    DkRegion *p,
+    uint32_t initial_capacity,
+    uint32_t max_virtual_capacity,
+    const DkColSpec *specs,
+    uint32_t col_count,
+    bool eager_commit,
+    bool is_monotonic,
+    bool is_frame
+) {
+    return dk_region_init_resizable_layout(p, initial_capacity, max_virtual_capacity, specs,
+                                           col_count, eager_commit, is_monotonic, is_frame,
+                                           DK_REGION_DETERMINISTIC);
+}
+
 static inline bool dk_region_grow_linear(DkRegion *p) {
-    if (!p || !p->is_resizable || p->capacity >= p->virtual_capacity) return false;
+    if (!p || !p->is_resizable || p->overlaid_col_mask != 0ULL ||
+        p->capacity >= p->virtual_capacity) return false;
     uint32_t next = (p->capacity <= p->virtual_capacity / 2u)
         ? (p->capacity * 2u)
         : p->virtual_capacity;
@@ -1010,7 +1352,8 @@ static inline bool dk_region_grow_linear(DkRegion *p) {
 }
 
 static inline bool dk_region_grow_epoch_capacity(DkRegion *p) {
-    if (!p || !p->is_resizable || p->capacity >= p->virtual_capacity) return false;
+    if (!p || !p->is_resizable || p->overlaid_col_mask != 0ULL ||
+        p->capacity >= p->virtual_capacity) return false;
     uint32_t next = (p->capacity <= p->virtual_capacity / 2u)
         ? (p->capacity * 2u)
         : p->virtual_capacity;
@@ -1021,7 +1364,7 @@ static inline bool dk_region_grow_epoch_capacity(DkRegion *p) {
 }
 
 static inline void dk_region_persist_counts(DkRegion *p) {
-    if (p->is_persistent) {
+    if ((p->is_persistent || p->is_shared_mem) && p->vm_base) {
         DkPersistHeader *h = (DkPersistHeader *)p->vm_base;
         h->live_count = p->live_count;
         h->retired_count = p->retired_count;
@@ -1054,7 +1397,7 @@ static inline bool dk_region_frame_reset(DkRegion *p) {
 }
 
 static inline bool dk_region_sync_persistent(DkRegion *p) {
-    if (!p || !p->is_persistent || !p->vm_base) return false;
+    if (!p || (!p->is_persistent && !p->is_shared_mem) || !p->vm_base) return false;
     dk_region_persist_counts(p);
 #ifdef _WIN32
     return FlushViewOfFile(p->vm_base, p->vm_total_bytes) != 0 &&
@@ -1064,13 +1407,24 @@ static inline bool dk_region_sync_persistent(DkRegion *p) {
 #endif
 }
 
-/* Exclusive access is required, including against file truncation. Sync/close
- * flushes the mapping but does not make multi-field updates crash-atomic.
- * Files are native-ABI and require matching page granularity and schema. */
-static inline bool dk_region_open_persistent(DkRegion *p, const char *path,
-                                             uint64_t schema_hash, uint32_t capacity,
-                                             const DkColSpec *specs, uint32_t col_count,
-                                             bool *created_out) {
+/* M10: Atomic persistent commit (updates header counts + syncs mapping & file buffers). */
+static inline bool dk_region_persist_commit(DkRegion *p) {
+    if (!p || (!p->is_persistent && !p->is_shared_mem) || !p->vm_base) return false;
+    dk_region_persist_counts(p);
+#ifdef _WIN32
+    return FlushViewOfFile(p->vm_base, p->vm_total_bytes) != 0 &&
+           FlushFileBuffers(p->persist_file) != 0;
+#else
+    return msync(p->vm_base, p->vm_total_bytes, MS_SYNC) == 0 &&
+           fsync(p->persist_fd) == 0;
+#endif
+}
+
+/* Internal shared helper for persistent & M10 file-backed shared-memory regions. */
+static inline bool dk_region_open_mapped_internal(DkRegion *p, const char *path,
+                                                  uint64_t schema_hash, uint32_t capacity,
+                                                  const DkColSpec *specs, uint32_t col_count,
+                                                  bool *created_out, bool shared_mode) {
     if (created_out) *created_out = false;
     if (!p) return false;
     memset(p, 0, sizeof(*p));
@@ -1090,9 +1444,12 @@ static inline bool dk_region_open_persistent(DkRegion *p, const char *path,
     size_t cursor = meta_off + meta + gran;
     size_t offsets[DK_MAX_COLUMNS][3], sizes[DK_MAX_COLUMNS];
     for (uint32_t c = 0; c < col_count; c++) {
-        if (!specs[c].elem_size ||
-            specs[c].elem_size > (SIZE_MAX - (gran - 1u)) / cap) return false;
-        sizes[c] = dk_align_up((size_t)cap * specs[c].elem_size, gran);
+        size_t raw_sz = 0u;
+        if (!dk_col_data_bytes_checked(cap, specs[c].elem_size, specs[c].flags, gran, &raw_sz)) {
+            return false;
+        }
+        sizes[c] = dk_align_up(raw_sz, gran);
+        if (sizes[c] == 0u) sizes[c] = gran;
         uint32_t banks = (specs[c].flags & DK_COL_TMR) ? 3u : 1u;
         for (uint32_t b = 0; b < banks; b++) {
             if (cursor > SIZE_MAX - sizes[c] || cursor + sizes[c] > SIZE_MAX - gran)
@@ -1101,12 +1458,13 @@ static inline bool dk_region_open_persistent(DkRegion *p, const char *path,
             cursor += sizes[c] + gran;
         }
     }
-    if (gran > UINT32_MAX) return false;
+    if ((uint64_t)gran > (uint64_t)UINT32_MAX) return false;
     bool created;
     uint8_t *base = NULL;
     DkPersistHeader *h = NULL;
 #ifdef _WIN32
-    HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+    DWORD share_flags = shared_mode ? (FILE_SHARE_READ | FILE_SHARE_WRITE) : FILE_SHARE_READ;
+    HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, share_flags,
                               NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) return false;
     HANDLE mapping = NULL;
@@ -1124,6 +1482,7 @@ static inline bool dk_region_open_persistent(DkRegion *p, const char *path,
     base = (uint8_t *)MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0);
     if (!base) goto fail;
 #else
+    (void)shared_mode;
     int fd = open(path, O_RDWR | O_CREAT, 0600);
     if (fd < 0) return false;
     struct stat st;
@@ -1174,7 +1533,9 @@ static inline bool dk_region_open_persistent(DkRegion *p, const char *path,
     p->vm_total_bytes = cursor;
     p->granularity = gran;
     p->capacity = cap;
+    p->virtual_capacity = cap;
     p->committed_slots = cap;
+    p->meta_committed_slots = cap;
     p->liveness_words = liv_w;
     p->summary_l1_words = l1_w;
     p->summary_l2_words = l2_w;
@@ -1184,7 +1545,8 @@ static inline bool dk_region_open_persistent(DkRegion *p, const char *path,
     p->retired = (uint64_t *)(base + meta_off + off_ret);
     p->generations = (uint16_t *)(base + meta_off + off_gen);
     p->col_count = col_count;
-    p->is_persistent = true;
+    p->is_persistent = !shared_mode;
+    p->is_shared_mem = shared_mode;
 #ifdef _WIN32
     p->persist_file = file;
     p->persist_mapping = mapping;
@@ -1196,8 +1558,12 @@ static inline bool dk_region_open_persistent(DkRegion *p, const char *path,
         col->elem_size = specs[c].elem_size;
         col->flags = specs[c].flags;
         col->bank_reserved_bytes = col->bank_committed_bytes = sizes[c];
+        col->color_offset = 0u;
         uint32_t banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
-        for (uint32_t b = 0; b < banks; b++) col->banks[b] = base + offsets[c][b];
+        for (uint32_t b = 0; b < banks; b++) {
+            col->bank_alloc_base[b] = base + offsets[c][b];
+            col->banks[b] = base + offsets[c][b];
+        }
     }
     if (created) {
         h->version = 1u;
@@ -1232,9 +1598,79 @@ fail:
     return false;
 }
 
+/* Exclusive access is required, including against file truncation. Sync/close
+ * flushes the mapping but does not make multi-field updates crash-atomic.
+ * Files are native-ABI and require matching page granularity and schema. */
+static inline bool dk_region_open_persistent(DkRegion *p, const char *path,
+                                             uint64_t schema_hash, uint32_t capacity,
+                                             const DkColSpec *specs, uint32_t col_count,
+                                             bool *created_out) {
+    return dk_region_open_mapped_internal(p, path, schema_hash, capacity, specs, col_count,
+                                          created_out, false);
+}
+
+static inline void dk_region_release_mpk_key(DkRegion *p) {
+    if (!p || p->mpk_key_plus1 == 0u || p->is_shared_cap) return;
+#if DK_HAVE_LINUX_MPK
+    uint32_t pkey = p->mpk_key_plus1 - 1u;
+    if (pkey < 16u) {
+        uint32_t pkru = dk_x86_rdpkru();
+        pkru &= ~(UINT32_C(3) << (2u * pkey));
+        dk_x86_wrpkru(pkru);
+        (void)syscall(SYS_pkey_free, (long)pkey);
+    }
+#endif
+    p->mpk_key_plus1 = 0u;
+}
+
+static inline void dk_region_restore_shared_cap_prot(DkRegion *view) {
+    if (!view || !view->is_shared_cap) return;
+    if (!view->is_stack_backed) {
+        for (uint32_t c = 0u; c < view->col_count; c++) {
+            uint64_t bit = UINT64_C(1) << c;
+            if ((view->cap_write_mask & bit) != 0ULL) continue;
+            const DkColMapping *col = &view->cols[c];
+            if (col->bank_committed_bytes == 0u) continue;
+            bool orig_frozen = (view->cap_orig_frozen_mask & bit) != 0ULL;
+            uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
+            for (uint32_t b = 0u; b < n_banks; b++) {
+                uint8_t *base = dk_col_vm_base(col, b);
+                if (!base) continue;
+                if (orig_frozen) (void)dk_vm_protect_ro(base, col->bank_committed_bytes);
+                else (void)dk_vm_protect_rw(base, col->bank_committed_bytes);
+            }
+        }
+    }
+}
+
 static inline bool dk_region_close_persistent(DkRegion *p) {
     if (!p || !p->is_persistent || !p->vm_base) return false;
     bool ok = dk_region_sync_persistent(p);
+    dk_region_release_mpk_key(p);
+#ifdef _WIN32
+    if (!UnmapViewOfFile(p->vm_base)) ok = false;
+    if (!CloseHandle(p->persist_mapping)) ok = false;
+    if (!CloseHandle(p->persist_file)) ok = false;
+#else
+    if (munmap(p->vm_base, p->vm_total_bytes) != 0) ok = false;
+    if (close(p->persist_fd) != 0) ok = false;
+#endif
+    memset(p, 0, sizeof(*p));
+    return ok;
+}
+
+/* M10: Portable file-backed shared-memory region (zero extra -lrt linker flags). */
+static inline bool dk_region_open_shared(DkRegion *p, const char *path_or_name, uint32_t cap,
+                                         const DkColSpec *specs, uint32_t col_count,
+                                         uint64_t schema_hash, bool *created_out) {
+    return dk_region_open_mapped_internal(p, path_or_name, schema_hash, cap, specs, col_count,
+                                          created_out, true);
+}
+
+static inline bool dk_region_close_shared(DkRegion *p) {
+    if (!p || !p->is_shared_mem || !p->vm_base) return false;
+    bool ok = dk_region_persist_commit(p);
+    dk_region_release_mpk_key(p);
 #ifdef _WIN32
     if (!UnmapViewOfFile(p->vm_base)) ok = false;
     if (!CloseHandle(p->persist_mapping)) ok = false;
@@ -1249,6 +1685,11 @@ static inline bool dk_region_close_persistent(DkRegion *p) {
 
 static inline void dk_region_free(DkRegion *p) {
     if (!p) return;
+    if (p->is_shared_cap) {
+        dk_region_restore_shared_cap_prot(p);
+        memset(p, 0, sizeof(*p));
+        return;
+    }
     if (p->intern_state && p->intern_free_fn) {
         p->intern_free_fn(p->intern_state);
         p->intern_state = NULL;
@@ -1261,13 +1702,113 @@ static inline void dk_region_free(DkRegion *p) {
         p->delta_on_destroy_fn = NULL;
     }
     if (p->vm_base) {
+        if (p->is_shared_mem) {
+            (void)dk_region_close_shared(p);
+            return;
+        }
         if (p->is_persistent) {
             (void)dk_region_close_persistent(p);
             return;
         }
+        dk_region_release_mpk_key(p);
         if (!p->is_stack_backed) dk_vm_release(p->vm_base, p->vm_total_bytes);
         memset(p, 0, sizeof(*p));
     }
+}
+
+/* M6: Temporal-phase lifecycle transitions (Active -> Frozen -> Reclaimed). */
+typedef enum DkRegionPhase {
+    DK_PHASE_ACTIVE    = 0u,
+    DK_PHASE_FROZEN    = 1u,
+    DK_PHASE_RECLAIMED = 2u
+} DkRegionPhase;
+
+static inline bool dk_region_phase_freeze(DkRegion *p) {
+    if (!p || !p->vm_base || p->phase_state == (uint32_t)DK_PHASE_RECLAIMED) return false;
+    if (p->phase_state == (uint32_t)DK_PHASE_FROZEN) return true;
+    if (!dk_region_freeze_all(p)) return false;
+    p->phase_state = (uint32_t)DK_PHASE_FROZEN;
+    return true;
+}
+
+static inline void dk_region_phase_reclaim(DkRegion *p) {
+    if (!p) return;
+    dk_region_free(p);
+    p->phase_state = (uint32_t)DK_PHASE_RECLAIMED;
+}
+
+/* M21: Cold-column demand advise (MADV_COLD on Linux; live data is always preserved). */
+static inline bool dk_region_advise_cold(DkRegion *p, uint32_t col_idx) {
+    if (!p || !p->vm_base || col_idx >= p->col_count) return false;
+    if (p->is_stack_backed) return true;
+    const DkColMapping *col = &p->cols[col_idx];
+    if (col->bank_committed_bytes == 0u) return true;
+#if defined(__linux__) && defined(MADV_COLD) && \
+    (defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE) || defined(__USE_MISC))
+    uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
+    for (uint32_t b = 0u; b < n_banks; b++) {
+        uint8_t *base = dk_col_vm_base(col, b);
+        if (!base) continue;
+        (void)madvise(base, col->bank_committed_bytes, MADV_COLD);
+    }
+#endif
+    return true;
+}
+
+/* U7: First-touch NUMA page placement over liveness words [word_lo, word_hi). */
+static inline void dk_region_touch_numa_range(DkRegion *p, uint32_t word_lo, uint32_t word_hi) {
+    if (!p || !p->vm_base || word_lo >= word_hi || p->committed_slots == 0u) return;
+    uint32_t max_words = p->committed_slots / 64u;
+    if (word_lo >= max_words) return;
+    if (word_hi > max_words) word_hi = max_words;
+    size_t page = dk_os_page_size();
+    if (page == 0u) page = 4096u;
+    uint32_t slot_lo = word_lo << 6;
+    uint32_t slot_hi = word_hi << 6;
+    if (slot_hi > p->committed_slots) slot_hi = p->committed_slots;
+    for (uint32_t c = 0u; c < p->col_count; c++) {
+        const DkColMapping *col = &p->cols[c];
+        if (col->bank_committed_bytes == 0u || col->elem_size == 0u) continue;
+        uint64_t bit = UINT64_C(1) << c;
+        bool writable = (p->frozen_col_mask & bit) == 0ULL &&
+                        (!p->is_shared_cap || (p->cap_write_mask & bit) != 0ULL);
+        if (p->is_shared_cap && (p->cap_read_mask & bit) == 0ULL && !writable) continue;
+        size_t byte_lo = dk_col_data_bytes(slot_lo, col->elem_size, col->flags);
+        size_t byte_hi = dk_col_data_bytes(slot_hi, col->elem_size, col->flags);
+        size_t max_data = col->bank_committed_bytes > col->color_offset
+            ? (col->bank_committed_bytes - col->color_offset)
+            : 0u;
+        if (byte_hi > max_data) byte_hi = max_data;
+        uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
+        for (uint32_t b = 0u; b < n_banks; b++) {
+            volatile uint8_t *ptr = (volatile uint8_t *)col->banks[b];
+            if (!ptr) continue;
+            for (size_t off = byte_lo; off < byte_hi; off += page) {
+                uint8_t v = ptr[off];
+                if (writable) ptr[off] = v;
+            }
+        }
+    }
+}
+
+/* U7: Best-effort transparent huge-page hint across committed column banks. */
+static inline bool dk_region_advise_hugepages(DkRegion *p) {
+    if (!p || !p->vm_base) return false;
+    p->is_huge_pages = true;
+    if (p->is_stack_backed) return true;
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && \
+    (defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE) || defined(__USE_MISC))
+    for (uint32_t c = 0u; c < p->col_count; c++) {
+        const DkColMapping *col = &p->cols[c];
+        if (col->bank_committed_bytes == 0u) continue;
+        uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
+        for (uint32_t b = 0u; b < n_banks; b++) {
+            uint8_t *base = dk_col_vm_base(col, b);
+            if (base) (void)madvise(base, col->bank_committed_bytes, MADV_HUGEPAGE);
+        }
+    }
+#endif
+    return true;
 }
 
 /* M11: O(1) zero-copy affine move of an OwnedRegion slab; leaves `src` empty/inert. */
@@ -1284,7 +1825,9 @@ static inline DkRegion dk_region_move(DkRegion *src) {
 static inline bool dk_region_page_flip_transfer(DkRegion *dst, DkRegion *src) {
     if (!dst || !src || dst == src || !src->vm_base ||
         src->is_stack_backed || dst->is_stack_backed ||
-        src->is_persistent || dst->is_persistent) {
+        src->is_persistent || dst->is_persistent ||
+        src->is_shared_mem || dst->is_shared_mem ||
+        src->is_shared_cap || dst->is_shared_cap) {
         return false;
     }
     if (dst->vm_base) {
@@ -1309,6 +1852,8 @@ static inline bool dk_region_page_flip_swap(DkRegion *a, DkRegion *b) {
     if (!a || !b || a == b || !a->vm_base || !b->vm_base ||
         a->is_stack_backed || b->is_stack_backed ||
         a->is_persistent || b->is_persistent ||
+        a->is_shared_mem || b->is_shared_mem ||
+        a->is_shared_cap || b->is_shared_cap ||
         a->col_count != b->col_count) {
         return false;
     }
@@ -1495,6 +2040,81 @@ static inline bool dk_region_destroy(DkRegion *p, DkId id) {
     return true;
 }
 
+static inline uint32_t dk_bitcol_words(uint32_t cap) {
+    return cap / 64u + (cap % 64u != 0u);
+}
+
+static inline bool dk_bitcol_get(const uint64_t *bits, uint32_t slot) {
+    return ((bits[slot >> 6] >> (slot & 63u)) & UINT64_C(1)) != 0u;
+}
+
+static inline void dk_bitcol_set(uint64_t *bits, uint32_t slot, bool value) {
+    uint64_t mask = UINT64_C(1) << (slot & 63u);
+    if (value) bits[slot >> 6] |= mask;
+    else bits[slot >> 6] &= ~mask;
+}
+
+static inline uint32_t dk_bitcol_popcount(const uint64_t *bits, uint32_t words) {
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < words; i++) {
+        uint64_t x = bits[i];
+        x -= (x >> 1) & UINT64_C(0x5555555555555555);
+        x = (x & UINT64_C(0x3333333333333333)) +
+            ((x >> 2) & UINT64_C(0x3333333333333333));
+        x = (x + (x >> 4)) & UINT64_C(0x0f0f0f0f0f0f0f0f);
+        count += (uint32_t)((x * UINT64_C(0x0101010101010101)) >> 56);
+    }
+    return count;
+}
+
+static inline void dk_bitcol_and_words(uint64_t *dst, const uint64_t *a,
+                                       const uint64_t *b, uint32_t words) {
+    for (uint32_t i = 0u; i < words; i++) dst[i] = a[i] & b[i];
+}
+
+static inline void dk_bitcol_andnot_words(uint64_t *dst, const uint64_t *a,
+                                          const uint64_t *b, uint32_t words) {
+    for (uint32_t i = 0u; i < words; i++) dst[i] = a[i] & ~b[i];
+}
+
+/* M9: Portable arbitrary-width [PackedBits(1..64)] bit-field helpers for compaction. */
+static inline uint64_t dk_region_packed_get_u64(const uint64_t *words, uint32_t slot, uint32_t width) {
+    if (!words || width == 0u || width > 64u) return 0ULL;
+    if (width == 64u) return words[slot];
+    uint64_t bit_pos  = (uint64_t)slot * (uint64_t)width;
+    size_t   word_idx = (size_t)(bit_pos >> 6);
+    uint32_t bit_off  = (uint32_t)(bit_pos & 63ULL);
+    uint64_t mask     = (UINT64_C(1) << width) - UINT64_C(1);
+    uint64_t lo       = words[word_idx] >> bit_off;
+    if (bit_off + width <= 64u) return lo & mask;
+    uint32_t lo_bits  = 64u - bit_off;
+    uint64_t hi       = words[word_idx + 1u] << lo_bits;
+    return (lo | hi) & mask;
+}
+
+static inline void dk_region_packed_set_u64(uint64_t *words, uint32_t slot, uint32_t width, uint64_t val) {
+    if (!words || width == 0u || width > 64u) return;
+    if (width == 64u) {
+        words[slot] = val;
+        return;
+    }
+    uint64_t bit_pos  = (uint64_t)slot * (uint64_t)width;
+    size_t   word_idx = (size_t)(bit_pos >> 6);
+    uint32_t bit_off  = (uint32_t)(bit_pos & 63ULL);
+    uint64_t mask     = (UINT64_C(1) << width) - UINT64_C(1);
+    uint64_t v        = val & mask;
+    if (bit_off + width <= 64u) {
+        words[word_idx] = (words[word_idx] & ~(mask << bit_off)) | (v << bit_off);
+        return;
+    }
+    uint32_t lo_bits  = 64u - bit_off;
+    uint32_t hi_bits  = width - lo_bits;
+    uint64_t lo_mask  = ((UINT64_C(1) << lo_bits) - UINT64_C(1)) << bit_off;
+    uint64_t hi_mask  = (UINT64_C(1) << hi_bits) - UINT64_C(1);
+    words[word_idx]      = (words[word_idx] & ~lo_mask) | (v << bit_off);
+    words[word_idx + 1u] = (words[word_idx + 1u] & ~hi_mask) | (v >> lo_bits);
+}
+
 typedef struct DkFkColRef {
     DkRegion *plane;
     uint32_t col_idx;
@@ -1508,11 +2128,17 @@ static inline bool dk_region_compact(DkRegion *p, const DkFkColRef *fk_cols,
     if (!p || !p->vm_base || p->is_monotonic || p->is_frame || p->is_append_delta || !p->liveness ||
         p->frozen_col_mask || !scratch_remap || scratch_cap < p->capacity ||
         (fk_count && !fk_cols)) return false;
+    for (uint32_t c = 0u; c < p->col_count; c++) {
+        if (p->cols[c].flags & DK_COL_COMPRESSED) return false;
+    }
     for (uint32_t k = 0u; k < fk_count; k++) {
         DkRegion *owner = fk_cols[k].plane;
         uint32_t c = fk_cols[k].col_idx;
         if (!owner || !owner->vm_base || c >= owner->col_count ||
             (owner->frozen_col_mask & (UINT64_C(1) << c)) ||
+            (owner->cols[c].flags &
+             ((uint32_t)DK_COL_BITPACKED | (uint32_t)DK_COL_PACKED_BITS |
+              (uint32_t)DK_COL_COMPRESSED)) != 0u ||
             owner->cols[c].elem_size != sizeof(DkId)) return false;
         for (uint32_t j = 0u; j < k; j++) {
             if (fk_cols[j].plane == owner && fk_cols[j].col_idx == c) return false;
@@ -1575,9 +2201,49 @@ static inline bool dk_region_compact(DkRegion *p, const DkFkColRef *fk_cols,
         for (uint32_t c = 0u; c < p->col_count; c++) {
             DkColMapping *col = &p->cols[c];
             uint32_t banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
+            if ((col->flags & (uint32_t)DK_COL_BITPACKED) != 0u) {
+                for (uint32_t b = 0u; b < banks; b++) {
+                    uint64_t *bits = (uint64_t *)(void *)col->banks[b];
+                    bool bit_val = dk_bitcol_get(bits, old);
+                    dk_bitcol_set(bits, dest, bit_val);
+                }
+            } else if ((col->flags & (uint32_t)DK_COL_PACKED_BITS) != 0u) {
+                uint32_t w = DK_COL_PACKED_WIDTH(col->flags);
+                if (w == 0u || w > 64u) w = 64u;
+                for (uint32_t b = 0u; b < banks; b++) {
+                    uint64_t *words = (uint64_t *)(void *)col->banks[b];
+                    uint64_t pv = dk_region_packed_get_u64(words, old, w);
+                    dk_region_packed_set_u64(words, dest, w, pv);
+                }
+            } else {
+                for (uint32_t b = 0u; b < banks; b++) {
+                    memmove(col->banks[b] + (size_t)dest * col->elem_size,
+                            col->banks[b] + (size_t)old * col->elem_size, col->elem_size);
+                }
+            }
+        }
+    }
+    uint32_t clear_limit = p->high_water_word * 64u;
+    if (clear_limit > p->committed_slots) clear_limit = p->committed_slots;
+    for (uint32_t c = 0u; c < p->col_count; c++) {
+        DkColMapping *col = &p->cols[c];
+        if (col->bank_committed_bytes == 0u) continue;
+        uint32_t banks = (col->flags & DK_COL_TMR) ? 3u : 1u;
+        if ((col->flags & (uint32_t)DK_COL_BITPACKED) != 0u) {
             for (uint32_t b = 0u; b < banks; b++) {
-                memmove(col->banks[b] + (size_t)dest * col->elem_size,
-                        col->banks[b] + (size_t)old * col->elem_size, col->elem_size);
+                uint64_t *bits = (uint64_t *)(void *)col->banks[b];
+                for (uint32_t s = count; s < clear_limit; s++) {
+                    dk_bitcol_set(bits, s, false);
+                }
+            }
+        } else if ((col->flags & (uint32_t)DK_COL_PACKED_BITS) != 0u) {
+            uint32_t w = DK_COL_PACKED_WIDTH(col->flags);
+            if (w == 0u || w > 64u) w = 64u;
+            for (uint32_t b = 0u; b < banks; b++) {
+                uint64_t *words = (uint64_t *)(void *)col->banks[b];
+                for (uint32_t s = count; s < clear_limit; s++) {
+                    dk_region_packed_set_u64(words, s, w, 0ULL);
+                }
             }
         }
     }
@@ -1804,43 +2470,6 @@ static inline void dk_slice_builder_reset(DkSliceBuilder *sb) {
     sb->len = 0u;
 }
 
-static inline uint32_t dk_bitcol_words(uint32_t cap) {
-    return cap / 64u + (cap % 64u != 0u);
-}
-
-static inline bool dk_bitcol_get(const uint64_t *bits, uint32_t slot) {
-    return ((bits[slot >> 6] >> (slot & 63u)) & UINT64_C(1)) != 0u;
-}
-
-static inline void dk_bitcol_set(uint64_t *bits, uint32_t slot, bool value) {
-    uint64_t mask = UINT64_C(1) << (slot & 63u);
-    if (value) bits[slot >> 6] |= mask;
-    else bits[slot >> 6] &= ~mask;
-}
-
-static inline uint32_t dk_bitcol_popcount(const uint64_t *bits, uint32_t words) {
-    uint32_t count = 0u;
-    for (uint32_t i = 0u; i < words; i++) {
-        uint64_t x = bits[i];
-        x -= (x >> 1) & UINT64_C(0x5555555555555555);
-        x = (x & UINT64_C(0x3333333333333333)) +
-            ((x >> 2) & UINT64_C(0x3333333333333333));
-        x = (x + (x >> 4)) & UINT64_C(0x0f0f0f0f0f0f0f0f);
-        count += (uint32_t)((x * UINT64_C(0x0101010101010101)) >> 56);
-    }
-    return count;
-}
-
-static inline void dk_bitcol_and_words(uint64_t *dst, const uint64_t *a,
-                                       const uint64_t *b, uint32_t words) {
-    for (uint32_t i = 0u; i < words; i++) dst[i] = a[i] & b[i];
-}
-
-static inline void dk_bitcol_andnot_words(uint64_t *dst, const uint64_t *a,
-                                          const uint64_t *b, uint32_t words) {
-    for (uint32_t i = 0u; i < words; i++) dst[i] = a[i] & ~b[i];
-}
-
 /* -------------------------------------------------------------------------
  * [Tmr] Branchless 3-Cycle Majority Voting & Deterministic SEU Scrubbing
  * ------------------------------------------------------------------------- */
@@ -1914,9 +2543,10 @@ static inline bool dk_region_snapshot_begin(DkRegion *p, uint64_t write_col_mask
     for (uint32_t c = 0u; c < p->col_count; c++) {
         if (!(write_col_mask & (UINT64_C(1) << c))) continue;
         size_t banks = (p->cols[c].flags & DK_COL_TMR) ? 3u : 1u;
-        if (p->committed_slots && p->cols[c].elem_size >
-            (SIZE_MAX - bytes) / p->committed_slots / banks) return false;
-        bytes += (size_t)p->committed_slots * p->cols[c].elem_size * banks;
+        size_t col_bytes = dk_col_data_bytes(p->committed_slots, p->cols[c].elem_size,
+                                             p->cols[c].flags);
+        if (col_bytes > (SIZE_MAX - bytes) / banks) return false;
+        bytes += col_bytes * banks;
     }
     if (bytes == 0u) bytes = gran;
     if (bytes > SIZE_MAX - (gran - 1u)) return false;
@@ -1947,9 +2577,10 @@ static inline bool dk_region_snapshot_begin(DkRegion *p, uint64_t write_col_mask
     for (uint32_t c = 0u; c < p->col_count; c++) {
         if (!(write_col_mask & (UINT64_C(1) << c))) continue;
         uint32_t banks = (p->cols[c].flags & DK_COL_TMR) ? 3u : 1u;
+        size_t col_bytes = dk_col_data_bytes(p->committed_slots, p->cols[c].elem_size,
+                                             p->cols[c].flags);
         for (uint32_t b = 0u; b < banks; b++)
-            DK_SNAPSHOT_SAVE(p->cols[c].banks[b],
-                             (size_t)p->committed_slots * p->cols[c].elem_size);
+            DK_SNAPSHOT_SAVE(p->cols[c].banks[b], col_bytes);
     }
 #undef DK_SNAPSHOT_SAVE
     return true;
@@ -1985,9 +2616,10 @@ static inline bool dk_region_snapshot_restore(DkRegionSnapshot *snap) {
     for (uint32_t c = 0u; c < p->col_count; c++) {
         if (!(snap->write_mask & (UINT64_C(1) << c))) continue;
         uint32_t banks = (p->cols[c].flags & DK_COL_TMR) ? 3u : 1u;
+        size_t col_bytes = dk_col_data_bytes(snap->saved_committed_slots, p->cols[c].elem_size,
+                                             p->cols[c].flags);
         for (uint32_t b = 0u; b < banks; b++)
-            DK_SNAPSHOT_RESTORE(p->cols[c].banks[b],
-                                (size_t)snap->saved_committed_slots * p->cols[c].elem_size);
+            DK_SNAPSHOT_RESTORE(p->cols[c].banks[b], col_bytes);
     }
 #undef DK_SNAPSHOT_RESTORE
     p->live_count = snap->saved_live_count;
@@ -2261,6 +2893,10 @@ DK_STATIC_ALIGNAS(64) uint32_t dk_par_pending;
 DK_STATIC_ALIGNAS(64) DkParJob *dk_par_jobs;
 DK_STATIC_ALIGNAS(64) uint32_t dk_par_job_count;
 DK_STATIC_ALIGNAS(64) DK_PAR_ATOMIC_U32 dk_par_next_index = DK_PAR_ATOMIC_INIT(0);
+#if DK_HAVE_LINUX_MPK
+static bool dk_par_mpk_enabled;
+DK_STATIC_ALIGNAS(64) uint32_t dk_par_dispatch_pkru;
+#endif
 
 #ifdef _WIN32
 static inline void dk_par_gate_lock(void) { AcquireSRWLockExclusive(&dk_par_gate); }
@@ -2357,6 +2993,15 @@ static inline void dk_par_load_config(void) {
                 dk_par_worker_limit = (uint32_t)value;
             }
         }
+#if DK_HAVE_LINUX_MPK
+        {
+            long pk = syscall(SYS_pkey_alloc, 0UL, 0UL);
+            if (pk >= 0) {
+                (void)syscall(SYS_pkey_free, pk);
+                dk_par_mpk_enabled = true;
+            }
+        }
+#endif
     }
     dk_par_gate_unlock();
 }
@@ -2382,9 +3027,25 @@ static void *dk_par_pool_entry(void *raw) {
 #endif
         }
         seen = dk_par_atomic_load(&dk_par_generation);
+#if DK_HAVE_LINUX_MPK
+        uint32_t batch_pkru = dk_par_dispatch_pkru;
+        bool use_mpk = dk_par_mpk_enabled;
+#endif
         dk_par_gate_unlock();
         slot->observed_generation = seen;
+#if DK_HAVE_LINUX_MPK
+        uint32_t saved_worker_pkru = 0u;
+        if (use_mpk) {
+            saved_worker_pkru = dk_x86_rdpkru();
+            dk_x86_wrpkru(batch_pkru);
+        }
+#endif
         dk_par_run_available();
+#if DK_HAVE_LINUX_MPK
+        if (use_mpk) {
+            dk_x86_wrpkru(saved_worker_pkru);
+        }
+#endif
         dk_par_gate_lock();
         if (--dk_par_pending == 0u) dk_par_signal_done();
         dk_par_gate_unlock();
@@ -2455,6 +3116,11 @@ static inline void dk_par_dispatch(DkParJob *jobs, uint32_t count) {
     dk_par_job_count = count;
     dk_par_atomic_store(&dk_par_next_index, 0u);
     dk_par_pending = dk_par_thread_count;
+#if DK_HAVE_LINUX_MPK
+    if (dk_par_mpk_enabled) {
+        dk_par_dispatch_pkru = dk_x86_rdpkru();
+    }
+#endif
     (void)dk_par_atomic_fetch_add(&dk_par_generation, 1u);
     dk_par_signal_work();
     dk_par_gate_unlock();

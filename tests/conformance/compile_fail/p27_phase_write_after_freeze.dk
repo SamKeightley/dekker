@@ -1,0 +1,18 @@
+// EXPECT_ERROR: DK-E321
+namespace Test.P27PhaseWriteAfterFreeze;
+
+phase Compile {
+    Parse -> Resolve -> Emit;
+}
+
+region Ast[64] in Compile.Parse {
+    u64 Kind;
+}
+
+void Main() {
+    using var ast = Ast.Init();
+    var id = ast.Spawn();
+    ast[id].Kind = 1;
+    ast.Freeze();
+    ast[id].Kind = 2;
+}

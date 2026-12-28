@@ -1,0 +1,14 @@
+// EXPECT_ERROR: DK-E322
+namespace Test.P27FuseBitsOverflow;
+
+region Packets[64] {
+    [PackedBits(40), FuseBits(Header)]
+    u64 HighBits;
+    [PackedBits(32), FuseBits(Header)]
+    u64 LowBits;
+}
+
+void Main() {
+    using var packets = Packets.Init();
+    Print(packets.LiveCount);
+}

@@ -726,6 +726,10 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E318", "validate the handle with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`, before indexing `r[id].Col`"),
     ("DK-E319", "do not let `[Frame]` handles escape across `FlipFrame()`, store them in structs or non-frame columns, or combine `[Frame]` with `Destroy`/`[Monotonic]`"),
     ("DK-E320", "add the missing `case` arms or an explicit `default`"),
+    ("DK-E321", "respect declared `phase` ordering, do not write after `Freeze`/`AdvancePhase`, and do not access a region after `Reclaim`"),
+    ("DK-E322", "use valid `[PackedBits(1..64)]`, `[Compressed]` integer columns, `[FuseBits]` groups summing to <= 64 bits, and compatible layout attributes"),
+    ("DK-E323", "migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible clauses"),
+    ("DK-E324", "resolve conflicting silicon/storage/isolation attributes (`[HardenedGuard]` vs `Deterministic`, pointer-free `[Persistent]`/`[SharedMem]`/`[SharedCap]`, `[Capability(Fs)]`, or `[Tcm]` on `[Static]`)"),
     ("DK-E501", "split conflicting writes onto disjoint columns, or run the steps sequentially"),
     ("DK-E502", "pass distinct region variables when any parameter is mutable, or mark all aliased parameters `in`"),
     ("DK-E503", "ensure no handles or cursors to the region survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`"),
@@ -887,6 +891,18 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
             } else {
                 out.push("default: { }".to_string());
             }
+        }
+        "DK-E321" => {
+            out.push("complete all mutations before `Freeze()`/`AdvancePhase()`, ensure cross-phase foreign keys target an equal-or-later phase, and stop using the region after `Reclaim()`".to_string());
+        }
+        "DK-E322" => {
+            out.push("adjust `[PackedBits(W)]`, `[Compressed]`, `[AoSoA(16)]`, or `[FuseBits(Group)]` so bit widths are 1..64, group totals <= 64, and incompatible column attributes are not combined".to_string());
+        }
+        "DK-E323" => {
+            out.push("ensure both regions are `[Persistent]` and add matching `keep`/`rename`/`drop`/`add`/`transform` clauses covering every physical column".to_string());
+        }
+        "DK-E324" => {
+            out.push("remove the conflicting silicon/storage attribute, remove pointer/`str` columns from persistent/shared regions, or add `[Capability(Fs)]`".to_string());
         }
         "DK-E501" => {
             out.push("run the conflicting steps sequentially in a `pipeline`".to_string());

@@ -296,6 +296,8 @@ pub(crate) fn emit_derived_col_helpers(
                 chunk_range_regions: BTreeMap::new(),
                 active_snapshots: Vec::new(),
                 derived_col_env: Some((plane, is_stack)),
+                fn_stream_write_cols: None,
+                fn_inferred_effects: None,
                 scope_cleanups: Vec::new(),
                 loop_marks: Vec::new(),
                 cursors: BTreeMap::new(),
@@ -311,6 +313,8 @@ pub(crate) fn emit_derived_col_helpers(
                 wire_out_vars: BTreeMap::new(),
                 coalesce_temps: RefCell::new(BTreeMap::new()),
                 frozen_regions: BTreeSet::new(),
+                phase_frozen_vars: BTreeSet::new(),
+                local_mpk_scopes: BTreeMap::new(),
                 reassigned_vars: BTreeSet::new(),
                 verified_handles: BTreeMap::new(),
                 source_file: None,
@@ -869,7 +873,7 @@ pub(crate) fn emit_snapshot_stmt(
         return;
     };
 
-    let phys_count = plane.physical_col_count();
+    let phys_count = super::silicon_emit::physical_col_slot_count(plane);
     let all_phys_mask: u64 = if phys_count >= 64 {
         u64::MAX
     } else if phys_count == 0 {
@@ -877,12 +881,17 @@ pub(crate) fn emit_snapshot_stmt(
     } else {
         (1u64 << phys_count) - 1u64
     };
-    let write_mask = ctx
+    let raw_mask = ctx
         .dir
         .snapshot_write_masks
         .get(&stmt_id)
         .copied()
         .unwrap_or(all_phys_mask);
+    let write_mask = if (raw_mask & !all_phys_mask) != 0 {
+        all_phys_mask
+    } else {
+        raw_mask & all_phys_mask
+    };
 
     let snap_var = ctx.next_tmp("snap");
     let _ = writeln!(out, "{}{{", indent);
@@ -1241,7 +1250,7 @@ pub(crate) fn emit_chunk_range_ptr_expr(arg: ExprId, ctx: &FnGenCtx<'_>) -> Stri
         if let Some(ref sa_prefix) = cursor.stack_array_access {
             return format!("&({}col_{}[{}])", sa_prefix, col.name, cursor.slot_var);
         }
-        if cursor.hoisted_foreach {
+        if cursor.hoisted_foreach && cursor.hoisted_cols.contains(&col.name) {
             return format!("&(col_{}[{}])", col.name, cursor.slot_var);
         }
         let upper = cursor.plane.name.to_ascii_uppercase();

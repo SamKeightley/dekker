@@ -1,0 +1,19 @@
+// EXPECT_ERROR: DK-E321
+namespace Test.P27PhaseUseAfterReclaim;
+
+phase Compile {
+    Parse -> Resolve -> Emit;
+}
+
+region Ast[64] in Compile.Parse {
+    u64 Kind;
+}
+
+void Main() {
+    using var ast = Ast.Init();
+    var id = ast.Spawn();
+    ast[id].Kind = 7;
+    ast.Reclaim();
+    u64 val = ast[id].Kind;
+    Print(val);
+}

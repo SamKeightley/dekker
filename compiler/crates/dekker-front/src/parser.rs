@@ -4,10 +4,11 @@ use crate::ast::{
     format_expr_canonical, AssignOp, AstArena, Attr, AttrArg, BinaryOp, ClaimDecl, ClaimVerify,
     ColumnDecl, ColumnsDecl, ConstDecl, ContractClause, ContractKind, EffectClause, EffectKind,
     EnumDecl, EnumVariant, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl,
-    InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, Module, ParamDecl,
-    ParamMode, PatternKind, PipelineDecl, ProtocolDecl, ProtocolStateDecl, ProtocolTransition,
-    QueryStage, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm,
-    SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnaryOp, UnitDecl, VariantCaseDecl, WherePred,
+    InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, MigrateClause,
+    MigrateDecl, Module, ParamDecl, ParamMode, PatternKind, PhaseDecl, PipelineDecl, ProtocolDecl,
+    ProtocolStateDecl, ProtocolTransition, QueryStage, RegionDecl, RegionMember, Stmt, StmtId,
+    StructDecl, SwitchArm, SwitchExprArm, SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnaryOp,
+    UnitDecl, VariantCaseDecl, WherePred,
 };
 use crate::diag::{DiagnosticBag, Span};
 use crate::lexer::{lex, Token, TokenKind};
@@ -409,6 +410,20 @@ impl<'a> Parser<'a> {
                 }
                 self.check_section(FileSection::Claim, "`claim` block", item_span);
                 self.parse_claim();
+            }
+            TokenKind::Ident(ref s)
+                if s == "phase"
+                    && matches!(self.peek_at(1), TokenKind::Ident(_))
+                    && matches!(self.peek_at(2), TokenKind::LBrace) =>
+            {
+                self.check_section(FileSection::Domain, "`phase` declaration", span);
+                self.parse_phase(attrs, is_pub, span);
+            }
+            TokenKind::Ident(ref s)
+                if s == "migrate" && matches!(self.peek_at(1), TokenKind::KwRegion) =>
+            {
+                self.check_section(FileSection::Exec, "`migrate region` declaration", span);
+                self.parse_migrate(attrs, is_pub, span);
             }
             TokenKind::Ident(_)
             | TokenKind::KwGhost
@@ -1362,6 +1377,20 @@ impl<'a> Parser<'a> {
         }) {
             capacity_const = Some(const_name);
         }
+        let phase = if self.eat(&TokenKind::KwIn) {
+            let Some((phase_name, _)) = self.expect_ident("phase name after `in`") else {
+                return;
+            };
+            if !self.expect(&TokenKind::Dot, "`.` between phase and stage name") {
+                return;
+            }
+            let Some((stage_name, _)) = self.expect_ident("phase stage name") else {
+                return;
+            };
+            Some((phase_name, stage_name))
+        } else {
+            None
+        };
         if !self.expect(&TokenKind::LBrace, "`{` opening region body") {
             return;
         }
@@ -1414,8 +1443,185 @@ impl<'a> Parser<'a> {
             generic_params,
             capacity,
             capacity_const,
+            phase,
             members,
             cases,
+            span: decl_span,
+        });
+    }
+
+    fn parse_phase(&mut self, attrs: Vec<Attr>, is_pub: bool, decl_span: Span) {
+        self.advance(); // contextual `phase`
+        let Some((name, _)) = self.expect_ident("phase") else {
+            return;
+        };
+        if !self.expect(&TokenKind::LBrace, "`{` opening phase declaration") {
+            return;
+        }
+        let mut stages = Vec::new();
+        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+            if let Some((stage, _)) = self.expect_ident("phase stage") {
+                stages.push(stage);
+            } else {
+                self.sync_to_semi_or_brace();
+                break;
+            }
+            if self.eat(&TokenKind::ThinArrow) || self.eat(&TokenKind::Comma) {
+                continue;
+            }
+            let _ = self.eat(&TokenKind::Semi);
+            break;
+        }
+        self.expect(&TokenKind::RBrace, "`}` closing phase declaration");
+        self.module.phases.push(PhaseDecl {
+            attrs,
+            is_pub,
+            name,
+            stages,
+            span: decl_span,
+        });
+    }
+
+    fn parse_migrate(&mut self, attrs: Vec<Attr>, is_pub: bool, decl_span: Span) {
+        self.advance(); // contextual `migrate`
+        self.expect(&TokenKind::KwRegion, "`region` after `migrate`");
+        let Some((from_region, _)) = self.expect_ident("source region in `migrate region`") else {
+            return;
+        };
+        if !self.expect(&TokenKind::ThinArrow, "`->` in `migrate region Old -> New`") {
+            return;
+        }
+        let Some((to_region, _)) = self.expect_ident("target region in `migrate region`") else {
+            return;
+        };
+        let mut contracts = self.parse_contract_clauses();
+        if !self.expect(&TokenKind::LBrace, "`{` opening `migrate region` body") {
+            return;
+        }
+        let mut clauses = Vec::new();
+        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+            let c_span = self.peek_span();
+            match self.peek().clone() {
+                TokenKind::KwRequires | TokenKind::KwEnsures => {
+                    contracts.extend(self.parse_contract_clauses());
+                    let _ = self.eat(&TokenKind::Semi);
+                }
+                TokenKind::Ident(ref kw) if kw == "keep" => {
+                    self.advance();
+                    if let Some((col, _)) = self.expect_ident("column name after `keep`") {
+                        self.expect(&TokenKind::Semi, "`;` after `keep` clause");
+                        clauses.push(MigrateClause::Keep { col, span: c_span });
+                    } else {
+                        self.sync_to_semi_or_brace();
+                    }
+                }
+                TokenKind::Ident(ref kw) if kw == "drop" => {
+                    self.advance();
+                    if let Some((col, _)) = self.expect_ident("column name after `drop`") {
+                        self.expect(&TokenKind::Semi, "`;` after `drop` clause");
+                        clauses.push(MigrateClause::Drop { col, span: c_span });
+                    } else {
+                        self.sync_to_semi_or_brace();
+                    }
+                }
+                TokenKind::Ident(ref kw) if kw == "rename" => {
+                    self.advance();
+                    let Some((from, _)) = self.expect_ident("source column after `rename`") else {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    };
+                    if !self.expect(&TokenKind::ThinArrow, "`->` in `rename Old -> New`") {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    }
+                    let Some((to, _)) = self.expect_ident("target column after `->`") else {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    };
+                    self.expect(&TokenKind::Semi, "`;` after `rename` clause");
+                    clauses.push(MigrateClause::Rename {
+                        from,
+                        to,
+                        span: c_span,
+                    });
+                }
+                TokenKind::Ident(ref kw) if kw == "add" => {
+                    self.advance();
+                    let Some((col, _)) = self.expect_ident("new column name after `add`") else {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    };
+                    if !self.expect(&TokenKind::Eq, "`=` in `add Col = expr;`") {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    }
+                    if let Some(expr) = self.parse_expr(0) {
+                        self.expect(&TokenKind::Semi, "`;` after `add` clause");
+                        clauses.push(MigrateClause::Add {
+                            col,
+                            expr,
+                            span: c_span,
+                        });
+                    } else {
+                        self.sync_to_semi_or_brace();
+                    }
+                }
+                TokenKind::Ident(ref kw) if kw == "transform" => {
+                    self.advance();
+                    let Some((from, _)) = self.expect_ident("source column after `transform`")
+                    else {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    };
+                    if !self.expect(
+                        &TokenKind::ThinArrow,
+                        "`->` in `transform Old -> New = expr;`",
+                    ) {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    }
+                    let Some((to, _)) = self.expect_ident("target column after `->`") else {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    };
+                    if !self.expect(&TokenKind::Eq, "`=` in `transform Old -> New = expr;`") {
+                        self.sync_to_semi_or_brace();
+                        continue;
+                    }
+                    if let Some(expr) = self.parse_expr(0) {
+                        self.expect(&TokenKind::Semi, "`;` after `transform` clause");
+                        clauses.push(MigrateClause::Transform {
+                            from,
+                            to,
+                            expr,
+                            span: c_span,
+                        });
+                    } else {
+                        self.sync_to_semi_or_brace();
+                    }
+                }
+                other => {
+                    self.diags.error(
+                        "DK-E104",
+                        "parse",
+                        format!(
+                            "unexpected token `{:?}` in `migrate region` body (expected `keep`, `rename`, `drop`, `add`, `transform`, `requires`, or `ensures`)",
+                            other
+                        ),
+                        c_span,
+                    );
+                    self.sync_to_semi_or_brace();
+                }
+            }
+        }
+        self.expect(&TokenKind::RBrace, "`}` closing `migrate region` body");
+        self.module.migrations.push(MigrateDecl {
+            attrs,
+            is_pub,
+            from_region,
+            to_region,
+            clauses,
+            contracts,
             span: decl_span,
         });
     }

@@ -12,11 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 mod relational_emit;
+mod silicon_emit;
 mod wire_emit;
 
 use dekker_dir::comptime::{evaluate_expr, ConstValue};
 use dekker_dir::refinement::unwrap_alias_type_ref;
-use dekker_dir::{DirColumn, DirModule, DirPipeline, DirRegion, StackPromotionKind};
+use dekker_dir::{DirColumn, DirFn, DirModule, DirPipeline, DirRegion, StackPromotionKind};
 use dekker_front::ast::{
     AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
     LambdaParam, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl, SwitchExprArm,
@@ -69,6 +70,12 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
         .any(|r| r.is_interned || r.is_append_delta)
     {
         out.push_str("#include \"dekker_interned.h\"\n");
+    }
+    if silicon_emit::module_needs_compress_header(dir) {
+        out.push_str("#include \"dekker_compress.h\"\n");
+    }
+    if silicon_emit::module_needs_silicon_header(dir) {
+        out.push_str("#include \"dekker_silicon.h\"\n");
     }
     out.push_str("#include <float.h>\n");
     out.push_str("#include <inttypes.h>\n");
@@ -295,6 +302,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
         out.push_str(");\n");
     }
     out.push('\n');
+    silicon_emit::emit_migration_fns(module, dir, &fn_ret_types, options.library_mode, &mut out);
     let par_insert_at = out.len();
     let mut par_types = String::new();
     let mut par_protos = String::new();
@@ -353,6 +361,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
                 module,
                 dir,
                 f,
+                Some(dfn),
                 &BTreeMap::new(),
                 &f.name,
                 &fn_ret_types,
@@ -376,6 +385,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
                             module,
                             dir,
                             f,
+                            Some(dfn),
                             &type_subst,
                             &mangled,
                             &fn_ret_types,
@@ -435,6 +445,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
                 module,
                 dir,
                 mf,
+                Some(&dir.functions[main_idx]),
                 &BTreeMap::new(),
                 &mf.name,
                 &fn_ret_types,
@@ -508,6 +519,12 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     {
         out.push_str("#include \"dekker_interned.h\"\n");
     }
+    if silicon_emit::module_needs_compress_header(dir) {
+        out.push_str("#include \"dekker_compress.h\"\n");
+    }
+    if silicon_emit::module_needs_silicon_header(dir) {
+        out.push_str("#include \"dekker_silicon.h\"\n");
+    }
     out.push_str("#include <stdbool.h>\n");
     out.push_str("#include <stdint.h>\n\n");
     out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
@@ -544,31 +561,34 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
     emit_fn_typedefs(module, dir, &mut out);
 
     for plane in &dir.regions {
-        let upper = plane.name.to_ascii_uppercase();
         let _ = writeln!(out, "/* Region {}[{}] */", plane.name, plane.capacity);
-        out.push_str("enum {\n");
-        for col in plane.physical_columns() {
-            let phys_idx = col.physical_index.unwrap();
-            let _ = writeln!(
-                out,
-                "    DK_{}_COL_{} = {},",
-                upper,
-                col.name.to_ascii_uppercase(),
-                phys_idx
-            );
-        }
-        let _ = writeln!(
-            out,
-            "    DK_{}_NCOLS = {}",
-            upper,
-            plane.physical_col_count()
-        );
-        out.push_str("};\n");
+        silicon_emit::emit_region_col_enum(plane, &mut out);
         let _ = writeln!(
             out,
             "bool dk_init_{}(DkRegion *p, bool eager_commit);",
             plane.name
         );
+        if plane.is_persistent {
+            let _ = writeln!(
+                out,
+                "bool dk_open_persistent_{}(DkRegion *p, const char *path);",
+                plane.name
+            );
+        }
+        if plane.is_shared_mem || plane.is_shared_cap {
+            let _ = writeln!(
+                out,
+                "bool dk_open_shared_{}(DkRegion *p, const char *name);",
+                plane.name
+            );
+        }
+        if plane.is_shared_cap {
+            let _ = writeln!(
+                out,
+                "bool dk_{}_delegate_cap(const DkRegion *p, bool allow_write);",
+                plane.name
+            );
+        }
         if plane.is_variant {
             let _ = writeln!(
                 out,
@@ -583,6 +603,7 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
         }
         out.push('\n');
     }
+    silicon_emit::emit_migration_header_decls(module, dir, &mut out);
 
     for imp in &module.implements {
         for method in &imp.methods {
@@ -2852,7 +2873,13 @@ fn region_is_pub(module: &Module, region_name: &str) -> bool {
 }
 
 fn is_linear_region(reg: &DirRegion, module: &Module, library_mode: bool) -> bool {
-    if reg.is_strict_epoch || reg.is_snapshot || reg.is_append_delta {
+    if reg.is_strict_epoch
+        || reg.is_snapshot
+        || reg.is_append_delta
+        || reg.is_persistent
+        || reg.is_shared_mem
+        || reg.is_shared_cap
+    {
         return false;
     }
     reg.is_frame
@@ -2900,6 +2927,9 @@ fn effective_stack_promotion(
     dir: &DirModule,
     library_mode: bool,
 ) -> Option<StackPromotionKind> {
+    if silicon_emit::region_forbids_stack_promotion(plane, module) {
+        return None;
+    }
     match dir.stack_promoted_locals.get(&stmt_id).copied()? {
         StackPromotionKind::StackArrays
             if !is_linear_region(plane, module, library_mode)
@@ -2929,19 +2959,8 @@ fn emit_region_defs(
     let is_mono = linear && !is_frame;
     let phys_cols: Vec<&DirColumn> = plane.physical_columns().collect();
     let _ = writeln!(out, "/* Region {}[{}] */", plane.name, plane.capacity);
-    out.push_str("enum {\n");
-    for col in &phys_cols {
-        let phys_idx = col.physical_index.unwrap();
-        let _ = writeln!(
-            out,
-            "    DK_{}_COL_{} = {},",
-            upper,
-            col.name.to_ascii_uppercase(),
-            phys_idx
-        );
-    }
-    let _ = writeln!(out, "    DK_{}_NCOLS = {}", upper, phys_cols.len());
-    out.push_str("};\n\n");
+    silicon_emit::emit_region_col_enum(plane, out);
+    out.push('\n');
 
     let init_linkage = if library_mode {
         "bool"
@@ -2953,58 +2972,23 @@ fn emit_region_defs(
         "{} dk_init_{}(DkRegion *p, bool eager_commit) {{",
         init_linkage, plane.name
     );
-    if phys_cols.is_empty() {
-        out.push_str("    const DkColSpec specs[1] = { { 1u, DK_COL_NORMAL } };\n");
-    } else {
-        let _ = writeln!(out, "    const DkColSpec specs[DK_{}_NCOLS] = {{", upper);
-        for (i, col) in phys_cols.iter().enumerate() {
-            let flag = if col.is_tmr {
-                "DK_COL_TMR"
-            } else {
-                "DK_COL_NORMAL"
-            };
-            let comma = if i + 1 < phys_cols.len() { "," } else { "" };
-            let _ = writeln!(
-                out,
-                "        {{ sizeof({}), {} }}{}",
-                c_type_of(&col.ty, module),
-                flag,
-                comma
-            );
-        }
-        out.push_str("    };\n");
-    }
-    let init_call = if plane.is_resizable {
-        let max_cap = plane.resizable_max_capacity.unwrap_or(0);
-        format!(
-            "dk_region_init_resizable(p, {}u, {}u, specs, DK_{}_NCOLS, eager_commit, {}, {})",
-            plane.capacity,
-            max_cap,
-            upper,
-            if is_mono { "true" } else { "false" },
-            if is_frame { "true" } else { "false" },
-        )
-    } else if is_frame {
-        format!(
-            "dk_region_init_frame(p, {}u, specs, DK_{}_NCOLS, eager_commit)",
-            plane.capacity, upper
-        )
-    } else if linear {
-        format!(
-            "dk_region_init_monotonic(p, {}u, specs, DK_{}_NCOLS, eager_commit)",
-            plane.capacity, upper
-        )
-    } else {
-        format!(
-            "dk_region_init(p, {}u, specs, DK_{}_NCOLS, eager_commit)",
-            plane.capacity, upper
-        )
-    };
-    if plane.is_page_flip && !plane.is_snapshot && !plane.is_interned && !plane.is_append_delta {
+    silicon_emit::emit_col_specs_array(plane, module, out);
+    let init_call = silicon_emit::build_region_init_call(plane, linear, is_mono, is_frame);
+    let has_p27_post = silicon_emit::region_has_p27_post_init(plane);
+    if plane.is_page_flip
+        && !plane.is_snapshot
+        && !plane.is_interned
+        && !plane.is_append_delta
+        && !has_p27_post
+    {
         let _ = writeln!(out, "    bool dk_ok = {};", init_call);
         out.push_str("    if (dk_ok) { p->is_page_flip = true; }\n");
         out.push_str("    return dk_ok;\n");
-    } else if plane.is_page_flip || plane.is_snapshot || plane.is_interned || plane.is_append_delta
+    } else if plane.is_page_flip
+        || plane.is_snapshot
+        || plane.is_interned
+        || plane.is_append_delta
+        || has_p27_post
     {
         let _ = writeln!(out, "    bool dk_ok = {};", init_call);
         out.push_str("    if (!dk_ok) { return false; }\n");
@@ -3027,11 +3011,15 @@ fn emit_region_defs(
                 cap
             );
         }
+        if has_p27_post {
+            silicon_emit::emit_region_p27_post_init(plane, out);
+        }
         out.push_str("    return true;\n");
     } else {
         let _ = writeln!(out, "    return {};", init_call);
     }
     out.push_str("}\n\n");
+    silicon_emit::emit_persistent_and_shared_openers(plane, module, library_mode, out);
 
     if needs_stack_dk_region {
         let mut size_terms: Vec<String> = Vec::new();
@@ -3232,10 +3220,13 @@ fn emit_region_defs(
         }
     }
 
-    // Emit zero-overhead static inline per-column accessors for physical columns
-    for col in &phys_cols {
+    // Emit zero-overhead static inline per-column accessors for stored columns
+    for col in plane.columns.iter().filter(|c| c.derived_expr.is_none()) {
         if plane.is_append_delta {
             relational_emit::emit_append_delta_col_helpers(plane, col, module, out);
+            continue;
+        }
+        if silicon_emit::try_emit_p27_col_accessors(plane, col, module, out) {
             continue;
         }
         let col_upper = col.name.to_ascii_uppercase();
@@ -3246,6 +3237,7 @@ fn emit_region_defs(
                 "DK_MAYBE_UNUSED static inline {} dk_{}_get_{}(const DkRegion * restrict p, uint32_t slot) {{",
                 cty, plane.name, col.name
             );
+            silicon_emit::emit_mte_slot_verify(plane, out);
             if col.ty.name == "f32" {
                 let _ = writeln!(
                     out,
@@ -3302,6 +3294,7 @@ fn emit_region_defs(
                 "DK_MAYBE_UNUSED static inline void dk_{}_set_{}(DkRegion * restrict p, uint32_t slot, {} val) {{",
                 plane.name, col.name, cty
             );
+            silicon_emit::emit_mte_slot_verify(plane, out);
             if col.ty.name == "f32" {
                 let _ = writeln!(
                     out,
@@ -3350,6 +3343,7 @@ fn emit_region_defs(
                 "DK_MAYBE_UNUSED static inline {} dk_{}_get_{}(const DkRegion * restrict p, uint32_t slot) {{",
                 cty, plane.name, col.name
             );
+            silicon_emit::emit_mte_slot_verify(plane, out);
             let const_ptr = span_const_ptr_decl(&cty);
             let _ = writeln!(
                 out,
@@ -3364,6 +3358,7 @@ fn emit_region_defs(
                 "DK_MAYBE_UNUSED static inline void dk_{}_set_{}(DkRegion * restrict p, uint32_t slot, {} val) {{",
                 plane.name, col.name, cty
             );
+            silicon_emit::emit_mte_slot_verify(plane, out);
             let _ = writeln!(
                 out,
                 "    (({} *)dk_region_col_ptr(p, DK_{}_COL_{}))[slot] = val;",
@@ -3397,6 +3392,7 @@ fn emit_region_defs(
         }
     }
 
+    silicon_emit::emit_custom_spawn_default_helpers(plane, module, out);
     if plane.is_variant {
         let spawn_linkage = if library_mode {
             "DkId"
@@ -3471,17 +3467,21 @@ struct CursorBinding<'a> {
     slot_var: String,
     hoisted_foreach: bool,
     hoisted_cols: BTreeSet<String>,
+    stream_write_cols: BTreeSet<String>,
     stack_array_access: Option<String>,
 }
 
 #[derive(Clone)]
 enum ScopeCleanup {
     FreeRegion(String),
+    CloseSharedRegion(String),
     FreeText(String),
     FreeArena(String),
     FreeChunkPool(String),
     FreeSliceBuilder(String),
     SnapshotCommit(String),
+    ExitMpkScope(String),
+    StreamFence,
     Defer(Vec<StmtId>),
 }
 
@@ -3516,6 +3516,10 @@ struct FnGenCtx<'a> {
     active_snapshots: Vec<(String, String)>,
     /// When emitting a `derived` virtual column expression (`M15`): `Some((plane, is_stack_arrays))`
     derived_col_env: Option<(&'a DirRegion, bool)>,
+    /// U1 write-only streaming columns (`StmtId -> {(Region, Col)}`) for the enclosing function
+    fn_stream_write_cols: Option<&'a BTreeMap<StmtId, BTreeSet<(String, String)>>>,
+    /// Inferred column effects for the enclosing function or `implement` method (used for local M7 `[Mpk]` scopes)
+    fn_inferred_effects: Option<&'a BTreeSet<dekker_dir::ColumnEffect>>,
     /// Unified LIFO lexical cleanup stack (`using var` frees + `snapshot` + `defer { ... }` blocks)
     scope_cleanups: Vec<ScopeCleanup>,
     /// Stack of cleanup marks for enclosing loops (`break`/`continue` cleanup)
@@ -3545,6 +3549,10 @@ struct FnGenCtx<'a> {
     coalesce_temps: RefCell<BTreeMap<u32, String>>,
     /// Regions with zero `ColumnAccess::Destroy` effect in this function or marked `[Monotonic]` (eligible for epoch elision)
     frozen_regions: BTreeSet<String>,
+    /// Region variables transitioned to read-only via `M6` `r.Freeze()` / `r.AdvancePhase()`
+    phase_frozen_vars: BTreeSet<String>,
+    /// Active local/`move`-param `[Mpk]` variable -> `DkMpkScope` C variable name (exited before moves)
+    local_mpk_scopes: BTreeMap<String, String>,
     /// Local/parameter variable names reassigned via `=` inside this function
     reassigned_vars: BTreeSet<String>,
     /// Validated handles `(region_var, handle_ident) -> slot_var` inside structurally frozen scopes
@@ -3670,6 +3678,13 @@ impl<'a> FnGenCtx<'a> {
                 ScopeCleanup::FreeRegion(name) => {
                     let _ = writeln!(out, "{}dk_region_free(&{});", indent, name);
                 }
+                ScopeCleanup::CloseSharedRegion(name) => {
+                    let _ = writeln!(
+                        out,
+                        "{0}if ({1}.vm_base) {{ (void)dk_region_close_shared(&{1}); }}",
+                        indent, name
+                    );
+                }
                 ScopeCleanup::FreeChunkPool(name) => {
                     let _ = writeln!(out, "{}dk_chunk_pool_free(&{});", indent, name);
                 }
@@ -3690,6 +3705,12 @@ impl<'a> FnGenCtx<'a> {
                             indent, snap_var, snap_var
                         );
                     }
+                }
+                ScopeCleanup::ExitMpkScope(mpk_var) => {
+                    let _ = writeln!(out, "{}dk_mpk_scope_exit(&{});", indent, mpk_var);
+                }
+                ScopeCleanup::StreamFence => {
+                    let _ = writeln!(out, "{}dk_stream_fence();", indent);
                 }
                 ScopeCleanup::Defer(stmts) => {
                     let _ = writeln!(out, "{}{{", indent);
@@ -3722,8 +3743,10 @@ impl<'a> FnGenCtx<'a> {
                 ScopeCleanup::FreeText(name) => {
                     self.text_vars.remove(&name);
                 }
-                ScopeCleanup::FreeRegion(name) => {
+                ScopeCleanup::FreeRegion(name) | ScopeCleanup::CloseSharedRegion(name) => {
                     self.region_vars.remove(&name);
+                    self.phase_frozen_vars.remove(&name);
+                    self.local_mpk_scopes.remove(&name);
                 }
                 ScopeCleanup::FreeChunkPool(name) => {
                     self.chunk_pool_vars.remove(&name);
@@ -3731,7 +3754,10 @@ impl<'a> FnGenCtx<'a> {
                 ScopeCleanup::FreeSliceBuilder(name) => {
                     self.slice_builder_vars.remove(&name);
                 }
-                ScopeCleanup::SnapshotCommit(_) | ScopeCleanup::Defer(_) => {}
+                ScopeCleanup::SnapshotCommit(_)
+                | ScopeCleanup::ExitMpkScope(_)
+                | ScopeCleanup::StreamFence
+                | ScopeCleanup::Defer(_) => {}
             }
         }
     }
@@ -4205,6 +4231,10 @@ fn emit_implement_method(
         chunk_range_regions,
         active_snapshots: Vec::new(),
         derived_col_env: None,
+        fn_stream_write_cols: None,
+        fn_inferred_effects: dir
+            .impl_method_effects
+            .get(&format!("{}.{}", target_ty, method.name)),
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
@@ -4220,6 +4250,8 @@ fn emit_implement_method(
         wire_out_vars: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: BTreeSet::new(),
+        phase_frozen_vars: BTreeSet::new(),
+        local_mpk_scopes: BTreeMap::new(),
         reassigned_vars,
         verified_handles: BTreeMap::new(),
         source_file: norm_src,
@@ -4240,8 +4272,23 @@ fn emit_implement_method(
     }
 
     if let FnBody::Block(stmts) = &method.body {
+        let impl_key = format!("{}.{}", target_ty, method.name);
+        silicon_emit::emit_mpk_impl_scopes(
+            target_ty,
+            method,
+            dir.impl_method_effects.get(&impl_key),
+            &mut ctx,
+            "    ",
+            out,
+        );
         for &stmt_id in stmts {
             emit_stmt(stmt_id, &mut ctx, "    ", out);
+        }
+        if method.ret_ty.name == "void"
+            && method.ret_ty.error_ty.is_none()
+            && ctx.has_owned_resources()
+        {
+            ctx.emit_cleanup("    ", out);
         }
     }
     insert_coalesce_temps(out, locals_pos, &ctx);
@@ -4410,6 +4457,8 @@ fn emit_pipeline_fn(
         chunk_range_regions,
         active_snapshots: Vec::new(),
         derived_col_env: None,
+        fn_stream_write_cols: None,
+        fn_inferred_effects: None,
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
@@ -4425,6 +4474,8 @@ fn emit_pipeline_fn(
         wire_out_vars: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: BTreeSet::new(),
+        phase_frozen_vars: BTreeSet::new(),
+        local_mpk_scopes: BTreeMap::new(),
         reassigned_vars: BTreeSet::new(),
         verified_handles: BTreeMap::new(),
         source_file: norm_src,
@@ -4444,7 +4495,10 @@ fn emit_pipeline_fn(
         }
     }
 
+    silicon_emit::emit_mpk_pipeline_scopes(pipe, p_ast, &mut ctx, "    ", out);
+    let overlay_plan = silicon_emit::emit_pipeline_overlay_prelude(pipe, p_ast, &ctx, out);
     for (wave_idx, wave) in pipe.waves.iter().enumerate() {
+        silicon_emit::emit_pipeline_overlay_pre_wave(&overlay_plan, wave_idx, out);
         let names: Vec<&str> = wave.iter().map(|&s| pipe.step_labels[s].as_str()).collect();
         let _ = writeln!(
             out,
@@ -4471,6 +4525,11 @@ fn emit_pipeline_fn(
                 );
             }
         }
+        silicon_emit::emit_pipeline_overlay_post_wave(&overlay_plan, wave_idx, out);
+    }
+    silicon_emit::emit_pipeline_overlay_epilogue(&overlay_plan, out);
+    if ctx.has_owned_resources() {
+        ctx.emit_cleanup("    ", out);
     }
     insert_coalesce_temps(out, locals_pos, &ctx);
     out.push_str("}\n\n");
@@ -4482,6 +4541,7 @@ fn emit_concrete_fn(
     module: &Module,
     dir: &DirModule,
     f: &FnDecl,
+    dfn: Option<&DirFn>,
     type_subst: &BTreeMap<String, String>,
     c_name: &str,
     fn_ret_types: &BTreeMap<String, &TypeRef>,
@@ -4644,6 +4704,8 @@ fn emit_concrete_fn(
         chunk_range_regions,
         active_snapshots: Vec::new(),
         derived_col_env: None,
+        fn_stream_write_cols: dfn.map(|d| &d.stream_write_cols),
+        fn_inferred_effects: dfn.map(|d| &d.inferred_effects),
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors: BTreeMap::new(),
@@ -4659,6 +4721,8 @@ fn emit_concrete_fn(
         wire_out_vars: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: frozen_regions.clone(),
+        phase_frozen_vars: BTreeSet::new(),
+        local_mpk_scopes: BTreeMap::new(),
         reassigned_vars,
         verified_handles: BTreeMap::new(),
         source_file: norm_src,
@@ -4679,6 +4743,7 @@ fn emit_concrete_fn(
     }
 
     if let FnBody::Block(stmts) = &f.body {
+        silicon_emit::emit_mpk_param_scopes(f, dfn, type_subst, &mut ctx, "    ", out);
         for &stmt_id in stmts {
             emit_stmt(stmt_id, &mut ctx, "    ", out);
         }
@@ -5296,6 +5361,8 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         chunk_range_regions: ctx.chunk_range_regions.clone(),
         active_snapshots: Vec::new(),
         derived_col_env: None,
+        fn_stream_write_cols: ctx.fn_stream_write_cols,
+        fn_inferred_effects: ctx.fn_inferred_effects,
         scope_cleanups: Vec::new(),
         loop_marks: Vec::new(),
         cursors,
@@ -5311,6 +5378,8 @@ fn fork_for_parallel_helper<'a>(ctx: &FnGenCtx<'a>) -> FnGenCtx<'a> {
         wire_out_vars: BTreeMap::new(),
         coalesce_temps: RefCell::new(BTreeMap::new()),
         frozen_regions: ctx.frozen_regions.clone(),
+        phase_frozen_vars: ctx.phase_frozen_vars.clone(),
+        local_mpk_scopes: BTreeMap::new(),
         reassigned_vars: ctx.reassigned_vars.clone(),
         verified_handles: ctx.verified_handles.clone(),
         source_file: ctx.source_file.clone(),
@@ -5558,7 +5627,8 @@ fn emit_parallel_foreach(
     var_name: &str,
     region_ptr_expr: &str,
     plane: &DirRegion,
-    used_cols: &BTreeSet<String>,
+    hoisted_cols: &BTreeSet<String>,
+    stream_write_cols: &BTreeSet<String>,
     region_is_const: bool,
     body: &[StmtId],
     ctx: &mut FnGenCtx<'_>,
@@ -5590,7 +5660,7 @@ fn emit_parallel_foreach(
         unpack: "DK_MAYBE_UNUSED uint32_t dk_idx = 0u;".to_string(),
     });
     for col in plane.physical_columns() {
-        if !used_cols.contains(&col.name) {
+        if !hoisted_cols.contains(&col.name) {
             continue;
         }
         if col.is_tmr {
@@ -5617,7 +5687,7 @@ fn emit_parallel_foreach(
             let cname = format!("col_{}", col.name);
             let cty = c_scalar_type(&col.ty.name, Some(ctx.module));
             let ty = if region_is_const {
-                format!("const {} * restrict", cty)
+                format!("{} restrict", span_const_ptr_decl(&cty).trim_end())
             } else {
                 format!("{} * restrict", cty)
             };
@@ -5640,8 +5710,9 @@ fn emit_parallel_foreach(
                 .unwrap_or(region_ptr_expr)
                 .to_string(),
             slot_var: "dk_idx".to_string(),
-            hoisted_foreach: true,
-            hoisted_cols: used_cols.clone(),
+            hoisted_foreach: !hoisted_cols.is_empty(),
+            hoisted_cols: hoisted_cols.clone(),
+            stream_write_cols: stream_write_cols.clone(),
             stack_array_access: None,
         },
     );
@@ -5689,7 +5760,11 @@ fn emit_parallel_foreach(
         emit_stmt(s, &mut helper_ctx, "        ", &mut helper_body);
     }
     insert_coalesce_temps(&mut helper_body, locals_pos, &helper_ctx);
-    helper_body.push_str("    }\n}\n\n");
+    helper_body.push_str("    }\n");
+    if !stream_write_cols.is_empty() {
+        helper_body.push_str("    dk_stream_fence();\n");
+    }
+    helper_body.push_str("}\n\n");
     merge_helper_ctx(ctx, &helper_ctx);
     ctx.par_helpers.push_str(&helper_body);
 
@@ -5951,15 +6026,19 @@ fn try_emit_region_reassign(
         return false;
     };
     let tname = arena.text.resolve(*sym);
-    let Some((_, dst_ptr)) = ctx.region_ptr_expr(tname) else {
+    let Some((dst_plane, dst_ptr)) = ctx.region_ptr_expr(tname) else {
         return false;
     };
     hoist_switch_exprs(value, assign_expected, ctx, indent, out);
+    silicon_emit::emit_mpk_exit_before_move_in_expr(value, true, ctx, indent, out);
     let rhs_c = emit_region_move_expr(value, ctx);
     let tmp = ctx.next_tmp("rmv");
     let _ = writeln!(out, "{}DkRegion {} = {};", indent, tmp, rhs_c);
+    silicon_emit::emit_mpk_exit_for_var(tname, ctx, indent, out);
     let _ = writeln!(out, "{}dk_region_free({});", indent, dst_ptr);
     let _ = writeln!(out, "{}*({}) = {};", indent, dst_ptr, tmp);
+    ctx.phase_frozen_vars.remove(tname);
+    silicon_emit::emit_mpk_local_scope(dst_plane, tname, ctx, indent, out);
     true
 }
 
@@ -6003,6 +6082,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
             ctx.const_env.remove(&vname);
             ctx.const_types.remove(&vname);
+            ctx.phase_frozen_vars.remove(&vname);
 
             // Case 1: Local Plane initialization `using var a = Accounts.Init();`
             if let Some(region_name) = match_region_init(init, arena, dir) {
@@ -6045,10 +6125,19 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         ctx.region_vars.insert(vname.clone(), (plane, false));
                         ctx.stack_array_vars.remove(&vname);
                         if is_using {
-                            ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
+                            ctx.scope_cleanups
+                                .push(ScopeCleanup::FreeRegion(vname.clone()));
                         }
+                        silicon_emit::emit_mpk_local_scope(plane, &vname, ctx, indent, out);
                     }
                 }
+                return;
+            }
+
+            // Case 1a: M10/M22 `R.OpenPersistent(path)` / `R.OpenShared(name)`
+            if silicon_emit::try_emit_p27_region_open_var_decl(
+                is_using, &vname, init, ctx, indent, out,
+            ) {
                 return;
             }
 
@@ -6105,14 +6194,17 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     let p_idx = dir.region_index[&region_name];
                     let plane = &dir.regions[p_idx];
                     hoist_switch_exprs(init, ty.as_ref(), ctx, indent, out);
+                    silicon_emit::emit_mpk_exit_before_move_in_expr(init, true, ctx, indent, out);
                     let init_c = emit_region_move_expr(init, ctx);
                     let _ = writeln!(out, "{}DkRegion {} = {};", indent, vname, init_c);
                     ctx.region_vars.insert(vname.clone(), (plane, false));
                     ctx.stack_array_vars.remove(&vname);
                     ctx.ref_vars.remove(&vname);
                     if is_using {
-                        ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
+                        ctx.scope_cleanups
+                            .push(ScopeCleanup::FreeRegion(vname.clone()));
                     }
+                    silicon_emit::emit_mpk_local_scope(plane, &vname, ctx, indent, out);
                     return;
                 }
             }
@@ -6120,6 +6212,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             // Case 2: Error propagation `var r = Call(...)?;`
             if let &Expr::Try(inner) = arena.expr(init) {
                 hoist_switch_exprs(inner, None, ctx, indent, out);
+                silicon_emit::emit_mpk_exit_before_move_in_expr(inner, false, ctx, indent, out);
                 let tmp = ctx.next_tmp("try");
                 let res_c_ty = infer_expr_c_type(inner, ctx);
                 let inner_c = emit_expr(inner, ctx);
@@ -6133,8 +6226,10 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     ctx.stack_array_vars.remove(&vname);
                     ctx.ref_vars.remove(&vname);
                     if is_using {
-                        ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
+                        ctx.scope_cleanups
+                            .push(ScopeCleanup::FreeRegion(vname.clone()));
                     }
+                    silicon_emit::emit_mpk_local_scope(plane, &vname, ctx, indent, out);
                     return;
                 }
                 let ok_ty = ty
@@ -6158,6 +6253,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 .or_else(|| ctx.dir.expr_types.get(&init))
                 .cloned();
             hoist_switch_exprs(init, expected_ty.as_ref(), ctx, indent, out);
+            silicon_emit::emit_mpk_exit_before_move_in_expr(init, false, ctx, indent, out);
             let cty = expected_ty
                 .as_ref()
                 .map(|t| c_type_of(t, ctx.module))
@@ -6235,17 +6331,28 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         indent,
                         out,
                     );
-                } else if cursor.hoisted_foreach {
+                } else if cursor.hoisted_foreach && cursor.hoisted_cols.contains(&col.name) {
                     if col.is_tmr {
                         let lhs_read = emit_hoisted_col_read(col, &cursor.slot_var);
                         let combined = apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty);
                         emit_hoisted_col_tmr_write(col, &cursor.slot_var, &combined, indent, out);
                     } else if matches!(op, AssignOp::Assign) {
-                        let _ = writeln!(
-                            out,
-                            "{}col_{}[{}] = {};",
-                            indent, col.name, cursor.slot_var, rhs_c
-                        );
+                        if cursor.stream_write_cols.contains(&col.name) {
+                            silicon_emit::emit_stream_store_stmt(
+                                col,
+                                &cursor.slot_var,
+                                &rhs_c,
+                                ctx.module,
+                                indent,
+                                out,
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "{}col_{}[{}] = {};",
+                                indent, col.name, cursor.slot_var, rhs_c
+                            );
+                        }
                     } else {
                         let lhs_read = format!("col_{}[{}]", col.name, cursor.slot_var);
                         let combined = apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty);
@@ -6418,6 +6525,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             // Handle statement-level postfix `?`: `RunSettlement(...)?;`
             if let &Expr::Try(inner) = arena.expr(e) {
                 hoist_switch_exprs(inner, None, ctx, indent, out);
+                silicon_emit::emit_mpk_exit_before_move_in_expr(inner, false, ctx, indent, out);
                 let tmp = ctx.next_tmp("try");
                 let res_c_ty = infer_expr_c_type(inner, ctx);
                 let inner_c = emit_expr(inner, ctx);
@@ -6432,8 +6540,12 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
             hoist_switch_exprs(e, None, ctx, indent, out);
+            silicon_emit::emit_mpk_exit_before_move_in_expr(e, false, ctx, indent, out);
             let expr_c = emit_expr(e, ctx);
             let _ = writeln!(out, "{}{};", indent, expr_c);
+            if let Some(frozen_var) = silicon_emit::match_phase_freeze_stmt(e, ctx) {
+                ctx.phase_frozen_vars.insert(frozen_var);
+            }
         }
         Stmt::If {
             cond,
@@ -6490,6 +6602,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                     slot_var: slot_var.clone(),
                                     hoisted_foreach: false,
                                     hoisted_cols: BTreeSet::new(),
+                                    stream_write_cols: BTreeSet::new(),
                                     stack_array_access: sa_access,
                                 };
                                 let _ = writeln!(
@@ -6511,6 +6624,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                     slot_var: slot_var.clone(),
                                     hoisted_foreach: false,
                                     hoisted_cols: BTreeSet::new(),
+                                    stream_write_cols: BTreeSet::new(),
                                     stack_array_access: sa_access,
                                 };
                                 let _ = writeln!(
@@ -6557,6 +6671,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                             slot_var: slot_var.clone(),
                             hoisted_foreach: false,
                             hoisted_cols: BTreeSet::new(),
+                            stream_write_cols: BTreeSet::new(),
                             stack_array_access: sa_access,
                         };
                         if negated {
@@ -6671,6 +6786,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         slot_var: slot_var.clone(),
                         hoisted_foreach: false,
                         hoisted_cols: BTreeSet::new(),
+                        stream_write_cols: BTreeSet::new(),
                         stack_array_access: sa_access,
                     };
                     let inner = format!("{}    ", indent);
@@ -6840,6 +6956,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                     slot_var: slot_var.clone(),
                                     hoisted_foreach: false,
                                     hoisted_cols: BTreeSet::new(),
+                                    stream_write_cols: BTreeSet::new(),
                                     stack_array_access: sa_access,
                                 };
                                 let _ = writeln!(
@@ -6883,6 +7000,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                             slot_var: slot_var.clone(),
                             hoisted_foreach: false,
                             hoisted_cols: BTreeSet::new(),
+                            stream_write_cols: BTreeSet::new(),
                             stack_array_access: sa_access,
                         };
                         let _ = writeln!(
@@ -6944,6 +7062,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         slot_var: slot_var.clone(),
                         hoisted_foreach: false,
                         hoisted_cols: BTreeSet::new(),
+                        stream_write_cols: BTreeSet::new(),
                         stack_array_access: sa_access,
                     };
                     let prev_vh = handle_key
@@ -7276,6 +7395,7 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     slot_var: idx_var.clone(),
                     hoisted_foreach: false,
                     hoisted_cols: BTreeSet::new(),
+                    stream_write_cols: BTreeSet::new(),
                     stack_array_access: Some(sa_prefix.clone()),
                 };
                 let prev = ctx.cursors.insert(var_name.clone(), binding);
@@ -7307,13 +7427,17 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             let mut used_cols = BTreeSet::new();
             collect_referenced_cols_stmts(&body, arena, &var_name, &mut used_cols);
             let hoist_cols = !plane.is_append_delta;
+            let mut hoisted_cols = BTreeSet::new();
             let _ = writeln!(out, "{}{{", indent);
             let blk_indent = format!("{}    ", indent);
             if hoist_cols {
                 for col in plane.physical_columns() {
-                    if !used_cols.contains(&col.name) {
+                    if !used_cols.contains(&col.name)
+                        || !silicon_emit::col_supports_raw_hoist(plane, col)
+                    {
                         continue;
                     }
+                    hoisted_cols.insert(col.name.clone());
                     let col_upper = col.name.to_ascii_uppercase();
                     if col.is_tmr {
                         let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
@@ -7339,10 +7463,17 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     } else {
                         let cty = c_type_of(&col.ty, ctx.module);
                         if region_is_const {
+                            let const_ptr = span_const_ptr_decl(&cty);
                             let _ = writeln!(
                                 out,
-                                "{}const {} * restrict col_{} = (const {} *)dk_region_col_ptr({}, DK_{}_COL_{});",
-                                blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
+                                "{}{} restrict col_{} = ({})dk_region_col_ptr({}, DK_{}_COL_{});",
+                                blk_indent,
+                                const_ptr.trim_end(),
+                                col.name,
+                                const_ptr.trim_end(),
+                                region_ptr_expr,
+                                upper,
+                                col_upper
                             );
                         } else {
                             let _ = writeln!(
@@ -7354,6 +7485,14 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     }
                 }
             }
+
+            let stream_write_cols = silicon_emit::collect_foreach_stream_cols(
+                stmt_id,
+                plane,
+                &hoisted_cols,
+                ctx.fn_stream_write_cols,
+                ctx.module,
+            );
 
             let linear_idx_var = if linear {
                 if ctx.cursors.values().any(|c| c.slot_var == "dk_idx") {
@@ -7368,12 +7507,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 plane,
                 region_ptr_expr: region_ptr_expr.clone(),
                 slot_var: linear_idx_var.clone(),
-                hoisted_foreach: hoist_cols,
-                hoisted_cols: if hoist_cols {
-                    used_cols.clone()
-                } else {
-                    BTreeSet::new()
-                },
+                hoisted_foreach: !hoisted_cols.is_empty(),
+                hoisted_cols: hoisted_cols.clone(),
+                stream_write_cols: stream_write_cols.clone(),
                 stack_array_access: None,
             };
             let prev = ctx.cursors.insert(var_name.clone(), binding);
@@ -7383,7 +7519,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     &var_name,
                     &region_ptr_expr,
                     plane,
-                    &used_cols,
+                    &hoisted_cols,
+                    &stream_write_cols,
                     region_is_const,
                     &body,
                     ctx,
@@ -7405,6 +7542,14 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     blk_indent
                 );
             }
+
+            let fence_mark = if !stream_write_cols.is_empty() {
+                let m = ctx.scope_mark();
+                ctx.scope_cleanups.push(ScopeCleanup::StreamFence);
+                Some(m)
+            } else {
+                None
+            };
 
             if linear {
                 let n_var = ctx.next_tmp("lin_n");
@@ -7462,6 +7607,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 let _ = writeln!(out, "{}}});", blk_indent);
                 ctx.in_macro_arg = prev_macro;
             }
+            if let Some(m) = fence_mark {
+                ctx.pop_scope(m, true, &blk_indent, out);
+            }
             let _ = writeln!(out, "{}}}", indent);
 
             if let Some(old) = prev {
@@ -7498,6 +7646,14 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             // Result return wrapping (`T ! E`)
             let ret_ty = resolve_c23_alias_type_ref(&ctx.ret_ty, ctx.module);
             hoist_switch_exprs(expr_id, Some(&ret_ty), ctx, indent, out);
+            let returns_region = ctx.dir.region_index.contains_key(&ret_ty.name);
+            silicon_emit::emit_mpk_exit_before_move_in_expr(
+                expr_id,
+                returns_region,
+                ctx,
+                indent,
+                out,
+            );
             if let Some(err_ty) = &ret_ty.error_ty {
                 let res_name = result_struct_name(&ret_ty.name, &err_ty.name);
                 let ret_val = emit_expr_as(expr_id, &ret_ty, ctx);
@@ -7809,6 +7965,9 @@ fn emit_switch_expr(
                 out,
             );
             hoist_switch_exprs(arm.value, result_ty, ctx, &inner, out);
+            if dest_cty == "DkRegion" {
+                silicon_emit::emit_mpk_exit_before_move_in_expr(arm.value, true, ctx, &inner, out);
+            }
             let val_c = if let Some(rty) = result_ty {
                 emit_expr_as(arm.value, rty, ctx)
             } else if dest_cty == "DkRegion" {
@@ -7862,6 +8021,15 @@ fn emit_switch_expr(
             _ => continue,
         }
         hoist_switch_exprs(arm.value, result_ty, ctx, &body_indent, out);
+        if dest_cty == "DkRegion" {
+            silicon_emit::emit_mpk_exit_before_move_in_expr(
+                arm.value,
+                true,
+                ctx,
+                &body_indent,
+                out,
+            );
+        }
         let val_c = if let Some(rty) = result_ty {
             emit_expr_as(arm.value, rty, ctx)
         } else if dest_cty == "DkRegion" {
@@ -9412,11 +9580,13 @@ fn emit_fused_query_return<'a>(
     let _ = writeln!(out, "{}{{", indent);
     let blk_indent = format!("{}    ", indent);
     let hoist_cols = sa_access.is_none() && !plane.is_append_delta;
+    let mut hoisted_cols = BTreeSet::new();
     if hoist_cols {
         for col in plane.physical_columns() {
-            if !used_cols.contains(&col.name) {
+            if !used_cols.contains(&col.name) || !silicon_emit::col_supports_raw_hoist(plane, col) {
                 continue;
             }
+            hoisted_cols.insert(col.name.clone());
             let col_upper = col.name.to_ascii_uppercase();
             if col.is_tmr {
                 let bank_ty = if matches!(col.ty.name.as_str(), "u64" | "i64") {
@@ -9433,10 +9603,17 @@ fn emit_fused_query_return<'a>(
                 }
             } else {
                 let cty = c_scalar_type(&col.ty.name, Some(ctx.module));
+                let const_ptr = span_const_ptr_decl(&cty);
                 let _ = writeln!(
                     out,
-                    "{}const {} * restrict col_{} = (const {} *)dk_region_col_ptr({}, DK_{}_COL_{});",
-                    blk_indent, cty, col.name, cty, region_ptr_expr, upper, col_upper
+                    "{}{} restrict col_{} = ({})dk_region_col_ptr({}, DK_{}_COL_{});",
+                    blk_indent,
+                    const_ptr.trim_end(),
+                    col.name,
+                    const_ptr.trim_end(),
+                    region_ptr_expr,
+                    upper,
+                    col_upper
                 );
             }
         }
@@ -9487,12 +9664,9 @@ fn emit_fused_query_return<'a>(
                     plane,
                     region_ptr_expr: region_ptr_expr.clone(),
                     slot_var: "dk_idx".to_string(),
-                    hoisted_foreach: hoist_cols,
-                    hoisted_cols: if hoist_cols {
-                        used_cols.clone()
-                    } else {
-                        BTreeSet::new()
-                    },
+                    hoisted_foreach: !hoisted_cols.is_empty(),
+                    hoisted_cols: hoisted_cols.clone(),
+                    stream_write_cols: BTreeSet::new(),
                     stack_array_access: sa_access.clone(),
                 },
             );
@@ -9517,12 +9691,9 @@ fn emit_fused_query_return<'a>(
                     plane,
                     region_ptr_expr: region_ptr_expr.clone(),
                     slot_var: "dk_idx".to_string(),
-                    hoisted_foreach: hoist_cols,
-                    hoisted_cols: if hoist_cols {
-                        used_cols.clone()
-                    } else {
-                        BTreeSet::new()
-                    },
+                    hoisted_foreach: !hoisted_cols.is_empty(),
+                    hoisted_cols: hoisted_cols.clone(),
+                    stream_write_cols: BTreeSet::new(),
                     stack_array_access: sa_access.clone(),
                 },
             );
@@ -10696,7 +10867,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 if let Some(ref sa_prefix) = cursor.stack_array_access {
                     return emit_stack_array_col_read(sa_prefix, col, &cursor.slot_var);
                 }
-                if cursor.hoisted_foreach {
+                if cursor.hoisted_foreach && cursor.hoisted_cols.contains(&col.name) {
                     return emit_hoisted_col_read(col, &cursor.slot_var);
                 }
                 return format!(
@@ -11212,7 +11383,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                     {
                                         let c_elem = c_type_of(&col.ty, ctx.module);
                                         let tag = span_tag_for_c_type(&c_elem);
-                                        if ctx.const_regions.contains(base_name) {
+                                        if ctx.const_regions.contains(base_name)
+                                            || ctx.phase_frozen_vars.contains(base_name)
+                                        {
                                             return format!(
                                                 "(DkROSpan_{}){{ {}col_{}, {}live_count }}",
                                                 tag, sa_prefix, col_name, sa_prefix
@@ -11284,6 +11457,11 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         ) {
                             return p26_c;
                         }
+                        if let Some(p27_c) = silicon_emit::try_emit_p27_region_call(
+                            base_name, plane, &ptr_expr, method, args, ctx,
+                        ) {
+                            return p27_c;
+                        }
                         let is_frame = plane.is_frame && !plane.is_strict_epoch;
                         if matches!(method, "Spawn" | "AcquireOwned") && args.is_empty() {
                             if is_frame {
@@ -11310,9 +11488,18 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             return format!("dk_region_try_spawn({})", ptr_expr);
                         }
                         if method == "SpawnDefault" && args.is_empty() {
+                            if silicon_emit::region_needs_custom_spawn_default(plane) {
+                                return format!("dk_{}_spawn_default({})", plane.name, ptr_expr);
+                            }
                             return format!("dk_region_spawn_default({})", ptr_expr);
                         }
                         if method == "TrySpawnDefault" && args.is_empty() {
+                            if silicon_emit::region_needs_custom_spawn_default(plane) {
+                                return format!(
+                                    "dk_{}_try_spawn_default({})",
+                                    plane.name, ptr_expr
+                                );
+                            }
                             return format!("dk_region_try_spawn_default({})", ptr_expr);
                         }
                         if method == "Spawn" && args.len() == 1 && plane.is_variant {
@@ -11413,7 +11600,10 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             if let Expr::Ident(col_sym) = arena.expr(args[0]) {
                                 let col_name = arena.text.resolve(*col_sym);
                                 if plane.columns.iter().any(|c| c.name == col_name) {
-                                    if ctx.const_regions.contains(base_name) || plane.is_interned {
+                                    if ctx.const_regions.contains(base_name)
+                                        || ctx.phase_frozen_vars.contains(base_name)
+                                        || plane.is_interned
+                                    {
                                         return format!(
                                             "dk_{}_col_rospan_{}({})",
                                             plane.name, col_name, ptr_expr
@@ -12409,7 +12599,9 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                 {
                                     let c_elem = c_type_of(&col.ty, ctx.module);
                                     let tag = span_tag_for_c_type(&c_elem);
-                                    return if ctx.const_regions.contains(bname) || plane.is_interned
+                                    return if ctx.const_regions.contains(bname)
+                                        || ctx.phase_frozen_vars.contains(bname)
+                                        || plane.is_interned
                                     {
                                         format!("DkROSpan_{}", tag)
                                     } else {
@@ -12470,10 +12662,17 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         | "Rollback"
                         | "FreezeBase"
                         | "DiscardDeltas"
+                        | "Freeze"
+                        | "Reclaim"
+                        | "AdvancePhase"
+                        | "AdviseCold"
                 ) {
                     return "void".to_string();
                 }
-                if method == "Destroy" {
+                if matches!(
+                    method,
+                    "Destroy" | "Sync" | "Commit" | "MigrateTo" | "DelegateCap"
+                ) {
                     return "bool".to_string();
                 }
             }
@@ -17039,5 +17238,766 @@ void Main() {
             "Wave 1 verifier fixes lowering mismatch:\n{c23}"
         );
         assert_compiles_and_runs_strict_c11(&c23, "p2_6_wave1_fixes");
+    }
+
+    #[test]
+    fn p2_7_m6_phase_freeze_and_reclaim_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.Phase;
+
+phase Frame {
+    Build -> Read -> Reclaim;
+}
+
+region Entities[64] in Frame.Build {
+    u32 Score;
+}
+
+u32 ReadFrozen(Entities r, Id<Entities> a, Id<Entities> b) {
+    r.Freeze();
+    u32 total = r[a].Score + r[b].Score;
+    return total;
+}
+
+void Main() {
+    using var r = Entities.Init();
+    var a = r.Spawn();
+    var b = r.Spawn();
+    r[a].Score = 17;
+    r[b].Score = 25;
+    Assert(ReadFrozen(r, a, b) == 42);
+    r.Reclaim();
+
+    using var r2 = Entities.Init();
+    var c = r2.Spawn();
+    r2[c].Score = 99;
+    r2.AdvancePhase();
+    Assert(r2[c].Score == 99);
+    r2.AdvancePhase();
+}
+"#;
+        let c23 = emit_src(src, "p2_7_m6_phase.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_region_phase_freeze(")
+                && c23.contains("dk_region_phase_reclaim(")
+                && c23.contains("DK_PHASE_ACTIVE"),
+            "M6 phase Freeze/AdvancePhase/Reclaim lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_m6_phase");
+    }
+
+    #[test]
+    fn p2_7_m9_m24_bitpacked_packedbits_aosoa16_fusebits_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.Layouts;
+
+enum Team : u8 {
+    Red,
+    Blue,
+    Green,
+    Yellow,
+}
+
+[BitPacked]
+region Units[128] {
+    bool Alive;
+    [PackedBits(12)] i16 DeltaHp;
+    [PackedBits(12)] u16 Mana;
+    [FuseBits(State)] bool Active;
+    [FuseBits(State)] Team Side;
+    [FuseBits(State), PackedBits(12)] i16 Bias;
+}
+
+[AoSoA(16)]
+region Tiles[128] {
+    f32 PosX;
+    f32 PosY;
+}
+
+void Main() {
+    using var units = Units.Init();
+    u16 i = 0;
+    while (i < 70) {
+        var id = units.SpawnDefault();
+        Assert(!units[id].Alive && !units[id].Active && units[id].Mana == 0);
+        units[id].Alive = (i % 2) == 0;
+        units[id].Mana = i * 5;
+        if ((i % 2) == 0) {
+            units[id].DeltaHp = -123;
+            units[id].Bias = -45;
+            units[id].Active = true;
+            units[id].Side = Team.Green;
+        } else {
+            units[id].DeltaHp = 321;
+            units[id].Bias = 78;
+            units[id].Active = false;
+            units[id].Side = Team.Yellow;
+        }
+        i += 1;
+    }
+
+    u32 aliveCount = 0;
+    u32 activeCount = 0;
+    foreach (var u in units) {
+        if (u.Alive) {
+            aliveCount += 1;
+            Assert(u.DeltaHp == -123 && u.Bias == -45 && u.Side == Team.Green);
+        } else {
+            Assert(u.DeltaHp == 321 && u.Bias == 78 && u.Side == Team.Yellow);
+        }
+        if (u.Active) {
+            activeCount += 1;
+        }
+    }
+    Assert(aliveCount == 35 && activeCount == 35);
+
+    using var tiles = Tiles.Init();
+    u32 t = 0;
+    while (t < 36) {
+        var tid = tiles.Spawn();
+        tiles[tid].PosX = 1.5f;
+        tiles[tid].PosY = 2.5f;
+        t += 1;
+    }
+    f32 sumX = 0.0f;
+    foreach (var e in tiles) {
+        sumX += e.PosX + e.PosY;
+    }
+    Assert(sumX > 143.5f && sumX < 144.5f);
+}
+"#;
+        let c23 = emit_src(src, "p2_7_m9_m24_layouts.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("#include \"dekker_compress.h\"")
+                && c23.contains("DK_COL_BITPACKED")
+                && c23.contains("DK_COL_PACKED_BITS_W(12u)")
+                && c23.contains("DK_COL_FUSED_BITS")
+                && c23.contains("DK_COL_AOSOA16")
+                && c23.contains("DK_UNITS_FUSED_STATE")
+                && c23.contains("dk_bitcol_get(")
+                && c23.contains("dk_bitcol_set(")
+                && c23.contains("dk_packed_bits_get_u64(")
+                && c23.contains("dk_packed_bits_set_u64(")
+                && c23.contains("dk_subword_get(")
+                && c23.contains("dk_subword_set(")
+                && c23.contains("DK_AOSOA16_TILE(slot)")
+                && c23.contains("DK_AOSOA16_LANE(slot)"),
+            "M9/M24 layout codegen mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_m9_m24_layouts");
+    }
+
+    #[test]
+    fn p2_7_m16_compressed_for_and_delta_roundtrip_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.Compressed;
+
+region Telemetry[128] {
+    [Compressed] u64 Reading;
+    [Compressed(Delta)] u64 Timestamp;
+    [Compressed(FoR)] i32 TempOffset;
+}
+
+void Main() {
+    using var tel = Telemetry.Init();
+    u64 i = 0;
+    while (i < 70) {
+        var id = tel.Spawn();
+        tel[id].Reading = 100000 + (i * 3);
+        tel[id].Timestamp = 5000000 + (i * 10);
+        if ((i % 2) == 0) {
+            tel[id].TempOffset = -25;
+        } else {
+            tel[id].TempOffset = 40;
+        }
+        i += 1;
+    }
+
+    u64 idx = 0;
+    foreach (var e in tel) {
+        Assert(e.Reading == 100000 + (idx * 3));
+        Assert(e.Timestamp == 5000000 + (idx * 10));
+        if ((idx % 2) == 0) {
+            Assert(e.TempOffset == -25);
+        } else {
+            Assert(e.TempOffset == 40);
+        }
+        idx += 1;
+    }
+    Assert(idx == 70);
+}
+"#;
+        let c23 = emit_src(src, "p2_7_m16_compressed.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("#include \"dekker_compress.h\"")
+                && c23.contains("DK_COL_COMPRESSED")
+                && c23.contains("sizeof(DkForBlock64)")
+                && c23.contains("dk_for64_decode(")
+                && c23.contains("dk_for64_encode(")
+                && c23.contains("dk_for64_encode_delta("),
+            "M16 [Compressed] lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_m16_compressed");
+    }
+
+    #[test]
+    fn p2_7_m10_f17_persistent_open_commit_and_migrate_runs_strict_c11() {
+        let persist_path = std::env::temp_dir().join(format!(
+            "dekker_c23_p2_7_persist_{}.dkr",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&persist_path);
+        let path_lit = persist_path.to_string_lossy().replace('\\', "/");
+
+        let src = format!(
+            r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.PersistMigrate;
+
+[Persistent]
+region AccountsV1[64] {{
+    u64 AccountId;
+    u32 Dollars;
+    u8 Legacy;
+}}
+
+[Persistent]
+region AccountsV2[64] {{
+    u64 AccountId;
+    u64 Cents;
+    u32 Tier;
+}}
+
+migrate region AccountsV1 -> AccountsV2 {{
+    keep AccountId;
+    transform Dollars -> Cents = Dollars.ProvenTo<u64>() * 100;
+    drop Legacy;
+    add Tier = 2;
+}}
+
+[Capability(Fs)]
+void SeedPersistent() {{
+    using var v1 = AccountsV1.OpenPersistent("{path_lit}");
+    var a = v1.Spawn();
+    v1[a].AccountId = 1001;
+    v1[a].Dollars = 25;
+    v1[a].Legacy = 1;
+    var b = v1.Spawn();
+    v1[b].AccountId = 1002;
+    v1[b].Dollars = 75;
+    v1[b].Legacy = 2;
+    Assert(v1.Commit());
+}}
+
+[Capability(Fs)]
+void Main() {{
+    SeedPersistent();
+    using var reopened = AccountsV1.OpenPersistent("{path_lit}");
+    Assert(reopened.LiveCount == 2);
+    using var v2 = AccountsV2.Init();
+    Assert(reopened.MigrateTo(v2));
+    Assert(v2.LiveCount == 2);
+    u64 totalCents = 0;
+    foreach (var row in v2) {{
+        Assert(row.Tier == 2);
+        totalCents += row.Cents;
+    }}
+    Assert(totalCents == 10000);
+}}
+"#
+        );
+        let c23 = emit_src(&src, "p2_7_m10_f17_persist.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_open_persistent_AccountsV1(")
+                && c23.contains("dk_region_open_persistent(")
+                && c23.contains("dk_region_persist_commit(")
+                && c23.contains("dk_migrate_AccountsV1_to_AccountsV2("),
+            "M10/F17 persistent & migration lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_m10_f17_persist");
+        let _ = std::fs::remove_file(&persist_path);
+    }
+
+    #[test]
+    fn p2_7_m20_m21_m23_m7_u1_hardened_cold_mpk_stream_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(NoDynamicGrowth = true)]
+namespace Issue11.Silicon;
+
+[HardenedGuard, HugePages, PinL2]
+region Guarded[64] {
+    u32 Hot;
+    [Cold] u64 AuditLog;
+}
+
+[Mpk]
+region Vault[64] {
+    u64 Secret;
+    u64 Audit;
+}
+
+region StreamBuf[4096] {
+    f32 InX;
+    f32 OutX;
+    u64 OutTag;
+}
+
+void WriteSecret(Vault v, ProvenId<Vault> id, u64 val) {
+    v[id].Secret = val;
+}
+
+void FillStream(StreamBuf b) {
+    foreach (var e in b) {
+        e.OutX = e.InX * 2.0f;
+        e.OutTag = 77;
+    }
+}
+
+void Main() {
+    using var g = Guarded.Init();
+    var gid = g.Spawn();
+    g[gid].Hot = 123;
+    g[gid].AuditLog = 999;
+    g.AdviseCold(AuditLog);
+    Assert(g[gid].Hot == 123 && g[gid].AuditLog == 999);
+
+    using var vault = Vault.Init();
+    var vid = vault.Spawn();
+    WriteSecret(vault, vid, 4242);
+    Assert(vault[vid].Secret == 4242);
+
+    using var sb = StreamBuf.Init();
+    u32 k = 0;
+    while (k < 16) {
+        var sid = sb.Spawn();
+        sb[sid].InX = 3.5f;
+        k += 1;
+    }
+    FillStream(sb);
+    foreach (var e in sb) {
+        Assert(e.OutX > 6.9f && e.OutX < 7.1f && e.OutTag == 77);
+    }
+}
+"#;
+        let c23 = emit_src(src, "p2_7_silicon.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("#include \"dekker_silicon.h\"")
+                && c23.contains("DK_REGION_HARDENED")
+                && c23.contains("dk_region_advise_hugepages(")
+                && c23.contains("dk_region_advise_cold(")
+                && c23.contains("DK_COL_COLD")
+                && c23.contains("DK_COL_PIN_L2")
+                && c23.contains("DK_COL_MPK")
+                && c23.contains("dk_mpk_protect_region(")
+                && c23.contains("dk_mpk_scope_enter(")
+                && c23.contains("dk_mpk_scope_exit(")
+                && c23.contains("dk_stream_store_f32(")
+                && c23.contains("dk_stream_store_u64(")
+                && c23.contains("dk_stream_fence();"),
+            "M20/M21/M23/M7/U1 silicon lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_silicon");
+    }
+
+    #[test]
+    fn p2_7_m8_pipeline_scratch_overlay_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.Overlay;
+
+region Work[1024] {
+    f32 Input;
+    [Scratch] f32 TmpA;
+    [Scratch] f32 TmpB;
+    f32 Output;
+}
+
+region Work2[1024] {
+    [Scratch] f32 LateScratch;
+    f32 Final;
+}
+
+void Stage1(Work w) {
+    foreach (var e in w) { e.TmpA = e.Input * 2.0f; }
+}
+
+void Stage2(Work w) {
+    foreach (var e in w) { e.TmpB = e.TmpA + 1.0f; }
+}
+
+void Stage3(Work w) {
+    foreach (var e in w) { e.Output = e.TmpB * 3.0f; }
+}
+
+void Stage4(Work w) {
+    foreach (var e in w) { e.Output += 1.0f; }
+}
+
+void Stage5(in Work w, Work2 w2) {
+    foreach (var e in w) { var x = e.Output; }
+    foreach (var e in w2) { e.LateScratch = 1.0f; }
+}
+
+void Stage6(Work2 w2) {
+    foreach (var e in w2) { e.Final = e.LateScratch + 2.0f; }
+}
+
+pipeline Pipe(Work w, Work2 w2) {
+    Stage1(w);
+    Stage2(w);
+    Stage3(w);
+    Stage4(w);
+    Stage5(w, w2);
+    Stage6(w2);
+}
+
+void Main() {
+    using var w = Work.Init();
+    using var w2 = Work2.Init();
+    var id1 = w.Spawn();
+    w[id1].Input = 3.0f;
+    var id2 = w2.Spawn();
+    Pipe(w, w2);
+    Assert(w[id1].Output > 21.9f && w[id1].Output < 22.1f);
+    Assert(w2[id2].Final > 2.9f && w2[id2].Final < 3.1f);
+}
+"#;
+        let c23 = emit_src(src, "p2_7_m8_overlay.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("#include \"dekker_silicon.h\"")
+                && c23.contains("DkOverlayBackup")
+                && c23.contains("dk_region_overlay_bind(")
+                && c23.contains("dk_region_overlay_unbind(")
+                && c23.contains("dk_vm_reserve(")
+                && c23.contains("dk_vm_release("),
+            "M8 pipeline scratch overlay lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_m8_overlay");
+    }
+
+    #[test]
+    fn p2_7_wave1_delegate_cap_and_open_shared_runs_strict_c11() {
+        let shm_path = std::env::temp_dir().join(format!(
+            "dekker_c23_p2_7_sharedcap_{}.dkr",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&shm_path);
+        let path_lit = shm_path.to_string_lossy().replace('\\', "/");
+
+        let src = format!(
+            r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.Wave1SharedCap;
+
+[SharedCap]
+region SharedBus[64] {{
+    u64 Seq;
+    u32 Kind;
+}}
+
+bool CheckRoCaps(in SharedBus roBus) {{
+    bool roFalse = roBus.DelegateCap(false);
+    bool roRead = roBus.DelegateCap(Read);
+    bool roDefault = roBus.DelegateCap();
+    return roFalse && roRead && roDefault;
+}}
+
+bool CheckRwCaps(SharedBus rwBus) {{
+    bool rwTrue = rwBus.DelegateCap(true);
+    bool rwWrite = rwBus.DelegateCap(Write);
+    return rwTrue && rwWrite;
+}}
+
+[Capability(Fs)]
+void Main() {{
+    using var bus = SharedBus.OpenShared("{path_lit}");
+    var id = bus.Spawn();
+    bus[id].Seq = 77;
+    bus[id].Kind = 3;
+    Assert(bus.Sync() && bus.Commit());
+    Assert(CheckRoCaps(bus) && CheckRwCaps(bus));
+}}
+"#
+        );
+        let c23 = emit_src(&src, "p2_7_wave1_sharedcap.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("#include \"dekker_silicon.h\"")
+                && c23.contains("dk_open_shared_SharedBus(")
+                && c23.contains("dk_region_open_shared(")
+                && c23.contains("dk_SharedBus_delegate_cap(")
+                && c23.contains("dk_shared_cap_export("),
+            "M22 DelegateCap / OpenShared lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_wave1_sharedcap");
+        let _ = std::fs::remove_file(&shm_path);
+    }
+
+    #[test]
+    fn p2_7_wave1_migrate_ref_requires_and_snapshot_fusebits_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.Wave1MigrateSnapshot;
+
+[Persistent]
+region LedgerV1[64] {
+    u64 AccountId;
+    u32 Dollars;
+    u8 Legacy;
+}
+
+[Persistent]
+region LedgerV2[64] {
+    u64 AccountId;
+    u64 Cents;
+    u32 Tier;
+}
+
+[Snapshot]
+region FuseSnap[64] {
+    u32 IdVal;
+    [FuseBits(State)] bool Active;
+    [FuseBits(State), PackedBits(12)] i16 Delta;
+}
+
+migrate region LedgerV1 -> LedgerV2 requires(Dollars > 0) {
+    keep AccountId;
+    transform Dollars -> Cents = Dollars.ProvenTo<u64>() * 100;
+    drop Legacy;
+    add Tier = 3;
+}
+
+void Main() {
+    using var v1 = LedgerV1.Init();
+    var a = v1.Spawn();
+    v1[a].AccountId = 10;
+    v1[a].Dollars = 15;
+    v1[a].Legacy = 1;
+    using var v2 = LedgerV2.Init();
+    Assert(v1.MigrateTo(ref v2));
+    Assert(v2.LiveCount == 1);
+    foreach (var row in v2) {
+        Assert(row.AccountId == 10 && row.Cents == 1500 && row.Tier == 3);
+    }
+
+    using var fs = FuseSnap.Init();
+    var fid = fs.SpawnDefault();
+    Assert(fs[fid].IdVal == 0 && !fs[fid].Active && fs[fid].Delta == 0);
+    fs[fid].IdVal = 7;
+    fs[fid].Active = true;
+    fs[fid].Delta = -42;
+
+    snapshot (fs) {
+        fs[fid].Active = false;
+        fs[fid].Delta = 99;
+        Assert(!fs[fid].Active && fs[fid].Delta == 99);
+        fs.Rollback();
+    }
+    bool restored = false;
+    with (var e = fs.Get(fid)) {
+        Assert(e.IdVal == 7 && e.Active && e.Delta == -42);
+        restored = true;
+    }
+    Assert(restored);
+}
+"#;
+        let c23 = emit_src(src, "p2_7_wave1_migrate_snap.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_migrate_LedgerV1_to_LedgerV2(&v1, &v2)")
+                && c23.contains("if (!src || !dst || !src->vm_base || !dst->vm_base)")
+                && c23.contains("\"migrate requires\"")
+                && c23.contains("dk_region_snapshot_begin(&fs, UINT64_C(0x")
+                && c23.contains("DK_FUSESNAP_FUSED_STATE"),
+            "Wave 1 MigrateTo(ref) / requires / snapshot+[FuseBits] mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_wave1_migrate_snap");
+    }
+
+    #[test]
+    fn p2_7_wave1_mte_cache_color_and_mpk_move_pipeline_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.Wave1MteMpk;
+
+[Mte, CacheColor(5)]
+region Tagged[64] {
+    u64 Val;
+}
+
+[Mpk, OwnedIsland]
+region Vault[64] {
+    u64 Secret;
+    u64 Audit;
+}
+
+Vault BuildVault() {
+    using var v = Vault.Init();
+    var id = v.Spawn();
+    v[id].Audit = 7;
+    return move v;
+}
+
+void WriteSecret(Vault v, ProvenId<Vault> id, u64 val) {
+    v[id].Secret = val;
+}
+
+void BumpSecret(Vault v) {
+    foreach (var e in v) {
+        e.Secret += 1;
+    }
+}
+
+pipeline MpkPipe(Vault v) {
+    BumpSecret(v);
+}
+
+void Main() {
+    using var t = Tagged.Init();
+    var tid = t.Spawn();
+    t[tid].Val = 55;
+    Assert(t[tid].Val == 55);
+    u64 sum = 0;
+    foreach (var e in t) {
+        sum += e.Val;
+    }
+    Assert(sum == 55);
+
+    using var vault = BuildVault();
+    Assert(vault.LiveCount == 1);
+    if (vault.TryGetAt(0, out var c0)) {
+        Assert(c0.Audit == 7);
+    } else {
+        Assert(false);
+    }
+    MpkPipe(vault);
+    if (vault.TryGetAt(0, out var c1)) {
+        Assert(c1.Audit == 7 && c1.Secret == 1);
+    } else {
+        Assert(false);
+    }
+    var v2 = Vault.Init();
+    var id2 = v2.Spawn();
+    WriteSecret(v2, id2, 42);
+    Assert(v2[id2].Secret == 42);
+    v2.Drop();
+}
+"#;
+        let c23 = emit_src(src, "p2_7_wave1_mte_mpk.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        let build_body = c23
+            .split("DkRegion dk_BuildVault(void) {")
+            .nth(1)
+            .expect("dk_BuildVault expected")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        let exit_pos = build_body
+            .find("dk_mpk_scope_exit(&dk_mpk_")
+            .expect("BuildVault must exit MPK scope before move");
+        let move_pos = build_body
+            .find("dk_region_move(&v)")
+            .expect("BuildVault must move v");
+        assert!(
+            exit_pos < move_pos,
+            "dk_mpk_scope_exit must precede dk_region_move(&v) in BuildVault:\n{build_body}"
+        );
+        let pipe_body = c23
+            .split("void dk_MpkPipe(DkRegion * restrict v) {")
+            .nth(1)
+            .expect("dk_MpkPipe body expected")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            c23.contains("DK_COL_COLOR_STRIDE(5u)")
+                && c23.contains("p->mte_tag_seed =")
+                && c23.contains(
+                    "dk_mte_verify_slot(p, slot, dk_mte_tag_slot(p->mte_tag_seed, slot))"
+                )
+                && c23.contains("dk_assert(dk_mpk_0.active, \"mpk scope enter\");")
+                && pipe_body.contains("dk_mpk_scope_enter(v, UINT64_C(0x1))")
+                && pipe_body.contains("dk_mpk_scope_exit(&"),
+            "Wave 1 [Mte] / [CacheColor] / [Mpk] lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_wave1_mte_mpk");
+    }
+
+    #[test]
+    fn p2_7_wave1_frozen_column_span_runs_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue11.Wave1FrozenSpan;
+
+phase Frame {
+    Build -> Read -> Reclaim;
+}
+
+[Monotonic]
+region Entities[64] in Frame.Build {
+    u32 Score;
+}
+
+void Main() {
+    using var r = Entities.Init();
+    var a = r.Spawn();
+    var b = r.Spawn();
+    r[a].Score = 11;
+    r[b].Score = 22;
+    r.Freeze();
+    var sp = r.ColumnSpan(Score);
+    ReadOnlySpan<u32> ro = r.ColumnSpan(Score);
+    Assert(sp.Len == 2 && sp[0] == 11 && sp[1] == 22);
+    Assert(ro.Len == 2 && ro[0] == 11 && ro[1] == 22);
+    r.Reclaim();
+}
+"#;
+        let c23 = emit_src(src, "p2_7_wave1_frozen_span.dk");
+        assert!(
+            !c23.contains("({") && !c23.contains("malloc("),
+            "must not emit GNU statement exprs or malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("DkROSpan_uint32_t sp = dk_Entities_col_rospan_Score(&r);")
+                && c23.contains("DkROSpan_uint32_t ro = dk_Entities_col_rospan_Score(&r);"),
+            "M6 frozen ColumnSpan lowering mismatch:\n{c23}"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "p2_7_wave1_frozen_span");
     }
 }

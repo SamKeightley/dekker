@@ -1075,6 +1075,7 @@ fn merge_modules(
         }
         merged.interfaces.extend(m.interfaces.iter().cloned());
         merged.protocols.extend(m.protocols.iter().cloned());
+        merged.phases.extend(m.phases.iter().cloned());
         for reg in &m.regions {
             let mut r_cloned = reg.clone();
             for member in &mut r_cloned.members {
@@ -1119,6 +1120,22 @@ fn merge_modules(
                 .map(|&sid| remap_stmt(sid, &m.arena, &mut merged.arena))
                 .collect();
             merged.pipelines.push(p_cloned);
+        }
+
+        for mig in &m.migrations {
+            let mut mig_cloned = mig.clone();
+            for clause in &mut mig_cloned.clauses {
+                match clause {
+                    dekker_front::ast::MigrateClause::Add { expr, .. }
+                    | dekker_front::ast::MigrateClause::Transform { expr, .. } => {
+                        *expr = remap_expr(*expr, &m.arena, &mut merged.arena);
+                    }
+                    dekker_front::ast::MigrateClause::Keep { .. }
+                    | dekker_front::ast::MigrateClause::Rename { .. }
+                    | dekker_front::ast::MigrateClause::Drop { .. } => {}
+                }
+            }
+            merged.migrations.push(mig_cloned);
         }
 
         if !is_dep {

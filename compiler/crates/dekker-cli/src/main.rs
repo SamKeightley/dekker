@@ -18,7 +18,10 @@ use dekker_dir::check::AGENT_BUILTINS;
 use dekker_dir::doc::{generate_docs, DocSourceModule};
 use dekker_dir::fmt::format_source;
 use dekker_dir::manifest::{load_package, resolve_manifest_path, DependencyProofRoot};
-use dekker_dir::{emit_context_skeleton, lower_to_dir, ColumnAccess, DirModule, AGENT_POLICY_KEYS};
+use dekker_dir::{
+    emit_context_skeleton, lower_to_dir, ColumnAccess, CompressMode, DirModule, GuardMode,
+    AGENT_POLICY_KEYS,
+};
 use dekker_front::ast::{Expr, FnBody, Module, Stmt, StmtId};
 use dekker_front::diag::{
     agent_diagnostic_help, json_escape, Diagnostic, DiagnosticBag, Severity, Span,
@@ -251,6 +254,10 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E318" => ("A handle is not statically proven live for direct region indexing.", "Direct indexing `r[id].Col` elides runtime epoch checks, so `id` must be a `ProvenId<R>` or validated in a destroy-free (`S-`-free) scope (or on a `[Monotonic]` region).", "region Items[8] { u64 Value; }\nu64 Read(in Items items, Id<Items> id) { return items[id].Value; }", "region Items[8] { u64 Value; }\nu64 Read(in Items items, Id<Items> id) { with (var e = items.Get(id)) { return e.Value; } return 0; }"),
         "DK-E319" => ("A `[Frame]` handle escapes its frame lifetime or `[Frame]` is misused.", "`[Frame]` slabs reset all slots in one instruction on `FlipFrame()`, so handles cannot outlive `FlipFrame()`, be stored in structs or non-frame columns, or combine with `Destroy`/`[Monotonic]`.", "[Frame]\nregion Scratch[64] { u64 Value; }\nu64 Bad(Scratch s) { var h = s.Spawn(); s.FlipFrame(); return s.Get(h)?.Value ?? 0; }", "[Frame]\nregion Scratch[64] { u64 Value; }\nu64 Compute(Scratch s) { var h = s.Spawn(); with (var e = s.Get(h)) { e.Value = 7; } u64 v = s.Get(h)?.Value ?? 0; s.FlipFrame(); return v; }"),
         "DK-E320" => ("A switch is not exhaustive.", "Every possible tag needs a branch so no case is silently missed.", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } } }", "enum Color { Red, Blue }\nvoid F(Color c) { switch (c) { case Color.Red: { return; } default: { return; } } }"),
+        "DK-E321" => ("A temporal phase ordering or lifecycle rule was violated.", "Regions bound to a `phase` stage cannot be mutated after `Freeze()`/`AdvancePhase()`, cannot be accessed after `Reclaim()`, and cross-phase references must obey declared phase order.", "phase Build { Parse -> Emit; }\nregion Ast[64] in Build.Parse { u64 Kind; }\nvoid Bad(Ast a) { a.Freeze(); foreach (var e in a) { e.Kind = 2; } }", "phase Build { Parse -> Emit; }\nregion Ast[64] in Build.Parse { u64 Kind; }\nu64 Good(Ast a) { foreach (var e in a) { e.Kind = 2; } a.Freeze(); return a.Sum(Kind); }"),
+        "DK-E322" => ("A column layout, bit-packing, compression, or bit-fusion attribute is invalid.", "`[PackedBits(W)]` requires an integer width in `1..=64` within the column's backing type, `[Compressed]` applies to integer columns, and `[FuseBits(Group)]` bit widths must sum to at most 64 bits.", "region Items[64] { [PackedBits(65)] u64 Code; }", "region Items[64] { [PackedBits(10)] u16 Code; }"),
+        "DK-E323" => ("A `migrate region` schema evolution declaration is incomplete or invalid.", "`migrate region Old -> New` requires `[Persistent]` source and target regions and must account for every source and target physical column exactly once with type-compatible clauses.", "[Persistent]\nregion Old[64] { u64 Balance; u32 Tier; }\n[Persistent]\nregion New[64] { u64 Balance; }\nmigrate region Old -> New { keep Balance; }", "[Persistent]\nregion Old[64] { u64 Balance; u32 Tier; }\n[Persistent]\nregion New[64] { u64 Balance; }\nmigrate region Old -> New { keep Balance; drop Tier; }"),
+        "DK-E324" => ("Silicon, storage, or isolation attributes conflict with module policy or column types.", "`[HardenedGuard]` conflicts with `Deterministic = true`, `[Persistent]`/`[SharedMem]`/`[SharedCap]` require pointer-free columns and permitted capabilities, and `[Tcm]` requires `[Static]`.", "[ModulePolicy(Deterministic = true)]\nnamespace Example;\n[HardenedGuard]\nregion Items[64] { u64 Value; }", "[ModulePolicy(Deterministic = true)]\nnamespace Example;\n[DeterministicAddr]\nregion Items[64] { u64 Value; }"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
         "DK-E502" => ("Aliased region arguments are passed to a call with a mutable parameter.", "Passing the same region variable more than once when any parameter is mutable violates column-disjoint non-aliasing guarantees (Law 2); pass distinct region variables or mark all aliased parameters `in`.", "region Items[64] { u64 Value; }\nvoid Transfer(Items src, Items dst) { }\nvoid Bad(Items items) { Transfer(items, items); }", "region Items[64] { u64 Value; }\nvoid ReadBoth(in Items a, in Items b) { }\nvoid Good(Items items) { ReadBoth(items, items); }"),
         "DK-E503" => ("A region compaction violates quiescence or foreign-key completeness.", "Quiescent compaction moves live slots and rewrites foreign-key columns, so no handles or cursors may survive `Compact()` and every dependent region holding `Id<R>` columns must be passed uniquely by `ref`.", "region Items[64] { u64 Value; }\nu64 Bad(Items items) { var h = items.Spawn(); items.Compact(); return items.Get(h)?.Value ?? 0; }", "region Items[64] { u64 Value; }\nu64 Good(Items items) { var h = items.Spawn(); with (var e = items.Get(h)) { e.Value = 7; } u64 v = items.Get(h)?.Value ?? 0; items.Compact(); return v; }"),
@@ -539,6 +546,22 @@ fn metadata_payload_bytes(capacity: u32) -> Option<u64> {
     offset.checked_add(u64::from(capacity).checked_mul(2)?)
 }
 
+fn guard_mode_str(mode: GuardMode) -> &'static str {
+    match mode {
+        GuardMode::Default => "default",
+        GuardMode::Hardened => "hardened",
+        GuardMode::Deterministic => "deterministic",
+    }
+}
+
+fn compress_mode_str(mode: CompressMode) -> &'static str {
+    match mode {
+        CompressMode::Auto => "auto",
+        CompressMode::FoR => "for",
+        CompressMode::Delta => "delta",
+    }
+}
+
 fn render_inspection(
     label: &str,
     module: &Module,
@@ -579,6 +602,66 @@ fn render_inspection(
             if let Some(period) = &region.scrub_period {
                 writeln!(out, "    scrub_period: {period}").unwrap();
             }
+            if let (Some(decl), Some(stage)) = (&region.phase_decl, &region.phase_stage) {
+                if let Some(order) = region.phase_order {
+                    writeln!(out, "    phase: {decl}.{stage} (order={order})").unwrap();
+                } else {
+                    writeln!(out, "    phase: {decl}.{stage}").unwrap();
+                }
+            }
+            let mut silicon_flags = Vec::new();
+            if region.is_persistent {
+                silicon_flags.push("persistent".to_string());
+            }
+            if region.is_shared_mem {
+                silicon_flags.push("shared_mem".to_string());
+            }
+            if region.is_shared_cap {
+                silicon_flags.push("shared_cap".to_string());
+            }
+            if region.is_mpk {
+                silicon_flags.push("mpk".to_string());
+            }
+            if region.is_mte {
+                silicon_flags.push("mte".to_string());
+            }
+            if region.is_cache_colored {
+                silicon_flags.push(format!(
+                    "cache_colored(stride={})",
+                    region.cache_color_stride
+                ));
+            }
+            if region.is_pin_l2 {
+                silicon_flags.push("pin_l2".to_string());
+            }
+            if region.is_tcm {
+                silicon_flags.push("tcm".to_string());
+            }
+            if region.is_huge_pages {
+                silicon_flags.push("huge_pages".to_string());
+            }
+            if let Some(tile_w) = region.aosoa_tile_width {
+                silicon_flags.push(format!("aosoa({tile_w})"));
+            }
+            writeln!(
+                out,
+                "    silicon: guard_mode={}, schema_hash=0x{:016x}, flags=[{}]",
+                guard_mode_str(region.guard_mode),
+                region.schema_hash_u64,
+                silicon_flags.join(",")
+            )
+            .unwrap();
+            for group in &region.fused_word_groups {
+                writeln!(
+                    out,
+                    "    fused_word_group: {} (phys_col={}, total_bits={}, members=[{}])",
+                    group.name,
+                    group.phys_col_idx,
+                    group.total_bits,
+                    group.members.join(",")
+                )
+                .unwrap();
+            }
             for col in &region.columns {
                 let size = known_element_size(&col.ty, module);
                 let banks = if col.is_tmr { 3u32 } else { 1u32 };
@@ -606,6 +689,43 @@ fn render_inspection(
                         .map(|n| n.to_string())
                         .unwrap_or_else(|| "unknown".to_string())
                 ).unwrap();
+                let mut col_attrs = Vec::new();
+                if col.is_cold {
+                    col_attrs.push("cold".to_string());
+                }
+                if col.is_bitpacked {
+                    col_attrs.push("bitpacked".to_string());
+                }
+                if let Some(bits) = col.packed_bits {
+                    col_attrs.push(format!("packed_bits={bits}"));
+                }
+                if let Some(mode) = col.compress_mode {
+                    col_attrs.push(format!("compressed={}", compress_mode_str(mode)));
+                }
+                if let Some(slot) = &col.fuse_group {
+                    col_attrs.push(format!(
+                        "fuse_group={}(phys={},offset={},width={})",
+                        slot.group, slot.word_phys_idx, slot.bit_offset, slot.bit_width
+                    ));
+                }
+                if let Some(tile) = col.aosoa_tile {
+                    col_attrs.push(format!("aosoa_tile={tile}"));
+                }
+                if col.is_scratch {
+                    col_attrs.push("scratch".to_string());
+                }
+                if col.is_pin_l2 {
+                    col_attrs.push("pin_l2".to_string());
+                }
+                if col.is_tcm {
+                    col_attrs.push("tcm".to_string());
+                }
+                if col.is_mpk_protected {
+                    col_attrs.push("mpk_protected".to_string());
+                }
+                if !col_attrs.is_empty() {
+                    writeln!(out, "      layout_attrs: [{}]", col_attrs.join(", ")).unwrap();
+                }
             }
             writeln!(out,
                 "    total_raw_column_payload: {}; allocated bank/metadata/guard total: unknown (runtime granularity=max(OS allocation/page granularity, 65536), hardened layout adds randomized gaps)",
@@ -620,6 +740,71 @@ fn render_inspection(
                         .map(|n| n.to_string())
                         .unwrap_or_else(|| "unknown (overflow)".to_string())
                 ).unwrap();
+            }
+        }
+        if !dir.phases.is_empty() {
+            writeln!(out, "\nTemporal phases:").unwrap();
+            for (phase_name, stages) in &dir.phases {
+                writeln!(out, "  {phase_name}: {}", stages.join(" -> ")).unwrap();
+            }
+        }
+        if !dir.migrations.is_empty() {
+            writeln!(out, "\nSchema migrations:").unwrap();
+            for mig in &dir.migrations {
+                writeln!(out, "  {} -> {}", mig.from_region, mig.to_region).unwrap();
+            }
+        }
+        let overlay_pipes: Vec<_> = dir
+            .pipelines
+            .iter()
+            .filter(|pipe| !pipe.overlay_groups.is_empty())
+            .collect();
+        if !overlay_pipes.is_empty() {
+            writeln!(out, "\nPipeline page overlays:").unwrap();
+            for pipe in overlay_pipes {
+                writeln!(out, "  {}:", pipe.name).unwrap();
+                for group in &pipe.overlay_groups {
+                    let members: Vec<String> = group
+                        .members
+                        .iter()
+                        .map(|(reg, col, first, last, bytes)| {
+                            format!("{reg}.{col}(waves {first}..={last}, {bytes} B)")
+                        })
+                        .collect();
+                    writeln!(
+                        out,
+                        "    group {}: shared_bytes={}, saved_bytes={}, members=[{}]",
+                        group.group_id,
+                        group.shared_bytes,
+                        group.saved_bytes,
+                        members.join(", ")
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let stream_fns: Vec<_> = dir
+            .functions
+            .iter()
+            .filter(|func| !func.stream_write_cols.is_empty())
+            .collect();
+        if !stream_fns.is_empty() {
+            writeln!(out, "\nStreaming write-only loops:").unwrap();
+            for func in stream_fns {
+                for (stmt_id, cols) in &func.stream_write_cols {
+                    let col_list: Vec<String> = cols
+                        .iter()
+                        .map(|(reg, col)| format!("{reg}.{col}"))
+                        .collect();
+                    writeln!(
+                        out,
+                        "  {}: stmt#{} -> [{}]",
+                        func.name,
+                        stmt_id.0,
+                        col_list.join(", ")
+                    )
+                    .unwrap();
+                }
             }
         }
     }
@@ -719,9 +904,41 @@ fn inspect_json(
                     sum.checked_add(bytes.checked_mul(banks)?)
                 })
             });
+            let phase_json = match (&region.phase_decl, &region.phase_stage) {
+                (Some(decl), Some(stage)) => format!(
+                    "{{\"decl\":\"{}\",\"stage\":\"{}\",\"order\":{}}}",
+                    json_escape(decl),
+                    json_escape(stage),
+                    region
+                        .phase_order
+                        .map(|o| o.to_string())
+                        .unwrap_or_else(|| "null".to_string())
+                ),
+                _ => "null".to_string(),
+            };
+            let fused_groups_json = region
+                .fused_word_groups
+                .iter()
+                .map(|g| {
+                    let members = g
+                        .members
+                        .iter()
+                        .map(|m| format!("\"{}\"", json_escape(m)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(
+                        "{{\"name\":\"{}\",\"phys_col_idx\":{},\"total_bits\":{},\"members\":[{}]}}",
+                        json_escape(&g.name),
+                        g.phys_col_idx,
+                        g.total_bits,
+                        members
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
             writeln!(
                 out,
-                "\n    {{\"name\":\"{}\",\"requested_capacity\":{},\"runtime_capacity\":{},\"runtime_capacity_error\":{},\"variant\":{},\"static\":{},\"tmr\":{},\"gpu\":{},\"scrambled\":{},\"scrub_period\":{},\"raw_column_payload_bytes\":{},\"allocated_bytes\":null,\"allocation_granularity\":\"max(OS allocation/page granularity, 65536)\",\"metadata_payload_before_granularity_rounding\":{},\"columns\":[",
+                "\n    {{\"name\":\"{}\",\"requested_capacity\":{},\"runtime_capacity\":{},\"runtime_capacity_error\":{},\"variant\":{},\"static\":{},\"tmr\":{},\"gpu\":{},\"scrambled\":{},\"scrub_period\":{},\"raw_column_payload_bytes\":{},\"allocated_bytes\":null,\"allocation_granularity\":\"max(OS allocation/page granularity, 65536)\",\"metadata_payload_before_granularity_rounding\":{},\"phase\":{},\"persistent\":{},\"shared_mem\":{},\"shared_cap\":{},\"schema_hash\":\"0x{:016x}\",\"guard_mode\":\"{}\",\"mpk\":{},\"mte\":{},\"cache_colored\":{},\"cache_color_stride\":{},\"pin_l2\":{},\"tcm\":{},\"huge_pages\":{},\"aosoa_tile_width\":{},\"fused_word_groups\":[{}],\"columns\":[",
                 json_escape(&region.name),
                 region.capacity,
                 capacity.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
@@ -733,7 +950,22 @@ fn inspect_json(
                 region.is_scrambled,
                 region.scrub_period.as_deref().map(|s| format!("\"{}\"", json_escape(s))).unwrap_or_else(|| "null".to_string()),
                 raw_payload.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
-                capacity.and_then(metadata_payload_bytes).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string())
+                capacity.and_then(metadata_payload_bytes).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
+                phase_json,
+                region.is_persistent,
+                region.is_shared_mem,
+                region.is_shared_cap,
+                region.schema_hash_u64,
+                guard_mode_str(region.guard_mode),
+                region.is_mpk,
+                region.is_mte,
+                region.is_cache_colored,
+                region.cache_color_stride,
+                region.is_pin_l2,
+                region.is_tcm,
+                region.is_huge_pages,
+                region.aosoa_tile_width.map(|w| w.to_string()).unwrap_or_else(|| "null".to_string()),
+                fused_groups_json
             )
             .unwrap();
             for (col_index, col) in region.columns.iter().enumerate() {
@@ -741,20 +973,153 @@ fn inspect_json(
                     out.push(',');
                 }
                 let size = known_element_size(&col.ty, module);
+                let compress_json = col
+                    .compress_mode
+                    .map(|m| format!("\"{}\"", compress_mode_str(m)))
+                    .unwrap_or_else(|| "null".to_string());
+                let fuse_json = col
+                    .fuse_group
+                    .as_ref()
+                    .map(|slot| {
+                        format!(
+                            "{{\"group\":\"{}\",\"word_phys_idx\":{},\"bit_offset\":{},\"bit_width\":{}}}",
+                            json_escape(&slot.group),
+                            slot.word_phys_idx,
+                            slot.bit_offset,
+                            slot.bit_width
+                        )
+                    })
+                    .unwrap_or_else(|| "null".to_string());
                 writeln!(
                     out,
-                    "      {{\"name\":\"{}\",\"type\":\"{}\",\"declared_alignment_bytes\":{},\"abi_alignment_bytes\":null,\"element_size_bytes\":{},\"banks\":{},\"raw_payload_per_bank_bytes\":{},\"raw_payload_total_bytes\":{}}}",
+                    "      {{\"name\":\"{}\",\"type\":\"{}\",\"declared_alignment_bytes\":{},\"abi_alignment_bytes\":null,\"element_size_bytes\":{},\"banks\":{},\"raw_payload_per_bank_bytes\":{},\"raw_payload_total_bytes\":{},\"cold\":{},\"bitpacked\":{},\"packed_bits\":{},\"compress_mode\":{},\"fuse_group\":{},\"aosoa_tile\":{},\"scratch\":{},\"pin_l2\":{},\"tcm\":{},\"mpk_protected\":{}}}",
                     json_escape(&col.name),
                     json_escape(&col.ty.format_dekker()),
                     col.align,
                     size.map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
                     if col.is_tmr { 3 } else { 1 },
                     capacity.zip(size).and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem))).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
-                    capacity.zip(size).and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem))).and_then(|n| n.checked_mul(if col.is_tmr { 3 } else { 1 })).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string())
+                    capacity.zip(size).and_then(|(cap, elem)| u64::from(cap).checked_mul(u64::from(elem))).and_then(|n| n.checked_mul(if col.is_tmr { 3 } else { 1 })).map(|n| n.to_string()).unwrap_or_else(|| "null".to_string()),
+                    col.is_cold,
+                    col.is_bitpacked,
+                    col.packed_bits.map(|w| w.to_string()).unwrap_or_else(|| "null".to_string()),
+                    compress_json,
+                    fuse_json,
+                    col.aosoa_tile.map(|t| t.to_string()).unwrap_or_else(|| "null".to_string()),
+                    col.is_scratch,
+                    col.is_pin_l2,
+                    col.is_tcm,
+                    col.is_mpk_protected
                 )
                 .unwrap();
             }
             out.push_str("    ]}");
+        }
+        out.push_str("\n  ],\n  \"phases\": [");
+        for (phase_index, (phase_name, stages)) in dir.phases.iter().enumerate() {
+            if phase_index > 0 {
+                out.push(',');
+            }
+            let stages_json = stages
+                .iter()
+                .map(|s| format!("\"{}\"", json_escape(s)))
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(
+                out,
+                "\n    {{\"name\":\"{}\",\"stages\":[{}]}}",
+                json_escape(phase_name),
+                stages_json
+            )
+            .unwrap();
+        }
+        out.push_str("\n  ],\n  \"migrations\": [");
+        for (mig_index, mig) in dir.migrations.iter().enumerate() {
+            if mig_index > 0 {
+                out.push(',');
+            }
+            writeln!(
+                out,
+                "\n    {{\"from\":\"{}\",\"to\":\"{}\"}}",
+                json_escape(&mig.from_region),
+                json_escape(&mig.to_region)
+            )
+            .unwrap();
+        }
+        out.push_str("\n  ],\n  \"pipeline_overlays\": [");
+        let mut overlay_pipe_idx = 0usize;
+        for pipe in &dir.pipelines {
+            if pipe.overlay_groups.is_empty() {
+                continue;
+            }
+            if overlay_pipe_idx > 0 {
+                out.push(',');
+            }
+            overlay_pipe_idx += 1;
+            let groups_json = pipe
+                .overlay_groups
+                .iter()
+                .map(|g| {
+                    let members_json = g
+                        .members
+                        .iter()
+                        .map(|(reg, col, first, last, bytes)| {
+                            format!(
+                                "{{\"region\":\"{}\",\"column\":\"{}\",\"first_wave\":{},\"last_wave\":{},\"bytes\":{}}}",
+                                json_escape(reg),
+                                json_escape(col),
+                                first,
+                                last,
+                                bytes
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(
+                        "{{\"group_id\":{},\"shared_bytes\":{},\"saved_bytes\":{},\"members\":[{}]}}",
+                        g.group_id, g.shared_bytes, g.saved_bytes, members_json
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(
+                out,
+                "\n    {{\"pipeline\":\"{}\",\"groups\":[{}]}}",
+                json_escape(&pipe.name),
+                groups_json
+            )
+            .unwrap();
+        }
+        out.push_str("\n  ],\n  \"stream_writes\": [");
+        let mut stream_fn_idx = 0usize;
+        for func in &dir.functions {
+            if func.stream_write_cols.is_empty() {
+                continue;
+            }
+            if stream_fn_idx > 0 {
+                out.push(',');
+            }
+            stream_fn_idx += 1;
+            let loops_json = func
+                .stream_write_cols
+                .iter()
+                .map(|(stmt_id, cols)| {
+                    let cols_json = cols
+                        .iter()
+                        .map(|(reg, col)| format!("\"{}.{}\"", json_escape(reg), json_escape(col)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("{{\"stmt_id\":{},\"columns\":[{}]}}", stmt_id.0, cols_json)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(
+                out,
+                "\n    {{\"function\":\"{}\",\"loops\":[{}]}}",
+                json_escape(&func.name),
+                loops_json
+            )
+            .unwrap();
         }
         out.push_str("\n  ]");
     }
@@ -3137,6 +3502,137 @@ pipeline Tick(Items items) {
             assert!(layout && effects && json_mode);
         }
 
+        #[test]
+        fn inspect_layout_surfaces_p27_silicon_metadata() {
+            let source = r#"
+namespace Demo.P27Inspect;
+
+phase Compile {
+    Parse -> Resolve -> Emit;
+}
+
+region Ast[128] in Compile.Parse {
+    u64 Kind;
+}
+
+[CacheColor, HugePages, DeterministicAddr, Mpk]
+region Telemetry[128] {
+    [BitPacked]
+    bool Active;
+    [PackedBits(10)]
+    u16 Level;
+    [Compressed(Delta)]
+    u64 Timestamp;
+    [PackedBits(4), FuseBits(Flags)]
+    u8 Mode;
+    [PackedBits(6), FuseBits(Flags)]
+    u8 Priority;
+    [Cold]
+    u64 Audit;
+}
+
+region Work[128] {
+    u64 Input;
+    [Scratch]
+    u64 StageA;
+    [Scratch]
+    u64 StageB;
+    [Scratch]
+    u64 StageC;
+    u64 Output;
+}
+
+[Persistent]
+region OldV1[128] {
+    u64 Balance;
+}
+
+[Persistent]
+region NewV2[128] {
+    u64 Balance;
+    u32 Version;
+}
+
+migrate region OldV1 -> NewV2 {
+    keep Balance;
+    add Version = 2;
+}
+
+void Step1(Work w) {
+    foreach (var e in w) { e.StageA = e.Input; }
+}
+
+void Step2(Work w) {
+    foreach (var e in w) { e.StageB = e.StageA; }
+}
+
+void Step3(Work w) {
+    foreach (var e in w) { e.StageC = e.StageB; }
+}
+
+void Step4(Work w) {
+    foreach (var e in w) { e.Output = e.StageC; }
+}
+
+[StreamWrite]
+void FillOutput(Work w, u64 v) {
+    foreach (var e in w) { e.Output = v; }
+}
+
+pipeline RunWork(Work w) {
+    Step1(w);
+    Step2(w);
+    Step3(w);
+    Step4(w);
+}
+"#;
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(source, &mut diags);
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors(), "{}", diags.to_human("p27.dk"));
+
+            let human = render_inspection("p27.dk", &module, &dir, true, false);
+            for expected in [
+                "phase: Compile.Parse",
+                "guard_mode=deterministic",
+                "Temporal phases:",
+                "Compile: Parse -> Resolve -> Emit",
+                "Schema migrations:",
+                "OldV1 -> NewV2",
+                "bitpacked",
+                "packed_bits=10",
+                "compressed=delta",
+                "cold",
+                "scratch",
+            ] {
+                assert!(human.contains(expected), "missing {expected}\n{human}");
+            }
+
+            let json = inspect_json("p27.dk", &module, &dir, &diags, true, false);
+            for expected in [
+                "\"phases\": [",
+                "\"name\":\"Compile\",\"stages\":[\"Parse\",\"Resolve\",\"Emit\"]",
+                "\"migrations\": [",
+                "\"from\":\"OldV1\",\"to\":\"NewV2\"",
+                "\"pipeline_overlays\": [",
+                "\"stream_writes\": [",
+                "\"guard_mode\":\"deterministic\"",
+                "\"persistent\":true",
+                "\"mpk\":true",
+                "\"cache_colored\":true",
+                "\"huge_pages\":true",
+                "\"bitpacked\":true",
+                "\"packed_bits\":10",
+                "\"compress_mode\":\"delta\"",
+                "\"cold\":true",
+                "\"scratch\":true",
+            ] {
+                assert!(json.contains(expected), "missing {expected}\n{json}");
+            }
+            assert!(!json.contains("\"functions\":"));
+            assert!(!json.contains("\"pipelines\":"));
+        }
+
         #[cfg(unix)]
         #[test]
         fn atomic_replacement_refuses_symbolic_links() {
@@ -3185,11 +3681,12 @@ pipeline Tick(Items items) {
                 "DK-E216", "DK-E217", "DK-E220", "DK-E230", "DK-E231", "DK-E301", "DK-E302",
                 "DK-E303", "DK-E304", "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309",
                 "DK-E311", "DK-E312", "DK-E313", "DK-E314", "DK-E315", "DK-E316", "DK-E317",
-                "DK-E318", "DK-E319", "DK-E320", "DK-E501", "DK-E502", "DK-E503", "DK-E701",
-                "DK-E702", "DK-E703", "DK-E704", "DK-E705", "DK-E706", "DK-E707", "DK-E709",
-                "DK-E710", "DK-E711", "DK-E712", "DK-E713", "DK-E714", "DK-E910", "DK-E911",
-                "DK-P001", "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006",
-                "DK-T007", "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E318", "DK-E319", "DK-E320", "DK-E321", "DK-E322", "DK-E323", "DK-E324",
+                "DK-E501", "DK-E502", "DK-E503", "DK-E701", "DK-E702", "DK-E703", "DK-E704",
+                "DK-E705", "DK-E706", "DK-E707", "DK-E709", "DK-E710", "DK-E711", "DK-E712",
+                "DK-E713", "DK-E714", "DK-E910", "DK-E911", "DK-P001", "DK-T001", "DK-T002",
+                "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009",
+                "DK-T010", "DK-T011",
             ] {
                 let text = explain(code).unwrap_or_else(|| panic!("missing {code}"));
                 assert!(text.contains(code) && text.contains("Fixed example:"));
@@ -3213,10 +3710,11 @@ pipeline Tick(Items items) {
                 "DK-E142", "DK-E145", "DK-E211", "DK-E212", "DK-E213", "DK-E214", "DK-E215",
                 "DK-E216", "DK-E217", "DK-E220", "DK-E301", "DK-E302", "DK-E303", "DK-E304",
                 "DK-E305", "DK-E306", "DK-E307", "DK-E308", "DK-E309", "DK-E311", "DK-E312",
-                "DK-E315", "DK-E316", "DK-E317", "DK-E318", "DK-E319", "DK-E320", "DK-E501",
-                "DK-E502", "DK-E503", "DK-E701", "DK-E706", "DK-E707", "DK-E910", "DK-E911",
-                "DK-T001", "DK-T002", "DK-T003", "DK-T004", "DK-T005", "DK-T006", "DK-T007",
-                "DK-T008", "DK-T009", "DK-T010", "DK-T011",
+                "DK-E315", "DK-E316", "DK-E317", "DK-E318", "DK-E319", "DK-E320", "DK-E321",
+                "DK-E322", "DK-E323", "DK-E324", "DK-E501", "DK-E502", "DK-E503", "DK-E701",
+                "DK-E706", "DK-E707", "DK-E910", "DK-E911", "DK-T001", "DK-T002", "DK-T003",
+                "DK-T004", "DK-T005", "DK-T006", "DK-T007", "DK-T008", "DK-T009", "DK-T010",
+                "DK-T011",
             ] {
                 let detail = explanation_detail(code).unwrap();
                 for (source, should_fail) in [(detail.failing, true), (detail.fixed, false)] {
