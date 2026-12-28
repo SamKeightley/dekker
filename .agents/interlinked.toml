@@ -1,0 +1,19 @@
+# Thin interlinked repository manifest (< 5 KB; zero vendored scripts)
+version = "21.1.0"
+packs = ["rust","c-cpp"]
+domains = ["crypto-and-protocols","parsers-compilers-and-provers","testing-architecture","architecture-health","formal-methods"]
+
+[autonomy]
+level = 2
+profile = "standard"
+stop_gate = "advisory"
+allow = []
+deny = []
+
+[sandbox]
+mode = "workspace-rw"
+timeout_secs = 300
+
+[hooks]
+jit = true
+max_agent_lines = 100

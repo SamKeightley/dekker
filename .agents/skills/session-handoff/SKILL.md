@@ -1,6 +1,6 @@
 ---
 name: session-handoff
-description: Use when pausing mid-task, switching agents, or nearing context limits to write a provenance-clean .agents/handoff.md checkpoint.
+description: Use when pausing, switching agents, or nearing context limits to write a handoff checkpoint. Skip when the task is finished.
 ---
 
 # Session Handoff

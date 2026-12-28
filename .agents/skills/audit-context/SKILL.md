@@ -1,33 +1,39 @@
 ---
 name: audit-context
-description: Use periodically or when agent context feels stale to audit AGENTS.md commands, links, expiring landmines, and token budget.
+description: Use when agent context feels stale to audit commands, links, landmines, and token budget. Skip for routine code edits.
 ---
 
 # Audit Context Health
 
 Treat repository agent instructions like production code: test them for drift, bloat, and broken references.
 
+Skip defect-escape graduation (`compound-and-prune`) and periodic entropy deletion (`garbage-collect`). This skill reports drift; it does not ship a cleanup PR unless asked.
+
 ## Checks to Run
 
-1. **Line & Token-Rent Budget:**
+1. **Line and token-rent budget:**
    - Count lines in root `AGENTS.md`. Flag if it exceeds **100 lines**.
-   - Run `python .agents/interlinked.py budget --target .` (and `python .agents/interlinked.py doctor --target .` for full harness health) to measure exact lines, bytes, and estimated tokens across the **always-loaded floor** (root `AGENTS.md` + active always-applied shims + `SKILL.md` frontmatter metadata) vs. on-demand rules and skill bodies; flag verbose `SKILL.md` descriptions (>160 chars) or bloated sharded `AGENTS.md` files (>40 lines).
-   - Check that all tool shims (`CLAUDE.md`, `GEMINI.md`, `.cursor/rules/agents.mdc`, `.github/copilot-instructions.md`) remain tiny pointers with zero duplicated rules.
-2. **Executable Command Accuracy & Host-OS Portability:**
-   - Cross-check every command in `AGENTS.md` (Install, Dev, Single Test, Full Test, Lint, Typecheck, Build) against the repo's real scripts/manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `Makefile`, etc.). Flag missing, broken, or shell/OS-incompatible commands (e.g., bash-only `&&` chains on Windows PowerShell 5.1, or OS store-alias stubs like `python3` when `python` is the active interpreter).
-3. **Link, Index & Canonical Example Integrity:**
-   - Verify every relative path in `AGENTS.md`, sharded `AGENTS.md` files, `.agents/INDEX.md`, `.agents/rules/`, and `.agents/skills/` exists on disk with exact filename casing (for case-sensitive CI filesystems).
-   - Confirm every installed rule and skill under `.agents/` is registered in `.agents/INDEX.md` (and none are listed inline in root `AGENTS.md`).
-   - Confirm every file in the **Canonical Examples** table still exists and still reflects current best practice.
-4. **Bloat, Expiry & Memory Metabolism Audit:**
-   - Flag generic engineering advice that adds no repo-specific signal, and strip volatile discoverable metrics (file counts, LOC totals, mutable module line counts) from root and sharded `AGENTS.md` files so routine code edits never trigger constitution churn.
-   - Flag prose rules that are already enforced by linters, formatters, or typecheckers (candidates to delete), and recurring prose rules that *should* graduate into `.agents/fitness.json` or `python .agents/interlinked.py guard --target .`.
-   - Flag expired or satisfied `[retire-when: ...]` landmines/tombstones (surfaced as `[EXPIRED]` by `python .agents/interlinked.py check --target .`) and contradictory rules across `AGENTS.md`, `.agents/rules/`, `docs/decisions/TOMBSTONES.md`, and sharded subdirectory `AGENTS.md` files (enforcing Declared-over-Observed precedence).
-5. **Ephemeral Hygiene:**
-   - Check whether `.agents/handoff.md` is gitignored and whether a stale handoff file from an old completed task should be deleted.
-6. **Upstream `interlinked` Version Freshness:**
-   - Compare `.agents/interlinked.lock.json` (`interlinkedVersion` / `interlinkedCommit`) against `upstreamManifestUrl` (`https://raw.githubusercontent.com/SamKeightley/interlinked/main/manifest.json`) or run `python .agents/interlinked.py check-update --target .` (skip gracefully if offline).
-   - Flag version drift (or pre-lockfile `.agents/` installs lacking `.agents/interlinked.lock.json`) and recommend a **Mode 3 non-destructive upgrade** (`upgrade --dry-run`) so the repository stays aligned with the latest upstream rules and skills.
+   - Run `interlinked budget --target .` to measure the always-loaded floor (root `AGENTS.md` + always-applied shims + `SKILL.md` frontmatter) vs. on-demand bodies. Flag `SKILL.md` descriptions over 160 characters or bloated sharded `AGENTS.md` files (>40 lines).
+   - Confirm tool shims (`CLAUDE.md`, `GEMINI.md`, `.cursor/rules/agents.mdc`, `.github/copilot-instructions.md`) stay tiny pointers with zero duplicated rules.
+
+2. **Executable command accuracy:**
+   - Cross-check every command in `AGENTS.md` (Install, Dev, Single Test, Full Test, Lint, Typecheck, Build) against real scripts and manifests. Flag missing, broken, or host-OS-incompatible commands.
+
+3. **Link, index, and Canonical Example integrity:**
+   - Verify every relative path in `AGENTS.md`, sharded `AGENTS.md` files, `.agents/INDEX.md`, `.agents/rules/`, and `.agents/skills/` exists with exact filename casing.
+   - Confirm every installed rule and skill under `.agents/` is registered in `.agents/INDEX.md` and none are listed inline in root `AGENTS.md`.
+   - Confirm every Canonical Example path still exists and still reflects current practice.
+
+4. **Bloat, expiry flags, and contradictions:**
+   - Flag generic advice with no repo-specific signal, and strip volatile metrics (file counts, LOC totals) from root and sharded `AGENTS.md`.
+   - Flag prose already enforced by linters, formatters, or typecheckers, and recurring prose that should graduate into `.agents/fitness.json` or `interlinked guard --target .`.
+   - Flag expired `[retire-when: ...]` items (`interlinked check --target .` reports `[EXPIRED]`) and contradictions across `AGENTS.md`, `.agents/rules/`, `docs/decisions/TOMBSTONES.md`, and sharded `AGENTS.md` (Declared-over-Observed).
+
+5. **Ephemeral hygiene:**
+   - Check whether `.agents/handoff.md` is gitignored and whether a stale handoff from a finished task should be deleted.
+
+6. **Upstream freshness:**
+   - Compare `.agents/interlinked.lock.json` against `upstreamManifestUrl` or run `interlinked check-update --target .` (skip if offline). Recommend a Mode 3 non-destructive upgrade (`upgrade --dry-run`) when drift is real.
 
 ## Output
 

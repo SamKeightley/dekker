@@ -1,5 +1,5 @@
 ---
-description: The 7 Laws of Dual-Sympathy (Human + Agent) Code—optimizing source files for human clarity, minimal AI token waste, literal grep-ability, and accurate reasoning.
+description: The 7 Laws of Dual-Sympathy (Human + Agent) Code plus TC0 oracle delegation and current-base script hygiene—optimizing source files for human clarity, minimal AI token waste, literal grep-ability, and accurate reasoning.
 ---
 
 # Agent-Legible & Token-Efficient Code (7 Laws)
@@ -11,3 +11,8 @@ description: The 7 Laws of Dual-Sympathy (Human + Agent) Code—optimizing sourc
 5. **High Signal-to-Token Density (No Boilerplate, No Code-Golf):** Strip redundant getters/setters, pass-through wrappers, commented-out dead code, and syntax-restating comments (`// increment i`), while forbidding cryptic one-liners. Comment **only non-obvious *why*, invariants, and `// SAFETY:` proofs**.
 6. **Explicit Effects, Zero Ambient Magic:** Pass dependencies, clocks, RNG, and state explicitly rather than reading hidden globals, singletons, or thread-locals—what appears in the signature must be everything the function reads or mutates.
 7. **Unambiguous Domain Naming (Ban Junk Drawers):** Use concrete domain nouns everywhere; never create dumping-ground files (`utils.*`, `helpers.*`, `common.*`) or generic `Manager`/`Data` types that degrade search precision.
+
+## Reasoning & Tool-Boundary Discipline
+
+- **$\mathsf{TC}^0$ Oracle Delegation Law (`cs.CC`):** One transformer forward pass lies in constant-depth $\mathsf{TC}^0$ and cannot reliably simulate $\mathsf{NC}^1$- or $\mathsf{P}$-complete traces in-head (multi-hop call-graph reachability, bit-level math, regex/parser corner cases, concurrent interleavings, or type unification)—delegate trace and reachability checks to deterministic tools (compiler, LSP, tests, static analyzers) instead of mental execution.
+- **Current-Base Grounding & Black-Box Script Hygiene:** Obey only rules, hooks, and gates present in the checked-out working tree—never resurrect missing scripts, hooks, or checks from `git stash`, sibling branches, or historical commits. Invoke bundled helper scripts as black-box CLIs via `--help` rather than reading helper implementation source into context unless debugging the helper itself.

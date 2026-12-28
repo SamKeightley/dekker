@@ -1,6 +1,6 @@
 ---
 name: record-decision
-description: Use on major architecture, data, or dependency choices to write an ADR in docs/decisions/ or log rollbacks in TOMBSTONES.md.
+description: Use on major architecture, data, or dependency choices to write an ADR or tombstone. Skip for routine local implementation.
 ---
 
 # Record Architectural Decision (ADR)
