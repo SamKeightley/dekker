@@ -1771,7 +1771,7 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
         &mut self,
         scrutinee: ExprId,
     ) -> Option<(ProtoHandleTy, WrapKind)> {
-        let su = unwrap_grouped_expr(scrutinee, &self.env.module.arena);
+        let su = unwrap_grouped_or_move_expr(scrutinee, &self.env.module.arena);
         if let Expr::Ident(sym) = self.env.module.arena.expr(su) {
             let name = self.env.module.arena.text.resolve(*sym).to_string();
             let is_wrapped = self.lookup_handle(&name).is_some_and(|(_, st)| {
@@ -1951,6 +1951,7 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
         let u = unwrap_grouped_expr(expr_id, &self.env.module.arena);
         let span = self.env.module.arena.expr_span(u);
         match self.env.module.arena.expr(u).clone() {
+            Expr::Move(inner) => self.eval_expr_for_handle(inner, expected),
             Expr::Ident(sym) => {
                 let name = self.env.module.arena.text.resolve(sym).to_string();
                 if self.lookup_handle(&name).is_some() {
@@ -2125,7 +2126,7 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
             if method == "Destroy" {
                 self.walk_expr(base);
                 if let Some(&first_arg) = args.first() {
-                    let au = unwrap_grouped_expr(first_arg, &self.env.module.arena);
+                    let au = unwrap_grouped_or_move_expr(first_arg, &self.env.module.arena);
                     if let Expr::Ident(hsym) = self.env.module.arena.expr(au) {
                         let hname = self.env.module.arena.text.resolve(*hsym).to_string();
                         if self.lookup_handle(&hname).is_some() {
@@ -2306,7 +2307,8 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
                 }
             } else {
                 // Non-protocol parameter: reject passing a protocol handle by value
-                if let Expr::Ident(hsym) = self.env.module.arena.expr(au) {
+                let au_move = unwrap_grouped_or_move_expr(arg_id, &self.env.module.arena);
+                if let Expr::Ident(hsym) = self.env.module.arena.expr(au_move) {
                     let hname = self.env.module.arena.text.resolve(*hsym).to_string();
                     if let Some((_, SlotState::Live { ty, wrap, .. })) = self.lookup_handle(&hname)
                     {
@@ -2363,6 +2365,23 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
             | Expr::OkVal(Some(inner))
             | Expr::ErrVal(inner) => {
                 self.walk_expr(inner);
+            }
+            Expr::Move(inner) => {
+                if let Some((prod_h, wrap)) = self.eval_expr_for_handle(inner, None) {
+                    if !self.is_terminal_handle(&prod_h) {
+                        self.diags.error(
+                            "DK-E317",
+                            "protocol",
+                            format!(
+                                "discarded protocol handle `{}` in non-terminal state `{}.{}`",
+                                wrap.display_with(&prod_h),
+                                prod_h.proto,
+                                prod_h.state
+                            ),
+                            span,
+                        );
+                    }
+                }
             }
             Expr::Try(inner) => {
                 let prod = self.eval_expr_for_handle(inner, None);
@@ -2679,7 +2698,7 @@ impl<'a, 'd> FnProtoChecker<'a, 'd> {
     }
 
     fn resolve_expr_region(&self, expr_id: ExprId) -> Option<String> {
-        let u = unwrap_grouped_expr(expr_id, &self.env.module.arena);
+        let u = unwrap_grouped_or_move_expr(expr_id, &self.env.module.arena);
         match self.env.module.arena.expr(u) {
             Expr::Ident(sym) => {
                 let name = self.env.module.arena.text.resolve(*sym);
@@ -2812,6 +2831,15 @@ fn unwrap_grouped_expr(mut id: ExprId, arena: &AstArena) -> ExprId {
     id
 }
 
+fn unwrap_grouped_or_move_expr(mut id: ExprId, arena: &AstArena) -> ExprId {
+    loop {
+        match arena.expr(id) {
+            Expr::Grouped(inner) | Expr::Move(inner) => id = *inner,
+            _ => return id,
+        }
+    }
+}
+
 fn is_none_expr(id: ExprId, arena: &AstArena) -> bool {
     matches!(arena.expr(unwrap_grouped_expr(id, arena)), Expr::NoneLit)
 }
@@ -2837,6 +2865,7 @@ fn collect_ident_refs_expr(
         }
         Expr::Grouped(e)
         | Expr::Ref(e)
+        | Expr::Move(e)
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::OkVal(Some(e))
@@ -3926,5 +3955,39 @@ pub protocol LinkProto {
             }",
         );
         assert_err_code(&struct_forge, "DK-E317");
+    }
+
+    #[test]
+    fn explicit_move_expr_works_identically_for_protocol_handles() {
+        let valid_move = format!(
+            "{SOCKET_HEADER}\n\
+            [Transition(SocketProto.Bind)]\n\
+            OwnedId<Sockets, SocketProto.Bound> BindMove(Sockets s, move OwnedId<Sockets, SocketProto.Unbound> h, u32 port) {{\n\
+                if (s.TryGet(h, out var cur)) {{\n\
+                    cur.Port = port;\n\
+                }}\n\
+                return move h;\n\
+            }}\n\
+            [Transition(SocketProto.Close)]\n\
+            void CloseMove(Sockets s, move OwnedId<Sockets, SocketProto.Bound> h) {{\n\
+                s.Destroy(move h);\n\
+            }}\n\
+            void RunMove(Sockets s) {{\n\
+                var h0 = Open(s);\n\
+                var h1 = BindMove(s, move h0, 443);\n\
+                CloseMove(s, move h1);\n\
+            }}\n"
+        );
+        assert_ok(&valid_move);
+
+        let double_move = format!(
+            "{SOCKET_HEADER}\n\
+            void DoubleMove(Sockets s) {{\n\
+                var h0 = Open(s);\n\
+                CloseUnbound(s, move h0);\n\
+                CloseUnbound(s, move h0);\n\
+            }}\n"
+        );
+        assert_err_code(&double_move, "DK-E317");
     }
 }

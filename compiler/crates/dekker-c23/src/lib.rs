@@ -92,6 +92,12 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("    dk_assert(dk_region_compact_auto(p, fk_cols, fk_count), \"region compaction failed\");\n");
     out.push_str("}\n\n");
 
+    out.push_str("DK_MAYBE_UNUSED static inline void dk_region_release_owned(DkRegion *p, DkId *id_slot) {\n");
+    out.push_str("    DkId v = *id_slot;\n");
+    out.push_str("    *id_slot = DK_ID_NONE;\n");
+    out.push_str("    (void)dk_region_destroy(p, v);\n");
+    out.push_str("}\n\n");
+
     emit_arith_helpers(&mut out);
 
     emit_runtime_typedefs(&mut out);
@@ -154,6 +160,11 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     }
     wire_emit::emit_wire_struct_codecs(dir, &mut out);
 
+    // 2b. Emit non-escaping `Span<T>` / `ReadOnlySpan<T>` typedefs, bounds-checked helpers, and wire span codecs
+    let span_types = collect_span_types(module, dir);
+    emit_span_typedefs(&span_types, &mut out);
+    emit_wire_span_codecs(dir, &span_types, &mut out);
+
     // 3. Emit distinct Result union structs (`T ! E`) and non-escaping closure fat-pointer structs (`fn(...) -> R`)
     let result_types = collect_result_types(module, dir);
     for (ok_name, err_name) in &result_types {
@@ -188,6 +199,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             options.library_mode,
             stack_array_regions.contains(&plane.name),
             stack_dk_regions.contains(&plane.name),
+            &span_types,
             &mut out,
         );
     }
@@ -495,6 +507,8 @@ pub fn emit_c_header(module: &Module, dir: &DirModule, guard_name: &str) -> Stri
         }
     }
     wire_emit::emit_wire_struct_header_decls(dir, &mut out);
+    let span_types = collect_span_types(module, dir);
+    emit_span_header_typedefs(&span_types, &mut out);
     let result_types = collect_result_types(module, dir);
     for (ok_name, err_name) in &result_types {
         emit_result_def(ok_name, err_name, module, &mut out);
@@ -631,12 +645,16 @@ fn emit_c_param_sig(
         .and_then(|m| m.get(&param.ty.name))
         .map_or(param.ty.name.as_str(), String::as_str);
     if dir.region_index.contains_key(resolved_ty_name) {
-        let qualifier = if matches!(param.mode, ParamMode::In) {
-            "const DkRegion * restrict"
+        if matches!(param.mode, ParamMode::Move) {
+            let _ = write!(out, "DkRegion {}", param.name);
         } else {
-            "DkRegion * restrict"
-        };
-        let _ = write!(out, "{} {}", qualifier, param.name);
+            let qualifier = if matches!(param.mode, ParamMode::In) {
+                "const DkRegion * restrict"
+            } else {
+                "DkRegion * restrict"
+            };
+            let _ = write!(out, "{} {}", qualifier, param.name);
+        }
     } else if resolved_ty_name == "Text" {
         let qualifier = if matches!(param.mode, ParamMode::In) {
             "const DkTextPool * restrict"
@@ -1492,6 +1510,10 @@ fn erase_type_ref_for_c23(
             let resolved = resolve_c23_alias_name(inner.trim(), module);
             cur.unit = Some(resolved);
         }
+    } else if let Some((_, elem_raw)) = cur.split_span_elem() {
+        let elem_ty = parse_c23_type_ref(elem_raw);
+        let erased_elem = erase_type_ref_for_c23(&elem_ty, module, false, depth + 1);
+        cur.unit = Some(erased_elem.format_dekker());
     }
     if let Some(err) = cur.error_ty.take() {
         cur.error_ty = Some(Box::new(erase_type_ref_for_c23(
@@ -1669,6 +1691,311 @@ fn resolve_c23_alias_type_ref(ty: &TypeRef, module: &Module) -> TypeRef {
     erase_type_ref_for_c23(ty, module, false, 0)
 }
 
+fn span_tag_for_c_type(c_elem: &str) -> String {
+    if c_elem == "const char *" {
+        return "dk_str".to_string();
+    }
+    c_elem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn span_elem_c_type_and_tag(elem_raw: &str, module: &Module) -> (String, String) {
+    let parsed = parse_c23_type_ref(elem_raw);
+    let resolved = resolve_c23_alias_type_ref(&parsed, module);
+    let c_elem = c_type_of(&resolved, module);
+    let tag = span_tag_for_c_type(&c_elem);
+    (c_elem, tag)
+}
+
+fn span_c_type(ty: &TypeRef, module: &Module) -> Option<String> {
+    let (readonly, elem_raw) = ty.split_span_elem()?;
+    let (_, tag) = span_elem_c_type_and_tag(elem_raw, module);
+    Some(if readonly {
+        format!("DkROSpan_{}", tag)
+    } else {
+        format!("DkSpan_{}", tag)
+    })
+}
+
+fn parse_span_c_type(c_ty: &str) -> Option<(bool, &str)> {
+    if let Some(tag) = c_ty.strip_prefix("DkSpan_") {
+        Some((false, tag))
+    } else if let Some(tag) = c_ty.strip_prefix("DkROSpan_") {
+        Some((true, tag))
+    } else {
+        None
+    }
+}
+
+fn span_tag_to_elem_c_type(tag: &str) -> String {
+    if tag == "dk_str" {
+        "const char *".to_string()
+    } else {
+        tag.to_string()
+    }
+}
+
+fn consider_span_ty(ty: &TypeRef, module: &Module, out: &mut BTreeSet<(String, String)>) {
+    let ty = resolve_c23_alias_type_ref(ty, module);
+    if let Some((_, elem_raw)) = ty.split_span_elem() {
+        out.insert(span_elem_c_type_and_tag(elem_raw, module));
+    }
+    if let Some(err) = &ty.error_ty {
+        consider_span_ty(err, module, out);
+    }
+    if ty.name == "fn" {
+        if let Some((params, ret)) = ty.split_fn_sig() {
+            for p in &params {
+                consider_span_ty(&parse_c23_type_ref(p), module, out);
+            }
+            consider_span_ty(&parse_c23_type_ref(&ret), module, out);
+        }
+    }
+}
+
+fn collect_span_types(module: &Module, dir: &DirModule) -> BTreeSet<(String, String)> {
+    let mut out: BTreeSet<(String, String)> = BTreeSet::new();
+    for ty in dir.expr_types.values() {
+        consider_span_ty(ty, module, &mut out);
+    }
+    for f in &module.functions {
+        consider_span_ty(&f.ret_ty, module, &mut out);
+        for p in &f.params {
+            consider_span_ty(&p.ty, module, &mut out);
+        }
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            consider_span_ty(&m.ret_ty, module, &mut out);
+            for p in &m.params {
+                consider_span_ty(&p.ty, module, &mut out);
+            }
+        }
+    }
+    for pipe in &module.pipelines {
+        for p in &pipe.params {
+            consider_span_ty(&p.ty, module, &mut out);
+        }
+    }
+    for stmt in &module.arena.stmts {
+        if let Stmt::VarDecl { ty: Some(ty), .. } = stmt {
+            consider_span_ty(ty, module, &mut out);
+        }
+    }
+    for expr in &module.arena.exprs {
+        match expr {
+            Expr::Lambda { params, .. } => {
+                for p in params {
+                    if let Some(ty) = &p.ty {
+                        consider_span_ty(ty, module, &mut out);
+                    }
+                }
+            }
+            Expr::Call { callee, args } => {
+                if let Expr::Field { field, .. } = module.arena.expr(*callee) {
+                    let method = module.arena.text.resolve(*field);
+                    if matches!(
+                        method,
+                        "AsBytes" | "AsReadOnlyBytes" | "SliceBytes" | "AsSpan"
+                    ) {
+                        out.insert(("uint8_t".to_string(), "uint8_t".to_string()));
+                    } else if method == "ColumnSpan" && args.len() == 1 {
+                        if let Expr::Ident(col_sym) = module.arena.expr(args[0]) {
+                            let col_name = module.arena.text.resolve(*col_sym);
+                            for reg in &dir.regions {
+                                if let Some(col) =
+                                    reg.columns.iter().find(|c| c.name == col_name && !c.is_tmr)
+                                {
+                                    let c_elem = c_type_of(&col.ty, module);
+                                    let tag = span_tag_for_c_type(&c_elem);
+                                    out.insert((c_elem, tag));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !out.is_empty() {
+        out.insert(("uint8_t".to_string(), "uint8_t".to_string()));
+    }
+    out
+}
+
+fn span_const_ptr_decl(c_elem: &str) -> String {
+    if c_elem.ends_with('*') {
+        format!("{} const *", c_elem)
+    } else {
+        format!("const {} *", c_elem)
+    }
+}
+
+fn emit_span_header_typedefs(span_types: &BTreeSet<(String, String)>, out: &mut String) {
+    for (c_elem, tag) in span_types {
+        let const_ptr = span_const_ptr_decl(c_elem);
+        let _ = writeln!(
+            out,
+            "typedef struct DkSpan_{tag} {{ {c_elem} *ptr; uint32_t len; }} DkSpan_{tag};"
+        );
+        let _ = writeln!(
+            out,
+            "typedef struct DkROSpan_{tag} {{ {const_ptr}ptr; uint32_t len; }} DkROSpan_{tag};"
+        );
+    }
+    if !span_types.is_empty() {
+        out.push('\n');
+    }
+}
+
+fn emit_span_typedefs(span_types: &BTreeSet<(String, String)>, out: &mut String) {
+    if span_types.is_empty() {
+        return;
+    }
+    out.push_str("/* Non-escaping Span<T> / ReadOnlySpan<T> views & bounds-checked helpers */\n");
+    for (c_elem, tag) in span_types {
+        let const_ptr = span_const_ptr_decl(c_elem);
+        let ro_ptr_expr = if c_elem.ends_with('*') {
+            format!("({const_ptr})s.ptr")
+        } else {
+            "s.ptr".to_string()
+        };
+        let _ = writeln!(
+            out,
+            "typedef struct DkSpan_{tag} {{ {c_elem} *ptr; uint32_t len; }} DkSpan_{tag};"
+        );
+        let _ = writeln!(
+            out,
+            "typedef struct DkROSpan_{tag} {{ {const_ptr}ptr; uint32_t len; }} DkROSpan_{tag};"
+        );
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline DkROSpan_{tag} dk_span_to_ro_{tag}(DkSpan_{tag} s) {{"
+        );
+        let _ = writeln!(
+            out,
+            "    return (DkROSpan_{tag}){{ {ro_ptr_expr}, s.len }};"
+        );
+        out.push_str("}\n");
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline DkSpan_{tag} dk_span_slice_{tag}(DkSpan_{tag} s, uint32_t start, uint32_t len) {{"
+        );
+        out.push_str("    dk_assert(start <= s.len && len <= s.len - start, \"span slice out of bounds\");\n");
+        let _ = writeln!(
+            out,
+            "    return (DkSpan_{tag}){{ s.ptr ? s.ptr + start : NULL, len }};"
+        );
+        out.push_str("}\n");
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline DkROSpan_{tag} dk_rospan_slice_{tag}(DkROSpan_{tag} s, uint32_t start, uint32_t len) {{"
+        );
+        out.push_str("    dk_assert(start <= s.len && len <= s.len - start, \"span slice out of bounds\");\n");
+        let _ = writeln!(
+            out,
+            "    return (DkROSpan_{tag}){{ s.ptr ? s.ptr + start : NULL, len }};"
+        );
+        out.push_str("}\n");
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline {c_elem} dk_span_get_{tag}(DkSpan_{tag} s, uint32_t idx) {{"
+        );
+        out.push_str("    dk_assert(idx < s.len, \"span index out of bounds\");\n");
+        out.push_str("    return s.ptr[idx];\n");
+        out.push_str("}\n");
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline {c_elem} dk_rospan_get_{tag}(DkROSpan_{tag} s, uint32_t idx) {{"
+        );
+        out.push_str("    dk_assert(idx < s.len, \"span index out of bounds\");\n");
+        out.push_str("    return s.ptr[idx];\n");
+        out.push_str("}\n");
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline void dk_span_set_{tag}(DkSpan_{tag} s, uint32_t idx, {c_elem} val) {{"
+        );
+        out.push_str("    dk_assert(idx < s.len, \"span index out of bounds\");\n");
+        out.push_str("    s.ptr[idx] = val;\n");
+        out.push_str("}\n");
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline {c_elem} *dk_span_elem_ptr_{tag}(DkSpan_{tag} s, uint32_t idx) {{"
+        );
+        out.push_str("    dk_assert(idx < s.len, \"span index out of bounds\");\n");
+        out.push_str("    return &s.ptr[idx];\n");
+        out.push_str("}\n\n");
+    }
+    if span_types.contains(&("uint8_t".to_string(), "uint8_t".to_string())) {
+        out.push_str(
+            "DK_MAYBE_UNUSED static inline DkROSpan_uint8_t dk_str_as_rospan(const char *s) {\n",
+        );
+        out.push_str("    return (DkROSpan_uint8_t){ (const uint8_t *)s, dk_str_len(s) };\n");
+        out.push_str("}\n\n");
+    }
+}
+
+fn emit_wire_span_codecs(
+    dir: &DirModule,
+    span_types: &BTreeSet<(String, String)>,
+    out: &mut String,
+) {
+    if dir.wire_layouts.is_empty()
+        || !span_types.contains(&("uint8_t".to_string(), "uint8_t".to_string()))
+    {
+        return;
+    }
+    for (name, layout) in &dir.wire_layouts {
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline bool dk_wire_try_decode_span_{name}(DkROSpan_uint8_t s, uint32_t offset, {name} *out) {{"
+        );
+        let _ = writeln!(
+            out,
+            "    if (!s.ptr || !out || offset > s.len || (s.len - offset) < (uint32_t)DK_WIRE_SIZE_{name}) {{"
+        );
+        out.push_str("        return false;\n");
+        out.push_str("    }\n");
+        if layout.total_bytes == 0 {
+            out.push_str("    uint8_t tmp_buf[1] = {0};\n");
+        } else {
+            let _ = writeln!(out, "    uint8_t tmp_buf[DK_WIRE_SIZE_{name}];");
+            let _ = writeln!(
+                out,
+                "    memcpy(tmp_buf, s.ptr + (size_t)offset, (size_t)DK_WIRE_SIZE_{name});"
+            );
+        }
+        out.push_str("    DkScratchArena view = {0};\n");
+        out.push_str("    view.data = tmp_buf;\n");
+        let _ = writeln!(out, "    view.capacity = (uint32_t)DK_WIRE_SIZE_{name};");
+        let _ = writeln!(out, "    view.used = (uint32_t)DK_WIRE_SIZE_{name};");
+        let _ = writeln!(out, "    return dk_wire_try_decode_{name}(&view, 0u, out);");
+        out.push_str("}\n");
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline bool dk_wire_encode_span_{name}(DkSpan_uint8_t s, {name} val) {{"
+        );
+        let _ = writeln!(
+            out,
+            "    if (!s.ptr || s.len < (uint32_t)DK_WIRE_SIZE_{name}) {{"
+        );
+        out.push_str("        return false;\n");
+        out.push_str("    }\n");
+        let _ = writeln!(out, "    dk_wire_encode_into_{name}(s.ptr, val);");
+        out.push_str("    return true;\n");
+        out.push_str("}\n\n");
+    }
+}
+
 fn c_type_of(ty: &TypeRef, module: &Module) -> String {
     let ty = resolve_c23_alias_type_ref(ty, module);
     if ty.name == "fn" {
@@ -1676,6 +2003,9 @@ fn c_type_of(ty: &TypeRef, module: &Module) -> String {
     }
     if ty.error_ty.is_some() {
         return c_return_type(&ty, module);
+    }
+    if let Some(span_ty) = span_c_type(&ty, module) {
+        return span_ty;
     }
     if ty.optional && !is_id_optional(&ty) {
         return opt_struct_name(&ty.name);
@@ -2296,7 +2626,9 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
     match ctx.module.arena.expr(expr_id) {
         Expr::NoneLit | Expr::Query { .. } | Expr::OptionalField { .. } => true,
         Expr::NumericConversion { method, .. } => ctx.module.arena.text.resolve(*method) == "TryTo",
-        Expr::Grouped(inner) | Expr::Ref(inner) => expr_is_optional(*inner, ctx),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            expr_is_optional(*inner, ctx)
+        }
         Expr::Ident(sym) => ctx
             .optional_vars
             .contains(ctx.module.arena.text.resolve(*sym)),
@@ -2333,7 +2665,7 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
                     let bname = ctx.module.arena.text.resolve(*bsym);
                     let method = ctx.module.arena.text.resolve(*field);
                     if let Some((plane, _)) = ctx.region_vars.get(bname) {
-                        if matches!(method, "TrySpawn" | "TrySpawnDefault") {
+                        if matches!(method, "TrySpawn" | "TrySpawnDefault" | "TryAcquireOwned") {
                             return true;
                         }
                         if let Some(m) = lookup_implement_method(ctx.module, &plane.name, method) {
@@ -2348,15 +2680,36 @@ fn expr_is_optional(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
     }
 }
 
+fn emit_region_move_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
+    if let Some(hoisted) = ctx.hoisted_exprs.get(&expr_id) {
+        return hoisted.clone();
+    }
+    let arena = &ctx.module.arena;
+    let unwrapped = unwrap_grouped_expr_arena(expr_id, arena);
+    if let Expr::Ident(sym) = arena.expr(unwrapped) {
+        let name = arena.text.resolve(*sym);
+        if let Some((_, ptr_expr)) = ctx.region_ptr_expr(name) {
+            return format!("dk_region_move({})", ptr_expr);
+        }
+    }
+    emit_expr(expr_id, ctx)
+}
+
 fn emit_expr_as(expr_id: ExprId, expected: &TypeRef, ctx: &FnGenCtx<'_>) -> String {
+    let expected_resolved = resolve_c23_alias_type_ref(expected, ctx.module);
+    let expected = &expected_resolved;
     if let Some(hoisted) = ctx.hoisted_exprs.get(&expr_id) {
         if expected.optional && !expr_is_optional(expr_id, ctx) {
             return emit_some_c(expected, hoisted);
         }
+        if let Some((true, elem_raw)) = expected.split_span_elem() {
+            let (_, tag) = span_elem_c_type_and_tag(elem_raw, ctx.module);
+            if infer_expr_c_type(expr_id, ctx) == format!("DkSpan_{}", tag) {
+                return format!("dk_span_to_ro_{}({})", tag, hoisted);
+            }
+        }
         return hoisted.clone();
     }
-    let expected_resolved = resolve_c23_alias_type_ref(expected, ctx.module);
-    let expected = &expected_resolved;
     let unwrapped = unwrap_grouped_expr(expr_id, ctx);
     if let Some(err_ty) = &expected.error_ty {
         let res_name = result_struct_name(&expected.name, &err_ty.name);
@@ -2375,10 +2728,14 @@ fn emit_expr_as(expr_id: ExprId, expected: &TypeRef, ctx: &FnGenCtx<'_>) -> Stri
                 format!("({}){{ .is_ok = false, .err = ({}) }}", res_name, e)
             }
             _ => {
-                let v = emit_expr(expr_id, ctx);
                 if expected.name == "void" || infer_expr_c_type(expr_id, ctx) == res_name {
-                    v
+                    emit_expr(expr_id, ctx)
                 } else {
+                    let ok_ty = TypeRef {
+                        error_ty: None,
+                        ..expected.clone()
+                    };
+                    let v = emit_expr_as(expr_id, &ok_ty, ctx);
                     format!("({}){{ .is_ok = true, .ok = ({}) }}", res_name, v)
                 }
             }
@@ -2393,6 +2750,17 @@ fn emit_expr_as(expr_id: ExprId, expected: &TypeRef, ctx: &FnGenCtx<'_>) -> Stri
             ..expected.clone()
         };
         return emit_some_c(expected, &emit_expr_as(expr_id, &inner_ty, ctx));
+    }
+    if ctx.dir.region_index.contains_key(&expected.name) && !expected.optional {
+        return emit_region_move_expr(expr_id, ctx);
+    }
+    if let Some((true, elem_raw)) = expected.split_span_elem() {
+        let (_, tag) = span_elem_c_type_and_tag(elem_raw, ctx.module);
+        let v = emit_expr(expr_id, ctx);
+        if infer_expr_c_type(expr_id, ctx) == format!("DkSpan_{}", tag) {
+            return format!("dk_span_to_ro_{}({})", tag, v);
+        }
+        return v;
     }
     emit_expr(expr_id, ctx)
 }
@@ -2480,6 +2848,7 @@ fn emit_region_defs(
     library_mode: bool,
     needs_stack_arrays: bool,
     needs_stack_dk_region: bool,
+    span_types: &BTreeSet<(String, String)>,
     out: &mut String,
 ) {
     let upper = plane.name.to_ascii_uppercase();
@@ -2527,35 +2896,38 @@ fn emit_region_defs(
         );
     }
     out.push_str("    };\n");
-    if plane.is_resizable {
+    let init_call = if plane.is_resizable {
         let max_cap = plane.resizable_max_capacity.unwrap_or(0);
-        let _ = writeln!(
-            out,
-            "    return dk_region_init_resizable(p, {}u, {}u, specs, DK_{}_NCOLS, eager_commit, {}, {});",
+        format!(
+            "dk_region_init_resizable(p, {}u, {}u, specs, DK_{}_NCOLS, eager_commit, {}, {})",
             plane.capacity,
             max_cap,
             upper,
             if is_mono { "true" } else { "false" },
             if is_frame { "true" } else { "false" },
-        );
+        )
     } else if is_frame {
-        let _ = writeln!(
-            out,
-            "    return dk_region_init_frame(p, {}u, specs, DK_{}_NCOLS, eager_commit);",
+        format!(
+            "dk_region_init_frame(p, {}u, specs, DK_{}_NCOLS, eager_commit)",
             plane.capacity, upper
-        );
+        )
     } else if linear {
-        let _ = writeln!(
-            out,
-            "    return dk_region_init_monotonic(p, {}u, specs, DK_{}_NCOLS, eager_commit);",
+        format!(
+            "dk_region_init_monotonic(p, {}u, specs, DK_{}_NCOLS, eager_commit)",
             plane.capacity, upper
-        );
+        )
     } else {
-        let _ = writeln!(
-            out,
-            "    return dk_region_init(p, {}u, specs, DK_{}_NCOLS, eager_commit);",
+        format!(
+            "dk_region_init(p, {}u, specs, DK_{}_NCOLS, eager_commit)",
             plane.capacity, upper
-        );
+        )
+    };
+    if plane.is_page_flip {
+        let _ = writeln!(out, "    bool dk_ok = {};", init_call);
+        out.push_str("    if (dk_ok) { p->is_page_flip = true; }\n");
+        out.push_str("    return dk_ok;\n");
+    } else {
+        let _ = writeln!(out, "    return {};", init_call);
     }
     out.push_str("}\n\n");
 
@@ -2885,6 +3257,30 @@ fn emit_region_defs(
                 cty, upper, col_upper
             );
             out.push_str("}\n\n");
+            let tag = span_tag_for_c_type(&cty);
+            if span_types.contains(&(cty.clone(), tag.clone())) {
+                let const_ptr = span_const_ptr_decl(&cty);
+                let _ = writeln!(
+                    out,
+                    "DK_MAYBE_UNUSED static inline DkSpan_{tag} dk_{}_col_span_{}(DkRegion * restrict p) {{",
+                    plane.name, col.name
+                );
+                let _ = writeln!(
+                    out,
+                    "    return (DkSpan_{tag}){{ p->live_count > 0u ? ({cty} *)dk_region_col_ptr(p, DK_{upper}_COL_{col_upper}) : NULL, p->live_count }};"
+                );
+                out.push_str("}\n");
+                let _ = writeln!(
+                    out,
+                    "DK_MAYBE_UNUSED static inline DkROSpan_{tag} dk_{}_col_rospan_{}(const DkRegion * restrict p) {{",
+                    plane.name, col.name
+                );
+                let _ = writeln!(
+                    out,
+                    "    return (DkROSpan_{tag}){{ p->live_count > 0u ? ({const_ptr})dk_region_col_ptr(p, DK_{upper}_COL_{col_upper}) : NULL, p->live_count }};"
+                );
+                out.push_str("}\n\n");
+            }
         }
     }
 
@@ -3152,6 +3548,7 @@ fn collect_reassigned_vars_expr(
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -3459,14 +3856,19 @@ fn emit_implement_method(
         }
         if let Some(&p_idx) = dir.region_index.get(&param.ty.name) {
             let plane = &dir.regions[p_idx];
-            region_vars.insert(param.name.clone(), (plane, true));
-            let qualifier = if matches!(param.mode, ParamMode::In) {
-                const_regions.insert(param.name.clone());
-                "const DkRegion * restrict"
+            if matches!(param.mode, ParamMode::Move) {
+                region_vars.insert(param.name.clone(), (plane, false));
+                let _ = write!(out, "DkRegion {}", param.name);
             } else {
-                "DkRegion * restrict"
-            };
-            let _ = write!(out, "{} {}", qualifier, param.name);
+                region_vars.insert(param.name.clone(), (plane, true));
+                let qualifier = if matches!(param.mode, ParamMode::In) {
+                    const_regions.insert(param.name.clone());
+                    "const DkRegion * restrict"
+                } else {
+                    "DkRegion * restrict"
+                };
+                let _ = write!(out, "{} {}", qualifier, param.name);
+            }
         } else if param.ty.name == "Text" {
             text_vars.insert(param.name.clone(), true);
             let qualifier = if matches!(param.mode, ParamMode::In) {
@@ -3605,14 +4007,19 @@ fn emit_pipeline_fn(
         }
         if let Some(&p_idx) = dir.region_index.get(&param.ty.name) {
             let plane = &dir.regions[p_idx];
-            region_vars.insert(param.name.clone(), (plane, true));
-            let qualifier = if matches!(param.mode, ParamMode::In) {
-                const_regions.insert(param.name.clone());
-                "const DkRegion * restrict"
+            if matches!(param.mode, ParamMode::Move) {
+                region_vars.insert(param.name.clone(), (plane, false));
+                let _ = write!(out, "DkRegion {}", param.name);
             } else {
-                "DkRegion * restrict"
-            };
-            let _ = write!(out, "{} {}", qualifier, param.name);
+                region_vars.insert(param.name.clone(), (plane, true));
+                let qualifier = if matches!(param.mode, ParamMode::In) {
+                    const_regions.insert(param.name.clone());
+                    "const DkRegion * restrict"
+                } else {
+                    "DkRegion * restrict"
+                };
+                let _ = write!(out, "{} {}", qualifier, param.name);
+            }
         } else if param.ty.name == "Text" {
             text_vars.insert(param.name.clone(), true);
             let qualifier = if matches!(param.mode, ParamMode::In) {
@@ -3766,14 +4173,19 @@ fn emit_concrete_fn(
             .map_or(param.ty.name.as_str(), String::as_str);
         if let Some(&p_idx) = dir.region_index.get(resolved_ty_name) {
             let plane = &dir.regions[p_idx];
-            region_vars.insert(param.name.clone(), (plane, true));
-            let qualifier = if matches!(param.mode, ParamMode::In) {
-                const_regions.insert(param.name.clone());
-                "const DkRegion * restrict"
+            if matches!(param.mode, ParamMode::Move) {
+                region_vars.insert(param.name.clone(), (plane, false));
+                let _ = write!(out, "DkRegion {}", param.name);
             } else {
-                "DkRegion * restrict"
-            };
-            let _ = write!(out, "{} {}", qualifier, param.name);
+                region_vars.insert(param.name.clone(), (plane, true));
+                let qualifier = if matches!(param.mode, ParamMode::In) {
+                    const_regions.insert(param.name.clone());
+                    "const DkRegion * restrict"
+                } else {
+                    "DkRegion * restrict"
+                };
+                let _ = write!(out, "{} {}", qualifier, param.name);
+            }
         } else if resolved_ty_name == "Text" {
             text_vars.insert(param.name.clone(), true);
             let qualifier = if matches!(param.mode, ParamMode::In) {
@@ -3929,6 +4341,7 @@ fn collect_free_vars_expr(
         }
         Expr::Grouped(inner)
         | Expr::Ref(inner)
+        | Expr::Move(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -4565,7 +4978,7 @@ fn cursor_column_assign_target(target: ExprId, arena: &AstArena, cursor_var: &st
         Expr::BitIndex { base, .. } | Expr::BitSlice { base, .. } => {
             cursor_column_assign_target(*base, arena, cursor_var)
         }
-        Expr::Grouped(inner) | Expr::Ref(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
             cursor_column_assign_target(*inner, arena, cursor_var)
         }
         _ => false,
@@ -4592,7 +5005,7 @@ fn expr_parallel_foreach_safe(expr_id: ExprId, arena: &AstArena) -> bool {
                 && expr_parallel_foreach_safe(*hi, arena)
                 && expr_parallel_foreach_safe(*lo, arena)
         }
-        Expr::Grouped(rhs) | Expr::Ref(rhs) | Expr::Unary { rhs, .. } => {
+        Expr::Grouped(rhs) | Expr::Ref(rhs) | Expr::Move(rhs) | Expr::Unary { rhs, .. } => {
             expr_parallel_foreach_safe(*rhs, arena)
         }
         Expr::NumericConversion { receiver, .. } => expr_parallel_foreach_safe(*receiver, arena),
@@ -4930,6 +5343,161 @@ fn emit_parallel_foreach(
     let _ = writeln!(out, "{}}}", indent);
 }
 
+fn decompose_span_lvalue(
+    target: ExprId,
+    ctx: &FnGenCtx<'_>,
+) -> Option<(ExprId, ExprId, String, Vec<String>)> {
+    let arena = &ctx.module.arena;
+    let mut cur = unwrap_grouped_expr_arena(target, arena);
+    let mut fields = Vec::new();
+    while let Expr::Field { base, field } = arena.expr(cur) {
+        fields.push(arena.text.resolve(*field).to_string());
+        cur = unwrap_grouped_expr_arena(*base, arena);
+    }
+    let Expr::BitIndex { base, bit } = arena.expr(cur) else {
+        return None;
+    };
+    let base_c_ty = infer_expr_c_type(*base, ctx);
+    let (false, tag_str) = parse_span_c_type(&base_c_ty)? else {
+        return None;
+    };
+    fields.reverse();
+    Some((*base, *bit, tag_str.to_string(), fields))
+}
+
+fn resolve_field_chain_ty(
+    root_struct: &str,
+    fields: &[String],
+    module: &Module,
+) -> Option<TypeRef> {
+    let mut cur_struct = root_struct.to_string();
+    let mut last_ty: Option<TypeRef> = None;
+    for field_name in fields {
+        let st = module.structs.iter().find(|s| s.name == cur_struct)?;
+        let f = st.fields.iter().find(|f| f.name == *field_name)?;
+        let resolved = resolve_c23_alias_type_ref(&f.ty, module);
+        cur_struct = resolved.name.clone();
+        last_ty = Some(resolved);
+    }
+    last_ty
+}
+
+#[inline(never)]
+fn try_emit_span_index_assign(
+    target: ExprId,
+    op: AssignOp,
+    value: ExprId,
+    assign_expected: Option<&TypeRef>,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) -> bool {
+    let Some((base, bit, tag, fields)) = decompose_span_lvalue(target, ctx) else {
+        return false;
+    };
+    let elem_ty = span_tag_to_elem_c_type(&tag);
+    hoist_switch_exprs(base, None, ctx, indent, out);
+    hoist_switch_exprs(bit, None, ctx, indent, out);
+    let span_c = emit_expr(base, ctx);
+    let idx_c = emit_expr(bit, ctx);
+    if fields.is_empty() {
+        let rhs_c = if let Some(expected) = assign_expected {
+            emit_expr_as(value, expected, ctx)
+        } else {
+            emit_expr(value, ctx)
+        };
+        if matches!(op, AssignOp::Assign) {
+            let _ = writeln!(
+                out,
+                "{}dk_span_set_{}({}, (uint32_t)({}), {});",
+                indent, tag, span_c, idx_c, rhs_c
+            );
+        } else {
+            let sp_tmp = ctx.next_tmp("sp");
+            let si_tmp = ctx.next_tmp("si");
+            let cur_val = format!("{}.ptr[{}]", sp_tmp, si_tmp);
+            let combined = apply_assign_op(op, &cur_val, &rhs_c, &elem_ty);
+            let _ = writeln!(out, "{}{{", indent);
+            let inner = format!("{}    ", indent);
+            let _ = writeln!(out, "{}DkSpan_{} {} = {};", inner, tag, sp_tmp, span_c);
+            let _ = writeln!(out, "{}uint32_t {} = (uint32_t)({});", inner, si_tmp, idx_c);
+            let _ = writeln!(
+                out,
+                "{}dk_assert({} < {}.len, \"span index out of bounds\");",
+                inner, si_tmp, sp_tmp
+            );
+            let _ = writeln!(out, "{}{} = {};", inner, cur_val, combined);
+            let _ = writeln!(out, "{}}}", indent);
+        }
+        return true;
+    }
+
+    let field_ty = assign_expected
+        .cloned()
+        .or_else(|| resolve_field_chain_ty(&elem_ty, &fields, ctx.module));
+    let rhs_c = if let Some(ref fty) = field_ty {
+        emit_expr_as(value, fty, ctx)
+    } else {
+        emit_expr(value, ctx)
+    };
+    let field_chain = fields.join(".");
+    if matches!(op, AssignOp::Assign) {
+        let _ = writeln!(
+            out,
+            "{}dk_span_elem_ptr_{}({}, (uint32_t)({}))->{} = {};",
+            indent, tag, span_c, idx_c, field_chain, rhs_c
+        );
+    } else {
+        let ep_tmp = ctx.next_tmp("ep");
+        let dest_ty = field_ty
+            .as_ref()
+            .map(|t| c_type_of(t, ctx.module))
+            .unwrap_or_else(|| infer_expr_c_type(target, ctx));
+        let cur_val = format!("{}->{}", ep_tmp, field_chain);
+        let combined = apply_assign_op(op, &cur_val, &rhs_c, &dest_ty);
+        let _ = writeln!(out, "{}{{", indent);
+        let inner = format!("{}    ", indent);
+        let _ = writeln!(
+            out,
+            "{}{} *{} = dk_span_elem_ptr_{}({}, (uint32_t)({}));",
+            inner, elem_ty, ep_tmp, tag, span_c, idx_c
+        );
+        let _ = writeln!(out, "{}{} = {};", inner, cur_val, combined);
+        let _ = writeln!(out, "{}}}", indent);
+    }
+    true
+}
+
+#[inline(never)]
+fn try_emit_region_reassign(
+    target: ExprId,
+    op: AssignOp,
+    value: ExprId,
+    assign_expected: Option<&TypeRef>,
+    ctx: &mut FnGenCtx<'_>,
+    indent: &str,
+    out: &mut String,
+) -> bool {
+    if !matches!(op, AssignOp::Assign) {
+        return false;
+    }
+    let arena = &ctx.module.arena;
+    let Expr::Ident(sym) = arena.expr(unwrap_grouped_expr_arena(target, arena)) else {
+        return false;
+    };
+    let tname = arena.text.resolve(*sym);
+    let Some((_, dst_ptr)) = ctx.region_ptr_expr(tname) else {
+        return false;
+    };
+    hoist_switch_exprs(value, assign_expected, ctx, indent, out);
+    let rhs_c = emit_region_move_expr(value, ctx);
+    let tmp = ctx.next_tmp("rmv");
+    let _ = writeln!(out, "{}DkRegion {} = {};", indent, tmp, rhs_c);
+    let _ = writeln!(out, "{}dk_region_free({});", indent, dst_ptr);
+    let _ = writeln!(out, "{}*({}) = {};", indent, dst_ptr, tmp);
+    true
+}
+
 fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut String) {
     let stmt_line = ctx.module.arena.stmt_span(stmt_id).line;
     ctx.maybe_emit_line_directive(stmt_line, out);
@@ -5053,6 +5621,24 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 return;
             }
 
+            // Case 1d: Local `OwnedRegion` / region value from `move src`, implicit move, or function call returning `DkRegion`
+            if !matches!(arena.expr(init), Expr::Try(_)) {
+                if let Some(region_name) = infer_region_expr_name(init, ty.as_ref(), ctx) {
+                    let p_idx = dir.region_index[&region_name];
+                    let plane = &dir.regions[p_idx];
+                    hoist_switch_exprs(init, ty.as_ref(), ctx, indent, out);
+                    let init_c = emit_region_move_expr(init, ctx);
+                    let _ = writeln!(out, "{}DkRegion {} = {};", indent, vname, init_c);
+                    ctx.region_vars.insert(vname.clone(), (plane, false));
+                    ctx.stack_array_vars.remove(&vname);
+                    ctx.ref_vars.remove(&vname);
+                    if is_using {
+                        ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
+                    }
+                    return;
+                }
+            }
+
             // Case 2: Error propagation `var r = Call(...)?;`
             if let &Expr::Try(inner) = arena.expr(init) {
                 hoist_switch_exprs(inner, None, ctx, indent, out);
@@ -5061,6 +5647,18 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 let inner_c = emit_expr(inner, ctx);
                 let _ = writeln!(out, "{}{} {} = {};", indent, res_c_ty, tmp, inner_c);
                 emit_try_early_return(&tmp, ctx, indent, out);
+                if let Some(region_name) = infer_region_expr_name(init, ty.as_ref(), ctx) {
+                    let p_idx = dir.region_index[&region_name];
+                    let plane = &dir.regions[p_idx];
+                    let _ = writeln!(out, "{}DkRegion {} = {}.ok;", indent, vname, tmp);
+                    ctx.region_vars.insert(vname.clone(), (plane, false));
+                    ctx.stack_array_vars.remove(&vname);
+                    ctx.ref_vars.remove(&vname);
+                    if is_using {
+                        ctx.scope_cleanups.push(ScopeCleanup::FreeRegion(vname));
+                    }
+                    return;
+                }
                 let ok_ty = ty
                     .as_ref()
                     .map(|t| c_scalar_type(&t.name, Some(module)))
@@ -5252,8 +5850,18 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 }
             }
 
+            // Span element assignment: `span[i] = val` / `span[i] += val`
+            if try_emit_span_index_assign(target, op, value, assign_expected, ctx, indent, out) {
+                return;
+            }
+
+            // Reassignment of an OwnedRegion local variable (`a = Transform(move a);`, `a = move b;`, `a = b;`)
+            if try_emit_region_reassign(target, op, value, assign_expected, ctx, indent, out) {
+                return;
+            }
+
             let lhs_c = emit_expr(target, ctx);
-            let rhs_c = if matches!(op, AssignOp::Assign) {
+            let mut rhs_c = if matches!(op, AssignOp::Assign) {
                 if let Some(expected) = assign_expected {
                     emit_expr_as(value, expected, ctx)
                 } else if let Expr::Ident(sym) = arena.expr(target) {
@@ -5301,6 +5909,14 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             } else {
                 emit_expr(value, ctx)
             };
+            if matches!(op, AssignOp::Assign) && assign_expected.is_none() {
+                let target_ty = infer_expr_c_type(target, ctx);
+                if let Some((true, tag)) = parse_span_c_type(&target_ty) {
+                    if infer_expr_c_type(value, ctx) == format!("DkSpan_{}", tag) {
+                        rhs_c = format!("dk_span_to_ro_{}({})", tag, rhs_c);
+                    }
+                }
+            }
             if matches!(op, AssignOp::Assign) {
                 let _ = writeln!(out, "{}{} = {};", indent, lhs_c, rhs_c);
             } else {
@@ -5635,6 +6251,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 let saved_consts = ctx.const_env.clone();
                 let saved_const_types = ctx.const_types.clone();
                 let saved_handle_regions = ctx.handle_var_regions.clone();
+                let saved_region_vars = ctx.region_vars.clone();
+                let saved_stack_array_vars = ctx.stack_array_vars.clone();
                 if let Some(bind_sym) = binding {
                     let bname = arena.text.resolve(bind_sym).to_string();
                     emit_is_pattern_binding(
@@ -5647,6 +6265,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 ctx.const_env = saved_consts;
                 ctx.const_types = saved_const_types;
                 ctx.handle_var_regions = saved_handle_regions;
+                ctx.region_vars = saved_region_vars;
+                ctx.stack_array_vars = saved_stack_array_vars;
                 if !else_body.is_empty() {
                     let _ = writeln!(out, "{}}} else {{", indent);
                     emit_scoped_stmts(&else_body, ctx, &inner, out);
@@ -5886,6 +6506,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             let saved_const_types = ctx.const_types.clone();
             let saved_refs = ctx.ref_vars.clone();
             let saved_handle_regions = ctx.handle_var_regions.clone();
+            let saved_region_vars = ctx.region_vars.clone();
+            let saved_stack_array_vars = ctx.stack_array_vars.clone();
             ctx.ref_vars.remove(&vname);
             emit_is_pattern_binding(
                 init,
@@ -5904,6 +6526,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             ctx.const_types = saved_const_types;
             ctx.ref_vars = saved_refs;
             ctx.handle_var_regions = saved_handle_regions;
+            ctx.region_vars = saved_region_vars;
+            ctx.stack_array_vars = saved_stack_array_vars;
             if !else_body.is_empty() {
                 let _ = writeln!(out, "{}}} else {{", blk);
                 emit_scoped_stmts(&else_body, ctx, &inner, out);
@@ -6529,6 +7153,8 @@ fn emit_switch_stmt(
             let saved_consts = ctx.const_env.clone();
             let saved_const_types = ctx.const_types.clone();
             let saved_handle_regions = ctx.handle_var_regions.clone();
+            let saved_region_vars = ctx.region_vars.clone();
+            let saved_stack_array_vars = ctx.stack_array_vars.clone();
             emit_switch_pattern_binding(
                 scrutinee,
                 &scr_ty,
@@ -6544,6 +7170,8 @@ fn emit_switch_stmt(
             ctx.const_env = saved_consts;
             ctx.const_types = saved_const_types;
             ctx.handle_var_regions = saved_handle_regions;
+            ctx.region_vars = saved_region_vars;
+            ctx.stack_array_vars = saved_stack_array_vars;
         }
         if !arms.is_empty() {
             if !has_else {
@@ -6650,6 +7278,8 @@ fn emit_switch_expr(
             let saved_consts = ctx.const_env.clone();
             let saved_const_types = ctx.const_types.clone();
             let saved_handle_regions = ctx.handle_var_regions.clone();
+            let saved_region_vars = ctx.region_vars.clone();
+            let saved_stack_array_vars = ctx.stack_array_vars.clone();
             emit_switch_pattern_binding(
                 scrutinee,
                 &scr_ty,
@@ -6662,6 +7292,8 @@ fn emit_switch_expr(
             hoist_switch_exprs(arm.value, result_ty, ctx, &inner, out);
             let val_c = if let Some(rty) = result_ty {
                 emit_expr_as(arm.value, rty, ctx)
+            } else if dest_cty == "DkRegion" {
+                emit_region_move_expr(arm.value, ctx)
             } else {
                 emit_expr(arm.value, ctx)
             };
@@ -6675,6 +7307,8 @@ fn emit_switch_expr(
             ctx.const_env = saved_consts;
             ctx.const_types = saved_const_types;
             ctx.handle_var_regions = saved_handle_regions;
+            ctx.region_vars = saved_region_vars;
+            ctx.stack_array_vars = saved_stack_array_vars;
         }
         if !arms.is_empty() {
             if !has_else {
@@ -6711,6 +7345,8 @@ fn emit_switch_expr(
         hoist_switch_exprs(arm.value, result_ty, ctx, &body_indent, out);
         let val_c = if let Some(rty) = result_ty {
             emit_expr_as(arm.value, rty, ctx)
+        } else if dest_cty == "DkRegion" {
+            emit_region_move_expr(arm.value, ctx)
         } else {
             emit_expr(arm.value, ctx)
         };
@@ -6743,6 +7379,7 @@ fn collect_out_vars_expr(expr_id: ExprId, arena: &AstArena, out: &mut BTreeSet<S
         }
         Expr::Grouped(e)
         | Expr::Ref(e)
+        | Expr::Move(e)
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
@@ -6785,6 +7422,7 @@ fn expr_has_wire_try_decode(expr_id: ExprId, arena: &AstArena, dir: &DirModule) 
         }
         Expr::Grouped(e)
         | Expr::Ref(e)
+        | Expr::Move(e)
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
@@ -6826,6 +7464,7 @@ fn expr_needs_hoisting(expr_id: ExprId, arena: &AstArena) -> bool {
         Expr::Field { base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -6873,7 +7512,8 @@ fn root_assign_ident(expr_id: ExprId, arena: &AstArena) -> Option<String> {
         | Expr::BitIndex { base, .. }
         | Expr::BitSlice { base, .. }
         | Expr::Grouped(base)
-        | Expr::Ref(base) => root_assign_ident(*base, arena),
+        | Expr::Ref(base)
+        | Expr::Move(base) => root_assign_ident(*base, arena),
         _ => None,
     }
 }
@@ -6889,6 +7529,7 @@ fn collect_mutated_root_vars_expr(
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -7490,7 +8131,7 @@ fn hoist_switch_exprs(
             let tmp = emit_optional_field_hoist(expr_id, base, field, ctx, indent, out);
             ctx.hoisted_exprs.insert(expr_id, tmp);
         }
-        Expr::Grouped(inner) | Expr::Ref(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
             hoist_switch_exprs(inner, expected_ty, ctx, indent, out)
         }
         Expr::Field { base, .. }
@@ -7930,6 +8571,68 @@ fn is_pattern_check_expr(tmp: &str, res_ty: &str, kind: PatternKind) -> String {
     }
 }
 
+fn resolve_pattern_region_name(
+    scrutinee: ExprId,
+    res_ty: &str,
+    kind: PatternKind,
+    ctx: &FnGenCtx<'_>,
+) -> Option<String> {
+    if let Some(ty) = ctx.dir.expr_types.get(&scrutinee) {
+        let resolved = resolve_c23_alias_type_ref(ty, ctx.module);
+        match kind {
+            PatternKind::Ok => {
+                if resolved.error_ty.is_some() && ctx.dir.region_index.contains_key(&resolved.name)
+                {
+                    return Some(resolved.name);
+                }
+            }
+            PatternKind::Some => {
+                if resolved.optional
+                    && resolved.error_ty.is_none()
+                    && ctx.dir.region_index.contains_key(&resolved.name)
+                {
+                    return Some(resolved.name);
+                }
+            }
+            PatternKind::Err => {}
+        }
+    }
+    match kind {
+        PatternKind::Some => {
+            let inner_name = res_ty.strip_prefix("DkOpt_")?;
+            ctx.dir
+                .region_index
+                .contains_key(inner_name)
+                .then(|| inner_name.to_string())
+        }
+        PatternKind::Ok => {
+            if let Expr::Call { callee, .. } =
+                ctx.module.arena.expr(unwrap_grouped_expr(scrutinee, ctx))
+            {
+                if let Expr::Ident(fn_sym) = ctx.module.arena.expr(*callee) {
+                    let fname = ctx.module.arena.text.resolve(*fn_sym);
+                    if let Some(rty) = ctx.fn_ret_types.get(fname) {
+                        let resolved = resolve_c23_alias_type_ref(rty, ctx.module);
+                        if ctx.dir.region_index.contains_key(&resolved.name) {
+                            return Some(resolved.name);
+                        }
+                    }
+                }
+            }
+            let rest = res_ty.strip_prefix("DkRes_")?;
+            ctx.dir
+                .regions
+                .iter()
+                .filter(|r| {
+                    rest.starts_with(&r.name) && rest.as_bytes().get(r.name.len()) == Some(&b'_')
+                })
+                .max_by_key(|r| r.name.len())
+                .map(|r| r.name.clone())
+        }
+        PatternKind::Err => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_is_pattern_binding(
     scrutinee: ExprId,
@@ -7944,6 +8647,29 @@ fn emit_is_pattern_binding(
     ctx.const_env.remove(bname);
     ctx.const_types.remove(bname);
     ctx.optional_vars.remove(bname);
+    if matches!(kind, PatternKind::Ok | PatternKind::Some) {
+        if let Some(reg_name) = resolve_pattern_region_name(scrutinee, res_ty, kind, ctx) {
+            let p_idx = ctx.dir.region_index[&reg_name];
+            let plane = &ctx.dir.regions[p_idx];
+            let field = if matches!(kind, PatternKind::Ok) {
+                "ok"
+            } else {
+                "val"
+            };
+            ctx.region_vars.insert(bname.to_string(), (plane, false));
+            ctx.stack_array_vars.remove(bname);
+            ctx.ref_vars.remove(bname);
+            ctx.var_c_types.remove(bname);
+            let _ = writeln!(
+                out,
+                "{}DK_MAYBE_UNUSED DkRegion {} = dk_region_move(&{}.{});",
+                indent, bname, tmp, field
+            );
+            return;
+        }
+    }
+    ctx.region_vars.remove(bname);
+    ctx.stack_array_vars.remove(bname);
     match kind {
         PatternKind::Ok => {
             let ok_ty = infer_pattern_ok_c_type(scrutinee, res_ty, ctx);
@@ -8341,6 +9067,92 @@ fn emit_fused_query_return<'a>(
     };
     let _ = writeln!(out, "{}return {};", blk_indent, ret_expr);
     let _ = writeln!(out, "{}}}", indent);
+}
+
+fn infer_region_expr_name(
+    expr_id: ExprId,
+    explicit_ty: Option<&TypeRef>,
+    ctx: &FnGenCtx<'_>,
+) -> Option<String> {
+    if let Some(ty) = explicit_ty {
+        let resolved = resolve_c23_alias_type_ref(ty, ctx.module);
+        if resolved.error_ty.is_none()
+            && !resolved.optional
+            && ctx.dir.region_index.contains_key(&resolved.name)
+        {
+            return Some(resolved.name);
+        }
+    }
+    if let Some(ty) = ctx.dir.expr_types.get(&expr_id) {
+        let resolved = resolve_c23_alias_type_ref(ty, ctx.module);
+        if resolved.error_ty.is_none()
+            && !resolved.optional
+            && ctx.dir.region_index.contains_key(&resolved.name)
+        {
+            return Some(resolved.name);
+        }
+    }
+    let arena = &ctx.module.arena;
+    let inner = unwrap_grouped_expr_arena(expr_id, arena);
+    match arena.expr(inner) {
+        Expr::Move(src) => infer_region_expr_name(*src, None, ctx),
+        Expr::Ident(sym) => {
+            let name = arena.text.resolve(*sym);
+            ctx.region_vars.get(name).map(|(pl, _)| pl.name.clone())
+        }
+        Expr::Call { callee, .. } => match arena.expr(*callee) {
+            Expr::Ident(fn_sym) => {
+                let fname = arena.text.resolve(*fn_sym);
+                let rty = ctx.fn_ret_types.get(fname)?;
+                let resolved = resolve_c23_alias_type_ref(rty, ctx.module);
+                if resolved.error_ty.is_none()
+                    && !resolved.optional
+                    && ctx.dir.region_index.contains_key(&resolved.name)
+                {
+                    Some(resolved.name)
+                } else {
+                    None
+                }
+            }
+            Expr::Field { base, field } => {
+                let method = arena.text.resolve(*field);
+                let b_inner = unwrap_grouped_expr_arena(*base, arena);
+                let Expr::Ident(bsym) = arena.expr(b_inner) else {
+                    return None;
+                };
+                let (plane, _) = ctx.region_vars.get(arena.text.resolve(*bsym))?;
+                let m = lookup_implement_method(ctx.module, &plane.name, method)?;
+                let resolved = resolve_c23_alias_type_ref(&m.ret_ty, ctx.module);
+                if resolved.error_ty.is_none()
+                    && !resolved.optional
+                    && ctx.dir.region_index.contains_key(&resolved.name)
+                {
+                    Some(resolved.name)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        Expr::Try(try_inner) => {
+            let ti = unwrap_grouped_expr_arena(*try_inner, arena);
+            if let Expr::Call { callee, .. } = arena.expr(ti) {
+                if let Expr::Ident(fn_sym) = arena.expr(*callee) {
+                    let fname = arena.text.resolve(*fn_sym);
+                    let rty = ctx.fn_ret_types.get(fname)?;
+                    let resolved = resolve_c23_alias_type_ref(rty, ctx.module);
+                    if resolved.error_ty.is_some()
+                        && !resolved.optional
+                        && ctx.dir.region_index.contains_key(&resolved.name)
+                    {
+                        return Some(resolved.name);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 fn match_region_init(expr_id: ExprId, arena: &AstArena, dir: &DirModule) -> Option<String> {
@@ -8875,7 +9687,11 @@ fn collect_referenced_cols_expr(
             collect_referenced_cols_expr(*hi, arena, cursor_var, out_cols);
             collect_referenced_cols_expr(*lo, arena, cursor_var, out_cols);
         }
-        Expr::Grouped(rhs) | Expr::Ref(rhs) | Expr::Unary { rhs, .. } | Expr::Try(rhs) => {
+        Expr::Grouped(rhs)
+        | Expr::Ref(rhs)
+        | Expr::Move(rhs)
+        | Expr::Unary { rhs, .. }
+        | Expr::Try(rhs) => {
             collect_referenced_cols_expr(*rhs, arena, cursor_var, out_cols);
         }
         Expr::NumericConversion { receiver, .. } => {
@@ -9124,6 +9940,7 @@ fn handle_expr_region_name(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> Option<String
         }
     }
     match arena.expr(inner) {
+        Expr::Move(src) => handle_expr_region_name(*src, ctx),
         Expr::Ident(sym) => ctx
             .handle_var_regions
             .get(arena.text.resolve(*sym))
@@ -9155,7 +9972,12 @@ fn handle_expr_region_name(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> Option<String
                     if let Some((plane, _)) = ctx.region_vars.get(bname) {
                         if matches!(
                             method,
-                            "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                            "Spawn"
+                                | "SpawnDefault"
+                                | "TrySpawn"
+                                | "TrySpawnDefault"
+                                | "AcquireOwned"
+                                | "TryAcquireOwned"
                         ) {
                             return Some(plane.name.clone());
                         }
@@ -9373,6 +10195,11 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 return format!("((uint32_t)({}) * 1048576u)", emit_expr(*base, ctx));
             }
 
+            // 4c. Span length property: `span.Len` -> `(span).len`
+            if field_name == "Len" && parse_span_c_type(&infer_expr_c_type(*base, ctx)).is_some() {
+                return format!("({}).len", emit_expr(*base, ctx));
+            }
+
             // 5. Handle slot index extraction: `id.Slot` -> `dk_id_slot(id)` / `dk_id_slot_monotonic(id)`
             if field_name == "Slot"
                 && !ctx
@@ -9392,6 +10219,21 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             format!("{}.{}", emit_expr(*base, ctx), field_name)
         }
         Expr::BitIndex { base, bit } => {
+            let base_c_ty = infer_expr_c_type(*base, ctx);
+            if let Some((is_ro, tag)) = parse_span_c_type(&base_c_ty) {
+                let helper = if is_ro {
+                    "dk_rospan_get"
+                } else {
+                    "dk_span_get"
+                };
+                return format!(
+                    "{}_{}({}, (uint32_t)({}))",
+                    helper,
+                    tag,
+                    emit_expr(*base, ctx),
+                    emit_expr(*bit, ctx)
+                );
+            }
             let (_, bits) = bit_op_unsigned_c_type_and_width(*base, ctx);
             let b = emit_expr(*base, ctx);
             let idx = emit_expr(*bit, ctx);
@@ -9412,6 +10254,16 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         }
         Expr::Grouped(inner) => format!("({})", emit_expr(*inner, ctx)),
         Expr::Ref(inner) => emit_expr(*inner, ctx),
+        Expr::Move(inner) => {
+            let u = unwrap_grouped_expr_arena(*inner, arena);
+            if let Expr::Ident(sym) = arena.expr(u) {
+                let name = arena.text.resolve(*sym);
+                if let Some((_, ptr_expr)) = ctx.region_ptr_expr(name) {
+                    return format!("dk_region_move({})", ptr_expr);
+                }
+            }
+            emit_expr(*inner, ctx)
+        }
         Expr::NumericConversion {
             receiver,
             method,
@@ -9438,9 +10290,39 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         }
         Expr::Binary { op, lhs, rhs } => emit_binary_expr(expr_id, *op, *lhs, *rhs, ctx),
         Expr::Call { callee, args } => {
-            // SliceRange constructor & Region methods: `SliceRange.New(off, len)`, `a.Spawn()`, `a.Destroy(id)`
+            // SliceRange constructor, Span/str/Arena/Region methods
             if let Expr::Field { base, field } = arena.expr(*callee) {
                 let method = arena.text.resolve(*field);
+                let recv_c_ty = infer_expr_c_type(*base, ctx);
+                if let Some((is_ro, tag)) = parse_span_c_type(&recv_c_ty) {
+                    if method == "Slice" && args.len() == 2 {
+                        let helper = if is_ro {
+                            "dk_rospan_slice"
+                        } else {
+                            "dk_span_slice"
+                        };
+                        return format!(
+                            "{}_{}({}, (uint32_t)({}), (uint32_t)({}))",
+                            helper,
+                            tag,
+                            emit_expr(*base, ctx),
+                            emit_expr(args[0], ctx),
+                            emit_expr(args[1], ctx)
+                        );
+                    }
+                    if method == "AsReadOnly" && args.is_empty() {
+                        if is_ro {
+                            return emit_expr(*base, ctx);
+                        }
+                        return format!("dk_span_to_ro_{}({})", tag, emit_expr(*base, ctx));
+                    }
+                }
+                if recv_c_ty == "const char *"
+                    && matches!(method, "AsBytes" | "AsSpan")
+                    && args.is_empty()
+                {
+                    return format!("dk_str_as_rospan({})", emit_expr(*base, ctx));
+                }
                 if let Expr::Ident(base_sym) = arena.expr(unwrap_grouped_expr_arena(*base, arena)) {
                     let base_name = arena.text.resolve(*base_sym);
                     if base_name == "SliceRange" && method == "New" && args.len() == 2 {
@@ -9462,7 +10344,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             emit_expr(arg, ctx)
                         };
                         if method == "TryDecode" && (args.len() == 2 || args.len() == 3) {
-                            let buf_c = emit_arena_arg(args[0]);
+                            let arg0_ty = infer_expr_c_type(args[0], ctx);
                             let off_c = if args.len() == 3 {
                                 emit_expr(args[1], ctx)
                             } else {
@@ -9470,6 +10352,21 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             };
                             if let Expr::OutVar(out_sym) = arena.expr(*args.last().unwrap()) {
                                 let out_name = arena.text.resolve(*out_sym);
+                                if arg0_ty == "DkSpan_uint8_t" || arg0_ty == "DkROSpan_uint8_t" {
+                                    let span_c = if arg0_ty == "DkSpan_uint8_t" {
+                                        format!(
+                                            "dk_span_to_ro_uint8_t({})",
+                                            emit_expr(args[0], ctx)
+                                        )
+                                    } else {
+                                        emit_expr(args[0], ctx)
+                                    };
+                                    return format!(
+                                        "dk_wire_try_decode_span_{}({}, (uint32_t)({}), &{})",
+                                        base_name, span_c, off_c, out_name
+                                    );
+                                }
+                                let buf_c = emit_arena_arg(args[0]);
                                 return format!(
                                     "dk_wire_try_decode_{}({}, (uint32_t)({}), &{})",
                                     base_name, buf_c, off_c, out_name
@@ -9477,8 +10374,17 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             }
                         }
                         if method == "Encode" && args.len() == 2 {
-                            let buf_c = emit_arena_arg(args[0]);
+                            let arg0_ty = infer_expr_c_type(args[0], ctx);
                             let val_c = emit_expr(args[1], ctx);
+                            if arg0_ty == "DkSpan_uint8_t" {
+                                return format!(
+                                    "dk_wire_encode_span_{}({}, {})",
+                                    base_name,
+                                    emit_expr(args[0], ctx),
+                                    val_c
+                                );
+                            }
+                            let buf_c = emit_arena_arg(args[0]);
                             return format!("dk_wire_encode_{}({}, {})", base_name, buf_c, val_c);
                         }
                     }
@@ -9592,16 +10498,69 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             "Reset" if args.is_empty() => {
                                 return format!("dk_arena_reset({})", ptr_expr);
                             }
+                            "AsBytes" if args.is_empty() => {
+                                if ctx.const_arenas.contains(base_name) {
+                                    return format!(
+                                        "(DkROSpan_uint8_t){{ (const uint8_t *)(({})->data), (uint32_t)(({})->used) }}",
+                                        ptr_expr, ptr_expr
+                                    );
+                                }
+                                return format!(
+                                    "(DkSpan_uint8_t){{ (uint8_t *)(({})->data), (uint32_t)(({})->used) }}",
+                                    ptr_expr, ptr_expr
+                                );
+                            }
+                            "AsReadOnlyBytes" if args.is_empty() => {
+                                return format!(
+                                    "(DkROSpan_uint8_t){{ (const uint8_t *)(({})->data), (uint32_t)(({})->used) }}",
+                                    ptr_expr, ptr_expr
+                                );
+                            }
+                            "SliceBytes" if args.len() == 2 => {
+                                let off_c = emit_expr(args[0], ctx);
+                                let len_c = emit_expr(args[1], ctx);
+                                if ctx.const_arenas.contains(base_name) {
+                                    return format!(
+                                        "dk_rospan_slice_uint8_t((DkROSpan_uint8_t){{ (const uint8_t *)(({})->data), (uint32_t)(({})->used) }}, (uint32_t)({}), (uint32_t)({}))",
+                                        ptr_expr, ptr_expr, off_c, len_c
+                                    );
+                                }
+                                return format!(
+                                    "dk_span_slice_uint8_t((DkSpan_uint8_t){{ (uint8_t *)(({})->data), (uint32_t)(({})->used) }}, (uint32_t)({}), (uint32_t)({}))",
+                                    ptr_expr, ptr_expr, off_c, len_c
+                                );
+                            }
                             _ => {}
                         }
                     }
                     if let Some((plane, ptr_expr)) = ctx.region_ptr_expr(base_name) {
                         if let Some(sa_prefix) = ctx.stack_array_access(base_name) {
-                            if method == "Spawn" && args.is_empty() {
+                            if matches!(method, "Spawn" | "AcquireOwned") && args.is_empty() {
                                 return format!("dk_stack_{}_spawn({})", plane.name, ptr_expr);
                             }
-                            if method == "TrySpawn" && args.is_empty() {
+                            if matches!(method, "TrySpawn" | "TryAcquireOwned") && args.is_empty() {
                                 return format!("dk_stack_{}_try_spawn({})", plane.name, ptr_expr);
+                            }
+                            if method == "ColumnSpan" && args.len() == 1 {
+                                if let Expr::Ident(col_sym) = arena.expr(args[0]) {
+                                    let col_name = arena.text.resolve(*col_sym);
+                                    if let Some(col) =
+                                        plane.columns.iter().find(|c| c.name == col_name)
+                                    {
+                                        let c_elem = c_type_of(&col.ty, ctx.module);
+                                        let tag = span_tag_for_c_type(&c_elem);
+                                        if ctx.const_regions.contains(base_name) {
+                                            return format!(
+                                                "(DkROSpan_{}){{ {}col_{}, {}live_count }}",
+                                                tag, sa_prefix, col_name, sa_prefix
+                                            );
+                                        }
+                                        return format!(
+                                            "(DkSpan_{}){{ {}col_{}, {}live_count }}",
+                                            tag, sa_prefix, col_name, sa_prefix
+                                        );
+                                    }
+                                }
                             }
                             if method == "SpawnDefault" && args.is_empty() {
                                 return format!(
@@ -9645,7 +10604,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             }
                         }
                         let is_frame = plane.is_frame && !plane.is_strict_epoch;
-                        if method == "Spawn" && args.is_empty() {
+                        if matches!(method, "Spawn" | "AcquireOwned") && args.is_empty() {
                             if is_frame {
                                 return format!(
                                     "dk_spawn_or_trap(dk_region_frame_spawn({}))",
@@ -9660,7 +10619,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             }
                             return format!("dk_spawn_or_trap(dk_region_spawn({}))", ptr_expr);
                         }
-                        if method == "TrySpawn" && args.is_empty() {
+                        if matches!(method, "TrySpawn" | "TryAcquireOwned") && args.is_empty() {
                             if is_frame {
                                 return format!("dk_region_try_spawn_frame({})", ptr_expr);
                             }
@@ -9710,6 +10669,82 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                                 emit_expr(args[0], ctx)
                             );
                         }
+                        if method == "Release" && args.len() == 1 {
+                            let arg_u = unwrap_grouped_expr_arena(args[0], arena);
+                            let id_inner = match arena.expr(arg_u) {
+                                Expr::Move(inner) => unwrap_grouped_expr_arena(*inner, arena),
+                                _ => arg_u,
+                            };
+                            if let Expr::Ident(id_sym) = arena.expr(id_inner) {
+                                let id_name = arena.text.resolve(*id_sym);
+                                if !ctx.const_env.contains_key(id_name) {
+                                    let slot_ptr = if ctx.ref_vars.contains(id_name) {
+                                        id_name.to_string()
+                                    } else {
+                                        format!("&{}", id_name)
+                                    };
+                                    return format!(
+                                        "dk_region_release_owned({}, {})",
+                                        ptr_expr, slot_ptr
+                                    );
+                                }
+                            }
+                            return format!(
+                                "(void)dk_region_destroy({}, {})",
+                                ptr_expr,
+                                emit_expr(args[0], ctx)
+                            );
+                        }
+                        if method == "Drop" && args.is_empty() {
+                            return format!("dk_region_free({})", ptr_expr);
+                        }
+                        if method == "PageFlip" && args.len() == 1 {
+                            let arg_u = unwrap_grouped_expr_arena(args[0], arena);
+                            let src_inner = match arena.expr(arg_u) {
+                                Expr::Move(inner) => unwrap_grouped_expr_arena(*inner, arena),
+                                _ => arg_u,
+                            };
+                            if let Expr::Ident(src_sym) = arena.expr(src_inner) {
+                                if let Some((_, src_ptr)) =
+                                    ctx.region_ptr_expr(arena.text.resolve(*src_sym))
+                                {
+                                    return format!(
+                                        "dk_assert(dk_region_page_flip_transfer({}, {}), \"page flip transfer failed\")",
+                                        ptr_expr, src_ptr
+                                    );
+                                }
+                            }
+                        }
+                        if method == "PageFlipSwap" && args.len() == 1 {
+                            let other_u = unwrap_grouped_expr_arena(args[0], arena);
+                            if let Expr::Ident(other_sym) = arena.expr(other_u) {
+                                if let Some((_, other_ptr)) =
+                                    ctx.region_ptr_expr(arena.text.resolve(*other_sym))
+                                {
+                                    return format!(
+                                        "dk_assert(dk_region_page_flip_swap({}, {}), \"page flip swap failed\")",
+                                        ptr_expr, other_ptr
+                                    );
+                                }
+                            }
+                        }
+                        if method == "ColumnSpan" && args.len() == 1 {
+                            if let Expr::Ident(col_sym) = arena.expr(args[0]) {
+                                let col_name = arena.text.resolve(*col_sym);
+                                if plane.columns.iter().any(|c| c.name == col_name) {
+                                    if ctx.const_regions.contains(base_name) {
+                                        return format!(
+                                            "dk_{}_col_rospan_{}({})",
+                                            plane.name, col_name, ptr_expr
+                                        );
+                                    }
+                                    return format!(
+                                        "dk_{}_col_span_{}({})",
+                                        plane.name, col_name, ptr_expr
+                                    );
+                                }
+                            }
+                        }
                         if method == "Compact" {
                             let mut fk_entries: Vec<(String, usize)> = Vec::new();
                             for col_idx in dekker_dir::region_fk_col_indices(
@@ -9753,13 +10788,55 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             );
                         }
                         // Static zero-vtable interface method dispatch (`implement I for Plane`)
-                        if ctx.module.implements.iter().any(|imp| {
-                            imp.target_ty == plane.name
-                                && imp.methods.iter().any(|m| m.name == method)
-                        }) {
+                        if let Some(m) = lookup_implement_method(ctx.module, &plane.name, method) {
                             let mut call_args = vec![ptr_expr];
-                            for &a in args {
-                                call_args.push(emit_expr(a, ctx));
+                            for (i, &a) in args.iter().enumerate() {
+                                let param_is_move = m
+                                    .params
+                                    .get(i)
+                                    .is_some_and(|p| matches!(p.mode, ParamMode::Move));
+                                let unwrapped_a = unwrap_grouped_expr_arena(a, arena);
+                                if let Expr::Move(inner) = arena.expr(unwrapped_a) {
+                                    let inner_u = unwrap_grouped_expr_arena(*inner, arena);
+                                    if let Expr::Ident(arg_sym) = arena.expr(inner_u) {
+                                        if let Some((_, a_ptr)) =
+                                            ctx.region_ptr_expr(arena.text.resolve(*arg_sym))
+                                        {
+                                            call_args.push(format!("dk_region_move({})", a_ptr));
+                                            continue;
+                                        }
+                                    }
+                                    if let Some(param) = m.params.get(i) {
+                                        call_args.push(emit_expr_as(*inner, &param.ty, ctx));
+                                    } else {
+                                        call_args.push(emit_expr(*inner, ctx));
+                                    }
+                                    continue;
+                                }
+                                if let Expr::Ident(arg_sym) = arena.expr(unwrapped_a) {
+                                    let arg_name = arena.text.resolve(*arg_sym);
+                                    if let Some((_, a_ptr)) = ctx.region_ptr_expr(arg_name) {
+                                        if param_is_move {
+                                            call_args.push(format!("dk_region_move({})", a_ptr));
+                                        } else {
+                                            call_args.push(a_ptr);
+                                        }
+                                        continue;
+                                    }
+                                    if let Some(a_ptr) = ctx.text_ptr_expr(arg_name) {
+                                        call_args.push(a_ptr);
+                                        continue;
+                                    }
+                                    if let Some(a_ptr) = ctx.arena_ptr_expr(arg_name) {
+                                        call_args.push(a_ptr);
+                                        continue;
+                                    }
+                                }
+                                if let Some(param) = m.params.get(i) {
+                                    call_args.push(emit_expr_as(a, &param.ty, ctx));
+                                } else {
+                                    call_args.push(emit_expr(a, ctx));
+                                }
                             }
                             return format!(
                                 "dk_{}_{}({})",
@@ -9921,11 +10998,31 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         .iter()
                         .enumerate()
                         .map(|(i, &a)| {
-                            if let Expr::Ident(arg_sym) =
-                                arena.expr(unwrap_grouped_expr_arena(a, arena))
-                            {
+                            let param_is_move = callee_fn
+                                .and_then(|func| func.params.get(i))
+                                .is_some_and(|p| matches!(p.mode, ParamMode::Move));
+                            let unwrapped_a = unwrap_grouped_expr_arena(a, arena);
+                            if let Expr::Move(inner) = arena.expr(unwrapped_a) {
+                                let inner_u = unwrap_grouped_expr_arena(*inner, arena);
+                                if let Expr::Ident(arg_sym) = arena.expr(inner_u) {
+                                    let arg_name = arena.text.resolve(*arg_sym);
+                                    if let Some((_, ptr_expr)) = ctx.region_ptr_expr(arg_name) {
+                                        return format!("dk_region_move({})", ptr_expr);
+                                    }
+                                }
+                                if let Some(func) = callee_fn {
+                                    if let Some(param) = func.params.get(i) {
+                                        return emit_expr_as(*inner, &param.ty, ctx);
+                                    }
+                                }
+                                return emit_expr(*inner, ctx);
+                            }
+                            if let Expr::Ident(arg_sym) = arena.expr(unwrapped_a) {
                                 let arg_name = arena.text.resolve(*arg_sym);
                                 if let Some((_, ptr_expr)) = ctx.region_ptr_expr(arg_name) {
+                                    if param_is_move {
+                                        return format!("dk_region_move({})", ptr_expr);
+                                    }
                                     return ptr_expr;
                                 }
                                 if let Some(ptr_expr) = ctx.text_ptr_expr(arg_name) {
@@ -10006,7 +11103,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             }
         }
         Expr::IsPattern { .. } | Expr::Query { .. } => "0".to_string(),
-        Expr::OkVal(Some(e)) => emit_expr(*e, ctx),
+        Expr::OkVal(Some(e)) => emit_region_move_expr(*e, ctx),
         Expr::OkVal(None) => "0".to_string(),
         Expr::ErrVal(e) => emit_expr(*e, ctx),
     }
@@ -10087,7 +11184,10 @@ fn resolve_direct_call_c_name(
             if let Some(wp) = func.where_preds.iter().find(|w| w.is_has) {
                 for (param, &arg_id) in func.params.iter().zip(args.iter()) {
                     if param.ty.name == wp.param {
-                        let inner = unwrap_grouped_expr(arg_id, ctx);
+                        let mut inner = unwrap_grouped_expr(arg_id, ctx);
+                        if let Expr::Move(m_inner) = ctx.module.arena.expr(inner) {
+                            inner = unwrap_grouped_expr(*m_inner, ctx);
+                        }
                         if let Expr::Ident(arg_sym) = ctx.module.arena.expr(inner) {
                             let arg_name = ctx.module.arena.text.resolve(*arg_sym);
                             if let Some((plane, _)) = ctx.region_vars.get(arg_name) {
@@ -10398,6 +11498,9 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     ConstValue::Int(_) => "uint64_t".to_string(),
                 };
             }
+            if ctx.region_vars.contains_key(name) {
+                return "DkRegion".to_string();
+            }
             ctx.var_c_types
                 .get(name)
                 .cloned()
@@ -10492,10 +11595,22 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             }
             "uint64_t".to_string()
         }
-        Expr::Call { callee, .. } => {
+        Expr::Call { callee, args } => {
             if let Expr::Field { base, field } = arena.expr(*callee) {
                 let method = arena.text.resolve(*field);
-                if let Expr::Ident(bsym) = arena.expr(*base) {
+                let recv_ty = infer_expr_c_type(*base, ctx);
+                if let Some((_, tag)) = parse_span_c_type(&recv_ty) {
+                    if method == "Slice" {
+                        return recv_ty;
+                    }
+                    if method == "AsReadOnly" {
+                        return format!("DkROSpan_{}", tag);
+                    }
+                }
+                if recv_ty == "const char *" && matches!(method, "AsBytes" | "AsSpan") {
+                    return "DkROSpan_uint8_t".to_string();
+                }
+                if let Expr::Ident(bsym) = arena.expr(unwrap_grouped_expr_arena(*base, arena)) {
                     let bname = arena.text.resolve(*bsym);
                     if bname == "SliceRange" && method == "New" {
                         return "DkSliceRange".to_string();
@@ -10519,10 +11634,33 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             "GetU64" => return "uint64_t".to_string(),
                             "ByteAt" => return "uint8_t".to_string(),
                             "AsStr" | "Format" => return "const char *".to_string(),
+                            "AsBytes" | "SliceBytes" => {
+                                return if ctx.const_arenas.contains(bname) {
+                                    "DkROSpan_uint8_t".to_string()
+                                } else {
+                                    "DkSpan_uint8_t".to_string()
+                                };
+                            }
+                            "AsReadOnlyBytes" => return "DkROSpan_uint8_t".to_string(),
                             _ => {}
                         }
                     }
                     if let Some((plane, _)) = ctx.region_vars.get(bname) {
+                        if method == "ColumnSpan" && args.len() == 1 {
+                            if let Expr::Ident(col_sym) = arena.expr(args[0]) {
+                                let col_name = arena.text.resolve(*col_sym);
+                                if let Some(col) = plane.columns.iter().find(|c| c.name == col_name)
+                                {
+                                    let c_elem = c_type_of(&col.ty, ctx.module);
+                                    let tag = span_tag_for_c_type(&c_elem);
+                                    return if ctx.const_regions.contains(bname) {
+                                        format!("DkROSpan_{}", tag)
+                                    } else {
+                                        format!("DkSpan_{}", tag)
+                                    };
+                                }
+                            }
+                        }
                         if let Some(m) = lookup_implement_method(ctx.module, &plane.name, method) {
                             return c_return_type(&m.ret_ty, ctx.module);
                         }
@@ -10530,14 +11668,22 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 }
                 if matches!(
                     method,
-                    "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                    "Spawn"
+                        | "SpawnDefault"
+                        | "TrySpawn"
+                        | "TrySpawnDefault"
+                        | "AcquireOwned"
+                        | "TryAcquireOwned"
                 ) {
                     return "DkId".to_string();
                 }
                 if matches!(method, "LiveCount" | "RetiredCount" | "Capacity") {
                     return "uint32_t".to_string();
                 }
-                if method == "FlipFrame" || method == "Compact" {
+                if matches!(
+                    method,
+                    "FlipFrame" | "Compact" | "Release" | "Drop" | "PageFlip" | "PageFlipSwap"
+                ) {
                     return "void".to_string();
                 }
                 if method == "Destroy" {
@@ -10568,8 +11714,16 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             "uint64_t".to_string()
         }
         Expr::IsPattern { .. } => "bool".to_string(),
-        Expr::Grouped(inner) | Expr::Ref(inner) => infer_expr_c_type(*inner, ctx),
-        Expr::BitIndex { .. } => "bool".to_string(),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            infer_expr_c_type(*inner, ctx)
+        }
+        Expr::BitIndex { base, .. } => {
+            let base_c_ty = infer_expr_c_type(*base, ctx);
+            if let Some((_, tag)) = parse_span_c_type(&base_c_ty) {
+                return span_tag_to_elem_c_type(tag);
+            }
+            "bool".to_string()
+        }
         Expr::BitSlice { base, .. } => bit_op_unsigned_c_type_and_width(*base, ctx).0.to_string(),
         Expr::NumericConversion { method, target, .. } => {
             let target = arena.text.resolve(*target);
@@ -10727,6 +11881,9 @@ fn c_return_type(ty: &TypeRef, module: &Module) -> String {
     if let Some(err_ty) = &ty.error_ty {
         return result_struct_name(&ty.name, &err_ty.name);
     }
+    if let Some(span_ty) = span_c_type(&ty, module) {
+        return span_ty;
+    }
     if ty.optional && !is_id_optional(&ty) {
         return opt_struct_name(&ty.name);
     }
@@ -10773,6 +11930,9 @@ fn c_scalar_type(name: &str, module: Option<&Module>) -> String {
                         .any(|r| r.is_variant && format!("{}Tag", r.name) == other)
                 {
                     return other.to_string();
+                }
+                if m.regions.iter().any(|r| r.name == other) {
+                    return "DkRegion".to_string();
                 }
             }
             "uint32_t".to_string()
@@ -13905,6 +15065,448 @@ void Main() {
                 "dk_compact_or_trap(n, (const DkFkColRef[]){ { n, 1u }, { e, 0u }, { e, 1u }, { e, 2u } }, 4u)"
             ),
             "param cross-region Compact must emit pointer DkFkColRef entries:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_5_owned_id_acquire_borrow_move_and_release_compiles_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue9.OwnedId;
+
+region Jobs[64] {
+    u64 Payload;
+}
+
+void FinishJob(Jobs jobs, move OwnedId<Jobs> id) {
+    with (var j = jobs.Get(id)) {
+        Assert(j.Payload == 77);
+    }
+    jobs.Release(move id);
+}
+
+void Main() {
+    using var jobs = Jobs.Init();
+    var a = jobs.AcquireOwned();
+    with (var e = jobs.Get(a)) {
+        e.Payload = 77;
+    }
+    FinishJob(jobs, move a);
+    if (jobs.TryAcquireOwned() is some var b) {
+        with (var e = jobs.Get(b)) {
+            e.Payload = 99;
+        }
+        jobs.Release(move b);
+    }
+    Assert(jobs.LiveCount == 0);
+}
+"#;
+        let c23 = emit_src(src, "p2_5_owned_id.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("malloc("),
+            "OwnedId C23 emission must never use malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("dk_spawn_or_trap(dk_region_spawn(&jobs))")
+                && c23.contains("dk_region_try_spawn(&jobs)")
+                && c23.contains("dk_region_release_owned(jobs, &id)")
+                && c23.contains("dk_region_release_owned(&jobs, &b)")
+                && c23.contains("dk_FinishJob(DkRegion * restrict jobs, DkId id)"),
+            "OwnedId acquire/try-acquire/move/release lowering mismatch:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_5_span_and_readonly_span_operations_and_wire_compile_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue9.Spans;
+
+[Endian(Big)]
+wire struct PacketHdr {
+    u32 Magic;
+    u16 Kind;
+    u16 Len;
+}
+
+[Monotonic]
+region Samples[128] {
+    u32 Val;
+}
+
+u32 ReadFirstCol(in Samples s) {
+    var ro = s.ColumnSpan(Val);
+    if (ro.Len > 0) {
+        return ro[0];
+    }
+    return 0;
+}
+
+u32 SumReadOnly(ReadOnlySpan<u8> bytes) {
+    u32 total = 0;
+    for (var i in 0..bytes.Len) {
+        total += bytes[i].ProvenTo<u32>();
+    }
+    return total;
+}
+
+void BumpSpan(Span<u32> vals) {
+    for (var i in 0..vals.Len) {
+        vals[i] += 10;
+    }
+}
+
+void Main() {
+    using var arena = Arena.Scratch(1024);
+    arena.AppendStr("ABCD");
+    var raw = arena.AsBytes();
+    raw[0] = 65;
+    var sub = raw.Slice(1, 2);
+    Assert(sub.Len == 2 && sub[0] == 66);
+    ReadOnlySpan<u8> ro = raw;
+    Assert(SumReadOnly(raw) > 0 && SumReadOnly(ro) > 0);
+    var strBytes = "hi".AsBytes();
+    Assert(strBytes.Len == 2 && strBytes[0] == 104);
+    var sliced = arena.SliceBytes(0, 2);
+    Assert(sliced.Len == 2);
+    var roBytes = arena.AsReadOnlyBytes();
+    Assert(roBytes.Len == 4);
+
+    using var samples = Samples.Init();
+    var s0 = samples.Spawn();
+    with (var e = samples.Get(s0)) {
+        e.Val = 5;
+    }
+    var colSpan = samples.ColumnSpan(Val);
+    BumpSpan(colSpan);
+    Assert(colSpan[0] == 15);
+    Assert(ReadFirstCol(samples) == 15);
+
+    using var pktArena = Arena.Scratch(256);
+    pktArena.AllocBytes(PacketHdr.WireSize);
+    var pktBuf = pktArena.AsBytes();
+    Assert(PacketHdr.Encode(pktBuf, PacketHdr { Magic = 0x12345678, Kind = 7, Len = 16 }));
+    var pktRo = pktBuf.AsReadOnly();
+    if (PacketHdr.TryDecode(pktRo, 0, out var hdr)) {
+        Assert(hdr.Magic == 0x12345678 && hdr.Kind == 7);
+    } else {
+        Assert(false);
+    }
+}
+"#;
+        let c23 = emit_src(src, "p2_5_spans.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("malloc("),
+            "Span C23 emission must never use malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("typedef struct DkSpan_uint8_t")
+                && c23.contains("typedef struct DkROSpan_uint8_t")
+                && c23.contains("typedef struct DkSpan_uint32_t")
+                && c23.contains("dk_span_to_ro_uint8_t(raw)")
+                && c23.contains("dk_span_slice_uint8_t(raw, (uint32_t)(1), (uint32_t)(2))")
+                && c23.contains("dk_span_set_uint8_t(raw, (uint32_t)(0), 65)")
+                && c23.contains("dk_str_as_rospan(\"hi\")")
+                && c23.contains("dk_Samples_col_span_Val(&samples)")
+                && c23.contains("dk_Samples_col_rospan_Val(s)")
+                && c23.contains("dk_wire_encode_span_PacketHdr(pktBuf,")
+                && c23.contains("dk_wire_try_decode_span_PacketHdr(pktRo, (uint32_t)(0), &hdr)"),
+            "Span/ReadOnlySpan/Wire lowering mismatch:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_5_owned_region_cyclic_island_move_return_and_drop_compiles_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue9.OwnedIsland;
+
+columns NodeCols {
+    u64 Value;
+    Id<Self>? Next;
+}
+
+OwnedRegion<NodeCols, 64> BuildCycle() {
+    var g = OwnedRegion<NodeCols, 64>.Init();
+    var a = g.Spawn();
+    var b = g.Spawn();
+    with (var ea = g.Get(a)) {
+        ea.Value = 10;
+        ea.Next = b;
+    }
+    with (var eb = g.Get(b)) {
+        eb.Value = 20;
+        eb.Next = a;
+    }
+    return move g;
+}
+
+u64 ConsumeIsland(move OwnedRegion<NodeCols, 64> g) {
+    u64 total = 0;
+    foreach (var e in g) {
+        total += e.Value;
+    }
+    g.Drop();
+    return total;
+}
+
+void Main() {
+    using var g1 = BuildCycle();
+    var g2 = move g1;
+    Assert(ConsumeIsland(move g2) == 30);
+    using var g3 = BuildCycle();
+    Assert(g3.LiveCount == 2);
+}
+"#;
+        let c23 = emit_src(src, "p2_5_owned_island.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("malloc("),
+            "OwnedRegion C23 emission must never use malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("DkRegion dk_BuildCycle(void)")
+                && c23.contains("dk_region_move(&g)")
+                && c23.contains("dk_ConsumeIsland(DkRegion g)")
+                && c23.contains("dk_region_free(&g)")
+                && c23.contains("DkRegion g2 = dk_region_move(&g1);")
+                && c23.contains("dk_ConsumeIsland(dk_region_move(&g2))"),
+            "OwnedRegion move/return/param/Drop lowering mismatch:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_5_page_flip_transfer_and_swap_compiles_strict_c11() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue9.PageFlip;
+
+[PageFlip]
+region FrameSlab[64] {
+    u64 Sample;
+}
+
+void SwapSlabs(FrameSlab a, FrameSlab b) {
+    a.PageFlipSwap(ref b);
+}
+
+void Main() {
+    using var front = FrameSlab.Init();
+    using var back = FrameSlab.Init();
+    var b0 = back.Spawn();
+    with (var e = back.Get(b0)) {
+        e.Sample = 42;
+    }
+    front.PageFlip(move back);
+    Assert(front.LiveCount == 1);
+
+    using var spare = FrameSlab.Init();
+    var s0 = spare.Spawn();
+    with (var e = spare.Get(s0)) {
+        e.Sample = 99;
+    }
+    front.PageFlipSwap(ref spare);
+    SwapSlabs(front, spare);
+}
+"#;
+        let c23 = emit_src(src, "p2_5_page_flip.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(
+            !c23.contains("malloc("),
+            "PageFlip C23 emission must never use malloc:\n{c23}"
+        );
+        assert!(
+            c23.contains("if (dk_ok) { p->is_page_flip = true; }")
+                && c23.contains("dk_region_page_flip_transfer(&front, &back)")
+                && c23.contains("dk_region_page_flip_swap(&front, &spare)")
+                && c23.contains("dk_region_page_flip_swap(a, b)"),
+            "PageFlip transfer/swap lowering mismatch:\n{c23}"
+        );
+        assert_compiles_strict_c11(&c23);
+    }
+
+    #[test]
+    fn p2_5_verifier_fixes_implicit_move_reassign_pattern_region_and_span_struct_fields_compile_strict_c11(
+    ) {
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Issue9.VerifierFixes;
+
+enum BuildErr : u8 {
+    Empty = 1,
+}
+
+struct Inner {
+    u32 Z;
+}
+
+struct Pt {
+    u32 X;
+    u32 Y;
+    Inner Nested;
+}
+
+[Monotonic]
+region Pts[128] {
+    Pt Data;
+}
+
+columns NodeCols {
+    u64 Label;
+    Id<Self>? Next;
+}
+
+OwnedRegion<NodeCols, 64> BuildImplicit() {
+    using var g = OwnedRegion<NodeCols, 64>.Init();
+    var a = g.Spawn();
+    with (var ea = g.Get(a)) {
+        ea.Label = 10;
+    }
+    return g;
+}
+
+OwnedRegion<NodeCols, 64> TransformIsland(move OwnedRegion<NodeCols, 64> g) {
+    var b = g.Spawn();
+    with (var eb = g.Get(b)) {
+        eb.Label = 20;
+    }
+    return g;
+}
+
+OwnedRegion<NodeCols, 64>? TryBuildOpt(bool okFlag) {
+    if (!okFlag) {
+        return none;
+    }
+    using var g = OwnedRegion<NodeCols, 64>.Init();
+    var a = g.Spawn();
+    with (var ea = g.Get(a)) {
+        ea.Label = 30;
+    }
+    return g;
+}
+
+OwnedRegion<NodeCols, 64> ! BuildErr TryBuildRes(bool okFlag) {
+    if (!okFlag) {
+        return err BuildErr.Empty;
+    }
+    using var g = OwnedRegion<NodeCols, 64>.Init();
+    var a = g.Spawn();
+    with (var ea = g.Get(a)) {
+        ea.Label = 40;
+    }
+    return ok g;
+}
+
+void Main() {
+    // C1 + C2: implicit move on return + self-moving reassignment `g = TransformIsland(move g);`
+    using var g = BuildImplicit();
+    g = TransformIsland(move g);
+    Assert(g.LiveCount == 2);
+
+    // M3a: OwnedRegion? / OwnedRegion ! E pattern bindings
+    if (TryBuildOpt(true) is some var optG) {
+        var extra = optG.Spawn();
+        with (var e = optG.Get(extra)) {
+            e.Label = 31;
+        }
+        Assert(optG.LiveCount == 2);
+        optG.Drop();
+    }
+    with (var withG = TryBuildOpt(true)) {
+        Assert(withG.LiveCount == 1);
+        withG.Drop();
+    }
+    if (TryBuildRes(true) is ok var resG) {
+        Assert(resG.LiveCount == 1);
+        resG.Drop();
+    }
+
+    // M3b: Span<Struct> field and nested compound field assignments
+    using var pts = Pts.Init();
+    var p0 = pts.Spawn();
+    with (var ep = pts.Get(p0)) {
+        ep.Data = Pt { X = 1, Y = 2, Nested = Inner { Z = 3 } };
+    }
+    var sp = pts.ColumnSpan(Data);
+    sp[0].X = 10;
+    sp[0].Y += 5;
+    sp[0].Nested.Z = 9;
+    Assert(sp[0].X == 10 && sp[0].Y == 7 && sp[0].Nested.Z == 9);
+}
+"#;
+        let c23 = emit_src(src, "p2_5_verifier_fixes.dk");
+        assert!(
+            !c23.contains("({"),
+            "must never emit GNU statement expressions:\n{c23}"
+        );
+        assert!(!c23.contains("malloc("), "must never emit malloc:\n{c23}");
+        // C1: implicit `return g;` zeroes `g` via `dk_region_move(&g)` before `dk_region_free(&g)`
+        let build_body = c23
+            .split("DkRegion dk_BuildImplicit(void) {")
+            .nth(1)
+            .expect("BuildImplicit expected")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        let mv_pos = build_body
+            .find("dk_region_move(&g)")
+            .expect("BuildImplicit must move g via dk_region_move(&g)");
+        let free_pos = build_body
+            .find("dk_region_free(&g)")
+            .expect("using var cleanup expected");
+        assert!(
+            mv_pos < free_pos,
+            "dk_region_move(&g) must precede dk_region_free(&g):\n{build_body}"
+        );
+        // C2: reassignment evaluates RHS into temp before freeing dst
+        let main_body = c23
+            .split("void dk_Main(void) {")
+            .nth(1)
+            .expect("Main expected")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        let rmv_pos = main_body
+            .find("DkRegion dk_rmv_")
+            .expect("reassignment must evaluate RHS into temp DkRegion");
+        let reassign_rhs_pos = main_body
+            .find("dk_TransformIsland(dk_region_move(&g))")
+            .expect("TransformIsland(move g) call expected");
+        let free_g_pos = main_body
+            .find("dk_region_free(&g);")
+            .expect("dk_region_free(&g) expected after RHS temp");
+        assert!(
+            rmv_pos < reassign_rhs_pos && reassign_rhs_pos < free_g_pos,
+            "RHS must evaluate into temp before dk_region_free(&g):\n{main_body}"
+        );
+        // M3a + M3b: pattern bindings register region_vars and span struct field writes use dk_span_elem_ptr_Pt
+        assert!(
+            c23.contains("DK_MAYBE_UNUSED DkRegion optG = dk_region_move(&dk_pat_")
+                && c23.contains("dk_region_free(&optG)")
+                && c23.contains("DK_MAYBE_UNUSED DkRegion withG = dk_region_move(&dk_with_")
+                && c23.contains("DK_MAYBE_UNUSED DkRegion resG = dk_region_move(&dk_pat_")
+                && c23.contains("dk_span_elem_ptr_Pt(sp, (uint32_t)(0))->X = 10;")
+                && c23.contains("Pt *dk_ep_")
+                && c23.contains("dk_span_elem_ptr_Pt(sp, (uint32_t)(0))->Nested.Z = 9;"),
+            "M3 pattern region binding or Span<Struct> field assign mismatch:\n{c23}"
         );
         assert_compiles_strict_c11(&c23);
     }

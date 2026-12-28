@@ -1,0 +1,14 @@
+// EXPECT_ERROR: DK-E311
+namespace Test.P25SpanOuterScopeEscape;
+
+void Main() {
+    using var baseArena = Arena.Scratch(32);
+    baseArena.Append("OK");
+    var outer = baseArena.AsBytes();
+    if (true) {
+        using var inner = Arena.Scratch(32);
+        inner.Append("NO");
+        outer = inner.AsBytes();
+    }
+    Print(outer.Len);
+}

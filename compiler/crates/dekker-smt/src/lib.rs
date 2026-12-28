@@ -690,6 +690,7 @@ fn verify_function(
 
     // Map region parameter names -> region index, scalar parameter names -> type name
     let mut param_regions: BTreeMap<String, usize> = BTreeMap::new();
+    let mut in_params: BTreeSet<String> = BTreeSet::new();
     let mut var_types: BTreeMap<String, String> = BTreeMap::new();
     let mut conversion_bounds: BTreeMap<String, (i128, i128)> = BTreeMap::new();
     let mut ref_env = refinement::RefinementEnv::default();
@@ -701,6 +702,9 @@ fn verify_function(
     // Pass 1: register all parameter types so forward-dependent parameter refinements
     // see every parameter's exact scalar/bool sort.
     for p in &func.params {
+        if matches!(p.mode, dekker_front::ast::ParamMode::In) {
+            in_params.insert(p.name.clone());
+        }
         let base_ty = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
         if !base_ty.optional && base_ty.error_ty.is_none() {
             if let Some(&r_idx) = dir.region_index.get(&base_ty.name) {
@@ -733,6 +737,7 @@ fn verify_function(
         module,
         ret_ty: &func.ret_ty,
         param_regions,
+        in_params,
         var_types,
         cursors: BTreeMap::new(),
         guards: BTreeSet::new(),
@@ -802,6 +807,7 @@ struct FnWalk<'a> {
     module: &'a Module,
     ret_ty: &'a TypeRef,
     param_regions: BTreeMap<String, usize>,
+    in_params: BTreeSet<String>,
     var_types: BTreeMap<String, String>,
     cursors: BTreeMap<String, usize>,
     guards: BTreeSet<GuardFact>,
@@ -906,6 +912,7 @@ fn walk_expr(
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::Try(base)
         | Expr::Unary { rhs: base, .. } => walk_expr(*base, arena, dir, walk, obligations),
         Expr::BitIndex { base, bit } => {
@@ -989,7 +996,10 @@ fn walk_expr(
                 }
                 Expr::Field { base, field } => {
                     let mname = arena.text.resolve(*field);
-                    if matches!(mname, "FlipFrame" | "Destroy") {
+                    if matches!(
+                        mname,
+                        "FlipFrame" | "Destroy" | "Release" | "Drop" | "PageFlip" | "PageFlipSwap"
+                    ) {
                         matched_known_fn = true;
                         let base_root = smt_assign_root(*base, arena);
                         if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
@@ -999,6 +1009,19 @@ fn walk_expr(
                             walk.guards.clear();
                         } else {
                             walk.guards.clear();
+                        }
+                        if matches!(mname, "PageFlip" | "PageFlipSwap") {
+                            for &arg_id in args {
+                                if let Some(src_idx) = region_index_of_expr(arg_id, arena, walk) {
+                                    let src_root = smt_assign_root(arg_id, arena);
+                                    invalidate_region_facts(
+                                        walk,
+                                        dir,
+                                        src_idx,
+                                        src_root.as_deref(),
+                                    );
+                                }
+                            }
                         }
                     } else if mname == "Compact" {
                         matched_known_fn = true;
@@ -1020,7 +1043,12 @@ fn walk_expr(
                         }
                     } else if matches!(
                         mname,
-                        "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                        "Spawn"
+                            | "SpawnDefault"
+                            | "TrySpawn"
+                            | "TrySpawnDefault"
+                            | "AcquireOwned"
+                            | "TryAcquireOwned"
                     ) && region_index_of_expr(*base, arena, walk).is_some()
                     {
                         matched_known_fn = true;
@@ -1032,10 +1060,34 @@ fn walk_expr(
                                 r_idx,
                                 base_root.as_deref(),
                             );
-                            if matches!(mname, "Spawn" | "TrySpawn") {
-                                // Raw `Spawn` / `TrySpawn` may recycle slots with non-zero
+                            if matches!(
+                                mname,
+                                "Spawn" | "TrySpawn" | "AcquireOwned" | "TryAcquireOwned"
+                            ) {
+                                // Raw `Spawn` / `TrySpawn` / `AcquireOwned` may recycle slots with non-zero
                                 // previous column values; only `*Default` zeroes all banks.
                                 taint_region_conservation(walk, dir, r_idx);
+                            }
+                        }
+                    } else if mname == "ColumnSpan" && args.len() == 1 {
+                        matched_known_fn = true;
+                        let base_root = smt_assign_root(*base, arena);
+                        let is_ro_recv = base_root
+                            .as_deref()
+                            .is_some_and(|name| walk.in_params.contains(name));
+                        if !is_ro_recv {
+                            if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                                let col_name = match arena.expr(args[0]) {
+                                    Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+                                    _ => None,
+                                };
+                                invalidate_region_column_span(
+                                    walk,
+                                    dir,
+                                    r_idx,
+                                    base_root.as_deref(),
+                                    col_name.as_deref(),
+                                );
                             }
                         }
                     } else if let Some(recv_ty) = infer_expr_type_name(*base, arena, dir, walk) {
@@ -1340,7 +1392,8 @@ fn smt_assign_root(expr_id: ExprId, arena: &AstArena) -> Option<String> {
         | Expr::BitIndex { base, .. }
         | Expr::BitSlice { base, .. }
         | Expr::Grouped(base)
-        | Expr::Ref(base) => smt_assign_root(*base, arena),
+        | Expr::Ref(base)
+        | Expr::Move(base) => smt_assign_root(*base, arena),
         _ => None,
     }
 }
@@ -1356,6 +1409,7 @@ fn collect_mutated_vars_expr(
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -1561,6 +1615,7 @@ fn condition_bindings(
         | Expr::OptionalField { base: receiver, .. }
         | Expr::Grouped(receiver)
         | Expr::Ref(receiver)
+        | Expr::Move(receiver)
         | Expr::Try(receiver)
         | Expr::Unary { rhs: receiver, .. }
         | Expr::ErrVal(receiver)
@@ -1611,6 +1666,7 @@ fn expr_has_call(id: ExprId, arena: &AstArena) -> bool {
         | Expr::OptionalField { base: receiver, .. }
         | Expr::Grouped(receiver)
         | Expr::Ref(receiver)
+        | Expr::Move(receiver)
         | Expr::Try(receiver)
         | Expr::Unary { rhs: receiver, .. }
         | Expr::IsPattern {
@@ -1689,7 +1745,9 @@ fn infer_expr_type_name(
     walk: &FnWalk<'_>,
 ) -> Option<String> {
     match arena.expr(id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => infer_expr_type_name(*inner, arena, dir, walk),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            infer_expr_type_name(*inner, arena, dir, walk)
+        }
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
             if let Some(ty) = walk.var_types.get(name) {
@@ -1793,7 +1851,7 @@ fn conversion_source_range(
         return Some((value, value));
     }
     match arena.expr(id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
             conversion_source_range(*inner, arena, dir, walk)
         }
         Expr::Ident(sym) => {
@@ -1884,7 +1942,7 @@ fn extract_conversion_bounds(
         return;
     }
     match arena.expr(id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
             extract_conversion_bounds(*inner, truth, arena, types, bounds)
         }
         Expr::Unary {
@@ -2631,7 +2689,9 @@ fn extract_region_get_index(
 
 fn region_index_of_expr(expr_id: ExprId, arena: &AstArena, walk: &FnWalk<'_>) -> Option<usize> {
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => region_index_of_expr(*inner, arena, walk),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            region_index_of_expr(*inner, arena, walk)
+        }
         Expr::Ident(sym) => {
             let name = arena.text.resolve(*sym);
             walk.param_regions.get(name).copied()
@@ -3192,6 +3252,58 @@ fn taint_region_conservation(walk: &mut FnWalk<'_>, dir: &DirModule, r_idx: usiz
     }
 }
 
+fn collect_region_column_span_keys(
+    walk: &FnWalk<'_>,
+    r_idx: usize,
+    base_root: Option<&str>,
+    col_name: Option<&str>,
+    out: &mut BTreeSet<String>,
+) {
+    let mut aliases = BTreeSet::new();
+    if let Some(root) = base_root {
+        aliases.insert(root.to_string());
+    }
+    for (name, &idx) in &walk.param_regions {
+        if idx == r_idx {
+            aliases.insert(name.clone());
+        }
+    }
+    for alias in aliases {
+        out.insert(format!("{alias}["));
+    }
+    for (cur_name, &idx) in &walk.cursors {
+        if idx == r_idx {
+            if let Some(col) = col_name {
+                out.insert(format!("{cur_name}.{col}"));
+            } else {
+                out.insert(cur_name.clone());
+            }
+        }
+    }
+}
+
+fn invalidate_region_column_span(
+    walk: &mut FnWalk<'_>,
+    dir: &DirModule,
+    r_idx: usize,
+    base_root: Option<&str>,
+    col_name: Option<&str>,
+) {
+    let mut keys = BTreeSet::new();
+    collect_region_column_span_keys(walk, r_idx, base_root, col_name, &mut keys);
+    invalidate_locations(walk, &keys);
+    walk.ref_env.premises.retain(|p| {
+        !p.vars
+            .iter()
+            .any(|v| keys.iter().any(|k| key_mentions_var(v, k)))
+    });
+    if let Some(col) = col_name {
+        walk.conservation_tainted.insert(col.to_string());
+    } else {
+        taint_region_conservation(walk, dir, r_idx);
+    }
+}
+
 fn collect_region_compact_keys(
     walk: &FnWalk<'_>,
     dir: &DirModule,
@@ -3231,7 +3343,7 @@ fn collect_region_compact_keys(
     let target_name = target_reg.name.as_str();
     for &arg_id in args {
         let mut au = arg_id;
-        while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(au) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) = arena.expr(au) {
             au = *inner;
         }
         if let Some(dep_idx) = region_index_of_expr(au, arena, walk) {
@@ -3294,7 +3406,7 @@ fn invalidate_region_compact(
         }
         for &arg_id in args {
             let mut au = arg_id;
-            while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(au) {
+            while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) = arena.expr(au) {
                 au = *inner;
             }
             if let Some(dep_idx) = region_index_of_expr(au, arena, walk) {
@@ -3365,13 +3477,26 @@ fn collect_written_expr_locations(
                 }
                 Expr::Field { base, field } => {
                     let mname = arena.text.resolve(*field);
-                    if matches!(mname, "FlipFrame" | "Destroy") {
+                    if matches!(
+                        mname,
+                        "FlipFrame" | "Destroy" | "Release" | "Drop" | "PageFlip" | "PageFlipSwap"
+                    ) {
                         matched = true;
                         if let Some(root) = smt_assign_root(*base, arena) {
                             out.insert(root);
                         }
                         if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
                             collect_region_aliases(walk, r_idx, out);
+                        }
+                        if matches!(mname, "PageFlip" | "PageFlipSwap") {
+                            for &arg_id in args {
+                                if let Some(root) = smt_assign_root(arg_id, arena) {
+                                    out.insert(root);
+                                }
+                                if let Some(src_idx) = region_index_of_expr(arg_id, arena, walk) {
+                                    collect_region_aliases(walk, src_idx, out);
+                                }
+                            }
                         }
                     } else if mname == "Compact" {
                         matched = true;
@@ -3391,7 +3516,12 @@ fn collect_written_expr_locations(
                         }
                     } else if matches!(
                         mname,
-                        "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                        "Spawn"
+                            | "SpawnDefault"
+                            | "TrySpawn"
+                            | "TrySpawnDefault"
+                            | "AcquireOwned"
+                            | "TryAcquireOwned"
                     ) && region_index_of_expr(*base, arena, walk).is_some()
                     {
                         matched = true;
@@ -3404,6 +3534,27 @@ fn collect_written_expr_locations(
                                 base_root.as_deref(),
                                 out,
                             );
+                        }
+                    } else if mname == "ColumnSpan" && args.len() == 1 {
+                        matched = true;
+                        let base_root = smt_assign_root(*base, arena);
+                        let is_ro_recv = base_root
+                            .as_deref()
+                            .is_some_and(|name| walk.in_params.contains(name));
+                        if !is_ro_recv {
+                            if let Some(r_idx) = region_index_of_expr(*base, arena, walk) {
+                                let col_name = match arena.expr(args[0]) {
+                                    Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+                                    _ => None,
+                                };
+                                collect_region_column_span_keys(
+                                    walk,
+                                    r_idx,
+                                    base_root.as_deref(),
+                                    col_name.as_deref(),
+                                    out,
+                                );
+                            }
                         }
                     } else if let Some(recv_ty) = infer_expr_type_name(*base, arena, dir, walk) {
                         let label = format!("{recv_ty}.{mname}");
@@ -3459,6 +3610,7 @@ fn collect_written_expr_locations(
         | Expr::OptionalField { base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -3624,7 +3776,9 @@ fn resolve_column_target(
     walk: &FnWalk<'_>,
 ) -> Option<(String, String, String)> {
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => resolve_column_target(*inner, arena, dir, walk),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            resolve_column_target(*inner, arena, dir, walk)
+        }
         Expr::Field { base, field } => {
             let cname = arena.text.resolve(*field);
             let mut b = *base;
@@ -4066,6 +4220,7 @@ fn expr_calls_ok(
         | Expr::Unary { rhs: base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::NumericConversion { receiver: base, .. }
         | Expr::Try(base) => expr_calls_ok(*base, module, callee, param_idx, saw_call),
         Expr::Binary { lhs, rhs, .. } => {
@@ -4596,7 +4751,7 @@ fn is_uint_literal_one(expr_id: ExprId, arena: &AstArena) -> bool {
 
 fn expr_key(expr_id: ExprId, arena: &AstArena) -> String {
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => expr_key(*inner, arena),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => expr_key(*inner, arena),
         Expr::IntLit(s) | Expr::FloatLit(s) => s.replace('_', ""),
         Expr::Ident(sym) => arena.text.resolve(*sym).to_string(),
         Expr::Field { base, field } => {
@@ -5338,6 +5493,7 @@ u32 Nested(u8 x) {
             module: &dummy_module,
             ret_ty: &dummy_ret,
             param_regions: BTreeMap::new(),
+            in_params: BTreeSet::new(),
             var_types: BTreeMap::from([("x".into(), "u32".into())]),
             cursors: BTreeMap::new(),
             guards: BTreeSet::new(),
@@ -6929,6 +7085,7 @@ void ConditionalCompactDepStmt(Nodes n, Edges e, bool flag) {
             module: &module,
             ret_ty: &cond_fn.ret_ty,
             param_regions,
+            in_params: BTreeSet::new(),
             var_types: BTreeMap::new(),
             cursors,
             guards,
@@ -7027,6 +7184,97 @@ void CompactSelfFkTaintsNext(Nodes n)
             next_fail[0].status,
             ProofStatus::Failed,
             "self-FK Next column must be tainted in conservation_tainted by Compact()"
+        );
+    }
+
+    #[test]
+    fn column_span_taints_conservation_and_loop_release_invalidates_guards() {
+        let (module, dir) = parse_ok(
+            r#"
+namespace Proof.P25SmtSoundness;
+
+[Monotonic]
+region Ledger[64] {
+    u64 Balance;
+}
+
+region Jobs[64] {
+    u64 Cost;
+}
+
+void MutateViaSpanBreaksConservation(Ledger l)
+    ensures(l.Sum(Balance) == old(l.Sum(Balance)))
+{
+    var sp = l.ColumnSpan(Balance);
+    if (sp.Len > 0) {
+        sp[0] = sp[0] +% 1000;
+    }
+}
+
+u32 ReadOnlySpanPreservesConservation(in Ledger l)
+    ensures(l.Sum(Balance) == old(l.Sum(Balance)))
+{
+    var sp = l.ColumnSpan(Balance);
+    return sp.Len;
+}
+
+u32 LoopReleaseInvalidatesLiveCountGuard(Jobs j, u32 x) {
+    if (x >= j.LiveCount) {
+        u32 i = 0;
+        while (i < 2) {
+            if (j.TryAcquireOwned() is some var h) {
+                j.Release(move h);
+            }
+            x -= j.LiveCount;
+            i = i +% 1;
+        }
+    }
+    return x;
+}
+"#,
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+        let span_mut_fail: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "MutateViaSpanBreaksConservation" && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(span_mut_fail.len(), 1);
+        assert_eq!(
+            span_mut_fail[0].status,
+            ProofStatus::Failed,
+            "mutable ColumnSpan(Balance) must taint conservation_tainted"
+        );
+
+        let span_ro_ok: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "ReadOnlySpanPreservesConservation" && o.kind == "ensures_conservation"
+            })
+            .collect();
+        assert_eq!(span_ro_ok.len(), 1);
+        assert_eq!(
+            span_ro_ok[0].status,
+            ProofStatus::Proven,
+            "read-only `in` ColumnSpan(Balance) must preserve conservation"
+        );
+
+        let loop_rel_fail: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == "LoopReleaseInvalidatesLiveCountGuard" && o.kind == "underflow_guard"
+            })
+            .collect();
+        assert!(
+            loop_rel_fail.iter().any(|o| o.status == ProofStatus::Failed),
+            "Release/TryAcquireOwned inside loop must invalidate pre-loop x >= j.LiveCount guard: {:?}",
+            loop_rel_fail
         );
     }
 }

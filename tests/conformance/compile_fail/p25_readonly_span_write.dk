@@ -1,0 +1,11 @@
+// EXPECT_ERROR: DK-E306
+namespace Test.P25ReadOnlySpanWrite;
+
+void TryWrite(ReadOnlySpan<u8> sp) {
+    sp[0] = 1;
+}
+
+void Main() {
+    var lit = "AB".AsBytes();
+    TryWrite(lit);
+}

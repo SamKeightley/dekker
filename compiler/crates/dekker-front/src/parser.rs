@@ -2521,6 +2521,13 @@ impl<'a> Parser<'a> {
                 let sym = self.module.arena.text.intern(&name);
                 Some(self.module.arena.alloc_expr(Expr::OutVar(sym), span))
             }
+            TokenKind::KwMove => {
+                self.advance();
+                let inner = self.parse_expr(12)?;
+                let inner_span = self.module.arena.expr_span(inner);
+                let combined = Span::new(span.start, inner_span.end, span.line, span.col);
+                Some(self.module.arena.alloc_expr(Expr::Move(inner), combined))
+            }
             TokenKind::KwOk => {
                 self.advance();
                 let val = if matches!(

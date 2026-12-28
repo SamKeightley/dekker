@@ -716,9 +716,12 @@ pub const AGENT_DIAGNOSTIC_HELP: &[(&str, &str)] = &[
     ("DK-E307", "implement every interface method with the declared signature"),
     ("DK-E308", "use a field, column, or method that exists on the receiver"),
     ("DK-E309", "move `break` or `continue` inside a loop"),
+    ("DK-E311", "keep `Span<T>` / `ReadOnlySpan<T>` strictly within the lexical scope of its backing owner (do not return, store in structs/columns/consts, assign to outer scopes, or use after owner invalidation)"),
     ("DK-E312", "match physical unit dimensions or declare the unit"),
     ("DK-E313", "mark the declaration `pub` to access it across modules, or qualify ambiguous imports as `Mod.Symbol`"),
     ("DK-E314", "annotate `wire struct` with `[Endian(Big|Little)]`, eliminate implicit padding (or add `[Packed]`), and use only pointer-free fixed-width fields"),
+    ("DK-E315", "do not use an affine `OwnedId<R>`, `OwnedRegion`, or `[PageFlip]` slab after it has been moved or released"),
+    ("DK-E316", "consume every affine `OwnedId<R>` via `r.Release(move id)` / `move` and every `OwnedRegion` via `Drop()` / `move` / `using var` before scope exit"),
     ("DK-E317", "follow the declared `protocol` state transitions, avoid using moved `OwnedId` handles, and transition every handle to a terminal state before scope exit"),
     ("DK-E318", "validate the handle with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`, before indexing `r[id].Col`"),
     ("DK-E319", "do not let `[Frame]` handles escape across `FlipFrame()`, store them in structs or non-frame columns, or combine `[Frame]` with `Destroy`/`[Monotonic]`"),
@@ -853,6 +856,9 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         "DK-E309" => {
             out.push("move `break;` or `continue;` inside `while` / `for` / `foreach`".to_string());
         }
+        "DK-E311" => {
+            out.push("consume `Span<T>` / `ReadOnlySpan<T>` inside the owner's lexical scope instead of returning, storing, or escaping it".to_string());
+        }
         "DK-E312" => {
             out.push("declare the physical unit (`unit m;`) or combine compatible unit dimensions".to_string());
         }
@@ -861,6 +867,12 @@ fn default_repairs(d: &Diagnostic, snippet: Option<&str>, line: Option<&str>) ->
         }
         "DK-E314" => {
             out.push("add `[Endian(Big)]` or `[Endian(Little)]`, add `[Packed]` or align fields with zero padding, and use only fixed-width pointer-free fields".to_string());
+        }
+        "DK-E315" => {
+            out.push("remove the use after `move` / `Release` / `PageFlip`, or re-acquire a fresh affine handle/region".to_string());
+        }
+        "DK-E316" => {
+            out.push("call `r.Release(move id)` / `island.Drop()`, transfer ownership via `move`, or bind `OwnedRegion` with `using var`".to_string());
         }
         "DK-E318" => {
             out.push("validate with `with (var e = r.Get(id)) { ... }` or `r.Get(id)?.Col ?? fallback`, or remove `Destroy` from this scope".to_string());
@@ -1027,6 +1039,9 @@ pub const BUILTIN_TYPE_NAMES: &[&str] = &[
     "Id",
     "OwnedId",
     "ProvenId",
+    "OwnedRegion",
+    "Span",
+    "ReadOnlySpan",
     "SliceRange",
 ];
 

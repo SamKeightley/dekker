@@ -1,0 +1,15 @@
+// EXPECT_ERROR: DK-E315
+namespace Test.P25OwnedIdUseAfterMove;
+
+region Jobs[64] {
+    u64 Cost;
+}
+
+void Main() {
+    using var jobs = Jobs.Init();
+    var id = jobs.AcquireOwned();
+    jobs[id].Cost = 42;
+    var id2 = move id;
+    Print(jobs[id].Cost);
+    jobs.Release(move id2);
+}

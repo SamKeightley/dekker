@@ -157,10 +157,17 @@ enum Ty {
     ProvenId {
         region: String,
     },
+    OwnedId {
+        region: String,
+    },
     OwnedProto {
         region: String,
         proto: String,
         state: String,
+    },
+    Span {
+        elem: Box<Ty>,
+        readonly: bool,
     },
     SliceRange {
         region: String,
@@ -208,11 +215,19 @@ impl Ty {
             Self::TextId => "TextId".into(),
             Self::Id { region } => format!("Id<{region}>"),
             Self::ProvenId { region } => format!("ProvenId<{region}>"),
+            Self::OwnedId { region } => format!("OwnedId<{region}>"),
             Self::OwnedProto {
                 region,
                 proto,
                 state,
             } => format!("OwnedId<{region}, {proto}.{state}>"),
+            Self::Span { elem, readonly } => {
+                if *readonly {
+                    format!("ReadOnlySpan<{}>", elem.display())
+                } else {
+                    format!("Span<{}>", elem.display())
+                }
+            }
             Self::SliceRange { region } => format!("SliceRange<{region}>"),
             Self::Enum(n) | Self::Struct(n) | Self::Region(n) => n.clone(),
             Self::Cursor { region } => format!("cursor<{region}>"),
@@ -283,6 +298,17 @@ fn has_top_level_comma(s: &str) -> bool {
         }
     }
     false
+}
+
+fn owned_id_region_of_ty(ty: &Ty) -> Option<&str> {
+    match ty {
+        Ty::OwnedId { region } if !region.is_empty() => Some(region.as_str()),
+        Ty::Optional(inner) => match inner.as_ref() {
+            Ty::OwnedId { region } if !region.is_empty() => Some(region.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn proven_id_region_of_ty(ty: &Ty) -> Option<&str> {
@@ -412,11 +438,14 @@ type DestroyEdge = (DestroyFnKey, BTreeMap<String, String>);
 struct RegionInfo {
     columns: BTreeMap<String, Ty>,
     column_type_refs: Vec<(String, TypeRef)>,
+    tmr_columns: BTreeSet<String>,
     is_variant: bool,
     is_monotonic: bool,
     is_frame: bool,
     #[allow(dead_code)]
     is_strict_epoch: bool,
+    is_page_flip: bool,
+    is_owned_island: bool,
     #[allow(dead_code)]
     is_resizable: bool,
 }
@@ -1053,12 +1082,14 @@ fn collect_frame_handle_regions(
     match ty {
         Ty::Id { region }
         | Ty::ProvenId { region }
+        | Ty::OwnedId { region }
         | Ty::OwnedProto { region, .. }
         | Ty::Cursor { region } => {
             if frame_regions.contains(region) {
                 out.insert(region.clone());
             }
         }
+        Ty::Span { elem, .. } => collect_frame_handle_regions(elem, frame_regions, out),
         Ty::Optional(inner) => collect_frame_handle_regions(inner, frame_regions, out),
         Ty::Result { ok, err } => {
             collect_frame_handle_regions(ok, frame_regions, out);
@@ -1156,6 +1187,7 @@ fn contains_fn_ty(ty: &Ty) -> bool {
     match ty {
         Ty::Fn { .. } => true,
         Ty::Optional(inner) => contains_fn_ty(inner),
+        Ty::Span { elem, .. } => contains_fn_ty(elem),
         Ty::Result { ok, err } => contains_fn_ty(ok) || contains_fn_ty(err),
         _ => false,
     }
@@ -1165,6 +1197,7 @@ fn contains_proven_id_ty(ty: &Ty) -> bool {
     match ty {
         Ty::ProvenId { .. } => true,
         Ty::Optional(inner) => contains_proven_id_ty(inner),
+        Ty::Span { elem, .. } => contains_proven_id_ty(elem),
         Ty::Result { ok, err } => contains_proven_id_ty(ok) || contains_proven_id_ty(err),
         Ty::Fn { params, ret } => {
             params.iter().any(contains_proven_id_ty) || contains_proven_id_ty(ret)
@@ -1587,11 +1620,15 @@ impl<'a> Checker<'a> {
         match ty {
             Ty::Id { region }
             | Ty::ProvenId { region }
+            | Ty::OwnedId { region }
             | Ty::OwnedProto { region, .. }
             | Ty::Cursor { region } => {
                 if self.is_compactable_region(region) {
                     out.insert(region.clone());
                 }
+            }
+            Ty::Span { elem, .. } => {
+                self.collect_compact_handle_regions(elem, visited_structs, out);
             }
             Ty::Struct(sname) => {
                 if visited_structs.insert(sname.clone()) {
@@ -1638,7 +1675,9 @@ impl<'a> Checker<'a> {
         mut expr: ExprId,
         ty: &Ty,
     ) -> BTreeSet<String> {
-        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(expr) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+            self.module.arena.expr(expr)
+        {
             expr = *inner;
         }
         if let Some(captured) = ctx.expr_frame_regions.get(&expr) {
@@ -1667,7 +1706,11 @@ impl<'a> Checker<'a> {
                 let mut out = ctx.active_frame_regions_of(name);
                 if matches!(
                     ty,
-                    Ty::Id { .. } | Ty::ProvenId { .. } | Ty::OwnedProto { .. } | Ty::Cursor { .. }
+                    Ty::Id { .. }
+                        | Ty::ProvenId { .. }
+                        | Ty::OwnedId { .. }
+                        | Ty::OwnedProto { .. }
+                        | Ty::Cursor { .. }
                 ) {
                     out.extend(self.frame_handle_regions_of_ty(ty));
                 }
@@ -1705,6 +1748,7 @@ impl<'a> Checker<'a> {
             match self.module.arena.expr(expr) {
                 Expr::Grouped(inner)
                 | Expr::Ref(inner)
+                | Expr::Move(inner)
                 | Expr::OkVal(Some(inner))
                 | Expr::ErrVal(inner) => {
                     expr = *inner;
@@ -1969,6 +2013,7 @@ impl<'a> Checker<'a> {
             | Expr::OptionalField { base, .. }
             | Expr::Grouped(base)
             | Expr::Ref(base)
+            | Expr::Move(base)
             | Expr::Unary { rhs: base, .. }
             | Expr::Try(base)
             | Expr::OkVal(Some(base))
@@ -2086,7 +2131,9 @@ impl<'a> Checker<'a> {
         mut expr: ExprId,
         ty: &Ty,
     ) -> BTreeSet<String> {
-        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(expr) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+            self.module.arena.expr(expr)
+        {
             expr = *inner;
         }
         if let Some(captured) = ctx.expr_compact_regions.get(&expr) {
@@ -2117,6 +2164,7 @@ impl<'a> Checker<'a> {
                     ty,
                     Ty::Id { .. }
                         | Ty::ProvenId { .. }
+                        | Ty::OwnedId { .. }
                         | Ty::OwnedProto { .. }
                         | Ty::Cursor { .. }
                         | Ty::Struct(_)
@@ -2157,6 +2205,7 @@ impl<'a> Checker<'a> {
             match self.module.arena.expr(expr) {
                 Expr::Grouped(inner)
                 | Expr::Ref(inner)
+                | Expr::Move(inner)
                 | Expr::OkVal(Some(inner))
                 | Expr::ErrVal(inner)
                 | Expr::Field { base: inner, .. }
@@ -2443,6 +2492,7 @@ impl<'a> Checker<'a> {
                             local.ty,
                             Ty::Id { .. }
                                 | Ty::ProvenId { .. }
+                                | Ty::OwnedId { .. }
                                 | Ty::OwnedProto { .. }
                                 | Ty::Cursor { .. }
                                 | Ty::Struct(_)
@@ -2465,6 +2515,7 @@ impl<'a> Checker<'a> {
             | Expr::OptionalField { base, .. }
             | Expr::Grouped(base)
             | Expr::Ref(base)
+            | Expr::Move(base)
             | Expr::Unary { rhs: base, .. }
             | Expr::Try(base)
             | Expr::OkVal(Some(base))
@@ -2888,57 +2939,27 @@ impl<'a> Checker<'a> {
             }
             let mut columns = BTreeMap::new();
             let mut column_type_refs = Vec::new();
+            let mut tmr_columns = BTreeSet::new();
+            let region_is_tmr = region.attrs.iter().any(|a| a.name == "Tmr");
             if region.is_variant {
                 columns.insert("Tag".into(), Ty::Enum(format!("{}Tag", region.name)));
                 self.enums.insert(format!("{}Tag", region.name));
+                if region_is_tmr {
+                    tmr_columns.insert("Tag".into());
+                }
             }
             for member in &region.members {
-                if let dekker_front::ast::RegionMember::Column(col) = member {
-                    let cty = self.resolve_type(&col.ty);
-                    if contains_fn_ty(&cty) {
-                        self.err(
-                            "DK-E303",
-                            format!(
-                                "non-escaping closure type `{}` cannot be stored in region column `{}.{}`",
-                                cty.display(),
-                                region.name,
-                                col.name
-                            ),
-                            col.span,
-                        );
-                    }
-                    if contains_proven_id_ty(&cty) {
-                        self.err(
-                            "DK-E318",
-                            format!(
-                                "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{}.{}`); store `Id<R>` instead",
-                                region.name, col.name
-                            ),
-                            col.span,
-                        );
-                    }
-                    self.check_no_stored_frame_handle(
-                        &cty,
-                        &format!("region column `{}.{}`", region.name, col.name),
-                        col.span,
-                    );
-                }
-                self.collect_region_member(
-                    member,
-                    &mut columns,
-                    &mut column_type_refs,
-                    region.span,
-                );
-            }
-            for case in &region.cases {
-                for member in &case.members {
-                    if let dekker_front::ast::RegionMember::Column(col) = member {
+                match member {
+                    dekker_front::ast::RegionMember::Column(col) => {
+                        if region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr") {
+                            tmr_columns.insert(col.name.clone());
+                        }
                         let cty = self.resolve_type(&col.ty);
                         if contains_fn_ty(&cty) {
                             self.err(
                                 "DK-E303",
                                 format!(
-                                    "non-escaping closure type `{}` cannot be stored in variant region column `{}.{}`",
+                                    "non-escaping closure type `{}` cannot be stored in region column `{}.{}`",
                                     cty.display(),
                                     region.name,
                                     col.name
@@ -2958,9 +2979,76 @@ impl<'a> Checker<'a> {
                         }
                         self.check_no_stored_frame_handle(
                             &cty,
-                            &format!("variant region column `{}.{}`", region.name, col.name),
+                            &format!("region column `{}.{}`", region.name, col.name),
                             col.span,
                         );
+                    }
+                    dekker_front::ast::RegionMember::Include { schema, .. } => {
+                        if let Some(schema_decl) =
+                            self.module.columns.iter().find(|s| s.name == *schema)
+                        {
+                            for col in &schema_decl.columns {
+                                if region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr") {
+                                    tmr_columns.insert(col.name.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                self.collect_region_member(
+                    member,
+                    &mut columns,
+                    &mut column_type_refs,
+                    region.span,
+                );
+            }
+            for case in &region.cases {
+                for member in &case.members {
+                    match member {
+                        dekker_front::ast::RegionMember::Column(col) => {
+                            if region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr") {
+                                tmr_columns.insert(col.name.clone());
+                            }
+                            let cty = self.resolve_type(&col.ty);
+                            if contains_fn_ty(&cty) {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "non-escaping closure type `{}` cannot be stored in variant region column `{}.{}`",
+                                        cty.display(),
+                                        region.name,
+                                        col.name
+                                    ),
+                                    col.span,
+                                );
+                            }
+                            if contains_proven_id_ty(&cty) {
+                                self.err(
+                                    "DK-E318",
+                                    format!(
+                                        "`ProvenId<R>` is a lexical proof token and cannot be stored in structs, columns, or constants (`{}.{}`); store `Id<R>` instead",
+                                        region.name, col.name
+                                    ),
+                                    col.span,
+                                );
+                            }
+                            self.check_no_stored_frame_handle(
+                                &cty,
+                                &format!("variant region column `{}.{}`", region.name, col.name),
+                                col.span,
+                            );
+                        }
+                        dekker_front::ast::RegionMember::Include { schema, .. } => {
+                            if let Some(schema_decl) =
+                                self.module.columns.iter().find(|s| s.name == *schema)
+                            {
+                                for col in &schema_decl.columns {
+                                    if region_is_tmr || col.attrs.iter().any(|a| a.name == "Tmr") {
+                                        tmr_columns.insert(col.name.clone());
+                                    }
+                                }
+                            }
+                        }
                     }
                     self.collect_region_member(
                         member,
@@ -2970,11 +3058,15 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+            let is_static = region.attrs.iter().any(|a| a.name == "Static");
             let is_monotonic = region.attrs.iter().any(|a| a.name == "Monotonic");
             let frame_attr = region.attrs.iter().find(|a| a.name == "Frame");
             let is_frame = frame_attr.is_some();
             let strict_epoch_attr = region.attrs.iter().find(|a| a.name == "StrictEpoch");
             let is_strict_epoch = strict_epoch_attr.is_some();
+            let page_flip_attr = region.attrs.iter().find(|a| a.name == "PageFlip");
+            let is_page_flip = page_flip_attr.is_some();
+            let is_owned_island = region.attrs.iter().any(|a| a.name == "OwnedIsland");
             let is_resizable = region.attrs.iter().any(|a| a.name == "Resizable");
             for se_attr in region.attrs.iter().filter(|a| a.name == "StrictEpoch") {
                 if !se_attr.args.is_empty() {
@@ -2987,6 +3079,63 @@ impl<'a> Checker<'a> {
                         se_attr.span,
                     );
                 }
+            }
+            for pf_attr in region.attrs.iter().filter(|a| a.name == "PageFlip") {
+                if !pf_attr.args.is_empty() {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`[PageFlip]` on region `{}` does not accept arguments",
+                            region.name
+                        ),
+                        pf_attr.span,
+                    );
+                }
+            }
+            if is_page_flip && is_static {
+                self.err_fix(
+                    "DK-E303",
+                    format!(
+                        "`[PageFlip]` cannot be combined with `[Static]` on region `{}`",
+                        region.name
+                    ),
+                    page_flip_attr.map_or(region.span, |a| a.span),
+                    "`[Static]` regions have compile-time fixed storage and cannot transfer slab ownership via `PageFlip`",
+                    format!(
+                        "remove either `[PageFlip]` or `[Static]` from `region {}`",
+                        region.name
+                    ),
+                );
+            }
+            if is_page_flip && is_frame {
+                self.err_fix(
+                    "DK-E319",
+                    format!(
+                        "region `{}` cannot combine `[PageFlip]` and `[Frame]`",
+                        region.name
+                    ),
+                    page_flip_attr.map_or(region.span, |a| a.span),
+                    "`[Frame]` regions bulk-reset via `FlipFrame()` and cannot transfer ownership via `PageFlip`",
+                    format!(
+                        "remove either `[PageFlip]` or `[Frame]` from `region {}`",
+                        region.name
+                    ),
+                );
+            }
+            if is_page_flip && is_monotonic {
+                self.err_fix(
+                    "DK-E306",
+                    format!(
+                        "region `{}` cannot combine `[PageFlip]` and `[Monotonic]`",
+                        region.name
+                    ),
+                    page_flip_attr.map_or(region.span, |a| a.span),
+                    "`[Monotonic]` regions are append-only and cannot replace their backing slab via `PageFlip`",
+                    format!(
+                        "remove either `[PageFlip]` or `[Monotonic]` from `region {}`",
+                        region.name
+                    ),
+                );
             }
             if is_frame && is_monotonic {
                 self.err_fix(
@@ -3035,10 +3184,13 @@ impl<'a> Checker<'a> {
                 RegionInfo {
                     columns,
                     column_type_refs,
+                    tmr_columns,
                     is_variant: region.is_variant,
                     is_monotonic,
                     is_frame,
                     is_strict_epoch,
+                    is_page_flip,
+                    is_owned_island,
                     is_resizable,
                 },
             );
@@ -3272,7 +3424,9 @@ impl<'a> Checker<'a> {
         mut expr: ExprId,
         var_regions: &[BTreeMap<String, String>],
     ) -> Option<String> {
-        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(expr) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+            self.module.arena.expr(expr)
+        {
             expr = *inner;
         }
         match self.module.arena.expr(expr) {
@@ -3498,7 +3652,15 @@ impl<'a> Checker<'a> {
                         );
                         let method = self.module.arena.text.resolve(*field);
                         let direct_match = match kind {
-                            ScanEffectKind::Destroy => method == "Destroy" || method == "Compact",
+                            ScanEffectKind::Destroy => matches!(
+                                method,
+                                "Destroy"
+                                    | "Compact"
+                                    | "Release"
+                                    | "Drop"
+                                    | "PageFlip"
+                                    | "PageFlipSwap"
+                            ),
                             ScanEffectKind::Flip => method == "FlipFrame",
                             ScanEffectKind::Compact => method == "Compact",
                         };
@@ -3617,6 +3779,7 @@ impl<'a> Checker<'a> {
             | Expr::OptionalField { base, .. }
             | Expr::Grouped(base)
             | Expr::Ref(base)
+            | Expr::Move(base)
             | Expr::Unary { rhs: base, .. }
             | Expr::Try(base)
             | Expr::OkVal(Some(base))
@@ -4162,7 +4325,28 @@ impl<'a> Checker<'a> {
                         .type_aliases
                         .get(raw_r)
                         .map_or_else(|| raw_r.to_string(), |a| a.base_ty.name.clone());
-                    Ty::Id { region: resolved_r }
+                    Ty::OwnedId { region: resolved_r }
+                }
+            }
+            "Span" | "ReadOnlySpan" => {
+                let readonly = name == "ReadOnlySpan";
+                if let Some((_, elem_raw)) = ty.split_span_elem() {
+                    let elem_tr = parse_fn_type_piece(elem_raw, ty.span);
+                    let elem = self.resolve_type(&elem_tr);
+                    Ty::Span {
+                        elem: Box::new(elem),
+                        readonly,
+                    }
+                } else {
+                    self.err(
+                        "DK-E303",
+                        format!(
+                            "`{name}` requires a single element type argument (`{name}<T>`), found `{}`",
+                            ty.format_dekker()
+                        ),
+                        ty.span,
+                    );
+                    Ty::Unknown
                 }
             }
             "SliceRange" => {
@@ -4262,6 +4446,12 @@ impl<'a> Checker<'a> {
                 "use a declared type, or import the module that defines it",
                 format!("replace `{name}` with a declared type such as `u64`"),
             );
+        }
+        if matches!(name, "Span" | "ReadOnlySpan") {
+            if let Some((_, elem_raw)) = ty.split_span_elem() {
+                let elem_tr = parse_fn_type_piece(elem_raw, ty.span);
+                self.check_unknown_type(&elem_tr, type_params);
+            }
         }
         if matches!(name, "Id" | "ProvenId" | "OwnedId" | "SliceRange") {
             if name == "OwnedId" {
@@ -4531,7 +4721,7 @@ impl<'a> Checker<'a> {
     fn bind_param(&mut self, ctx: &mut FnCtx<'_>, p: &dekker_front::ast::ParamDecl) {
         let ty = self.resolve_type(&p.ty);
         let mutable_region = !matches!(p.mode, ParamMode::In);
-        if let Some(region) = proven_id_region_of_ty(&ty) {
+        if let Some(region) = proven_id_region_of_ty(&ty).or_else(|| owned_id_region_of_ty(&ty)) {
             ctx.proven_handles[0].insert(p.name.clone(), region.to_string());
         }
         if matches!(p.mode, ParamMode::Out | ParamMode::Ref) {
@@ -4690,7 +4880,9 @@ impl<'a> Checker<'a> {
                             None
                         }
                     }
-                    Ty::Id { region } | Ty::OwnedProto { region, .. } if !region.is_empty() => {
+                    Ty::Id { region } | Ty::OwnedId { region } | Ty::OwnedProto { region, .. }
+                        if !region.is_empty() =>
+                    {
                         if !init_any_stale && self.expr_is_proven_for_region(ctx, init, region) {
                             Some(region.clone())
                         } else {
@@ -4708,7 +4900,11 @@ impl<'a> Checker<'a> {
                                 None
                             }
                         }
-                        Ty::Id { region } | Ty::OwnedProto { region, .. } if !region.is_empty() => {
+                        Ty::Id { region }
+                        | Ty::OwnedId { region }
+                        | Ty::OwnedProto { region, .. }
+                            if !region.is_empty() =>
+                        {
                             if !init_any_stale
                                 && self.expr_opt_payload_is_proven_for_region(ctx, init, region)
                             {
@@ -4917,6 +5113,7 @@ impl<'a> Checker<'a> {
                     let new_proven = match &lty {
                         Ty::Id { region }
                         | Ty::ProvenId { region }
+                        | Ty::OwnedId { region }
                         | Ty::OwnedProto { region, .. }
                             if !region.is_empty()
                                 && !value_any_stale
@@ -4927,6 +5124,7 @@ impl<'a> Checker<'a> {
                         Ty::Optional(inner) => match inner.as_ref() {
                             Ty::Id { region }
                             | Ty::ProvenId { region }
+                            | Ty::OwnedId { region }
                             | Ty::OwnedProto { region, .. }
                                 if !region.is_empty()
                                     && !value_any_stale
@@ -5444,6 +5642,7 @@ impl<'a> Checker<'a> {
                                 .is_some_and(|h_local| match &h_local.ty {
                                     Ty::Id { region: hr }
                                     | Ty::ProvenId { region: hr }
+                                    | Ty::OwnedId { region: hr }
                                     | Ty::OwnedProto { region: hr, .. } => {
                                         hr.is_empty() || hr == region
                                     }
@@ -5457,7 +5656,10 @@ impl<'a> Checker<'a> {
                 let before_with = FlowSnapshot::capture(ctx);
 
                 let with_var_proven_region = match &inner_ty {
-                    Ty::Id { region } | Ty::ProvenId { region } | Ty::OwnedProto { region, .. }
+                    Ty::Id { region }
+                    | Ty::ProvenId { region }
+                    | Ty::OwnedId { region }
+                    | Ty::OwnedProto { region, .. }
                         if !region.is_empty()
                             && !init_any_stale
                             && self.expr_opt_payload_is_proven_for_region(ctx, init, region) =>
@@ -6181,7 +6383,9 @@ impl<'a> Checker<'a> {
                 }
                 self.check_out_ref_params_on_exit(ctx, span);
                 let mut unwrapped_ret_e = e;
-                while let Expr::Grouped(inner) = self.module.arena.expr(unwrapped_ret_e) {
+                while let Expr::Grouped(inner) | Expr::Move(inner) =
+                    self.module.arena.expr(unwrapped_ret_e)
+                {
                     unwrapped_ret_e = *inner;
                 }
                 if !matches!(
@@ -6987,6 +7191,7 @@ impl<'a> Checker<'a> {
             | Expr::OptionalField { base, .. }
             | Expr::Grouped(base)
             | Expr::Ref(base)
+            | Expr::Move(base)
             | Expr::Unary { rhs: base, .. }
             | Expr::Try(base)
             | Expr::OkVal(Some(base))
@@ -7172,6 +7377,7 @@ impl<'a> Checker<'a> {
                 let matches_region = match &h_local.ty {
                     Ty::Id { region: hr }
                     | Ty::ProvenId { region: hr }
+                    | Ty::OwnedId { region: hr }
                     | Ty::OwnedProto { region: hr, .. } => hr.is_empty() || hr == &region,
                     _ => false,
                 };
@@ -7632,8 +7838,13 @@ impl<'a> Checker<'a> {
                         signed: false,
                         bits: 32,
                     },
+                    Ty::Span { .. } if fname == "Len" => Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    },
                     Ty::Id { .. }
                     | Ty::ProvenId { .. }
+                    | Ty::OwnedId { .. }
                     | Ty::OwnedProto { .. }
                     | Ty::Int { .. }
                     | Ty::IntLit
@@ -7791,6 +8002,7 @@ impl<'a> Checker<'a> {
                     let handle_region = match &idx_ty {
                         Ty::Id { region: hr }
                         | Ty::ProvenId { region: hr }
+                        | Ty::OwnedId { region: hr }
                         | Ty::OwnedProto { region: hr, .. } => Some(hr.as_str()),
                         Ty::Unknown => None,
                         _ => {
@@ -7837,6 +8049,21 @@ impl<'a> Checker<'a> {
                         }
                     }
                     Ty::Cursor { region }
+                } else if let Ty::Span { elem, .. } = bty {
+                    let u32_ty = Ty::Int {
+                        signed: false,
+                        bits: 32,
+                    };
+                    if !self.compatible_expr(&u32_ty, &idx_ty, bit) {
+                        self.err_fix(
+                            "DK-E303",
+                            format!("span index must be `u32`, found `{}`", idx_ty.display()),
+                            self.module.arena.expr_span(bit),
+                            "index `Span<T>` / `ReadOnlySpan<T>` with a `u32` index",
+                            "convert the index with `.ProvenTo<u32>()` or `.ClampTo<u32>()`",
+                        );
+                    }
+                    *elem
                 } else {
                     Ty::Bool
                 }
@@ -8159,12 +8386,64 @@ impl<'a> Checker<'a> {
                 let inner_ty = self.check_expr_expected(ctx, inner, expected);
                 self.err_fix(
                     "DK-E303",
-                    "`ref` modifier is only allowed for `ref` parameters or `Compact(ref ...)` arguments"
+                    "`ref` modifier is only allowed for `ref` parameters, `Compact(ref ...)`, or `PageFlipSwap(ref ...)` arguments"
                         .into(),
                     span,
-                    "remove `ref` unless the callee parameter is declared `ref` or you are calling `r.Compact(ref dep)`",
+                    "remove `ref` unless the callee parameter is declared `ref` or you are calling `Compact(ref ...)` / `PageFlipSwap(ref ...)`",
                     format!("pass `{}` without `ref`", expr_label(self.module, inner)),
                 );
+                inner_ty
+            }
+            Expr::Move(inner) => {
+                let inner_ty = self.check_expr_expected(ctx, inner, expected);
+                let mut inner_u = inner;
+                while let Expr::Grouped(g) = self.module.arena.expr(inner_u) {
+                    inner_u = *g;
+                }
+                let inner_ident = match self.module.arena.expr(inner_u) {
+                    Expr::Ident(sym) => Some(*sym),
+                    _ => None,
+                };
+                if let Some(sym) = inner_ident {
+                    let name = self.module.arena.text.resolve(sym).to_string();
+                    if let Some(local) = self.lookup(ctx, &name) {
+                        if local.is_constant {
+                            self.err_fix(
+                                "DK-E306",
+                                format!("cannot `move` immutable constant `{name}`"),
+                                span,
+                                "constants cannot be moved out of",
+                                format!("copy `{name}` without `move`"),
+                            );
+                        } else if matches!(local.mode, ParamMode::In) {
+                            self.err_fix(
+                                "DK-E306",
+                                format!("cannot `move` read-only `in` parameter `{name}`"),
+                                span,
+                                format!(
+                                    "`{name}` is borrowed `in`; ownership transfer requires a mutable or `move` parameter"
+                                ),
+                                format!("change `in` on `{name}` to `move`"),
+                            );
+                        }
+                    } else if self.const_types.contains_key(&name) {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot `move` module constant `{name}`"),
+                            span,
+                            "module constants cannot be moved",
+                            format!("use `{name}` without `move`"),
+                        );
+                    }
+                } else if !is_lvalue_expr(self.module, inner_u) && !self.is_affine_ty(&inner_ty) {
+                    self.err_fix(
+                        "DK-E303",
+                        "`move` requires an assignable local variable or affine value".into(),
+                        span,
+                        "bind the value to a mutable local variable before moving it",
+                        format!("var tmp = {}; move tmp", expr_label(self.module, inner_u)),
+                    );
+                }
                 inner_ty
             }
             Expr::IsPattern {
@@ -8459,7 +8738,9 @@ impl<'a> Checker<'a> {
                 }
             };
             if pname != "_" {
-                if let Some(region) = proven_id_region_of_ty(&pty) {
+                if let Some(region) =
+                    proven_id_region_of_ty(&pty).or_else(|| owned_id_region_of_ty(&pty))
+                {
                     ctx.mark_proven_in_current_scope(pname.clone(), region.to_string());
                 }
                 let p_frame_regs = self.frame_handle_regions_of_ty(&pty);
@@ -8709,7 +8990,10 @@ impl<'a> Checker<'a> {
             return None;
         };
         match inner.as_ref() {
-            Ty::Id { region } | Ty::ProvenId { region } | Ty::OwnedProto { region, .. }
+            Ty::Id { region }
+            | Ty::ProvenId { region }
+            | Ty::OwnedId { region }
+            | Ty::OwnedProto { region, .. }
                 if !region.is_empty()
                     && self.expr_opt_payload_is_proven_for_region(ctx, scrutinee, region) =>
             {
@@ -9131,6 +9415,27 @@ impl<'a> Checker<'a> {
                 let inner = self.unify_arm_types(ctx, a, b, arm_expr, has_expected)?;
                 Some(Ty::Optional(Box::new(inner)))
             }
+            (
+                Ty::Span {
+                    elem: ea,
+                    readonly: ra,
+                },
+                Ty::Span {
+                    elem: eb,
+                    readonly: rb,
+                },
+            ) if ea == eb => {
+                if *ra || !*rb {
+                    Some(acc.clone())
+                } else if !has_expected {
+                    Some(Ty::Span {
+                        elem: ea.clone(),
+                        readonly: true,
+                    })
+                } else {
+                    None
+                }
+            }
             (Ty::Result { ok: aok, err: aerr }, Ty::Result { ok: bok, err: berr }) => {
                 let ok = self.unify_arm_types(ctx, aok, bok, arm_expr, has_expected)?;
                 let err = self.unify_arm_types(ctx, aerr, berr, arm_expr, has_expected)?;
@@ -9224,7 +9529,10 @@ impl<'a> Checker<'a> {
                 None
             } else {
                 match &vty {
-                    Ty::Id { region } | Ty::ProvenId { region } | Ty::OwnedProto { region, .. }
+                    Ty::Id { region }
+                    | Ty::ProvenId { region }
+                    | Ty::OwnedId { region }
+                    | Ty::OwnedProto { region, .. }
                         if !region.is_empty()
                             && self.expr_is_proven_for_region(ctx, arm.value, region) =>
                     {
@@ -9260,6 +9568,7 @@ impl<'a> Checker<'a> {
                         }
                         Ty::Id { region }
                         | Ty::ProvenId { region }
+                        | Ty::OwnedId { region }
                         | Ty::OwnedProto { region, .. }
                             if !region.is_empty()
                                 && self.expr_opt_payload_is_proven_for_region(
@@ -9319,6 +9628,7 @@ impl<'a> Checker<'a> {
                 if let Ty::Optional(inner) = &unified {
                     if let Ty::Id { region }
                     | Ty::ProvenId { region }
+                    | Ty::OwnedId { region }
                     | Ty::OwnedProto { region, .. } = inner.as_ref()
                     {
                         if !region.is_empty() {
@@ -9444,11 +9754,16 @@ impl<'a> Checker<'a> {
                             return Ty::Bool;
                         }
                         let buf_ty = self.check_expr(ctx, args[0]);
-                        if !matches!(buf_ty, Ty::Arena | Ty::Unknown) {
+                        let is_u8_span = matches!(
+                            &buf_ty,
+                            Ty::Span { elem, .. }
+                                if matches!(elem.as_ref(), Ty::Int { signed: false, bits: 8 } | Ty::Unknown)
+                        );
+                        if !matches!(buf_ty, Ty::Arena | Ty::Unknown) && !is_u8_span {
                             self.err(
                                 "DK-E303",
                                 format!(
-                                    "`{bname}.TryDecode` first argument must be `Arena`, found `{}`",
+                                    "`{bname}.TryDecode` first argument must be `Arena`, `ReadOnlySpan<u8>`, or `Span<u8>`, found `{}`",
                                     buf_ty.display()
                                 ),
                                 self.module.arena.expr_span(args[0]),
@@ -9508,16 +9823,32 @@ impl<'a> Checker<'a> {
                         return Ty::Bool;
                     }
                     let buf_ty = self.check_expr(ctx, args[0]);
-                    if !matches!(buf_ty, Ty::Arena | Ty::Unknown) {
+                    let is_mut_u8_span = matches!(
+                        &buf_ty,
+                        Ty::Span { elem, readonly: false }
+                            if matches!(elem.as_ref(), Ty::Int { signed: false, bits: 8 } | Ty::Unknown)
+                    );
+                    let is_ro_u8_span = matches!(
+                        &buf_ty,
+                        Ty::Span { elem, readonly: true }
+                            if matches!(elem.as_ref(), Ty::Int { signed: false, bits: 8 } | Ty::Unknown)
+                    );
+                    if is_ro_u8_span {
+                        self.err(
+                            "DK-E306",
+                            format!("cannot call `{bname}.Encode` on read-only `ReadOnlySpan<u8>`"),
+                            self.module.arena.expr_span(args[0]),
+                        );
+                    } else if !matches!(buf_ty, Ty::Arena | Ty::Unknown) && !is_mut_u8_span {
                         self.err(
                             "DK-E303",
                             format!(
-                                "`{bname}.Encode` first argument must be `Arena`, found `{}`",
+                                "`{bname}.Encode` first argument must be `Arena` or `Span<u8>`, found `{}`",
                                 buf_ty.display()
                             ),
                             self.module.arena.expr_span(args[0]),
                         );
-                    } else {
+                    } else if matches!(buf_ty, Ty::Arena) {
                         let mut arena_arg = args[0];
                         while let Expr::Grouped(inner) = self.module.arena.expr(arena_arg) {
                             arena_arg = *inner;
@@ -9557,6 +9888,8 @@ impl<'a> Checker<'a> {
                 && matches!(method.as_str(), "Append" | "AppendStr" | "Format")
                 && args.len() == 1;
             let is_region_compact = matches!(bty, Ty::Region(_)) && method == "Compact";
+            let is_region_page_flip_swap = matches!(bty, Ty::Region(_)) && method == "PageFlipSwap";
+            let is_region_column_span = matches!(bty, Ty::Region(_)) && method == "ColumnSpan";
             let impl_sig = match &bty {
                 Ty::Region(target)
                     if !matches!(
@@ -9566,9 +9899,16 @@ impl<'a> Checker<'a> {
                             | "TrySpawn"
                             | "SpawnDefault"
                             | "TrySpawnDefault"
+                            | "AcquireOwned"
+                            | "TryAcquireOwned"
+                            | "Release"
                             | "Destroy"
                             | "FlipFrame"
                             | "Compact"
+                            | "ColumnSpan"
+                            | "Drop"
+                            | "PageFlip"
+                            | "PageFlipSwap"
                             | "Get"
                             | "TryGet"
                             | "TryGetAt"
@@ -9583,13 +9923,18 @@ impl<'a> Checker<'a> {
                 .iter()
                 .enumerate()
                 .map(|(idx, &a)| {
-                    // out var is not a value
-                    let ty = if !matches!(self.module.arena.expr(a), Expr::OutVar(_)) {
+                    // out var and `r.ColumnSpan(ColName)` column identifier are not value expressions
+                    let ty = if is_region_column_span
+                        && idx == 0
+                        && matches!(self.module.arena.expr(a), Expr::Ident(_))
+                    {
+                        Ty::Unknown
+                    } else if !matches!(self.module.arena.expr(a), Expr::OutVar(_)) {
                         let param_mode = impl_sig
                             .as_ref()
                             .and_then(|s| s.params.get(idx))
                             .map(|(_, _, m)| *m);
-                        if is_region_compact {
+                        if is_region_compact || is_region_page_flip_swap {
                             let ref_inner = match self.module.arena.expr(a) {
                                 Expr::Ref(inner) => Some(*inner),
                                 _ => None,
@@ -10191,8 +10536,483 @@ impl<'a> Checker<'a> {
                         id_ty
                     }
                 }
+                "AcquireOwned" | "TryAcquireOwned" => {
+                    self.require_mutable_region(ctx, base, span);
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.{method}` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_monotonic)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `{method}` on `[Monotonic]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Monotonic]` (append-only); affine `OwnedId` acquire/release is forbidden"
+                            ),
+                            format!(
+                                "use `Spawn()` on `[Monotonic]` region `{region}`, or remove `[Monotonic]`"
+                            ),
+                        );
+                    }
+                    if self.regions.get(region).is_some_and(|info| info.is_frame) {
+                        self.err_fix(
+                            "DK-E319",
+                            format!("cannot call `{method}` on `[Frame]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is a `[Frame]` region; affine `OwnedId` acquire/release is forbidden because all slots reset on `FlipFrame()`"
+                            ),
+                            "use `Spawn()` with `FlipFrame()` on `[Frame]` regions",
+                        );
+                    }
+                    let id_ty = Ty::OwnedId {
+                        region: region.clone(),
+                    };
+                    if method == "TryAcquireOwned" {
+                        Ty::Optional(Box::new(id_ty))
+                    } else {
+                        id_ty
+                    }
+                }
+                "Release" => {
+                    self.require_mutable_region(ctx, base, span);
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_monotonic)
+                    {
+                        self.err_fix(
+                            "DK-E306",
+                            format!("cannot call `Release` on `[Monotonic]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is marked `[Monotonic]` (append-only); `Release` is forbidden"
+                            ),
+                            format!(
+                                "remove `Release(...)` or remove `[Monotonic]` from `region {region}`"
+                            ),
+                        );
+                    }
+                    if self.regions.get(region).is_some_and(|info| info.is_frame) {
+                        self.err_fix(
+                            "DK-E319",
+                            format!("cannot call `Release` on `[Frame]` region `{region}`"),
+                            span,
+                            format!(
+                                "`{region}` is a `[Frame]` region; reset all slots together with `FlipFrame()` instead of per-slot `Release`"
+                            ),
+                            "replace `Release(...)` with `FlipFrame()` at the frame boundary",
+                        );
+                    }
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.Release` expects 1 argument (`move id`), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let (arg_expr, arg_ty) = &args[0];
+                        let rlabel = expr_label(self.module, base);
+                        if !matches!(self.module.arena.expr(*arg_expr), Expr::Move(_)) {
+                            let alabel = expr_label(self.module, *arg_expr);
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "`{region}.Release` requires explicit `move` on the handle argument"
+                                ),
+                                self.module.arena.expr_span(*arg_expr),
+                                format!(
+                                    "pass the `OwnedId<{region}>` with `move` to transfer and release ownership"
+                                ),
+                                format!("{rlabel}.Release(move {alabel})"),
+                            );
+                        }
+                        let valid = match arg_ty {
+                            Ty::OwnedId { region: hr } => hr == region,
+                            Ty::Unknown => true,
+                            _ => false,
+                        };
+                        if !valid {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `{region}.Release` expects `OwnedId<{region}>`, found `{}`",
+                                    arg_ty.display()
+                                ),
+                                self.module.arena.expr_span(*arg_expr),
+                                format!(
+                                    "pass an `OwnedId<{region}>` acquired from `{region}.AcquireOwned()`"
+                                ),
+                                format!("{rlabel}.Release(move id)"),
+                            );
+                        }
+                    }
+                    ctx.invalidate_region(region);
+                    Ty::Void
+                }
+                "ColumnSpan" => {
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.ColumnSpan` expects 1 argument (column name), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                        return Ty::Unknown;
+                    }
+                    let mut col_expr = args[0].0;
+                    while let Expr::Grouped(inner) = self.module.arena.expr(col_expr) {
+                        col_expr = *inner;
+                    }
+                    let col_sym = match self.module.arena.expr(col_expr) {
+                        Expr::Ident(sym) => Some(*sym),
+                        _ => None,
+                    };
+                    let Some(col_sym) = col_sym else {
+                        self.err(
+                            "DK-E303",
+                            format!("`{region}.ColumnSpan` expects a column name identifier"),
+                            self.module.arena.expr_span(args[0].0),
+                        );
+                        return Ty::Unknown;
+                    };
+                    let col_name = self.module.arena.text.resolve(col_sym).to_string();
+                    let Some(col_ty) = self.column_ty(ctx, region, &col_name) else {
+                        self.err_fix(
+                            "DK-E308",
+                            format!("region `{region}` has no column `{col_name}`"),
+                            self.module.arena.expr_span(args[0].0),
+                            format!("use a column declared on `{region}`"),
+                            format!("replace `{col_name}` with a column declared on `{region}`"),
+                        );
+                        return Ty::Unknown;
+                    };
+                    let is_dense = self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_monotonic || info.is_frame);
+                    if !is_dense {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "`{region}.ColumnSpan` requires a dense `[Monotonic]` or `[Frame]` region"
+                            ),
+                            span,
+                            "`ColumnSpan` exposes contiguous slots `0..LiveCount`, which is only valid on dense `[Monotonic]` or `[Frame]` regions (not sparse regions that allow `Destroy`)".to_string(),
+                            format!("add `[Monotonic]` or `[Frame]` above `region {region}`"),
+                        );
+                        return Ty::Unknown;
+                    }
+                    if self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.tmr_columns.contains(&col_name))
+                    {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "cannot create `ColumnSpan` for `[Tmr]` column `{region}.{col_name}` (triplicated across 3 banks)"
+                            ),
+                            span,
+                            "`[Tmr]` columns are stored across three redundant banks and cannot be exposed as a single contiguous span",
+                            format!("remove `[Tmr]` from `{col_name}` or access elements via `foreach`/`TryGet`"),
+                        );
+                        return Ty::Unknown;
+                    }
+                    let readonly = !self.region_expr_mutable(ctx, base);
+                    Ty::Span {
+                        elem: Box::new(col_ty),
+                        readonly,
+                    }
+                }
+                "Drop" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!("`{region}.Drop` expects 0 arguments, found {}", args.len()),
+                            span,
+                        );
+                    }
+                    if !self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_owned_island)
+                    {
+                        self.err_fix(
+                            "DK-E308",
+                            format!(
+                                "`Drop()` is only available on `OwnedRegion` (`[OwnedIsland]`) regions, not `{region}`"
+                            ),
+                            span,
+                            "use `using var` scope cleanup for normal regions, or `OwnedRegion<Schema, Cap>` for move-only islands",
+                            "remove `.Drop()` or declare the region as `OwnedRegion<Schema, Cap>`",
+                        );
+                    }
+                    self.require_mutable_region(ctx, base, span);
+                    ctx.invalidate_region(region);
+                    Ty::Void
+                }
+                "PageFlip" => {
+                    let supports_page_flip = self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_page_flip || info.is_owned_island);
+                    if !supports_page_flip {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "`PageFlip` requires a `[PageFlip]` or `OwnedRegion` (`[OwnedIsland]`) region, not `{region}`"
+                            ),
+                            span,
+                            format!(
+                                "annotate `region {region}` with `[PageFlip]` to enable zero-copy slab ownership transfer"
+                            ),
+                            format!("add `[PageFlip]` above `region {region}`"),
+                        );
+                    }
+                    self.require_mutable_region(ctx, base, span);
+                    let mut base_u = base;
+                    while let Expr::Grouped(inner) = self.module.arena.expr(base_u) {
+                        base_u = *inner;
+                    }
+                    let dst_var_name = match self.module.arena.expr(base_u) {
+                        Expr::Ident(sym) => Some(self.module.arena.text.resolve(*sym).to_string()),
+                        _ => None,
+                    };
+                    let rlabel = expr_label(self.module, base_u);
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.PageFlip` expects 1 argument (`move src`), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let (arg_expr, arg_ty) = &args[0];
+                        let arg_span = self.module.arena.expr_span(*arg_expr);
+                        let (had_move, move_inner) = match self.module.arena.expr(*arg_expr) {
+                            Expr::Move(inner) => (true, *inner),
+                            _ => {
+                                let alabel = expr_label(self.module, *arg_expr);
+                                self.err_fix(
+                                    "DK-E303",
+                                    format!(
+                                        "`{region}.PageFlip` requires explicit `move` on the source region"
+                                    ),
+                                    arg_span,
+                                    "pass the source region with `move` to transfer slab ownership",
+                                    format!("{rlabel}.PageFlip(move {alabel})"),
+                                );
+                                (false, *arg_expr)
+                            }
+                        };
+                        let mut src_u = move_inner;
+                        while let Expr::Grouped(inner) = self.module.arena.expr(src_u) {
+                            src_u = *inner;
+                        }
+                        let type_ok = match arg_ty {
+                            Ty::Region(sr) => sr == region,
+                            Ty::Unknown => true,
+                            _ => false,
+                        };
+                        if !type_ok {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `{region}.PageFlip` expects `{region}`, found `{}`",
+                                    arg_ty.display()
+                                ),
+                                arg_span,
+                                format!(
+                                    "`PageFlip` requires both source and destination to have the exact same region type `{region}`"
+                                ),
+                                format!("{rlabel}.PageFlip(move src)"),
+                            );
+                        }
+                        let src_sym = match self.module.arena.expr(src_u) {
+                            Expr::Ident(sym) => Some(*sym),
+                            _ => None,
+                        };
+                        if let Some(sym) = src_sym {
+                            let src_name = self.module.arena.text.resolve(sym).to_string();
+                            if !had_move {
+                                self.require_mutable_region(ctx, src_u, arg_span);
+                            }
+                            if dst_var_name.as_deref() == Some(src_name.as_str()) {
+                                self.err_fix(
+                                    "DK-E303",
+                                    format!("cannot `PageFlip` region `{src_name}` into itself"),
+                                    arg_span,
+                                    "pass a distinct source region variable of the same type",
+                                    format!("{rlabel}.PageFlip(move other)"),
+                                );
+                            }
+                        } else {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "argument of `{region}.PageFlip` must be a mutable `{region}` variable"
+                                ),
+                                arg_span,
+                                "bind the source region to a mutable local variable before moving it",
+                                format!("{rlabel}.PageFlip(move src)"),
+                            );
+                        }
+                    }
+                    ctx.invalidate_region(region);
+                    Ty::Void
+                }
+                "PageFlipSwap" => {
+                    let supports_page_flip = self
+                        .regions
+                        .get(region)
+                        .is_some_and(|info| info.is_page_flip || info.is_owned_island);
+                    if !supports_page_flip {
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "`PageFlipSwap` requires a `[PageFlip]` or `OwnedRegion` (`[OwnedIsland]`) region, not `{region}`"
+                            ),
+                            span,
+                            format!(
+                                "annotate `region {region}` with `[PageFlip]` to enable zero-copy slab swap"
+                            ),
+                            format!("add `[PageFlip]` above `region {region}`"),
+                        );
+                    }
+                    self.require_mutable_region(ctx, base, span);
+                    let mut base_u = base;
+                    while let Expr::Grouped(inner) = self.module.arena.expr(base_u) {
+                        base_u = *inner;
+                    }
+                    let dst_var_name = match self.module.arena.expr(base_u) {
+                        Expr::Ident(sym) => Some(self.module.arena.text.resolve(*sym).to_string()),
+                        _ => None,
+                    };
+                    let rlabel = expr_label(self.module, base_u);
+                    if args.len() != 1 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`{region}.PageFlipSwap` expects 1 argument (`ref other`), found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let (arg_expr, arg_ty) = &args[0];
+                        let arg_span = self.module.arena.expr_span(*arg_expr);
+                        let ref_inner = match self.module.arena.expr(*arg_expr) {
+                            Expr::Ref(inner) => *inner,
+                            _ => {
+                                let alabel = expr_label(self.module, *arg_expr);
+                                self.err_fix(
+                                    "DK-E303",
+                                    format!(
+                                        "`{region}.PageFlipSwap` requires explicit `ref` on the other region"
+                                    ),
+                                    arg_span,
+                                    "pass the peer region with `ref` to swap slabs in place",
+                                    format!("{rlabel}.PageFlipSwap(ref {alabel})"),
+                                );
+                                *arg_expr
+                            }
+                        };
+                        let mut other_u = ref_inner;
+                        while let Expr::Grouped(inner) = self.module.arena.expr(other_u) {
+                            other_u = *inner;
+                        }
+                        let type_ok = match arg_ty {
+                            Ty::Region(sr) => sr == region,
+                            Ty::Unknown => true,
+                            _ => false,
+                        };
+                        if !type_ok {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "argument 1 of `{region}.PageFlipSwap` expects `{region}`, found `{}`",
+                                    arg_ty.display()
+                                ),
+                                arg_span,
+                                format!(
+                                    "`PageFlipSwap` requires both regions to have the exact same region type `{region}`"
+                                ),
+                                format!("{rlabel}.PageFlipSwap(ref other)"),
+                            );
+                        }
+                        let other_sym = match self.module.arena.expr(other_u) {
+                            Expr::Ident(sym) => Some(*sym),
+                            _ => None,
+                        };
+                        if let Some(sym) = other_sym {
+                            let other_name = self.module.arena.text.resolve(sym).to_string();
+                            self.require_mutable_region(ctx, other_u, arg_span);
+                            if dst_var_name.as_deref() == Some(other_name.as_str()) {
+                                self.err_fix(
+                                    "DK-E303",
+                                    format!(
+                                        "cannot `PageFlipSwap` region `{other_name}` with itself"
+                                    ),
+                                    arg_span,
+                                    "pass a distinct mutable region variable of the same type",
+                                    format!("{rlabel}.PageFlipSwap(ref other)"),
+                                );
+                            }
+                        } else {
+                            self.err_fix(
+                                "DK-E303",
+                                format!(
+                                    "argument of `{region}.PageFlipSwap` must be a mutable `{region}` variable"
+                                ),
+                                arg_span,
+                                "pass a mutable local or parameter region variable by `ref`",
+                                format!("{rlabel}.PageFlipSwap(ref other)"),
+                            );
+                        }
+                    }
+                    ctx.invalidate_region(region);
+                    Ty::Void
+                }
                 "Destroy" => {
                     self.require_mutable_region(ctx, base, span);
+                    if let Some((arg_expr, Ty::OwnedId { .. })) = args.first() {
+                        let rlabel = expr_label(self.module, base);
+                        let inner_expr = match self.module.arena.expr(*arg_expr) {
+                            Expr::Move(inner) => *inner,
+                            _ => *arg_expr,
+                        };
+                        let alabel = expr_label(self.module, inner_expr);
+                        self.err_fix(
+                            "DK-E303",
+                            format!(
+                                "cannot pass affine `OwnedId<{region}>` to `{region}.Destroy`; use `{region}.Release(move {alabel})` instead"
+                            ),
+                            self.module.arena.expr_span(*arg_expr),
+                            format!(
+                                "affine `OwnedId<{region}>` handles must be consumed with `{region}.Release(move ...)` rather than `Destroy(...)`"
+                            ),
+                            format!("{rlabel}.Release(move {alabel})"),
+                        );
+                    }
                     if self
                         .regions
                         .get(region)
@@ -10266,6 +11086,7 @@ impl<'a> Checker<'a> {
                         let valid = match arg_ty {
                             Ty::Id { region: hr }
                             | Ty::ProvenId { region: hr }
+                            | Ty::OwnedId { region: hr }
                             | Ty::OwnedProto { region: hr, .. } => hr.is_empty() || hr == region,
                             Ty::Unknown => true,
                             _ => false,
@@ -10444,9 +11265,167 @@ impl<'a> Checker<'a> {
                     }
                     Ty::Str
                 }
+                "AsBytes" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!("`Arena.AsBytes` expects 0 arguments, found {}", args.len()),
+                            span,
+                        );
+                    }
+                    Ty::Span {
+                        elem: Box::new(Ty::Int {
+                            signed: false,
+                            bits: 8,
+                        }),
+                        readonly: !self.region_expr_mutable(ctx, base),
+                    }
+                }
+                "AsReadOnlyBytes" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`Arena.AsReadOnlyBytes` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    Ty::Span {
+                        elem: Box::new(Ty::Int {
+                            signed: false,
+                            bits: 8,
+                        }),
+                        readonly: true,
+                    }
+                }
+                "SliceBytes" => {
+                    if args.len() != 2 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`Arena.SliceBytes` expects 2 arguments `(offset, len)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let u32_ty = Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        };
+                        for (idx, (arg_expr, arg_ty)) in args.iter().enumerate() {
+                            if !self.compatible_expr(&u32_ty, arg_ty, *arg_expr) {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "argument {} of `Arena.SliceBytes` expects `u32`, found `{}`",
+                                        idx + 1,
+                                        arg_ty.display()
+                                    ),
+                                    self.module.arena.expr_span(*arg_expr),
+                                );
+                            }
+                        }
+                    }
+                    Ty::Span {
+                        elem: Box::new(Ty::Int {
+                            signed: false,
+                            bits: 8,
+                        }),
+                        readonly: !self.region_expr_mutable(ctx, base),
+                    }
+                }
                 "AppendByte" | "SetByte" | "AppendStr" | "AppendU64" | "Reset" => Ty::Void,
                 other => {
                     self.err("DK-E308", format!("Arena has no method `{other}`"), span);
+                    Ty::Unknown
+                }
+            },
+            Ty::Str => match method {
+                "AsBytes" | "AsSpan" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!("`str.{method}` expects 0 arguments, found {}", args.len()),
+                            span,
+                        );
+                    }
+                    Ty::Span {
+                        elem: Box::new(Ty::Int {
+                            signed: false,
+                            bits: 8,
+                        }),
+                        readonly: true,
+                    }
+                }
+                other => {
+                    self.err(
+                        "DK-E308",
+                        format!("type `str` has no method `{other}`"),
+                        span,
+                    );
+                    Ty::Unknown
+                }
+            },
+            Ty::Span { elem, readonly } => match method {
+                "Slice" => {
+                    if args.len() != 2 {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`Span.Slice` expects 2 arguments `(start, len)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    } else {
+                        let u32_ty = Ty::Int {
+                            signed: false,
+                            bits: 32,
+                        };
+                        for (idx, (arg_expr, arg_ty)) in args.iter().enumerate() {
+                            if !self.compatible_expr(&u32_ty, arg_ty, *arg_expr) {
+                                self.err(
+                                    "DK-E303",
+                                    format!(
+                                        "argument {} of `Span.Slice` expects `u32`, found `{}`",
+                                        idx + 1,
+                                        arg_ty.display()
+                                    ),
+                                    self.module.arena.expr_span(*arg_expr),
+                                );
+                            }
+                        }
+                    }
+                    Ty::Span {
+                        elem: elem.clone(),
+                        readonly: *readonly,
+                    }
+                }
+                "AsReadOnly" => {
+                    if !args.is_empty() {
+                        self.err(
+                            "DK-E304",
+                            format!(
+                                "`Span.AsReadOnly` expects 0 arguments, found {}",
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    Ty::Span {
+                        elem: elem.clone(),
+                        readonly: true,
+                    }
+                }
+                other => {
+                    self.err(
+                        "DK-E308",
+                        format!("type `{}` has no method `{other}`", recv.display()),
+                        span,
+                    );
                     Ty::Unknown
                 }
             },
@@ -10525,7 +11504,9 @@ impl<'a> Checker<'a> {
     }
 
     fn arg_lambda_compacts(&self, ctx: &FnCtx<'_>, mut arg: ExprId) -> BTreeSet<String> {
-        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(arg) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+            self.module.arena.expr(arg)
+        {
             arg = *inner;
         }
         if let Some(regs) = ctx.expr_lambda_compacts.get(&arg) {
@@ -11091,6 +12072,7 @@ impl<'a> Checker<'a> {
             | (Ty::ProvenId { region: a }, Ty::ProvenId { region: b }) => {
                 a.is_empty() || b.is_empty() || a == b
             }
+            (Ty::OwnedId { region: a }, Ty::OwnedId { region: b }) => a == b,
             (
                 Ty::OwnedProto {
                     region: ra,
@@ -11103,6 +12085,21 @@ impl<'a> Checker<'a> {
                     state: sb,
                 },
             ) => ra == rb && pa == pb && sa == sb,
+            (
+                Ty::Span {
+                    elem: ea,
+                    readonly: ra,
+                },
+                Ty::Span {
+                    elem: eb,
+                    readonly: rb,
+                },
+            ) => {
+                (*ra || !*rb)
+                    && (ea == eb
+                        || matches!(ea.as_ref(), Ty::Unknown)
+                        || matches!(eb.as_ref(), Ty::Unknown))
+            }
             (Ty::SliceRange { region: a }, Ty::SliceRange { region: b }) => {
                 a.is_empty() || b.is_empty() || a == b
             }
@@ -11147,13 +12144,15 @@ impl<'a> Checker<'a> {
     fn region_spawn_call(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> Option<(bool, String)> {
         loop {
             match self.module.arena.expr(expr) {
-                Expr::Grouped(inner) | Expr::OkVal(Some(inner)) => expr = *inner,
+                Expr::Grouped(inner) | Expr::Move(inner) | Expr::OkVal(Some(inner)) => {
+                    expr = *inner
+                }
                 Expr::Call { callee, .. } => {
                     if let Expr::Field { base, field } = self.module.arena.expr(*callee) {
                         let method = self.module.arena.text.resolve(*field);
                         let is_try = match method {
-                            "Spawn" | "SpawnDefault" => false,
-                            "TrySpawn" | "TrySpawnDefault" => true,
+                            "Spawn" | "SpawnDefault" | "AcquireOwned" => false,
+                            "TrySpawn" | "TrySpawnDefault" | "TryAcquireOwned" => true,
                             _ => return None,
                         };
                         let region = self.resolve_region_receiver_in_ctx(ctx, *base)?;
@@ -11173,13 +12172,20 @@ impl<'a> Checker<'a> {
     ) -> Option<String> {
         loop {
             match self.module.arena.expr(expr) {
-                Expr::Grouped(inner) | Expr::OkVal(Some(inner)) => expr = *inner,
+                Expr::Grouped(inner) | Expr::Move(inner) | Expr::OkVal(Some(inner)) => {
+                    expr = *inner
+                }
                 Expr::Call { callee, .. } => {
                     if let Expr::Field { base, field } = self.module.arena.expr(*callee) {
                         let method = self.module.arena.text.resolve(*field);
                         if matches!(
                             method,
-                            "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                            "Spawn"
+                                | "SpawnDefault"
+                                | "TrySpawn"
+                                | "TrySpawnDefault"
+                                | "AcquireOwned"
+                                | "TryAcquireOwned"
                         ) {
                             let mut b = *base;
                             while let Expr::Grouped(inner) = self.module.arena.expr(b) {
@@ -11219,8 +12225,10 @@ impl<'a> Checker<'a> {
     }
 
     fn expr_is_proven_for_region(&self, ctx: &FnCtx<'_>, mut expr: ExprId, region: &str) -> bool {
-        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::OkVal(Some(inner)) =
-            self.module.arena.expr(expr)
+        while let Expr::Grouped(inner)
+        | Expr::Ref(inner)
+        | Expr::Move(inner)
+        | Expr::OkVal(Some(inner)) = self.module.arena.expr(expr)
         {
             expr = *inner;
         }
@@ -11255,7 +12263,11 @@ impl<'a> Checker<'a> {
             }
             Expr::Call { .. } => {
                 if let Some(tr) = self.expr_types.get(&expr) {
-                    if tr.name == "ProvenId" && !tr.optional && tr.error_ty.is_none() {
+                    if (tr.name == "ProvenId"
+                        || (tr.name == "OwnedId" && tr.split_owned_protocol().is_none()))
+                        && !tr.optional
+                        && tr.error_ty.is_none()
+                    {
                         if let Some(unit) = &tr.unit {
                             let resolved = self
                                 .type_aliases
@@ -11288,8 +12300,10 @@ impl<'a> Checker<'a> {
         if self.regions.get(region).is_some_and(|r| r.is_monotonic) {
             return true;
         }
-        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::OkVal(Some(inner)) =
-            self.module.arena.expr(expr)
+        while let Expr::Grouped(inner)
+        | Expr::Ref(inner)
+        | Expr::Move(inner)
+        | Expr::OkVal(Some(inner)) = self.module.arena.expr(expr)
         {
             expr = *inner;
         }
@@ -11312,7 +12326,10 @@ impl<'a> Checker<'a> {
             }
             Expr::Call { .. } => {
                 if let Some(tr) = self.expr_types.get(&expr) {
-                    if tr.name == "ProvenId" && tr.error_ty.is_none() {
+                    if (tr.name == "ProvenId"
+                        || (tr.name == "OwnedId" && tr.split_owned_protocol().is_none()))
+                        && tr.error_ty.is_none()
+                    {
                         if let Some(unit) = &tr.unit {
                             let resolved = self
                                 .type_aliases
@@ -11530,6 +12547,39 @@ impl<'a> Checker<'a> {
             .collect()
     }
 
+    fn is_affine_ty(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::OwnedId { .. } | Ty::OwnedProto { .. } | Ty::Unknown => true,
+            Ty::Region(r) => self
+                .regions
+                .get(r)
+                .is_some_and(|info| info.is_owned_island || info.is_page_flip),
+            Ty::Optional(inner) => self.is_affine_ty(inner),
+            Ty::Result { ok, err } => self.is_affine_ty(ok) || self.is_affine_ty(err),
+            _ => false,
+        }
+    }
+
+    fn is_readonly_span_expr(&self, ctx: &FnCtx<'_>, mut expr: ExprId) -> bool {
+        while let Expr::Grouped(inner) = self.module.arena.expr(expr) {
+            expr = *inner;
+        }
+        if self
+            .expr_types
+            .get(&expr)
+            .is_some_and(|tr| tr.name == "ReadOnlySpan")
+        {
+            return true;
+        }
+        if let Expr::Ident(sym) = self.module.arena.expr(expr) {
+            let name = self.module.arena.text.resolve(*sym);
+            if let Some(local) = self.lookup(ctx, name) {
+                return matches!(local.ty, Ty::Span { readonly: true, .. });
+            }
+        }
+        false
+    }
+
     fn check_writable(&mut self, ctx: &mut FnCtx<'_>, target: ExprId, span: Span) {
         match self.module.arena.expr(target) {
             Expr::Ident(sym) => {
@@ -11564,7 +12614,23 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            Expr::Field { base, .. } | Expr::BitIndex { base, .. } => {
+            Expr::BitIndex { base, .. } => {
+                if self.is_readonly_span_expr(ctx, *base) {
+                    self.err_fix(
+                        "DK-E306",
+                        format!(
+                            "cannot write through `ReadOnlySpan` `{}`",
+                            expr_label(self.module, *base)
+                        ),
+                        span,
+                        "`ReadOnlySpan<T>` is read-only; mutating elements requires a mutable `Span<T>`",
+                        "use `Span<T>` instead of `ReadOnlySpan<T>`, or remove the write",
+                    );
+                    return;
+                }
+                self.check_writable(ctx, *base, span);
+            }
+            Expr::Field { base, .. } => {
                 self.check_writable(ctx, *base, span);
             }
             Expr::Grouped(inner) | Expr::Ref(inner) => {
@@ -11576,7 +12642,9 @@ impl<'a> Checker<'a> {
 
     fn require_mutable_region(&mut self, ctx: &FnCtx<'_>, base: ExprId, span: Span) {
         let mut cur = base;
-        while let Expr::Grouped(inner) | Expr::Ref(inner) = self.module.arena.expr(cur) {
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+            self.module.arena.expr(cur)
+        {
             cur = *inner;
         }
         if let Expr::Ident(sym) = self.module.arena.expr(cur) {
@@ -11677,6 +12745,14 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
             error_ty: None,
             span,
         }),
+        Ty::OwnedId { region } => Some(TypeRef {
+            name: "OwnedId".into(),
+            unit: (!region.is_empty()).then(|| region.clone()),
+            optional: false,
+            refinement: None,
+            error_ty: None,
+            span,
+        }),
         Ty::OwnedProto {
             region,
             proto,
@@ -11689,6 +12765,17 @@ fn type_ref_from_concrete_ty(ty: &Ty, expr: ExprId, module: &Module) -> Option<T
             error_ty: None,
             span,
         }),
+        Ty::Span { elem, readonly } => {
+            let elem_tr = type_ref_from_concrete_ty(elem, expr, module)?;
+            Some(TypeRef {
+                name: if *readonly { "ReadOnlySpan" } else { "Span" }.into(),
+                unit: Some(elem_tr.format_dekker()),
+                optional: false,
+                refinement: None,
+                error_ty: None,
+                span,
+            })
+        }
         Ty::SliceRange { .. } => Some(simple("SliceRange".into())),
         Ty::Enum(n) | Ty::Struct(n) => Some(simple(n.clone())),
         Ty::IntLit => {
@@ -11783,7 +12870,10 @@ fn type_help(code: &str) -> &'static str {
         "DK-E307" => "implement every interface method with the declared signature",
         "DK-E308" => "use a field, column, or method that exists on the receiver",
         "DK-E309" => "move `break` or `continue` inside a loop",
+        "DK-E311" => "keep `Span<T>` / `ReadOnlySpan<T>` strictly within the lexical scope of its backing owner",
         "DK-E312" => "match physical unit dimensions or declare the unit",
+        "DK-E315" => "do not use an affine `OwnedId<R>`, `OwnedRegion`, or `[PageFlip]` slab after it has been moved or released",
+        "DK-E316" => "consume every affine `OwnedId<R>` via `Release(move id)` / `move` and every `OwnedRegion` via `Drop()` / `move` / `using var` before scope exit",
         "DK-E317" => "follow declared protocol transitions and consume affine handles exactly once",
         "DK-E318" => "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`",
         "DK-E319" => "consume `[Frame]` handles before calling `FlipFrame()`, and do not store them in structs, columns, constants, or escaping returns",
@@ -11836,6 +12926,9 @@ fn type_repair(code: &str, message: &str) -> String {
         "DK-E309" => "move `break;` or `continue;` inside `while` / `for` / `foreach`".into(),
         "DK-E211" => "rename or remove the duplicate declaration".into(),
         "DK-E213" => "declare `columns Schema { ... }` or import the defining module".into(),
+        "DK-E311" => "keep the `Span<T>` / `ReadOnlySpan<T>` local to its owner's lexical scope".into(),
+        "DK-E315" => "remove the use after `move` / `Release` / `Drop` / `PageFlip`".into(),
+        "DK-E316" => "release with `r.Release(move id)`, drop with `island.Drop()`, or return/transfer with `move`".into(),
         "DK-E317" => "use a valid `[Transition(Proto.Event)]` and drive every `OwnedId<R, Proto.State>` to a terminal state".into(),
         "DK-E318" => "validate with `if (r.TryGet(id, out var e))` or `with (var e = r.Get(id))` in an `S-`-free scope, or mark the region `[Monotonic]`".into(),
         "DK-E319" => "spawn a fresh handle after `FlipFrame()` or finish using the handle before calling `FlipFrame()`".into(),
@@ -11873,6 +12966,7 @@ fn expr_label(module: &Module, eid: ExprId) -> String {
     match module.arena.expr(eid) {
         Expr::Ident(sym) => module.arena.text.resolve(*sym).to_string(),
         Expr::Ref(inner) => format!("ref {}", expr_label(module, *inner)),
+        Expr::Move(inner) => format!("move {}", expr_label(module, *inner)),
         Expr::Grouped(inner) => expr_label(module, *inner),
         Expr::Field { base, field } => format!(
             "{}.{}",
@@ -12159,6 +13253,7 @@ fn expr_contains_wire_try_decode(
         }
         Expr::Grouped(e)
         | Expr::Ref(e)
+        | Expr::Move(e)
         | Expr::Unary { rhs: e, .. }
         | Expr::Try(e)
         | Expr::Field { base: e, .. }
@@ -15389,6 +16484,375 @@ void GenericSchemaCompact<R>(R r) where R : has Pos {
             0,
             "expected 0 duplicate DK-E318 diagnostics:\n{}",
             bad_diags.to_human("bad_p24_verifier.dk")
+        );
+    }
+
+    #[test]
+    fn owned_id_typing_methods_and_error_cases() {
+        let ok_src = r#"namespace Ok.P25OwnedId;
+
+region Items[16] {
+    u32 Val;
+}
+
+void ConsumeOwned(Items r, move OwnedId<Items> h) {
+    r[h].Val += 1;
+    if (r.TryGet(h, out var cur)) {
+        cur.Val += 1;
+    }
+    r.Release(move h);
+}
+
+void Main() {
+    using var items = Items.Init();
+    OwnedId<Items> a = items.AcquireOwned();
+    items[a].Val = 10;
+    u32 slotIdx = a.Slot;
+    with (var e = items.Get(a)) {
+        e.Val += slotIdx;
+    }
+    ConsumeOwned(items, move a);
+
+    if (items.TryAcquireOwned() is some var b) {
+        items[b].Val = 20;
+        items.Release(move b);
+    }
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("ok_p25_owned_id.dk")
+        );
+
+        let bad_src = r#"namespace Bad.P25OwnedId;
+
+region Items[16] {
+    u32 Val;
+}
+
+[Monotonic]
+region Mono[16] {
+    u32 Val;
+}
+
+[Frame]
+region Fr[16] {
+    u32 Val;
+}
+
+void BadOwnedId(Items r, in Items ro, Mono m, Fr f, Id<Items> rawId, ProvenId<Items> p) {
+    var owned = r.AcquireOwned();
+    Id<Items> badCoerce1 = owned;
+    OwnedId<Items> badCoerce2 = rawId;
+    r.Release(owned);
+    u32 badProvenAfterRelease = r[p].Val;
+    r.Destroy(owned);
+    var badIn = ro.AcquireOwned();
+    var badMono = m.AcquireOwned();
+    var badFrame = f.TryAcquireOwned();
+    Print(badCoerce1.Slot + badCoerce2.Slot + badProvenAfterRelease + badIn.Slot + badMono.Slot);
+    Print(badFrame is some);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        let e318 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E318")
+            .count();
+        let e319 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E319")
+            .count();
+        assert_eq!(e303, 4, "{}", bad_diags.to_human("bad_p25_owned_id.dk"));
+        assert_eq!(e306, 2, "{}", bad_diags.to_human("bad_p25_owned_id.dk"));
+        assert_eq!(e318, 1, "{}", bad_diags.to_human("bad_p25_owned_id.dk"));
+        assert_eq!(e319, 1, "{}", bad_diags.to_human("bad_p25_owned_id.dk"));
+    }
+
+    #[test]
+    fn span_and_readonly_span_methods_indexing_wire_and_column_span() {
+        let ok_src = r#"namespace Ok.P25Span;
+
+[Endian(Little)]
+wire struct Header {
+    u32 Magic;
+    u32 Len;
+}
+
+[Monotonic]
+region Data[32] {
+    u32 Val;
+}
+
+[Frame]
+region FrameData[16] {
+    u32 Val;
+}
+
+u32 SumReadOnly(ReadOnlySpan<u8> bytes) {
+    u32 total = 0;
+    for (var i in 0..bytes.Len) {
+        total += bytes[i.ClampTo<u32>()].ProvenTo<u32>();
+    }
+    return total;
+}
+
+void Inspect(in Arena roArena, in Data roData, Data rwData, FrameData frData, str label) {
+    ReadOnlySpan<u8> aRo = roArena.AsBytes();
+    ReadOnlySpan<u8> aRo2 = roArena.AsReadOnlyBytes();
+    ReadOnlySpan<u8> aSlice = roArena.SliceBytes(0, 4);
+    ReadOnlySpan<u8> sBytes = label.AsBytes();
+    ReadOnlySpan<u8> sSpan = label.AsSpan();
+    ReadOnlySpan<u32> colRo = roData.ColumnSpan(Val);
+    Span<u32> colRw = rwData.ColumnSpan(Val);
+    Span<u32> frameRw = frData.ColumnSpan(Val);
+    frameRw[0] = colRo[0];
+    colRw[0] = colRo[0] + 1;
+    colRw[0] += 2;
+    ReadOnlySpan<u32> coerced = colRw;
+    ReadOnlySpan<u32> narrowed = colRw.AsReadOnly();
+    Span<u32> sub = colRw.Slice(0, 4);
+    sub[1] = coerced[0] + narrowed[0];
+    using var scratch = Arena.Scratch(16.KB);
+    Span<u8> buf = scratch.AsBytes();
+    buf[0] = 7;
+    Header hdr = Header { Magic = 1, Len = 8 };
+    bool encOk = Header.Encode(buf, hdr);
+    if (Header.TryDecode(buf.AsReadOnly(), out var decoded)) {
+        Print(decoded.Magic + SumReadOnly(buf) + SumReadOnly(aRo) + aRo2.Len + aSlice.Len + sBytes.Len + sSpan.Len);
+    }
+    Print(encOk);
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        typecheck_module(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("ok_p25_span.dk")
+        );
+
+        let bad_src = r#"namespace Bad.P25Span;
+
+[Endian(Little)]
+wire struct Header {
+    u32 Magic;
+}
+
+[Monotonic]
+region Data[32] {
+    u32 Val;
+    [Tmr] u32 Safe;
+}
+
+region Sparse[32] {
+    u32 Val;
+}
+
+void BadSpanOps(ReadOnlySpan<u8> ro, Data d, in Data roData, Sparse sp) {
+    ro[0] = 1;
+    ro.Slice(0, 2)[0] += 1;
+    Span<u8> badMut = ro;
+    var badTmr = d.ColumnSpan(Safe);
+    var badSparse = sp.ColumnSpan(Val);
+    var badMissing = d.ColumnSpan(NoSuchCol);
+    Span<u32> badInCol = roData.ColumnSpan(Val);
+    Header hdr = Header { Magic = 1 };
+    bool badEnc = Header.Encode(ro, hdr);
+    Print(badMut.Len + badTmr.Len + badSparse.Len + badMissing.Len + badInCol.Len);
+    Print(badEnc);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        typecheck_module(&bad_mod, &mut bad_diags);
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e308 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E308")
+            .count();
+        assert_eq!(e306, 3, "{}", bad_diags.to_human("bad_p25_span.dk"));
+        assert_eq!(e303, 4, "{}", bad_diags.to_human("bad_p25_span.dk"));
+        assert_eq!(e308, 1, "{}", bad_diags.to_human("bad_p25_span.dk"));
+    }
+
+    #[test]
+    fn owned_region_cyclic_island_and_page_flip_typecheck_and_reject_invalid() {
+        let ok_src = r#"namespace Ok.P25IslandPageFlip;
+
+columns NodeCols {
+    u32 Value;
+    Id<Self>? Next;
+}
+
+[PageFlip]
+region FrameBuf[32] {
+    u32 Pixel;
+}
+
+OwnedRegion<NodeCols, 64> BuildCycle() {
+    var g = OwnedRegion<NodeCols, 64>.Init();
+    var a = g.Spawn();
+    var b = g.Spawn();
+    g[a].Value = 1;
+    g[b].Value = 2;
+    g[a].Next = b;
+    g[b].Next = a;
+    return move g;
+}
+
+void Main() {
+    var g = BuildCycle();
+    Print(g.LiveCount);
+    g.Drop();
+
+    using var front = FrameBuf.Init();
+    using var back = FrameBuf.Init();
+    var p = back.Spawn();
+    back[p].Pixel = 255;
+    front.PageFlipSwap(ref back);
+    using var staging = FrameBuf.Init();
+    front.PageFlip(move staging);
+    Print(front.LiveCount);
+}
+"#;
+        let mut ok_diags = DiagnosticBag::new();
+        let ok_mod = parse_module(ok_src, &mut ok_diags);
+        crate::lower_to_dir(&ok_mod, &mut ok_diags);
+        assert!(
+            !ok_diags.has_errors(),
+            "{}",
+            ok_diags.to_human("ok_p25_island_pageflip.dk")
+        );
+
+        let bad_src = r#"namespace Bad.P25IslandPageFlip;
+
+columns NodeCols {
+    u32 Value;
+}
+
+region Plain[16] {
+    u32 X;
+}
+
+[PageFlip, Static]
+region BadStatic[16] {
+    u32 X;
+}
+
+[PageFlip, Frame]
+region BadFrame[16] {
+    u32 X;
+}
+
+[PageFlip, Monotonic]
+region BadMono[16] {
+    u32 X;
+}
+
+[PageFlip(1)]
+region BadArgs[16] {
+    u32 X;
+}
+
+[PageFlip]
+region GoodFlip[16] {
+    u32 X;
+}
+
+void BadOps(
+    Plain p1,
+    Plain p2,
+    GoodFlip g1,
+    GoodFlip g2,
+    in GoodFlip roFlip,
+    in OwnedRegion<NodeCols, 16> roIsland
+) {
+    p1.Drop();
+    roIsland.Drop();
+    p1.PageFlip(move p2);
+    g1.PageFlip(g2);
+    g1.PageFlip(move g1);
+    g1.PageFlipSwap(g2);
+    g1.PageFlipSwap(ref g1);
+    roFlip.PageFlip(move g2);
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        crate::lower_to_dir(&bad_mod, &mut bad_diags);
+        let e303 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E303")
+            .count();
+        let e306 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E306")
+            .count();
+        let e308 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E308")
+            .count();
+        let e319 = bad_diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E319")
+            .count();
+        assert_eq!(
+            e303,
+            7,
+            "{}",
+            bad_diags.to_human("bad_p25_island_pageflip.dk")
+        );
+        assert_eq!(
+            e306,
+            3,
+            "{}",
+            bad_diags.to_human("bad_p25_island_pageflip.dk")
+        );
+        assert_eq!(
+            e308,
+            1,
+            "{}",
+            bad_diags.to_human("bad_p25_island_pageflip.dk")
+        );
+        assert_eq!(
+            e319,
+            1,
+            "{}",
+            bad_diags.to_human("bad_p25_island_pageflip.dk")
         );
     }
 }

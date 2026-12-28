@@ -6,6 +6,7 @@
 //! column-effect propagation, `parallel` conflict checking (`DK-E501`), Kahn's
 //! topological-sort `pipeline` wave scheduling, and `dekker context` skeleton emission.
 
+pub mod affine;
 pub mod check;
 pub mod comptime;
 pub mod doc;
@@ -16,6 +17,7 @@ pub mod protocol;
 pub mod refinement;
 pub(crate) mod scan;
 pub mod sha256;
+pub mod span_escape;
 pub mod visibility;
 pub mod wire;
 
@@ -92,6 +94,8 @@ pub struct DirRegion {
     pub is_inferred_monotonic: bool,
     pub is_frame: bool,
     pub is_strict_epoch: bool,
+    pub is_page_flip: bool,
+    pub is_owned_island: bool,
     pub is_resizable: bool,
     pub resizable_max_capacity: Option<u32>,
     pub is_tmr: bool,
@@ -399,6 +403,20 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         &comptime.expr_types,
         diags,
     );
+    affine::verify_affine_usage(
+        module,
+        &type_aliases,
+        &comptime.branches,
+        &comptime.expr_types,
+        diags,
+    );
+    span_escape::verify_span_escape(
+        module,
+        &type_aliases,
+        &comptime.branches,
+        &comptime.expr_types,
+        diags,
+    );
     let comptime_branches = &comptime.branches;
     let policy = parse_policy(module);
 
@@ -470,6 +488,8 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             || (policy.environment == "Std.Env.App" && !policy.no_dynamic_growth && !is_static);
         let is_tmr = has_attr(&p.attrs, "Tmr");
         let is_strict_epoch = has_attr(&p.attrs, "StrictEpoch");
+        let is_page_flip = has_attr(&p.attrs, "PageFlip");
+        let is_owned_island = has_attr(&p.attrs, "OwnedIsland");
         let is_gpu = has_attr(&p.attrs, "Gpu");
         let is_scrambled = has_attr(&p.attrs, "Scrambled");
         let scrub_period = attr_first_value(&p.attrs, "Scrub");
@@ -716,6 +736,8 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             is_inferred_monotonic: false,
             is_frame,
             is_strict_epoch,
+            is_page_flip,
+            is_owned_island,
             is_resizable,
             resizable_max_capacity,
             is_tmr,
@@ -869,7 +891,11 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
             if region_index.contains_key(&target_ty) {
                 local_regions.insert("self".to_string(), target_ty.clone());
             }
+            let mut local_in_params = BTreeSet::new();
             for p in &method.params {
+                if matches!(p.mode, dekker_front::ast::ParamMode::In) {
+                    local_in_params.insert(p.name.clone());
+                }
                 let pname = refinement::unwrap_alias_type_ref(&p.ty, &type_aliases).name;
                 if region_index.contains_key(&pname) {
                     local_regions.insert(p.name.clone(), pname);
@@ -893,12 +919,16 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                     diags,
                 );
                 let mut cursor_region = BTreeMap::new();
+                let ctx = EffectCtx {
+                    module,
+                    comptime_branches,
+                    regions: &regions,
+                    in_params: &local_in_params,
+                };
                 for &stmt_id in stmts {
                     collect_stmt_effects(
                         stmt_id,
-                        module,
-                        comptime_branches,
-                        &regions,
+                        ctx,
                         &mut local_regions,
                         &mut cursor_region,
                         &mut direct_effects,
@@ -982,12 +1012,19 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     for (f_idx, dfn) in functions.iter().enumerate() {
         let func = &module.functions[dfn.ast_index];
         if let FnBody::Block(stmts) = &func.body {
+            let in_params: BTreeSet<String> = func
+                .params
+                .iter()
+                .filter(|p| matches!(p.mode, dekker_front::ast::ParamMode::In))
+                .map(|p| p.name.clone())
+                .collect();
             check_parallel_blocks(
                 stmts,
                 module,
                 comptime_branches,
                 &regions,
                 &fn_param_regions[f_idx],
+                &in_params,
                 &resolved_fn_effects,
                 diags,
             );
@@ -997,8 +1034,12 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         for method in &imp.methods {
             if let FnBody::Block(stmts) = &method.body {
                 let mut param_region = BTreeMap::new();
+                let mut in_params = BTreeSet::new();
                 param_region.insert("self".to_string(), imp.target_ty.clone());
                 for p in &method.params {
+                    if matches!(p.mode, dekker_front::ast::ParamMode::In) {
+                        in_params.insert(p.name.clone());
+                    }
                     let pname = refinement::unwrap_alias_type_ref(&p.ty, &type_aliases).name;
                     if regions.iter().any(|r| r.name == pname) {
                         param_region.insert(p.name.clone(), pname);
@@ -1010,6 +1051,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
                     comptime_branches,
                     &regions,
                     &param_region,
+                    &in_params,
                     &resolved_fn_effects,
                     diags,
                 );
@@ -1112,7 +1154,12 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     }
     let has_unknown_destroy = destroyed_regions.contains("<unknown>");
     for r in &mut regions {
-        if !r.is_frame && !r.is_explicit_monotonic && !r.is_strict_epoch {
+        if !r.is_frame
+            && !r.is_explicit_monotonic
+            && !r.is_strict_epoch
+            && !r.is_page_flip
+            && !r.is_owned_island
+        {
             let is_destroyed = has_unknown_destroy
                 || destroyed_regions.contains(&r.name)
                 || r.included_schemas
@@ -1285,6 +1332,9 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
         }
         if p.is_strict_epoch {
             tags.push("StrictEpoch".to_string());
+        }
+        if p.is_page_flip {
+            tags.push("PageFlip".to_string());
         }
         if p.is_resizable {
             if let Some(max_cap) = p.resizable_max_capacity {
@@ -1474,12 +1524,14 @@ pub fn emit_context_skeleton(module: &Module, dir: &DirModule) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_parallel_blocks(
     stmts: &[StmtId],
     module: &Module,
     comptime_branches: &BTreeMap<StmtId, bool>,
     regions: &[DirRegion],
     param_region: &BTreeMap<String, String>,
+    in_params: &BTreeSet<String>,
     fn_effects: &BTreeMap<String, BTreeSet<ColumnEffect>>,
     diags: &mut DiagnosticBag,
 ) {
@@ -1495,6 +1547,7 @@ fn check_parallel_blocks(
                         comptime_branches,
                         regions,
                         param_region,
+                        in_params,
                         fn_effects,
                     ));
                 }
@@ -1530,6 +1583,7 @@ fn check_parallel_blocks(
                             comptime_branches,
                             regions,
                             param_region,
+                            in_params,
                             fn_effects,
                             diags,
                         );
@@ -1556,6 +1610,7 @@ fn check_parallel_blocks(
                                 comptime_branches,
                                 regions,
                                 param_region,
+                                in_params,
                                 fn_effects,
                                 diags,
                             );
@@ -1570,6 +1625,7 @@ fn check_parallel_blocks(
                             comptime_branches,
                             regions,
                             param_region,
+                            in_params,
                             fn_effects,
                             diags,
                         );
@@ -1579,6 +1635,7 @@ fn check_parallel_blocks(
                             comptime_branches,
                             regions,
                             param_region,
+                            in_params,
                             fn_effects,
                             diags,
                         );
@@ -1594,6 +1651,7 @@ fn check_parallel_blocks(
                     comptime_branches,
                     regions,
                     param_region,
+                    in_params,
                     fn_effects,
                     diags,
                 );
@@ -1603,6 +1661,7 @@ fn check_parallel_blocks(
                     comptime_branches,
                     regions,
                     param_region,
+                    in_params,
                     fn_effects,
                     diags,
                 );
@@ -1625,6 +1684,7 @@ fn check_parallel_blocks(
                         comptime_branches,
                         regions,
                         param_region,
+                        in_params,
                         fn_effects,
                         diags,
                     );
@@ -1638,6 +1698,7 @@ fn check_parallel_blocks(
                         comptime_branches,
                         regions,
                         param_region,
+                        in_params,
                         fn_effects,
                         diags,
                     );
@@ -1654,6 +1715,7 @@ fn check_parallel_blocks(
                     comptime_branches,
                     regions,
                     param_region,
+                    in_params,
                     fn_effects,
                     diags,
                 );
@@ -1677,7 +1739,11 @@ fn schedule_pipeline(
     fn_effects: &BTreeMap<String, BTreeSet<ColumnEffect>>,
 ) -> DirPipeline {
     let mut param_region: BTreeMap<String, String> = BTreeMap::new();
+    let mut in_params: BTreeSet<String> = BTreeSet::new();
     for p in &pipe.params {
+        if matches!(p.mode, dekker_front::ast::ParamMode::In) {
+            in_params.insert(p.name.clone());
+        }
         let pname = resolve_region_alias_name(&p.ty.name, module);
         if regions.iter().any(|pl| pl.name == pname) {
             param_region.insert(p.name.clone(), pname);
@@ -1695,6 +1761,7 @@ fn schedule_pipeline(
             comptime_branches,
             regions,
             &param_region,
+            &in_params,
             fn_effects,
         ));
     }
@@ -1740,23 +1807,29 @@ fn schedule_pipeline(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_stmt_full_effects(
     stmt_id: StmtId,
     module: &Module,
     comptime_branches: &BTreeMap<StmtId, bool>,
     regions: &[DirRegion],
     param_region: &BTreeMap<String, String>,
+    in_params: &BTreeSet<String>,
     fn_effects: &BTreeMap<String, BTreeSet<ColumnEffect>>,
 ) -> BTreeSet<ColumnEffect> {
     let mut effects = BTreeSet::new();
     let mut calls = Vec::new();
     let mut local_regions = param_region.clone();
     let mut cursor_region = BTreeMap::new();
-    collect_stmt_effects(
-        stmt_id,
+    let ctx = EffectCtx {
         module,
         comptime_branches,
         regions,
+        in_params,
+    };
+    collect_stmt_effects(
+        stmt_id,
+        ctx,
         &mut local_regions,
         &mut cursor_region,
         &mut effects,
@@ -2033,6 +2106,7 @@ fn check_expr_bindings_camel_case(expr_id: ExprId, arena: &AstArena, diags: &mut
         }
         Expr::Grouped(inner)
         | Expr::Ref(inner)
+        | Expr::Move(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -2513,6 +2587,7 @@ fn collect_expr_builtin_capabilities(
         }
         Expr::Grouped(inner)
         | Expr::Ref(inner)
+        | Expr::Move(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -2618,6 +2693,7 @@ fn check_expr_builtin_caps(
         }
         Expr::Grouped(inner)
         | Expr::Ref(inner)
+        | Expr::Move(inner)
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::OkVal(Some(inner))
@@ -2767,6 +2843,7 @@ fn check_expr_switch_exhaustiveness(
         | Expr::NumericConversion { receiver: base, .. }
         | Expr::Grouped(base)
         | Expr::Ref(base)
+        | Expr::Move(base)
         | Expr::Unary { rhs: base, .. }
         | Expr::Try(base)
         | Expr::OkVal(Some(base))
@@ -3089,7 +3166,11 @@ fn infer_fn_direct_effects(
     let mut calls = Vec::new();
 
     let mut param_region: BTreeMap<String, String> = BTreeMap::new();
+    let mut in_params: BTreeSet<String> = BTreeSet::new();
     for p in &func.params {
+        if matches!(p.mode, dekker_front::ast::ParamMode::In) {
+            in_params.insert(p.name.clone());
+        }
         let pname = resolve_region_alias_name(&p.ty.name, module);
         if regions.iter().any(|pl| pl.name == pname) {
             param_region.insert(p.name.clone(), pname);
@@ -3104,12 +3185,16 @@ fn infer_fn_direct_effects(
 
     if let FnBody::Block(stmts) = &func.body {
         let mut cursor_region: BTreeMap<String, String> = BTreeMap::new();
+        let ctx = EffectCtx {
+            module,
+            comptime_branches,
+            regions,
+            in_params: &in_params,
+        };
         for &stmt_id in stmts {
             collect_stmt_effects(
                 stmt_id,
-                module,
-                comptime_branches,
-                regions,
+                ctx,
                 &mut param_region,
                 &mut cursor_region,
                 &mut effects,
@@ -3151,38 +3236,25 @@ struct EffectCtx<'a> {
     module: &'a Module,
     comptime_branches: &'a BTreeMap<StmtId, bool>,
     regions: &'a [DirRegion],
+    in_params: &'a BTreeSet<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_stmt_effects(
     stmt_id: StmtId,
-    module: &Module,
-    comptime_branches: &BTreeMap<StmtId, bool>,
-    regions: &[DirRegion],
+    ctx: EffectCtx<'_>,
     param_region: &mut BTreeMap<String, String>,
     cursor_region: &mut BTreeMap<String, String>,
     effects: &mut BTreeSet<ColumnEffect>,
     calls: &mut Vec<CallEdge>,
 ) {
+    let module = ctx.module;
+    let comptime_branches = ctx.comptime_branches;
+    let regions = ctx.regions;
     let arena = &module.arena;
-    let ctx = EffectCtx {
-        module,
-        comptime_branches,
-        regions,
-    };
     match arena.stmt(stmt_id) {
         Stmt::Parallel(branches) => {
             for &s in branches {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Stmt::Foreach {
@@ -3195,16 +3267,7 @@ fn collect_stmt_effects(
             let var_name = arena.text.resolve(*var).to_string();
             let prev = cursor_region.insert(var_name.clone(), target_region);
             for &s in body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
             if let Some(old) = prev {
                 cursor_region.insert(var_name, old);
@@ -3269,16 +3332,7 @@ fn collect_stmt_effects(
             if arena.comptime_if_stmts.contains(&stmt_id) {
                 let selected = comptime_branches.get(&stmt_id).copied().unwrap_or(false);
                 for &s in if selected { then_body } else { else_body } {
-                    collect_stmt_effects(
-                        s,
-                        module,
-                        comptime_branches,
-                        regions,
-                        param_region,
-                        cursor_region,
-                        effects,
-                        calls,
-                    );
+                    collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
                 }
                 return;
             }
@@ -3288,43 +3342,16 @@ fn collect_stmt_effects(
             {
                 if negated {
                     for &s in then_body {
-                        collect_stmt_effects(
-                            s,
-                            module,
-                            comptime_branches,
-                            regions,
-                            param_region,
-                            cursor_region,
-                            effects,
-                            calls,
-                        );
+                        collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
                     }
                     cursor_region.insert(cursor_var, pl_name);
                     for &s in else_body {
-                        collect_stmt_effects(
-                            s,
-                            module,
-                            comptime_branches,
-                            regions,
-                            param_region,
-                            cursor_region,
-                            effects,
-                            calls,
-                        );
+                        collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
                     }
                 } else {
                     let prev = cursor_region.insert(cursor_var.clone(), pl_name);
                     for &s in then_body {
-                        collect_stmt_effects(
-                            s,
-                            module,
-                            comptime_branches,
-                            regions,
-                            param_region,
-                            cursor_region,
-                            effects,
-                            calls,
-                        );
+                        collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
                     }
                     if let Some(old) = prev {
                         cursor_region.insert(cursor_var, old);
@@ -3332,43 +3359,16 @@ fn collect_stmt_effects(
                         cursor_region.remove(&cursor_var);
                     }
                     for &s in else_body {
-                        collect_stmt_effects(
-                            s,
-                            module,
-                            comptime_branches,
-                            regions,
-                            param_region,
-                            cursor_region,
-                            effects,
-                            calls,
-                        );
+                        collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
                     }
                 }
                 return;
             }
             for &s in then_body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
             for &s in else_body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Stmt::With {
@@ -3385,16 +3385,7 @@ fn collect_stmt_effects(
                 cursor_region.remove(&var_name).map(Some)
             };
             for &s in body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
             match prev {
                 Some(Some(old)) => {
@@ -3406,16 +3397,7 @@ fn collect_stmt_effects(
                 None => {}
             }
             for &s in else_body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Stmt::Switch { scrutinee, arms } => {
@@ -3425,32 +3407,14 @@ fn collect_stmt_effects(
                     collect_expr_reads(pat, ctx, param_region, cursor_region, effects, calls);
                 }
                 for &s in &arm.body {
-                    collect_stmt_effects(
-                        s,
-                        module,
-                        comptime_branches,
-                        regions,
-                        param_region,
-                        cursor_region,
-                        effects,
-                        calls,
-                    );
+                    collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
                 }
             }
         }
         Stmt::While { cond, body } => {
             collect_expr_reads(*cond, ctx, param_region, cursor_region, effects, calls);
             for &s in body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Stmt::For {
@@ -3460,43 +3424,16 @@ fn collect_stmt_effects(
             body,
         } => {
             if let Some(i) = init {
-                collect_stmt_effects(
-                    *i,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(*i, ctx, param_region, cursor_region, effects, calls);
             }
             if let Some(c) = cond {
                 collect_expr_reads(*c, ctx, param_region, cursor_region, effects, calls);
             }
             if let Some(st) = step {
-                collect_stmt_effects(
-                    *st,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(*st, ctx, param_region, cursor_region, effects, calls);
             }
             for &s in body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Stmt::ForRange {
@@ -3505,30 +3442,12 @@ fn collect_stmt_effects(
             collect_expr_reads(*start, ctx, param_region, cursor_region, effects, calls);
             collect_expr_reads(*end, ctx, param_region, cursor_region, effects, calls);
             for &s in body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
         }
         Stmt::Defer { body } => {
             for &s in body {
-                collect_stmt_effects(
-                    s,
-                    module,
-                    comptime_branches,
-                    regions,
-                    param_region,
-                    cursor_region,
-                    effects,
-                    calls,
-                );
+                collect_stmt_effects(s, ctx, param_region, cursor_region, effects, calls);
             }
         }
     }
@@ -3599,7 +3518,11 @@ fn collect_expr_reads(
             collect_expr_reads(*hi, ctx, param_region, cursor_region, effects, calls);
             collect_expr_reads(*lo, ctx, param_region, cursor_region, effects, calls);
         }
-        Expr::Grouped(rhs) | Expr::Ref(rhs) | Expr::Unary { rhs, .. } | Expr::Try(rhs) => {
+        Expr::Grouped(rhs)
+        | Expr::Ref(rhs)
+        | Expr::Move(rhs)
+        | Expr::Unary { rhs, .. }
+        | Expr::Try(rhs) => {
             collect_expr_reads(*rhs, ctx, param_region, cursor_region, effects, calls);
         }
         Expr::Binary { lhs, rhs, .. } => {
@@ -3615,7 +3538,12 @@ fn collect_expr_reads(
                 let method = arena.text.resolve(*field);
                 if matches!(
                     method,
-                    "Spawn" | "SpawnDefault" | "TrySpawn" | "TrySpawnDefault"
+                    "Spawn"
+                        | "SpawnDefault"
+                        | "TrySpawn"
+                        | "TrySpawnDefault"
+                        | "AcquireOwned"
+                        | "TryAcquireOwned"
                 ) {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
@@ -3623,13 +3551,32 @@ fn collect_expr_reads(
                         column: "*".to_string(),
                         access: ColumnAccess::Spawn,
                     });
-                } else if matches!(method, "Destroy" | "FlipFrame") {
+                } else if matches!(
+                    method,
+                    "Destroy" | "FlipFrame" | "Release" | "Drop" | "PageFlip" | "PageFlipSwap"
+                ) {
                     let pl = resolve_region_name(*base, arena, param_region);
                     effects.insert(ColumnEffect {
                         region: pl,
                         column: "*".to_string(),
                         access: ColumnAccess::Destroy,
                     });
+                    if matches!(method, "PageFlip" | "PageFlipSwap") {
+                        for &arg_id in args {
+                            let mut au = arg_id;
+                            while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+                                arena.expr(au)
+                            {
+                                au = *inner;
+                            }
+                            let src_pl = resolve_region_name(au, arena, param_region);
+                            effects.insert(ColumnEffect {
+                                region: src_pl,
+                                column: "*".to_string(),
+                                access: ColumnAccess::Destroy,
+                            });
+                        }
+                    }
                 } else if method == "Compact" {
                     let mut bu = *base;
                     while let Expr::Grouped(inner) | Expr::Ref(inner) = arena.expr(bu) {
@@ -3664,6 +3611,32 @@ fn collect_expr_reads(
                                 access: ColumnAccess::Write,
                             });
                         }
+                    }
+                } else if method == "ColumnSpan" && args.len() == 1 {
+                    let mut bu = *base;
+                    while let Expr::Grouped(inner) = arena.expr(bu) {
+                        bu = *inner;
+                    }
+                    let is_in_param = matches!(
+                        arena.expr(bu),
+                        Expr::Ident(sym) if ctx.in_params.contains(arena.text.resolve(*sym))
+                    );
+                    let pl = resolve_region_name(bu, arena, param_region);
+                    let col_name = match arena.expr(args[0]) {
+                        Expr::Ident(col_sym) => arena.text.resolve(*col_sym).to_string(),
+                        _ => "*".to_string(),
+                    };
+                    effects.insert(ColumnEffect {
+                        region: pl.clone(),
+                        column: col_name.clone(),
+                        access: ColumnAccess::Read,
+                    });
+                    if !is_in_param {
+                        effects.insert(ColumnEffect {
+                            region: pl,
+                            column: col_name,
+                            access: ColumnAccess::Write,
+                        });
                     }
                 } else if !matches!(
                     method,
@@ -3853,9 +3826,7 @@ fn collect_expr_reads(
                     for &s in stmts {
                         collect_stmt_effects(
                             s,
-                            module,
-                            ctx.comptime_branches,
-                            ctx.regions,
+                            ctx,
                             &mut inner_param_region,
                             &mut inner_cursor_region,
                             effects,
@@ -4248,6 +4219,8 @@ fn scan_block_for_stack_promotions(
                                 && !reg.is_scrambled
                                 && !reg.is_tmr
                                 && !reg.is_static
+                                && !reg.is_page_flip
+                                && !reg.is_owned_island
                             {
                                 let var_name = arena.text.resolve(*name);
                                 let env = LocalInspectEnv {
@@ -4697,7 +4670,7 @@ fn inspect_expr_for_local_region(
     }
     let arena = &env.ctx.module.arena;
     match arena.expr(expr_id) {
-        Expr::Grouped(inner) | Expr::Ref(inner) => {
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
             inspect_expr_for_local_region(*inner, env, summary);
         }
         Expr::Ident(sym) | Expr::OutVar(sym) => {
@@ -5220,6 +5193,10 @@ fn push_expr(out: &mut String, arena: &AstArena, expr_id: ExprId) {
             out.push_str("ref:");
             push_expr(out, arena, *inner);
         }
+        Expr::Move(inner) => {
+            out.push_str("move:");
+            push_expr(out, arena, *inner);
+        }
         Expr::IsPattern {
             scrutinee,
             kind,
@@ -5672,7 +5649,7 @@ fn compute_canonical_ast_sha256(
     for p in regions {
         let _ = write!(
             canonical,
-            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:res={}:tmr={}:gpu={}:scr={}:",
+            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:pf={}:oi={}:res={}:tmr={}:gpu={}:scr={}:",
             u8::from(p.is_variant),
             p.capacity,
             u8::from(p.is_static),
@@ -5681,6 +5658,8 @@ fn compute_canonical_ast_sha256(
             u8::from(p.is_inferred_monotonic),
             u8::from(p.is_frame),
             u8::from(p.is_strict_epoch),
+            u8::from(p.is_page_flip),
+            u8::from(p.is_owned_island),
             u8::from(p.is_resizable),
             u8::from(p.is_tmr),
             u8::from(p.is_gpu),
@@ -7453,6 +7432,54 @@ void Race(Nodes n, Edges e) {
             fk_diags.items().iter().any(|d| d.code == "DK-E501"),
             "expected DK-E501 FK column conflict with Compact(ref dep), got:\n{}",
             fk_diags.to_human("fk_race.dk")
+        );
+    }
+
+    #[test]
+    fn column_span_records_read_write_effects_and_flags_parallel_race() {
+        let race_src = r#"
+namespace Effects.ColumnSpanRace;
+[Monotonic]
+region Data[32] {
+    u32 Val;
+    u32 Other;
+}
+void MutateViaSpan(Data d) {
+    var sp = d.ColumnSpan(Val);
+    if (sp.Len > 0) {
+        sp[0] = sp[0] +% 1;
+    }
+}
+u32 ReadViaSpan(in Data d) {
+    var sp = d.ColumnSpan(Val);
+    return sp.Len;
+}
+void Race(Data d) {
+    parallel {
+        MutateViaSpan(d);
+        ReadViaSpan(d);
+    }
+}
+void OkParallelReads(in Data d) {
+    parallel {
+        ReadViaSpan(d);
+        ReadViaSpan(d);
+    }
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(race_src, &mut diags);
+        let _ = lower_to_dir(&module, &mut diags);
+        let e501: Vec<_> = diags
+            .items()
+            .iter()
+            .filter(|d| d.code == "DK-E501")
+            .collect();
+        assert_eq!(
+            e501.len(),
+            1,
+            "expected exactly 1 DK-E501 (Race fails, OkParallelReads passes), got:\n{}",
+            diags.to_human("col_span_race.dk")
         );
     }
 }

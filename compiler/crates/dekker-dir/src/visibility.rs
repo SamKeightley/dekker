@@ -569,7 +569,11 @@ fn is_builtin_value_name(name: &str) -> bool {
 }
 
 fn is_builtin_type_or_container(name: &str) -> bool {
-    is_builtin_type_name(name) || matches!(name, "fn" | "Span" | "FixedArray" | "ProvenId")
+    is_builtin_type_name(name)
+        || matches!(
+            name,
+            "fn" | "Span" | "ReadOnlySpan" | "OwnedRegion" | "FixedArray" | "ProvenId" | "Self"
+        )
 }
 
 struct ModuleRewriter<'a> {
@@ -1714,6 +1718,10 @@ impl<'a> ModuleRewriter<'a> {
                 let ni = self.rewrite_standalone_pred_expr(*inner, src, dst, locals, span);
                 dst.alloc_expr(Expr::Ref(ni), span)
             }
+            Expr::Move(inner) => {
+                let ni = self.rewrite_standalone_pred_expr(*inner, src, dst, locals, span);
+                dst.alloc_expr(Expr::Move(ni), span)
+            }
             Expr::OutVar(sym) => {
                 let ns = dst.text.intern(src.text.resolve(*sym));
                 dst.alloc_expr(Expr::OutVar(ns), span)
@@ -2436,8 +2444,11 @@ impl<'a> ModuleRewriter<'a> {
             }
             Expr::GenericInst { name, type_args } => {
                 let raw_name = self.src.arena.text.resolve(*name);
-                let resolved_name =
-                    self.resolve_dotted_or_simple(raw_name, LookupContext::Value, span);
+                let resolved_name = if is_builtin_type_or_container(raw_name) {
+                    raw_name.to_string()
+                } else {
+                    self.resolve_dotted_or_simple(raw_name, LookupContext::Value, span)
+                };
                 if resolved_name != raw_name {
                     self.changed = true;
                 }
@@ -2534,10 +2545,25 @@ impl<'a> ModuleRewriter<'a> {
                 }
             }
             Expr::Call { callee, args } => {
+                let is_column_span = matches!(
+                    self.src.arena.expr(*callee),
+                    Expr::Field { field, .. }
+                        if self.src.arena.text.resolve(*field) == "ColumnSpan"
+                );
                 let new_callee = self.rewrite_expr(*callee, locals, tparams);
                 let new_args = args
                     .iter()
-                    .map(|&a| self.rewrite_expr(a, locals, tparams))
+                    .enumerate()
+                    .map(|(idx, &a)| {
+                        if is_column_span && idx == 0 {
+                            if let Expr::Ident(sym) = self.src.arena.expr(a) {
+                                let arg_span = self.src.arena.expr_span(a);
+                                let copied = self.copy_sym(*sym);
+                                return self.dst_arena.alloc_expr(Expr::Ident(copied), arg_span);
+                            }
+                        }
+                        self.rewrite_expr(a, locals, tparams)
+                    })
                     .collect();
                 Expr::Call {
                     callee: new_callee,
@@ -2600,6 +2626,7 @@ impl<'a> ModuleRewriter<'a> {
             }
             Expr::Try(inner) => Expr::Try(self.rewrite_expr(*inner, locals, tparams)),
             Expr::Ref(inner) => Expr::Ref(self.rewrite_expr(*inner, locals, tparams)),
+            Expr::Move(inner) => Expr::Move(self.rewrite_expr(*inner, locals, tparams)),
             Expr::OutVar(sym) => {
                 let name = self.src.arena.text.resolve(*sym).to_string();
                 locals.insert(name.clone());
@@ -2708,6 +2735,7 @@ fn collect_out_vars(expr_id: ExprId, arena: &AstArena, out: &mut Vec<String>) {
         | Expr::Unary { rhs: inner, .. }
         | Expr::Try(inner)
         | Expr::Ref(inner)
+        | Expr::Move(inner)
         | Expr::OkVal(Some(inner))
         | Expr::ErrVal(inner)
         | Expr::IsPattern {

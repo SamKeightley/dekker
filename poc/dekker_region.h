@@ -362,6 +362,7 @@ typedef struct DkRegion {
     bool         is_monotonic;      /* Epoch-free append-only 32-bit slot mode */
     bool         is_frame;          /* Epoch-free transient slab reset via dk_region_frame_flip */
     bool         is_resizable;      /* VA-bounded physical page growth up to virtual_capacity */
+    bool         is_page_flip;      /* [PageFlip] zero-copy VM ownership transfer slab (M17) */
 #ifdef _WIN32
     HANDLE       persist_file;
     HANDLE       persist_mapping;
@@ -1247,6 +1248,60 @@ static inline void dk_region_free(DkRegion *p) {
         if (!p->is_stack_backed) dk_vm_release(p->vm_base, p->vm_total_bytes);
         memset(p, 0, sizeof(*p));
     }
+}
+
+/* M11: O(1) zero-copy affine move of an OwnedRegion slab; leaves `src` empty/inert. */
+static inline DkRegion dk_region_move(DkRegion *src) {
+    DkRegion out;
+    memset(&out, 0, sizeof(out));
+    if (!src || src->is_stack_backed) return out;
+    out = *src;
+    memset(src, 0, sizeof(*src));
+    return out;
+}
+
+/* M17: O(1) zero-copy guard-paged VM ownership transfer (`dst.PageFlip(move src)`). */
+static inline bool dk_region_page_flip_transfer(DkRegion *dst, DkRegion *src) {
+    if (!dst || !src || dst == src || !src->vm_base ||
+        src->is_stack_backed || dst->is_stack_backed ||
+        src->is_persistent || dst->is_persistent) {
+        return false;
+    }
+    if (dst->vm_base) {
+        if (dst->col_count != src->col_count) {
+            return false;
+        }
+        for (uint32_t i = 0u; i < src->col_count; i++) {
+            if (dst->cols[i].elem_size != src->cols[i].elem_size ||
+                dst->cols[i].flags != src->cols[i].flags) {
+                return false;
+            }
+        }
+        dk_region_free(dst);
+    }
+    *dst = *src;
+    memset(src, 0, sizeof(*src));
+    return true;
+}
+
+/* M17: O(1) zero-copy ping-pong VM ownership swap between two guard-paged slabs. */
+static inline bool dk_region_page_flip_swap(DkRegion *a, DkRegion *b) {
+    if (!a || !b || a == b || !a->vm_base || !b->vm_base ||
+        a->is_stack_backed || b->is_stack_backed ||
+        a->is_persistent || b->is_persistent ||
+        a->col_count != b->col_count) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < a->col_count; i++) {
+        if (a->cols[i].elem_size != b->cols[i].elem_size ||
+            a->cols[i].flags != b->cols[i].flags) {
+            return false;
+        }
+    }
+    DkRegion tmp = *a;
+    *a = *b;
+    *b = tmp;
+    return true;
 }
 
 /* -------------------------------------------------------------------------
