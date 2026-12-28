@@ -9,8 +9,8 @@
 | `dekker0 doc <target> [--format=html\|md] [-o <out>]` | Generate searchable HTML (`index.html` + `search-index.json`) or Markdown API docs from `//!`/`///` comments and live `DIR` effects |
 | `dekker0 prove <target> [--mode=dev\|release] [--solver=auto\|builtin\|z3] [--emit-smt <dir>] [--json]` | Run SMT formal verification on arithmetic guards, contracts, and `claim` blocks |
 | `dekker0 context <target>` | Emit token-compressed Semantic Skeleton (eliding bodies while retaining layouts, inferred effects, and contracts) |
-| `dekker0 build <target> [--emit=c23\|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <file.json>] [--no-line]` | Emit Tier 2 C23 executable source or linkable C ABI library + `.h` header + `dekker.proofs.json` |
-| `dekker0 run <target> [--cc <clang\|gcc\|cl>] [--runtime-dir <poc>] [-- <args...>]` | Build via Tier 2 C23, compile with C compiler under `-Werror`, and execute |
+| `dekker0 build <target> [--emit=c23\|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <file.json>] [--no-line] [--single-thread-deterministic]` | Emit Tier 2 C23 executable source or linkable C ABI library + `.h` header + `dekker.proofs.json` |
+| `dekker0 run <target> [--cc <clang\|gcc\|cl>] [--runtime-dir <poc>] [--single-thread-deterministic] [-- <args...>]` | Build via Tier 2 C23, compile with C compiler under `-Werror`, and execute |
 | `dekker0 spec --agent` | Print the compact AI-agent language law banner |
 
 `<target>` accepts a single `.dk` file, a `dekker.toml` manifest path, or a package directory containing `dekker.toml`.
