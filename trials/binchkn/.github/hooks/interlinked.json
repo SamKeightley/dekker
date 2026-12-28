@@ -1,37 +1,25 @@
 {
-  "version": 1,
   "hooks": {
-    "sessionStart": [
+    "postToolUse": [
       {
-        "type": "command",
-        "bash": "python \".agents/interlinked.py\" hook --runtime copilot --event session-start --target .",
-        "powershell": "python \".agents/interlinked.py\" hook --runtime copilot --event session-start --target .",
-        "timeoutSec": 10
+        "command": "interlinked hook --runtime copilot --event post-tool"
       }
     ],
     "preToolUse": [
       {
-        "type": "command",
-        "bash": "python \".agents/interlinked.py\" hook --runtime copilot --event pre-tool --target .",
-        "powershell": "python \".agents/interlinked.py\" hook --runtime copilot --event pre-tool --target .",
-        "timeoutSec": 10
-      }
-    ],
-    "postToolUse": [
-      {
-        "type": "command",
-        "bash": "python \".agents/interlinked.py\" hook --runtime copilot --event post-tool --target .",
-        "powershell": "python \".agents/interlinked.py\" hook --runtime copilot --event post-tool --target .",
-        "timeoutSec": 10
+        "command": "interlinked hook --runtime copilot --event pre-tool"
       }
     ],
     "sessionEnd": [
       {
-        "type": "command",
-        "bash": "python \".agents/interlinked.py\" hook --runtime copilot --event stop --target .",
-        "powershell": "python \".agents/interlinked.py\" hook --runtime copilot --event stop --target .",
-        "timeoutSec": 15
+        "command": "interlinked hook --runtime copilot --event stop"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "interlinked hook --runtime copilot --event session-start"
       }
     ]
-  }
+  },
+  "version": 1
 }

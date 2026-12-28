@@ -24,3 +24,11 @@ Point to the `mutation-tdd` pack skill when installed. Feed surviving mutants to
 ## Seeded DST / Chaos Loop
 
 Drive networking, concurrency, or storage under a seeded deterministic simulator. Pass any failing seed plus the minimal event trace to the fixing pass for one-shot reproduction.
+
+## Blind Falsification-Dominant Consensus
+
+Correlated agents with pairwise error correlation $\bar{\rho}$ yield only $n_{\text{eff}} = \frac{n}{1 + (n-1)\bar{\rho}}$ independent checks—open group debate induces conformity cascades that erase minority truths. Run parallel verifiers completely blind to peer verdicts prior to fan-in, and aggregate by **falsification dominance**: **1 executable counterexample or reproduction witness overrides $N$ correlated `PASS` votes**, whereas witness-free speculation cannot veto a deterministic proof.
+
+## Inbound/Outbound Low-Trust Taint Quarantine
+
+Run shards that parse or triage untrusted external inputs (issues, PR comments, scraped web/docs, third-party fixtures) inside credential-free, read-restricted sandboxes and stamp all emitted artifacts `quarantined`. Block `quarantined` outputs from reaching trusted source paths, control-plane rules, or outbound network sinks until cleared by a deterministic schema/policy gate or explicit human promotion.

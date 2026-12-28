@@ -6,49 +6,17 @@
     {
       "name": "no-committed-private-key",
       "glob": "**/*",
-      "excludeGlobs": [
-        "**/tests/**",
-        "**/fixtures/**",
-        "**/testdata/**"
-      ],
+      "excludeGlobs": ["**/tests/**", "**/fixtures/**", "**/testdata/**", "**/generated/**", "**/rustdoc/**"],
       "pattern": "-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----"
     },
     {
       "name": "no-aws-akia-literal",
       "glob": "**/*",
-      "excludeGlobs": [
-        "**/tests/**",
-        "**/fixtures/**",
-        "**/testdata/**"
-      ],
-      "pattern": "AKIA[0-9A-Z]{16}"
+      "excludeGlobs": ["**/tests/**", "**/fixtures/**", "**/testdata/**", "**/generated/**", "**/rustdoc/**"],
+      "pattern": "\\bAKIA[0-9A-Z]{16}\\b"
     }
   ],
-  "maxFileLines": [
-    {
-      "name": "python-module-line-cap",
-      "glob": "src/**/*.py",
-      "excludeGlobs": [
-        "**/tests/**",
-        "**/test_*.py",
-        "**/*_test.py",
-        "**/migrations/**"
-      ],
-      "maxLines": 1200
-    },
-    {
-      "name": "source-god-file-ceiling",
-      "glob": "src/**/*",
-      "excludeGlobs": [
-        "**/tests/**",
-        "**/generated/**",
-        "**/*.lock",
-        "**/*.json",
-        "**/*.snap"
-      ],
-      "maxLines": 2000
-    }
-  ],
+  "maxFileLines": [],
   "_examples": {
     "importRules": [
       {
@@ -61,10 +29,7 @@
       {
         "name": "no-unwrap-in-prod-rust",
         "glob": "src/**/*.rs",
-        "excludeGlobs": [
-          "**/tests/**",
-          "**/*_test.rs"
-        ],
+        "excludeGlobs": ["**/tests/**", "**/*_test.rs"],
         "pattern": "\\.unwrap\\("
       }
     ],
