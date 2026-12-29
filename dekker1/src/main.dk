@@ -247,7 +247,7 @@ u32 AppCountLiveReachable(in DeffReachable reachable) {
     return count;
 }
 
-u32 AppHasMainFn(in Decls decls, in Text text, u32 syntaxKind) {
+u32 AppHasMainFn(in Decls decls, in Attrs attrs, in Text text, u32 syntaxKind) {
     u32 i = 0;
     while (i < decls.LiveCount) {
         if (decls.TryGetAt(i, out var d)) {
@@ -257,6 +257,9 @@ u32 AppHasMainFn(in Decls decls, in Text text, u32 syntaxKind) {
                     return 1;
                 }
                 if (syntaxKind == 1 && StrEq(nm, "main")) {
+                    return 1;
+                }
+                if (AstFindDeclAttr(attrs, text, i, "Entry") != u32.MaxValue) {
                     return 1;
                 }
             }
@@ -1607,7 +1610,7 @@ i32 AppProcessPackageEx(
     }
 
     using var c23Opts = C23hOpts.Init();
-    u32 pkgHasMain = AppHasMainFn(decls, text, 0);
+    u32 pkgHasMain = AppHasMainFn(decls, attrs, text, 0);
     C23hInitOpts(c23Opts, libraryMode, singleThreadDet, optSize, proveElide, 0, pkgHasMain);
     using var provenElide = C23hProvenElide.Init();
     if (proveElide != 0) {
@@ -2294,7 +2297,7 @@ i32 RunCliModeEx(
                 return 1;
             }
             using var bckOpts = C23hOpts.Init();
-            u32 bckHasMain = AppHasMainFn(decls, text, 1);
+            u32 bckHasMain = AppHasMainFn(decls, attrs, text, 1);
             C23hInitOpts(bckOpts, libraryMode, singleThreadDet, optSize, proveElide, 1, bckHasMain);
 
             using var bckElide = C23hProvenElide.Init();
@@ -2478,7 +2481,7 @@ i32 RunCliModeEx(
             return 1;
         }
         using var c23Opts = C23hOpts.Init();
-        u32 modHasMain = AppHasMainFn(decls, text, 0);
+        u32 modHasMain = AppHasMainFn(decls, attrs, text, 0);
         C23hInitOpts(c23Opts, libraryMode, singleThreadDet, optSize, proveElide, 0, modHasMain);
 
         using var provenElide = C23hProvenElide.Init();

@@ -5942,43 +5942,64 @@ void C23mEmitCompactAndCascadeHelpers(
 void C23mEmitCrossRegionCompactHelpers(
     in Decls decls,
     in Members members,
+    in Attrs attrs,
     in TypeNodes typeNodes,
-    in Text text,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    Text text,
     Arena outBuf,
 ) {
-    // For every pair (TargetReg, OtherReg) where OtherReg has FK columns pointing to TargetReg,
-    // emit `dk_<Target>_compact_ref_<Other>(DkRegion *target, DkRegion *other)` AFTER all region
+    // For every pair (TargetReg, OtherReg) where OtherReg has live non-stripped, non-fused FK
+    // columns pointing to TargetReg, emit `dk_<Target>_compact_ref_<Other>(...)` AFTER all region
     // column enums have been emitted!
-    u32 tIdx = 0;
-    while (tIdx < decls.LiveCount) {
-        if (decls.TryGetAt(tIdx, out var td)) {
-            if (td.Tag == DeclsTag.RegionDecl && td.GenericFirst == u32.MaxValue) {
-                str tName = text.Get(td.Name);
-                u32 oIdx = 0;
-                while (oIdx < decls.LiveCount) {
-                    if (oIdx != tIdx) {
-                        if (decls.TryGetAt(oIdx, out var od)) {
-                            if (od.Tag == DeclsTag.RegionDecl && od.GenericFirst == u32.MaxValue) {
-                                str oName = text.Get(od.Name);
+    var emptySub = C23mEmptySubst();
+    u32 oIdx = 0;
+    while (oIdx < decls.LiveCount) {
+        if (decls.TryGetAt(oIdx, out var od)) {
+            if (od.Tag == DeclsTag.RegionDecl && od.GenericFirst == u32.MaxValue) {
+                str oName = text.Get(od.Name);
+                using var oCols = C23mRegCols.Init();
+                using var oFused = C23mFusedGroups.Init();
+                C23mCollectRegionCols(
+                    decls,
+                    members,
+                    attrs,
+                    consts,
+                    aliases,
+                    reachCols,
+                    oIdx,
+                    od.Name,
+                    emptySub,
+                    od.IsVariant,
+                    0,
+                    0,
+                    0,
+                    0,
+                    text,
+                    oCols,
+                    oFused,
+                );
 
-                                // Count FK columns in `od` targeting `tName`
+                u32 tIdx = 0;
+                while (tIdx < decls.LiveCount) {
+                    if (tIdx != oIdx) {
+                        if (decls.TryGetAt(tIdx, out var td)) {
+                            if (td.Tag == DeclsTag.RegionDecl && td.GenericFirst == u32.MaxValue) {
+                                str tName = text.Get(td.Name);
                                 u32 fkCount = 0;
-                                u32 curM = od.MemberFirst;
-                                u32 steps = 0;
-                                while (curM != u32.MaxValue && steps < 256) {
-                                    if (!members.TryGetAt(curM, out var m)) {
-                                        break;
+                                u32 ci = 0;
+                                while (ci < oCols.LiveCount) {
+                                    if (oCols.TryGetAt(ci, out var c)) {
+                                        if (
+                                            c.PhysIdx != u32.MaxValue
+                                            && (c.ColFlags & 15872) == 0
+                                            && C23mColTargetsRegion(typeNodes, text, c.TypeSlot, c.TypeName, tName, false)
+                                        ) {
+                                            fkCount = AddU32(fkCount, 1);
+                                        }
                                     }
-                                    if (
-                                        m.IsCase == 0
-                                        && m.IsInclude == 0
-                                        && (m.MemberFlags & 3) == 0
-                                        && C23mColTargetsRegion(typeNodes, text, m.TypeSlot, m.TypeName, tName, false)
-                                    ) {
-                                        fkCount = AddU32(fkCount, 1);
-                                    }
-                                    curM = m.NextMember;
-                                    steps = AddU32(steps, 1);
+                                    ci = AddU32(ci, 1);
                                 }
                                 if (fkCount > 0) {
                                     C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
@@ -5994,31 +6015,31 @@ void C23mEmitCrossRegionCompactHelpers(
                                     C23mPushU32(outBuf, fkCount);
                                     C23hEmitLn(outBuf, "] = {");
                                     u32 em = 0;
-                                    curM = od.MemberFirst;
-                                    steps = 0;
-                                    while (curM != u32.MaxValue && steps < 256) {
-                                        if (!members.TryGetAt(curM, out var m2)) {
-                                            break;
-                                        }
-                                        if (
-                                            m2.IsCase == 0
-                                            && m2.IsInclude == 0
-                                            && (m2.MemberFlags & 3) == 0
-                                            && C23mColTargetsRegion(typeNodes, text, m2.TypeSlot, m2.TypeName, tName, false)
-                                        ) {
-                                            C23hPushStr(outBuf, "        { other, (uint32_t)DK_");
-                                            C23hPushStr(outBuf, oName);
-                                            C23hPushStr(outBuf, "_COL_");
-                                            C23hPushStr(outBuf, text.Get(m2.Name));
-                                            C23hPushStr(outBuf, " }");
-                                            em = AddU32(em, 1);
-                                            if (em < fkCount) {
-                                                C23hPushStr(outBuf, ",");
+                                    u32 ci2 = 0;
+                                    while (ci2 < oCols.LiveCount) {
+                                        if (oCols.TryGetAt(ci2, out var c2)) {
+                                            if (
+                                                c2.PhysIdx != u32.MaxValue
+                                                && (c2.ColFlags & 15872) == 0
+                                                && C23mColTargetsRegion(typeNodes, text, c2.TypeSlot, c2.TypeName, tName, false)
+                                            ) {
+                                                C23hPushStr(
+                                                    outBuf,
+                                                    "        { other, (uint32_t)DK_",
+                                                );
+
+                                                C23hPushStr(outBuf, oName);
+                                                C23hPushStr(outBuf, "_COL_");
+                                                C23hPushStr(outBuf, text.Get(c2.ColName));
+                                                C23hPushStr(outBuf, " }");
+                                                em = AddU32(em, 1);
+                                                if (em < fkCount) {
+                                                    C23hPushStr(outBuf, ",");
+                                                }
+                                                C23hEmitLn(outBuf, "");
                                             }
-                                            C23hEmitLn(outBuf, "");
                                         }
-                                        curM = m2.NextMember;
-                                        steps = AddU32(steps, 1);
+                                        ci2 = AddU32(ci2, 1);
                                     }
                                     C23hEmitLn(outBuf, "    };");
                                     C23hPushStr(outBuf, "    dk_");
@@ -6031,11 +6052,11 @@ void C23mEmitCrossRegionCompactHelpers(
                             }
                         }
                     }
-                    oIdx = AddU32(oIdx, 1);
+                    tIdx = AddU32(tIdx, 1);
                 }
             }
         }
-        tIdx = AddU32(tIdx, 1);
+        oIdx = AddU32(oIdx, 1);
     }
 }
 
@@ -6643,7 +6664,17 @@ pub void C23mEmitAllRegions(
     }
 
     // 4. Emit cross-region FK compaction helpers now that all column enums exist
-    C23mEmitCrossRegionCompactHelpers(decls, members, typeNodes, text, outBuf);
+    C23mEmitCrossRegionCompactHelpers(
+        decls,
+        members,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        text,
+        outBuf,
+    );
 
     // 5. Emit expression-aware `add`/`transform` helpers for `migrate region` declarations
     C23mEmitMigrationExprHelpers(
