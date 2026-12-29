@@ -48,10 +48,13 @@ i32 Main() {
         b.Amount = bonusBase;
     }
 
-    var summary = BatchSummary {
-        Total = ScoreEvent(events, e1) + ScoreEvent(events, e2),
-        EventCount = events.LiveCount,
-    };
+    var score1 = ScoreEvent(events, e1);
+    var score2 = ScoreEvent(events, e2);
+    if (score1 > u64.MaxValue - score2) {
+        return 1;
+    }
+
+    var summary = BatchSummary { Total = score1 + score2, EventCount = events.LiveCount };
 
     PrintU64("Multi-module BatchSummary.Total", summary.Total);
     PrintU64("Multi-module BatchSummary.EventCount", summary.EventCount);

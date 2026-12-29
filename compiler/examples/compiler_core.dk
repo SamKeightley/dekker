@@ -70,7 +70,10 @@ i32 Main() {
     var slot1 = scratch.PushU64(2);
     u64 scratchLeft = scratch.GetU64(slot0);
     u64 scratchRight = scratch.GetU64(slot1);
-    Assert(scratchLeft <= u64.MaxValue - scratchRight);
+    if (scratchLeft > u64.MaxValue - scratchRight) {
+        return 1;
+    }
+
     var scratchSum = scratchLeft + scratchRight;
     PrintU64("Arena.Scratch computed value", scratchSum);
     Assert(scratchSum == 42);
