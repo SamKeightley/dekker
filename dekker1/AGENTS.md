@@ -1,6 +1,6 @@
 # `dekker1/` — Stage 1 Self-Hosting Compiler (Native `.dk`)
 
-12 native `.dk` modules compiled in the order declared in [`dekker.toml`](./dekker.toml) ([`src/token.dk`](./src/token.dk) through [`src/main.dk`](./src/main.dk)).
+14 native `.dk` modules compiled in the order declared in [`dekker.toml`](./dekker.toml) ([`src/token.dk`](./src/token.dk) through [`src/main.dk`](./src/main.dk)), supporting both Classic `.dk` and Clean C-Brace `.bck` frontends.
 
 ## Local Invariants
 
@@ -12,8 +12,8 @@
 ## Local Verification
 
 - **3-Stage Bit-Exact Fixpoint (from `compiler/`):** Run `dekker0 build ../dekker1/dekker.toml`, compile `dekker1` to emit `dekker2.c`, compile `dekker2` to emit `dekker3.c`, and verify `dekker2.c == dekker3.c` byte-for-byte.
-- **Stage 1 Tests (from repo root):** `python3 dekker1/tests/test_conversions.py <dekker2>` · `python3 dekker1/tests/test_diagnostics.py <dekker2>` · `python3 scripts/conformance.py` (see [`tests/test_conversions.py`](./tests/test_conversions.py), [`tests/test_diagnostics.py`](./tests/test_diagnostics.py), [`../scripts/conformance.py`](../scripts/conformance.py)).
+- **Stage 1 Tests (from repo root):** `python3 dekker1/tests/test_conversions.py <dekker2>` · `python3 dekker1/tests/test_diagnostics.py <dekker2>` · `python3 dekker1/tests/test_p4a_frontend.py <dekker2>` · `python3 scripts/conformance.py` (see [`tests/test_conversions.py`](./tests/test_conversions.py), [`tests/test_diagnostics.py`](./tests/test_diagnostics.py), [`tests/test_p4a_frontend.py`](./tests/test_p4a_frontend.py), [`../scripts/conformance.py`](../scripts/conformance.py)).
 
 ## Landmines
 
-- **XPASS Fails CI:** [`../tests/conformance/xfail_dekker1.txt`](../tests/conformance/xfail_dekker1.txt) tracks 31 known Stage 1 parity gaps. Whenever you fix a gap, delete its entry from that file immediately or conformance CI will fail on `XPASS`.
+- **XPASS Fails CI:** [`../tests/conformance/xfail_dekker1.txt`](../tests/conformance/xfail_dekker1.txt) tracks 127 remaining Stage 1 parity gaps (down from 144 after P4.1 + dual frontend). Whenever you fix a gap, delete its entry from that file immediately or conformance CI will fail on `XPASS`.
