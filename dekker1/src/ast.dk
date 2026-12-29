@@ -73,12 +73,13 @@ pub region ParseState[64] {
 // Function and pipeline parameter list nodes
 // ParamMode: 0=default, 1=in, 2=ref/mut, 3=out, 4=move/iso
 [Static]
-pub region Params[16_384] {
+pub region Params[32_768] {
     TextId Name;
     TextId TypeName;
     u32 IsIn;
     u32 ParamMode;
     u32 TypeSlot;
+    u32 DefaultExpr;
     u32 Line;
     u32 NameLine;
     u32 NameCol;
@@ -91,7 +92,7 @@ pub region Params[16_384] {
 // MemberFlags: 1=derived, 2=ghost, 4=lattice, 8=mig_keep, 16=mig_drop,
 //              32=mig_rename, 64=mig_add, 128=mig_xform, 256=iface_method
 [Static]
-pub region Members[32_768] {
+pub region Members[65_536] {
     TextId Name;
     TextId TypeName;
     TextId ValLit;
@@ -109,7 +110,7 @@ pub region Members[32_768] {
 // Call arguments and struct-literal field initializers
 // ArgFlags: 1=ref, 2=move
 [Static]
-pub region ArgLinks[131_072] {
+pub region ArgLinks[262_144] {
     TextId FieldName;
     u32 ExprSlot;
     u32 ArgFlags;
@@ -130,7 +131,7 @@ pub region SwitchArms[16_384] {
 // Companion SoA region for `[Attr(args)]` / `@attr(args)` metadata (keeps Decls < 64 cols)
 // OwnerKind: 0=Module/Policy, 1=Decl, 2=Member, 3=Param
 [Static]
-pub region Attrs[16_384] {
+pub region Attrs[32_768] {
     TextId Name;
     TextId ArgsRaw;
     u32 OwnerKind;
@@ -144,7 +145,7 @@ pub region Attrs[16_384] {
 //       8=Topology, 9=Slice, 10=Columnar, 11=Span, 12=ROSpan, 13=OwnedReg, 14=Channel
 // Flags: 1=iso, 2=mut, 4=secret, 8=opt, 16=inout, 32=const_param
 [Static]
-pub region TypeNodes[65_536] {
+pub region TypeNodes[131_072] {
     u32 Kind;
     TextId Name;
     TextId UnitOrBrand;
@@ -173,11 +174,13 @@ pub region Contracts[8_192] {
 }
 
 // Flat SoA variant expression arena (zero heap, zero vtables, cache-aligned columns)
+// ExprFlags: 1=lambda_block_body, 2=struct_lit_has_rest
 [Static]
-pub variant region Exprs[262_144] {
+pub variant region Exprs[524_288] {
     u32 Line;
     TextId UnitSym;
     u32 TypeSlot;
+    u32 ExprFlags;
     case IntLit {
         TextId Raw;
     }
@@ -242,6 +245,11 @@ pub variant region Exprs[262_144] {
         TextId AggOp;
         TextId AggParam;
         u32 AggBody;
+        u32 JoinTarget;
+        TextId JoinParamL;
+        TextId JoinParamR;
+        u32 JoinPred;
+        TextId AggParamR;
     }
     case StructLit {
         TextId TypeName;
@@ -309,7 +317,7 @@ pub variant region Exprs[262_144] {
 // Flat SoA variant statement arena with intrusive NextStmt links + SliceRange<Stmts>
 // StmtFlags: 1=const, 2=ghost, 4=comptime, 8=has_reduce, 16=inclusive_range
 [Static]
-pub variant region Stmts[131_072] {
+pub variant region Stmts[262_144] {
     u32 Line;
     u32 NextStmt;
     u32 StmtFlags;
@@ -357,6 +365,7 @@ pub variant region Stmts[131_072] {
         u32 RegionExpr;
         u32 IsParallel;
         u32 BodyFirst;
+        u32 ReduceFirst;
         SliceRange<Stmts> LoopBody;
     }
     case ParallelStmt {
@@ -549,7 +558,7 @@ pub u32 AstAddAttr(
     u32 ownerSlot,
     u32 line,
 ) {
-    if (attrs.LiveCount >= 16_384) {
+    if (attrs.LiveCount >= 32_768) {
         return u32.MaxValue;
     }
     var id = attrs.Spawn();
@@ -578,7 +587,7 @@ pub u32 AstAddTypeNode(
     u32 flags,
     u32 line,
 ) {
-    if (typeNodes.LiveCount >= 65_536) {
+    if (typeNodes.LiveCount >= 131_072) {
         return u32.MaxValue;
     }
     var id = typeNodes.Spawn();
