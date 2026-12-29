@@ -9267,7 +9267,12 @@ mod tests {
         }
 
         let mut ran_any_compiler = false;
-        for compiler in [clang_bin.as_str(), "gcc"] {
+        let compilers: &[&str] = if cfg!(windows) {
+            &[clang_bin.as_str()]
+        } else {
+            &[clang_bin.as_str(), "gcc"]
+        };
+        for &compiler in compilers {
             let mut cmd = Command::new(compiler);
             cmd.args([
                 "-std=c11",
