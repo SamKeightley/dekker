@@ -1,0 +1,56 @@
+// ============================================================================
+// isa/x86_64_core.ulsc — Official ULSC Stratum-0 Silicon Axiom Catalog
+// ULSC: Unified Logic Separation Core | ULSC Locally Separates & Condenses
+// ============================================================================
+
+arch x86_64
+pinned [r14, r15]
+flags  [CF, OF, ZF, SF]
+
+rule x64.xor_zero32(dst) {
+    consume: reg(dst : bv32) &* flag(CF) &* flag(OF) &* flag(ZF)
+    produce: reg(dst : bv32 == 0) &* flag(CF == 0) &* flag(OF == 0) &* flag(ZF == 1) &* taint(dst : Public)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.and_mask_pow2(reg_idx, mask_imm) {
+    consume: reg(reg_idx : bv32) &* flag(CF) &* flag(OF)
+    produce: reg(reg_idx : bv32_masked) &* flag(CF == 0) &* flag(OF == 0)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true spectre_mask=true
+}
+
+rule x64.mov_load_sib_masked(dst, base, idx, scale) {
+    consume: reg(base : ptr) &* reg(idx : bv32_masked) &* taint(base : Public) &* taint(idx : Public) &* mem(base, R)
+    produce: reg(dst : bv32) &* mem(base, R)
+    physics: cyc=4 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.cmp_u64_imm(lhs, imm8) {
+    consume: reg(lhs : bv64) &* flag(CF) &* flag(ZF)
+    produce: reg(lhs : bv64) &* flag(CF == borrow(lhs, imm8)) &* flag(ZF == eq(lhs, imm8))
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.jb_carry_exit(rel8) {
+    consume: flag(CF) &* taint(CF : Public)
+    produce: fallthrough_fact(CF == 0)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true cf_abi=true
+}
+
+rule x64.cmovcc_ct(dst, src) {
+    consume: reg(dst : bv64) &* reg(src : bv64) &* flag(CF)
+    produce: reg(dst : bv64)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.vmovntps_stream(base, ymm_src) {
+    consume: reg(base : ptr) &* reg(ymm_src : bv256) &* taint(base : Public) &* mem(base, WO)
+    produce: mem(base, WO)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true rfo_stream=true
+}
+
+rule x64.idiv_vartime(divisor) {
+    consume: reg(rax : bv64) &* reg(rdx : bv64) &* reg(divisor : bv64) &* taint(rax : Public) &* taint(divisor : Public)
+    produce: reg(rax : bv64) &* reg(rdx : bv64)
+    physics: cyc=18 uops=10 stack=0 ct_safe=false
+}
