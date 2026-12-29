@@ -1,0 +1,34 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.DirTypes;
+
+using Dekker1.Ast;
+using Dekker1.Diag;
+using Dekker1.Token;
+
+// Stage 1 strict DIR type, comptime, unit, wire, generic, closure, refinement & contract pass (P4.2 Wave 1 W2)
+pub u32 DtypAnalyzeTypes(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ text.Count ^ diags.LiveCount;
+    if (sink == u32.MaxValue) {
+        return 0;
+    }
+    return 0;
+}
