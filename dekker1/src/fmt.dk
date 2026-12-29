@@ -102,6 +102,16 @@ bool FmtIsBinaryKind(TokenKind kind) {
     if (
         kind == TokenKind.WrapOp
         || kind == TokenKind.SatOp
+        || kind == TokenKind.WrapAdd
+        || kind == TokenKind.WrapSub
+        || kind == TokenKind.WrapMul
+        || kind == TokenKind.SatAdd
+    ) {
+        return true;
+    }
+    if (
+        kind == TokenKind.SatSub
+        || kind == TokenKind.SatMul
         || kind == TokenKind.PipeArrow
         || kind == TokenKind.FatArrow
     ) {

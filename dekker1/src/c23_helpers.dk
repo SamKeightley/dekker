@@ -1,0 +1,4077 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.C23Helpers;
+
+using Dekker1.Ast;
+using Dekker1.Diag;
+using Dekker1.DirEffects;
+using Dekker1.Lexer;
+using Dekker1.Parser;
+using Dekker1.Token;
+
+// Emit options shared across c23_helpers, c23_mem, c23_par, c23_bck, c23_clib, c23
+[Static]
+pub region C23hOpts[16] {
+    u32 LibraryMode;
+    u32 SingleThreadDet;
+    u32 OptSize;
+    u32 ProveElide;
+    u32 SyntaxKind;
+    u32 HasMain;
+}
+
+// SMT-proven trap elisions, division strength-reduction plans & superopt rewrites (R036)
+// TrapMask: 1=add, 2=sub, 4=mul, 8=div, 16=shift, 32=bounds
+// DivPlanKind: 0=none, 1=pow2_shift, 2=granlund_montgomery
+// SuperoptKind: 0=none, 1=add_self_shl1, 2=sub_self_zero, 3=mul_zero
+[Static]
+pub region C23hProvenElide[4_096] {
+    u32 ExprSlot;
+    u32 StmtSlot;
+    u32 TrapMask;
+    u32 DivPlanKind;
+    u32 DivShiftOrPost;
+    u64 DivMagic;
+    u64 DivDivisor;
+    u32 SuperoptKind;
+}
+
+// Evaluated top-level module `const` values for comptime folding & dead-branch pruning
+// ValKind: 0=none, 1=int, 2=bool, 3=char, 4=str
+[Static]
+pub region C23hConsts[1_024] {
+    TextId Name;
+    u32 ValKind;
+    i64 IntVal;
+    u32 BoolVal;
+    TextId TypeName;
+}
+
+// Resolved `type Alias = Base where ...;` table for C23 type erasure
+[Static]
+pub region C23hAliases[512] {
+    TextId Name;
+    TextId BaseTypeName;
+    u32 BaseTypeSlot;
+}
+
+// Whole-program per-region reachable column bitmasks (B3 dead-column stripping)
+[Static]
+pub region C23hReachCols[4_096] {
+    u32 RegionDeclSlot;
+    u64 UsedColMask;
+    u32 StripEligible;
+}
+
+// Discovered generic instantiations (Kind: 0=Fn, 1=Struct, 2=Region)
+[Static]
+pub region C23hMonoSpecs[2_048] {
+    u32 DeclSlot;
+    u32 Kind;
+    TextId SpecName;
+    TextId TypeArg0;
+    TextId TypeArg1;
+    TextId TypeArg2;
+    TextId TypeArg3;
+    u32 SizeClassId;
+    TextId CanonicalCName;
+    u32 IsHot;
+}
+
+// Size-Class / Structural Polymorphism canonical bodies (B4 / F24 / Binchkn U3)
+[Static]
+pub region C23hSizeClass[1_024] {
+    u32 SizeClassId;
+    u32 CanonicalFnSlot;
+    TextId LayoutSig;
+    TextId CanonicalCName;
+}
+
+// Comptime evaluation result returned by C23hTryEvalIntExpr (Kind: 0=none, 1=int, 2=bool, 3=char, 4=str)
+pub struct C23hEvalRes {
+    u32 Valid;
+    u32 Kind;
+    i64 IntVal;
+    u32 BoolVal;
+}
+
+struct C23hIntParse {
+    u32 Valid;
+    u32 OverflowU64;
+    u64 Mag;
+}
+
+struct C23hHeaderFlags {
+    u32 NeedPar;
+    u32 NeedInterned;
+    u32 NeedCompress;
+    u32 NeedSilicon;
+}
+
+pub void C23hInitOpts(
+    C23hOpts opts,
+    u32 libraryMode,
+    u32 singleThreadDet,
+    u32 optSize,
+    u32 proveElide,
+    u32 syntaxKind,
+    u32 hasMain,
+) {
+    if (opts.LiveCount == 0) {
+        var id = opts.Spawn();
+        if (opts.TryGet(id, out var o)) {
+            o.LibraryMode = libraryMode;
+            o.SingleThreadDet = singleThreadDet;
+            o.OptSize = optSize;
+            o.ProveElide = proveElide;
+            o.SyntaxKind = syntaxKind;
+            o.HasMain = hasMain;
+        }
+    } else if (opts.TryGetAt(0, out var o2)) {
+        o2.LibraryMode = libraryMode;
+        o2.SingleThreadDet = singleThreadDet;
+        o2.OptSize = optSize;
+        o2.ProveElide = proveElide;
+        o2.SyntaxKind = syntaxKind;
+        o2.HasMain = hasMain;
+    }
+}
+
+// ============================================================================
+// 1. Safe Arena Appends & Text Helpers
+// ============================================================================
+pub void C23hPushByte(Arena outBuf, u8 b) {
+    u32 cap = outBuf.CapacityBytes;
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
+    if (outBuf.UsedBytes < limit) {
+        outBuf.AppendByte(b);
+    }
+}
+
+pub void C23hPushStr(Arena outBuf, str s) {
+    u32 cap = outBuf.CapacityBytes;
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
+    if (outBuf.UsedBytes >= limit) {
+        return;
+    }
+    u32 rem = SubU32(limit, outBuf.UsedBytes);
+    u32 sLen = StrLen(s);
+    if (sLen <= rem) {
+        outBuf.AppendStr(s);
+        return;
+    }
+    u32 i = 0;
+    while (i < rem) {
+        outBuf.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hPushSlice(Arena outBuf, str s, u32 startIdx, u32 endIdx) {
+    u32 sLen = StrLen(s);
+    u32 stop = endIdx;
+    if (stop > sLen) {
+        stop = sLen;
+    }
+    u32 i = startIdx;
+    while (i < stop) {
+        C23hPushByte(outBuf, StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hPushU64(Arena outBuf, u64 val) {
+    u32 cap = outBuf.CapacityBytes;
+    if (cap <= 22) {
+        return;
+    }
+    u32 limit = SubU32(cap, 22);
+    if (outBuf.UsedBytes < limit) {
+        outBuf.AppendU64(val);
+    }
+}
+
+pub void C23hPushI64(Arena outBuf, i64 val) {
+    i64 minI64 = -9223372036854775807 - 1;
+    if (val == minI64) {
+        C23hPushStr(outBuf, "(-9223372036854775807LL - 1LL)");
+        return;
+    }
+    if (val < 0) {
+        C23hPushByte(outBuf, 45);
+        i64 posVal = 0 - val;
+        C23hPushU64(outBuf, posVal.ProvenTo<u64>());
+        return;
+    }
+    C23hPushU64(outBuf, val.ProvenTo<u64>());
+}
+
+pub void C23hEmitLn(Arena outBuf, str line) {
+    C23hPushStr(outBuf, line);
+    C23hPushByte(outBuf, 10);
+}
+
+pub void C23hEmitIndent(Arena outBuf, u32 level) {
+    u32 i = 0;
+    while (i < level) {
+        C23hPushStr(outBuf, "    ");
+        i = AddU32(i, 1);
+    }
+}
+
+u32 C23hHexDigitVal(u8 ch) {
+    if (ch >= 48 && ch <= 57) {
+        return (ch - 48).ProvenTo<u32>();
+    }
+    if (ch >= 65 && ch <= 70) {
+        return (ch - 55).ProvenTo<u32>();
+    }
+    if (ch >= 97 && ch <= 102) {
+        return (ch - 87).ProvenTo<u32>();
+    }
+    return 255;
+}
+
+u8 C23hHexUpperByte(u32 nibble) {
+    u32 n = nibble & 15;
+    if (n < 10) {
+        return (n + 48).ProvenTo<u8>();
+    }
+    return (n + 55).ProvenTo<u8>();
+}
+
+C23hIntParse C23hParseIntLiteral(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return C23hIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    u32 base = 10;
+    u32 pos = 0;
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 120 || p == 88) {
+            base = 16;
+            pos = 2;
+        } else if (p == 98 || p == 66) {
+            base = 2;
+            pos = 2;
+        }
+    }
+    u64 acc = 0;
+    u32 sawDigit = 0;
+    u32 overflow = 0;
+    u64 b64 = base.ProvenTo<u64>();
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 60) {
+            break;
+        }
+        if (ch != 95) {
+            u64 d = 0;
+            bool good = false;
+            if (ch >= 48 && ch <= 57) {
+                d = (ch - 48).ProvenTo<u64>();
+                good = true;
+            } else if (base == 16 && ch >= 65 && ch <= 70) {
+                d = (ch - 55).ProvenTo<u64>();
+                good = true;
+            } else if (base == 16 && ch >= 97 && ch <= 102) {
+                d = (ch - 87).ProvenTo<u64>();
+                good = true;
+            }
+            if (!good || d >= b64) {
+                return C23hIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+            }
+            sawDigit = 1;
+            if (overflow == 0) {
+                if (acc <= (u64.MaxValue - d) / b64) {
+                    acc = acc * b64 + d;
+                } else {
+                    overflow = 1;
+                }
+            }
+        }
+        pos = AddU32(pos, 1);
+    }
+    if (sawDigit == 0) {
+        return C23hIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    return C23hIntParse { Valid = 1, OverflowU64 = overflow, Mag = acc };
+}
+
+pub void C23hEmitCleanNum(Arena outBuf, str raw) {
+    u32 len = StrLen(raw);
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 98 || p == 66) {
+            // Convert binary literal (0b...) to strict C11 decimal (no GNU/C23 0b extension warning)
+            var parsed = C23hParseIntLiteral(raw);
+            if (parsed.Valid == 1 && parsed.OverflowU64 == 0) {
+                C23hPushU64(outBuf, parsed.Mag);
+                if (parsed.Mag > 9223372036854775807) {
+                    C23hPushStr(outBuf, "ULL");
+                }
+                return;
+            }
+        }
+    }
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 60) {
+            break;
+        }
+        if (b != 95) {
+            C23hPushByte(outBuf, b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+pub u32 C23hParseCharByte(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 1) {
+        return StrByteAt(raw, 0).ProvenTo<u32>();
+    }
+    if (len < 3) {
+        return u32.MaxValue;
+    }
+    if (StrByteAt(raw, 0) != 39 || StrByteAt(raw, SubU32(len, 1)) != 39) {
+        return u32.MaxValue;
+    }
+    u8 c1 = StrByteAt(raw, 1);
+    if (c1 != 92) {
+        if (len == 3) {
+            return c1.ProvenTo<u32>();
+        }
+        return u32.MaxValue;
+    }
+    if (len < 4) {
+        return u32.MaxValue;
+    }
+    u8 esc = StrByteAt(raw, 2);
+    if (esc == 110 && len == 4) {
+        return 10;
+    }
+    if (esc == 114 && len == 4) {
+        return 13;
+    }
+    if (esc == 116 && len == 4) {
+        return 9;
+    }
+    if (esc == 48 && len == 4) {
+        return 0;
+    }
+    if ((esc == 92 || esc == 39 || esc == 34) && len == 4) {
+        return esc.ProvenTo<u32>();
+    }
+    if (esc == 120 && len == 6) {
+        u32 hi = C23hHexDigitVal(StrByteAt(raw, 3));
+        u32 lo = C23hHexDigitVal(StrByteAt(raw, 4));
+        if (hi < 16 && lo < 16) {
+            return AddU32(hi * 16, lo);
+        }
+    }
+    return u32.MaxValue;
+}
+
+pub void C23hEmitEscapedChar(Arena outBuf, str raw) {
+    u32 byteVal = C23hParseCharByte(raw);
+    if (byteVal > 255) {
+        C23hPushStr(outBuf, "((uint8_t)0x00u)");
+        return;
+    }
+    C23hPushStr(outBuf, "((uint8_t)0x");
+    C23hPushByte(outBuf, C23hHexUpperByte((byteVal / 16) & 15));
+    C23hPushByte(outBuf, C23hHexUpperByte(byteVal & 15));
+    C23hPushStr(outBuf, "u)");
+}
+
+pub void C23hEmitEscapedStrSlice(Arena outBuf, str raw, u32 startIdx, u32 endIdx) {
+    u32 sLen = StrLen(raw);
+    u32 stop = endIdx;
+    if (stop > sLen) {
+        stop = sLen;
+    }
+    u32 i = startIdx;
+    u8 prev = 0;
+    while (i < stop) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 34) {
+            C23hPushStr(outBuf, "\\\"");
+        } else if (b == 92) {
+            C23hPushStr(outBuf, "\\\\");
+        } else if (b == 10) {
+            C23hPushStr(outBuf, "\\n");
+        } else if (b == 13) {
+            C23hPushStr(outBuf, "\\r");
+        } else if (b == 9) {
+            C23hPushStr(outBuf, "\\t");
+        } else if (b == 63 && prev == 63) {
+            // Break C11 trigraph sequences (`??=`, `??/`, etc.)
+            C23hPushStr(outBuf, "\\?");
+        } else if (b < 32 || b >= 127) {
+            u32 v = b.ProvenTo<u32>();
+            u8 d0 = (((v / 64) & 7) + 48).ProvenTo<u8>();
+            u8 d1 = (((v / 8) & 7) + 48).ProvenTo<u8>();
+            u8 d2 = ((v & 7) + 48).ProvenTo<u8>();
+            C23hPushByte(outBuf, 92);
+            C23hPushByte(outBuf, d0);
+            C23hPushByte(outBuf, d1);
+            C23hPushByte(outBuf, d2);
+        } else {
+            C23hPushByte(outBuf, b);
+        }
+        prev = b;
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hEmitEscapedStrInner(Arena outBuf, str raw) {
+    C23hEmitEscapedStrSlice(outBuf, raw, 0, StrLen(raw));
+}
+
+pub void C23hEmitEscapedStr(Arena outBuf, str raw) {
+    C23hPushByte(outBuf, 34);
+    C23hEmitEscapedStrSlice(outBuf, raw, 0, StrLen(raw));
+    C23hPushByte(outBuf, 34);
+}
+
+bool C23hSliceMatchesPrefixDot(str name, str nsStr, u32 nsOff, u32 nsLen) {
+    u32 segLen = SubU32(nsLen, nsOff);
+    u32 nameLen = StrLen(name);
+    if (segLen == 0 || nameLen <= AddU32(segLen, 1)) {
+        return false;
+    }
+    if (StrByteAt(name, segLen) != 46) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < segLen) {
+        if (StrByteAt(name, i) != StrByteAt(nsStr, AddU32(nsOff, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub void C23hStripNsPrefix(in Text text, TextId nsSym, str name, Arena outBuf) {
+    u32 nameLen = StrLen(name);
+    if (nsSym != 0) {
+        str nsStr = text.Get(nsSym);
+        u32 nsLen = StrLen(nsStr);
+        if (nsLen > 0) {
+            u32 off = 0;
+            while (off < nsLen) {
+                if (C23hSliceMatchesPrefixDot(name, nsStr, off, nsLen)) {
+                    u32 skip = AddU32(SubU32(nsLen, off), 1);
+                    C23hPushSlice(outBuf, name, skip, nameLen);
+                    return;
+                }
+                while (off < nsLen && StrByteAt(nsStr, off) != 46) {
+                    off = AddU32(off, 1);
+                }
+                if (off < nsLen && StrByteAt(nsStr, off) == 46) {
+                    off = AddU32(off, 1);
+                }
+            }
+        }
+    }
+    C23hPushStr(outBuf, name);
+}
+
+u32 C23hLastDotPos(str name) {
+    u32 len = StrLen(name);
+    u32 lastDot = u32.MaxValue;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(name, i);
+        if (b == 60) {
+            break;
+        }
+        if (b == 46) {
+            lastDot = i;
+        }
+        i = AddU32(i, 1);
+    }
+    return lastDot;
+}
+
+pub void C23hStripLastDotSegment(str name, Arena outBuf) {
+    u32 len = StrLen(name);
+    u32 lastDot = C23hLastDotPos(name);
+    if (lastDot == u32.MaxValue || AddU32(lastDot, 1) >= len) {
+        C23hPushStr(outBuf, name);
+        return;
+    }
+    C23hPushSlice(outBuf, name, AddU32(lastDot, 1), len);
+}
+
+bool C23hSliceEqLit(str s, u32 startIdx, u32 endIdx, str lit) {
+    u32 litLen = StrLen(lit);
+    if (SubU32(endIdx, startIdx) != litLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < litLen) {
+        if (StrByteAt(s, AddU32(startIdx, i)) != StrByteAt(lit, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool C23hIsNumericBaseSlice(str s, u32 startIdx, u32 endIdx) {
+    if (C23hSliceEqLit(s, startIdx, endIdx, "u8") || C23hSliceEqLit(s, startIdx, endIdx, "u16")) {
+        return true;
+    }
+    if (C23hSliceEqLit(s, startIdx, endIdx, "u32") || C23hSliceEqLit(s, startIdx, endIdx, "u64")) {
+        return true;
+    }
+    if (C23hSliceEqLit(s, startIdx, endIdx, "i8") || C23hSliceEqLit(s, startIdx, endIdx, "i16")) {
+        return true;
+    }
+    if (C23hSliceEqLit(s, startIdx, endIdx, "i32") || C23hSliceEqLit(s, startIdx, endIdx, "i64")) {
+        return true;
+    }
+    if (C23hSliceEqLit(s, startIdx, endIdx, "f32") || C23hSliceEqLit(s, startIdx, endIdx, "f64")) {
+        return true;
+    }
+    if (
+        C23hSliceEqLit(s, startIdx, endIdx, "usize")
+        || C23hSliceEqLit(s, startIdx, endIdx, "isize")
+        || C23hSliceEqLit(s, startIdx, endIdx, "byte")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+pub void C23hStripUnitSuffix(str ty, Arena outBuf) {
+    u32 len = StrLen(ty);
+    u32 ltPos = u32.MaxValue;
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(ty, i) == 60) {
+            ltPos = i;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    if (ltPos == u32.MaxValue) {
+        C23hPushStr(outBuf, ty);
+        return;
+    }
+    if (!C23hIsNumericBaseSlice(ty, 0, ltPos)) {
+        C23hPushStr(outBuf, ty);
+        return;
+    }
+    C23hPushSlice(outBuf, ty, 0, ltPos);
+
+    // Preserve trailing `?` if present after closing `>`
+    u32 gtPos = u32.MaxValue;
+    u32 j = AddU32(ltPos, 1);
+    while (j < len) {
+        if (StrByteAt(ty, j) == 62) {
+            gtPos = j;
+        }
+        j = AddU32(j, 1);
+    }
+    if (gtPos != u32.MaxValue && AddU32(gtPos, 1) < len) {
+        C23hPushSlice(outBuf, ty, AddU32(gtPos, 1), len);
+    }
+}
+
+// ============================================================================
+// 2. Comptime Const Evaluator
+// ============================================================================
+C23hEvalRes C23hEvalNone() {
+    return C23hEvalRes { Valid = 0, Kind = 0, IntVal = 0, BoolVal = 0 };
+}
+
+C23hEvalRes C23hEvalInt(i64 v) {
+    return C23hEvalRes { Valid = 1, Kind = 1, IntVal = v, BoolVal = 0 };
+}
+
+C23hEvalRes C23hEvalChar(i64 v) {
+    return C23hEvalRes { Valid = 1, Kind = 3, IntVal = v, BoolVal = 0 };
+}
+
+C23hEvalRes C23hEvalBool(u32 b) {
+    u32 norm = 0;
+    if (b != 0) {
+        norm = 1;
+    }
+    return C23hEvalRes { Valid = 1, Kind = 2, IntVal = 0, BoolVal = norm };
+}
+
+bool C23hStrEqOrTail(str candidate, str needle) {
+    if (StrEq(candidate, needle)) {
+        return true;
+    }
+    u32 qLen = StrLen(needle);
+    u32 lastDot = C23hLastDotPos(needle);
+    if (lastDot != u32.MaxValue && AddU32(lastDot, 1) < qLen) {
+        return C23hSliceEqLit(needle, AddU32(lastDot, 1), qLen, candidate);
+    }
+    return false;
+}
+
+pub u32 C23hLookupConst(in C23hConsts consts, in Text text, str name) {
+    u32 count = consts.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (consts.TryGetAt(i, out var c)) {
+            if (c.ValKind != 0 && C23hStrEqOrTail(text.Get(c.Name), name)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+C23hEvalRes C23hEvalScalarBound(str tyName, str fieldName) {
+    i64 minI64 = -9223372036854775807 - 1;
+    i64 maxI64 = 9223372036854775807;
+    if (StrEq(fieldName, "MinValue")) {
+        if (
+            StrEq(tyName, "u8")
+            || StrEq(tyName, "byte")
+            || StrEq(tyName, "u16")
+            || StrEq(tyName, "u32")
+            || StrEq(tyName, "u64")
+        ) {
+            return C23hEvalInt(0);
+        }
+        if (StrEq(tyName, "i8")) {
+            return C23hEvalInt(-128);
+        }
+        if (StrEq(tyName, "i16")) {
+            return C23hEvalInt(-32768);
+        }
+        if (StrEq(tyName, "i32")) {
+            return C23hEvalInt(-2147483648);
+        }
+        if (StrEq(tyName, "i64")) {
+            return C23hEvalInt(minI64);
+        }
+    }
+    if (StrEq(fieldName, "MaxValue")) {
+        if (StrEq(tyName, "u8") || StrEq(tyName, "byte")) {
+            return C23hEvalInt(255);
+        }
+        if (StrEq(tyName, "u16")) {
+            return C23hEvalInt(65535);
+        }
+        if (StrEq(tyName, "u32")) {
+            return C23hEvalInt(4294967295);
+        }
+        if (StrEq(tyName, "i8")) {
+            return C23hEvalInt(127);
+        }
+        if (StrEq(tyName, "i16")) {
+            return C23hEvalInt(32767);
+        }
+        if (StrEq(tyName, "i32")) {
+            return C23hEvalInt(2147483647);
+        }
+        if (StrEq(tyName, "i64")) {
+            return C23hEvalInt(maxI64);
+        }
+    }
+    return C23hEvalNone();
+}
+
+C23hEvalRes C23hEvalIntBinop(TokenKind opKind, i64 a, i64 b) {
+    i64 maxI64 = 9223372036854775807;
+    i64 minI64 = -9223372036854775807 - 1;
+    if (opKind == TokenKind.Plus) {
+        if (b > 0 && a > maxI64 - b) {
+            return C23hEvalNone();
+        }
+        if (b < 0 && a < minI64 - b) {
+            return C23hEvalNone();
+        }
+        return C23hEvalInt(a + b);
+    }
+    if (opKind == TokenKind.Minus) {
+        if (b < 0 && a > maxI64 + b) {
+            return C23hEvalNone();
+        }
+        if (b > 0 && a < minI64 + b) {
+            return C23hEvalNone();
+        }
+        return C23hEvalInt(a - b);
+    }
+    if (opKind == TokenKind.Star) {
+        if (a == 0 || b == 0) {
+            return C23hEvalInt(0);
+        }
+        if ((a == -1 && b == minI64) || (b == -1 && a == minI64)) {
+            return C23hEvalNone();
+        }
+        if (a > 0 && b > 0 && a > maxI64 / b) {
+            return C23hEvalNone();
+        }
+        if (a > 0 && b < 0 && b < minI64 / a) {
+            return C23hEvalNone();
+        }
+        if (a < 0 && b > 0 && a < minI64 / b) {
+            return C23hEvalNone();
+        }
+        if (a < 0 && b < 0 && a < maxI64 / b) {
+            return C23hEvalNone();
+        }
+        return C23hEvalInt(a * b);
+    }
+    if (opKind == TokenKind.Slash) {
+        if (b == 0 || (a == minI64 && b == -1)) {
+            return C23hEvalNone();
+        }
+        return C23hEvalInt(a / b);
+    }
+    if (opKind == TokenKind.Percent) {
+        if (b == 0 || (a == minI64 && b == -1)) {
+            return C23hEvalNone();
+        }
+        return C23hEvalInt(a % b);
+    }
+    if (opKind == TokenKind.Amp) {
+        return C23hEvalInt(a & b);
+    }
+    if (opKind == TokenKind.Pipe) {
+        return C23hEvalInt(a | b);
+    }
+    if (opKind == TokenKind.Caret) {
+        return C23hEvalInt(a ^ b);
+    }
+    if (opKind == TokenKind.Shl) {
+        if (b < 0 || b >= 63 || a < 0) {
+            return C23hEvalNone();
+        }
+        i64 acc = a;
+        i64 k = 0;
+        while (k < b) {
+            if (acc > maxI64 / 2) {
+                return C23hEvalNone();
+            }
+            acc = acc * 2;
+            k = k + 1;
+        }
+        return C23hEvalInt(acc);
+    }
+    if (opKind == TokenKind.Shr) {
+        if (b < 0 || b >= 64) {
+            return C23hEvalNone();
+        }
+        i64 acc2 = a;
+        i64 k2 = 0;
+        while (k2 < b) {
+            if (acc2 >= 0) {
+                acc2 = acc2 / 2;
+            } else if (acc2 == -1) {
+                return C23hEvalInt(-1);
+            } else {
+                i64 rem2 = acc2 % 2;
+                acc2 = acc2 / 2;
+                if (rem2 != 0) {
+                    acc2 = acc2 - 1;
+                }
+            }
+            k2 = k2 + 1;
+        }
+        return C23hEvalInt(acc2);
+    }
+    if (opKind == TokenKind.EqEq) {
+        if (a == b) {
+            return C23hEvalBool(1);
+        }
+        return C23hEvalBool(0);
+    }
+    if (opKind == TokenKind.NotEq) {
+        if (a != b) {
+            return C23hEvalBool(1);
+        }
+        return C23hEvalBool(0);
+    }
+    if (opKind == TokenKind.LAngle) {
+        if (a < b) {
+            return C23hEvalBool(1);
+        }
+        return C23hEvalBool(0);
+    }
+    if (opKind == TokenKind.Le) {
+        if (a <= b) {
+            return C23hEvalBool(1);
+        }
+        return C23hEvalBool(0);
+    }
+    if (opKind == TokenKind.RAngle) {
+        if (a > b) {
+            return C23hEvalBool(1);
+        }
+        return C23hEvalBool(0);
+    }
+    if (opKind == TokenKind.Ge) {
+        if (a >= b) {
+            return C23hEvalBool(1);
+        }
+        return C23hEvalBool(0);
+    }
+    return C23hEvalNone();
+}
+
+C23hEvalRes C23hEvalExprDepth(
+    in Exprs exprs,
+    in C23hConsts consts,
+    in Text text,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 24) {
+        return C23hEvalNone();
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return C23hEvalNone();
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            var p = C23hParseIntLiteral(text.Get(e.Raw));
+            if (p.Valid == 1 && p.OverflowU64 == 0 && p.Mag <= 9223372036854775807) {
+                return C23hEvalInt(p.Mag.ProvenTo<i64>());
+            }
+            return C23hEvalNone();
+        }
+        case ExprsTag.CharLit: {
+            u32 chByte = C23hParseCharByte(text.Get(e.Raw));
+            if (chByte <= 255) {
+                return C23hEvalChar(chByte.ProvenTo<i64>());
+            }
+            return C23hEvalNone();
+        }
+        case ExprsTag.BoolLit: {
+            return C23hEvalBool(e.BoolVal);
+        }
+        case ExprsTag.StrLit: {
+            return C23hEvalRes {
+                Valid = 1,
+                Kind = 4,
+                IntVal = exprSlot.ProvenTo<i64>(),
+                BoolVal = 0,
+            };
+        }
+        case ExprsTag.Ident: {
+            u32 cIdx = C23hLookupConst(consts, text, text.Get(e.Sym));
+            if (cIdx != u32.MaxValue) {
+                if (consts.TryGetAt(cIdx, out var c)) {
+                    return C23hEvalRes {
+                        Valid = 1,
+                        Kind = c.ValKind,
+                        IntVal = c.IntVal,
+                        BoolVal = c.BoolVal,
+                    };
+                }
+            }
+            return C23hEvalNone();
+        }
+        case ExprsTag.Field: {
+            if (e.BaseExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                    if (be.Tag == ExprsTag.Ident) {
+                        var boundRes = C23hEvalScalarBound(text.Get(be.Sym), text.Get(e.FieldName));
+                        if (boundRes.Valid == 1) {
+                            return boundRes;
+                        }
+                    }
+                }
+            }
+            u32 cIdx2 = C23hLookupConst(consts, text, text.Get(e.FieldName));
+            if (cIdx2 != u32.MaxValue) {
+                if (consts.TryGetAt(cIdx2, out var c2)) {
+                    return C23hEvalRes {
+                        Valid = 1,
+                        Kind = c2.ValKind,
+                        IntVal = c2.IntVal,
+                        BoolVal = c2.BoolVal,
+                    };
+                }
+            }
+            return C23hEvalNone();
+        }
+        case ExprsTag.Unary: {
+            i64 minI64 = -9223372036854775807 - 1;
+            if (e.OpKind == TokenKind.Minus && e.RhsExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+                    if (re.Tag == ExprsTag.IntLit) {
+                        var rp = C23hParseIntLiteral(text.Get(re.Raw));
+                        u64 maxI64U = 9223372036854775807;
+                        if (rp.Valid == 1 && rp.OverflowU64 == 0 && rp.Mag == maxI64U + 1) {
+                            return C23hEvalInt(minI64);
+                        }
+                    }
+                }
+            }
+            var rhs = C23hEvalExprDepth(exprs, consts, text, e.RhsExpr, AddU32(depth, 1));
+            if (rhs.Valid == 0) {
+                return C23hEvalNone();
+            }
+            if (e.OpKind == TokenKind.Minus && (rhs.Kind == 1 || rhs.Kind == 3)) {
+                if (rhs.IntVal > minI64) {
+                    return C23hEvalInt(0 - rhs.IntVal);
+                }
+                return C23hEvalNone();
+            }
+            if (e.OpKind == TokenKind.Bang && rhs.Kind == 2) {
+                if (rhs.BoolVal == 0) {
+                    return C23hEvalBool(1);
+                }
+                return C23hEvalBool(0);
+            }
+            if (e.OpKind == TokenKind.Tilde && (rhs.Kind == 1 || rhs.Kind == 3)) {
+                return C23hEvalInt(rhs.IntVal ^ -1);
+            }
+            return C23hEvalNone();
+        }
+        case ExprsTag.Binary: {
+            var lhs = C23hEvalExprDepth(exprs, consts, text, e.LhsExpr, AddU32(depth, 1));
+            if (lhs.Valid == 0) {
+                return C23hEvalNone();
+            }
+            if (e.OpKind == TokenKind.AndAnd && lhs.Kind == 2 && lhs.BoolVal == 0) {
+                return C23hEvalBool(0);
+            }
+            if (e.OpKind == TokenKind.OrOr && lhs.Kind == 2 && lhs.BoolVal == 1) {
+                return C23hEvalBool(1);
+            }
+            var rhs = C23hEvalExprDepth(exprs, consts, text, e.RhsExpr, AddU32(depth, 1));
+            if (rhs.Valid == 0) {
+                return C23hEvalNone();
+            }
+            if (lhs.Kind == 2 && rhs.Kind == 2) {
+                if (e.OpKind == TokenKind.AndAnd) {
+                    if (lhs.BoolVal == 1 && rhs.BoolVal == 1) {
+                        return C23hEvalBool(1);
+                    }
+                    return C23hEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.OrOr) {
+                    if (lhs.BoolVal == 1 || rhs.BoolVal == 1) {
+                        return C23hEvalBool(1);
+                    }
+                    return C23hEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.EqEq) {
+                    if (lhs.BoolVal == rhs.BoolVal) {
+                        return C23hEvalBool(1);
+                    }
+                    return C23hEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.NotEq) {
+                    if (lhs.BoolVal != rhs.BoolVal) {
+                        return C23hEvalBool(1);
+                    }
+                    return C23hEvalBool(0);
+                }
+                return C23hEvalNone();
+            }
+            if (lhs.Kind == 4 && rhs.Kind == 4 && lhs.IntVal >= 0 && rhs.IntVal >= 0) {
+                u32 lSlot = lhs.IntVal.ProvenTo<u32>();
+                u32 rSlot = rhs.IntVal.ProvenTo<u32>();
+                if (exprs.TryGetAt(lSlot, out var leStr)) {
+                    if (exprs.TryGetAt(rSlot, out var reStr)) {
+                        if (leStr.Tag == ExprsTag.StrLit && reStr.Tag == ExprsTag.StrLit) {
+                            bool eq = StrEq(text.Get(leStr.Raw), text.Get(reStr.Raw));
+                            if (e.OpKind == TokenKind.EqEq) {
+                                if (eq) {
+                                    return C23hEvalBool(1);
+                                }
+                                return C23hEvalBool(0);
+                            }
+                            if (e.OpKind == TokenKind.NotEq) {
+                                if (!eq) {
+                                    return C23hEvalBool(1);
+                                }
+                                return C23hEvalBool(0);
+                            }
+                        }
+                    }
+                }
+                return C23hEvalNone();
+            }
+            if ((lhs.Kind == 1 || lhs.Kind == 3) && (rhs.Kind == 1 || rhs.Kind == 3)) {
+                return C23hEvalIntBinop(e.OpKind, lhs.IntVal, rhs.IntVal);
+            }
+            return C23hEvalNone();
+        }
+        default: {
+            return C23hEvalNone();
+        }
+    }
+}
+
+pub C23hEvalRes C23hTryEvalIntExpr(
+    in Exprs exprs,
+    in C23hConsts consts,
+    in Text text,
+    u32 exprSlot,
+) {
+    return C23hEvalExprDepth(exprs, consts, text, exprSlot, 0);
+}
+
+void C23hAddConstEntry(C23hConsts consts, TextId cName, TextId cType, C23hEvalRes res) {
+    if (consts.LiveCount >= 1_024) {
+        return;
+    }
+    var cid = consts.Spawn();
+    if (consts.TryGet(cid, out var c)) {
+        c.Name = cName;
+        c.ValKind = res.Kind;
+        c.IntVal = res.IntVal;
+        c.BoolVal = res.BoolVal;
+        c.TypeName = cType;
+    }
+}
+
+pub void C23hEvalConsts(
+    in Decls decls,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    C23hConsts consts,
+) {
+    u32 passIdx = 0;
+    while (passIdx < 16) {
+        u32 changed = 0;
+        u32 dIdx = 0;
+        while (dIdx < decls.LiveCount) {
+            if (decls.TryGetAt(dIdx, out var d)) {
+                if (d.Tag == DeclsTag.ConstDecl) {
+                    if (C23hLookupConst(consts, text, text.Get(d.Name)) == u32.MaxValue) {
+                        var res = C23hEvalExprDepth(exprs, consts, text, d.BodyFirst, 0);
+                        if (res.Valid == 1) {
+                            C23hAddConstEntry(consts, d.Name, d.RetType, res);
+                            changed = 1;
+                        }
+                    }
+                }
+            }
+            dIdx = AddU32(dIdx, 1);
+        }
+
+        // Also evaluate local `const` VarDecls (StmtFlags bit 1) so comptime if sees local const bindings
+        u32 sIdx = 0;
+        while (sIdx < stmts.LiveCount) {
+            if (stmts.TryGetAt(sIdx, out var s)) {
+                if (s.Tag == StmtsTag.VarDecl && (s.StmtFlags & 1) != 0) {
+                    if (C23hLookupConst(consts, text, text.Get(s.VarName)) == u32.MaxValue) {
+                        var sRes = C23hEvalExprDepth(exprs, consts, text, s.InitExpr, 0);
+                        if (sRes.Valid == 1) {
+                            C23hAddConstEntry(consts, s.VarName, s.VarType, sRes);
+                            changed = 1;
+                        }
+                    }
+                }
+            }
+            sIdx = AddU32(sIdx, 1);
+        }
+        if (changed == 0) {
+            break;
+        }
+        passIdx = AddU32(passIdx, 1);
+    }
+}
+
+pub u32 C23hEvalComptimeCond(in Exprs exprs, in C23hConsts consts, in Text text, u32 condExpr) {
+    var res = C23hEvalExprDepth(exprs, consts, text, condExpr, 0);
+    if (res.Valid == 1 && res.Kind == 2 && res.BoolVal == 1) {
+        return 1;
+    }
+    return 0;
+}
+
+// ============================================================================
+// 3. Type Alias Resolver
+// ============================================================================
+u32 C23hUnwrapRefinedTypeSlot(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 cur = typeSlot;
+    u32 hop = 0;
+    while (cur != u32.MaxValue && hop < 16) {
+        if (typeNodes.TryGetAt(cur, out var tn)) {
+            if (tn.Kind == 6 && tn.InnerSlot != u32.MaxValue) {
+                cur = tn.InnerSlot;
+                hop = AddU32(hop, 1);
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    return cur;
+}
+
+u32 C23hFindAliasIdx(in C23hAliases aliases, in Text text, str tyName) {
+    u32 count = aliases.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (aliases.TryGetAt(i, out var a)) {
+            if (C23hStrEqOrTail(text.Get(a.Name), tyName)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub void C23hBuildAliases(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    C23hAliases aliases,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount && aliases.LiveCount < 512) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl) {
+                TextId baseSym = d.TargetType;
+                if (baseSym == 0) {
+                    baseSym = d.RetType;
+                }
+                u32 baseSlot = C23hUnwrapRefinedTypeSlot(typeNodes, d.RetTypeSlot);
+                if (baseSym == 0 && baseSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(baseSlot, out var btn)) {
+                        baseSym = btn.Name;
+                    }
+                }
+                var aid = aliases.Spawn();
+                if (aliases.TryGet(aid, out var a)) {
+                    a.Name = d.Name;
+                    a.BaseTypeName = baseSym;
+                    a.BaseTypeSlot = baseSlot;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Chase transitive alias chains (bounded < 16 hops)
+    u32 count = aliases.LiveCount;
+    u32 idx = 0;
+    while (idx < count) {
+        TextId curSym = 0;
+        u32 curSlot = u32.MaxValue;
+        if (aliases.TryGetAt(idx, out var startA)) {
+            curSym = startA.BaseTypeName;
+            curSlot = startA.BaseTypeSlot;
+        }
+        u32 hop = 0;
+        while (hop < 16 && curSym != 0) {
+            u32 nextIdx = C23hFindAliasIdx(aliases, text, text.Get(curSym));
+            if (nextIdx == u32.MaxValue || nextIdx == idx) {
+                break;
+            }
+            if (aliases.TryGetAt(nextIdx, out var nextA)) {
+                curSym = nextA.BaseTypeName;
+                curSlot = nextA.BaseTypeSlot;
+            } else {
+                break;
+            }
+            hop = AddU32(hop, 1);
+        }
+        if (aliases.TryGetAt(idx, out var updA)) {
+            updA.BaseTypeName = curSym;
+            updA.BaseTypeSlot = curSlot;
+        }
+        idx = AddU32(idx, 1);
+    }
+}
+
+pub str C23hResolveAliasName(in C23hAliases aliases, in Text text, str tyName) {
+    str cur = tyName;
+    u32 hop = 0;
+    while (hop < 16) {
+        u32 idx = C23hFindAliasIdx(aliases, text, cur);
+        if (idx == u32.MaxValue) {
+            break;
+        }
+        if (aliases.TryGetAt(idx, out var a)) {
+            str nextStr = text.Get(a.BaseTypeName);
+            if (StrLen(nextStr) == 0 || StrEq(nextStr, cur)) {
+                break;
+            }
+            cur = nextStr;
+        } else {
+            break;
+        }
+        hop = AddU32(hop, 1);
+    }
+    return cur;
+}
+
+bool C23hEndsWithByte(str s, u8 target) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return false;
+    }
+    return StrByteAt(s, SubU32(len, 1)) == target;
+}
+
+pub void C23hResolveAliasToArena(in C23hAliases aliases, in Text text, str tyName, Arena outBuf) {
+    u32 len = StrLen(tyName);
+    if (len == 0) {
+        return;
+    }
+    bool hasQ = C23hEndsWithByte(tyName, 63);
+    if (!hasQ) {
+        str resolved = C23hResolveAliasName(aliases, text, tyName);
+        C23hStripUnitSuffix(resolved, outBuf);
+        return;
+    }
+
+    // Check if the full `T?` itself is an alias first
+    u32 fullIdx = C23hFindAliasIdx(aliases, text, tyName);
+    if (fullIdx != u32.MaxValue) {
+        str resolvedFull = C23hResolveAliasName(aliases, text, tyName);
+        C23hStripUnitSuffix(resolvedFull, outBuf);
+        return;
+    }
+    using var innerBuf = Arena.Scratch(1.KB);
+    C23hPushSlice(innerBuf, tyName, 0, SubU32(len, 1));
+    str resolvedInner = C23hResolveAliasName(aliases, text, innerBuf.AsStr());
+    using var strippedBuf = Arena.Scratch(1.KB);
+    C23hStripUnitSuffix(resolvedInner, strippedBuf);
+    str finalInner = strippedBuf.AsStr();
+    C23hPushStr(outBuf, finalInner);
+    if (!C23hEndsWithByte(finalInner, 63)) {
+        C23hPushByte(outBuf, 63);
+    }
+}
+
+// ============================================================================
+// 4. Proof-Driven Trap Elision Helpers (R036)
+// ============================================================================
+pub bool C23hCanElideBinopTrap(in C23hProvenElide elide, u32 exprSlot, u32 trapBit) {
+    if (exprSlot == u32.MaxValue || trapBit == 0) {
+        return false;
+    }
+    u32 count = elide.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (elide.TryGetAt(i, out var e)) {
+            if (e.ExprSlot == exprSlot && (e.TrapMask & trapBit) == trapBit) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+pub bool C23hCanElideStmtTrap(in C23hProvenElide elide, u32 stmtSlot, u32 trapBit) {
+    if (stmtSlot == u32.MaxValue || trapBit == 0) {
+        return false;
+    }
+    u32 count = elide.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (elide.TryGetAt(i, out var e)) {
+            if (e.StmtSlot == stmtSlot && (e.TrapMask & trapBit) == trapBit) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+pub u32 C23hLookupProvenDiv(in C23hProvenElide elide, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 count = elide.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (elide.TryGetAt(i, out var e)) {
+            if (e.ExprSlot == exprSlot && e.DivPlanKind != 0) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub u32 C23hLookupSuperopt(in C23hProvenElide elide, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return 0;
+    }
+    u32 count = elide.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (elide.TryGetAt(i, out var e)) {
+            if (e.ExprSlot == exprSlot && e.SuperoptKind != 0) {
+                return e.SuperoptKind;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+pub void C23hEmitProvenUncheckedHelpers(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_PROVEN_UNCHECKED_HELPERS_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_PROVEN_UNCHECKED_HELPERS_DEFINED");
+    C23hEmitLn(
+        outBuf,
+        "/* SMT-proven unchecked arithmetic, division strength-reduction & superopt helpers (R036) */",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_add_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) + (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_sub_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) - (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_mul_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) * (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_div_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return (a & mask) / (b & mask);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_rem_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return (a & mask) % (b & mask);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_shl_u(uint64_t a, uint64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) << (uint32_t)(count & 63u)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_shr_u(uint64_t a, uint64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return (a & mask) >> (uint32_t)(count & 63u);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_add_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a + (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_sub_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a - (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_mul_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a * (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_div_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t aa = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    int64_t bb = dk_sign_extend_i((uint64_t)b, w);");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((uint64_t)(aa / bb), w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_rem_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t aa = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    int64_t bb = dk_sign_extend_i((uint64_t)b, w);");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((uint64_t)(aa % bb), w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_shl_i(int64_t a, int64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(w);");
+    C23hEmitLn(outBuf, "    uint32_t n = (uint32_t)((uint64_t)count & 63u);");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((((uint64_t)a & mask) << n) & mask, w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_shr_i(int64_t a, int64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t aa = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    uint32_t n = (uint32_t)((uint64_t)count & 63u);");
+    C23hEmitLn(outBuf, "    if (aa >= 0) { return (int64_t)((uint64_t)aa >> n); }");
+    C23hEmitLn(outBuf, "    uint64_t out = ((uint64_t)aa) >> n;");
+    C23hEmitLn(outBuf, "    if (n > 0u) { out |= (UINT64_MAX << (64u - n)); }");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i(out, w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_neg_i(int64_t val, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i((0ULL - (uint64_t)val) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bit_index_unchecked_u(uint64_t val, uint64_t bit) {",
+    );
+
+    C23hEmitLn(outBuf, "    return ((val >> (uint32_t)(bit & 63u)) & 1ULL) != 0ULL;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_bit_slice_unchecked_u(uint64_t val, uint64_t hi, uint64_t lo) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t width = (hi - lo) + 1ULL;");
+    C23hEmitLn(
+        outBuf,
+        "    uint64_t mask = (width >= 64ULL) ? UINT64_MAX : ((1ULL << (uint32_t)width) - 1ULL);",
+    );
+
+    C23hEmitLn(outBuf, "    return (val >> (uint32_t)(lo & 63u)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_div_pow2_branchless_i(int64_t a, uint32_t k, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t v = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    if (k == 0u) { return v; }");
+    C23hEmitLn(outBuf, "    if (k >= 64u) { return 0; }");
+    C23hEmitLn(outBuf, "    uint64_t sign_mask = 0ULL - (((uint64_t)v) >> 63u);");
+    C23hEmitLn(outBuf, "    uint64_t bias = sign_mask & ((1ULL << k) - 1ULL);");
+    C23hEmitLn(outBuf, "    uint64_t biased = (uint64_t)v + bias;");
+    C23hEmitLn(outBuf, "    uint64_t shifted = biased >> k;");
+    C23hEmitLn(
+        outBuf,
+        "    if ((biased >> 63u) != 0ULL) { shifted |= (UINT64_MAX << (64u - k)); }",
+    );
+
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i(shifted, w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_rem_pow2_branchless_i(int64_t a, uint32_t k, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t v = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    if (k == 0u) { return 0; }");
+    C23hEmitLn(outBuf, "    if (k >= 64u) { return v; }");
+    C23hEmitLn(outBuf, "    int64_t q = dk_div_pow2_branchless_i(v, k, w);");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((uint64_t)v - ((uint64_t)q << k), w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_div_gm_u32(uint32_t n, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t t = (uint32_t)(((uint64_t)n * magic) >> 32u);");
+    C23hEmitLn(outBuf, "    return t >> (post_shift & 31u);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_div_magic_u32(uint32_t n, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(outBuf, "    return dk_div_gm_u32(n, magic, post_shift);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_div_magic_add_u32(uint32_t n, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    uint32_t t = (uint32_t)(((uint64_t)n * (magic & 0xFFFFFFFFULL)) >> 32u);",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t sh = (post_shift > 0u) ? ((post_shift - 1u) & 31u) : 0u;");
+    C23hEmitLn(outBuf, "    return (t + ((n - t) >> 1u)) >> sh;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_rem_magic_u32(uint32_t n, uint32_t divisor, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t q = dk_div_gm_u32(n, magic, post_shift);");
+    C23hEmitLn(outBuf, "    return n - (q * divisor);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_rem_magic_add_u32(uint32_t n, uint32_t divisor, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t q = dk_div_magic_add_u32(n, magic, post_shift);");
+    C23hEmitLn(outBuf, "    return n - (q * divisor);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_superopt_bitor_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) | (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_superopt_bitor_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a | (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_superopt_wrap_add_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) + (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_superopt_wrap_add_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a + (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_superopt_floor_avg_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t aa = a & mask;");
+    C23hEmitLn(outBuf, "    uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    return ((aa & bb) + ((aa ^ bb) >> 1u)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_superopt_floor_avg_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t aa = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    int64_t bb = dk_sign_extend_i((uint64_t)b, w);");
+    C23hEmitLn(outBuf, "    uint64_t x = (uint64_t)aa ^ (uint64_t)bb;");
+    C23hEmitLn(
+        outBuf,
+        "    uint64_t half = (x >> 1u) | ((x >> 63u) != 0ULL ? (1ULL << 63u) : 0ULL);",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t both = (uint64_t)aa & (uint64_t)bb;");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((both + half) & dk_width_mask_u(w), w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif /* DK_PROVEN_UNCHECKED_HELPERS_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+// ============================================================================
+// 5. Complete Checked / Wrap / Sat Arithmetic & Scalar Conversion Helpers
+// ============================================================================
+void C23hEmitArithWidthAndSign(Arena outBuf) {
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline uint64_t dk_width_mask_u(uint32_t bits) {");
+
+    C23hEmitLn(
+        outBuf,
+        "    return (bits == 0u || bits >= 64u) ? UINT64_MAX : ((1ULL << bits) - 1ULL);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline int64_t dk_width_min_i(uint32_t bits) {");
+
+    C23hEmitLn(outBuf, "    if (bits == 0u || bits >= 64u) { return INT64_MIN; }");
+    C23hEmitLn(outBuf, "    return -(int64_t)(1ULL << (bits - 1u));");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline int64_t dk_width_max_i(uint32_t bits) {");
+
+    C23hEmitLn(outBuf, "    if (bits == 0u || bits >= 64u) { return INT64_MAX; }");
+    C23hEmitLn(outBuf, "    return (int64_t)((1ULL << (bits - 1u)) - 1ULL);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_sign_extend_i(uint64_t bits_val, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(w);");
+    C23hEmitLn(outBuf, "    uint64_t v = bits_val & mask;");
+    C23hEmitLn(outBuf, "    if (w < 64u) {");
+    C23hEmitLn(outBuf, "        uint64_t sign = 1ULL << (w - 1u);");
+    C23hEmitLn(outBuf, "        if ((v & sign) != 0ULL) { v |= ~mask; }");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    if (v <= (uint64_t)INT64_MAX) { return (int64_t)v; }");
+    C23hEmitLn(outBuf, "    uint64_t mag = (~v) + 1ULL;");
+    C23hEmitLn(outBuf, "    if (mag == (1ULL << 63u)) { return INT64_MIN; }");
+    C23hEmitLn(outBuf, "    return -(int64_t)mag;");
+    C23hEmitLn(outBuf, "}");
+}
+
+void C23hEmitArithShiftAndBit(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_shl_u64(uint64_t lhs, uint64_t rhs) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(rhs < 64u, \"shift count out of range\");");
+    C23hEmitLn(outBuf, "    return lhs << (uint32_t)rhs;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_shr_u64(uint64_t lhs, uint64_t rhs) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(rhs < 64u, \"shift count out of range\");");
+    C23hEmitLn(outBuf, "    return lhs >> (uint32_t)rhs;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_shl_trap_u(uint64_t a, uint64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(count < (uint64_t)bits, \"shift count out of range\");");
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert((a & mask) <= (mask >> (uint32_t)count), \"unsigned shift overflow\");",
+    );
+
+    C23hEmitLn(outBuf, "    return ((a & mask) << (uint32_t)count) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_shr_trap_u(uint64_t a, uint64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(count < (uint64_t)bits, \"shift count out of range\");");
+    C23hEmitLn(outBuf, "    return (a & dk_width_mask_u(bits)) >> (uint32_t)count;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_shl_trap_i(int64_t a, int64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(count >= 0 && (uint64_t)count < (uint64_t)bits, \"invalid signed shift\");",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    int64_t hi = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    if (a >= 0) {");
+    C23hEmitLn(
+        outBuf,
+        "        dk_assert(a <= (hi >> (uint32_t)count), \"signed shift overflow\");",
+    );
+
+    C23hEmitLn(outBuf, "    } else {");
+    C23hEmitLn(outBuf, "        int64_t lo_limit = dk_width_min_i(bits);");
+    C23hEmitLn(
+        outBuf,
+        "        if (count > 0) { lo_limit = -(int64_t)(1ULL << (bits - 1u - (uint32_t)count)); }",
+    );
+
+    C23hEmitLn(outBuf, "        dk_assert(a >= lo_limit, \"signed shift overflow\");");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    uint64_t av = (uint64_t)a & mask;");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((av << (uint32_t)count) & mask, bits);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_shr_trap_i(int64_t a, int64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(count >= 0 && (uint64_t)count < (uint64_t)bits, \"shift count out of range\");",
+    );
+
+    C23hEmitLn(outBuf, "    if (a >= 0) { return a >> (uint32_t)count; }");
+    C23hEmitLn(outBuf, "    uint32_t n = (uint32_t)count;");
+    C23hEmitLn(outBuf, "    uint64_t out = ((uint64_t)a) >> n;");
+    C23hEmitLn(outBuf, "    if (n > 0u && n < 64u) { out |= (UINT64_MAX << (64u - n)); }");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i(out, bits);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bit_index_u(uint64_t val, uint64_t bit, uint32_t bits) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(bits <= 64u && bit < (uint64_t)bits, \"bit index out of range\");",
+    );
+
+    C23hEmitLn(outBuf, "    return ((val >> (uint32_t)bit) & 1ULL) != 0ULL;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_bit_slice_u(uint64_t val, uint64_t hi, uint64_t lo, uint32_t bits) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(bits <= 64u && hi < (uint64_t)bits && lo <= hi, \"bit slice out of range\");",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t width = (hi - lo) + 1ULL;");
+    C23hEmitLn(
+        outBuf,
+        "    uint64_t mask = (width >= 64ULL) ? UINT64_MAX : ((1ULL << (uint32_t)width) - 1ULL);",
+    );
+
+    C23hEmitLn(outBuf, "    return (val >> (uint32_t)lo) & mask;");
+    C23hEmitLn(outBuf, "}");
+}
+
+void C23hEmitArithWrapAndSat(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_wrap_add_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    return (a + b) & dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_wrap_sub_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    return (a - b) & dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_wrap_mul_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    return (a * b) & dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_wrap_add_u64(uint64_t a, uint64_t b) { return a + b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_wrap_sub_u64(uint64_t a, uint64_t b) { return a - b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_wrap_mul_u64(uint64_t a, uint64_t b) { return a * b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_wrap_add_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(dk_wrap_add_u((uint64_t)a, (uint64_t)b, bits), bits);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_wrap_sub_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(dk_wrap_sub_u((uint64_t)a, (uint64_t)b, bits), bits);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_wrap_mul_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(dk_wrap_mul_u((uint64_t)a, (uint64_t)b, bits), bits);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_sat_add_u8(uint8_t a, uint8_t b) { uint16_t r = (uint16_t)a + (uint16_t)b; return r > 255u ? (uint8_t)255u : (uint8_t)r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_sat_sub_u8(uint8_t a, uint8_t b) { return a < b ? (uint8_t)0u : (uint8_t)(a - b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_sat_mul_u8(uint8_t a, uint8_t b) { uint16_t r = (uint16_t)a * (uint16_t)b; return r > 255u ? (uint8_t)255u : (uint8_t)r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_sat_add_u16(uint16_t a, uint16_t b) { uint32_t r = (uint32_t)a + (uint32_t)b; return r > 65535u ? (uint16_t)65535u : (uint16_t)r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_sat_sub_u16(uint16_t a, uint16_t b) { return a < b ? (uint16_t)0u : (uint16_t)(a - b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_sat_mul_u16(uint16_t a, uint16_t b) { uint32_t r = (uint32_t)a * (uint32_t)b; return r > 65535u ? (uint16_t)65535u : (uint16_t)r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_sat_add_u32(uint32_t a, uint32_t b) { uint64_t r = (uint64_t)a + (uint64_t)b; return r > 4294967295ULL ? 4294967295u : (uint32_t)r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_sat_sub_u32(uint32_t a, uint32_t b) { return a < b ? 0u : (a - b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_sat_mul_u32(uint32_t a, uint32_t b) { uint64_t r = (uint64_t)a * (uint64_t)b; return r > 4294967295ULL ? 4294967295u : (uint32_t)r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_sat_add_u64(uint64_t a, uint64_t b) { uint64_t r = a + b; return r < a ? UINT64_MAX : r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_sat_sub_u64(uint64_t a, uint64_t b) { return a < b ? 0ULL : (a - b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_sat_mul_u64(uint64_t a, uint64_t b) { if (a != 0ULL && b > UINT64_MAX / a) { return UINT64_MAX; } return a * b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_sat_add_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    switch (bits) {");
+    C23hEmitLn(outBuf, "        case 8u: return (uint64_t)dk_sat_add_u8((uint8_t)a, (uint8_t)b);");
+    C23hEmitLn(
+        outBuf,
+        "        case 16u: return (uint64_t)dk_sat_add_u16((uint16_t)a, (uint16_t)b);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        case 32u: return (uint64_t)dk_sat_add_u32((uint32_t)a, (uint32_t)b);",
+    );
+
+    C23hEmitLn(outBuf, "        default: return dk_sat_add_u64(a, b);");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_sat_sub_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    switch (bits) {");
+    C23hEmitLn(outBuf, "        case 8u: return (uint64_t)dk_sat_sub_u8((uint8_t)a, (uint8_t)b);");
+    C23hEmitLn(
+        outBuf,
+        "        case 16u: return (uint64_t)dk_sat_sub_u16((uint16_t)a, (uint16_t)b);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        case 32u: return (uint64_t)dk_sat_sub_u32((uint32_t)a, (uint32_t)b);",
+    );
+
+    C23hEmitLn(outBuf, "        default: return dk_sat_sub_u64(a, b);");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_sat_mul_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    switch (bits) {");
+    C23hEmitLn(outBuf, "        case 8u: return (uint64_t)dk_sat_mul_u8((uint8_t)a, (uint8_t)b);");
+    C23hEmitLn(
+        outBuf,
+        "        case 16u: return (uint64_t)dk_sat_mul_u16((uint16_t)a, (uint16_t)b);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        case 32u: return (uint64_t)dk_sat_mul_u32((uint32_t)a, (uint32_t)b);",
+    );
+
+    C23hEmitLn(outBuf, "        default: return dk_sat_mul_u64(a, b);");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_sat_add_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    if (b > 0 && a > maxv - b) { return maxv; }");
+    C23hEmitLn(outBuf, "    if (b < 0 && a < minv - b) { return minv; }");
+    C23hEmitLn(outBuf, "    return a + b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_sat_sub_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    if (b < 0 && a > maxv + b) { return maxv; }");
+    C23hEmitLn(outBuf, "    if (b > 0 && a < minv + b) { return minv; }");
+    C23hEmitLn(outBuf, "    return a - b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_sat_mul_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    if (a == 0 || b == 0) { return 0; }");
+    C23hEmitLn(outBuf, "    if (a == -1) { return (b == minv) ? maxv : -b; }");
+    C23hEmitLn(outBuf, "    if (b == -1) { return (a == minv) ? maxv : -a; }");
+    C23hEmitLn(outBuf, "    if (a > 0) {");
+    C23hEmitLn(outBuf, "        if (b > 0) { if (a > maxv / b) { return maxv; } }");
+    C23hEmitLn(outBuf, "        else if (b < minv / a) { return minv; }");
+    C23hEmitLn(outBuf, "    } else if (b > 0) {");
+    C23hEmitLn(outBuf, "        if (a < minv / b) { return minv; }");
+    C23hEmitLn(outBuf, "    } else if (a < maxv / b) { return maxv; }");
+    C23hEmitLn(outBuf, "    return a * b;");
+    C23hEmitLn(outBuf, "}");
+}
+
+void C23hEmitArithTraps(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_add_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t aa = a & mask; uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(aa <= mask - bb, \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return aa + bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_sub_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t aa = a & mask; uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(aa >= bb, \"integer underflow\");");
+    C23hEmitLn(outBuf, "    return aa - bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_mul_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t aa = a & mask; uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(bb == 0ULL || aa <= mask / bb, \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return aa * bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_div_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(bb != 0ULL, \"division by zero\");");
+    C23hEmitLn(outBuf, "    return (a & mask) / bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_rem_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(bb != 0ULL, \"division by zero\");");
+    C23hEmitLn(outBuf, "    return (a & mask) % bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_add_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    dk_assert(!(b > 0 && a > maxv - b), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(b < 0 && a < minv - b), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return a + b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_sub_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    dk_assert(!(b < 0 && a > maxv + b), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(b > 0 && a < minv + b), \"integer underflow\");");
+    C23hEmitLn(outBuf, "    return a - b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_mul_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    if (a == 0 || b == 0) { return 0; }");
+    C23hEmitLn(outBuf, "    dk_assert(!(a == -1 && b == minv), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(b == -1 && a == minv), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    if (a > 0) {");
+    C23hEmitLn(outBuf, "        if (b > 0) { dk_assert(a <= maxv / b, \"integer overflow\"); }");
+    C23hEmitLn(outBuf, "        else { dk_assert(b >= minv / a, \"integer overflow\"); }");
+    C23hEmitLn(outBuf, "    } else if (b > 0) { dk_assert(a >= minv / b, \"integer overflow\"); }");
+    C23hEmitLn(outBuf, "    else { dk_assert(a >= maxv / b, \"integer overflow\"); }");
+    C23hEmitLn(outBuf, "    return a * b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_div_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    dk_assert(b != 0, \"division by zero\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(a == minv && b == -1), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return a / b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_rem_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    dk_assert(b != 0, \"division by zero\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(a == minv && b == -1), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return a % b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_neg_trap_i(int64_t val, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t min_v = dk_width_min_i(bits);");
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(val != min_v && val != INT64_MIN, \"signed negation overflow\");",
+    );
+
+    C23hEmitLn(outBuf, "    return -val;");
+    C23hEmitLn(outBuf, "}");
+}
+
+void C23hEmitScalarConvHelpers(Arena outBuf) {
+    // Out-param TryTo helpers (zero collision with per-module DkOpt_* typedefs)
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_u8(int64_t x, uint8_t *out) { if (x < 0 || x > 255) { return false; } *out = (uint8_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_u16(int64_t x, uint16_t *out) { if (x < 0 || x > 65535) { return false; } *out = (uint16_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_u32(int64_t x, uint32_t *out) { if (x < 0 || (uint64_t)x > UINT32_MAX) { return false; } *out = (uint32_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_u64(int64_t x, uint64_t *out) { if (x < 0) { return false; } *out = (uint64_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_i8(int64_t x, int8_t *out) { if (x < INT8_MIN || x > INT8_MAX) { return false; } *out = (int8_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_i16(int64_t x, int16_t *out) { if (x < INT16_MIN || x > INT16_MAX) { return false; } *out = (int16_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_i32(int64_t x, int32_t *out) { if (x < INT32_MIN || x > INT32_MAX) { return false; } *out = (int32_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_i64(uint64_t x, int64_t *out) { if (x > (uint64_t)INT64_MAX) { return false; } *out = (int64_t)x; return true; }",
+    );
+
+    // ClampTo helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_clamp_to_u8(int64_t x) { if (x < 0) { return 0u; } if (x > 255) { return 255u; } return (uint8_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_clamp_to_u16(int64_t x) { if (x < 0) { return 0u; } if (x > 65535) { return 65535u; } return (uint16_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_clamp_to_u32(int64_t x) { if (x < 0) { return 0u; } if ((uint64_t)x > UINT32_MAX) { return UINT32_MAX; } return (uint32_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_clamp_to_u64(int64_t x) { return x < 0 ? 0ULL : (uint64_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int8_t dk_clamp_to_i8(int64_t x) { if (x < INT8_MIN) { return INT8_MIN; } if (x > INT8_MAX) { return INT8_MAX; } return (int8_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int16_t dk_clamp_to_i16(int64_t x) { if (x < INT16_MIN) { return INT16_MIN; } if (x > INT16_MAX) { return INT16_MAX; } return (int16_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_clamp_to_i32(int64_t x) { if (x < INT32_MIN) { return INT32_MIN; } if (x > INT32_MAX) { return INT32_MAX; } return (int32_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_clamp_to_i64(uint64_t x) { return x > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)x; }",
+    );
+
+    // WrapTo helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_wrap_to_u8(uint64_t x) { return (uint8_t)(x & 0xFFULL); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_wrap_to_u16(uint64_t x) { return (uint16_t)(x & 0xFFFFULL); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_wrap_to_u32(uint64_t x) { return (uint32_t)(x & 0xFFFFFFFFULL); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_wrap_to_u64(uint64_t x) { return x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int8_t dk_wrap_to_i8(uint64_t x) { return (int8_t)dk_sign_extend_i(x, 8u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int16_t dk_wrap_to_i16(uint64_t x) { return (int16_t)dk_sign_extend_i(x, 16u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_wrap_to_i32(uint64_t x) { return (int32_t)dk_sign_extend_i(x, 32u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_wrap_to_i64(uint64_t x) { return dk_sign_extend_i(x, 64u); }",
+    );
+
+    // ProvenTo helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_proven_to_u8(int64_t x) { dk_assert(x >= 0 && x <= 255, \"ProvenTo<u8> range\"); return (uint8_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_proven_to_u16(int64_t x) { dk_assert(x >= 0 && x <= 65535, \"ProvenTo<u16> range\"); return (uint16_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_proven_to_u32(int64_t x) { dk_assert(x >= 0 && (uint64_t)x <= UINT32_MAX, \"ProvenTo<u32> range\"); return (uint32_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_proven_to_u64(int64_t x) { dk_assert(x >= 0, \"ProvenTo<u64> range\"); return (uint64_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int8_t dk_proven_to_i8(int64_t x) { dk_assert(x >= INT8_MIN && x <= INT8_MAX, \"ProvenTo<i8> range\"); return (int8_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int16_t dk_proven_to_i16(int64_t x) { dk_assert(x >= INT16_MIN && x <= INT16_MAX, \"ProvenTo<i16> range\"); return (int16_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_proven_to_i32(int64_t x) { dk_assert(x >= INT32_MIN && x <= INT32_MAX, \"ProvenTo<i32> range\"); return (int32_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_proven_to_i64(uint64_t x) { dk_assert(x <= (uint64_t)INT64_MAX, \"ProvenTo<i64> range\"); return (int64_t)x; }",
+    );
+}
+
+pub void C23hEmitArithHelpers(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_ARITH_HELPERS_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_ARITH_HELPERS_DEFINED");
+    C23hEmitArithWidthAndSign(outBuf);
+    C23hEmitArithShiftAndBit(outBuf);
+    C23hEmitArithWrapAndSat(outBuf);
+    C23hEmitArithTraps(outBuf);
+    C23hEmitScalarConvHelpers(outBuf);
+    C23hEmitLn(outBuf, "#endif /* DK_ARITH_HELPERS_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+// ============================================================================
+// 6. Runtime Preamble & Conditional Header Includes
+// ============================================================================
+C23hHeaderFlags C23hScanHeaderFlagsBase(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Text text,
+) {
+    u32 needPar = 0;
+    u32 needInterned = 0;
+    u32 needCompress = 0;
+    u32 needSilicon = 0;
+
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.PipelineDecl) {
+                needPar = 1;
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    u32 mIdx = 0;
+    while (mIdx < members.LiveCount) {
+        if (members.TryGetAt(mIdx, out var m)) {
+            if (StrEq(text.Get(m.TypeName), "Channel")) {
+                needPar = 1;
+            }
+        }
+        mIdx = AddU32(mIdx, 1);
+    }
+
+    u32 tIdx = 0;
+    while (tIdx < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(tIdx, out var tn)) {
+            if (tn.Kind == 14 || StrEq(text.Get(tn.Name), "Channel")) {
+                needPar = 1;
+            }
+        }
+        tIdx = AddU32(tIdx, 1);
+    }
+
+    u32 aIdx = 0;
+    while (aIdx < attrs.LiveCount) {
+        if (attrs.TryGetAt(aIdx, out var a)) {
+            str an = text.Get(a.Name);
+            if (StrEq(an, "Interned") || StrEq(an, "AppendDelta")) {
+                needInterned = 1;
+            } else if (
+                StrEq(an, "Compressed")
+                || StrEq(an, "FuseBits")
+                || StrEq(an, "PackedBits")
+                || StrEq(an, "AoSoA")
+            ) {
+                needCompress = 1;
+            } else if (
+                StrEq(an, "Mpk")
+                || StrEq(an, "Mte")
+                || StrEq(an, "SharedCap")
+                || StrEq(an, "Scratch")
+            ) {
+                needSilicon = 1;
+            }
+        }
+        aIdx = AddU32(aIdx, 1);
+    }
+
+    return C23hHeaderFlags {
+        NeedPar = needPar,
+        NeedInterned = needInterned,
+        NeedCompress = needCompress,
+        NeedSilicon = needSilicon,
+    };
+}
+
+u32 C23hScanParInStmtsAndExprs(in Stmts stmts, in Exprs exprs, in Text text) {
+    u32 sIdx = 0;
+    while (sIdx < stmts.LiveCount) {
+        if (stmts.TryGetAt(sIdx, out var s)) {
+            if (s.Tag == StmtsTag.ParallelStmt) {
+                return 1;
+            }
+            if (s.Tag == StmtsTag.ForeachStmt) {
+                if (s.IsParallel == 1 || s.ReduceFirst != u32.MaxValue || (s.StmtFlags & 8) != 0) {
+                    return 1;
+                }
+            }
+            if (s.Tag == StmtsTag.VarDecl && StrEq(text.Get(s.VarType), "Channel")) {
+                return 1;
+            }
+        }
+        sIdx = AddU32(sIdx, 1);
+    }
+    u32 eIdx = 0;
+    while (eIdx < exprs.LiveCount) {
+        if (exprs.TryGetAt(eIdx, out var e)) {
+            if (e.Tag == ExprsTag.Ident && StrEq(text.Get(e.Sym), "Channel")) {
+                return 1;
+            }
+        }
+        eIdx = AddU32(eIdx, 1);
+    }
+    return 0;
+}
+
+void C23hEmitIncludesCore(C23hHeaderFlags fl, in C23hOpts opts, Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef _CRT_SECURE_NO_WARNINGS");
+    C23hEmitLn(outBuf, "#define _CRT_SECURE_NO_WARNINGS");
+    C23hEmitLn(outBuf, "#endif");
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o)) {
+            if (o.SingleThreadDet == 1) {
+                C23hEmitLn(outBuf, "#ifndef DK_SINGLE_THREAD_DETERMINISTIC");
+                C23hEmitLn(outBuf, "#define DK_SINGLE_THREAD_DETERMINISTIC 1");
+                C23hEmitLn(outBuf, "#endif");
+            }
+        }
+    }
+    C23hEmitLn(outBuf, "#include \"dekker_region.h\"");
+    if (fl.NeedPar == 1) {
+        C23hEmitLn(outBuf, "#include \"dekker_region_par.h\"");
+    }
+    if (fl.NeedInterned == 1) {
+        C23hEmitLn(outBuf, "#include \"dekker_interned.h\"");
+    }
+    if (fl.NeedCompress == 1) {
+        C23hEmitLn(outBuf, "#include \"dekker_compress.h\"");
+    }
+    if (fl.NeedSilicon == 1) {
+        C23hEmitLn(outBuf, "#include \"dekker_silicon.h\"");
+    }
+    C23hEmitLn(outBuf, "#include <float.h>");
+    C23hEmitLn(outBuf, "#include <inttypes.h>");
+    C23hEmitLn(outBuf, "#include <math.h>");
+    C23hEmitLn(outBuf, "#include <stdbool.h>");
+    C23hEmitLn(outBuf, "#include <stddef.h>");
+    C23hEmitLn(outBuf, "#include <stdint.h>");
+    C23hEmitLn(outBuf, "#include <stdio.h>");
+    C23hEmitLn(outBuf, "#include <stdlib.h>");
+    C23hEmitLn(outBuf, "#include <string.h>");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23hEmitPreambleRegionCore(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_MAYBE_UNUSED");
+    C23hEmitLn(outBuf, "#if defined(__GNUC__) || defined(__clang__)");
+    C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED __attribute__((unused))");
+    C23hEmitLn(outBuf, "#else");
+    C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(outBuf, "#ifndef DK_SIMD_LOOP_PRAGMA");
+    C23hEmitLn(outBuf, "#if defined(__clang__)");
+    C23hEmitLn(outBuf, "#define DK_SIMD_LOOP_PRAGMA _Pragma(\"clang loop vectorize(enable)\")");
+    C23hEmitLn(outBuf, "#elif defined(__GNUC__)");
+    C23hEmitLn(outBuf, "#define DK_SIMD_LOOP_PRAGMA _Pragma(\"GCC ivdep\")");
+    C23hEmitLn(outBuf, "#elif defined(_MSC_VER)");
+    C23hEmitLn(outBuf, "#define DK_SIMD_LOOP_PRAGMA __pragma(loop(ivdep))");
+    C23hEmitLn(outBuf, "#else");
+    C23hEmitLn(outBuf, "#define DK_SIMD_LOOP_PRAGMA");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(outBuf, "#ifdef DEKKER_REGION_PAR_H");
+    C23hEmitLn(outBuf, "#ifndef DK_CHANNEL_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_CHANNEL_DEFINED");
+    C23hEmitLn(outBuf, "typedef DkIdChannel DkChannel;");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_assert(bool cond, const char *expr) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (!cond) {");
+    C23hEmitLn(outBuf, "#ifdef DK_PAR_HAVE_TRAP_CAPTURE");
+    C23hEmitLn(
+        outBuf,
+        "        if (dk_par_in_checked_dispatch()) { dk_par_raise_trap(1u, expr); }",
+    );
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "        fprintf(stderr, \"DEKKER ASSERT FAILED: %s\\n\", expr);");
+    C23hEmitLn(outBuf, "        exit(1);");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_spawn_or_trap(DkId id) {");
+    C23hEmitLn(outBuf, "    dk_assert(id != DK_ID_NONE, \"region capacity exhausted\");");
+    C23hEmitLn(outBuf, "    return id;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_compact_or_trap(DkRegion *p, const DkFkColRef *fk_cols, uint32_t fk_count) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(dk_region_compact_auto(p, fk_cols, fk_count), \"region compaction failed\");",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_region_release_owned(DkRegion *p, DkId *id_slot) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkId v = *id_slot;");
+    C23hEmitLn(outBuf, "    *id_slot = DK_ID_NONE;");
+    C23hEmitLn(outBuf, "    (void)dk_region_destroy(p, v);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_region_try_get_slot(const DkRegion *p, uint32_t slot, uint32_t *out_slot) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (p->is_monotonic || p->is_frame) {");
+    C23hEmitLn(outBuf, "        if (slot >= p->live_count) { return false; }");
+    C23hEmitLn(outBuf, "        *out_slot = slot; return true;");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    if (slot >= p->capacity) { return false; }");
+    C23hEmitLn(
+        outBuf,
+        "    if (!((p->liveness[slot >> 6] >> (slot & 63u)) & 1ULL)) { return false; }",
+    );
+
+    C23hEmitLn(outBuf, "    *out_slot = slot; return true;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_region_try_spawn_default(DkRegion *p) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkId id = dk_region_try_spawn(p);");
+    C23hEmitLn(outBuf, "    if (id == DK_ID_NONE) { return DK_ID_NONE; }");
+    C23hEmitLn(
+        outBuf,
+        "    uint32_t slot = (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);",
+    );
+
+    C23hEmitLn(outBuf, "#ifdef DEKKER_INTERNED_H");
+    C23hEmitLn(outBuf, "    if (p->is_append_delta && dk_region_delta_is_frozen(p)) {");
+    C23hEmitLn(outBuf, "        for (uint32_t c = 0u; c < p->col_count; c++) {");
+    C23hEmitLn(
+        outBuf,
+        "            dk_assert(dk_region_delta_zero_slot(p, c, slot), \"append-delta spawn default failed\");",
+    );
+
+    C23hEmitLn(outBuf, "        }");
+    C23hEmitLn(outBuf, "        return id;");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "    for (uint32_t c = 0u; c < p->col_count; c++) {");
+    C23hEmitLn(outBuf, "        DkColMapping *col = &p->cols[c];");
+    C23hEmitLn(outBuf, "        uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;");
+    C23hEmitLn(outBuf, "        for (uint32_t b = 0u; b < n_banks; b++) {");
+    C23hEmitLn(
+        outBuf,
+        "            memset(col->banks[b] + (size_t)slot * col->elem_size, 0, col->elem_size);",
+    );
+
+    C23hEmitLn(outBuf, "        }");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    return id;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_region_spawn_default(DkRegion *p) {");
+
+    C23hEmitLn(outBuf, "    return dk_spawn_or_trap(dk_region_try_spawn_default(p));");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_chunk_get_opt(const DkChunkPool *pool, DkChunkRange range, uint32_t idx) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t out = DK_ID_NONE;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_chunk_get(pool, &range, idx, &out) ? (DkId)out : DK_ID_NONE;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_slice_builder_get_opt(const DkSliceBuilder *sb, uint32_t idx) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkId out = DK_ID_NONE;");
+    C23hEmitLn(outBuf, "    return dk_slice_builder_get(sb, idx, &out) ? out : DK_ID_NONE;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23hEmitPreambleTextAndArena(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_SLICE_RANGE_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_SLICE_RANGE_DEFINED");
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkSliceRange { uint32_t Offset; uint32_t Len; } DkSliceRange;",
+    );
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkSliceRange dk_slice_range_new(uint32_t off, uint32_t len) {",
+    );
+
+    C23hEmitLn(outBuf, "    return (DkSliceRange){ .Offset = off, .Len = len };");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#ifndef DK_TEXT_POOL_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_TEXT_POOL_DEFINED");
+    C23hEmitLn(outBuf, "typedef uint32_t DkTextId;");
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkTextPool { uint8_t *vm_base; size_t vm_total_bytes; uint32_t entry_cap; uint32_t table_cap; uint32_t byte_cap; uint32_t count; uint32_t byte_used; uint32_t *offsets; uint32_t *lens; uint64_t *hashes; uint32_t *table; char *bytes; } DkTextPool;",
+    );
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#ifndef DK_SCRATCH_ARENA_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_SCRATCH_ARENA_DEFINED");
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkScratchArena { uint8_t *vm_base; size_t vm_total_bytes; uint8_t *data; uint32_t capacity; uint32_t used; } DkScratchArena;",
+    );
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_text_hash(const char *s, uint32_t len) { uint64_t h = 0xcbf29ce484222325ULL; for (uint32_t i = 0u; i < len; i++) { h ^= (uint8_t)s[i]; h *= 0x100000001b3ULL; } return h; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_text_init(DkTextPool *t, uint32_t byte_capacity) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    memset(t, 0, sizeof(*t)); const uint32_t ec = 65536u; const uint32_t tc = 131072u; const size_t gran = dk_os_page_granularity();",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t bc = dk_align_up((size_t)(byte_capacity < 4096u ? 4096u : byte_capacity), gran);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t o1 = dk_align_up((size_t)ec * sizeof(uint32_t), DK_COL_ALIGN);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t o2 = dk_align_up(o1 + (size_t)ec * sizeof(uint32_t), DK_COL_ALIGN);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t o3 = dk_align_up(o2 + (size_t)ec * sizeof(uint64_t), DK_COL_ALIGN);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t msz = dk_align_up(o3 + (size_t)tc * sizeof(uint32_t), gran);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t tot = gran + msz + gran + bc + gran; uint8_t *base = (uint8_t *)dk_vm_reserve(tot); if (!base) { return false; }",
+    );
+
+    C23hEmitLn(outBuf, "    uint8_t *meta = base + gran; uint8_t *bytes = meta + msz + gran;");
+    C23hEmitLn(
+        outBuf,
+        "    if (!dk_vm_commit(meta, msz) || !dk_vm_commit(bytes, bc)) { dk_vm_release(base, tot); return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    t->vm_base = base; t->vm_total_bytes = tot; t->entry_cap = ec; t->table_cap = tc; t->byte_cap = (uint32_t)bc;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    t->offsets = (uint32_t *)meta; t->lens = (uint32_t *)(meta + o1); t->hashes = (uint64_t *)(meta + o2); t->table = (uint32_t *)(meta + o3); t->bytes = (char *)bytes; return true;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkTextId dk_text_intern_slice(DkTextPool *t, const char *s, uint32_t start, uint32_t len) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(t != NULL, \"Text.InternSlice null pool\");");
+    C23hEmitLn(
+        outBuf,
+        "    if (!s) { dk_assert(start == 0u && len == 0u, \"Text.InternSlice null string\"); s = \"\"; } else {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        if (start > 0u) { dk_assert(memchr(s, '\\0', (size_t)start) == NULL, \"Text.InternSlice start out of bounds\"); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        if (len > 0u) { dk_assert(memchr(s + start, '\\0', (size_t)len) == NULL, \"Text.InternSlice range out of bounds\"); }",
+    );
+
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(
+        outBuf,
+        "    const char *p = s + start; const uint64_t h = dk_text_hash(p, len); const uint32_t mask = t->table_cap - 1u; uint32_t idx = (uint32_t)(h & mask);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    for (uint32_t pr = 0u; pr < t->table_cap; pr++) { uint32_t cur = t->table[idx]; if (cur == 0u) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        dk_assert(t->count < t->entry_cap && (uint64_t)t->byte_used + (uint64_t)len + 1ULL <= (uint64_t)t->byte_cap, \"Text cap\");",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        uint32_t off = t->byte_used; if (len > 0u) { memcpy(t->bytes + off, p, (size_t)len); } t->bytes[off + len] = '\\0'; t->byte_used = off + len + 1u;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        uint32_t sl = t->count; t->offsets[sl] = off; t->lens[sl] = len; t->hashes[sl] = h; t->count = sl + 1u; t->table[idx] = t->count; return t->count;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    } uint32_t sl = cur - 1u; if (t->hashes[sl] == h && t->lens[sl] == len && (len == 0u || memcmp(t->bytes + t->offsets[sl], p, len) == 0)) { return cur; } idx = (idx + 1u) & mask; }",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(false, \"Text hash table full\"); return 0u;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkTextId dk_text_intern(DkTextPool *t, const char *s) { return dk_text_intern_slice(t, s, 0u, s ? (uint32_t)strlen(s) : 0u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_text_get(const DkTextPool *t, DkTextId id) { return (id == 0u || id > t->count) ? \"\" : t->bytes + t->offsets[id - 1u]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_text_len(const DkTextPool *t, DkTextId id) { return (id == 0u || id > t->count) ? 0u : t->lens[id - 1u]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_text_free(DkTextPool *t) { if (t && t->vm_base) { dk_vm_release(t->vm_base, t->vm_total_bytes); memset(t, 0, sizeof(*t)); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_arena_init(DkScratchArena *a, size_t bytes) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (!a) { return false; } memset(a, 0, sizeof(*a)); const size_t gran = dk_os_page_granularity();",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (gran == 0u || gran > (size_t)UINT32_MAX / 8u || bytes > (size_t)UINT32_MAX - gran * 4u) { return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t req = bytes == 0u ? gran : (bytes < 64u ? 64u : bytes); const size_t dsz = dk_align_up(req, gran); const size_t csz = dk_align_up(dsz + 1u, gran);",
+    );
+
+    C23hEmitLn(outBuf, "    if (dsz == 0u || csz <= dsz) { return false; }");
+    C23hEmitLn(
+        outBuf,
+        "    const size_t tot = gran + csz + gran; uint8_t *base = (uint8_t *)dk_vm_reserve(tot); if (!base) { return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (!dk_vm_commit(base + gran, csz)) { dk_vm_release(base, tot); return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    a->vm_base = base; a->vm_total_bytes = tot; a->data = base + gran; a->capacity = (uint32_t)dsz; a->used = 0u; return true;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_arena_alloc_bytes(DkScratchArena *a, uint32_t n) { dk_assert(a != NULL && a->data != NULL, \"Arena null\"); uint64_t off = ((uint64_t)a->used + 7ULL) & ~7ULL; dk_assert(off <= (uint64_t)a->capacity && (uint64_t)n <= (uint64_t)a->capacity - off, \"Arena cap\"); a->used = (uint32_t)(off + (uint64_t)n); return (uint32_t)off; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_arena_push_u64(DkScratchArena *a, uint64_t val) { uint32_t off = dk_arena_alloc_bytes(a, (uint32_t)sizeof(uint64_t)); memcpy(a->data + off, &val, sizeof(uint64_t)); return off / (uint32_t)sizeof(uint64_t); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_arena_get_u64(const DkScratchArena *a, uint32_t idx) { dk_assert(a != NULL && a->data != NULL, \"Arena.GetU64 null arena\"); uint64_t off = (uint64_t)idx * (uint64_t)sizeof(uint64_t); dk_assert(off <= (uint64_t)a->used && (uint64_t)sizeof(uint64_t) <= (uint64_t)a->used - off, \"Arena.GetU64 out of bounds\"); uint64_t val = 0u; memcpy(&val, a->data + (size_t)off, sizeof(uint64_t)); return val; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_arena_mark(const DkScratchArena *a) { dk_assert(a != NULL && a->data != NULL, \"Arena.Mark null arena\"); return a->used; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_restore(DkScratchArena *a, uint32_t mark) { dk_assert(a != NULL && a->data != NULL, \"Arena.Restore null arena\"); dk_assert(mark <= a->used, \"Arena.Restore mark exceeds current arena offset\"); a->used = mark; a->data[a->used] = '\\0'; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_reset(DkScratchArena *a) { if (a) { a->used = 0u; if (a->data) { a->data[0] = '\\0'; } } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_free(DkScratchArena *a) { if (a && a->vm_base) { dk_vm_release(a->vm_base, a->vm_total_bytes); memset(a, 0, sizeof(*a)); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_arena_byte_at(const DkScratchArena *a, uint32_t idx) { return (!a || !a->data || idx >= a->used) ? 0u : a->data[idx]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_set_byte(DkScratchArena *a, uint32_t idx, uint8_t b) { dk_assert(a && a->data && idx < a->used, \"Arena.SetByte OOB\"); a->data[idx] = b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_byte(DkScratchArena *a, uint8_t b) { dk_assert(a != NULL && a->data != NULL && a->used < a->capacity, \"Arena cap\"); a->data[a->used++] = b; a->data[a->used] = '\\0'; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_char(DkScratchArena *a, uint8_t ch) { dk_arena_append_byte(a, ch); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_str(DkScratchArena *a, const char *s) { if (!s) { return; } dk_assert(a != NULL && a->data != NULL && a->used <= a->capacity, \"Arena null\"); size_t n = strlen(s); dk_assert(n <= (size_t)(a->capacity - a->used), \"Arena cap\"); if (n > 0u) { memcpy(a->data + a->used, s, n); a->used += (uint32_t)n; } a->data[a->used] = '\\0'; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_u64(DkScratchArena *a, uint64_t val) { char b[32]; if (snprintf(b, sizeof(b), \"%\" PRIu64, val) > 0) { dk_arena_append_str(a, b); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_i64(DkScratchArena *a, int64_t val) { char b[32]; if (snprintf(b, sizeof(b), \"%\" PRId64, val) > 0) { dk_arena_append_str(a, b); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_f32(DkScratchArena *a, float val) { char b[64]; if (snprintf(b, sizeof(b), \"%.7g\", (double)val) > 0) { dk_arena_append_str(a, b); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_f64(DkScratchArena *a, double val) { char b[64]; if (snprintf(b, sizeof(b), \"%.15g\", val) > 0) { dk_arena_append_str(a, b); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_bool(DkScratchArena *a, bool val) { dk_arena_append_str(a, val ? \"true\" : \"false\"); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_arena_format_finish(DkScratchArena *a, uint32_t mark) { dk_assert(a != NULL && a->data != NULL && mark <= a->used && a->used < a->capacity, \"Arena.Format capacity exceeded\"); a->data[a->used] = '\\0'; a->used += 1u; a->data[a->used] = '\\0'; return (const char *)(a->data + mark); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_arena_finish_str(DkScratchArena *a, uint32_t mark) { return dk_arena_format_finish(a, mark); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_arena_as_str(DkScratchArena *a) { if (!a || !a->data) { return \"\"; } dk_assert(a->used <= a->capacity, \"Arena.AsStr corrupted used\"); a->data[a->used] = '\\0'; return (const char *)a->data; }",
+    );
+
+    C23hEmitLn(outBuf, "");
+}
+
+void C23hEmitPreambleIoAndPrint(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_str_len(const char *s) { return s ? (uint32_t)strlen(s) : 0u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_str_byte_at(const char *s, uint32_t idx) { if (!s) { return 0u; } if (idx > 0u && memchr(s, '\\0', (size_t)idx) != NULL) { return 0u; } return (uint8_t)s[idx]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_str_eq(const char *a, const char *b) { return (!a || !b) ? (a == b) : (strcmp(a, b) == 0); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_str(const char *s) { printf(\"%s\\n\", s ? s : \"\"); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_bool(bool v) { printf(\"%s\\n\", v ? \"true\" : \"false\"); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_u64(uint64_t v) { printf(\"%\" PRIu64 \"\\n\", v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_i64(int64_t v) { printf(\"%\" PRId64 \"\\n\", v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_f32(float v) { printf(\"%.7g\\n\", (double)v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_f64(double v) { printf(\"%.15g\\n\", v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_char(uint8_t v) { printf(\"%c\\n\", (int)v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_fs_read_file(const char *path, DkScratchArena *a) { if (!path || !a || !a->data || a->capacity < 2u) { return false; } FILE *fp = fopen(path, \"rb\"); if (!fp) { return false; } a->used = 0u; size_t mr = (size_t)(a->capacity - 1u); size_t n = fread(a->data, 1u, mr, fp); bool ok = (ferror(fp) == 0); if (ok && n == mr) { int extra = fgetc(fp); ok = (extra == EOF) && (ferror(fp) == 0); } fclose(fp); a->data[n] = '\\0'; a->used = (uint32_t)n; return ok; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_fs_write_file(const char *path, const char *c) { if (!path || !c) { return false; } FILE *fp = fopen(path, \"wb\"); if (!fp) { return false; } size_t n = strlen(c); size_t w = n > 0u ? fwrite(c, 1u, n, fp) : 0u; fclose(fp); return w == n; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_fs_write_arena(const char *path, const DkScratchArena *a) { if (!path || !a || !a->data) { return false; } FILE *fp = fopen(path, \"wb\"); if (!fp) { return false; } size_t n = (size_t)a->used; size_t w = n > 0u ? fwrite(a->data, 1u, n, fp) : 0u; fclose(fp); return w == n; }",
+    );
+
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static int dk_cli_argc = 0;");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static char **dk_cli_argv = NULL;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_cli_arg_count(void) { return dk_cli_argc > 0 ? (uint32_t)dk_cli_argc : 0u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_cli_arg_at(uint32_t idx) { return (idx < dk_cli_arg_count()) ? dk_cli_argv[idx] : \"\"; }",
+    );
+
+    C23hEmitLn(outBuf, "");
+}
+
+void C23hEmitPreambleBody(C23hHeaderFlags fl, in C23hOpts opts, Arena outBuf) {
+    C23hEmitIncludesCore(fl, opts, outBuf);
+    C23hEmitLn(outBuf, "#ifndef DK_STAGE1_PREAMBLE_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_STAGE1_PREAMBLE_DEFINED");
+    C23hEmitPreambleRegionCore(outBuf);
+    C23hEmitPreambleTextAndArena(outBuf);
+    C23hEmitPreambleIoAndPrint(outBuf);
+    C23hEmitArithHelpers(outBuf);
+    C23hEmitProvenUncheckedHelpers(outBuf);
+    C23hEmitLn(outBuf, "#endif /* DK_STAGE1_PREAMBLE_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+pub void C23hEmitHeaderIncludes(
+    in Decls decls,
+    in Members members,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hOpts opts,
+    in Text text,
+    Arena outBuf,
+) {
+    var fl = C23hScanHeaderFlagsBase(decls, members, attrs, typeNodes, text);
+    if (fl.NeedPar == 0 && C23hScanParInStmtsAndExprs(stmts, exprs, text) == 1) {
+        fl.NeedPar = 1;
+    }
+    C23hEmitIncludesCore(fl, opts, outBuf);
+}
+
+pub void C23hEmitPreambleEx(
+    in Decls decls,
+    in Members members,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hOpts opts,
+    in Text text,
+    Arena outBuf,
+) {
+    var fl = C23hScanHeaderFlagsBase(decls, members, attrs, typeNodes, text);
+    if (fl.NeedPar == 0 && C23hScanParInStmtsAndExprs(stmts, exprs, text) == 1) {
+        fl.NeedPar = 1;
+    }
+    C23hEmitPreambleBody(fl, opts, outBuf);
+}
+
+pub void C23hEmitPreamble(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hOpts opts,
+    in Text text,
+    Arena outBuf,
+) {
+    var fl = C23hScanHeaderFlagsBase(decls, members, attrs, typeNodes, text);
+    C23hEmitPreambleBody(fl, opts, outBuf);
+}
+
+// ============================================================================
+// 7. Type, Region Attribute & Interp Snippet Helpers
+// ============================================================================
+bool C23hIsIdentOrDigit(u8 b) {
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 95;
+}
+
+void C23hEmitMangledRaw(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (C23hIsIdentOrDigit(b)) {
+            C23hPushByte(outBuf, b);
+        } else {
+            C23hPushByte(outBuf, 95);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hMangleTypeAtom(in C23hAliases aliases, in Text text, str rawTy, Arena outBuf) {
+    u32 len = StrLen(rawTy);
+    u32 sIdx = 0;
+    while (sIdx < len && StrByteAt(rawTy, sIdx) == 32) {
+        sIdx = AddU32(sIdx, 1);
+    }
+    u32 eIdx = len;
+    while (eIdx > sIdx && StrByteAt(rawTy, SubU32(eIdx, 1)) == 32) {
+        eIdx = SubU32(eIdx, 1);
+    }
+    using var trimBuf = Arena.Scratch(1.KB);
+    C23hPushSlice(trimBuf, rawTy, sIdx, eIdx);
+    using var resBuf = Arena.Scratch(1.KB);
+    C23hResolveAliasToArena(aliases, text, trimBuf.AsStr(), resBuf);
+    str norm = resBuf.AsStr();
+    if (StrEq(norm, "byte")) {
+        C23hPushStr(outBuf, "u8");
+        return;
+    }
+    using var tailBuf = Arena.Scratch(1.KB);
+    C23hStripLastDotSegment(norm, tailBuf);
+    C23hEmitMangledRaw(tailBuf.AsStr(), outBuf);
+}
+
+bool C23hStartsWithGeneric(str s, str prefix) {
+    u32 pLen = StrLen(prefix);
+    u32 sLen = StrLen(s);
+    if (sLen < pLen) {
+        return false;
+    }
+    if (!C23hSliceEqLit(s, 0, pLen, prefix)) {
+        return false;
+    }
+    if (sLen == pLen) {
+        return true;
+    }
+    u8 nextB = StrByteAt(s, pLen);
+    return nextB == 60 || nextB == 46;
+}
+
+bool C23hIsIdBaseStr(str s) {
+    if (C23hStartsWithGeneric(s, "Id")) {
+        return true;
+    }
+    if (C23hStartsWithGeneric(s, "ProvenId")) {
+        return true;
+    }
+    return C23hStartsWithGeneric(s, "OwnedId");
+}
+
+bool C23hStrEqTagSuffix(str candidate, str baseName) {
+    u32 cLen = StrLen(candidate);
+    u32 bLen = StrLen(baseName);
+    if (cLen != AddU32(bLen, 3)) {
+        return false;
+    }
+    if (
+        StrByteAt(candidate, bLen) != 84
+        || StrByteAt(candidate, AddU32(bLen, 1)) != 97
+        || StrByteAt(candidate, AddU32(bLen, 2)) != 103
+    ) {
+        return false;
+    }
+    u32 idx = 0;
+    while (idx < bLen) {
+        if (StrByteAt(candidate, idx) != StrByteAt(baseName, idx)) {
+            return false;
+        }
+        idx = AddU32(idx, 1);
+    }
+    return true;
+}
+
+u32 C23hFindDeclaredNamedKind(in Decls decls, in Text text, str name) {
+    // Returns: 0=none, 1=struct/enum/variant/schema/tag (emit name), 2=region (emit DkRegion)
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            str dn = text.Get(d.Name);
+            if (
+                d.Tag == DeclsTag.StructDecl
+                || d.Tag == DeclsTag.EnumDecl
+                || d.Tag == DeclsTag.VariantDecl
+                || d.Tag == DeclsTag.SchemaDecl
+            ) {
+                if (StrEq(dn, name)) {
+                    return 1;
+                }
+            } else if (d.Tag == DeclsTag.RegionDecl) {
+                if (StrEq(dn, name)) {
+                    return 2;
+                }
+                if (d.IsVariant == 1 && C23hStrEqTagSuffix(name, dn)) {
+                    return 1;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+u32 C23hFindTopLevelBang(str s) {
+    u32 len = StrLen(s);
+    u32 angleDepth = 0;
+    u32 parenDepth = 0;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (b == 60) {
+            angleDepth = AddU32(angleDepth, 1);
+        } else if (b == 62 && angleDepth > 0) {
+            angleDepth = SubU32(angleDepth, 1);
+        } else if (b == 40) {
+            parenDepth = AddU32(parenDepth, 1);
+        } else if (b == 41 && parenDepth > 0) {
+            parenDepth = SubU32(parenDepth, 1);
+        } else if (b == 33 && angleDepth == 0 && parenDepth == 0) {
+            return i;
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+void C23hEmitSpanGenericType(
+    in C23hAliases aliases,
+    in Text text,
+    str raw,
+    u32 prefixLen,
+    bool isReadOnly,
+    Arena outBuf,
+) {
+    if (isReadOnly) {
+        C23hPushStr(outBuf, "DkRoSpan_");
+    } else {
+        C23hPushStr(outBuf, "DkSpan_");
+    }
+    u32 len = StrLen(raw);
+    if (len > AddU32(prefixLen, 2) && StrByteAt(raw, prefixLen) == 60) {
+        u32 endIdx = SubU32(len, 1);
+        if (StrByteAt(raw, endIdx) == 62) {
+            using var elemBuf = Arena.Scratch(1.KB);
+            C23hPushSlice(elemBuf, raw, AddU32(prefixLen, 1), endIdx);
+            C23hMangleTypeAtom(aliases, text, elemBuf.AsStr(), outBuf);
+            return;
+        }
+    }
+    C23hPushStr(outBuf, "u8");
+}
+
+pub void C23hEmitCType(
+    in Decls decls,
+    in C23hAliases aliases,
+    in Text text,
+    str rawTy,
+    Arena outBuf,
+) {
+    u32 rawLen = StrLen(rawTy);
+    u32 sIdx = 0;
+    while (sIdx < rawLen && StrByteAt(rawTy, sIdx) == 32) {
+        sIdx = AddU32(sIdx, 1);
+    }
+    u32 eIdx = rawLen;
+    while (eIdx > sIdx && StrByteAt(rawTy, SubU32(eIdx, 1)) == 32) {
+        eIdx = SubU32(eIdx, 1);
+    }
+    if (sIdx >= eIdx) {
+        C23hPushStr(outBuf, "uint32_t");
+        return;
+    }
+    using var cleanBuf = Arena.Scratch(1.KB);
+    C23hPushSlice(cleanBuf, rawTy, sIdx, eIdx);
+    str trimmed = cleanBuf.AsStr();
+
+    // 1. Result type `T ! E`
+    u32 bangPos = C23hFindTopLevelBang(trimmed);
+    if (bangPos != u32.MaxValue) {
+        using var okBuf = Arena.Scratch(1.KB);
+        using var errBuf = Arena.Scratch(1.KB);
+        C23hPushSlice(okBuf, trimmed, 0, bangPos);
+        C23hPushSlice(errBuf, trimmed, AddU32(bangPos, 1), StrLen(trimmed));
+        C23hPushStr(outBuf, "DkRes_");
+        C23hMangleTypeAtom(aliases, text, okBuf.AsStr(), outBuf);
+        C23hPushByte(outBuf, 95);
+        C23hMangleTypeAtom(aliases, text, errBuf.AsStr(), outBuf);
+        return;
+    }
+
+    // 2. Resolve aliases & strip numeric unit suffixes
+    using var resBuf = Arena.Scratch(1.KB);
+    C23hResolveAliasToArena(aliases, text, trimmed, resBuf);
+    str s = resBuf.AsStr();
+
+    // 3. Optional type `T?`
+    if (C23hEndsWithByte(s, 63)) {
+        u32 optLen = StrLen(s);
+        using var innerBuf = Arena.Scratch(1.KB);
+        C23hPushSlice(innerBuf, s, 0, SubU32(optLen, 1));
+        str inner = innerBuf.AsStr();
+        if (C23hIsIdBaseStr(inner)) {
+            C23hPushStr(outBuf, "DkId");
+            return;
+        }
+        C23hPushStr(outBuf, "DkOpt_");
+        C23hMangleTypeAtom(aliases, text, inner, outBuf);
+        return;
+    }
+
+    // 4. Span<T> / ReadOnlySpan<T>
+    if (C23hStartsWithGeneric(s, "Span")) {
+        C23hEmitSpanGenericType(aliases, text, s, 4, false, outBuf);
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "ReadOnlySpan")) {
+        C23hEmitSpanGenericType(aliases, text, s, 12, true, outBuf);
+        return;
+    }
+
+    // 5. Primitives
+    if (StrEq(s, "void")) {
+        C23hPushStr(outBuf, "void");
+        return;
+    }
+    if (StrEq(s, "bool")) {
+        C23hPushStr(outBuf, "bool");
+        return;
+    }
+    if (StrEq(s, "byte") || StrEq(s, "u8")) {
+        C23hPushStr(outBuf, "uint8_t");
+        return;
+    }
+    if (StrEq(s, "i8")) {
+        C23hPushStr(outBuf, "int8_t");
+        return;
+    }
+    if (StrEq(s, "u16")) {
+        C23hPushStr(outBuf, "uint16_t");
+        return;
+    }
+    if (StrEq(s, "i16")) {
+        C23hPushStr(outBuf, "int16_t");
+        return;
+    }
+    if (StrEq(s, "u32")) {
+        C23hPushStr(outBuf, "uint32_t");
+        return;
+    }
+    if (StrEq(s, "i32")) {
+        C23hPushStr(outBuf, "int32_t");
+        return;
+    }
+    if (StrEq(s, "u64")) {
+        C23hPushStr(outBuf, "uint64_t");
+        return;
+    }
+    if (StrEq(s, "i64")) {
+        C23hPushStr(outBuf, "int64_t");
+        return;
+    }
+    if (StrEq(s, "usize")) {
+        C23hPushStr(outBuf, "size_t");
+        return;
+    }
+    if (StrEq(s, "isize")) {
+        C23hPushStr(outBuf, "ptrdiff_t");
+        return;
+    }
+    if (StrEq(s, "f32")) {
+        C23hPushStr(outBuf, "float");
+        return;
+    }
+    if (StrEq(s, "f64")) {
+        C23hPushStr(outBuf, "double");
+        return;
+    }
+    if (StrEq(s, "str")) {
+        C23hPushStr(outBuf, "const char *");
+        return;
+    }
+
+    // 6. Builtin runtime handle / container types
+    if (C23hIsIdBaseStr(s)) {
+        C23hPushStr(outBuf, "DkId");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "OwnedRegion")) {
+        C23hPushStr(outBuf, "DkRegion");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "ChunkPool")) {
+        C23hPushStr(outBuf, "DkChunkPool");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "ChunkRange")) {
+        C23hPushStr(outBuf, "DkChunkRange");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "SliceBuilder")) {
+        C23hPushStr(outBuf, "DkSliceBuilder");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "Channel")) {
+        C23hPushStr(outBuf, "DkIdChannel");
+        return;
+    }
+    if (StrEq(s, "Arena")) {
+        C23hPushStr(outBuf, "DkScratchArena");
+        return;
+    }
+    if (StrEq(s, "Text")) {
+        C23hPushStr(outBuf, "DkTextPool");
+        return;
+    }
+    if (StrEq(s, "TextId")) {
+        C23hPushStr(outBuf, "DkTextId");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "SliceRange")) {
+        C23hPushStr(outBuf, "DkSliceRange");
+        return;
+    }
+
+    // 7. Declared structs, enums, variants, schemas, `<Region>Tag`, and regions (incl. qualified names)
+    using var tailBuf = Arena.Scratch(1.KB);
+    C23hStripLastDotSegment(s, tailBuf);
+    str tail = tailBuf.AsStr();
+    u32 declKind = C23hFindDeclaredNamedKind(decls, text, tail);
+    if (declKind == 1) {
+        C23hPushStr(outBuf, tail);
+        return;
+    }
+    if (declKind == 2) {
+        C23hPushStr(outBuf, "DkRegion");
+        return;
+    }
+    C23hPushStr(outBuf, "uint32_t");
+}
+
+pub void C23hEmitCTypeFromNode(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in Text text,
+    u32 typeSlot,
+    str fallbackTy,
+    Arena outBuf,
+) {
+    u32 slotIdx = C23hUnwrapRefinedTypeSlot(typeNodes, typeSlot);
+    if (slotIdx == u32.MaxValue) {
+        C23hEmitCType(decls, aliases, text, fallbackTy, outBuf);
+        return;
+    }
+    if (!typeNodes.TryGetAt(slotIdx, out var tn)) {
+        C23hEmitCType(decls, aliases, text, fallbackTy, outBuf);
+        return;
+    }
+    if (tn.Kind == 11 || tn.Kind == 12) {
+        // Span<T> / ReadOnlySpan<T>
+        if (tn.Kind == 12) {
+            C23hPushStr(outBuf, "DkRoSpan_");
+        } else {
+            C23hPushStr(outBuf, "DkSpan_");
+        }
+        if (tn.ArgFirst != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.ArgFirst, out var argTn)) {
+                C23hMangleTypeAtom(aliases, text, text.Get(argTn.Name), outBuf);
+                return;
+            }
+        }
+        C23hPushStr(outBuf, "u8");
+        return;
+    }
+    if (tn.Kind == 13) {
+        C23hPushStr(outBuf, "DkRegion");
+        return;
+    }
+    if (tn.Kind == 14) {
+        C23hPushStr(outBuf, "DkIdChannel");
+        return;
+    }
+    if (tn.Kind == 2 && tn.InnerSlot != u32.MaxValue && tn.ErrSlot != u32.MaxValue) {
+        // T ! E
+        u32 okSlot = C23hUnwrapRefinedTypeSlot(typeNodes, tn.InnerSlot);
+        u32 errSlot = C23hUnwrapRefinedTypeSlot(typeNodes, tn.ErrSlot);
+        str okName = text.Get(tn.Name);
+        str errName = "u32";
+        if (okSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(okSlot, out var okTn)) {
+                okName = text.Get(okTn.Name);
+            }
+        }
+        if (errSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(errSlot, out var errTn)) {
+                errName = text.Get(errTn.Name);
+            }
+        }
+        C23hPushStr(outBuf, "DkRes_");
+        C23hMangleTypeAtom(aliases, text, okName, outBuf);
+        C23hPushByte(outBuf, 95);
+        C23hMangleTypeAtom(aliases, text, errName, outBuf);
+        return;
+    }
+    if (tn.Kind == 1 && tn.InnerSlot != u32.MaxValue) {
+        u32 inSlot = C23hUnwrapRefinedTypeSlot(typeNodes, tn.InnerSlot);
+        if (inSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(inSlot, out var inTn)) {
+                str inName = text.Get(inTn.Name);
+                using var resInBuf = Arena.Scratch(1.KB);
+                C23hResolveAliasToArena(aliases, text, inName, resInBuf);
+                str resolvedIn = resInBuf.AsStr();
+                if (C23hIsIdBaseStr(resolvedIn)) {
+                    C23hPushStr(outBuf, "DkId");
+                    return;
+                }
+                C23hPushStr(outBuf, "DkOpt_");
+                C23hMangleTypeAtom(aliases, text, resolvedIn, outBuf);
+                return;
+            }
+        }
+    }
+    if (tn.Kind == 5) {
+        // Unit-qualified numeric `f32<m>`
+        C23hEmitCType(decls, aliases, text, text.Get(tn.Name), outBuf);
+        return;
+    }
+    str nodeName = text.Get(tn.Name);
+    if (StrLen(nodeName) > 0) {
+        C23hEmitCType(decls, aliases, text, nodeName, outBuf);
+        return;
+    }
+    C23hEmitCType(decls, aliases, text, fallbackTy, outBuf);
+}
+
+pub bool C23hHasRegionAttr(in Attrs attrs, in Text text, u32 declSlot, str attrName) {
+    return AstFindDeclAttr(attrs, text, declSlot, attrName) != u32.MaxValue;
+}
+
+pub bool C23hHasMemberAttr(in Attrs attrs, in Text text, u32 memberSlot, str attrName) {
+    return AstFindMemberAttr(attrs, text, memberSlot, attrName) != u32.MaxValue;
+}
+
+pub str C23hGetDeclAttrArgs(in Attrs attrs, in Text text, u32 declSlot, str attrName) {
+    u32 aSlot = AstFindDeclAttr(attrs, text, declSlot, attrName);
+    return AstAttrRaw(attrs, text, aSlot);
+}
+
+pub str C23hGetMemberAttrArgs(in Attrs attrs, in Text text, u32 memberSlot, str attrName) {
+    u32 aSlot = AstFindMemberAttr(attrs, text, memberSlot, attrName);
+    return AstAttrRaw(attrs, text, aSlot);
+}
+
+bool C23hRegionHasCascadeCol(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in Text text,
+    u32 regDeclSlot,
+) {
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return false;
+    }
+    u32 curM = rd.MemberFirst;
+    u32 steps = 0;
+    while (curM != u32.MaxValue && steps < 512) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 dIdx = 0;
+            while (dIdx < decls.LiveCount) {
+                if (decls.TryGetAt(dIdx, out var sd)) {
+                    if (sd.Tag == DeclsTag.ColumnsDecl && sd.Name == m.Name) {
+                        u32 curS = sd.MemberFirst;
+                        u32 sSteps = 0;
+                        while (curS != u32.MaxValue && sSteps < 256) {
+                            if (C23hHasMemberAttr(attrs, text, curS, "CascadeFrom")) {
+                                return true;
+                            }
+                            if (members.TryGetAt(curS, out var sm)) {
+                                curS = sm.NextMember;
+                            } else {
+                                break;
+                            }
+                            sSteps = AddU32(sSteps, 1);
+                        }
+                    }
+                }
+                dIdx = AddU32(dIdx, 1);
+            }
+        } else if (m.IsCase == 0) {
+            if (C23hHasMemberAttr(attrs, text, curM, "CascadeFrom")) {
+                return true;
+            }
+        }
+        curM = m.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool C23hIsDestructiveMethod(str mName) {
+    if (StrEq(mName, "Destroy") || StrEq(mName, "Compact")) {
+        return true;
+    }
+    return StrEq(mName, "Release") || StrEq(mName, "SweepOrphans");
+}
+
+bool C23hIsAnyDeclaredRegion(in Decls decls, in Text text, str name) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && C23hStrEqOrTail(text.Get(d.Name), name)) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+TextId C23hExtractInitRegionSym(in Exprs exprs, in Text text, u32 initExpr) {
+    if (initExpr == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(initExpr, out var ie)) {
+        return 0;
+    }
+    if (ie.Tag != ExprsTag.Call || ie.CalleeExpr == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(ie.CalleeExpr, out var ce)) {
+        return 0;
+    }
+    if (ce.Tag != ExprsTag.Field || ce.BaseExpr == u32.MaxValue) {
+        return 0;
+    }
+    str mStr = text.Get(ce.FieldName);
+    if (
+        !StrEq(mStr, "Init")
+        && !StrEq(mStr, "InitEager")
+        && !StrEq(mStr, "OpenPersistent")
+        && !StrEq(mStr, "OpenShared")
+    ) {
+        return 0;
+    }
+    if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+        if (be.Tag == ExprsTag.Ident) {
+            return be.Sym;
+        }
+        if (be.Tag == ExprsTag.Field) {
+            return be.FieldName;
+        }
+    }
+    return 0;
+}
+
+// Classifies a receiver variable name against target region `regName`:
+// 0=unknown (fail closed -> may target regName), 1=matches regName, 2=proven exclusively other region(s)
+u32 C23hClassifyReceiverVar(
+    in Decls decls,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    TextId recvSym,
+    str regName,
+) {
+    str recvStr = text.Get(recvSym);
+    if (C23hStrEqOrTail(regName, recvStr)) {
+        return 1;
+    }
+    if (C23hIsAnyDeclaredRegion(decls, text, recvStr)) {
+        return 2;
+    }
+    bool sawOther = false;
+    u32 sIdx = 0;
+    while (sIdx < stmts.LiveCount) {
+        if (stmts.TryGetAt(sIdx, out var s)) {
+            if (s.Tag == StmtsTag.VarDecl && s.VarName == recvSym) {
+                if (s.VarType != 0) {
+                    str vt = text.Get(s.VarType);
+                    if (C23hStrEqOrTail(regName, vt)) {
+                        return 1;
+                    }
+                    if (C23hIsAnyDeclaredRegion(decls, text, vt)) {
+                        sawOther = true;
+                    }
+                }
+                TextId initReg = C23hExtractInitRegionSym(exprs, text, s.InitExpr);
+                if (initReg != 0) {
+                    str irStr = text.Get(initReg);
+                    if (C23hStrEqOrTail(regName, irStr)) {
+                        return 1;
+                    }
+                    if (C23hIsAnyDeclaredRegion(decls, text, irStr)) {
+                        sawOther = true;
+                    }
+                }
+            }
+        }
+        sIdx = AddU32(sIdx, 1);
+    }
+    if (sawOther) {
+        return 2;
+    }
+    return 0;
+}
+
+bool C23hRegionDisqualifiedByAttrs(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in Text text,
+    u32 regDeclSlot,
+) {
+    if (
+        C23hHasRegionAttr(attrs, text, regDeclSlot, "Frame")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "StrictEpoch")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "Snapshot")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "PageFlip")
+    ) {
+        return true;
+    }
+    if (
+        C23hHasRegionAttr(attrs, text, regDeclSlot, "OwnedIsland")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "AppendDelta")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "Persistent")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "SharedMem")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "SharedCap")
+    ) {
+        return true;
+    }
+    return C23hRegionHasCascadeCol(decls, members, attrs, text, regDeclSlot);
+}
+
+pub bool C23hIsRegionAutoMonotonic(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in Text text,
+    u32 regDeclSlot,
+) {
+    if (regDeclSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return false;
+    }
+    if (rd.Tag != DeclsTag.RegionDecl) {
+        return false;
+    }
+    if (
+        C23hHasRegionAttr(attrs, text, regDeclSlot, "Monotonic")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "Interned")
+    ) {
+        return true;
+    }
+    if (C23hRegionDisqualifiedByAttrs(decls, members, attrs, text, regDeclSlot)) {
+        return false;
+    }
+    str regName = text.Get(rd.Name);
+    u32 eIdx = 0;
+    while (eIdx < exprs.LiveCount) {
+        if (exprs.TryGetAt(eIdx, out var e)) {
+            if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (
+                        ce.Tag == ExprsTag.Field
+                        && C23hIsDestructiveMethod(text.Get(ce.FieldName))
+                    ) {
+                        if (ce.BaseExpr == u32.MaxValue) {
+                            return false;
+                        }
+                        if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+                            if (be.Tag == ExprsTag.Ident) {
+                                u32 cls = C23hClassifyReceiverVar(
+                                    decls,
+                                    stmts,
+                                    exprs,
+                                    text,
+                                    be.Sym,
+                                    regName,
+                                );
+
+                                if (cls != 2) {
+                                    return false;
+                                }
+                            } else if (be.Tag == ExprsTag.Field) {
+                                u32 cls2 = C23hClassifyReceiverVar(
+                                    decls,
+                                    stmts,
+                                    exprs,
+                                    text,
+                                    be.FieldName,
+                                    regName,
+                                );
+
+                                if (cls2 != 2) {
+                                    return false;
+                                }
+                            } else {
+                                return false;
+                            }
+                        } else {
+                            return false;
+                        }
+                    } else if (
+                        ce.Tag == ExprsTag.Ident
+                        && C23hIsDestructiveMethod(text.Get(ce.Sym))
+                    ) {
+                        // Unqualified destructive call (e.g. inside `implement` block): check first arg if present
+                        if (e.ArgFirst != u32.MaxValue) {
+                            if (args.TryGetAt(e.ArgFirst, out var a0)) {
+                                if (a0.ExprSlot != u32.MaxValue) {
+                                    if (exprs.TryGetAt(a0.ExprSlot, out var ae0)) {
+                                        if (ae0.Tag == ExprsTag.Ident) {
+                                            u32 clsA = C23hClassifyReceiverVar(
+                                                decls,
+                                                stmts,
+                                                exprs,
+                                                text,
+                                                ae0.Sym,
+                                                regName,
+                                            );
+
+                                            if (clsA == 2) {
+                                                eIdx = AddU32(eIdx, 1);
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        eIdx = AddU32(eIdx, 1);
+    }
+    return true;
+}
+
+pub bool C23hIsRegionAutoMonotonicWithParams(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in Text text,
+    u32 regDeclSlot,
+) {
+    if (regDeclSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return false;
+    }
+    if (rd.Tag != DeclsTag.RegionDecl) {
+        return false;
+    }
+    if (
+        C23hHasRegionAttr(attrs, text, regDeclSlot, "Monotonic")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "Interned")
+    ) {
+        return true;
+    }
+    if (C23hRegionDisqualifiedByAttrs(decls, members, attrs, text, regDeclSlot)) {
+        return false;
+    }
+    str regName = text.Get(rd.Name);
+    u32 eIdx = 0;
+    while (eIdx < exprs.LiveCount) {
+        if (exprs.TryGetAt(eIdx, out var e)) {
+            if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (
+                        ce.Tag == ExprsTag.Field
+                        && C23hIsDestructiveMethod(text.Get(ce.FieldName))
+                    ) {
+                        if (ce.BaseExpr == u32.MaxValue) {
+                            return false;
+                        }
+                        if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+                            if (be.Tag == ExprsTag.Ident) {
+                                u32 cls = C23hClassifyReceiverVar(
+                                    decls,
+                                    stmts,
+                                    exprs,
+                                    text,
+                                    be.Sym,
+                                    regName,
+                                );
+
+                                if (cls == 1) {
+                                    return false;
+                                }
+                                if (cls == 0) {
+                                    // Check function parameters before failing closed
+                                    bool matchedOtherParam = false;
+                                    u32 pIdx = 0;
+                                    while (pIdx < params.LiveCount) {
+                                        if (params.TryGetAt(pIdx, out var p)) {
+                                            if (p.Name == be.Sym) {
+                                                str pt = text.Get(p.TypeName);
+                                                if (C23hStrEqOrTail(regName, pt)) {
+                                                    return false;
+                                                }
+                                                if (C23hIsAnyDeclaredRegion(decls, text, pt)) {
+                                                    matchedOtherParam = true;
+                                                } else {
+                                                    return false;
+                                                }
+                                            }
+                                        }
+                                        pIdx = AddU32(pIdx, 1);
+                                    }
+                                    if (!matchedOtherParam) {
+                                        return false;
+                                    }
+                                }
+                            } else if (be.Tag == ExprsTag.Field) {
+                                u32 clsF = C23hClassifyReceiverVar(
+                                    decls,
+                                    stmts,
+                                    exprs,
+                                    text,
+                                    be.FieldName,
+                                    regName,
+                                );
+
+                                if (clsF != 2) {
+                                    return false;
+                                }
+                            } else {
+                                return false;
+                            }
+                        } else {
+                            return false;
+                        }
+                    } else if (
+                        ce.Tag == ExprsTag.Ident
+                        && C23hIsDestructiveMethod(text.Get(ce.Sym))
+                    ) {
+                        if (e.ArgFirst != u32.MaxValue) {
+                            if (args.TryGetAt(e.ArgFirst, out var a0)) {
+                                if (a0.ExprSlot != u32.MaxValue) {
+                                    if (exprs.TryGetAt(a0.ExprSlot, out var ae0)) {
+                                        if (ae0.Tag == ExprsTag.Ident) {
+                                            u32 clsA2 = C23hClassifyReceiverVar(
+                                                decls,
+                                                stmts,
+                                                exprs,
+                                                text,
+                                                ae0.Sym,
+                                                regName,
+                                            );
+
+                                            if (clsA2 == 2) {
+                                                eIdx = AddU32(eIdx, 1);
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        eIdx = AddU32(eIdx, 1);
+    }
+    return true;
+}
+
+pub u32 C23hParseInterpExprSnippet(
+    str snippet,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+) {
+    u32 snipLen = StrLen(snippet);
+    if (snipLen == 0 || decls.LiveCount == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    using var wrapBuf = Arena.Scratch(16.KB);
+    C23hPushStr(wrapBuf, "void _() { var _v = ");
+    C23hPushStr(wrapBuf, snippet);
+    C23hPushStr(wrapBuf, "; }");
+
+    using var tmpToks = Tokens.Init();
+    using var tmpDiags = Diagnostics.Init();
+    using var tmpDecls = Decls.Init();
+    var ls = LexSourceWithDiagnostics(wrapBuf.AsStr(), text, tmpToks, tmpDiags);
+    if (ls.UnknownCount > 0 || ls.TokenCount == 0) {
+        return u32.MaxValue;
+    }
+    var ps = ParseTokensFull(
+        tmpToks,
+        ls.TokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        tmpDecls,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        tmpDiags,
+    );
+
+    if (ps.ErrorCount > 0) {
+        return u32.MaxValue;
+    }
+    u32 dIdx = 0;
+    while (dIdx < tmpDecls.LiveCount) {
+        if (tmpDecls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.BodyFirst != u32.MaxValue) {
+                if (stmts.TryGetAt(d.BodyFirst, out var vs)) {
+                    if (vs.Tag == StmtsTag.VarDecl) {
+                        return vs.InitExpr;
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+    return u32.MaxValue;
+}

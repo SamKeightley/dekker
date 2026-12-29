@@ -554,10 +554,10 @@ void EmitToken(
     u32 col,
 ) {
     if (kind == TokenKind.Eof) {
-        if (tokens.LiveCount >= 131072) {
+        if (tokens.LiveCount >= 262144) {
             return;
         }
-    } else if (tokens.LiveCount >= 131071) {
+    } else if (tokens.LiveCount >= 262143) {
         return;
     }
     var tokId = tokens.Spawn();
@@ -793,7 +793,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             "split source file",
         );
 
-        if (tokens.LiveCount < 131072) {
+        if (tokens.LiveCount < 262144) {
             EmitToken(tokens, TokenKind.Eof, text.Intern(""), 0, 0, 1, 1);
         }
         return LexStats {
@@ -935,7 +935,7 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
         u32 start = pos;
         u32 startLine = line;
         u32 startCol = col;
-        if (tokens.LiveCount >= 131071) {
+        if (tokens.LiveCount >= 262143) {
             LexEmitDiag(
                 diags,
                 text,
@@ -945,8 +945,8 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                 startCol,
                 start,
                 AddU32(start, 1),
-                "token limit exceeded (131071)",
-                "split this source file into smaller modules under the 131,071-token limit",
+                "token limit exceeded (262143)",
+                "split this source file into smaller modules under the 262,143-token limit",
                 "",
             );
 
@@ -1512,11 +1512,11 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                     opSym = pcache.MinusEq;
                     step = 2;
                 } else if (nextB == 37) {
-                    kind = TokenKind.WrapOp;
+                    kind = TokenKind.WrapSub;
                     opSym = pcache.WrapSub;
                     step = 2;
                 } else if (nextB == 124) {
-                    kind = TokenKind.SatOp;
+                    kind = TokenKind.SatSub;
                     opSym = pcache.SatSub;
                     step = 2;
                 } else {
@@ -1531,11 +1531,11 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                     opSym = pcache.PlusEq;
                     step = 2;
                 } else if (nextB == 37) {
-                    kind = TokenKind.WrapOp;
+                    kind = TokenKind.WrapAdd;
                     opSym = pcache.WrapAdd;
                     step = 2;
                 } else if (nextB == 124) {
-                    kind = TokenKind.SatOp;
+                    kind = TokenKind.SatAdd;
                     opSym = pcache.SatAdd;
                     step = 2;
                 } else {
@@ -1550,11 +1550,11 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                     opSym = pcache.StarEq;
                     step = 2;
                 } else if (nextB == 37) {
-                    kind = TokenKind.WrapOp;
+                    kind = TokenKind.WrapMul;
                     opSym = pcache.WrapMul;
                     step = 2;
                 } else if (nextB == 124) {
-                    kind = TokenKind.SatOp;
+                    kind = TokenKind.SatMul;
                     opSym = pcache.SatMul;
                     step = 2;
                 } else {
@@ -1711,7 +1711,7 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
         }
         tokCount = AddU32(tokCount, 1);
     }
-    if (tokens.LiveCount < 131072) {
+    if (tokens.LiveCount < 262144) {
         EmitToken(tokens, TokenKind.Eof, pcache.Empty, pos, 0, line, col);
     }
     return LexStats {

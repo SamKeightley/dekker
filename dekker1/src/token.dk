@@ -82,6 +82,12 @@ pub enum TokenKind : u8 {
     LeftArrow = 64,
     DoubleFatArrow = 65,
     Ellipsis = 66,
+    WrapAdd = 67,
+    WrapSub = 68,
+    WrapMul = 69,
+    SatAdd = 70,
+    SatSub = 71,
+    SatMul = 72,
     Unknown = 255,
 }
 
@@ -98,7 +104,7 @@ pub struct LexStats {
 
 // Flat SoA Token slab: zero malloc, cache-aligned columns, guard-paged isolation
 [Static]
-pub region Tokens[131_072] {
+pub region Tokens[262_144] {
     TokenKind Kind;
     TextId Lexeme;
     u32 Offset;

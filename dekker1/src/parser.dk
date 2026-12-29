@@ -51,6 +51,11 @@ struct ClsSwitchPatRes {
     TextId BindVar;
 }
 
+struct ClsReduceRes {
+    bool HasReduce;
+    u32 ReduceFirst;
+}
+
 void ClsInitAux(ClsAux aux) {
     if (aux.LiveCount >= 4) {
         return;
@@ -2193,7 +2198,7 @@ u32 EmitIdentExpr(
     TextId sym,
     u32 line,
 ) {
-    if (exprs.LiveCount >= 262144) {
+    if (exprs.LiveCount >= 524288) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         return u32.MaxValue;
     }
@@ -2202,6 +2207,7 @@ u32 EmitIdentExpr(
         e.Line = line;
         e.UnitSym = 0;
         e.TypeSlot = u32.MaxValue;
+        e.ExprFlags = 0;
         e.Sym = sym;
     }
     return id.Slot;
@@ -2267,7 +2273,14 @@ u32 ClsBinOpPrec(TokenKind k, in Text text, TextId lex, bool inContract) {
     if (k == TokenKind.Shl || k == TokenKind.Shr) {
         return 10;
     }
-    if (k == TokenKind.Plus || k == TokenKind.Minus) {
+    if (
+        k == TokenKind.Plus
+        || k == TokenKind.Minus
+        || k == TokenKind.WrapAdd
+        || k == TokenKind.WrapSub
+        || k == TokenKind.SatAdd
+        || k == TokenKind.SatSub
+    ) {
         return 11;
     }
     if (k == TokenKind.WrapOp || k == TokenKind.SatOp) {
@@ -2277,7 +2290,13 @@ u32 ClsBinOpPrec(TokenKind k, in Text text, TextId lex, bool inContract) {
         }
         return 11;
     }
-    if (k == TokenKind.Star || k == TokenKind.Slash || k == TokenKind.Percent) {
+    if (
+        k == TokenKind.Star
+        || k == TokenKind.Slash
+        || k == TokenKind.Percent
+        || k == TokenKind.WrapMul
+        || k == TokenKind.SatMul
+    ) {
         return 12;
     }
     return 0;
@@ -2292,10 +2311,20 @@ u32 ClsOpFamily(TokenKind k) {
         || k == TokenKind.Star
         || k == TokenKind.Slash
         || k == TokenKind.Percent
-        || k == TokenKind.WrapOp
-        || k == TokenKind.SatOp
         || k == TokenKind.Shl
         || k == TokenKind.Shr
+    ) {
+        return 1;
+    }
+    if (
+        k == TokenKind.WrapOp
+        || k == TokenKind.SatOp
+        || k == TokenKind.WrapAdd
+        || k == TokenKind.WrapSub
+        || k == TokenKind.WrapMul
+        || k == TokenKind.SatAdd
+        || k == TokenKind.SatSub
+        || k == TokenKind.SatMul
     ) {
         return 1;
     }
@@ -2416,7 +2445,7 @@ u32 AppendArgLink(
     TextId fname,
     u32 exprSlot,
 ) {
-    if (args.LiveCount >= 131072) {
+    if (args.LiveCount >= 262144) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         return u32.MaxValue;
     }
@@ -2461,7 +2490,7 @@ u32 AppendMember(
     u32 isInclude,
     u32 line,
 ) {
-    if (members.LiveCount >= 32768) {
+    if (members.LiveCount >= 65536) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         return u32.MaxValue;
     }
@@ -2663,8 +2692,10 @@ u32 ClsParseStructLitBody(
     u32 fieldCount = 0;
     u32 fHead = u32.MaxValue;
     u32 fTail = u32.MaxValue;
+    u32 litFlags = 0;
     while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
         if (EatKind(ps, tokens, TokenKind.DotDot)) {
+            litFlags = 2;
             EatKind(ps, tokens, TokenKind.Comma);
             break;
         }
@@ -2727,7 +2758,7 @@ u32 ClsParseStructLitBody(
     );
 
     if (isAnon) {
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -2736,12 +2767,13 @@ u32 ClsParseStructLitBody(
             ae.Line = line;
             ae.UnitSym = 0;
             ae.TypeSlot = u32.MaxValue;
+            ae.ExprFlags = litFlags;
             ae.FieldInitCount = fieldCount;
             ae.FieldFirst = fHead;
         }
         return aId.Slot;
     }
-    if (exprs.LiveCount >= 262144) {
+    if (exprs.LiveCount >= 524288) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         return u32.MaxValue;
     }
@@ -2750,6 +2782,7 @@ u32 ClsParseStructLitBody(
         se.Line = line;
         se.UnitSym = 0;
         se.TypeSlot = typeSlot;
+        se.ExprFlags = litFlags;
         se.TypeName = tyName;
         se.FieldInitCount = fieldCount;
         se.FieldFirst = fHead;
@@ -2783,7 +2816,7 @@ ClsSwitchPatRes ClsParseSwitchPattern(
             }
             bindE = EmitIdentExpr(ps, tokens, text, diags, exprs, bindSym, line);
         }
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return ClsSwitchPatRes { PatExpr = u32.MaxValue, PatKind = 2, BindVar = bindSym };
         }
@@ -2792,6 +2825,7 @@ ClsSwitchPatRes ClsParseSwitchPattern(
             oe.Line = line;
             oe.UnitSym = 0;
             oe.TypeSlot = u32.MaxValue;
+            oe.ExprFlags = 0;
             oe.InnerExpr = bindE;
         }
         return ClsSwitchPatRes { PatExpr = oId.Slot, PatKind = 2, BindVar = bindSym };
@@ -2806,7 +2840,7 @@ ClsSwitchPatRes ClsParseSwitchPattern(
             }
             bindE = EmitIdentExpr(ps, tokens, text, diags, exprs, bindSym, line);
         }
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return ClsSwitchPatRes { PatExpr = u32.MaxValue, PatKind = 3, BindVar = bindSym };
         }
@@ -2815,6 +2849,7 @@ ClsSwitchPatRes ClsParseSwitchPattern(
             ee.Line = line;
             ee.UnitSym = 0;
             ee.TypeSlot = u32.MaxValue;
+            ee.ExprFlags = 0;
             ee.InnerExpr = bindE;
         }
         return ClsSwitchPatRes { PatExpr = eId.Slot, PatKind = 3, BindVar = bindSym };
@@ -3056,7 +3091,7 @@ u32 ClsParseSwitchExpr(
         "expected `}` closing switch expression",
     );
 
-    if (exprs.LiveCount >= 262144) {
+    if (exprs.LiveCount >= 524288) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         return u32.MaxValue;
     }
@@ -3065,6 +3100,7 @@ u32 ClsParseSwitchExpr(
         e.Line = line;
         e.UnitSym = 0;
         e.TypeSlot = u32.MaxValue;
+        e.ExprFlags = 0;
         e.ScrutineeExpr = scrE;
         e.ArgFirst = aHead;
         e.ArgCount = armCount;
@@ -3227,6 +3263,10 @@ u32 ClsParseLambdaExpr(
         "expected `=>` in lambda expression",
     );
 
+    u32 lamFlags = 0;
+    if (PeekKind(ps, tokens) == TokenKind.LBrace) {
+        lamFlags = 1;
+    }
     u32 bodySlot = ClsParseLambdaBody(
         ps,
         tokens,
@@ -3259,7 +3299,7 @@ u32 ClsParseLambdaExpr(
         );
     }
 
-    if (exprs.LiveCount >= 262144) {
+    if (exprs.LiveCount >= 524288) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         return u32.MaxValue;
     }
@@ -3268,6 +3308,7 @@ u32 ClsParseLambdaExpr(
         e.Line = line;
         e.UnitSym = 0;
         e.TypeSlot = lamTypeSlot;
+        e.ExprFlags = lamFlags;
         e.ArgFirst = pArgHead;
         e.ArgCount = pCount;
         e.InnerExpr = bodySlot;
@@ -3315,6 +3356,11 @@ u32 ClsParseQueryExpr(
     TextId aggOp = 0;
     TextId aggParam = 0;
     u32 aggBody = u32.MaxValue;
+    u32 joinTarget = u32.MaxValue;
+    TextId joinParamL = 0;
+    TextId joinParamR = 0;
+    u32 joinPred = u32.MaxValue;
+    TextId aggParamR = 0;
     while (EatKind(ps, tokens, TokenKind.PipeArrow)) {
         u32 stgPos = GetPos(ps);
         var stgK = PeekKind(ps, tokens);
@@ -3349,7 +3395,8 @@ u32 ClsParseQueryExpr(
             if (EatKind(ps, tokens, TokenKind.RParen)) {
                 aggOp = stageOp;
                 aggParam = text.Intern("_");
-                if (exprs.LiveCount >= 262144) {
+                aggParamR = 0;
+                if (exprs.LiveCount >= 524288) {
                     ClsEmitSlabFull(ps, tokens, text, diags);
                     aggBody = u32.MaxValue;
                 } else {
@@ -3358,13 +3405,16 @@ u32 ClsParseQueryExpr(
                         be.Line = line;
                         be.UnitSym = 0;
                         be.TypeSlot = u32.MaxValue;
+                        be.ExprFlags = 0;
                         be.BoolVal = 1;
                     }
                     aggBody = bId.Slot;
                 }
             } else {
-                if (StrEq(opStr, "join") || StrEq(opStr, "semi_join")) {
-                    ParseExpr(
+                bool isJoinStage = StrEq(opStr, "join") || StrEq(opStr, "semi_join");
+                u32 stgJoinTarget = u32.MaxValue;
+                if (isJoinStage) {
+                    stgJoinTarget = ParseExpr(
                         ps,
                         tokens,
                         text,
@@ -3391,6 +3441,7 @@ u32 ClsParseQueryExpr(
                 }
 
                 TextId lamParam = 0;
+                TextId lamParamR = 0;
                 u32 lpPos = GetPos(ps);
                 if (
                     PeekKindAt(tokens, lpPos) == TokenKind.LParen
@@ -3410,6 +3461,7 @@ u32 ClsParseQueryExpr(
                     );
 
                     if (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+                        lamParamR = PeekLexeme(ps, tokens);
                         Advance(ps);
                     }
                     ExpectKindDiag(
@@ -3463,16 +3515,22 @@ u32 ClsParseQueryExpr(
                 if (StrEq(opStr, "where")) {
                     whereParam = lamParam;
                     whereBody = bodyE;
+                } else if (isJoinStage) {
+                    joinTarget = stgJoinTarget;
+                    joinParamL = lamParam;
+                    joinParamR = lamParamR;
+                    joinPred = bodyE;
                 } else {
                     aggOp = stageOp;
                     aggParam = lamParam;
+                    aggParamR = lamParamR;
                     aggBody = bodyE;
                 }
             }
         }
         stages = AddU32(stages, 1);
     }
-    if (exprs.LiveCount >= 262144) {
+    if (exprs.LiveCount >= 524288) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         return u32.MaxValue;
     }
@@ -3481,6 +3539,7 @@ u32 ClsParseQueryExpr(
         e.Line = line;
         e.UnitSym = 0;
         e.TypeSlot = u32.MaxValue;
+        e.ExprFlags = 0;
         e.SourceExpr = srcExpr;
         e.StageCount = stages;
         e.WhereParam = whereParam;
@@ -3488,6 +3547,11 @@ u32 ClsParseQueryExpr(
         e.AggOp = aggOp;
         e.AggParam = aggParam;
         e.AggBody = aggBody;
+        e.JoinTarget = joinTarget;
+        e.JoinParamL = joinParamL;
+        e.JoinParamR = joinParamR;
+        e.JoinPred = joinPred;
+        e.AggParamR = aggParamR;
     }
     return id.Slot;
 }
@@ -3533,7 +3597,7 @@ u32 ParsePrimary(
                 unitSym = ClsFormatTokenRange(tokens, text, uStart, uEnd);
             }
         }
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3542,6 +3606,7 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = unitSym;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             e.Raw = lex;
         }
         return id.Slot;
@@ -3560,7 +3625,7 @@ u32 ParsePrimary(
                 unitSym = ClsFormatTokenRange(tokens, text, uStart, uEnd);
             }
         }
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3569,13 +3634,14 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = unitSym;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             e.Raw = lex;
         }
         return id.Slot;
     }
     if (k == TokenKind.StrLit) {
         Advance(ps);
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3584,13 +3650,14 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = 0;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             e.Raw = lex;
         }
         return id.Slot;
     }
     if (k == TokenKind.CharLit) {
         Advance(ps);
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3599,13 +3666,14 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = 0;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             e.Raw = lex;
         }
         return id.Slot;
     }
     if (k == TokenKind.InterpStr) {
         Advance(ps);
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3614,6 +3682,7 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = 0;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             e.Raw = lex;
             e.ArgFirst = u32.MaxValue;
             e.ArgCount = 0;
@@ -3627,7 +3696,7 @@ u32 ParsePrimary(
     if (k == TokenKind.Keyword && (StrEq(text.Get(lex), "true") || StrEq(text.Get(lex), "false"))) {
         bool isTrue = StrEq(text.Get(lex), "true");
         Advance(ps);
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3636,6 +3705,7 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = 0;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             if (isTrue) {
                 e.BoolVal = 1;
             } else {
@@ -3680,7 +3750,7 @@ u32 ParsePrimary(
             );
         }
 
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3689,6 +3759,7 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = 0;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             e.InnerExpr = inner;
         }
         return id.Slot;
@@ -3711,7 +3782,7 @@ u32 ParsePrimary(
             1,
         );
 
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3720,6 +3791,7 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = 0;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             e.InnerExpr = inner;
         }
         return id.Slot;
@@ -3731,7 +3803,7 @@ u32 ParsePrimary(
         if (!IsAtEof(ps, tokens)) {
             Advance(ps);
         }
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3740,6 +3812,7 @@ u32 ParsePrimary(
             oe.Line = line;
             oe.UnitSym = 0;
             oe.TypeSlot = u32.MaxValue;
+            oe.ExprFlags = 0;
             oe.Sym = outSym;
         }
         return oId.Slot;
@@ -3762,7 +3835,7 @@ u32 ParsePrimary(
             13,
         );
 
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3771,6 +3844,7 @@ u32 ParsePrimary(
             me.Line = line;
             me.UnitSym = 0;
             me.TypeSlot = u32.MaxValue;
+            me.ExprFlags = 0;
             me.InnerExpr = inner;
         }
         return mId.Slot;
@@ -3829,7 +3903,7 @@ u32 ParsePrimary(
             13,
         );
 
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -3838,6 +3912,7 @@ u32 ParsePrimary(
             e.Line = line;
             e.UnitSym = 0;
             e.TypeSlot = u32.MaxValue;
+            e.ExprFlags = 0;
             e.OpKind = k;
             e.RhsExpr = rhs;
         }
@@ -3930,6 +4005,10 @@ u32 ParsePrimary(
                 u32.MaxValue,
             );
 
+            u32 lamFlags = 0;
+            if (PeekKind(ps, tokens) == TokenKind.LBrace) {
+                lamFlags = 1;
+            }
             u32 bodySlot = ClsParseLambdaBody(
                 ps,
                 tokens,
@@ -3945,7 +4024,7 @@ u32 ParsePrimary(
                 aux,
             );
 
-            if (exprs.LiveCount >= 262144) {
+            if (exprs.LiveCount >= 524288) {
                 ClsEmitSlabFull(ps, tokens, text, diags);
                 return u32.MaxValue;
             }
@@ -3954,6 +4033,7 @@ u32 ParsePrimary(
                 le.Line = line;
                 le.UnitSym = 0;
                 le.TypeSlot = u32.MaxValue;
+                le.ExprFlags = lamFlags;
                 le.ArgFirst = pArg;
                 le.ArgCount = 1;
                 le.InnerExpr = bodySlot;
@@ -4235,7 +4315,7 @@ u32 ParsePostfix(
     );
 
     while (!IsAtEof(ps, tokens)) {
-        if (exprs.LiveCount >= 262136) {
+        if (exprs.LiveCount >= 524280) {
             break;
         }
         var k = PeekKind(ps, tokens);
@@ -4311,7 +4391,7 @@ u32 ParsePostfix(
                 if (conversionKind == 2) {
                     optionalType = ClsInternOptName(text, target);
                 }
-                if (exprs.LiveCount >= 262144) {
+                if (exprs.LiveCount >= 524288) {
                     ClsEmitSlabFull(ps, tokens, text, diags);
                     return u32.MaxValue;
                 }
@@ -4320,6 +4400,7 @@ u32 ParsePostfix(
                     conversion.Line = line;
                     conversion.UnitSym = 0;
                     conversion.TypeSlot = u32.MaxValue;
+                    conversion.ExprFlags = 0;
                     conversion.ConversionSource = lhs;
                     conversion.ConversionTarget = target;
                     conversion.ConversionOptional = optionalType;
@@ -4355,7 +4436,7 @@ u32 ParsePostfix(
                 }
             }
 
-            if (exprs.LiveCount >= 262144) {
+            if (exprs.LiveCount >= 524288) {
                 ClsEmitSlabFull(ps, tokens, text, diags);
                 return u32.MaxValue;
             }
@@ -4364,6 +4445,7 @@ u32 ParsePostfix(
                 e.Line = line;
                 e.UnitSym = 0;
                 e.TypeSlot = fieldTypeSlot;
+                e.ExprFlags = 0;
                 e.BaseExpr = lhs;
                 e.FieldName = fname;
             }
@@ -4420,7 +4502,7 @@ u32 ParsePostfix(
                 "expected `)` closing call arguments",
             );
 
-            if (exprs.LiveCount >= 262144) {
+            if (exprs.LiveCount >= 524288) {
                 ClsEmitSlabFull(ps, tokens, text, diags);
                 return u32.MaxValue;
             }
@@ -4429,6 +4511,7 @@ u32 ParsePostfix(
                 e.Line = line;
                 e.UnitSym = 0;
                 e.TypeSlot = u32.MaxValue;
+                e.ExprFlags = 0;
                 e.CalleeExpr = lhs;
                 e.ArgCount = argCount;
                 e.ArgFirst = aHead;
@@ -4478,7 +4561,7 @@ u32 ParsePostfix(
                     "expected `]` closing bit-slice",
                 );
 
-                if (exprs.LiveCount >= 262144) {
+                if (exprs.LiveCount >= 524288) {
                     ClsEmitSlabFull(ps, tokens, text, diags);
                     return u32.MaxValue;
                 }
@@ -4487,6 +4570,7 @@ u32 ParsePostfix(
                     bse.Line = line;
                     bse.UnitSym = 0;
                     bse.TypeSlot = u32.MaxValue;
+                    bse.ExprFlags = 0;
                     bse.LhsExpr = lhs;
                     bse.RhsExpr = idxExpr;
                     bse.InnerExpr = loExpr;
@@ -4502,7 +4586,7 @@ u32 ParsePostfix(
                     "expected `]` closing index",
                 );
 
-                if (exprs.LiveCount >= 262144) {
+                if (exprs.LiveCount >= 524288) {
                     ClsEmitSlabFull(ps, tokens, text, diags);
                     return u32.MaxValue;
                 }
@@ -4511,6 +4595,7 @@ u32 ParsePostfix(
                     ixe.Line = line;
                     ixe.UnitSym = 0;
                     ixe.TypeSlot = u32.MaxValue;
+                    ixe.ExprFlags = 0;
                     ixe.LhsExpr = lhs;
                     ixe.RhsExpr = idxExpr;
                 }
@@ -4524,7 +4609,7 @@ u32 ParsePostfix(
                 if (!IsAtEof(ps, tokens)) {
                     Advance(ps);
                 }
-                if (exprs.LiveCount >= 262144) {
+                if (exprs.LiveCount >= 524288) {
                     ClsEmitSlabFull(ps, tokens, text, diags);
                     return u32.MaxValue;
                 }
@@ -4533,13 +4618,14 @@ u32 ParsePostfix(
                     ofe.Line = line;
                     ofe.UnitSym = 0;
                     ofe.TypeSlot = u32.MaxValue;
+                    ofe.ExprFlags = 0;
                     ofe.BaseExpr = lhs;
                     ofe.FieldName = optFieldName;
                 }
                 lhs = ofId.Slot;
             } else {
                 Advance(ps);
-                if (exprs.LiveCount >= 262144) {
+                if (exprs.LiveCount >= 524288) {
                     ClsEmitSlabFull(ps, tokens, text, diags);
                     return u32.MaxValue;
                 }
@@ -4548,6 +4634,7 @@ u32 ParsePostfix(
                     e.Line = line;
                     e.UnitSym = 0;
                     e.TypeSlot = u32.MaxValue;
+                    e.ExprFlags = 0;
                     e.InnerExpr = lhs;
                 }
                 lhs = id.Slot;
@@ -4586,7 +4673,7 @@ u32 ParseExpr(
         );
     }
 
-    if (exprs.LiveCount >= 262136) {
+    if (exprs.LiveCount >= 524280) {
         ClsEmitDiagAt(
             ps,
             tokens,
@@ -4631,7 +4718,7 @@ u32 ParseExpr(
 
     bool lhsGrouped = (lhs == ClsGetLastGrouped(aux));
     while (!IsAtEof(ps, tokens)) {
-        if (exprs.LiveCount >= 262136) {
+        if (exprs.LiveCount >= 524280) {
             break;
         }
         var k = PeekKind(ps, tokens);
@@ -4681,7 +4768,7 @@ u32 ParseExpr(
                     Advance(ps);
                 }
             }
-            if (exprs.LiveCount >= 262144) {
+            if (exprs.LiveCount >= 524288) {
                 ClsEmitSlabFull(ps, tokens, text, diags);
                 lhs = u32.MaxValue;
                 break;
@@ -4691,6 +4778,7 @@ u32 ParseExpr(
                 e.Line = line;
                 e.UnitSym = 0;
                 e.TypeSlot = u32.MaxValue;
+                e.ExprFlags = 0;
                 e.ScrutineeExpr = lhs;
                 e.PatKind = patKind;
                 e.BindVar = bindVar;
@@ -4740,7 +4828,7 @@ u32 ParseExpr(
             opIdx,
         );
 
-        if (exprs.LiveCount >= 262144) {
+        if (exprs.LiveCount >= 524288) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             lhs = u32.MaxValue;
             break;
@@ -4750,6 +4838,7 @@ u32 ParseExpr(
             be.Line = line;
             be.UnitSym = 0;
             be.TypeSlot = u32.MaxValue;
+            be.ExprFlags = 0;
             be.OpKind = k;
             be.LhsExpr = lhs;
             be.RhsExpr = rhs;
@@ -4823,7 +4912,7 @@ u32 ParseSimpleStmt(
             1,
         );
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -4870,7 +4959,7 @@ u32 ParseSimpleStmt(
             1,
         );
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -4938,7 +5027,7 @@ u32 ParseSimpleStmt(
             1,
         );
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -4995,7 +5084,7 @@ u32 ParseSimpleStmt(
             1,
         );
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -5012,7 +5101,7 @@ u32 ParseSimpleStmt(
         return sId.Slot;
     }
 
-    if (stmts.LiveCount >= 131072) {
+    if (stmts.LiveCount >= 262144) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         return u32.MaxValue;
     }
@@ -5053,7 +5142,7 @@ u32 ParseBlock(
     u32 head = u32.MaxValue;
     u32 tail = u32.MaxValue;
     while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
-        if (stmts.LiveCount >= 131068 || exprs.LiveCount >= 262136) {
+        if (stmts.LiveCount >= 262140 || exprs.LiveCount >= 524280) {
             ClsEmitDiagAt(
                 ps,
                 tokens,
@@ -5327,8 +5416,16 @@ void ClsParseContractClauses(
     }
 }
 
-bool ClsParseReduceClauses(ParseState ps, in Tokens tokens, Text text, Diagnostics diags) {
+ClsReduceRes ClsParseReduceClauses(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    Diagnostics diags,
+) {
     bool sawReduce = false;
+    u32 head = u32.MaxValue;
+    u32 tail = u32.MaxValue;
     while (IsKw(ps, tokens, text, "reduce")) {
         sawReduce = true;
         Advance(ps);
@@ -5358,6 +5455,7 @@ bool ClsParseReduceClauses(ParseState ps, in Tokens tokens, Text text, Diagnosti
 
                     break;
                 }
+                var accSym = PeekLexeme(ps, tokens);
                 Advance(ps);
                 if (!ExpectKindDiag(
                     ps,
@@ -5371,22 +5469,27 @@ bool ClsParseReduceClauses(ParseState ps, in Tokens tokens, Text text, Diagnosti
                 }
                 var opK = PeekKind(ps, tokens);
                 var opW = text.Get(PeekLexeme(ps, tokens));
-                bool validOp = false;
-                if (
-                    opK == TokenKind.Plus
-                    || opK == TokenKind.Star
-                    || opK == TokenKind.Amp
-                    || opK == TokenKind.Pipe
-                ) {
-                    validOp = true;
-                }
-                if (
+                u32 opCode = 0;
+                if (opK == TokenKind.Plus) {
+                    opCode = 1;
+                } else if (opK == TokenKind.Star) {
+                    opCode = 2;
+                } else if (
                     (opK == TokenKind.Ident || opK == TokenKind.Keyword)
-                    && (StrEq(opW, "min") || StrEq(opW, "max"))
+                    && StrEq(opW, "min")
                 ) {
-                    validOp = true;
+                    opCode = 3;
+                } else if (
+                    (opK == TokenKind.Ident || opK == TokenKind.Keyword)
+                    && StrEq(opW, "max")
+                ) {
+                    opCode = 4;
+                } else if (opK == TokenKind.Amp) {
+                    opCode = 5;
+                } else if (opK == TokenKind.Pipe) {
+                    opCode = 6;
                 }
-                if (!validOp) {
+                if (opCode == 0) {
                     ClsEmitDiagAt(
                         ps,
                         tokens,
@@ -5400,6 +5503,26 @@ bool ClsParseReduceClauses(ParseState ps, in Tokens tokens, Text text, Diagnosti
                         "",
                         "",
                     );
+                } else {
+                    u32 linkSlot = AppendArgLink(
+                        ps,
+                        tokens,
+                        text,
+                        diags,
+                        args,
+                        head,
+                        tail,
+                        accSym,
+                        u32.MaxValue,
+                    );
+
+                    if (linkSlot != u32.MaxValue) {
+                        ClsSetArgFlags(args, linkSlot, opCode);
+                        if (head == u32.MaxValue) {
+                            head = linkSlot;
+                        }
+                        tail = linkSlot;
+                    }
                 }
 
                 if (!IsAtEof(ps, tokens)) {
@@ -5420,7 +5543,7 @@ bool ClsParseReduceClauses(ParseState ps, in Tokens tokens, Text text, Diagnosti
         }
     }
 
-    return sawReduce;
+    return ClsReduceRes { HasReduce = sawReduce, ReduceFirst = head };
 }
 
 bool ClsLooksLikeSnapshotStmt(in Tokens tokens, u32 startIdx) {
@@ -5532,7 +5655,7 @@ u32 ParseIfStmt(
 
         elseR = SliceRange.New(eStart, SubU32(stmts.LiveCount, eStart));
     }
-    if (stmts.LiveCount >= 131072) {
+    if (stmts.LiveCount >= 262144) {
         ClsEmitSlabFull(ps, tokens, text, diags);
         ClsLeaveDepth(aux);
         return u32.MaxValue;
@@ -5663,7 +5786,7 @@ u32 ParseStmtInner(
             aux,
         );
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -5755,7 +5878,7 @@ u32 ParseStmtInner(
             );
         }
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -5815,7 +5938,7 @@ u32 ParseStmtInner(
             aux,
         );
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -5847,7 +5970,7 @@ u32 ParseStmtInner(
                 aux,
             );
 
-            if (stmts.LiveCount >= 131072) {
+            if (stmts.LiveCount >= 262144) {
                 ClsEmitSlabFull(ps, tokens, text, diags);
                 return u32.MaxValue;
             }
@@ -6053,7 +6176,7 @@ u32 ParseStmtInner(
             "expected `}` closing switch body",
         );
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -6130,7 +6253,7 @@ u32 ParseStmtInner(
         );
 
         var bodyR = SliceRange.New(bStart, SubU32(stmts.LiveCount, bStart));
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsSetPendingContractLen(aux, lcMark);
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
@@ -6249,7 +6372,7 @@ u32 ParseStmtInner(
                 aux,
             );
 
-            if (stmts.LiveCount >= 131072) {
+            if (stmts.LiveCount >= 262144) {
                 ClsSetPendingContractLen(aux, rLcMark);
                 ClsEmitSlabFull(ps, tokens, text, diags);
                 return u32.MaxValue;
@@ -6374,7 +6497,7 @@ u32 ParseStmtInner(
         );
 
         var bodyR = SliceRange.New(bStart, SubU32(stmts.LiveCount, bStart));
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsSetPendingContractLen(aux, fLcMark);
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
@@ -6436,7 +6559,7 @@ u32 ParseStmtInner(
                 "expected `)` closing foreach header",
             );
 
-            bool hasReduce = ClsParseReduceClauses(ps, tokens, text, diags);
+            var reduceRes = ClsParseReduceClauses(ps, tokens, text, args, diags);
             u32 pLcMark = ClsGetPendingContractLen(aux);
             ClsParseContractClauses(
                 ps,
@@ -6471,7 +6594,7 @@ u32 ParseStmtInner(
             );
 
             var bodyR = SliceRange.New(bStart, SubU32(stmts.LiveCount, bStart));
-            if (stmts.LiveCount >= 131072) {
+            if (stmts.LiveCount >= 262144) {
                 ClsSetPendingContractLen(aux, pLcMark);
                 ClsEmitSlabFull(ps, tokens, text, diags);
                 return u32.MaxValue;
@@ -6480,7 +6603,7 @@ u32 ParseStmtInner(
             if (stmts.TryGet(sId, out var s)) {
                 s.Line = line;
                 s.NextStmt = u32.MaxValue;
-                if (hasReduce) {
+                if (reduceRes.HasReduce) {
                     s.StmtFlags = 8;
                 } else {
                     s.StmtFlags = 0;
@@ -6490,6 +6613,7 @@ u32 ParseStmtInner(
                 s.RegionExpr = regE;
                 s.IsParallel = 1;
                 s.BodyFirst = bFirst;
+                s.ReduceFirst = reduceRes.ReduceFirst;
                 s.LoopBody = bodyR;
             }
             ClsFlushPendingContracts(pendContracts, aux, contracts, pLcMark, 2, sId.Slot);
@@ -6513,7 +6637,7 @@ u32 ParseStmtInner(
             );
 
             var brR = SliceRange.New(brStart, SubU32(stmts.LiveCount, brStart));
-            if (stmts.LiveCount >= 131072) {
+            if (stmts.LiveCount >= 262144) {
                 ClsEmitSlabFull(ps, tokens, text, diags);
                 return u32.MaxValue;
             }
@@ -6577,7 +6701,7 @@ u32 ParseStmtInner(
             "expected `)` closing foreach header",
         );
 
-        bool hasReduce = ClsParseReduceClauses(ps, tokens, text, diags);
+        var reduceRes = ClsParseReduceClauses(ps, tokens, text, args, diags);
         u32 feLcMark = ClsGetPendingContractLen(aux);
         ClsParseContractClauses(
             ps,
@@ -6612,7 +6736,7 @@ u32 ParseStmtInner(
         );
 
         var bodyR = SliceRange.New(bStart, SubU32(stmts.LiveCount, bStart));
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsSetPendingContractLen(aux, feLcMark);
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
@@ -6621,7 +6745,7 @@ u32 ParseStmtInner(
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
             s.NextStmt = u32.MaxValue;
-            if (hasReduce) {
+            if (reduceRes.HasReduce) {
                 s.StmtFlags = 8;
             } else {
                 s.StmtFlags = 0;
@@ -6631,6 +6755,7 @@ u32 ParseStmtInner(
             s.RegionExpr = regE;
             s.IsParallel = 0;
             s.BodyFirst = bFirst;
+            s.ReduceFirst = reduceRes.ReduceFirst;
             s.LoopBody = bodyR;
         }
         ClsFlushPendingContracts(pendContracts, aux, contracts, feLcMark, 2, sId.Slot);
@@ -6665,7 +6790,7 @@ u32 ParseStmtInner(
             "expected `;` after return statement",
         );
 
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -6681,7 +6806,7 @@ u32 ParseStmtInner(
     }
     if (EatWord(ps, tokens, text, "break")) {
         ExpectKindDiag(ps, tokens, text, diags, TokenKind.Semi, "expected `;` after `break`");
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -6697,7 +6822,7 @@ u32 ParseStmtInner(
     }
     if (EatWord(ps, tokens, text, "continue")) {
         ExpectKindDiag(ps, tokens, text, diags, TokenKind.Semi, "expected `;` after `continue`");
-        if (stmts.LiveCount >= 131072) {
+        if (stmts.LiveCount >= 262144) {
             ClsEmitSlabFull(ps, tokens, text, diags);
             return u32.MaxValue;
         }
@@ -6776,7 +6901,7 @@ u32 ParseStmt(
     if (!ClsEnterDepth(aux, ps, tokens, text, diags)) {
         return u32.MaxValue;
     }
-    if (stmts.LiveCount >= 131068 || exprs.LiveCount >= 262136) {
+    if (stmts.LiveCount >= 262140 || exprs.LiveCount >= 524280) {
         ClsEmitDiagAt(
             ps,
             tokens,
@@ -6881,7 +7006,26 @@ u32 ParseParamList(
         if (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
             Advance(ps);
         }
-        if (params.LiveCount >= 16384) {
+        u32 defaultExpr = u32.MaxValue;
+        if (EatKind(ps, tokens, TokenKind.Assign)) {
+            defaultExpr = ParseExpr(
+                ps,
+                tokens,
+                text,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                pendContracts,
+                diags,
+                aux,
+                1,
+            );
+        }
+
+        if (params.LiveCount >= 32768) {
             ClsSetPendingAttrLen(aux, pAttrMark);
             ClsEmitDiagAt(
                 ps,
@@ -6892,7 +7036,7 @@ u32 ParseParamList(
                 false,
                 "DK-E140",
                 "parse",
-                "parameter capacity exceeded (16384)",
+                "parameter capacity exceeded (32768)",
                 "reduce the number of parameters or split the module",
                 "",
             );
@@ -6907,6 +7051,7 @@ u32 ParseParamList(
             p.IsIn = isIn;
             p.ParamMode = paramMode;
             p.TypeSlot = pTyRes.TypeSlot;
+            p.DefaultExpr = defaultExpr;
             p.Line = pLine;
             if (tokens.TryGetAt(namePos, out var nameTok)) {
                 p.NameLine = nameTok.Line;
@@ -10014,13 +10159,13 @@ bool ClsSlabsFull(
     in Exprs exprs,
 ) {
     if (
-        params.LiveCount >= 16383
-        || members.LiveCount >= 32767
-        || args.LiveCount >= 131071
+        params.LiveCount >= 32767
+        || members.LiveCount >= 65535
+        || args.LiveCount >= 262143
         || arms.LiveCount >= 16383
         || decls.LiveCount >= 16383
-        || stmts.LiveCount >= 131068
-        || exprs.LiveCount >= 262136
+        || stmts.LiveCount >= 262140
+        || exprs.LiveCount >= 524280
     ) {
         return true;
     }

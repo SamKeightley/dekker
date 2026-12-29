@@ -2483,6 +2483,16 @@ void X64CheckExpr(
                 e.OpKind == TokenKind.Coalesce
                 || e.OpKind == TokenKind.WrapOp
                 || e.OpKind == TokenKind.SatOp
+                || e.OpKind == TokenKind.WrapAdd
+                || e.OpKind == TokenKind.WrapSub
+                || e.OpKind == TokenKind.WrapMul
+            ) {
+                X64BumpError(xs);
+            }
+            if (
+                e.OpKind == TokenKind.SatAdd
+                || e.OpKind == TokenKind.SatSub
+                || e.OpKind == TokenKind.SatMul
             ) {
                 X64BumpError(xs);
             }
