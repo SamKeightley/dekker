@@ -30,6 +30,10 @@ pub region Diagnostics[4_096] {
     u32 HelpSet;
     TextId Repair;
     u32 RepairSet;
+    TextId RepairPatch;
+    u32 RepairPatchSet;
+    TextId BckCode;
+    u32 BckCodeSet;
     TextId EbnfHint;
     u32 EbnfHintSet;
 }
@@ -376,8 +380,56 @@ pub u32 EmitDiag(
     );
 }
 
+// Register one diagnostic with optional Binchkn E_* alias and executable repair patch.
+pub u32 EmitDiagWithBck(
+    Diagnostics diags,
+    Text text,
+    str code,
+    str bckCode,
+    str category,
+    u32 line,
+    u32 col,
+    u32 start,
+    u32 end,
+    str message,
+    str hint,
+    str repair,
+    str repairPatch,
+) {
+    u32 diagSlot = EmitDiagFull(
+        diags,
+        text,
+        code,
+        1,
+        category,
+        message,
+        "",
+        start,
+        end,
+        line,
+        col,
+        hint,
+        repair,
+        "",
+    );
+
+    if (diagSlot != u32.MaxValue) {
+        if (diags.TryGetAt(diagSlot, out var d)) {
+            if (StrLen(bckCode) > 0) {
+                d.BckCode = text.Intern(bckCode);
+                d.BckCodeSet = 1;
+            }
+            if (StrLen(repairPatch) > 0) {
+                d.RepairPatch = text.Intern(repairPatch);
+                d.RepairPatchSet = 1;
+            }
+        }
+    }
+    return diagSlot;
+}
+
 // Extended emission path for callers that need severity, a filename, or EBNF.
-u32 EmitDiagFull(
+pub u32 EmitDiagFull(
     Diagnostics diags,
     Text text,
     str code,
@@ -409,6 +461,8 @@ u32 EmitDiagFull(
     d.Col = col;
     d.HelpSet = 0;
     d.RepairSet = 0;
+    d.RepairPatchSet = 0;
+    d.BckCodeSet = 0;
     d.EbnfHintSet = 0;
     if (StrLen(hint) > 0) {
         d.Help = text.Intern(hint);
@@ -608,7 +662,47 @@ pub void RenderDiagsHuman(
     }
 }
 
-void RenderDiagsJson(in Diagnostics diags, in Text text, str fileName, Arena outBuf) {
+pub u32 DiagErrorCount(in Diagnostics diags) {
+    u32 errors = 0;
+    u32 i = 0;
+    while (i < diags.LiveCount) {
+        if (diags.TryGetAt(i, out var d)) {
+            if (d.Severity == 1) {
+                if (errors < u32.MaxValue) {
+                    errors += 1;
+                }
+            }
+        }
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+    }
+    return errors;
+}
+
+pub void RenderDiagsAgentJsonl(in Diagnostics diags, in Text text, str fileName, Arena outBuf) {
+    u32 i = 0;
+    while (i < diags.LiveCount) {
+        if (diags.TryGetAt(i, out var d)) {
+            outBuf.AppendStr("{\"code\":\"");
+            DiagAppendJsonEscaped(outBuf, text.Get(d.Code));
+            outBuf.AppendStr("\",\"file\":\"");
+            DiagAppendJsonEscaped(outBuf, fileName);
+            outBuf.AppendStr("\",\"line\":");
+            outBuf.AppendU64(d.Line);
+            outBuf.AppendStr(",\"col\":");
+            outBuf.AppendU64(d.Col);
+            outBuf.AppendStr(",\"message\":\"");
+            DiagAppendJsonEscaped(outBuf, text.Get(d.Message));
+            outBuf.AppendStr("\"}\n");
+        }
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+    }
+}
+
+pub void RenderDiagsJson(in Diagnostics diags, in Text text, str fileName, Arena outBuf) {
     u32 errors = 0;
     u32 i = 0;
     while (i < diags.LiveCount) {

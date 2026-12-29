@@ -7,6 +7,7 @@
 )]
 namespace Dekker1.Lexer;
 
+using Dekker1.Diag;
 using Dekker1.Token;
 
 u8 PeekByte(str src, u32 srcLen, u32 pos) {
@@ -168,6 +169,22 @@ void EmitToken(
 }
 
 pub LexStats LexSource(str src, Text text, Tokens tokens) {
+    using var discardDiags = Diagnostics.Init();
+    return LexSourceWithDiagnostics(src, text, tokens, discardDiags);
+}
+
+pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnostics diags) {
+    if (diags.LiveCount > u32.MaxValue) {
+        return LexStats {
+            TokenCount = 0,
+            KeywordCount = 0,
+            IdentCount = 0,
+            LiteralCount = 0,
+            ForeignIdiomCount = 0,
+            UnknownCount = 0,
+            LineCount = 1,
+        };
+    }
     u32 srcLen = StrLen(src);
     u32 pos = 0;
     u32 line = 1;
