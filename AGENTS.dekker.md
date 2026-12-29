@@ -73,6 +73,7 @@ These names, arities, and return types are the type-checker's current builtin ta
 | `ConstantTime` | requires constant-time behavior |
 | `NoDynamicGrowth` | forbids dynamically growing storage |
 | `MaxStackBytes` | sets the maximum stack budget |
+| `MaxSolverMs` | sets the per-obligation SMT solver time limit in milliseconds |
 | `ForbidCapabilities` | denies listed ambient capabilities |
 
 ## Migration and type-check diagnostics

@@ -37,6 +37,7 @@ pub struct ManifestPolicy {
     pub constant_time: bool,
     pub no_dynamic_growth: bool,
     pub max_stack_bytes: Option<u32>,
+    pub max_solver_ms: Option<u32>,
     pub forbid_capabilities: BTreeSet<String>,
 }
 
@@ -222,6 +223,20 @@ pub fn parse_manifest(source: &str, diags: &mut DiagnosticBag) -> DekkerManifest
                             "manifest",
                             format!(
                                 "invalid integer value `{}` for `[policy].max_stack_bytes`",
+                                val
+                            ),
+                            span,
+                        );
+                    }
+                },
+                "max_solver_ms" => match val.replace('_', "").parse::<u32>() {
+                    Ok(n) => manifest.policy.max_solver_ms = Some(n),
+                    Err(_) => {
+                        diags.error(
+                            "DK-E709",
+                            "manifest",
+                            format!(
+                                "invalid integer value `{}` for `[policy].max_solver_ms`",
                                 val
                             ),
                             span,
@@ -856,6 +871,34 @@ fn enforce_package_policy_non_weakening(
                     }
                 }
             }
+            "MaxSolverMs" => match arg.value.replace('_', "").parse::<u32>() {
+                Ok(mod_max) => {
+                    if let Some(pkg_max) = pkg_policy.max_solver_ms {
+                        if mod_max > pkg_max {
+                            diags.error(
+                                "DK-E703",
+                                "policy",
+                                format!(
+                                    "module `{}` requests `MaxSolverMs = {}`, exceeding `dekker.toml` ceiling `{}`",
+                                    module.namespace, mod_max, pkg_max
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    diags.error(
+                        "DK-E709",
+                        "policy",
+                        format!(
+                            "invalid integer value `{}` for `[ModulePolicy].MaxSolverMs` in module `{}`",
+                            arg.value, module.namespace
+                        ),
+                        span,
+                    );
+                }
+            },
             _ => {}
         }
     }
@@ -2037,6 +2080,7 @@ fn merge_modules(
     let mut ct = manifest.policy.constant_time;
     let mut ndg = manifest.policy.no_dynamic_growth;
     let mut max_stack = manifest.policy.max_stack_bytes;
+    let mut max_solver = manifest.policy.max_solver_ms;
     let mut forbid = manifest.policy.forbid_capabilities.clone();
     let mut env_name = if manifest.package.environment.is_empty() {
         "Std.Env.Sys".to_string()
@@ -2060,6 +2104,14 @@ fn merge_modules(
                 "MaxStackBytes" => {
                     if let Ok(v) = arg.value.replace('_', "").parse::<u32>() {
                         max_stack = Some(match max_stack {
+                            Some(cur) => cur.min(v),
+                            None => v,
+                        });
+                    }
+                }
+                "MaxSolverMs" => {
+                    if let Ok(v) = arg.value.replace('_', "").parse::<u32>() {
+                        max_solver = Some(match max_solver {
                             Some(cur) => cur.min(v),
                             None => v,
                         });
@@ -2112,6 +2164,12 @@ fn merge_modules(
     if let Some(ms) = max_stack {
         merged.policy.push(AttrArg {
             key: Some("MaxStackBytes".to_string()),
+            value: ms.to_string(),
+        });
+    }
+    if let Some(ms) = max_solver {
+        merged.policy.push(AttrArg {
+            key: Some("MaxSolverMs".to_string()),
             value: ms.to_string(),
         });
     }
@@ -5816,6 +5874,115 @@ i32 Main() {
             !slice_diags.has_errors(),
             "Classic `.dk` multi-module `pub struct Slice` failed:\n{}",
             slice_diags.to_human("Buf.App")
+        );
+    }
+
+    #[test]
+    fn max_solver_ms_manifest_parsing_ceiling_dk_e703_and_malformed_dk_e709() {
+        // 1. Valid `max_solver_ms` parses with underscores and propagates into merged module DIR policy.
+        let valid_toml = r#"
+[package]
+name = "demo.solver_budget"
+version = "0.1.0"
+
+[policy]
+deterministic = true
+max_solver_ms = 1_500
+"#;
+        let mut d_ok = DiagnosticBag::new();
+        let manifest = parse_manifest(valid_toml, &mut d_ok);
+        assert!(!d_ok.has_errors(), "{}", d_ok.to_human("dekker.toml"));
+        assert_eq!(manifest.policy.max_solver_ms, Some(1500));
+
+        let tighten_mod_src = r#"
+[ModulePolicy(Deterministic = true, MaxSolverMs = 750)]
+namespace Demo.SolverBudget;
+u64 Id(u64 x) { return x; }
+"#;
+        let m_tight = parse_module(tighten_mod_src, &mut d_ok);
+        enforce_package_policy_non_weakening(&m_tight, &manifest.policy, &mut d_ok);
+        assert!(
+            !d_ok.has_errors(),
+            "tightening MaxSolverMs below package ceiling must pass:\n{}",
+            d_ok.to_human("tight.dk")
+        );
+        let merged = merge_modules(
+            &[(&m_tight, false)],
+            "Demo.SolverBudget",
+            &manifest,
+            &mut d_ok,
+        );
+        let dir = crate::lower_to_dir(&merged, &mut d_ok);
+        assert!(!d_ok.has_errors(), "{}", d_ok.to_human("merged.dk"));
+        assert_eq!(dir.policy.max_solver_ms, Some(750));
+
+        // Package default propagates when module omits `MaxSolverMs`.
+        let inherit_mod_src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Demo.SolverInherit;
+u64 Id(u64 x) { return x; }
+"#;
+        let m_inherit = parse_module(inherit_mod_src, &mut d_ok);
+        let merged_inherit = merge_modules(
+            &[(&m_inherit, false)],
+            "Demo.SolverInherit",
+            &manifest,
+            &mut d_ok,
+        );
+        let dir_inherit = crate::lower_to_dir(&merged_inherit, &mut d_ok);
+        assert!(!d_ok.has_errors(), "{}", d_ok.to_human("inherit.dk"));
+        assert_eq!(dir_inherit.policy.max_solver_ms, Some(1500));
+
+        // 2. Module exceeding package `max_solver_ms` ceiling fails closed with `DK-E703`.
+        let exceed_mod_src = r#"
+[ModulePolicy(Deterministic = true, MaxSolverMs = 2000)]
+namespace Demo.SolverExceed;
+u64 Id(u64 x) { return x; }
+"#;
+        let mut d_exceed = DiagnosticBag::new();
+        let m_exceed = parse_module(exceed_mod_src, &mut d_exceed);
+        enforce_package_policy_non_weakening(&m_exceed, &manifest.policy, &mut d_exceed);
+        assert!(
+            d_exceed
+                .items()
+                .iter()
+                .any(|d| d.code == "DK-E703" && d.message.contains("MaxSolverMs")),
+            "expected DK-E703 when module MaxSolverMs exceeds dekker.toml max_solver_ms:\n{}",
+            d_exceed.to_human("exceed.dk")
+        );
+
+        // 3. Malformed `max_solver_ms` in `dekker.toml` and `[ModulePolicy]` fails closed with `DK-E709`.
+        for bad_val in ["\"bad\"", "-10", "true", "99999999999999"] {
+            let bad_toml = format!(
+                "[package]\nname = \"demo.bad_solver_ms\"\n\n[policy]\nmax_solver_ms = {bad_val}\n"
+            );
+            let mut d_bad = DiagnosticBag::new();
+            let _ = parse_manifest(&bad_toml, &mut d_bad);
+            assert!(
+                d_bad
+                    .items()
+                    .iter()
+                    .any(|d| d.code == "DK-E709" && d.message.contains("max_solver_ms")),
+                "expected DK-E709 for `max_solver_ms = {bad_val}`, got:\n{}",
+                d_bad.to_human("dekker.toml")
+            );
+        }
+
+        let bad_mod_policy = r#"
+[ModulePolicy(MaxSolverMs = "not_an_int")]
+namespace Demo.BadModSolverMs;
+u64 Id(u64 x) { return x; }
+"#;
+        let mut d_bad_mod = DiagnosticBag::new();
+        let m_bad_mod = parse_module(bad_mod_policy, &mut d_bad_mod);
+        enforce_package_policy_non_weakening(&m_bad_mod, &manifest.policy, &mut d_bad_mod);
+        assert!(
+            d_bad_mod
+                .items()
+                .iter()
+                .any(|d| d.code == "DK-E709" && d.message.contains("MaxSolverMs")),
+            "expected DK-E709 for malformed ModulePolicy MaxSolverMs:\n{}",
+            d_bad_mod.to_human("bad_mod.dk")
         );
     }
 }

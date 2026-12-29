@@ -160,7 +160,14 @@ Phase U1 ([ADR 0002](../decisions/0002-unify-binchkn-into-dekker.md)) enforces s
 | `DK-E338` | Construct forbidden by the active `@profile(freestanding\|systems\|app\|script)` (`E_PROFILE`) | Remove growable allocations or hosted OS capabilities in `freestanding`, or select an appropriate `@profile` |
 | `DK-E339` | Growable slab allocation or hosted OS capability inside an `@isr(...)` handler (`E_ISR_ALLOC`) | Use caller-provided fixed-capacity pools/slabs and `UnsafeHw` only inside interrupt handlers |
 | `DK-E340` | Missing `@max_stack` or `@isr` call-tree stack usage exceeds `@max_stack` bytes (`E_ISR_STACK`) | Shrink local frame / callee stack usage or raise the declared `@max_stack` byte budget |
-| `DK-E341` | Proven scoped scratch peak exceeds `@max_scratch` bytes (`E_SCRATCH_BUDGET`) | Reduce temporary scratch allocations or increase the function's `@max_scratch` byte budget |
+| `DK-E341` | Static Tier-0 local `QF_LIA` / Octagon / dominator-coalesced `must`, slice, or wire-bounds violation in `dekker0 check` (`P3.2` / `Binchkn U2`), or proven scoped scratch peak exceeding `@max_scratch` bytes (`E_SCRATCH_BUDGET`) | Establish a dominating length/index guard (`if (buf.Len < N) { return ...; }` or `must buf.len >= N else ...`) covering the maximum accessed offset + width, or reduce scratch usage / raise `@max_scratch` |
+
+### `DK-E341` (`E_SCRATCH_BUDGET`) — Static Tier-0 Bounds or `@max_scratch` Budget Violation
+
+During `dekker0 check`, `dekker-smt::tier0_bounds` runs a polynomial-time Tier-0 local `QF_LIA`/Octagon and dominator-coalesced `must`/slice/wire-bounds pass across `.dk` and `.bck` functions (`P3.2` / `Binchkn U2`) alongside Freeze 0.2 `@max_scratch` byte-budget verification:
+
+- **Static Tier-0 bounds failure:** Triggered when `dekker0 check` statically refutes a `Span`/`Slice`, sub-slice, or `wire` offset+width access (or a statically contradictory local bound) under the dominating `if` / `must` guards at that program point. Establish a dominating length check (`if (buf.Len < 8) { return; }` in `.dk` or `must buf.len >= 8 else fail ...` in `.bck`) so subsequent accesses within `0..8` coalesce under one verified bound.
+- **Scoped scratch budget overrun (`@max_scratch`):** Triggered when proven transient scratch allocations across a function and its callees exceed `@max_scratch(Bytes)`. Shrink temporary scratch buffers or raise the declared `@max_scratch` ceiling.
 
 ## Concurrency, Effect Contracts & Compaction Errors (`DK-E501`–`DK-E504`)
 
@@ -218,21 +225,28 @@ implement Reader for Items {
 |---|---|
 | `DK-E701` | Function requests `[Capability(X)]` forbidden by `[ModulePolicy]` |
 | `DK-E702` | Dependency package uses a capability not listed in its `dekker.toml` `allow = [...]` ceiling |
-| `DK-E703` | Module or dependency does not satisfy a `require = [...]` / package `[policy]` ceiling in `dekker.toml` |
+| `DK-E703` | Module or dependency does not satisfy a `require = [...]` / package `[policy]` ceiling in `dekker.toml` (including a module `[ModulePolicy(MaxSolverMs = N)]` exceeding `[policy].max_solver_ms`) |
 | `DK-E704` | Dependency weakens root `deterministic`, `no_dynamic_growth`, or `constant_time` policy |
 | `DK-E705` | Dependency exceeds root `max_stack_bytes` ceiling or fails pinned `sha256` digest verification |
 | `DK-E706` | Ambient authority violation: calling `FsReadFile`/`FsWriteFile`/`FsWriteArena`, `R.OpenPersistent`, or `R.OpenShared` without `[Capability(Fs)]` |
 | `DK-E707` | `[Resizable]` region declared in a module with `[ModulePolicy(NoDynamicGrowth = true)]` |
 | `DK-E708` | Missing capability declaration (`E_MISSING_CAP`): calling an effectful operation without naming the required capability in `using [...]` or receiving a capability handle |
-| `DK-E709`–`DK-E710` | Unreadable/escaped manifest or module path (`DK-E709`), or missing `[package].name` (`DK-E710`) |
+| `DK-E709`–`DK-E710` | Unreadable/escaped manifest or module path, unknown `[policy]` key, or invalid integer for `[policy].max_stack_bytes` / `[policy].max_solver_ms` (`DK-E709`), or missing `[package].name` (`DK-E710`) |
 | `DK-E711` | Malformed `dekker.toml` section or key/value entry |
 | `DK-E712` | Prohibited `[build-dependencies]` or `build` script in `dekker.toml` |
 | `DK-E713`–`DK-E714` | Library dependency defines `Main` (`DK-E713`), or package contains no `.dk`/`.bck` source modules (`DK-E714`) |
 | `DK-E715` | Ambient OS authority in `@profile(script)` (`E_AMBIENT_IO`): naming `Fs`, `Net`, or `Clock` in `using [...]` instead of accepting attenuated capability handle parameters (`ReadFile`, `WriteDir`) |
 
-## Proof Failures (`DK-P001`)
+## Proof Failures (`DK-P001`), Solver Fuel & `[MaxUlp]` Attributes
 
-`dekker0 prove` reports a failed or unimplemented obligation as `DK-P001`. The human diagnostic names the function or claim, states the obligation, shows the source line when it can be located, and prints `= note: counterexample:` when a falsifying assignment is available.
+`dekker0 prove` reports any failed or unimplemented formal obligation (under `--mode=release`, default) as `DK-P001`. Human output names the function or claim, states the obligation kind (`underflow_guard`, `overflow_guard`, `div_by_zero`, `shift_bounds`, `slice_bounds`, `bit_bounds`, `wire_bounds`, `numeric_conversion_range`, `call_requires`, `ensures`, `loop_invariant_entry`, `loop_invariant_step`, `refinement_*`, `max_ulp`, `crdt_*`, or `static_proof_claim`), highlights the source span when resolvable, and prints `= note: counterexample:` when a falsifying witness or failure reason is produced:
+
+- **SSA WP & compositional summary failures (`P3.2`–`P3.4`):** Includes unguarded unsigned/signed `+`, `-`, `*`, unary `-`, signed `INT_MIN / -1` and `INT_MIN % -1` overflow, division/remainder by zero, shift widths `>= bit_width`, out-of-range slice/bit/wire indexing, unmet callee `requires(...)` (`call_requires`, checked compositionally without inlining callee bodies or retaining facts across `WriteMask`-havocked columns), and violated Liquid-Type refinement predicates (`F6`).
+- **Floating-point ULP certification & Dekker `f64x2` attributes (`[MaxUlp]` / `[AutoF64x2]`, `F20`):**
+  - `[MaxUlp(N)]` on an `f32`- or `f64`-returning function certifies via interval + rounding-error propagation that worst-case return drift stays within `N` ULPs. Float inputs and region float columns must carry finite `requires(...)` intervals (for example `requires(x >= 1.0 && x <= 2.0)`), and loops must have constant trip counts (`<= 256`); unbounded inputs, possible division by zero, recursion, or drift `> N` ULPs emit `DK-P001` (`max_ulp`) in `--mode=release` (or `CHECKED_TRAP` in `--mode=dev`).
+  - `[MaxUlp(N, AutoF64x2 = true)]` and `[AutoF64x2]` enable Theodorus Dekker error-free `TwoSum` / `TwoProd` double-double (`f64x2`) promotion in `dekker-c23` and `max_ulp.rs` so ill-conditioned `f64` kernels satisfy tight ULP bounds.
+- **Solver fuel exhaustion (`MaxSolverMs` / `[policy].max_solver_ms`, `C4`):** Setting `[ModulePolicy(MaxSolverMs = <u32>)]` on a module or `max_solver_ms = <u32>` under `[policy]` in `dekker.toml` bounds per-query solver runtime in milliseconds for both builtin CDCL(T) and `--solver=z3`. Queries that exceed the budget fail closed in `--mode=release` with `DK-P001` and `counterexample: solver fuel exhausted (MaxSolverMs = <N>)`.
+- **Cached proof replay (`C5`):** `dekker0 prove` caches per-function and module-pass obligation lists by content hash (see [Toolchain CLI Reference](../toolchain/cli-reference.md)); cached `FAILED` entries replay identical `DK-P001` diagnostics and counterexamples until the function, module proof interface, verify mode, or solver changes.
 
 ## Anti-Abuse, IP Protection & Constant-Time Secrecy Errors (`DK-E910`–`DK-E922`)
 

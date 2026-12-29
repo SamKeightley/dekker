@@ -84,7 +84,7 @@ void ParallelPrep(Drones d, f32<s> dt) {
 u32 CountAlerts(in Drones d) {
     u32 count = 0;
     foreach (var e in d) {
-        if (e.StatusWord == 1) {
+        if (e.StatusWord == 1 && count < u32.MaxValue) {
             count += 1;
         }
     }

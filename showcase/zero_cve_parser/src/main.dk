@@ -19,7 +19,7 @@ void CopyWithMutation(in Arena src, Arena dst, u32 copyLen, u32 mutIdx, u8 mutVa
     while (i < copyLen) {
         if (i == mutIdx) {
             dst.AppendByte(mutVal);
-        } else {
+        } else if (i < src.UsedBytes) {
             dst.AppendByte(src.ByteAt(i));
         }
         i = i +% 1;
@@ -71,7 +71,10 @@ i32 Main() {
     }
 
     // 4. Adversarial test C: single-bit payload tamper rejected with ChecksumMismatch
-    u8 flipped = (wireBuf.ByteAt(26) ^ 1);
+    u8 flipped = 0;
+    if (wireBuf.UsedBytes > 26) {
+        flipped = wireBuf.ByteAt(26) ^ 1;
+    }
     CopyWithMutation(wireBuf, mutBuf, wireBuf.UsedBytes, 26, flipped);
     var crcRes = DecodeWireStream(mutBuf, badFrames);
     if (crcRes is err var crcErr) {

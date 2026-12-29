@@ -90,6 +90,9 @@ u32 Fnv1a32(in Arena buf, u32 start, u32 count) {
     u32 hash = 2_166_136_261;
     u32 i = 0;
     while (i < count) {
+        if (start +% i >= buf.UsedBytes) {
+            return hash;
+        }
         u32 b = buf.ByteAt(start +% i).ProvenTo<u32>();
         hash = (hash ^ b) *% 16_777_619;
         i = i +% 1;
@@ -100,6 +103,9 @@ u32 Fnv1a32(in Arena buf, u32 start, u32 count) {
 
 /// Decodes a big-endian `u16` at `off` (caller proves `off + 2 <= buf.UsedBytes`).
 u16 ReadBeU16(in Arena buf, u32 off) {
+    if (off >= buf.UsedBytes || buf.UsedBytes -% off < 2) {
+        return 0;
+    }
     u32 hi = buf.ByteAt(off).ProvenTo<u32>();
     u32 lo = buf.ByteAt(off +% 1).ProvenTo<u32>();
     return ((hi << 8) | lo).ClampTo<u16>();
@@ -107,6 +113,9 @@ u16 ReadBeU16(in Arena buf, u32 off) {
 
 /// Decodes a big-endian `u32` at `off` (caller proves `off + 4 <= buf.UsedBytes`).
 u32 ReadBeU32(in Arena buf, u32 off) {
+    if (off >= buf.UsedBytes || buf.UsedBytes -% off < 4) {
+        return 0;
+    }
     u32 b0 = buf.ByteAt(off).ProvenTo<u32>();
     u32 b1 = buf.ByteAt(off +% 1).ProvenTo<u32>();
     u32 b2 = buf.ByteAt(off +% 2).ProvenTo<u32>();

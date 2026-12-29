@@ -1,0 +1,35 @@
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.P32SsaWp;
+
+u64 AddGuarded(u64 a, u64 b) {
+    if (a > u64.MaxValue - b) {
+        return 0;
+    }
+    return a + b;
+}
+
+u64 SubGuarded(u64 a, u64 b) {
+    if (a < b) {
+        return 0;
+    }
+    return a - b;
+}
+
+u64 Diamond(u64 x, bool c) {
+    u64 y = 1;
+    if (c) {
+        y = x;
+    } else {
+        y = 2;
+    }
+    if (y > u64.MaxValue - 1) {
+        return 0;
+    }
+    return y + 1;
+}
+
+claim "p32 arithmetic bounds are statically safe" {
+    verify static_proof(AddGuarded);
+    verify static_proof(SubGuarded);
+    verify static_proof(Diamond);
+}

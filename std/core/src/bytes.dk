@@ -83,6 +83,9 @@ pub u64 Fnv1a64(in Arena buf, u32 start, u32 len) {
     u64 hash = 14_695_981_039_346_656_037;
     u32 i = 0;
     while (i < len) {
+        if (start +% i >= buf.UsedBytes) {
+            return hash;
+        }
         u8 raw = buf.ByteAt(start +% i);
         u64 b = raw.ProvenTo<u64>();
         hash = (hash ^ b) *% 1_099_511_628_211;

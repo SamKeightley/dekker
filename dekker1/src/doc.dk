@@ -57,11 +57,13 @@ void DocAppendSlice(Arena outBuf, str src, u32 start, u32 len) {
         if (start >= srcLen) {
             break;
         }
-        if (i >= srcLen - start) {
+        if (i >= SubU32(srcLen, start)) {
             break;
         }
-        outBuf.AppendByte(StrByteAt(src, start + i));
-        i += 1;
+        outBuf.AppendByte(StrByteAt(src, AddU32(start, i)));
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -69,10 +71,10 @@ void DocAppendHtmlEscapedSlice(Arena outBuf, str src, u32 start, u32 len) {
     u32 srcLen = StrLen(src);
     u32 i = 0;
     while (i < len) {
-        if (start >= srcLen || i >= srcLen - start) {
+        if (start >= srcLen || i >= SubU32(srcLen, start)) {
             break;
         }
-        u8 b = StrByteAt(src, start + i);
+        u8 b = StrByteAt(src, AddU32(start, i));
         if (b == 38) {
             outBuf.AppendStr("&amp;");
         } else if (b == 60) {
@@ -84,7 +86,9 @@ void DocAppendHtmlEscapedSlice(Arena outBuf, str src, u32 start, u32 len) {
         } else {
             outBuf.AppendByte(b);
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -104,7 +108,9 @@ void DocAppendSlug(Arena outBuf, str name) {
         } else {
             outBuf.AppendByte(45);
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -116,7 +122,7 @@ bool DocPathEndsWith(str path, str suffix) {
     }
     u32 i = 0;
     while (i < sLen) {
-        u8 a = StrByteAt(path, pLen - sLen + i);
+        u8 a = StrByteAt(path, AddU32(SubU32(pLen, sLen), i));
         u8 b = StrByteAt(suffix, i);
         if (a >= 65 && a <= 90) {
             a = a + 32;
@@ -127,7 +133,9 @@ bool DocPathEndsWith(str path, str suffix) {
         if (a != b) {
             return false;
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return true;
 }
@@ -152,7 +160,9 @@ u32 DocLineOfOffset(str src, u32 offset) {
                 line += 1;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return line;
 }
@@ -167,17 +177,23 @@ void DocExtractDocBlocks(str src, DocBlocks blocks, Arena moduleDoc) {
     while (pos < srcLen) {
         u8 b = DocByteAtSrc(src, srcLen, pos);
         if (b == 32 || b == 9 || b == 13) {
-            pos += 1;
+            if (pos < u32.MaxValue) {
+                pos += 1;
+            }
             continue;
         }
         if (b == 10) {
-            pos += 1;
+            if (pos < u32.MaxValue) {
+                pos += 1;
+            }
             u32 look = pos;
             while (
                 look < srcLen
                 && (DocByteAtSrc(src, srcLen, look) == 32 || DocByteAtSrc(src, srcLen, look) == 9 || DocByteAtSrc(src, srcLen, look) == 13)
             ) {
-                look += 1;
+                if (look < u32.MaxValue) {
+                    look += 1;
+                }
             }
             if (look < srcLen && DocByteAtSrc(src, srcLen, look) == 10) {
                 if (pendingStart != u32.MaxValue) {
@@ -204,31 +220,43 @@ void DocExtractDocBlocks(str src, DocBlocks blocks, Arena moduleDoc) {
                 pendingStart = u32.MaxValue;
             }
 
-            pos += 1;
+            if (pos < u32.MaxValue) {
+                pos += 1;
+            }
             while (pos < srcLen) {
                 u8 sc = DocByteAtSrc(src, srcLen, pos);
-                if (sc == 92 && pos + 1 < srcLen) {
-                    pos += 2;
+                if (sc == 92 && AddU32(pos, 1) < srcLen) {
+                    if (pos <= u32.MaxValue - 2) {
+                        pos += 2;
+                    }
                     continue;
                 }
                 if (sc == 34 || sc == 10) {
                     if (sc == 34) {
-                        pos += 1;
+                        if (pos < u32.MaxValue) {
+                            pos += 1;
+                        }
                     }
                     break;
                 }
-                pos += 1;
+                if (pos < u32.MaxValue) {
+                    pos += 1;
+                }
             }
             continue;
         }
-        if (b == 47 && DocByteAtSrc(src, srcLen, pos + 1) == 47) {
+        if (b == 47 && DocByteAtSrc(src, srcLen, AddU32(pos, 1)) == 47) {
             u32 start = pos;
-            pos += 2;
-            while (pos < srcLen && DocByteAtSrc(src, srcLen, pos) != 10) {
-                pos += 1;
+            if (pos <= u32.MaxValue - 2) {
+                pos += 2;
             }
-            bool isModule = start + 2 < srcLen && DocByteAtSrc(src, srcLen, start + 2) == 33;
-            bool isOuter = start + 2 < srcLen && DocByteAtSrc(src, srcLen, start + 2) == 47 && (start + 3 >= srcLen || DocByteAtSrc(src, srcLen, start + 3) != 47);
+            while (pos < srcLen && DocByteAtSrc(src, srcLen, pos) != 10) {
+                if (pos < u32.MaxValue) {
+                    pos += 1;
+                }
+            }
+            bool isModule = AddU32(start, 2) < srcLen && DocByteAtSrc(src, srcLen, AddU32(start, 2)) == 33;
+            bool isOuter = AddU32(start, 2) < srcLen && DocByteAtSrc(src, srcLen, AddU32(start, 2)) == 47 && (AddU32(start, 3) >= srcLen || DocByteAtSrc(src, srcLen, AddU32(start, 3)) != 47);
             if (isModule) {
                 if (pendingStart != u32.MaxValue) {
                     var mid = blocks.Spawn();
@@ -240,12 +268,14 @@ void DocExtractDocBlocks(str src, DocBlocks blocks, Arena moduleDoc) {
                     pendingStart = u32.MaxValue;
                 }
 
-                u32 rest = start + 3;
+                u32 rest = AddU32(start, 3);
                 if (rest < pos && DocByteAtSrc(src, srcLen, rest) == 32) {
-                    rest += 1;
+                    if (rest < u32.MaxValue) {
+                        rest += 1;
+                    }
                 }
                 if (pos > rest) {
-                    DocAppendSlice(moduleDoc, src, rest, pos - rest);
+                    DocAppendSlice(moduleDoc, src, rest, SubU32(pos, rest));
                 }
                 moduleDoc.AppendByte(10);
             } else if (isOuter) {
@@ -266,7 +296,7 @@ void DocExtractDocBlocks(str src, DocBlocks blocks, Arena moduleDoc) {
 
             continue;
         }
-        if (b == 47 && DocByteAtSrc(src, srcLen, pos + 1) == 42) {
+        if (b == 47 && DocByteAtSrc(src, srcLen, AddU32(pos, 1)) == 42) {
             if (pendingStart != u32.MaxValue) {
                 var bid = blocks.Spawn();
                 if (blocks.TryGet(bid, out var bb)) {
@@ -277,21 +307,30 @@ void DocExtractDocBlocks(str src, DocBlocks blocks, Arena moduleDoc) {
                 pendingStart = u32.MaxValue;
             }
 
-            pos += 2;
+            if (pos <= u32.MaxValue - 2) {
+                pos += 2;
+            }
             u32 depth = 1;
             while (pos < srcLen && depth > 0) {
                 u8 c0 = DocByteAtSrc(src, srcLen, pos);
-                u8 c1 = DocByteAtSrc(src, srcLen, pos + 1);
+                u8 c1 = DocByteAtSrc(src, srcLen, AddU32(pos, 1));
                 if (c0 == 47 && c1 == 42) {
-                    depth += 1;
-                    pos += 2;
+                    if (depth < u32.MaxValue) {
+                        depth += 1;
+                    }
+                    if (pos <= u32.MaxValue - 2) {
+                        pos += 2;
+                    }
                 } else if (c0 == 42 && c1 == 47) {
-                    depth = depth - 1;
-                    pos += 2;
-                } else {
+                    depth = SubU32(depth, 1);
+                    if (pos <= u32.MaxValue - 2) {
+                        pos += 2;
+                    }
+                } else if (pos < u32.MaxValue) {
                     pos += 1;
                 }
             }
+
             continue;
         }
         if (pendingStart != u32.MaxValue) {
@@ -304,7 +343,9 @@ void DocExtractDocBlocks(str src, DocBlocks blocks, Arena moduleDoc) {
             pendingStart = u32.MaxValue;
         }
 
-        pos += 1;
+        if (pos < u32.MaxValue) {
+            pos += 1;
+        }
     }
     if (pendingStart != u32.MaxValue) {
         var eid = blocks.Spawn();
@@ -325,7 +366,9 @@ void DocAppendDocMarkdownBody(Arena outBuf, str src, u32 start, u32 end, bool as
     while (pos < end) {
         u32 lineStart = pos;
         while (pos < end && DocByteAtSrc(src, srcLen, pos) != 10) {
-            pos += 1;
+            if (pos < u32.MaxValue) {
+                pos += 1;
+            }
         }
         u32 lineEnd = pos;
         u32 i = lineStart;
@@ -333,30 +376,40 @@ void DocAppendDocMarkdownBody(Arena outBuf, str src, u32 start, u32 end, bool as
             i < lineEnd
             && (DocByteAtSrc(src, srcLen, i) == 32 || DocByteAtSrc(src, srcLen, i) == 9)
         ) {
-            i += 1;
+            if (i < u32.MaxValue) {
+                i += 1;
+            }
         }
         if (
-            i + 2 < lineEnd
+            AddU32(i, 2) < lineEnd
             && DocByteAtSrc(src, srcLen, i) == 47
-            && DocByteAtSrc(src, srcLen, i + 1) == 47
-            && DocByteAtSrc(src, srcLen, i + 2) == 47
+            && DocByteAtSrc(src, srcLen, AddU32(i, 1)) == 47
+            && DocByteAtSrc(src, srcLen, AddU32(i, 2)) == 47
         ) {
-            i += 3;
+            if (i <= u32.MaxValue - 3) {
+                i += 3;
+            }
             if (i < lineEnd && DocByteAtSrc(src, srcLen, i) == 32) {
-                i += 1;
+                if (i < u32.MaxValue) {
+                    i += 1;
+                }
             }
         }
         if (asHtml) {
             if (i < lineEnd && DocByteAtSrc(src, srcLen, i) == 35) {
                 u32 h = i;
                 while (h < lineEnd && DocByteAtSrc(src, srcLen, h) == 35) {
-                    h += 1;
+                    if (h < u32.MaxValue) {
+                        h += 1;
+                    }
                 }
                 if (h < lineEnd && DocByteAtSrc(src, srcLen, h) == 32) {
-                    h += 1;
+                    if (h < u32.MaxValue) {
+                        h += 1;
+                    }
                 }
                 outBuf.AppendStr("<h4>");
-                DocAppendHtmlEscapedSlice(outBuf, src, h, lineEnd - h);
+                DocAppendHtmlEscapedSlice(outBuf, src, h, SubU32(lineEnd, h));
                 outBuf.AppendStr("</h4>\n");
             } else if (i >= lineEnd) {
                 outBuf.AppendStr("<br>\n");
@@ -372,7 +425,9 @@ void DocAppendDocMarkdownBody(Arena outBuf, str src, u32 start, u32 end, bool as
             outBuf.AppendByte(10);
         }
         if (pos < end && DocByteAtSrc(src, srcLen, pos) == 10) {
-            pos += 1;
+            if (pos < u32.MaxValue) {
+                pos += 1;
+            }
         }
     }
 }
@@ -383,20 +438,22 @@ void DocAppendLinkedMdLine(Arena outBuf, str src, u32 start, u32 end) {
     while (i < end) {
         u8 b = DocByteAtSrc(src, srcLen, i);
         if (b == 91) {
-            u32 close = i + 1;
+            u32 close = AddU32(i, 1);
             while (close < end && DocByteAtSrc(src, srcLen, close) != 93) {
-                close += 1;
+                if (close < u32.MaxValue) {
+                    close += 1;
+                }
             }
-            if (close < end && close > i + 1) {
+            if (close < end && close > AddU32(i, 1)) {
                 bool alreadyLink = false;
-                if (close + 1 < end && DocByteAtSrc(src, srcLen, close + 1) == 40) {
+                if (AddU32(close, 1) < end && DocByteAtSrc(src, srcLen, AddU32(close, 1)) == 40) {
                     alreadyLink = true;
                 }
                 if (!alreadyLink) {
                     outBuf.AppendByte(91);
-                    DocAppendSlice(outBuf, src, i + 1, close - i - 1);
+                    DocAppendSlice(outBuf, src, AddU32(i, 1), SubU32(SubU32(close, i), 1));
                     outBuf.AppendStr("](#");
-                    u32 s = i + 1;
+                    u32 s = AddU32(i, 1);
                     while (s < close) {
                         u8 ch = DocByteAtSrc(src, srcLen, s);
                         if (ch >= 65 && ch <= 90) {
@@ -406,16 +463,20 @@ void DocAppendLinkedMdLine(Arena outBuf, str src, u32 start, u32 end) {
                         } else {
                             outBuf.AppendByte(45);
                         }
-                        s += 1;
+                        if (s < u32.MaxValue) {
+                            s += 1;
+                        }
                     }
                     outBuf.AppendByte(41);
-                    i = close + 1;
+                    i = AddU32(close, 1);
                     continue;
                 }
             }
         }
         outBuf.AppendByte(b);
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -425,13 +486,15 @@ void DocAppendLinkedHtmlLine(Arena outBuf, str src, u32 start, u32 end) {
     while (i < end) {
         u8 b = DocByteAtSrc(src, srcLen, i);
         if (b == 91) {
-            u32 close = i + 1;
+            u32 close = AddU32(i, 1);
             while (close < end && DocByteAtSrc(src, srcLen, close) != 93) {
-                close += 1;
+                if (close < u32.MaxValue) {
+                    close += 1;
+                }
             }
-            if (close < end && close > i + 1) {
+            if (close < end && close > AddU32(i, 1)) {
                 outBuf.AppendStr("<a href=\"#");
-                u32 s = i + 1;
+                u32 s = AddU32(i, 1);
                 while (s < close) {
                     u8 ch = DocByteAtSrc(src, srcLen, s);
                     if (ch >= 65 && ch <= 90) {
@@ -441,18 +504,24 @@ void DocAppendLinkedHtmlLine(Arena outBuf, str src, u32 start, u32 end) {
                     } else {
                         outBuf.AppendByte(45);
                     }
-                    s += 1;
+                    if (s < u32.MaxValue) {
+                        s += 1;
+                    }
                 }
                 outBuf.AppendStr("\"><code>");
-                DocAppendHtmlEscapedSlice(outBuf, src, i + 1, close - i - 1);
+                DocAppendHtmlEscapedSlice(outBuf, src, AddU32(i, 1), SubU32(SubU32(close, i), 1));
                 outBuf.AppendStr("</code></a>");
-                i = close + 1;
+                i = AddU32(close, 1);
                 if (i < end && DocByteAtSrc(src, srcLen, i) == 40) {
                     while (i < end && DocByteAtSrc(src, srcLen, i) != 41) {
-                        i += 1;
+                        if (i < u32.MaxValue) {
+                            i += 1;
+                        }
                     }
                     if (i < end) {
-                        i += 1;
+                        if (i < u32.MaxValue) {
+                            i += 1;
+                        }
                     }
                 }
                 continue;
@@ -467,7 +536,9 @@ void DocAppendLinkedHtmlLine(Arena outBuf, str src, u32 start, u32 end) {
         } else {
             outBuf.AppendByte(b);
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -481,11 +552,13 @@ u32 DocFindDocBlockForLine(in DocBlocks blocks, u32 itemLine) {
                 best = i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     if (best != u32.MaxValue) {
         if (blocks.TryGetAt(best, out var chosen)) {
-            if (chosen.Line + 8 < itemLine) {
+            if (AddU32(chosen.Line, 8) < itemLine) {
                 return u32.MaxValue;
             }
         }
@@ -517,7 +590,9 @@ void DocAppendSignatureFromTokens(
             if (tok.Line == itemLine) {
                 started = 1;
             } else {
-                i += 1;
+                if (i < u32.MaxValue) {
+                    i += 1;
+                }
                 continue;
             }
         }
@@ -543,7 +618,7 @@ void DocAppendSignatureFromTokens(
                 || tok.Kind == TokenKind.RAngle
             ) {
                 if (depth > 0) {
-                    depth = depth - 1;
+                    depth = SubU32(depth, 1);
                 }
             }
             bool needSpace = false;
@@ -589,7 +664,9 @@ void DocAppendSignatureFromTokens(
             prevKind = tok.Kind;
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -685,7 +762,9 @@ pub bool EmitDocs(
     while (idx < declCount) {
         if (decls.TryGetAt(idx, out var d)) {
             if (d.Tag == DeclsTag.Policy || d.Tag == DeclsTag.UsingDecl) {
-                idx += 1;
+                if (idx < u32.MaxValue) {
+                    idx += 1;
+                }
                 continue;
             }
             var kind = "item";
@@ -780,12 +859,17 @@ pub bool EmitDocs(
                 outBuf.AppendStr("</code></p>\n");
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     if (asHtml) {
         outBuf.AppendStr("</body></html>\n");
     }
-    if (outBuf.UsedBytes == 0 || outBuf.ByteAt(outBuf.UsedBytes - 1) != 10) {
+    if (
+        outBuf.UsedBytes == 0
+        || (outBuf.UsedBytes > 0 && outBuf.ByteAt(outBuf.UsedBytes - 1) != 10)
+    ) {
         outBuf.AppendByte(10);
     }
     return true;
