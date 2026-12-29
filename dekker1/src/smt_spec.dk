@@ -459,7 +459,7 @@ u64 SspcModU64(u64 a, u64 b) {
 }
 
 i64 SspcNegI64(i64 a) {
-    i64 minNeg = 0 - 9_223_372_036_854_775_807;
+    i64 minNeg = -9_223_372_036_854_775_807;
     if (a < minNeg) {
         return a;
     }
@@ -506,7 +506,7 @@ u64 SspcMaskBitsU64(u32 bits) {
 
 i64 SspcMinSignedForBits(u32 bits) {
     if (bits == 0 || bits >= 64) {
-        i64 m = 0 - 9_223_372_036_854_775_807;
+        i64 m = -9_223_372_036_854_775_807;
         return m - 1;
     }
     u64 one = 1;
@@ -524,7 +524,7 @@ u64 SspcI64BitsU64(i64 val) {
     if (val >= 0) {
         return val.ClampTo<u64>();
     }
-    i64 minNegMax = 0 - 9_223_372_036_854_775_807;
+    i64 minNegMax = -9_223_372_036_854_775_807;
     if (val < minNegMax) {
         u64 one = 1;
         return one << 63;
@@ -6117,7 +6117,7 @@ SspcEqBool SspcEqBoolErr(u32 isUnsup, TextId msg) {
 }
 
 i64 SspcI64Min() {
-    i64 m = 0 - 9_223_372_036_854_775_807;
+    i64 m = -9_223_372_036_854_775_807;
     return m - 1;
 }
 

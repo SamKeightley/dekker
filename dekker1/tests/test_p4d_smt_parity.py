@@ -639,7 +639,7 @@ def main():
         b14_assign.write_text(
             "module test.w2_b14_assign\n\n"
             'verify "assign must update var" {\n'
-            "    let mut a: u32 := 10\n"
+            "    var a: u32 := 10\n"
             "    a <- 99\n"
             "    check a == 10\n"
             "}\n",
