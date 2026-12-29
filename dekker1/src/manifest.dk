@@ -9,6 +9,7 @@ namespace Dekker1.Manifest;
 
 using Dekker1.Ast;
 using Dekker1.Diag;
+using Dekker1.DirEffects;
 using Dekker1.Dmeta;
 using Dekker1.Token;
 
@@ -47,7 +48,1141 @@ pub region MfstDeps[64] {
     u32 Line;
 }
 
-// Pure dekker.toml parser + policy/capability ceiling & C2/C5 helpers (P4.2 Wave 1 W6)
+// Module namespace registry for cross-module `using` verification (DK-E230/E231)
+[Static]
+pub region MfstModNamespaces[256] {
+    u32 ModIdx;
+    TextId Namespace;
+}
+
+// Directed `using` import edges (FromModIdx imports TargetNs at Line)
+[Static]
+pub region MfstUsingEdges[1_024] {
+    u32 FromModIdx;
+    TextId TargetNs;
+    u32 Line;
+}
+
+// Internal streaming TOML parser cursor (single live slot)
+[Static]
+region MfstCursor[4] {
+    u32 Pos;
+    u32 Len;
+    u32 Line;
+    u32 Section;
+    u32 HasPkgSec;
+    u32 ActiveDepSlot;
+    u32 ErrCount;
+}
+
+// Duplicate-key tracker scoped by `(SectionScope, KeyName)`
+[Static]
+region MfstSeenKeys[512] {
+    u32 Scope;
+    TextId KeyName;
+}
+
+// Kahn topological sort state for `using` cycle detection
+[Static]
+region MfstKahnNodes[256] {
+    u32 InDeg;
+    u32 Visited;
+}
+
+[Static]
+region MfstKahnEdges[1_024] {
+    u32 FromIdx;
+    u32 ToIdx;
+}
+
+// ============================================================================
+// String, Path, Capability & Diagnostic Helpers
+// ============================================================================
+bool MfstIsHorizSpace(u8 b) {
+    return b == 32 || b == 9;
+}
+
+bool MfstIsAnySpace(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+bool MfstIsAsciiAlpha(u8 b) {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+}
+
+bool MfstIsAsciiDigit(u8 b) {
+    return b >= 48 && b <= 57;
+}
+
+bool MfstIsBareKeyChar(u8 b) {
+    return MfstIsAsciiAlpha(b) || MfstIsAsciiDigit(b) || b == 95 || b == 45 || b == 46;
+}
+
+bool MfstPushByte(Arena buf, u8 b) {
+    if (buf.UsedBytes >= buf.CapacityBytes) {
+        return false;
+    }
+    buf.AppendByte(b);
+    return true;
+}
+
+bool MfstPushStr(Arena buf, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return true;
+    }
+    if (len > SubU32(buf.CapacityBytes, buf.UsedBytes)) {
+        return false;
+    }
+    buf.AppendStr(s);
+    return true;
+}
+
+bool MfstStrStartsWith(str s, str prefix) {
+    u32 ls = StrLen(s);
+    u32 lp = StrLen(prefix);
+    if (ls < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        if (StrByteAt(s, i) != StrByteAt(prefix, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+u8 MfstLowerAscii(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return AddU32(b.ProvenTo<u32>(), 32).ClampTo<u8>();
+    }
+    return b;
+}
+
+bool MfstStrStartsWithHexIgnoreCase(str actual, str pin) {
+    u32 la = StrLen(actual);
+    u32 lp = StrLen(pin);
+    if (lp == 0 || lp > 64 || la < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        u8 pb = MfstLowerAscii(StrByteAt(pin, i));
+        bool isHex = (pb >= 48 && pb <= 57) || (pb >= 97 && pb <= 102);
+        if (!isHex) {
+            return false;
+        }
+        if (MfstLowerAscii(StrByteAt(actual, i)) != pb) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+void MfstEmitErr(
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str msg,
+    str repair,
+) {
+    u32 effLine = line;
+    if (effLine == 0) {
+        effLine = 1;
+    }
+    EmitDiag(diags, text, code, category, effLine, 1, 0, 1, msg, "", repair);
+}
+
+void MfstCurAddErr(MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        c.ErrCount = AddU32(c.ErrCount, 1);
+    }
+}
+
+u32 MfstCurLine(in MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.Line;
+    }
+    return 1;
+}
+
+u32 MfstCurPos(in MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.Pos;
+    }
+    return 0;
+}
+
+bool MfstAtEof(in MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.Pos >= c.Len;
+    }
+    return true;
+}
+
+u8 MfstPeek(in Arena buf, in MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        if (c.Pos < c.Len) {
+            return buf.ByteAt(c.Pos);
+        }
+    }
+    return 0;
+}
+
+void MfstAdvance(in Arena buf, MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        if (c.Pos < c.Len) {
+            if (buf.ByteAt(c.Pos) == 10) {
+                c.Line = AddU32(c.Line, 1);
+            }
+            c.Pos = AddU32(c.Pos, 1);
+        }
+    }
+}
+
+void MfstSkipHoriz(in Arena buf, MfstCursor cur) {
+    while (!MfstAtEof(cur) && MfstIsHorizSpace(MfstPeek(buf, cur))) {
+        MfstAdvance(buf, cur);
+    }
+}
+
+void MfstSkipToEol(in Arena buf, MfstCursor cur) {
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        MfstAdvance(buf, cur);
+        if (ch == 10) {
+            break;
+        }
+    }
+}
+
+void MfstSkipWsAndComments(in Arena buf, MfstCursor cur) {
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        if (MfstIsAnySpace(ch)) {
+            MfstAdvance(buf, cur);
+        } else if (ch == 35) {
+            MfstSkipToEol(buf, cur);
+        } else {
+            break;
+        }
+    }
+}
+
+void MfstSkipLineTail(in Arena buf, MfstCursor cur, Diagnostics diags, Text text) {
+    MfstSkipHoriz(buf, cur);
+    if (MfstAtEof(cur)) {
+        return;
+    }
+    u8 ch = MfstPeek(buf, cur);
+    if (ch == 35) {
+        MfstSkipToEol(buf, cur);
+        return;
+    }
+    if (ch == 13) {
+        MfstAdvance(buf, cur);
+        if (!MfstAtEof(cur) && MfstPeek(buf, cur) == 10) {
+            MfstAdvance(buf, cur);
+        }
+        return;
+    }
+    if (ch == 10) {
+        MfstAdvance(buf, cur);
+        return;
+    }
+    MfstEmitErr(
+        diags,
+        text,
+        "DK-E711",
+        "manifest",
+        MfstCurLine(cur),
+        "unexpected trailing tokens on `dekker.toml` line",
+        "remove trailing characters after the entry value",
+    );
+
+    MfstCurAddErr(cur);
+    MfstSkipToEol(buf, cur);
+}
+
+void MfstStripCapPrefix(str raw, Arena outBuf) {
+    outBuf.Reset();
+    u32 len = StrLen(raw);
+    u32 start = 0;
+    while (start < len && MfstIsAnySpace(StrByteAt(raw, start))) {
+        start = AddU32(start, 1);
+    }
+    u32 end = len;
+    while (end > start && MfstIsAnySpace(StrByteAt(raw, SubU32(end, 1)))) {
+        end = SubU32(end, 1);
+    }
+    using var trimmed = Arena.Scratch(4.KB);
+    u32 i = start;
+    while (i < end) {
+        MfstPushByte(trimmed, StrByteAt(raw, i));
+        i = AddU32(i, 1);
+    }
+    str s = trimmed.AsStr();
+    if (MfstStrStartsWith(s, "Capability.")) {
+        u32 sLen = StrLen(s);
+        u32 k = 11;
+        while (k < sLen) {
+            MfstPushByte(outBuf, StrByteAt(s, k));
+            k = AddU32(k, 1);
+        }
+    } else {
+        MfstPushStr(outBuf, s);
+    }
+}
+
+bool MfstIsValidCapability(str cap) {
+    if (StrLen(cap) == 0) {
+        return false;
+    }
+    if (StrEq(cap, "Net") || StrEq(cap, "Fs") || StrEq(cap, "Ffi") || StrEq(cap, "Io")) {
+        return true;
+    }
+    if (StrEq(cap, "Mmio") || StrEq(cap, "Asm") || StrEq(cap, "Clock") || StrEq(cap, "Env")) {
+        return true;
+    }
+    if (StrEq(cap, "Console") || StrEq(cap, "Gpu") || StrEq(cap, "Rng") || StrEq(cap, "UnsafeHw")) {
+        return true;
+    }
+    if (StrEq(cap, "Store") || StrEq(cap, "Telemetry") || StrEq(cap, "Proc") || StrEq(cap, "Sys")) {
+        return true;
+    }
+    if (StrEq(cap, "Time") || StrEq(cap, "Random") || StrEq(cap, "Crypto") || StrEq(cap, "Db")) {
+        return true;
+    }
+    if (
+        StrEq(cap, "ReadFile")
+        || StrEq(cap, "WriteFile")
+        || StrEq(cap, "ReadDir")
+        || StrEq(cap, "WriteDir")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool MfstIsContainedRelPath(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return false;
+    }
+    u8 first = StrByteAt(raw, 0);
+    if (first == 47 || first == 92) {
+        return false;
+    }
+    if (len >= 2 && MfstIsAsciiAlpha(first) && StrByteAt(raw, 1) == 58) {
+        return false;
+    }
+    bool hasNormal = false;
+    u32 segStart = 0;
+    u32 i = 0;
+    while (i <= len) {
+        bool atSep = i == len;
+        if (!atSep) {
+            u8 ch = StrByteAt(raw, i);
+            if (ch == 0) {
+                return false;
+            }
+            if (ch == 47 || ch == 92) {
+                atSep = true;
+            }
+        }
+        if (atSep) {
+            u32 segLen = SubU32(i, segStart);
+            if (segLen == 2) {
+                if (StrByteAt(raw, segStart) == 46 && StrByteAt(raw, AddU32(segStart, 1)) == 46) {
+                    return false;
+                }
+                hasNormal = true;
+            } else if (segLen == 1) {
+                if (StrByteAt(raw, segStart) != 46) {
+                    hasNormal = true;
+                }
+            } else if (segLen > 0) {
+                hasNormal = true;
+            }
+            segStart = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    return hasNormal;
+}
+
+bool MfstCsvContains(str csv, str needle) {
+    if (StrLen(needle) == 0) {
+        return false;
+    }
+    u32 len = StrLen(csv);
+    u32 start = 0;
+    u32 i = 0;
+    using var item = Arena.Scratch(4.KB);
+    while (i <= len) {
+        bool atSep = i == len;
+        if (!atSep && StrByteAt(csv, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            item.Reset();
+            u32 s = start;
+            while (s < i && MfstIsAnySpace(StrByteAt(csv, s))) {
+                s = AddU32(s, 1);
+            }
+            u32 e = i;
+            while (e > s && MfstIsAnySpace(StrByteAt(csv, SubU32(e, 1)))) {
+                e = SubU32(e, 1);
+            }
+            u32 k = s;
+            while (k < e) {
+                MfstPushByte(item, StrByteAt(csv, k));
+                k = AddU32(k, 1);
+            }
+            if (StrEq(item.AsStr(), needle)) {
+                return true;
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void MfstAppendCsvItem(Arena csvBuf, str item) {
+    if (StrLen(item) == 0) {
+        return;
+    }
+    if (MfstCsvContains(csvBuf.AsStr(), item)) {
+        return;
+    }
+    if (csvBuf.UsedBytes > 0) {
+        MfstPushByte(csvBuf, 44);
+    }
+    MfstPushStr(csvBuf, item);
+}
+
+bool MfstRecordKeyUnique(
+    MfstSeenKeys seen,
+    u32 scope,
+    str keyName,
+    u32 line,
+    Diagnostics diags,
+    Text text,
+    MfstCursor cur,
+) {
+    u32 i = 0;
+    while (i < seen.LiveCount) {
+        if (seen.TryGetAt(i, out var e)) {
+            if (e.Scope == scope && StrEq(text.Get(e.KeyName), keyName)) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    line,
+                    "duplicate key in `dekker.toml` table",
+                    "remove the duplicate key entry",
+                );
+
+                MfstCurAddErr(cur);
+                return false;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (seen.LiveCount < 512) {
+        var id = seen.Spawn();
+        if (seen.TryGet(id, out var e)) {
+            e.Scope = scope;
+            e.KeyName = text.Intern(keyName);
+        }
+    }
+    return true;
+}
+
+// ============================================================================
+// Streaming TOML Value Parsers (Strings, Bools, Integers, Arrays, Tables)
+// ============================================================================
+bool MfstParseQuotedStr(in Arena buf, MfstCursor cur, Arena outStr, Diagnostics diags, Text text) {
+    outStr.Reset();
+    u32 startLine = MfstCurLine(cur);
+    if (MfstAtEof(cur) || MfstPeek(buf, cur) != 34) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            startLine,
+            "expected quoted string literal in `dekker.toml`",
+            "wrap string values in double quotes `\"...\"`",
+        );
+
+        MfstCurAddErr(cur);
+        return false;
+    }
+    MfstAdvance(buf, cur);
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        if (ch == 34) {
+            MfstAdvance(buf, cur);
+            return true;
+        }
+        if (ch == 10 || ch == 13) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed string literal in `dekker.toml`",
+                "close the string literal with `\"`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        if (ch == 0) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E709",
+                "manifest",
+                startLine,
+                "embedded NUL byte in `dekker.toml` string",
+                "remove NUL bytes from manifest strings",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        if (ch == 92) {
+            MfstAdvance(buf, cur);
+            if (MfstAtEof(cur)) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    startLine,
+                    "unclosed escape sequence in `dekker.toml` string",
+                    "complete the escape sequence and close the string with `\"`",
+                );
+
+                MfstCurAddErr(cur);
+                return false;
+            }
+            u8 esc = MfstPeek(buf, cur);
+            MfstAdvance(buf, cur);
+            if (esc == 34) {
+                MfstPushByte(outStr, 34);
+            } else if (esc == 92) {
+                MfstPushByte(outStr, 92);
+            } else if (esc == 110) {
+                MfstPushByte(outStr, 10);
+            } else if (esc == 114) {
+                MfstPushByte(outStr, 13);
+            } else if (esc == 116) {
+                MfstPushByte(outStr, 9);
+            } else {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    startLine,
+                    "invalid escape sequence in `dekker.toml` string",
+                    "use valid TOML string escapes (`\\\"`, `\\\\`, `\\n`, `\\r`, `\\t`)",
+                );
+
+                MfstCurAddErr(cur);
+                return false;
+            }
+        } else {
+            MfstPushByte(outStr, ch);
+            MfstAdvance(buf, cur);
+        }
+    }
+    MfstEmitErr(
+        diags,
+        text,
+        "DK-E711",
+        "manifest",
+        startLine,
+        "unclosed string literal at EOF in `dekker.toml`",
+        "close the string literal with `\"`",
+    );
+
+    MfstCurAddErr(cur);
+    return false;
+}
+
+bool MfstParseKeyToken(in Arena buf, MfstCursor cur, Arena outKey, Diagnostics diags, Text text) {
+    outKey.Reset();
+    MfstSkipHoriz(buf, cur);
+    if (MfstAtEof(cur)) {
+        return false;
+    }
+    if (MfstPeek(buf, cur) == 34) {
+        return MfstParseQuotedStr(buf, cur, outKey, diags, text);
+    }
+    while (!MfstAtEof(cur) && MfstIsBareKeyChar(MfstPeek(buf, cur))) {
+        MfstPushByte(outKey, MfstPeek(buf, cur));
+        MfstAdvance(buf, cur);
+    }
+    return outKey.UsedBytes > 0;
+}
+
+bool MfstParseStrictBool(in Arena buf, MfstCursor cur, Diagnostics diags, Text text, Arena outTag) {
+    outTag.Reset();
+    MfstSkipHoriz(buf, cur);
+    u32 line = MfstCurLine(cur);
+    using var raw = Arena.Scratch(4.KB);
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        if (MfstIsAnySpace(ch) || ch == 35 || ch == 44 || ch == 125 || ch == 93) {
+            break;
+        }
+        MfstPushByte(raw, ch);
+        MfstAdvance(buf, cur);
+    }
+    str s = raw.AsStr();
+    if (StrEq(s, "true")) {
+        MfstPushByte(outTag, 1);
+        return true;
+    }
+    if (StrEq(s, "false")) {
+        MfstPushByte(outTag, 0);
+        return true;
+    }
+    MfstEmitErr(
+        diags,
+        text,
+        "DK-E709",
+        "manifest",
+        line,
+        "invalid boolean value in `dekker.toml` `[policy]` (expected `true` or `false`)",
+        "set boolean policy keys to lowercase `true` or `false`",
+    );
+
+    MfstCurAddErr(cur);
+    return false;
+}
+
+u64 MfstParseStrictU64(
+    in Arena buf,
+    MfstCursor cur,
+    bool fitU32,
+    Diagnostics diags,
+    Text text,
+    Arena outOk,
+) {
+    outOk.Reset();
+    MfstSkipHoriz(buf, cur);
+    u32 line = MfstCurLine(cur);
+    using var raw = Arena.Scratch(4.KB);
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        if (MfstIsAnySpace(ch) || ch == 35 || ch == 44 || ch == 125 || ch == 93) {
+            break;
+        }
+        MfstPushByte(raw, ch);
+        MfstAdvance(buf, cur);
+    }
+    str s = raw.AsStr();
+    u32 len = StrLen(s);
+    if (len == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            line,
+            "missing integer value in `dekker.toml` `[policy]`",
+            "provide a non-negative integer value",
+        );
+
+        MfstCurAddErr(cur);
+        return 0;
+    }
+    u64 acc = 0;
+    u32 digits = 0;
+    bool prevUnderscore = false;
+    bool valid = true;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        if (ch == 95) {
+            if (digits == 0 || prevUnderscore || AddU32(i, 1) == len) {
+                valid = false;
+                break;
+            }
+            prevUnderscore = true;
+        } else if (MfstIsAsciiDigit(ch)) {
+            u64 d = SubU32(ch.ProvenTo<u32>(), 48).ProvenTo<u64>();
+            if (acc > (u64.MaxValue - d) / 10) {
+                valid = false;
+                break;
+            }
+            acc = acc * 10 + d;
+            digits = AddU32(digits, 1);
+            prevUnderscore = false;
+        } else {
+            valid = false;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    if (valid && fitU32 && acc > u32.MaxValue.ProvenTo<u64>()) {
+        valid = false;
+    }
+    if (!valid || digits == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            line,
+            "invalid integer value in `dekker.toml` `[policy]`",
+            "use a non-negative decimal integer literal",
+        );
+
+        MfstCurAddErr(cur);
+        return 0;
+    }
+    MfstPushByte(outOk, 1);
+    return acc;
+}
+
+// Array mode: 0 = module paths -> mods, 1 = capabilities -> csvBuf, 2 = raw strings -> csvBuf
+bool MfstParseStrArray(
+    in Arena buf,
+    MfstCursor cur,
+    u32 mode,
+    MfstModules mods,
+    Arena csvBuf,
+    Diagnostics diags,
+    Text text,
+) {
+    MfstSkipHoriz(buf, cur);
+    u32 startLine = MfstCurLine(cur);
+    if (MfstAtEof(cur) || MfstPeek(buf, cur) != 91) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            startLine,
+            "expected `[` starting string array in `dekker.toml`",
+            "format list values as `[\"item1\", \"item2\"]`",
+        );
+
+        MfstCurAddErr(cur);
+        return false;
+    }
+    MfstAdvance(buf, cur);
+    using var itemBuf = Arena.Scratch(4.KB);
+    using var cleanCap = Arena.Scratch(4.KB);
+    bool expectElem = false;
+    while (true) {
+        MfstSkipWsAndComments(buf, cur);
+        if (MfstAtEof(cur)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed `[` array in `dekker.toml`",
+                "close the array with `]`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        u8 ch = MfstPeek(buf, cur);
+        if (ch == 93) {
+            MfstAdvance(buf, cur);
+            return true;
+        }
+        if (ch != 34) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E709",
+                "manifest",
+                MfstCurLine(cur),
+                "expected quoted string element inside `dekker.toml` array",
+                "quote every array element as `\"...\"`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+        u32 elemLine = MfstCurLine(cur);
+        if (!MfstParseQuotedStr(buf, cur, itemBuf, diags, text)) {
+            return false;
+        }
+        str val = itemBuf.AsStr();
+        if (mode == 0) {
+            if (!MfstIsContainedRelPath(val)) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E709",
+                    "manifest",
+                    elemLine,
+                    "package `modules` path must be a relative path contained within the package directory",
+                    "use a relative path without `..` or leading root/drive prefixes",
+                );
+
+                MfstCurAddErr(cur);
+            } else if (mods.LiveCount < 256) {
+                var id = mods.Spawn();
+                if (mods.TryGet(id, out var m)) {
+                    m.Path = text.Intern(val);
+                    m.BatchId = 0;
+                    m.Line = elemLine;
+                }
+            }
+        } else if (mode == 1) {
+            MfstStripCapPrefix(val, cleanCap);
+            if (!MfstIsValidCapability(cleanCap.AsStr())) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E709",
+                    "manifest",
+                    elemLine,
+                    "unknown capability name in `dekker.toml`",
+                    "use a recognized capability name such as `Fs`, `Net`, `Ffi`, `Io`, `Console`, `Clock`, `Env`",
+                );
+
+                MfstCurAddErr(cur);
+            } else {
+                MfstAppendCsvItem(csvBuf, cleanCap.AsStr());
+            }
+        } else {
+            MfstAppendCsvItem(csvBuf, val);
+        }
+        expectElem = false;
+        MfstSkipWsAndComments(buf, cur);
+        if (MfstAtEof(cur)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed `[` array in `dekker.toml`",
+                "close the array with `]`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        u8 nextCh = MfstPeek(buf, cur);
+        if (nextCh == 44) {
+            MfstAdvance(buf, cur);
+            expectElem = true;
+        } else if (nextCh == 93) {
+            MfstAdvance(buf, cur);
+            return true;
+        } else {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                MfstCurLine(cur),
+                "expected `,` or `]` in `dekker.toml` array",
+                "separate array elements with `,` and close with `]`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+    }
+    return !expectElem;
+}
+
+u32 MfstAllocDepSlot(
+    MfstDeps deps,
+    str depName,
+    u32 line,
+    Diagnostics diags,
+    Text text,
+    MfstCursor cur,
+) {
+    u32 i = 0;
+    while (i < deps.LiveCount) {
+        if (deps.TryGetAt(i, out var d)) {
+            if (StrEq(text.Get(d.Name), depName)) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    line,
+                    "duplicate dependency entry in `dekker.toml`",
+                    "declare each dependency name at most once",
+                );
+
+                MfstCurAddErr(cur);
+                return u32.MaxValue;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (deps.LiveCount >= 64) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            line,
+            "manifest exceeds maximum 64 dependencies",
+            "reduce dependencies to <= 64",
+        );
+
+        MfstCurAddErr(cur);
+        return u32.MaxValue;
+    }
+    var id = deps.Spawn();
+    if (deps.TryGet(id, out var nd)) {
+        var emptySym = text.Intern("");
+        nd.Name = text.Intern(depName);
+        nd.Path = emptySym;
+        nd.Version = emptySym;
+        nd.Sha256Pin = emptySym;
+        nd.AllowCapsCsv = emptySym;
+        nd.RequirePolsCsv = emptySym;
+        nd.Line = line;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+void MfstApplyDepField(
+    in Arena buf,
+    MfstCursor cur,
+    u32 depSlot,
+    str fieldKey,
+    u32 fieldLine,
+    MfstDeps deps,
+    MfstModules dummyMods,
+    MfstSeenKeys seen,
+    Diagnostics diags,
+    Text text,
+) {
+    u32 depScope = AddU32(100, depSlot);
+    if (!MfstRecordKeyUnique(seen, depScope, fieldKey, fieldLine, diags, text, cur)) {
+        return;
+    }
+    using var strVal = Arena.Scratch(4.KB);
+    using var csvBuf = Arena.Scratch(4.KB);
+    if (StrEq(fieldKey, "path")) {
+        if (MfstParseQuotedStr(buf, cur, strVal, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.Path = text.Intern(strVal.AsStr());
+                }
+            }
+        }
+    } else if (StrEq(fieldKey, "version")) {
+        if (MfstParseQuotedStr(buf, cur, strVal, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.Version = text.Intern(strVal.AsStr());
+                }
+            }
+        }
+    } else if (StrEq(fieldKey, "sha256")) {
+        if (MfstParseQuotedStr(buf, cur, strVal, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.Sha256Pin = text.Intern(strVal.AsStr());
+                }
+            }
+        }
+    } else if (StrEq(fieldKey, "allow")) {
+        if (MfstParseStrArray(buf, cur, 1, dummyMods, csvBuf, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.AllowCapsCsv = text.Intern(csvBuf.AsStr());
+                }
+            }
+        }
+    } else if (StrEq(fieldKey, "require")) {
+        if (MfstParseStrArray(buf, cur, 2, dummyMods, csvBuf, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.RequirePolsCsv = text.Intern(csvBuf.AsStr());
+                }
+            }
+        }
+    } else {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            fieldLine,
+            "unknown field in `dekker.toml` dependency specification",
+            "use supported dependency keys: `path`, `version`, `sha256`, `allow`, `require`",
+        );
+
+        MfstCurAddErr(cur);
+    }
+}
+
+bool MfstParseDepInlineTable(
+    in Arena buf,
+    MfstCursor cur,
+    u32 depSlot,
+    MfstDeps deps,
+    MfstModules dummyMods,
+    MfstSeenKeys seen,
+    Diagnostics diags,
+    Text text,
+) {
+    MfstSkipHoriz(buf, cur);
+    u32 startLine = MfstCurLine(cur);
+    if (MfstAtEof(cur) || MfstPeek(buf, cur) != 123) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E711",
+            "manifest",
+            startLine,
+            "dependency must use an inline table `{ path = \"...\", allow = [...] }`",
+            "format dependency specs as inline tables `{ ... }` or `[dependencies.<name>]`",
+        );
+
+        MfstCurAddErr(cur);
+        MfstSkipToEol(buf, cur);
+        return false;
+    }
+    MfstAdvance(buf, cur);
+    using var fKey = Arena.Scratch(4.KB);
+    while (true) {
+        MfstSkipWsAndComments(buf, cur);
+        if (MfstAtEof(cur)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed `{` inline table in `dekker.toml`",
+                "close the dependency inline table with `}`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        if (MfstPeek(buf, cur) == 125) {
+            MfstAdvance(buf, cur);
+            return true;
+        }
+        u32 fLine = MfstCurLine(cur);
+        if (!MfstParseKeyToken(buf, cur, fKey, diags, text)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                fLine,
+                "malformed key inside `dekker.toml` dependency inline table",
+                "use `key = value` entries inside `{ ... }`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+        MfstSkipHoriz(buf, cur);
+        if (MfstAtEof(cur) || MfstPeek(buf, cur) != 61) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                fLine,
+                "expected `=` after key in dependency inline table",
+                "use `key = value` entries inside `{ ... }`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+        MfstAdvance(buf, cur);
+        MfstSkipHoriz(buf, cur);
+        MfstApplyDepField(
+            buf,
+            cur,
+            depSlot,
+            fKey.AsStr(),
+            fLine,
+            deps,
+            dummyMods,
+            seen,
+            diags,
+            text,
+        );
+
+        MfstSkipWsAndComments(buf, cur);
+        if (MfstAtEof(cur)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed `{` inline table in `dekker.toml`",
+                "close the dependency inline table with `}`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        u8 sep = MfstPeek(buf, cur);
+        if (sep == 44) {
+            MfstAdvance(buf, cur);
+        } else if (sep == 125) {
+            MfstAdvance(buf, cur);
+            return true;
+        } else {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                MfstCurLine(cur),
+                "expected `,` or `}` in dependency inline table",
+                "separate fields with `,` and close with `}`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+    }
+    return false;
+}
+
+// ============================================================================
+// Public Pure `dekker.toml` Parser (`MfstParseManifest`)
+// ============================================================================
+// Returns count of diagnostic errors emitted (0 = clean manifest parse)
 pub u32 MfstParseManifest(
     in Arena tomlBuf,
     MfstPackage pkg,
@@ -56,13 +1191,513 @@ pub u32 MfstParseManifest(
     Text text,
     Diagnostics diags,
 ) {
-    u32 sink = tomlBuf.UsedBytes ^ pkg.LiveCount ^ mods.LiveCount ^ deps.LiveCount ^ text.Count ^ diags.LiveCount;
-    if (sink == u32.MaxValue) {
-        return 0;
+    // Initialize package metadata slot 0 with Stage 0 defaults
+    if (pkg.LiveCount == 0) {
+        pkg.Spawn();
+    }
+    var emptySym = text.Intern("");
+    if (pkg.TryGetAt(0, out var pInit)) {
+        pInit.Name = emptySym;
+        pInit.Version = emptySym;
+        pInit.Entry = emptySym;
+        pInit.Environment = text.Intern("Std.Env.Sys");
+        pInit.Deterministic = 0;
+        pInit.ConstantTime = 0;
+        pInit.NoDynamicGrowth = 0;
+        pInit.MaxStackBytes = 0;
+        pInit.MaxMemoryBytes = 0;
+        pInit.ForbidCapsCsv = emptySym;
+    }
+
+    using var cur = MfstCursor.Init();
+    var cId = cur.Spawn();
+    if (cur.TryGet(cId, out var cInit)) {
+        cInit.Pos = 0;
+        cInit.Len = tomlBuf.UsedBytes;
+        cInit.Line = 1;
+        cInit.Section = 0;
+        cInit.HasPkgSec = 0;
+        cInit.ActiveDepSlot = u32.MaxValue;
+        cInit.ErrCount = 0;
+    }
+
+    using var seen = MfstSeenKeys.Init();
+    using var secBuf = Arena.Scratch(4.KB);
+    using var keyBuf = Arena.Scratch(4.KB);
+    using var strBuf = Arena.Scratch(4.KB);
+    using var forbidCsv = Arena.Scratch(4.KB);
+    using var flagBuf = Arena.Scratch(4.KB);
+    using var depNameBuf = Arena.Scratch(4.KB);
+    using var dummyMods = MfstModules.Init();
+
+    while (!MfstAtEof(cur)) {
+        MfstSkipWsAndComments(tomlBuf, cur);
+        if (MfstAtEof(cur)) {
+            break;
+        }
+        u32 lineNo = MfstCurLine(cur);
+        u8 ch = MfstPeek(tomlBuf, cur);
+
+        // Section header `[...]`
+        if (ch == 91) {
+            MfstAdvance(tomlBuf, cur);
+            secBuf.Reset();
+            bool closed = false;
+            bool inQuotes = false;
+            while (!MfstAtEof(cur)) {
+                u8 sc = MfstPeek(tomlBuf, cur);
+                if (sc == 10 || sc == 13) {
+                    break;
+                }
+                if (sc == 34) {
+                    inQuotes = !inQuotes;
+                    MfstPushByte(secBuf, sc);
+                    MfstAdvance(tomlBuf, cur);
+                } else if (sc == 93 && !inQuotes) {
+                    MfstAdvance(tomlBuf, cur);
+                    closed = true;
+                    break;
+                } else {
+                    MfstPushByte(secBuf, sc);
+                    MfstAdvance(tomlBuf, cur);
+                }
+            }
+            if (!closed) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    lineNo,
+                    "unclosed `[section]` header in `dekker.toml`",
+                    "close the section header with `]`",
+                );
+
+                MfstCurAddErr(cur);
+                MfstSkipToEol(tomlBuf, cur);
+                continue;
+            }
+            MfstSkipLineTail(tomlBuf, cur, diags, text);
+
+            // Trim surrounding spaces in section header
+            str rawSec = secBuf.AsStr();
+            u32 sLen = StrLen(rawSec);
+            u32 sStart = 0;
+            while (sStart < sLen && MfstIsHorizSpace(StrByteAt(rawSec, sStart))) {
+                sStart = AddU32(sStart, 1);
+            }
+            u32 sEnd = sLen;
+            while (sEnd > sStart && MfstIsHorizSpace(StrByteAt(rawSec, SubU32(sEnd, 1)))) {
+                sEnd = SubU32(sEnd, 1);
+            }
+            strBuf.Reset();
+            u32 si = sStart;
+            while (si < sEnd) {
+                MfstPushByte(strBuf, StrByteAt(rawSec, si));
+                si = AddU32(si, 1);
+            }
+            str secName = strBuf.AsStr();
+
+            if (StrEq(secName, "package")) {
+                if (cur.TryGetAt(0, out var cp)) {
+                    cp.Section = 1;
+                    cp.HasPkgSec = 1;
+                    cp.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (StrEq(secName, "policy")) {
+                if (cur.TryGetAt(0, out var cpol)) {
+                    cpol.Section = 2;
+                    cpol.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (StrEq(secName, "dependencies")) {
+                if (cur.TryGetAt(0, out var cdep)) {
+                    cdep.Section = 3;
+                    cdep.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (StrEq(secName, "workspace")) {
+                if (cur.TryGetAt(0, out var cws)) {
+                    cws.Section = 4;
+                    cws.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (StrEq(secName, "build-dependencies")) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E712",
+                    "manifest",
+                    lineNo,
+                    "`[build-dependencies]` and build scripts are prohibited in `dekker.toml` (Spec 7.3)",
+                    "remove `[build-dependencies]` from `dekker.toml`",
+                );
+
+                MfstCurAddErr(cur);
+                if (cur.TryGetAt(0, out var cbd)) {
+                    cbd.Section = 99;
+                    cbd.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (MfstStrStartsWith(secName, "dependencies.")) {
+                depNameBuf.Reset();
+                u32 dnStart = 13;
+                u32 dnEnd = StrLen(secName);
+                if (
+                    SubU32(dnEnd, dnStart) >= 2
+                    && StrByteAt(secName, dnStart) == 34
+                    && StrByteAt(secName, SubU32(dnEnd, 1)) == 34
+                ) {
+                    dnStart = AddU32(dnStart, 1);
+                    dnEnd = SubU32(dnEnd, 1);
+                }
+                u32 di = dnStart;
+                while (di < dnEnd) {
+                    MfstPushByte(depNameBuf, StrByteAt(secName, di));
+                    di = AddU32(di, 1);
+                }
+                if (depNameBuf.UsedBytes == 0) {
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E711",
+                        "manifest",
+                        lineNo,
+                        "empty dependency subtable name in `[dependencies.]`",
+                        "specify a non-empty dependency name after `dependencies.`",
+                    );
+
+                    MfstCurAddErr(cur);
+                    if (cur.TryGetAt(0, out var cbad)) {
+                        cbad.Section = 99;
+                    }
+                } else {
+                    u32 dSlot = MfstAllocDepSlot(
+                        deps,
+                        depNameBuf.AsStr(),
+                        lineNo,
+                        diags,
+                        text,
+                        cur,
+                    );
+
+                    if (cur.TryGetAt(0, out var cdsub)) {
+                        cdsub.Section = 5;
+                        cdsub.ActiveDepSlot = dSlot;
+                    }
+                }
+            } else {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    lineNo,
+                    "unknown `dekker.toml` section header",
+                    "use `[package]`, `[policy]`, `[dependencies]`, or `[workspace]`",
+                );
+
+                MfstCurAddErr(cur);
+                if (cur.TryGetAt(0, out var cunk)) {
+                    cunk.Section = 99;
+                    cunk.ActiveDepSlot = u32.MaxValue;
+                }
+            }
+            continue;
+        }
+
+        // Key = Value entry
+        u32 activeSec = 0;
+        u32 activeDep = u32.MaxValue;
+        if (cur.TryGetAt(0, out var cs)) {
+            activeSec = cs.Section;
+            activeDep = cs.ActiveDepSlot;
+        }
+        if (activeSec == 0) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                lineNo,
+                "entry appears outside any `dekker.toml` section",
+                "place keys under `[package]`, `[policy]`, or `[dependencies]`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(tomlBuf, cur);
+            continue;
+        }
+        if (!MfstParseKeyToken(tomlBuf, cur, keyBuf, diags, text)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                lineNo,
+                "malformed `dekker.toml` entry",
+                "use `key = value` entries",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(tomlBuf, cur);
+            continue;
+        }
+        MfstSkipHoriz(tomlBuf, cur);
+        if (MfstAtEof(cur) || MfstPeek(tomlBuf, cur) != 61) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                lineNo,
+                "malformed `dekker.toml` entry (missing `=`)",
+                "use `key = value` syntax",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(tomlBuf, cur);
+            continue;
+        }
+        MfstAdvance(tomlBuf, cur);
+        MfstSkipHoriz(tomlBuf, cur);
+        str key = keyBuf.AsStr();
+
+        if (activeSec == 1) {
+            // [package]
+            if (!MfstRecordKeyUnique(seen, 1, key, lineNo, diags, text, cur)) {
+                MfstSkipToEol(tomlBuf, cur);
+                continue;
+            }
+            if (StrEq(key, "name")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.Name = text.Intern(strBuf.AsStr());
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "version")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.Version = text.Intern(strBuf.AsStr());
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "edition")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "environment")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.Environment = text.Intern(strBuf.AsStr());
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "entry")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    if (MfstIsContainedRelPath(strBuf.AsStr())) {
+                        if (pkg.TryGetAt(0, out var p)) {
+                            p.Entry = text.Intern(strBuf.AsStr());
+                        }
+                    } else {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E709",
+                            "manifest",
+                            lineNo,
+                            "package `entry` path must be a relative path contained within the package directory",
+                            "use a relative path without `..` or leading root/drive prefixes",
+                        );
+
+                        MfstCurAddErr(cur);
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "modules")) {
+                if (MfstParseStrArray(tomlBuf, cur, 0, mods, flagBuf, diags, text)) {
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                }
+            } else if (StrEq(key, "build")) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E712",
+                    "manifest",
+                    lineNo,
+                    "arbitrary `build` scripts are prohibited in `dekker.toml` (Spec 7.3)",
+                    "remove `build = ...` from `[package]`",
+                );
+
+                MfstCurAddErr(cur);
+                MfstSkipToEol(tomlBuf, cur);
+            } else {
+                MfstSkipToEol(tomlBuf, cur);
+            }
+        } else if (activeSec == 2) {
+            // [policy]
+            if (!MfstRecordKeyUnique(seen, 2, key, lineNo, diags, text, cur)) {
+                MfstSkipToEol(tomlBuf, cur);
+                continue;
+            }
+            if (StrEq(key, "deterministic")) {
+                if (MfstParseStrictBool(tomlBuf, cur, diags, text, flagBuf)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.Deterministic = flagBuf.ByteAt(0).ProvenTo<u32>();
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "constant_time")) {
+                if (MfstParseStrictBool(tomlBuf, cur, diags, text, flagBuf)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.ConstantTime = flagBuf.ByteAt(0).ProvenTo<u32>();
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "no_dynamic_growth")) {
+                if (MfstParseStrictBool(tomlBuf, cur, diags, text, flagBuf)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.NoDynamicGrowth = flagBuf.ByteAt(0).ProvenTo<u32>();
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "max_stack_bytes")) {
+                u64 val = MfstParseStrictU64(tomlBuf, cur, true, diags, text, flagBuf);
+                if (flagBuf.UsedBytes > 0) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.MaxStackBytes = val.ClampTo<u32>();
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "max_memory_bytes")) {
+                u64 val = MfstParseStrictU64(tomlBuf, cur, false, diags, text, flagBuf);
+                if (flagBuf.UsedBytes > 0) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.MaxMemoryBytes = val.ClampTo<u32>();
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "max_solver_ms")) {
+                MfstParseStrictU64(tomlBuf, cur, true, diags, text, flagBuf);
+                if (flagBuf.UsedBytes > 0) {
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "forbid_capabilities")) {
+                if (MfstParseStrArray(tomlBuf, cur, 1, dummyMods, forbidCsv, diags, text)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.ForbidCapsCsv = text.Intern(forbidCsv.AsStr());
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                }
+            } else {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E709",
+                    "manifest",
+                    lineNo,
+                    "unknown `[policy]` key in `dekker.toml`",
+                    "use supported `[policy]` keys: `deterministic`, `constant_time`, `no_dynamic_growth`, `max_stack_bytes`, `max_memory_bytes`, `max_solver_ms`, `forbid_capabilities`",
+                );
+
+                MfstCurAddErr(cur);
+                MfstSkipToEol(tomlBuf, cur);
+            }
+        } else if (activeSec == 3) {
+            // [dependencies] inline table
+            u32 dSlot = MfstAllocDepSlot(deps, key, lineNo, diags, text, cur);
+            if (MfstParseDepInlineTable(tomlBuf, cur, dSlot, deps, dummyMods, seen, diags, text)) {
+                MfstSkipLineTail(tomlBuf, cur, diags, text);
+            }
+        } else if (activeSec == 5) {
+            // [dependencies.<name>] subtable
+            MfstApplyDepField(
+                tomlBuf,
+                cur,
+                activeDep,
+                key,
+                lineNo,
+                deps,
+                dummyMods,
+                seen,
+                diags,
+                text,
+            );
+
+            MfstSkipLineTail(tomlBuf, cur, diags, text);
+        } else {
+            MfstSkipToEol(tomlBuf, cur);
+        }
+    }
+
+    // Post-parse required `[package]` checks
+    bool hasPkgSec = false;
+    if (cur.TryGetAt(0, out var cEnd)) {
+        hasPkgSec = cEnd.HasPkgSec == 1;
+    }
+    bool hasName = false;
+    bool hasEntry = false;
+    if (pkg.TryGetAt(0, out var pEnd)) {
+        hasName = StrLen(text.Get(pEnd.Name)) > 0;
+        hasEntry = StrLen(text.Get(pEnd.Entry)) > 0;
+    }
+    if (!hasPkgSec || !hasName) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E710",
+            "manifest",
+            1,
+            "`dekker.toml` must declare `[package] name = \"...\"`",
+            "add `[package]` with `name = \"<pkg_name>\"`",
+        );
+
+        MfstCurAddErr(cur);
+    }
+    if (!hasEntry && mods.LiveCount == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E714",
+            "manifest",
+            1,
+            "package declares no `.dk` or `.bck` `entry` or `modules` in `dekker.toml`",
+            "declare `entry = \"src/main.dk\"` or `modules = [\"...\"]` under `[package]`",
+        );
+
+        MfstCurAddErr(cur);
+    }
+
+    if (cur.TryGetAt(0, out var cRes)) {
+        return cRes.ErrCount;
     }
     return 0;
 }
 
+// ============================================================================
+// Dependency Policy, Capability Ceiling, & SHA-256 Pin Verification
+// ============================================================================
+// Verifies one dependency against its `allow`, `require`, and `sha256` pin.
+// Returns count of diagnostic errors emitted (0 = verified).
 pub u32 MfstVerifyDepPolicy(
     in MfstDeps deps,
     u32 depSlot,
@@ -71,13 +1706,799 @@ pub u32 MfstVerifyDepPolicy(
     Text text,
     Diagnostics diags,
 ) {
-    u32 sink = deps.LiveCount ^ depSlot ^ depMeta.Ok ^ StrLen(actualSha256Hex) ^ text.Count ^ diags.LiveCount;
-    if (sink == u32.MaxValue) {
+    u32 errCount = 0;
+    if (depSlot >= deps.LiveCount) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "dependency",
+            1,
+            "invalid dependency slot index",
+            "verify dependency table index bounds",
+        );
+
+        return 1;
+    }
+    if (!deps.TryGetAt(depSlot, out var dep)) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "dependency",
+            1,
+            "missing dependency entry",
+            "verify dependency table entry",
+        );
+
+        return 1;
+    }
+    u32 depLine = dep.Line;
+    if (depLine == 0) {
+        depLine = 1;
+    }
+    if (depMeta.Ok == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "dependency",
+            depLine,
+            "failed to decode `.dmeta` dependency artifact",
+            "rebuild or verify the dependency `.dmeta` binary",
+        );
+
+        return 1;
+    }
+
+    // 1. Capability ceiling (`DK-E702`)
+    str usedCsv = text.Get(depMeta.CapabilitiesCsv);
+    str allowCsv = text.Get(dep.AllowCapsCsv);
+    u32 uLen = StrLen(usedCsv);
+    u32 start = 0;
+    u32 i = 0;
+    using var tok = Arena.Scratch(4.KB);
+    using var clean = Arena.Scratch(4.KB);
+    while (i <= uLen) {
+        bool atSep = i == uLen;
+        if (!atSep && StrByteAt(usedCsv, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            tok.Reset();
+            u32 k = start;
+            while (k < i) {
+                MfstPushByte(tok, StrByteAt(usedCsv, k));
+                k = AddU32(k, 1);
+            }
+            MfstStripCapPrefix(tok.AsStr(), clean);
+            if (clean.UsedBytes > 0 && !MfstCsvContains(allowCsv, clean.AsStr())) {
+                using var msg = Arena.Scratch(4.KB);
+                MfstPushStr(msg, "dependency `");
+                MfstPushStr(msg, text.Get(dep.Name));
+                MfstPushStr(msg, "` uses `Capability.");
+                MfstPushStr(msg, clean.AsStr());
+                MfstPushStr(msg, "`, exceeding its `dekker.toml` `allow` ceiling");
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E702",
+                    "capability_ceiling",
+                    depLine,
+                    msg.AsStr(),
+                    "remove the capability from the dependency or explicitly add it to `allow = [...]`",
+                );
+
+                errCount = AddU32(errCount, 1);
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 2. Required policy guarantees (`DK-E704`, fail-closed on unknown policy names)
+    bool depDet = (depMeta.Flags & 1) != 0;
+    bool depCt = (depMeta.Flags & 2) != 0;
+    bool depNdg = (depMeta.Flags & 4) != 0;
+    str reqCsv = text.Get(dep.RequirePolsCsv);
+    u32 rLen = StrLen(reqCsv);
+    start = 0;
+    i = 0;
+    while (i <= rLen) {
+        bool atSep = i == rLen;
+        if (!atSep && StrByteAt(reqCsv, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            tok.Reset();
+            u32 s = start;
+            while (s < i && MfstIsAnySpace(StrByteAt(reqCsv, s))) {
+                s = AddU32(s, 1);
+            }
+            u32 e = i;
+            while (e > s && MfstIsAnySpace(StrByteAt(reqCsv, SubU32(e, 1)))) {
+                e = SubU32(e, 1);
+            }
+            u32 k = s;
+            while (k < e) {
+                MfstPushByte(tok, StrByteAt(reqCsv, k));
+                k = AddU32(k, 1);
+            }
+            str reqPol = tok.AsStr();
+            if (StrLen(reqPol) > 0) {
+                bool satisfied = false;
+                if (StrEq(reqPol, "Deterministic")) {
+                    satisfied = depDet;
+                } else if (StrEq(reqPol, "NoDynamicGrowth")) {
+                    satisfied = depNdg;
+                } else if (StrEq(reqPol, "ConstantTime")) {
+                    satisfied = depCt;
+                }
+                if (!satisfied) {
+                    using var msg = Arena.Scratch(4.KB);
+                    MfstPushStr(msg, "dependency `");
+                    MfstPushStr(msg, text.Get(dep.Name));
+                    MfstPushStr(msg, "` does not satisfy required policy `");
+                    MfstPushStr(msg, reqPol);
+                    MfstPushStr(msg, "` declared in `dekker.toml`");
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E704",
+                        "dependency_policy",
+                        depLine,
+                        msg.AsStr(),
+                        "enable the required policy in the dependency or remove it from `require = [...]`",
+                    );
+
+                    errCount = AddU32(errCount, 1);
+                }
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 3. Optional pinned SHA-256 verification (`DK-E705`)
+    str pin = text.Get(dep.Sha256Pin);
+    if (StrLen(pin) > 0) {
+        if (!MfstStrStartsWithHexIgnoreCase(actualSha256Hex, pin)) {
+            using var msg = Arena.Scratch(4.KB);
+            MfstPushStr(msg, "dependency `");
+            MfstPushStr(msg, text.Get(dep.Name));
+            MfstPushStr(msg, "` SHA-256 mismatch: expected prefix `");
+            MfstPushStr(msg, pin);
+            MfstPushStr(msg, "`");
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E705",
+                "supply_chain",
+                depLine,
+                msg.AsStr(),
+                "restore the expected dependency artifact or update the independently verified `sha256` pin",
+            );
+
+            errCount = AddU32(errCount, 1);
+        }
+    }
+
+    return errCount;
+}
+
+// Extended dependency check enforcing BOTH per-dep rules AND caller `[policy]` ceiling.
+pub u32 MfstVerifyDepAgainstPkg(
+    in MfstPackage pkg,
+    in MfstDeps deps,
+    u32 depSlot,
+    DmtaSummary depMeta,
+    str actualSha256Hex,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 errCount = MfstVerifyDepPolicy(deps, depSlot, depMeta, actualSha256Hex, text, diags);
+    if (depMeta.Ok == 0 || pkg.LiveCount == 0 || depSlot >= deps.LiveCount) {
+        return errCount;
+    }
+    u32 depLine = 1;
+    TextId depNameSym = 0;
+    if (deps.TryGetAt(depSlot, out var dep)) {
+        if (dep.Line > 0) {
+            depLine = dep.Line;
+        }
+        depNameSym = dep.Name;
+    }
+    if (!pkg.TryGetAt(0, out var caller)) {
+        return errCount;
+    }
+
+    // Check caller `forbid_capabilities` against dependency used capabilities (`DK-E702`)
+    str forbidCsv = text.Get(caller.ForbidCapsCsv);
+    str usedCsv = text.Get(depMeta.CapabilitiesCsv);
+    u32 uLen = StrLen(usedCsv);
+    u32 start = 0;
+    u32 i = 0;
+    using var tok = Arena.Scratch(4.KB);
+    using var clean = Arena.Scratch(4.KB);
+    while (i <= uLen) {
+        bool atSep = i == uLen;
+        if (!atSep && StrByteAt(usedCsv, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            tok.Reset();
+            u32 k = start;
+            while (k < i) {
+                MfstPushByte(tok, StrByteAt(usedCsv, k));
+                k = AddU32(k, 1);
+            }
+            MfstStripCapPrefix(tok.AsStr(), clean);
+            if (clean.UsedBytes > 0 && MfstCsvContains(forbidCsv, clean.AsStr())) {
+                using var msg = Arena.Scratch(4.KB);
+                MfstPushStr(msg, "dependency `");
+                MfstPushStr(msg, text.Get(depNameSym));
+                MfstPushStr(msg, "` uses `Capability.");
+                MfstPushStr(msg, clean.AsStr());
+                MfstPushStr(msg, "`, forbidden by caller `[policy].forbid_capabilities`");
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E702",
+                    "capability_ceiling",
+                    depLine,
+                    msg.AsStr(),
+                    "remove the forbidden capability from the dependency",
+                );
+
+                errCount = AddU32(errCount, 1);
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Caller non-weakening guarantees (`DK-E703` & `DK-E707`)
+    if (caller.Deterministic == 1 && (depMeta.Flags & 1) == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E703",
+            "policy",
+            depLine,
+            "dependency weakens caller `[policy] deterministic = true`",
+            "mark the dependency `Deterministic = true`",
+        );
+
+        errCount = AddU32(errCount, 1);
+    }
+    if (caller.ConstantTime == 1 && (depMeta.Flags & 2) == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E703",
+            "policy",
+            depLine,
+            "dependency weakens caller `[policy] constant_time = true`",
+            "mark the dependency `ConstantTime = true`",
+        );
+
+        errCount = AddU32(errCount, 1);
+    }
+    if (caller.NoDynamicGrowth == 1 && (depMeta.Flags & 4) == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E707",
+            "policy",
+            depLine,
+            "dependency allows dynamic growth while caller requires `no_dynamic_growth = true`",
+            "mark the dependency `NoDynamicGrowth = true`",
+        );
+
+        errCount = AddU32(errCount, 1);
+    }
+
+    return errCount;
+}
+
+// Enforces package `[policy]` non-weakening (`DK-E703`) and `[Resizable]` ban (`DK-E707`) on AST.
+pub u32 MfstEnforcePackagePolicy(
+    in MfstPackage pkg,
+    in Decls decls,
+    in Attrs attrs,
+    Text text,
+    Diagnostics diags,
+) {
+    if (pkg.LiveCount == 0) {
         return 0;
+    }
+    if (!pkg.TryGetAt(0, out var pol)) {
+        return 0;
+    }
+    u32 errCount = 0;
+
+    // 1. Check `[ModulePolicy(...)]` attributes for non-weakening (`DK-E703`)
+    u32 i = 0;
+    using var valBuf = Arena.Scratch(4.KB);
+    while (i < attrs.LiveCount) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (a.OwnerKind == 0 && StrEq(text.Get(a.Name), "ModulePolicy")) {
+                str raw = text.Get(a.ArgsRaw);
+                if (pol.Deterministic == 1 && MfstFindRawPolicyVal(raw, "Deterministic", valBuf)) {
+                    if (StrEq(valBuf.AsStr(), "false")) {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E703",
+                            "policy",
+                            a.Line,
+                            "module cannot set `Deterministic = false` when `dekker.toml` requires `deterministic = true`",
+                            "set `Deterministic = true` in `[ModulePolicy]`",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+                }
+                if (
+                    pol.NoDynamicGrowth == 1
+                    && MfstFindRawPolicyVal(raw, "NoDynamicGrowth", valBuf)
+                ) {
+                    if (StrEq(valBuf.AsStr(), "false")) {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E703",
+                            "policy",
+                            a.Line,
+                            "module cannot set `NoDynamicGrowth = false` when `dekker.toml` requires `no_dynamic_growth = true`",
+                            "set `NoDynamicGrowth = true` in `[ModulePolicy]`",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+                }
+                if (pol.ConstantTime == 1 && MfstFindRawPolicyVal(raw, "ConstantTime", valBuf)) {
+                    if (StrEq(valBuf.AsStr(), "false")) {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E703",
+                            "policy",
+                            a.Line,
+                            "module cannot set `ConstantTime = false` when `dekker.toml` requires `constant_time = true`",
+                            "set `ConstantTime = true` in `[ModulePolicy]`",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+                }
+                if (pol.MaxStackBytes > 0 && MfstFindRawPolicyVal(raw, "MaxStackBytes", valBuf)) {
+                    u64 modStack = AstParseU64Lit(valBuf.AsStr());
+                    if (modStack > pol.MaxStackBytes.ProvenTo<u64>()) {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E703",
+                            "policy",
+                            a.Line,
+                            "module `MaxStackBytes` exceeds `dekker.toml` ceiling",
+                            "lower `MaxStackBytes` to at most the manifest ceiling",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+                }
+                if (pol.MaxMemoryBytes > 0 && MfstFindRawPolicyVal(raw, "MaxMemoryBytes", valBuf)) {
+                    u64 modMem = AstParseU64Lit(valBuf.AsStr());
+                    if (modMem > pol.MaxMemoryBytes.ProvenTo<u64>()) {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E703",
+                            "policy",
+                            a.Line,
+                            "module `MaxMemoryBytes` exceeds `dekker.toml` ceiling",
+                            "lower `MaxMemoryBytes` to at most the manifest ceiling",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 2. Forbid `[Resizable]` regions when `no_dynamic_growth = true` (`DK-E707`)
+    if (pol.NoDynamicGrowth == 1) {
+        i = 0;
+        while (i < decls.LiveCount) {
+            if (decls.TryGetAt(i, out var d)) {
+                if (d.Tag == DeclsTag.RegionDecl) {
+                    u32 resSlot = AstFindDeclAttr(attrs, text, i, "Resizable");
+                    if (resSlot != u32.MaxValue) {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E707",
+                            "policy",
+                            d.Line,
+                            "region declares `[Resizable]`, forbidden when `dekker.toml` sets `no_dynamic_growth = true`",
+                            "remove `[Resizable]` or set `no_dynamic_growth = false`",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+                }
+            }
+            i = AddU32(i, 1);
+        }
+    }
+
+    return errCount;
+}
+
+bool MfstFindRawPolicyVal(str rawArgs, str key, Arena outVal) {
+    outVal.Reset();
+    u32 len = StrLen(rawArgs);
+    u32 kLen = StrLen(key);
+    u32 i = 0;
+    while (AddU32(i, kLen) <= len) {
+        bool atStart = i == 0;
+        if (!atStart) {
+            u8 prev = StrByteAt(rawArgs, SubU32(i, 1));
+            if (prev == 32 || prev == 44 || prev == 9 || prev == 10 || prev == 13 || prev == 40) {
+                atStart = true;
+            }
+        }
+        bool matched = atStart;
+        u32 j = 0;
+        while (matched && j < kLen) {
+            if (StrByteAt(rawArgs, AddU32(i, j)) != StrByteAt(key, j)) {
+                matched = false;
+            }
+            j = AddU32(j, 1);
+        }
+        if (matched) {
+            u32 p = AddU32(i, kLen);
+            while (p < len && MfstIsAnySpace(StrByteAt(rawArgs, p))) {
+                p = AddU32(p, 1);
+            }
+            if (p < len && StrByteAt(rawArgs, p) == 61) {
+                p = AddU32(p, 1);
+                while (p < len && MfstIsAnySpace(StrByteAt(rawArgs, p))) {
+                    p = AddU32(p, 1);
+                }
+                u32 vStart = p;
+                while (p < len && StrByteAt(rawArgs, p) != 44) {
+                    p = AddU32(p, 1);
+                }
+                u32 vEnd = p;
+                while (vEnd > vStart && MfstIsAnySpace(StrByteAt(rawArgs, SubU32(vEnd, 1)))) {
+                    vEnd = SubU32(vEnd, 1);
+                }
+                u32 k = vStart;
+                while (k < vEnd) {
+                    MfstPushByte(outVal, StrByteAt(rawArgs, k));
+                    k = AddU32(k, 1);
+                }
+                return outVal.UsedBytes > 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+// Rejects library dependencies that declare a `Main` / `main` entry point (`DK-E713`).
+pub u32 MfstCheckDepNoMain(in Decls decls, str depName, u32 line, Text text, Diagnostics diags) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == 0) {
+                str fnName = text.Get(d.Name);
+                if (StrEq(fnName, "Main") || StrEq(fnName, "main")) {
+                    using var msg = Arena.Scratch(4.KB);
+                    MfstPushStr(msg, "library dependency `");
+                    MfstPushStr(msg, depName);
+                    MfstPushStr(msg, "` must not define an entry point `Main()`");
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E713",
+                        "dependency",
+                        line,
+                        msg.AsStr(),
+                        "remove `Main()` from the library dependency",
+                    );
+
+                    return 1;
+                }
+            }
+        }
+        i = AddU32(i, 1);
     }
     return 0;
 }
 
+// ============================================================================
+// Cross-Module `using` Order & Kahn Cycle Verification (`DK-E230` / `DK-E231`)
+// ============================================================================
+bool MfstIsBuiltinUsingNs(str target) {
+    if (StrEq(target, "Std") || MfstStrStartsWith(target, "Std.")) {
+        return true;
+    }
+    if (StrEq(target, "std") || MfstStrStartsWith(target, "std.")) {
+        return true;
+    }
+    if (StrEq(target, "bck") || MfstStrStartsWith(target, "bck.")) {
+        return true;
+    }
+    return false;
+}
+
+u32 MfstFindModByNs(in MfstModNamespaces modNs, in Text text, str nsStr) {
+    u32 i = 0;
+    while (i < modNs.LiveCount) {
+        if (modNs.TryGetAt(i, out var m)) {
+            if (StrEq(text.Get(m.Namespace), nsStr)) {
+                return m.ModIdx;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+// Verifies cross-module `using` targets and Kahn DAG acyclicity (`DK-E230` / `DK-E231`).
+pub u32 MfstVerifyUsingGraph(
+    in MfstModNamespaces modNs,
+    in MfstUsingEdges edges,
+    bool requireForwardOnly,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 n = modNs.LiveCount;
+    if (n > 256) {
+        n = 256;
+    }
+    u32 errCount = 0;
+    using var nodes = MfstKahnNodes.Init();
+    using var kEdges = MfstKahnEdges.Init();
+
+    u32 i = 0;
+    while (i < n) {
+        var id = nodes.Spawn();
+        if (nodes.TryGet(id, out var nd)) {
+            nd.InDeg = 0;
+            nd.Visited = 0;
+        }
+        i = AddU32(i, 1);
+    }
+
+    i = 0;
+    while (i < edges.LiveCount) {
+        if (edges.TryGetAt(i, out var e)) {
+            str target = text.Get(e.TargetNs);
+            if (!MfstIsBuiltinUsingNs(target) && StrLen(target) > 0) {
+                u32 depIdx = MfstFindModByNs(modNs, text, target);
+                if (depIdx == u32.MaxValue) {
+                    using var msg = Arena.Scratch(4.KB);
+                    MfstPushStr(msg, "unresolved `using ");
+                    MfstPushStr(msg, target);
+                    MfstPushStr(msg, ";` (not found in package modules or dependencies)");
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E230",
+                        "import",
+                        e.Line,
+                        msg.AsStr(),
+                        "add the module to `dekker.toml` or fix the `using` namespace",
+                    );
+
+                    errCount = AddU32(errCount, 1);
+                } else if (depIdx == e.FromModIdx) {
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E231",
+                        "import",
+                        e.Line,
+                        "module cannot import itself in a circular `using` cycle",
+                        "remove the self-referencing `using` declaration",
+                    );
+
+                    errCount = AddU32(errCount, 1);
+                } else if (depIdx < n && e.FromModIdx < n) {
+                    if (requireForwardOnly && depIdx > e.FromModIdx) {
+                        using var msg = Arena.Scratch(4.KB);
+                        MfstPushStr(msg, "out-of-order `using ");
+                        MfstPushStr(msg, target);
+                        MfstPushStr(msg, ";` references a later module in `dekker.toml`");
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E231",
+                            "import",
+                            e.Line,
+                            msg.AsStr(),
+                            "order dependencies earlier in `dekker.toml` `modules = [...]`",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+
+                    // Deduplicate edge `depIdx -> e.FromModIdx`
+                    bool dup = false;
+                    u32 k = 0;
+                    while (k < kEdges.LiveCount) {
+                        if (kEdges.TryGetAt(k, out var ke)) {
+                            if (ke.FromIdx == depIdx && ke.ToIdx == e.FromModIdx) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        k = AddU32(k, 1);
+                    }
+                    if (!dup && kEdges.LiveCount < 1_024) {
+                        var eid = kEdges.Spawn();
+                        if (kEdges.TryGet(eid, out var ne)) {
+                            ne.FromIdx = depIdx;
+                            ne.ToIdx = e.FromModIdx;
+                        }
+                        if (nodes.TryGetAt(e.FromModIdx, out var toNd)) {
+                            toNd.InDeg = AddU32(toNd.InDeg, 1);
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Deterministic Kahn topological sort (lowest unvisited zero-indegree index first)
+    u32 visitedCount = 0;
+    while (visitedCount < n) {
+        u32 nextNode = u32.MaxValue;
+        u32 j = 0;
+        while (j < n) {
+            if (nodes.TryGetAt(j, out var nd)) {
+                if (nd.Visited == 0 && nd.InDeg == 0) {
+                    nextNode = j;
+                    break;
+                }
+            }
+            j = AddU32(j, 1);
+        }
+        if (nextNode == u32.MaxValue) {
+            break;
+        }
+        if (nodes.TryGetAt(nextNode, out var curNd)) {
+            curNd.Visited = 1;
+        }
+        visitedCount = AddU32(visitedCount, 1);
+
+        u32 ei = 0;
+        while (ei < kEdges.LiveCount) {
+            if (kEdges.TryGetAt(ei, out var ke)) {
+                if (ke.FromIdx == nextNode) {
+                    if (nodes.TryGetAt(ke.ToIdx, out var dstNd)) {
+                        if (dstNd.InDeg > 0) {
+                            dstNd.InDeg = SubU32(dstNd.InDeg, 1);
+                        }
+                    }
+                }
+            }
+            ei = AddU32(ei, 1);
+        }
+    }
+
+    if (visitedCount < n) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E231",
+            "import",
+            1,
+            "circular `using` dependency cycle detected among package modules",
+            "break the cycle so module `using` dependencies form a DAG",
+        );
+
+        errCount = AddU32(errCount, 1);
+    }
+
+    return errCount;
+}
+
+// Convenience wrapper verifying `ModuleHeaderDecl` + `UsingDecl` order directly from merged AST.
+pub u32 MfstCheckUsingOrder(in MfstModules mods, in Decls decls, Text text, Diagnostics diags) {
+    using var modNs = MfstModNamespaces.Init();
+    using var edges = MfstUsingEdges.Init();
+
+    u32 curModIdx = u32.MaxValue;
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ModuleHeaderDecl && modNs.LiveCount < 256) {
+                var id = modNs.Spawn();
+                curModIdx = id.Slot;
+                if (modNs.TryGet(id, out var mn)) {
+                    mn.ModIdx = id.Slot;
+                    mn.Namespace = d.Name;
+                }
+            } else if (d.Tag == DeclsTag.UsingDecl && edges.LiveCount < 1_024) {
+                u32 ownerMod = curModIdx;
+                if (ownerMod == u32.MaxValue) {
+                    ownerMod = 0;
+                }
+                var eid = edges.Spawn();
+                if (edges.TryGet(eid, out var ue)) {
+                    ue.FromModIdx = ownerMod;
+                    ue.TargetNs = d.Target;
+                    if (ue.TargetNs == 0) {
+                        ue.TargetNs = d.Name;
+                    }
+                    ue.Line = d.Line;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    if (modNs.LiveCount == 0) {
+        // Fallback when AST has no `ModuleHeaderDecl`s (Classic `.dk`): register `mods` count
+        u32 mi = 0;
+        while (mi < mods.LiveCount && modNs.LiveCount < 256) {
+            if (mods.TryGetAt(mi, out var md)) {
+                var id = modNs.Spawn();
+                if (modNs.TryGet(id, out var mn)) {
+                    mn.ModIdx = id.Slot;
+                    mn.Namespace = md.Path;
+                }
+            }
+            mi = AddU32(mi, 1);
+        }
+    }
+
+    if (edges.LiveCount == 0) {
+        return 0;
+    }
+    return MfstVerifyUsingGraph(modNs, edges, true, text, diags);
+}
+
+// ============================================================================
+// C5 Incremental Function-Hash Cache Diff & C2 Deterministic Batch Planning
+// ============================================================================
+pub bool MfstIsFnCached(in DeffFnHashes prevHashes, TextId fnName, u64 bodyHash, u64 effectHash) {
+    u32 i = 0;
+    while (i < prevHashes.LiveCount) {
+        if (prevHashes.TryGetAt(i, out var ph)) {
+            if (ph.FnName == fnName && ph.BodyHash == bodyHash && ph.EffectHash == effectHash) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+// Returns count of unchanged functions matching both `BodyHash` and `EffectHash` (C5).
+pub u32 MfstCheckFnCache(in DeffFnHashes prevHashes, in DeffFnHashes curHashes) {
+    u32 unchanged = 0;
+    u32 i = 0;
+    while (i < curHashes.LiveCount) {
+        if (curHashes.TryGetAt(i, out var ch)) {
+            if (MfstIsFnCached(prevHashes, ch.FnName, ch.BodyHash, ch.EffectHash)) {
+                unchanged = AddU32(unchanged, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return unchanged;
+}
+
+// Deterministic round-robin / balanced C2 batch partitioning across `workerCount` workers.
 pub u32 MfstPlanBatches(MfstModules mods, u32 workerCount) {
     u32 w = workerCount;
     if (w == 0) {
@@ -88,9 +2509,7 @@ pub u32 MfstPlanBatches(MfstModules mods, u32 workerCount) {
         if (mods.TryGetAt(i, out var m)) {
             m.BatchId = i % w;
         }
-        if (i < u32.MaxValue) {
-            i += 1;
-        }
+        i = AddU32(i, 1);
     }
     return mods.LiveCount;
 }
