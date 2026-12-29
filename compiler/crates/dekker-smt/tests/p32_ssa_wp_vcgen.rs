@@ -1401,3 +1401,106 @@ u32 DeferSeesBodyMutationAtReturn() {
         );
     }
 }
+
+#[test]
+fn cursor_handle_mccarthy_aliasing_proves_guarded_and_refutes_unguarded_same_account() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.CursorAlias;
+
+region Accounts[64] {
+    u64 Cash;
+}
+
+bool TransferGuarded(ref Accounts accounts, Id<Accounts> buyerId, Id<Accounts> sellerId, u64 reserved, u64 tradeCost) {
+    if (reserved < tradeCost) {
+        return false;
+    }
+    u64 refund = reserved -% tradeCost;
+    if (!accounts.TryGet(buyerId, out var b)) {
+        return false;
+    }
+    if (!accounts.TryGet(sellerId, out var s)) {
+        return false;
+    }
+    bool sameAcct = buyerId == sellerId;
+    if (b.Cash > u64.MaxValue - refund) {
+        return false;
+    }
+    if (s.Cash > u64.MaxValue - tradeCost) {
+        return false;
+    }
+    if (sameAcct && b.Cash > u64.MaxValue - reserved) {
+        return false;
+    }
+    b.Cash += refund;
+    s.Cash += tradeCost;
+    return true;
+}
+
+bool TransferMissingSameAcctGuard(ref Accounts accounts, Id<Accounts> buyerId, Id<Accounts> sellerId, u64 reserved, u64 tradeCost) {
+    if (reserved < tradeCost) {
+        return false;
+    }
+    u64 refund = reserved -% tradeCost;
+    if (!accounts.TryGet(buyerId, out var b)) {
+        return false;
+    }
+    if (!accounts.TryGet(sellerId, out var s)) {
+        return false;
+    }
+    if (b.Cash > u64.MaxValue - refund) {
+        return false;
+    }
+    if (s.Cash > u64.MaxValue - tradeCost) {
+        return false;
+    }
+    b.Cash += refund;
+    s.Cash += tradeCost;
+    return true;
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("alias.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    let guarded: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "TransferGuarded" && o.kind == "overflow_guard")
+        .collect();
+    assert_eq!(
+        guarded.len(),
+        2,
+        "expected 2 overflow VCs in TransferGuarded"
+    );
+    assert!(
+        guarded.iter().all(|o| o.status == ProofStatus::Proven),
+        "TransferGuarded must prove both overflow guards via cursor handle aliasing: {:?}",
+        guarded
+            .iter()
+            .map(|o| (&o.description, o.status, o.counterexample.as_deref()))
+            .collect::<Vec<_>>()
+    );
+
+    let unguarded: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "TransferMissingSameAcctGuard" && o.kind == "overflow_guard")
+        .collect();
+    assert!(
+        unguarded.iter().any(|o| o.status == ProofStatus::Failed),
+        "TransferMissingSameAcctGuard must fail when buyerId == sellerId can overflow: {:?}",
+        unguarded
+            .iter()
+            .map(|o| (&o.description, o.status))
+            .collect::<Vec<_>>()
+    );
+}
