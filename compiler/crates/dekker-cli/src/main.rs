@@ -33,8 +33,8 @@ use dekker_front::lexer::{lex, TokenKind, AGENT_KEYWORDS};
 use dekker_front::parse_module_for_path;
 use dekker_front::parser::parse_module;
 use dekker_smt::{
-    emit_verified_proofs_json_with_deps, verify_module_with_mode, ProofStatus, SolverBackend,
-    VerificationReport, VerifyMode,
+    check_module_tier0_wire_bounds, emit_verified_proofs_json_with_deps, enable_default_disk_cache,
+    verify_module_with_mode, ProofStatus, SolverBackend, VerificationReport, VerifyMode,
 };
 
 const VERSION: &str = "dekker0 0.2.0 (Stage 0 Bootstrap, Edition 2027, #![forbid(unsafe_code)])";
@@ -302,7 +302,7 @@ fn explanation_detail(code: &str) -> Option<Explanation> {
         "DK-E338" => ("A language feature or declaration violates the active `@profile(...)` tier (`E_PROFILE`).", "Execution profiles (`freestanding`, `systems`, `app`, `script`) enforce strict capability, runtime, and entry-point rules tailored to their deployment target.", "@profile(freestanding)\nfn main(log_file : ReadFile) -> usize ! IoErr using [Console] {\n    return 0\n}", "@profile(script)\nfn main(log_file : ReadFile) -> usize ! IoErr using [Console] {\n    return 0\n}"),
         "DK-E339" => ("Growable or dynamic allocation is forbidden inside an `@isr(...)` interrupt handler (`E_ISR_ALLOC`).", "Interrupt service routines execute with bounded latency and cannot invoke page allocators or growable collections; pass pre-allocated rings or fixed slabs instead.", "@profile(freestanding)\nmodule demo exports [irq]\n@isr(@vector 1, @max_stack 128)\nfn irq() {\n    let xs := columnar_new[u8]()\n}", "@profile(freestanding)\nmodule demo exports [irq]\n@isr(@vector 1, @max_stack 128)\nfn irq(rx_ring : mut SpscRing[u8, 256]) {\n    must rx_ring.try_push(0) else return\n}"),
         "DK-E340" => ("An `@isr` handler's static call-tree stack frame exceeds its `@max_stack` byte budget (`E_ISR_STACK`).", "Bare-metal interrupt handlers run on small fixed interrupt stacks, so `@isr(@vector V, @max_stack B)` statically bounds worst-case stack usage and rejects recursion or oversized locals.", "@profile(freestanding)\nmodule demo exports [irq]\n@isr(@vector 1, @max_stack 8)\nfn irq() {\n    let a : u64 := 1\n    let b : u64 := 2\n}", "@profile(freestanding)\nmodule demo exports [irq]\n@isr(@vector 1, @max_stack 128)\nfn irq() {\n    let a : u64 := 1\n    let b : u64 := 2\n}"),
-        "DK-E341" => ("Scoped scratch allocation exceeds the function's `@max_scratch` byte budget (`E_SCRATCH_BUDGET`).", "Functions annotated with `@max_scratch(Bytes)` guarantee an upper bound on transient scratch memory across their lexical scope and callees.", "@profile(systems)\nmodule demo exports [work]\n@max_scratch(64)\nfn work() {\n    let buf := scratch_alloc(256)\n}", "@profile(systems)\nmodule demo exports [work]\n@max_scratch(256)\nfn work() {\n    let buf := scratch_alloc(256)\n}"),
+        "DK-E341" => ("Scoped scratch allocation exceeds `@max_scratch` (`E_SCRATCH_BUDGET`) or a Tier-0 static slice/wire bound is provably violated.", "Functions annotated with `@max_scratch(Bytes)` bound transient scratch memory across their scope and callees, and `dekker0 check` Tier-0 local `QF_LIA`/Octagon analysis rejects statically out-of-bounds `Span`/`Slice` and wire-reader offsets.", "@profile(systems)\nmodule demo exports [work]\n@max_scratch(64)\nfn work() {\n    let buf := scratch_alloc(256)\n}", "@profile(systems)\nmodule demo exports [work]\n@max_scratch(256)\nfn work() {\n    let buf := scratch_alloc(256)\n}"),
         "DK-E501" => ("Parallel steps have conflicting region effects.", "Concurrent reads and writes to the same column can race.", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { parallel { WritePos(d); ReadPos(d); } }", "region Drones[64] { f32 PosX; }\nvoid WritePos(Drones d) { foreach (var e in d) { e.PosX += 1.0f; } }\nvoid ReadPos(in Drones d) { foreach (var e in d) { var x = e.PosX; } }\nvoid F(Drones d) { WritePos(d); ReadPos(d); }"),
         "DK-E502" => ("Aliased region arguments are passed to a call with a mutable parameter.", "Passing the same region variable more than once when any parameter is mutable violates column-disjoint non-aliasing guarantees (Law 2); pass distinct region variables or mark all aliased parameters `in`.", "region Items[64] { u64 Value; }\nvoid Transfer(Items src, Items dst) { }\nvoid Bad(Items items) { Transfer(items, items); }", "region Items[64] { u64 Value; }\nvoid ReadBoth(in Items a, in Items b) { }\nvoid Good(Items items) { ReadBoth(items, items); }"),
         "DK-E503" => ("A region compaction violates quiescence or foreign-key completeness.", "Quiescent compaction moves live slots and rewrites foreign-key columns, so no handles or cursors may survive `Compact()` and every dependent region holding `Id<R>` columns must be passed uniquely by `ref`.", "region Items[64] { u64 Value; }\nu64 Bad(Items items) { var h = items.Spawn(); items.Compact(); return items.Get(h)?.Value ?? 0; }", "region Items[64] { u64 Value; }\nu64 Good(Items items) { var h = items.Spawn(); with (var e = items.Get(h)) { e.Value = 7; } u64 v = items.Get(h)?.Value ?? 0; items.Compact(); return v; }"),
@@ -528,6 +528,10 @@ fn cmd_check(args: &[String]) {
         process::exit(1);
     };
     let dir = lower_to_dir(&target.module, &mut diags);
+    if !diags.has_errors() {
+        let check_mod = dir.mono_module.as_ref().unwrap_or(&target.module);
+        check_module_tier0_wire_bounds(check_mod, &dir, &mut diags);
+    }
     if parsed.perf && !diags.has_errors() {
         let perf_module = dir.mono_module.as_ref().unwrap_or(&target.module);
         dekker_dir::crdt_perf::check_perf_lints(perf_module, &dir, &mut diags);
@@ -2964,7 +2968,16 @@ fn detect_c_compiler() -> String {
     "clang".to_string()
 }
 
-fn cmd_prove(args: &[String]) {
+#[derive(Debug, PartialEq, Eq)]
+struct ProveArgs<'a> {
+    path: &'a str,
+    json_mode: bool,
+    emit_smt_dir: Option<PathBuf>,
+    backend: SolverBackend,
+    mode: VerifyMode,
+}
+
+fn parse_prove_args(args: &[String]) -> Result<ProveArgs<'_>, String> {
     let mut file: Option<&str> = None;
     let mut json_mode = false;
     let mut emit_smt_dir: Option<PathBuf> = None;
@@ -2977,9 +2990,18 @@ fn cmd_prove(args: &[String]) {
             "--json" => json_mode = true,
             "--emit-smt" => {
                 i += 1;
-                if i < args.len() {
-                    emit_smt_dir = Some(PathBuf::from(&args[i]));
+                let dir = args
+                    .get(i)
+                    .filter(|s| !s.starts_with('-'))
+                    .ok_or_else(|| "`--emit-smt` requires an output directory".to_string())?;
+                emit_smt_dir = Some(PathBuf::from(dir));
+            }
+            s if s.starts_with("--emit-smt=") => {
+                let dir = &s["--emit-smt=".len()..];
+                if dir.is_empty() {
+                    return Err("`--emit-smt` requires an output directory".to_string());
                 }
+                emit_smt_dir = Some(PathBuf::from(dir));
             }
             "--solver=auto" => backend = SolverBackend::Auto,
             "--solver=builtin" => backend = SolverBackend::Builtin,
@@ -2987,48 +3009,96 @@ fn cmd_prove(args: &[String]) {
             "--mode=dev" => mode = VerifyMode::Dev,
             "--mode=release" => mode = VerifyMode::Release,
             s if s.starts_with('-') => {
-                eprintln!("error: unknown prove flag `{}`", s);
-                process::exit(2);
+                return Err(format!("unknown prove flag `{s}`"));
             }
-            s => file = Some(s),
+            s => {
+                if file.replace(s).is_some() {
+                    return Err("`prove` accepts exactly one input target".to_string());
+                }
+            }
         }
         i += 1;
     }
 
-    let Some(path) = file else {
-        eprintln!("error: `dekker0 prove` requires a `<file.dk|file.bck|dekker.toml>` target");
-        process::exit(2);
+    let path = file.ok_or_else(|| {
+        "`dekker0 prove` requires a `<file.dk|file.bck|dekker.toml>` target".to_string()
+    })?;
+
+    Ok(ProveArgs {
+        path,
+        json_mode,
+        emit_smt_dir,
+        backend,
+        mode,
+    })
+}
+
+fn prove_exit_code(report: &VerificationReport, mode: VerifyMode) -> i32 {
+    if report.has_failures() || (mode == VerifyMode::Release && report.has_unimplemented()) {
+        1
+    } else {
+        0
+    }
+}
+
+fn run_prove_command(args: &[String], use_disk_cache: bool) -> (i32, String, String) {
+    let parsed = match parse_prove_args(args) {
+        Ok(opts) => opts,
+        Err(err) => return (2, String::new(), format!("error: {err}\n")),
     };
 
     let mut diags = DiagnosticBag::new();
-    let Some(target) = load_target(path, &mut diags) else {
-        if json_mode {
-            print!("{}", diags.to_json(path));
-        } else {
-            eprint_diags(&diags, path);
+    let Some(target) = load_target(parsed.path, &mut diags) else {
+        if parsed.json_mode {
+            return (1, diags.to_json(parsed.path), String::new());
         }
-        process::exit(1);
+        let owned = load_diag_sources(parsed.path);
+        let stderr = if owned.is_empty() {
+            diags.to_human_with_source(parsed.path, None)
+        } else {
+            let refs: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            diags.to_human_with_sources(parsed.path, &refs)
+        };
+        return (1, String::new(), stderr);
     };
     let dir = lower_to_dir(&target.module, &mut diags);
     if diags.has_errors() {
-        if json_mode {
-            print!("{}", diags.to_json(&target.display_label));
-        } else {
-            eprint_diags(&diags, &target.display_label);
+        if parsed.json_mode {
+            return (1, diags.to_json(&target.display_label), String::new());
         }
-        process::exit(1);
+        let owned = load_diag_sources(&target.display_label);
+        let stderr = if owned.is_empty() {
+            diags.to_human_with_source(&target.display_label, None)
+        } else {
+            let refs: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            diags.to_human_with_sources(&target.display_label, &refs)
+        };
+        return (1, String::new(), stderr);
     }
 
-    let report = verify_module_with_mode(&target.module, &dir, backend, mode);
+    if use_disk_cache {
+        enable_default_disk_cache();
+    }
+    let report = verify_module_with_mode(&target.module, &dir, parsed.backend, parsed.mode);
+    let mut stderr = String::new();
 
-    if let Some(smt_dir) = emit_smt_dir {
+    if let Some(smt_dir) = parsed.emit_smt_dir {
         if let Err(err) = fs::create_dir_all(&smt_dir) {
-            eprintln!(
-                "error: failed to create SMT output directory `{}`: {}",
-                smt_dir.display(),
-                err
+            return (
+                1,
+                String::new(),
+                format!(
+                    "error: failed to create SMT output directory `{}`: {}\n",
+                    smt_dir.display(),
+                    err
+                ),
             );
-            process::exit(1);
         }
         for ob in &report.obligations {
             let safe_sub = ob.subject.replace('.', "_");
@@ -3040,28 +3110,40 @@ fn cmd_prove(args: &[String]) {
             );
             let out_p = smt_dir.join(fname);
             if let Err(err) = fs::write(&out_p, &ob.smt2_script) {
-                eprintln!("error: failed to write `{}`: {}", out_p.display(), err);
-                process::exit(1);
+                return (
+                    1,
+                    String::new(),
+                    format!("error: failed to write `{}`: {}\n", out_p.display(), err),
+                );
             }
         }
-        eprintln!(
+        let _ = writeln!(
+            stderr,
             "Wrote {} SMT-LIB2 verification script(s) to `{}`",
             report.obligations.len(),
             smt_dir.display()
         );
     }
 
-    if json_mode {
-        print!("{}", report.to_json(&target.display_label));
+    let stdout = if parsed.json_mode {
+        report.to_json(&target.display_label)
     } else {
-        print!(
-            "{}",
-            render_prove_human(&report, &target.display_label, &target.module)
-        );
-    }
+        render_prove_human(&report, &target.display_label, &target.module)
+    };
 
-    if report.has_failures() {
-        process::exit(1);
+    (prove_exit_code(&report, parsed.mode), stdout, stderr)
+}
+
+fn cmd_prove(args: &[String]) {
+    let (code, stdout, stderr) = run_prove_command(args, true);
+    if !stderr.is_empty() {
+        eprint!("{stderr}");
+    }
+    if !stdout.is_empty() {
+        print!("{stdout}");
+    }
+    if code != 0 {
+        process::exit(code);
     }
 }
 
@@ -5113,6 +5195,122 @@ region Accounts[64] {
             let empty_dir = sandbox.path().join("no_manifest");
             fs::create_dir_all(&empty_dir).unwrap();
             assert!(run_view_target(&empty_dir.to_string_lossy(), SyntaxStyle::Clean).is_err());
+        }
+
+        #[test]
+        fn cmd_prove_exit_behavior_for_unimplemented_and_failed_in_dev_vs_release() {
+            // CLI argument validation fails closed with exit code 2.
+            let (code_missing, _, err_missing) = run_prove_command(&[], false);
+            assert_eq!(code_missing, 2);
+            assert!(err_missing.contains("<file.dk|file.bck|dekker.toml>"));
+
+            let (code_bad_emit, _, err_bad_emit) =
+                run_prove_command(&["demo.dk".into(), "--emit-smt".into()], false);
+            assert_eq!(code_bad_emit, 2);
+            assert!(err_bad_emit.contains("--emit-smt"));
+
+            let sandbox =
+                RunBuildDir::create_private_in(&env::temp_dir()).expect("prove cli sandbox");
+
+            // 1. Module with `Unimplemented` (`todo;`) obligation:
+            //    `--mode=dev` permits partial progress (exit 0, status PARTIAL),
+            //    `--mode=release` (and default omit) fails closed (exit 1, status PARTIAL).
+            let todo_path = sandbox.path().join("todo_ob.dk");
+            fs::write(
+                &todo_path,
+                "namespace Cli.ProveTodo;\nu64 Pending(u64 x) ensures(result >= x) todo;\n",
+            )
+            .unwrap();
+            let todo_str = todo_path.to_string_lossy().into_owned();
+
+            let (dev_code, dev_out, dev_err) = run_prove_command(
+                &[
+                    todo_str.clone(),
+                    "--solver=builtin".into(),
+                    "--mode=dev".into(),
+                ],
+                false,
+            );
+            assert_eq!(
+                dev_code, 0,
+                "`dekker0 prove --mode=dev` must exit 0 when only Unimplemented obligations exist:\nstdout={dev_out}\nstderr={dev_err}"
+            );
+            assert!(dev_out.contains("Status: PARTIAL [mode=dev]"), "{dev_out}");
+
+            let (rel_code, rel_out, _) = run_prove_command(
+                &[
+                    todo_str.clone(),
+                    "--solver=builtin".into(),
+                    "--mode=release".into(),
+                ],
+                false,
+            );
+            assert_eq!(
+                rel_code, 1,
+                "`dekker0 prove --mode=release` must fail closed (exit 1) when Unimplemented obligations exist:\n{rel_out}"
+            );
+            assert!(
+                rel_out.contains("Status: PARTIAL [mode=release]"),
+                "{rel_out}"
+            );
+
+            let (def_code, def_json, _) = run_prove_command(
+                &[todo_str, "--solver=builtin".into(), "--json".into()],
+                false,
+            );
+            assert_eq!(def_code, 1, "default prove mode must be release (exit 1)");
+            assert!(def_json.contains("\"status\": \"PARTIAL\""), "{def_json}");
+            assert!(
+                def_json.contains("\"status\": \"UNIMPLEMENTED\""),
+                "{def_json}"
+            );
+
+            // 2. Module with a violated `ensures` contract (`Failed`) exits 1 in BOTH dev and release.
+            let fail_path = sandbox.path().join("fail_ob.dk");
+            fs::write(
+                &fail_path,
+                "namespace Cli.ProveFail;\nu64 Broken(u64 x) ensures(result > x) { return x; }\n",
+            )
+            .unwrap();
+            let fail_str = fail_path.to_string_lossy().into_owned();
+
+            let (fail_dev_code, fail_dev_out, _) = run_prove_command(
+                &[
+                    fail_str.clone(),
+                    "--solver=builtin".into(),
+                    "--mode=dev".into(),
+                ],
+                false,
+            );
+            assert_eq!(
+                fail_dev_code, 1,
+                "violated contract (`Failed`) must exit 1 even in --mode=dev:\n{fail_dev_out}"
+            );
+            let (fail_rel_code, _, _) = run_prove_command(
+                &[fail_str, "--solver=builtin".into(), "--mode=release".into()],
+                false,
+            );
+            assert_eq!(fail_rel_code, 1);
+
+            // 3. Package with `[policy] max_solver_ms` ceiling violation fails closed in `prove --json` with DK-E703.
+            let pkg_dir = sandbox.path().join("bad_solver_pkg");
+            fs::create_dir_all(pkg_dir.join("src")).unwrap();
+            fs::write(
+                pkg_dir.join("dekker.toml"),
+                "[package]\nname = \"bad_solver_pkg\"\nversion = \"0.1.0\"\nmodules = [\"src/lib.dk\"]\n\n[policy]\nmax_solver_ms = 100\n",
+            )
+            .unwrap();
+            fs::write(
+                pkg_dir.join("src").join("lib.dk"),
+                "[ModulePolicy(MaxSolverMs = 500)]\nnamespace BadSolverPkg;\nu64 Id(u64 x) { return x; }\n",
+            )
+            .unwrap();
+            let (pkg_code, pkg_json, _) = run_prove_command(
+                &[pkg_dir.to_string_lossy().into_owned(), "--json".into()],
+                false,
+            );
+            assert_eq!(pkg_code, 1);
+            assert!(pkg_json.contains("\"code\": \"DK-E703\""), "{pkg_json}");
         }
     }
 }

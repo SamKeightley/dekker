@@ -24,9 +24,9 @@ use dekker_dir::comptime::{evaluate_expr, ConstValue};
 use dekker_dir::refinement::unwrap_alias_type_ref;
 use dekker_dir::{DirColumn, DirFn, DirModule, DirPipeline, DirRegion, StackPromotionKind};
 use dekker_front::ast::{
-    AssignOp, AstArena, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
-    LambdaParam, MigrateClause, Module, ParamMode, PatternKind, Stmt, StmtId, StructDecl,
-    SwitchExprArm, SwitchPattern, SyntaxStyle, TypeRef, UnaryOp,
+    AssignOp, AstArena, Attr, BinaryOp, EnumDecl, Expr, ExprId, FnBody, FnDecl, InterpPart,
+    LambdaBody, LambdaParam, MigrateClause, Module, ParamMode, PatternKind, Stmt, StmtId,
+    StructDecl, SwitchExprArm, SwitchPattern, SyntaxStyle, TypeRef, UnaryOp,
 };
 use dekker_front::diag::json_escape;
 
@@ -134,6 +134,9 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("}\n\n");
 
     emit_arith_helpers(&mut out);
+    if module_uses_auto_f64x2(module) {
+        emit_auto_f64x2_helpers(&mut out);
+    }
 
     emit_runtime_typedefs(&mut out);
 
@@ -845,6 +848,209 @@ fn emit_c_param_sig(
 
 fn result_struct_name(ok_name: &str, err_name: &str) -> String {
     format!("DkRes_{}_{}", ok_name, err_name)
+}
+
+fn fn_uses_auto_f64x2(attrs: &[Attr], ret_ty: &TypeRef, module: &Module) -> bool {
+    let resolved = resolve_c23_alias_type_ref(ret_ty, module);
+    if resolved.optional || resolved.error_ty.is_some() || resolved.name != "f64" {
+        return false;
+    }
+    let mut inline_opt: Option<bool> = None;
+    let max_attrs: Vec<&Attr> = attrs.iter().filter(|a| a.name == "MaxUlp").collect();
+    if max_attrs.len() == 1 {
+        for arg in max_attrs[0].args.iter().skip(1) {
+            if arg.key.as_deref() == Some("AutoF64x2") {
+                match arg.value.trim() {
+                    "true" => inline_opt = Some(true),
+                    "false" => inline_opt = Some(false),
+                    _ => return false,
+                }
+            } else {
+                return false;
+            }
+        }
+    } else if max_attrs.len() > 1 {
+        return false;
+    }
+
+    let mut standalone_opt: Option<bool> = None;
+    let auto_attrs: Vec<&Attr> = attrs.iter().filter(|a| a.name == "AutoF64x2").collect();
+    if auto_attrs.len() == 1 {
+        match auto_attrs[0].args.as_slice() {
+            [] => standalone_opt = Some(true),
+            [arg] if arg.key.is_none() => match arg.value.trim() {
+                "true" => standalone_opt = Some(true),
+                "false" => standalone_opt = Some(false),
+                _ => return false,
+            },
+            _ => return false,
+        }
+    } else if auto_attrs.len() > 1 {
+        return false;
+    }
+
+    if let (Some(a), Some(b)) = (inline_opt, standalone_opt) {
+        if a != b {
+            return false;
+        }
+    }
+    inline_opt.or(standalone_opt).unwrap_or(false)
+}
+
+fn module_uses_auto_f64x2(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .filter(|f| !f.is_ghost && !matches!(f.body, FnBody::Todo))
+        .any(|f| fn_uses_auto_f64x2(&f.attrs, &f.ret_ty, module))
+        || module.implements.iter().any(|imp| {
+            imp.methods
+                .iter()
+                .filter(|m| !m.is_ghost && !matches!(m.body, FnBody::Todo))
+                .any(|m| fn_uses_auto_f64x2(&m.attrs, &m.ret_ty, module))
+        })
+}
+
+fn emit_auto_f64x2_helpers(out: &mut String) {
+    out.push_str(
+        r#"typedef struct {
+    double hi;
+    double lo;
+} dk_f64x2;
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_from_f64(double a) {
+    return (dk_f64x2){ a, 0.0 };
+}
+
+DK_MAYBE_UNUSED static inline double dk_f64x2_to_f64(dk_f64x2 a) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    return a.hi + a.lo;
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_neg(dk_f64x2 a) {
+    return (dk_f64x2){ -a.hi, -a.lo };
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_quick_two_sum(double a, double b) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    double s = a + b;
+    double e = b - (s - a);
+    return (dk_f64x2){ s, e };
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_two_sum(double a, double b) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    double s = a + b;
+    double v = s - a;
+    double e = (a - (s - v)) + (b - v);
+    return (dk_f64x2){ s, e };
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_add(dk_f64x2 a, dk_f64x2 b) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    dk_f64x2 s = dk_f64x2_two_sum(a.hi, b.hi);
+    dk_f64x2 t = dk_f64x2_two_sum(a.lo, b.lo);
+    s.lo += t.hi;
+    s = dk_f64x2_quick_two_sum(s.hi, s.lo);
+    s.lo += t.lo;
+    return dk_f64x2_quick_two_sum(s.hi, s.lo);
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_sub(dk_f64x2 a, dk_f64x2 b) {
+    return dk_f64x2_add(a, dk_f64x2_neg(b));
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_split(double a) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    const double dk_split = 134217729.0;
+    if (a > 6.69692879491417e+299 || a < -6.69692879491417e+299) {
+        double a_scaled = a * 3.7252902984619140625e-09;
+        double t = dk_split * a_scaled;
+        double hi = (t - (t - a_scaled)) * 268435456.0;
+        double lo = a - hi;
+        return (dk_f64x2){ hi, lo };
+    }
+    double t = dk_split * a;
+    double hi = t - (t - a);
+    double lo = a - hi;
+    return (dk_f64x2){ hi, lo };
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_two_prod(double a, double b) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    double p = a * b;
+    dk_f64x2 sa = dk_f64x2_split(a);
+    dk_f64x2 sb = dk_f64x2_split(b);
+    double err = ((sa.hi * sb.hi - p) + sa.hi * sb.lo + sa.lo * sb.hi) + sa.lo * sb.lo;
+    return (dk_f64x2){ p, err };
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_mul(dk_f64x2 a, dk_f64x2 b) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    dk_f64x2 p = dk_f64x2_two_prod(a.hi, b.hi);
+    p.lo += a.hi * b.lo + a.lo * b.hi;
+    return dk_f64x2_quick_two_sum(p.hi, p.lo);
+}
+
+DK_MAYBE_UNUSED static inline dk_f64x2 dk_f64x2_div(dk_f64x2 a, dk_f64x2 b) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    double q1 = a.hi / b.hi;
+    dk_f64x2 r = dk_f64x2_sub(a, dk_f64x2_mul(b, dk_f64x2_from_f64(q1)));
+    double q2 = r.hi / b.hi;
+    r = dk_f64x2_sub(r, dk_f64x2_mul(b, dk_f64x2_from_f64(q2)));
+    double q3 = r.hi / b.hi;
+    dk_f64x2 out = dk_f64x2_quick_two_sum(q1, q2);
+    return dk_f64x2_add(out, dk_f64x2_from_f64(q3));
+}
+
+"#,
+    );
+}
+
+fn float_lit_is_f32(expr_id: ExprId, raw: &str, ctx: &FnGenCtx<'_>) -> bool {
+    if let Some(ty) = ctx.dir.expr_types.get(&expr_id) {
+        let base = resolve_c23_alias_type_ref(ty, ctx.module);
+        if base.name == "f32" {
+            return true;
+        }
+        if base.name == "f64" {
+            return false;
+        }
+    }
+    let clean = raw.split('<').next().unwrap_or(raw).trim();
+    clean.ends_with('f') || clean.ends_with('F')
+}
+
+fn coerce_c_to_f64x2(expr_c: &str, expr_cty: &str) -> String {
+    if expr_cty == "dk_f64x2" {
+        expr_c.to_string()
+    } else {
+        format!("dk_f64x2_from_f64((double)({}))", expr_c)
+    }
+}
+
+fn collapse_f64x2_to_f64(expr_c: &str, expr_cty: &str) -> String {
+    if expr_cty == "dk_f64x2" {
+        format!("dk_f64x2_to_f64({})", expr_c)
+    } else {
+        expr_c.to_string()
+    }
 }
 
 pub(crate) fn emit_arith_helpers(out: &mut String) {
@@ -3018,6 +3224,7 @@ fn emit_numeric_conversion_helpers(module: &Module, out: &mut String) {
     }
 }
 
+#[inline(never)]
 fn emit_numeric_conversion(
     receiver: ExprId,
     method: &str,
@@ -3025,7 +3232,7 @@ fn emit_numeric_conversion(
     ctx: &FnGenCtx<'_>,
 ) -> String {
     let inner = unwrap_grouped_expr(receiver, ctx);
-    let value = match ctx.module.arena.expr(inner) {
+    let mut value = match ctx.module.arena.expr(inner) {
         Expr::Unary {
             op: UnaryOp::Neg,
             rhs,
@@ -3047,6 +3254,9 @@ fn emit_numeric_conversion(
         },
         _ => emit_expr(receiver, ctx),
     };
+    if ctx.is_auto_f64x2() && infer_expr_c_type(receiver, ctx) == "dk_f64x2" {
+        value = format!("dk_f64x2_to_f64({})", value);
+    }
     if let Expr::NumericConversion {
         method: inner_method,
         target: inner_target,
@@ -3262,7 +3472,17 @@ fn emit_expr_as(expr_id: ExprId, expected: &TypeRef, ctx: &FnGenCtx<'_>) -> Stri
         }
         return v;
     }
-    emit_expr(expr_id, ctx)
+    let v = emit_expr(expr_id, ctx);
+    if ctx.is_auto_f64x2() && infer_expr_c_type(expr_id, ctx) == "dk_f64x2" {
+        let exp_cty = c_type_of(expected, ctx.module);
+        if exp_cty == "double" {
+            return format!("dk_f64x2_to_f64({})", v);
+        }
+        if exp_cty == "float" {
+            return format!("((float)dk_f64x2_to_f64({}))", v);
+        }
+    }
+    v
 }
 
 fn emit_result_def(ok_name: &str, err_name: &str, module: &Module, out: &mut String) {
@@ -3993,7 +4213,13 @@ struct FnGenCtx<'a> {
     par_helpers: String,
 }
 
+const AUTO_F64X2_SENTINEL: &str = "__dk_auto_f64x2__";
+
 impl<'a> FnGenCtx<'a> {
+    fn is_auto_f64x2(&self) -> bool {
+        self.var_c_types.contains_key(AUTO_F64X2_SENTINEL)
+    }
+
     fn next_tmp(&mut self, prefix: &str) -> String {
         let id = self.tmp_counter;
         self.tmp_counter += 1;
@@ -4545,6 +4771,8 @@ fn emit_implement_method(
         linkage, ret_c, target_ty, method.name
     );
 
+    let auto_f64x2 = fn_uses_auto_f64x2(&method.attrs, &method.ret_ty, module);
+    let mut f64x2_param_inits: Vec<String> = Vec::new();
     let mut region_vars: BTreeMap<String, (&DirRegion, bool)> = BTreeMap::new();
     let mut text_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
@@ -4666,14 +4894,24 @@ fn emit_implement_method(
             let _ = write!(out, "DkChunkRange *{}", param.name);
         } else {
             let cty = c_type_of(&param.ty, module);
-            var_c_types.insert(param.name.clone(), cty.clone());
-            if let Some(("ChunkRange", r)) = param.ty.split_chunk_or_slice_region() {
-                chunk_range_regions.insert(param.name.clone(), r.to_string());
+            if auto_f64x2
+                && cty == "double"
+                && !resolve_c23_alias_type_ref(&param.ty, module).optional
+                && !matches!(param.mode, ParamMode::Ref | ParamMode::Out)
+            {
+                var_c_types.insert(param.name.clone(), "dk_f64x2".to_string());
+                f64x2_param_inits.push(param.name.clone());
+                let _ = write!(out, "double dk_f64x2_in_{}", param.name);
+            } else {
+                var_c_types.insert(param.name.clone(), cty.clone());
+                if let Some(("ChunkRange", r)) = param.ty.split_chunk_or_slice_region() {
+                    chunk_range_regions.insert(param.name.clone(), r.to_string());
+                }
+                if param.ty.name == "fn" {
+                    fn_vars.insert(param.name.clone(), param.ty.clone());
+                }
+                let _ = write!(out, "{} {}", cty, param.name);
             }
-            if param.ty.name == "fn" {
-                fn_vars.insert(param.name.clone(), param.ty.clone());
-            }
-            let _ = write!(out, "{} {}", cty, param.name);
         }
     }
     if !has_self && method.params.is_empty() {
@@ -4681,6 +4919,13 @@ fn emit_implement_method(
     }
     out.push_str(") {\n");
     let locals_pos = out.len();
+    for pname in &f64x2_param_inits {
+        let _ = writeln!(
+            out,
+            "    DK_MAYBE_UNUSED dk_f64x2 {} = dk_f64x2_from_f64(dk_f64x2_in_{});",
+            pname, pname
+        );
+    }
     emit_refinement_param_uses(method, out);
 
     let mut reassigned_vars = BTreeSet::new();
@@ -4746,6 +4991,10 @@ fn emit_implement_method(
         par_protos: String::new(),
         par_helpers: String::new(),
     };
+    if auto_f64x2 {
+        ctx.var_c_types
+            .insert(AUTO_F64X2_SENTINEL.to_string(), "1".to_string());
+    }
     for param in &method.params {
         ctx.const_env.remove(&param.name);
         ctx.const_types.remove(&param.name);
@@ -5125,6 +5374,8 @@ fn emit_concrete_fn(
     };
     let _ = write!(out, "{}{} dk_{}(", linkage, ret_c, c_name);
 
+    let auto_f64x2 = fn_uses_auto_f64x2(&f.attrs, &f.ret_ty, module);
+    let mut f64x2_param_inits: Vec<String> = Vec::new();
     let mut region_vars: BTreeMap<String, (&DirRegion, bool)> = BTreeMap::new();
     let mut text_vars: BTreeMap<String, bool> = BTreeMap::new();
     let mut arena_vars: BTreeMap<String, bool> = BTreeMap::new();
@@ -5243,15 +5494,25 @@ fn emit_concrete_fn(
             let _ = write!(out, "DkChunkRange *{}", param.name);
         } else {
             let cty = c_type_of(&param.ty, module);
-            var_c_types.insert(param.name.clone(), cty.clone());
-            if let Some(("ChunkRange", r)) = param.ty.split_chunk_or_slice_region() {
-                let resolved_r = type_subst.get(r).map_or(r, String::as_str);
-                chunk_range_regions.insert(param.name.clone(), resolved_r.to_string());
+            if auto_f64x2
+                && cty == "double"
+                && !resolve_c23_alias_type_ref(&param.ty, module).optional
+                && !matches!(param.mode, ParamMode::Ref | ParamMode::Out)
+            {
+                var_c_types.insert(param.name.clone(), "dk_f64x2".to_string());
+                f64x2_param_inits.push(param.name.clone());
+                let _ = write!(out, "double dk_f64x2_in_{}", param.name);
+            } else {
+                var_c_types.insert(param.name.clone(), cty.clone());
+                if let Some(("ChunkRange", r)) = param.ty.split_chunk_or_slice_region() {
+                    let resolved_r = type_subst.get(r).map_or(r, String::as_str);
+                    chunk_range_regions.insert(param.name.clone(), resolved_r.to_string());
+                }
+                if param.ty.name == "fn" {
+                    fn_vars.insert(param.name.clone(), param.ty.clone());
+                }
+                let _ = write!(out, "{} {}", cty, param.name);
             }
-            if param.ty.name == "fn" {
-                fn_vars.insert(param.name.clone(), param.ty.clone());
-            }
-            let _ = write!(out, "{} {}", cty, param.name);
         }
     }
     if f.params.is_empty() {
@@ -5259,6 +5520,13 @@ fn emit_concrete_fn(
     }
     out.push_str(") {\n");
     let locals_pos = out.len();
+    for pname in &f64x2_param_inits {
+        let _ = writeln!(
+            out,
+            "    DK_MAYBE_UNUSED dk_f64x2 {} = dk_f64x2_from_f64(dk_f64x2_in_{});",
+            pname, pname
+        );
+    }
     emit_refinement_param_uses(f, out);
 
     let mut reassigned_vars = BTreeSet::new();
@@ -5323,6 +5591,10 @@ fn emit_concrete_fn(
         par_protos: String::new(),
         par_helpers: String::new(),
     };
+    if auto_f64x2 {
+        ctx.var_c_types
+            .insert(AUTO_F64X2_SENTINEL.to_string(), "1".to_string());
+    }
     for param in &f.params {
         ctx.const_env.remove(&param.name);
         ctx.const_types.remove(&param.name);
@@ -6775,7 +7047,12 @@ fn try_emit_span_index_assign(
         let rhs_c = if let Some(expected) = assign_expected {
             emit_expr_as(value, expected, ctx)
         } else {
-            emit_expr(value, ctx)
+            let v = emit_expr(value, ctx);
+            if elem_ty == "double" {
+                collapse_f64x2_to_f64(&v, &infer_expr_c_type(value, ctx))
+            } else {
+                v
+            }
         };
         if matches!(op, AssignOp::Assign) {
             let _ = writeln!(
@@ -7090,13 +7367,23 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                     .map(|t| c_scalar_type(&t.name, Some(module)))
                     .unwrap_or_else(|| infer_try_ok_c_type(inner, ctx));
                 if ok_ty != "void" {
-                    ctx.var_c_types.insert(vname.clone(), ok_ty.clone());
                     ctx.ref_vars.remove(&vname);
-                    let _ = writeln!(
-                        out,
-                        "{}DK_MAYBE_UNUSED {} {} = {}.ok;",
-                        indent, ok_ty, vname, tmp
-                    );
+                    if ctx.is_auto_f64x2() && ok_ty == "double" {
+                        ctx.var_c_types
+                            .insert(vname.clone(), "dk_f64x2".to_string());
+                        let _ = writeln!(
+                            out,
+                            "{}DK_MAYBE_UNUSED dk_f64x2 {} = dk_f64x2_from_f64({}.ok);",
+                            indent, vname, tmp
+                        );
+                    } else {
+                        ctx.var_c_types.insert(vname.clone(), ok_ty.clone());
+                        let _ = writeln!(
+                            out,
+                            "{}DK_MAYBE_UNUSED {} {} = {}.ok;",
+                            indent, ok_ty, vname, tmp
+                        );
+                    }
                 }
                 return;
             }
@@ -7107,20 +7394,33 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 .cloned();
             hoist_switch_exprs(init, expected_ty.as_ref(), ctx, indent, out);
             silicon_emit::emit_mpk_exit_before_move_in_expr(init, false, ctx, indent, out);
-            let cty = expected_ty
+            let raw_cty = expected_ty
                 .as_ref()
                 .map(|t| c_type_of(t, ctx.module))
                 .unwrap_or_else(|| infer_expr_c_type(init, ctx));
-            let init_c = if let Some(ref t) = expected_ty {
-                emit_expr_as(init, t, ctx)
-            } else {
-                emit_expr(init, ctx)
-            };
-            if expected_ty
+            let is_opt_var = expected_ty
                 .as_ref()
                 .is_some_and(|t| t.optional && t.error_ty.is_none())
-                || expr_is_optional(init, ctx)
+                || expr_is_optional(init, ctx);
+            let (cty, init_c) = if ctx.is_auto_f64x2()
+                && !is_opt_var
+                && (raw_cty == "double" || raw_cty == "dk_f64x2")
             {
+                let raw_init = emit_expr(init, ctx);
+                let init_ty = infer_expr_c_type(init, ctx);
+                (
+                    "dk_f64x2".to_string(),
+                    coerce_c_to_f64x2(&raw_init, &init_ty),
+                )
+            } else {
+                let rendered = if let Some(ref t) = expected_ty {
+                    emit_expr_as(init, t, ctx)
+                } else {
+                    emit_expr(init, ctx)
+                };
+                (raw_cty, rendered)
+            };
+            if is_opt_var {
                 ctx.optional_vars.insert(vname.clone());
             }
             ctx.var_c_types.insert(vname.clone(), cty.clone());
@@ -7310,8 +7610,13 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
 
             let lhs_c = emit_expr(target, ctx);
+            let target_ty = infer_expr_c_type(target, ctx);
             let mut rhs_c = if matches!(op, AssignOp::Assign) {
-                if let Some(expected) = assign_expected {
+                if target_ty == "dk_f64x2" {
+                    let raw_rhs = emit_expr(value, ctx);
+                    let val_ty = infer_expr_c_type(value, ctx);
+                    coerce_c_to_f64x2(&raw_rhs, &val_ty)
+                } else if let Some(expected) = assign_expected {
                     emit_expr_as(value, expected, ctx)
                 } else if let Expr::Ident(sym) = arena.expr(target) {
                     if ctx.optional_vars.contains(arena.text.resolve(*sym)) {
@@ -7340,11 +7645,14 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                             if cty == "DkId" {
                                 emit_expr(value, ctx)
                             } else {
-                                format!(
-                                    "({}){{ .is_some = true, .val = ({}) }}",
-                                    cty,
-                                    emit_expr(value, ctx)
-                                )
+                                let v_raw = emit_expr(value, ctx);
+                                let v_ty = infer_expr_c_type(value, ctx);
+                                let v_col = if cty == "DkOpt_f64" {
+                                    collapse_f64x2_to_f64(&v_raw, &v_ty)
+                                } else {
+                                    v_raw
+                                };
+                                format!("({}){{ .is_some = true, .val = ({}) }}", cty, v_col)
                             }
                         } else {
                             emit_expr(value, ctx)
@@ -7359,18 +7667,26 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 emit_expr(value, ctx)
             };
             if matches!(op, AssignOp::Assign) && assign_expected.is_none() {
-                let target_ty = infer_expr_c_type(target, ctx);
                 if let Some((true, tag)) = parse_span_c_type(&target_ty) {
                     if infer_expr_c_type(value, ctx) == format!("DkSpan_{}", tag) {
                         rhs_c = format!("dk_span_to_ro_{}({})", tag, rhs_c);
                     }
+                } else if target_ty == "double" {
+                    rhs_c = collapse_f64x2_to_f64(&rhs_c, &infer_expr_c_type(value, ctx));
                 }
             }
             if matches!(op, AssignOp::Assign) {
                 let _ = writeln!(out, "{}{} = {};", indent, lhs_c, rhs_c);
             } else {
-                let dest_ty = infer_expr_c_type(target, ctx);
-                let combined = apply_assign_op(op, &lhs_c, &rhs_c, &dest_ty);
+                let val_ty = infer_expr_c_type(value, ctx);
+                let rhs_adj = if target_ty == "dk_f64x2" {
+                    coerce_c_to_f64x2(&rhs_c, &val_ty)
+                } else if val_ty == "dk_f64x2" {
+                    collapse_f64x2_to_f64(&rhs_c, &val_ty)
+                } else {
+                    rhs_c
+                };
+                let combined = apply_assign_op(op, &lhs_c, &rhs_adj, &target_ty);
                 let _ = writeln!(out, "{}{} = {};", indent, lhs_c, combined);
             }
         }
@@ -9616,6 +9932,7 @@ fn emit_lambda_expr(
     let mut helper_ctx = fork_for_parallel_helper(ctx);
     helper_ctx.ret_ty = ret_tr.clone();
     helper_ctx.ref_vars = child_ref_vars;
+    helper_ctx.var_c_types.remove(AUTO_F64X2_SENTINEL);
 
     let mut sig_c_params = vec!["void *dk_arg".to_string()];
     let mut param_names = Vec::new();
@@ -10070,6 +10387,13 @@ fn emit_arena_append_interp_parts(
                         let _ = writeln!(
                             out,
                             "{}dk_arena_append_f64({}, (double)({}));",
+                            indent, ptr_expr, arg_c
+                        );
+                    }
+                    "dk_f64x2" => {
+                        let _ = writeln!(
+                            out,
+                            "{}dk_arena_append_f64({}, dk_f64x2_to_f64({}));",
                             indent, ptr_expr, arg_c
                         );
                     }
@@ -11775,7 +12099,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
     match arena.expr(expr_id) {
         Expr::IntLit(raw) => raw.replace('_', ""),
         Expr::CharLit(value, _) => format!("((uint8_t)0x{:02X}u)", value),
-        Expr::FloatLit(raw) => raw.split('<').next().unwrap_or(raw).replace('_', ""),
+        Expr::FloatLit(raw) => emit_float_lit_expr(expr_id, raw, ctx),
         Expr::StrLit(s) => format!("\"{}\"", json_escape(s)),
         Expr::InterpStr(parts) => {
             let mut literal = String::new();
@@ -12077,20 +12401,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             arena.text.resolve(*target),
             ctx,
         ),
-        Expr::Unary { op, rhs } => {
-            let r = emit_expr(*rhs, ctx);
-            match op {
-                UnaryOp::Neg => {
-                    let rty = infer_expr_c_type(*rhs, ctx);
-                    if let Some(ArithKind::Signed { bits }) = c_type_arith_kind(&rty) {
-                        format!("(({})dk_neg_trap_i((int64_t)({}), {}u))", rty, r, bits)
-                    } else {
-                        format!("(-({}))", r)
-                    }
-                }
-                UnaryOp::Not => format!("(!({}))", r),
-            }
-        }
+        Expr::Unary { op, rhs } => emit_unary_expr(*op, *rhs, ctx),
         Expr::Binary { op, lhs, rhs } => emit_binary_expr(expr_id, *op, *lhs, *rhs, ctx),
         Expr::Call { callee, args } => {
             if let Some(ch_c) = par_reduce_chan_emit::try_emit_channel_call(*callee, args, ctx) {
@@ -12744,6 +13055,9 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             "float" | "double" => {
                                 format!("printf(\"%.6g\\n\", (double)({}))", arg_c)
                             }
+                            "dk_f64x2" => {
+                                format!("printf(\"%.6g\\n\", dk_f64x2_to_f64({}))", arg_c)
+                            }
                             _ => format!("printf(\"%\" PRIu64 \"\\n\", (uint64_t)({}))", arg_c),
                         };
                     }
@@ -12765,10 +13079,12 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                         );
                     }
                     "PrintF32" if args.len() == 2 => {
+                        let v_raw = emit_expr(args[1], ctx);
+                        let v_col = collapse_f64x2_to_f64(&v_raw, &infer_expr_c_type(args[1], ctx));
                         return format!(
                             "printf(\"%s: %.2f\\n\", ({}), (double)({}))",
                             emit_expr(args[0], ctx),
-                            emit_expr(args[1], ctx)
+                            v_col
                         );
                     }
                     "Assert" if args.len() == 1 => {
@@ -13061,6 +13377,59 @@ fn arith_kind_c_type(kind: ArithKind) -> &'static str {
     }
 }
 
+#[inline(never)]
+fn emit_float_lit_expr(expr_id: ExprId, raw: &str, ctx: &FnGenCtx<'_>) -> String {
+    let clean = raw.split('<').next().unwrap_or(raw).replace('_', "");
+    if ctx.is_auto_f64x2() && !float_lit_is_f32(expr_id, raw, ctx) {
+        format!("dk_f64x2_from_f64({})", clean)
+    } else {
+        clean
+    }
+}
+
+#[inline(never)]
+fn emit_unary_expr(op: UnaryOp, rhs: ExprId, ctx: &FnGenCtx<'_>) -> String {
+    let r = emit_expr(rhs, ctx);
+    match op {
+        UnaryOp::Neg => {
+            let rty = infer_expr_c_type(rhs, ctx);
+            if rty == "dk_f64x2" {
+                format!("dk_f64x2_neg({})", r)
+            } else if ctx.is_auto_f64x2() && rty == "double" {
+                format!("dk_f64x2_neg(dk_f64x2_from_f64({}))", r)
+            } else if let Some(ArithKind::Signed { bits }) = c_type_arith_kind(&rty) {
+                format!("(({})dk_neg_trap_i((int64_t)({}), {}u))", rty, r, bits)
+            } else {
+                format!("(-({}))", r)
+            }
+        }
+        UnaryOp::Not => format!("(!({}))", r),
+    }
+}
+
+fn expr_uses_f64x2_arith(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> bool {
+    if !ctx.is_auto_f64x2() {
+        return false;
+    }
+    let cty = infer_expr_c_type(expr_id, ctx);
+    cty == "dk_f64x2" || cty == "double"
+}
+
+fn binary_uses_f64x2_arith(lhs: ExprId, rhs: ExprId, ctx: &FnGenCtx<'_>) -> bool {
+    ctx.is_auto_f64x2() && (expr_uses_f64x2_arith(lhs, ctx) || expr_uses_f64x2_arith(rhs, ctx))
+}
+
+fn emit_f64x2_arith(op: BinaryOp, l: &str, r: &str) -> String {
+    let helper = match op {
+        BinaryOp::Add | BinaryOp::AddWrap | BinaryOp::AddSat => "dk_f64x2_add",
+        BinaryOp::Sub | BinaryOp::SubWrap | BinaryOp::SubSat => "dk_f64x2_sub",
+        BinaryOp::Mul | BinaryOp::MulWrap | BinaryOp::MulSat => "dk_f64x2_mul",
+        BinaryOp::Div => "dk_f64x2_div",
+        _ => "dk_f64x2_add",
+    };
+    format!("{}({}, {})", helper, l, r)
+}
+
 fn bit_op_unsigned_c_type_and_width(base: ExprId, ctx: &FnGenCtx<'_>) -> (&'static str, u32) {
     let cty = infer_expr_c_type(base, ctx);
     let bits = match c_type_arith_kind(&cty) {
@@ -13338,6 +13707,7 @@ fn insert_coalesce_temps(out: &mut String, pos: usize, ctx: &FnGenCtx<'_>) {
     out.insert_str(pos, &declarations);
 }
 
+#[inline(never)]
 fn emit_binary_expr(
     expr_id: ExprId,
     op: BinaryOp,
@@ -13372,14 +13742,34 @@ fn emit_binary_expr(
         | BinaryOp::MulWrap
         | BinaryOp::AddSat
         | BinaryOp::SubSat
-        | BinaryOp::MulSat => emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx)),
+        | BinaryOp::MulSat => {
+            if binary_uses_f64x2_arith(lhs, rhs, ctx) {
+                let l2 = coerce_c_to_f64x2(&l, &infer_expr_c_type(lhs, ctx));
+                let r2 = coerce_c_to_f64x2(&r, &infer_expr_c_type(rhs, ctx));
+                emit_f64x2_arith(op, &l2, &r2)
+            } else {
+                emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx))
+            }
+        }
         BinaryOp::Shl | BinaryOp::Shr => emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx)),
-        BinaryOp::Eq => emit_plain_binop(&l, "==", &r),
-        BinaryOp::Ne => emit_plain_binop(&l, "!=", &r),
-        BinaryOp::Lt => emit_plain_binop(&l, "<", &r),
-        BinaryOp::Le => emit_plain_binop(&l, "<=", &r),
-        BinaryOp::Gt => emit_plain_binop(&l, ">", &r),
-        BinaryOp::Ge => emit_plain_binop(&l, ">=", &r),
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+            let op_s = match op {
+                BinaryOp::Eq => "==",
+                BinaryOp::Ne => "!=",
+                BinaryOp::Lt => "<",
+                BinaryOp::Le => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::Ge => ">=",
+                _ => unreachable!(),
+            };
+            if ctx.is_auto_f64x2() {
+                let lc = collapse_f64x2_to_f64(&l, &infer_expr_c_type(lhs, ctx));
+                let rc = collapse_f64x2_to_f64(&r, &infer_expr_c_type(rhs, ctx));
+                emit_plain_binop(&lc, op_s, &rc)
+            } else {
+                emit_plain_binop(&l, op_s, &r)
+            }
+        }
         BinaryOp::And => emit_plain_binop(&l, "&&", &r),
         BinaryOp::Or => emit_plain_binop(&l, "||", &r),
         BinaryOp::Implies => format!("((!({})) || ({}))", l, r),
@@ -13392,7 +13782,13 @@ fn emit_binary_expr(
 fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
     let arena = &ctx.module.arena;
     match arena.expr(expr_id) {
-        Expr::FloatLit(_) => "float".to_string(),
+        Expr::FloatLit(raw) => {
+            if ctx.is_auto_f64x2() && !float_lit_is_f32(expr_id, raw, ctx) {
+                "dk_f64x2".to_string()
+            } else {
+                "float".to_string()
+            }
+        }
         Expr::BoolLit(_) => "bool".to_string(),
         Expr::CharLit(_, _) => "uint8_t".to_string(),
         Expr::NoneLit => "DkId".to_string(),
@@ -13731,7 +14127,12 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 if matches!(arena.expr(*rhs), Expr::IntLit(_)) {
                     "int64_t".to_string()
                 } else {
-                    infer_expr_c_type(*rhs, ctx)
+                    let rty = infer_expr_c_type(*rhs, ctx);
+                    if ctx.is_auto_f64x2() && rty == "double" {
+                        "dk_f64x2".to_string()
+                    } else {
+                        rty
+                    }
                 }
             }
         },
@@ -13753,7 +14154,13 @@ fn infer_expr_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                     lty
                 }
             }
-            _ => arith_kind_c_type(combine_arith(*lhs, *rhs, ctx)).to_string(),
+            _ => {
+                if binary_uses_f64x2_arith(*lhs, *rhs, ctx) {
+                    "dk_f64x2".to_string()
+                } else {
+                    arith_kind_c_type(combine_arith(*lhs, *rhs, ctx)).to_string()
+                }
+            }
         },
         _ => "uint64_t".to_string(),
     }
@@ -13846,7 +14253,6 @@ fn apply_assign_op(op: AssignOp, lhs: &str, rhs: &str, dest_ty: &str) -> String 
     if matches!(op, AssignOp::Assign) {
         return rhs.to_string();
     }
-    let kind = c_type_arith_kind(dest_ty).unwrap_or(ArithKind::Unsigned { bits: 64 });
     let bin = match op {
         AssignOp::Assign => BinaryOp::Add,
         AssignOp::AddAssign => BinaryOp::Add,
@@ -13854,6 +14260,10 @@ fn apply_assign_op(op: AssignOp, lhs: &str, rhs: &str, dest_ty: &str) -> String 
         AssignOp::MulAssign => BinaryOp::Mul,
         AssignOp::DivAssign => BinaryOp::Div,
     };
+    if dest_ty == "dk_f64x2" {
+        return emit_f64x2_arith(bin, lhs, rhs);
+    }
+    let kind = c_type_arith_kind(dest_ty).unwrap_or(ArithKind::Unsigned { bits: 64 });
     emit_int_arith(bin, lhs, rhs, kind)
 }
 
@@ -19489,5 +19899,97 @@ i32 Main() {
         );
 
         assert_compiles_and_runs_strict_c11(&c23, "p3_1_ghost_regression");
+    }
+
+    #[test]
+    fn f20_auto_f64x2_promotes_two_prod_two_sum_and_computes_cancelled_difference() {
+        let plain_only = emit_src(
+            r#"
+namespace Test.PlainFloatOnly;
+f64 AddPlain(f64 a, f64 b) {
+    return a + b;
+}
+"#,
+            "plain_only.dk",
+        );
+        assert!(
+            !plain_only.contains("dk_f64x2"),
+            "non-AutoF64x2 modules must not emit dk_f64x2 helpers:\n{plain_only}"
+        );
+
+        let c23 = emit_src(
+            r#"
+namespace Test.F20AutoF64x2;
+
+[Monotonic]
+region Samples[4] {
+    f64 A;
+    f64 B;
+    f64 C;
+    f64 D;
+    f64 Out;
+}
+
+f64 PlainDiscriminant(f64 a, f64 b, f64 c, f64 d) {
+    return a * b - c * d;
+}
+
+[MaxUlp(2, AutoF64x2 = true)]
+f64 DekkerDiscriminant(f64 a, f64 b, f64 c, f64 d) {
+    return a * b - c * d;
+}
+
+[MaxUlp(2), AutoF64x2]
+f64 DekkerWithLocalsAndRegion(Samples s, Id<Samples> id) {
+    f64 acc = s[id].A * s[id].B;
+    acc -= s[id].C * s[id].D;
+    f64 neg = -acc;
+    if (neg < 0.0) {
+        acc = (-neg) / 1.0;
+    }
+    s[id].Out = acc;
+    return acc;
+}
+
+void Main() {
+    f64 eps = 1.0 / 536870912.0;
+    f64 expected = eps * eps;
+    f64 a = 1.0 + 3.0 * eps;
+    f64 b = 1.0 + 3.0 * eps;
+    f64 c = 1.0 + 2.0 * eps;
+    f64 d = 1.0 + 4.0 * eps;
+
+    f64 plain = PlainDiscriminant(a, b, c, d);
+    f64 promoted = DekkerDiscriminant(a, b, c, d);
+    Assert(plain != expected);
+    Assert(promoted == expected);
+
+    using var s = Samples.Init();
+    var id = s.Spawn();
+    s[id].A = a;
+    s[id].B = b;
+    s[id].C = c;
+    s[id].D = d;
+    f64 fromReg = DekkerWithLocalsAndRegion(s, id);
+    Assert(fromReg == expected);
+    Assert(s[id].Out == expected);
+}
+"#,
+            "f20_auto_f64x2.dk",
+        );
+
+        assert!(
+            c23.contains("typedef struct {\n    double hi;\n    double lo;\n} dk_f64x2;")
+                && c23.contains("dk_f64x2_two_prod")
+                && c23.contains("dk_f64x2_two_sum")
+                && c23.contains("dk_f64x2_mul")
+                && c23.contains("dk_f64x2_sub"),
+            "expected Theodorus Dekker dk_f64x2 helpers in emitted C:\n{c23}"
+        );
+        assert!(
+            !c23.contains("malloc("),
+            "emitted dk_f64x2 C must contain zero malloc calls"
+        );
+        assert_compiles_and_runs_strict_c11(&c23, "f20_auto_f64x2_cancellation");
     }
 }

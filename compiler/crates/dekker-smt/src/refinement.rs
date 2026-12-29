@@ -12,7 +12,10 @@ use dekker_dir::refinement::{
     effective_payload_refinement_predicates, effective_refinement_predicates, unwrap_alias_type_ref,
 };
 use dekker_dir::DirModule;
-use dekker_front::ast::{AstArena, BinaryOp, Expr, ExprId, FnDecl, ParamMode, TypeRef, UnaryOp};
+use dekker_front::ast::{
+    AstArena, BinaryOp, ContractKind, Expr, ExprId, FnBody, FnDecl, LambdaBody, Module, ParamMode,
+    Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
+};
 use dekker_front::diag::{DiagnosticBag, Span};
 use dekker_front::parser::{parse_standalone_expr, parse_standalone_type};
 
@@ -120,10 +123,11 @@ impl RefinementEnv {
         var_name: &str,
         callee_fn: &FnDecl,
         args: &[ExprId],
+        module: &Module,
         arena: &AstArena,
         dir: &DirModule,
     ) {
-        let preds = effective_refinement_predicates(&callee_fn.ret_ty, &dir.type_aliases);
+        let preds = propagated_return_predicates(callee_fn, module, arena, dir);
         if preds.is_empty() {
             return;
         }
@@ -499,6 +503,7 @@ pub(crate) fn check_typed_value_refinements(
     target_ty: &TypeRef,
     val_expr: ExprId,
     arena: &AstArena,
+    module: &Module,
     env: &RefinementEnv,
     dir: &DirModule,
     solver: SolverCtx<'_>,
@@ -524,6 +529,7 @@ pub(crate) fn check_typed_value_refinements(
                     *inner,
                     base.name == "bool",
                     arena,
+                    module,
                     env,
                     dir,
                     solver,
@@ -604,6 +610,7 @@ pub(crate) fn check_typed_value_refinements(
         unwrapped_expr,
         base.name == "bool",
         arena,
+        module,
         env,
         dir,
         solver,
@@ -621,6 +628,7 @@ pub(crate) fn check_call_arg_refinements(
     callee_fn: &FnDecl,
     args: &[ExprId],
     arena: &AstArena,
+    module: &Module,
     env: &RefinementEnv,
     dir: &DirModule,
     solver: SolverCtx<'_>,
@@ -674,6 +682,7 @@ pub(crate) fn check_call_arg_refinements(
                     &param.ty,
                     arg_id,
                     arena,
+                    module,
                     env,
                     dir,
                     solver,
@@ -720,6 +729,22 @@ pub(crate) fn check_call_arg_refinements(
                 mode,
                 obligations,
             );
+        } else if let Some(&arg_id) = args.get(idx) {
+            check_value_refinements(
+                subject,
+                "refinement_arg",
+                &label,
+                &preds,
+                arg_id,
+                false,
+                arena,
+                module,
+                env,
+                dir,
+                solver,
+                mode,
+                obligations,
+            );
         } else {
             emit_unlowerable_refinement(
                 subject,
@@ -742,6 +767,7 @@ pub(crate) fn check_indirect_fn_call_refinements(
     fn_ty: &TypeRef,
     args: &[ExprId],
     arena: &AstArena,
+    module: &Module,
     env: &RefinementEnv,
     dir: &DirModule,
     solver: SolverCtx<'_>,
@@ -764,6 +790,7 @@ pub(crate) fn check_indirect_fn_call_refinements(
                 &p_ty,
                 arg_id,
                 arena,
+                module,
                 env,
                 dir,
                 solver,
@@ -784,6 +811,7 @@ pub(crate) fn check_value_refinements(
     val_expr: ExprId,
     is_bool_target: bool,
     arena: &AstArena,
+    module: &Module,
     env: &RefinementEnv,
     dir: &DirModule,
     solver: SolverCtx<'_>,
@@ -831,9 +859,1011 @@ pub(crate) fn check_value_refinements(
             mode,
             obligations,
         );
-    } else {
+    } else if !check_call_result_refinements(
+        subject,
+        kind,
+        label,
+        preds,
+        val_expr,
+        arena,
+        module,
+        env,
+        dir,
+        solver,
+        mode,
+        obligations,
+    ) {
         emit_unlowerable_refinement(subject, kind, label, preds, solver, mode, obligations);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_call_result_refinements(
+    subject: &str,
+    kind: &str,
+    label: &str,
+    preds: &[String],
+    val_expr: ExprId,
+    arena: &AstArena,
+    module: &Module,
+    env: &RefinementEnv,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) -> bool {
+    let Expr::Call { callee, args } = arena.expr(unwrap_grouped(val_expr, arena)) else {
+        return false;
+    };
+    let Expr::Ident(sym) = arena.expr(unwrap_grouped(*callee, arena)) else {
+        return false;
+    };
+    let callee_name = arena.text.resolve(*sym);
+    let Some(callee_fn) = module.functions.iter().find(|f| f.name == callee_name) else {
+        return false;
+    };
+    if propagated_return_predicates(callee_fn, module, arena, dir).is_empty() {
+        return false;
+    }
+    let base = unwrap_alias_type_ref(&callee_fn.ret_ty, &dir.type_aliases);
+    if base.optional || base.error_ty.is_some() || integer_range(&base.name).is_none() {
+        return false;
+    }
+    let fresh = format!("__dk_call_ret_{}", obligations.len());
+    let mut local = env.clone();
+    local
+        .var_scalar_types
+        .insert(fresh.clone(), base.name.clone());
+    local.var_is_bool.insert(fresh.clone(), false);
+    local.assume_callee_return_refinements(&fresh, callee_fn, args, module, arena, dir);
+    let mut subst = BTreeMap::new();
+    let mut subst_vars = BTreeSet::new();
+    subst.insert("self".to_string(), smt_var_name(&fresh));
+    subst_vars.insert(fresh);
+    verify_refinement_predicates(
+        subject,
+        kind,
+        label,
+        preds,
+        &subst,
+        &subst_vars,
+        &local,
+        dir,
+        solver,
+        mode,
+        obligations,
+    );
+    true
+}
+
+/// Return predicates a caller may assume: the declared return refinements, plus
+/// the refinements of a parameter that every return path yields unchanged.
+pub(crate) fn propagated_return_predicates(
+    callee_fn: &FnDecl,
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Vec<String> {
+    let mut preds = effective_refinement_predicates(&callee_fn.ret_ty, &dir.type_aliases);
+    if let Some(param_name) = returned_parameter(callee_fn, module, arena) {
+        if let Some(param) = callee_fn.params.iter().find(|p| p.name == param_name) {
+            for pred in effective_refinement_predicates(&param.ty, &dir.type_aliases) {
+                if !preds.iter().any(|existing| existing == &pred) {
+                    preds.push(pred);
+                }
+            }
+        }
+    }
+    for pred in synthesize_return_predicates(callee_fn, module, arena, dir) {
+        if !preds.iter().any(|existing| existing == &pred) {
+            preds.push(pred);
+        }
+    }
+    preds
+}
+
+fn synthesize_return_predicates(
+    callee_fn: &FnDecl,
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Vec<String> {
+    let base = unwrap_alias_type_ref(&callee_fn.ret_ty, &dir.type_aliases);
+    if base.optional || base.error_ty.is_some() || integer_range(&base.name).is_none() {
+        return Vec::new();
+    }
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return Vec::new();
+    };
+    let mut returns = Vec::new();
+    if collect_guarded_returns(stmts, arena, &[], &mut returns).is_err() || returns.is_empty() {
+        return Vec::new();
+    }
+    let mut candidates = vec![
+        "self != 0".to_string(),
+        "self > 0".to_string(),
+        "self >= 1".to_string(),
+    ];
+    for c in body_integer_constants(&returns, arena, dir) {
+        candidates.push(format!("self <= {c}"));
+        candidates.push(format!("self < {c}"));
+        candidates.push(format!("self >= {c}"));
+        candidates.push(format!("self == {c}"));
+    }
+    for param in &callee_fn.params {
+        if matches!(param.mode, ParamMode::Out) {
+            continue;
+        }
+        let pbase = unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+        if integer_range(&pbase.name).is_some() {
+            candidates.push(format!("self == {}", param.name));
+            candidates.push(format!("self < {}", param.name));
+            candidates.push(format!("self <= {}", param.name));
+        }
+    }
+    candidates.retain(|pred| {
+        returns.iter().all(|(expr, guards)| {
+            return_satisfies_pred(*expr, guards, pred, callee_fn, stmts, module, arena, dir)
+        })
+    });
+    candidates
+}
+
+fn collect_guarded_returns(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    guards: &[(ExprId, bool)],
+    out: &mut Vec<(ExprId, Vec<(ExprId, bool)>)>,
+) -> Result<(), ()> {
+    let mut live = guards.to_vec();
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(Some(expr)) => {
+                out.push((*expr, live));
+                return Ok(());
+            }
+            Stmt::Return(None) => return Err(()),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let mut then_guards = live.clone();
+                then_guards.push((*cond, true));
+                collect_guarded_returns(then_body, arena, &then_guards, out)?;
+                let mut else_guards = live.clone();
+                else_guards.push((*cond, false));
+                collect_guarded_returns(else_body, arena, &else_guards, out)?;
+                let then_returns = block_always_returns(then_body, arena);
+                let else_returns = block_always_returns(else_body, arena);
+                if then_returns && else_returns {
+                    return Ok(());
+                }
+                if then_returns {
+                    live.push((*cond, false));
+                } else if else_returns {
+                    live.push((*cond, true));
+                }
+            }
+            _ => {
+                if stmt_contains_return(sid, arena) {
+                    return Err(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stmts_contain_return(stmts: &[StmtId], arena: &AstArena) -> bool {
+    stmts.iter().any(|&sid| stmt_contains_return(sid, arena))
+}
+
+fn stmt_contains_return(sid: StmtId, arena: &AstArena) -> bool {
+    match arena.stmt(sid) {
+        Stmt::Return(_) => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => stmts_contain_return(then_body, arena) || stmts_contain_return(else_body, arena),
+        Stmt::With {
+            body, else_body, ..
+        } => stmts_contain_return(body, arena) || stmts_contain_return(else_body, arena),
+        Stmt::Switch { arms, .. } => arms
+            .iter()
+            .any(|arm| stmts_contain_return(&arm.body, arena)),
+        Stmt::While { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::ForRange { body, .. }
+        | Stmt::Defer { body }
+        | Stmt::Parallel(body)
+        | Stmt::Foreach { body, .. }
+        | Stmt::Snapshot { body, .. }
+        | Stmt::GhostBlock(body) => stmts_contain_return(body, arena),
+        Stmt::VarDecl { .. }
+        | Stmt::Assign { .. }
+        | Stmt::ExprStmt(_)
+        | Stmt::Break
+        | Stmt::Continue => false,
+    }
+}
+
+fn block_always_returns(stmts: &[StmtId], arena: &AstArena) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(_) => return true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } if block_always_returns(then_body, arena)
+                && block_always_returns(else_body, arena) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn body_integer_constants(
+    returns: &[(ExprId, Vec<(ExprId, bool)>)],
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Vec<i128> {
+    let mut out = Vec::new();
+    for (expr, guards) in returns {
+        if let Some(n) = integer_literal(*expr, arena) {
+            out.push(n);
+        }
+        for (cond, _) in guards {
+            collect_cond_constants(*cond, arena, dir, &mut out);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn collect_cond_constants(cond: ExprId, arena: &AstArena, dir: &DirModule, out: &mut Vec<i128>) {
+    match arena.expr(unwrap_grouped(cond, arena)) {
+        Expr::Binary { lhs, rhs, .. } => {
+            if let Some(n) = const_int_value(*lhs, arena, dir) {
+                out.push(n);
+            }
+            if let Some(n) = const_int_value(*rhs, arena, dir) {
+                out.push(n);
+            }
+        }
+        Expr::Unary { rhs, .. } => collect_cond_constants(*rhs, arena, dir, out),
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn return_satisfies_pred(
+    expr: ExprId,
+    guards: &[(ExprId, bool)],
+    pred: &str,
+    callee_fn: &FnDecl,
+    stmts: &[StmtId],
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    if let Some(n) = integer_literal(unwrap_grouped(expr, arena), arena)
+        .or_else(|| folded_constant_arith(expr, arena, dir))
+    {
+        return literal_satisfies_pred(n, pred, callee_fn, arena, dir);
+    }
+    if let Some(delta) = bounded_increment(expr, guards, callee_fn, stmts, module, arena, dir) {
+        return increment_satisfies_pred(expr, delta, pred, arena, dir);
+    }
+    let Some(name) = returned_ident(expr, arena) else {
+        return false;
+    };
+    if !callee_fn
+        .params
+        .iter()
+        .any(|p| p.name == name && !matches!(p.mode, ParamMode::Out))
+    {
+        return false;
+    }
+    if param_is_assigned(stmts, module, arena, &name) {
+        return false;
+    }
+    if ident_satisfies_pred(&name, pred, callee_fn, dir) {
+        return true;
+    }
+    if callee_fn.contracts.iter().any(|contract| {
+        contract.kind == ContractKind::Requires
+            && requires_implies_pred(&contract.expr_text, &name, pred)
+    }) {
+        return true;
+    }
+    guards.iter().any(|(cond, truth)| {
+        guard_implies_pred(
+            *cond, *truth, &name, pred, callee_fn, stmts, module, arena, dir,
+        )
+    })
+}
+
+fn requires_implies_pred(requires: &str, name: &str, pred: &str) -> bool {
+    let have = requires.replace(' ', "");
+    let want = pred.replace(' ', "").replace("self", name);
+    have == want
+}
+
+fn literal_satisfies_pred(
+    n: i128,
+    pred: &str,
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let _ = (callee_fn, arena, dir);
+    if pred == "self != 0" {
+        return n != 0;
+    }
+    if pred == "self > 0" || pred == "self >= 1" {
+        return n > 0;
+    }
+    if let Some(c) = pred.strip_prefix("self <= ").and_then(|s| s.parse().ok()) {
+        return n <= c;
+    }
+    if let Some(c) = pred.strip_prefix("self < ").and_then(|s| s.parse().ok()) {
+        return n < c;
+    }
+    if let Some(c) = pred.strip_prefix("self >= ").and_then(|s| s.parse().ok()) {
+        return n >= c;
+    }
+    if let Some(c) = pred.strip_prefix("self == ").and_then(|s| s.parse().ok()) {
+        return n == c;
+    }
+    false
+}
+
+fn ident_satisfies_pred(name: &str, pred: &str, callee_fn: &FnDecl, dir: &DirModule) -> bool {
+    let Some(param) = callee_fn
+        .params
+        .iter()
+        .find(|p| p.name == name && !matches!(p.mode, ParamMode::Out))
+    else {
+        return false;
+    };
+    if pred == format!("self == {name}") {
+        return true;
+    }
+    effective_refinement_predicates(&param.ty, &dir.type_aliases)
+        .iter()
+        .any(|p| predicate_implies(p, pred, name))
+}
+
+fn predicate_implies(have: &str, want: &str, name: &str) -> bool {
+    let have = have.replace(' ', "");
+    let want = want.replace(' ', "");
+    if have == want || have == want.replace("self", name) {
+        return true;
+    }
+    let have = have.replace(name, "self");
+    have == want
+}
+
+#[allow(clippy::too_many_arguments)]
+fn guard_implies_pred(
+    cond: ExprId,
+    truth: bool,
+    name: &str,
+    pred: &str,
+    callee_fn: &FnDecl,
+    stmts: &[StmtId],
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_grouped(cond, arena)) else {
+        return false;
+    };
+    let left = returned_ident(*lhs, arena);
+    let right = returned_ident(*rhs, arena);
+    let left_c = const_int_value(*lhs, arena, dir);
+    let right_c = const_int_value(*rhs, arena, dir);
+    let other_is_unmodified_param = |other: &str| {
+        callee_fn
+            .params
+            .iter()
+            .any(|p| p.name == other && !matches!(p.mode, ParamMode::Out))
+            && !param_is_assigned(stmts, module, arena, other)
+    };
+    if truth {
+        if left.as_deref() == Some(name) {
+            if let Some(other) = right.as_deref() {
+                if other_is_unmodified_param(other) {
+                    if pred == format!("self < {other}") && *op == BinaryOp::Lt {
+                        return true;
+                    }
+                    if pred == format!("self <= {other}")
+                        && matches!(*op, BinaryOp::Lt | BinaryOp::Le)
+                    {
+                        return true;
+                    }
+                }
+            }
+        } else if right.as_deref() == Some(name) {
+            if let Some(other) = left.as_deref() {
+                if other_is_unmodified_param(other) {
+                    if pred == format!("self < {other}") && *op == BinaryOp::Gt {
+                        return true;
+                    }
+                    if pred == format!("self <= {other}")
+                        && matches!(*op, BinaryOp::Gt | BinaryOp::Ge)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    let (var, konst, op) = if left.as_deref() == Some(name) {
+        (name, right_c, *op)
+    } else if right.as_deref() == Some(name) {
+        (name, left_c, flip_cmp(*op))
+    } else {
+        return false;
+    };
+    let is_unsigned = callee_fn
+        .params
+        .iter()
+        .find(|p| p.name == var && !matches!(p.mode, ParamMode::Out))
+        .is_some_and(|p| {
+            let base = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+            integer_range(&base.name).is_some_and(|(lo, _)| lo >= 0)
+        });
+    match (pred, truth, op, konst) {
+        ("self != 0", true, BinaryOp::Ne, Some(0))
+        | ("self != 0", false, BinaryOp::Eq, Some(0))
+        | ("self != 0", true, BinaryOp::Gt, Some(0))
+        | ("self != 0", true, BinaryOp::Lt, Some(0))
+        | ("self > 0" | "self >= 1", true, BinaryOp::Gt, Some(0))
+        | ("self > 0" | "self >= 1", false, BinaryOp::Le, Some(0)) => true,
+        ("self > 0" | "self >= 1", true, BinaryOp::Ne, Some(0))
+        | ("self > 0" | "self >= 1", false, BinaryOp::Eq, Some(0)) => is_unsigned,
+        (p, true, BinaryOp::Le, Some(c)) if p == format!("self <= {c}") => true,
+        (p, true, BinaryOp::Lt, Some(c)) if p == format!("self < {c}") => true,
+        (p, false, BinaryOp::Gt, Some(c)) if p == format!("self <= {c}") => true,
+        (p, false, BinaryOp::Ge, Some(c)) if p == format!("self < {c}") => true,
+        (p, true, BinaryOp::Eq, Some(c)) if p == format!("self == {c}") => true,
+        (p, true, BinaryOp::Ge, Some(c)) if p == format!("self >= {c}") => true,
+        _ => false,
+    }
+}
+
+fn folded_constant_arith(expr: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128> {
+    let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_grouped(expr, arena)) else {
+        return None;
+    };
+    let l = const_int_value(*lhs, arena, dir)?;
+    let r = const_int_value(*rhs, arena, dir)?;
+    match op {
+        BinaryOp::Add => l.checked_add(r),
+        BinaryOp::Sub if l >= r => l.checked_sub(r),
+        BinaryOp::Mul => l.checked_mul(r),
+        _ => None,
+    }
+}
+
+fn bounded_increment(
+    expr: ExprId,
+    guards: &[(ExprId, bool)],
+    callee_fn: &FnDecl,
+    stmts: &[StmtId],
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Option<i128> {
+    let Expr::Binary {
+        op: BinaryOp::Add,
+        lhs,
+        rhs,
+    } = arena.expr(unwrap_grouped(expr, arena))
+    else {
+        return None;
+    };
+    let (name, delta) = if let Some(name) = returned_ident(*lhs, arena) {
+        (name, const_int_value(*rhs, arena, dir)?)
+    } else {
+        let name = returned_ident(*rhs, arena)?;
+        (name, const_int_value(*lhs, arena, dir)?)
+    };
+    if delta < 0 {
+        return None;
+    }
+    let param = callee_fn
+        .params
+        .iter()
+        .find(|p| p.name == name && !matches!(p.mode, ParamMode::Out))?;
+    if param_is_assigned(stmts, module, arena, &name) {
+        return None;
+    }
+    let base = unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+    let (_, hi) = integer_range(&base.name)?;
+    let limit = hi.checked_sub(delta)?;
+    let mut bound_preds: Vec<String> =
+        effective_refinement_predicates(&param.ty, &dir.type_aliases);
+    for contract in &callee_fn.contracts {
+        if contract.kind == ContractKind::Requires {
+            bound_preds.push(contract.expr_text.clone());
+        }
+    }
+    let bounded = guards.iter().any(|(cond, truth)| {
+        guard_implies_pred(
+            *cond,
+            *truth,
+            &name,
+            &format!("self <= {limit}"),
+            callee_fn,
+            stmts,
+            module,
+            arena,
+            dir,
+        ) || guard_implies_pred(
+            *cond,
+            *truth,
+            &name,
+            &format!("self < {}", limit + 1),
+            callee_fn,
+            stmts,
+            module,
+            arena,
+            dir,
+        )
+    }) || bound_preds
+        .iter()
+        .any(|pred| predicate_upper_bound(pred, &name).is_some_and(|hi_bound| hi_bound <= limit));
+    let unsigned = integer_range(&base.name).is_some_and(|(lo, _)| lo >= 0);
+    if bounded && unsigned && delta > 0 {
+        Some(delta)
+    } else {
+        None
+    }
+}
+
+fn predicate_upper_bound(pred: &str, name: &str) -> Option<i128> {
+    let compact = pred.replace(' ', "");
+    for prefix in [format!("{name}<="), "self<=".to_string()] {
+        if let Some(rest) = compact.strip_prefix(&prefix) {
+            return rest.parse().ok();
+        }
+    }
+    for prefix in [format!("{name}<"), "self<".to_string()] {
+        if let Some(rest) = compact.strip_prefix(&prefix) {
+            let bound: i128 = rest.parse().ok()?;
+            return bound.checked_sub(1);
+        }
+    }
+    None
+}
+
+fn increment_satisfies_pred(
+    expr: ExprId,
+    delta: i128,
+    pred: &str,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let _ = (expr, arena, dir);
+    if delta <= 0 {
+        return false;
+    }
+    pred == "self != 0"
+        || pred == "self > 0"
+        || pred == "self >= 1"
+        || pred == format!("self >= {delta}")
+}
+
+fn flip_cmp(op: BinaryOp) -> BinaryOp {
+    match op {
+        BinaryOp::Lt => BinaryOp::Gt,
+        BinaryOp::Le => BinaryOp::Ge,
+        BinaryOp::Gt => BinaryOp::Lt,
+        BinaryOp::Ge => BinaryOp::Le,
+        other => other,
+    }
+}
+
+fn returned_parameter(callee_fn: &FnDecl, module: &Module, arena: &AstArena) -> Option<String> {
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return None;
+    };
+    let mut returns = Vec::new();
+    collect_return_exprs(stmts, arena, &mut returns);
+    if returns.is_empty() {
+        return None;
+    }
+    let mut chosen: Option<String> = None;
+    for expr in returns {
+        let name = returned_ident(expr, arena)?;
+        if !callee_fn
+            .params
+            .iter()
+            .any(|p| p.name == name && !matches!(p.mode, ParamMode::Out))
+        {
+            return None;
+        }
+        match &chosen {
+            None => chosen = Some(name),
+            Some(prev) if prev == &name => {}
+            Some(_) => return None,
+        }
+    }
+    let name = chosen?;
+    if param_is_assigned(stmts, module, arena, &name) {
+        return None;
+    }
+    Some(name)
+}
+
+fn returned_ident(expr: ExprId, arena: &AstArena) -> Option<String> {
+    match arena.expr(unwrap_grouped(expr, arena)) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        _ => None,
+    }
+}
+
+fn collect_return_exprs(stmts: &[StmtId], arena: &AstArena, out: &mut Vec<ExprId>) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(Some(expr)) => out.push(*expr),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_return_exprs(then_body, arena, out);
+                collect_return_exprs(else_body, arena, out);
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::GhostBlock(body) => collect_return_exprs(body, arena, out),
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                collect_return_exprs(body, arena, out);
+                collect_return_exprs(else_body, arena, out);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    collect_return_exprs(&arm.body, arena, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn expr_roots_at_ident(mut expr_id: ExprId, arena: &AstArena, name: &str) -> bool {
+    loop {
+        match arena.expr(expr_id) {
+            Expr::Ident(sym) => return arena.text.resolve(*sym) == name,
+            Expr::Grouped(inner)
+            | Expr::Ref(inner)
+            | Expr::Move(inner)
+            | Expr::Field { base: inner, .. }
+            | Expr::OptionalField { base: inner, .. }
+            | Expr::BitIndex { base: inner, .. }
+            | Expr::BitSlice { base: inner, .. } => expr_id = *inner,
+            _ => return false,
+        }
+    }
+}
+
+fn call_mutates_arg_at(callee: ExprId, idx: usize, module: &Module, arena: &AstArena) -> bool {
+    match arena.expr(unwrap_grouped(callee, arena)) {
+        Expr::Ident(sym) => {
+            let fn_name = arena.text.resolve(*sym);
+            if let Some(f) = module.functions.iter().find(|f| f.name == fn_name) {
+                return f.params.get(idx).is_some_and(|p| {
+                    matches!(p.mode, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                });
+            }
+            // Builtins (`Assert`, `Print`, `StrLen`, ...) do not mutate scalar integer args;
+            // indirect callable parameters/locals could accept `ref`/`out`, so check known builtins.
+            !matches!(
+                fn_name,
+                "Assert"
+                    | "Print"
+                    | "PrintStr"
+                    | "PrintU64"
+                    | "PrintI64"
+                    | "PrintF32"
+                    | "StrLen"
+                    | "StrByteAt"
+                    | "StrEq"
+                    | "CliArgCount"
+                    | "CliArgAt"
+            )
+        }
+        Expr::Field { field, .. } => {
+            let method_name = arena.text.resolve(*field);
+            module.implements.iter().any(|imp| {
+                imp.methods.iter().any(|m| {
+                    m.name == method_name
+                        && m.params.get(idx).is_some_and(|p| {
+                            matches!(p.mode, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                        })
+                })
+            }) || module.interfaces.iter().any(|iface| {
+                iface.methods.iter().any(|m| {
+                    m.name == method_name
+                        && m.params.get(idx).is_some_and(|p| {
+                            matches!(p.mode, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                        })
+                })
+            })
+        }
+        _ => true,
+    }
+}
+
+fn expr_mutates_or_shadows_param(
+    expr_id: ExprId,
+    module: &Module,
+    arena: &AstArena,
+    name: &str,
+) -> bool {
+    match arena.expr(expr_id) {
+        Expr::OutVar(sym) => arena.text.resolve(*sym) == name,
+        Expr::Ref(inner) | Expr::Move(inner) => {
+            expr_roots_at_ident(*inner, arena, name)
+                || expr_mutates_or_shadows_param(*inner, module, arena, name)
+        }
+        Expr::Grouped(inner)
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::Try(inner)
+        | Expr::Field { base: inner, .. }
+        | Expr::OptionalField { base: inner, .. }
+        | Expr::NumericConversion {
+            receiver: inner, ..
+        }
+        | Expr::OkVal(Some(inner))
+        | Expr::ErrVal(inner) => expr_mutates_or_shadows_param(*inner, module, arena, name),
+        Expr::IsPattern {
+            scrutinee, binding, ..
+        } => {
+            binding.is_some_and(|s| arena.text.resolve(s) == name)
+                || expr_mutates_or_shadows_param(*scrutinee, module, arena, name)
+        }
+        Expr::BitIndex { base, bit } => {
+            expr_mutates_or_shadows_param(*base, module, arena, name)
+                || expr_mutates_or_shadows_param(*bit, module, arena, name)
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            expr_mutates_or_shadows_param(*base, module, arena, name)
+                || expr_mutates_or_shadows_param(*hi, module, arena, name)
+                || expr_mutates_or_shadows_param(*lo, module, arena, name)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_mutates_or_shadows_param(*lhs, module, arena, name)
+                || expr_mutates_or_shadows_param(*rhs, module, arena, name)
+        }
+        Expr::Call { callee, args } => {
+            if expr_mutates_or_shadows_param(*callee, module, arena, name) {
+                return true;
+            }
+            for (idx, &arg) in args.iter().enumerate() {
+                if expr_mutates_or_shadows_param(arg, module, arena, name) {
+                    return true;
+                }
+                if expr_roots_at_ident(arg, arena, name)
+                    && call_mutates_arg_at(*callee, idx, module, arena)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|&(_, val)| expr_mutates_or_shadows_param(val, module, arena, name)),
+        Expr::Switch { scrutinee, arms } => {
+            expr_mutates_or_shadows_param(*scrutinee, module, arena, name)
+                || arms.iter().any(|arm| {
+                    let pat_hits = match arm.pattern {
+                        SwitchPattern::Expr(p) => {
+                            expr_mutates_or_shadows_param(p, module, arena, name)
+                        }
+                        _ => arm
+                            .pattern
+                            .binding()
+                            .is_some_and(|s| arena.text.resolve(s) == name),
+                    };
+                    pat_hits || expr_mutates_or_shadows_param(arm.value, module, arena, name)
+                })
+        }
+        Expr::InterpStr(parts) => parts.iter().any(|part| match part {
+            dekker_front::ast::InterpPart::Expr(e) => {
+                expr_mutates_or_shadows_param(*e, module, arena, name)
+            }
+            dekker_front::ast::InterpPart::Literal(_) => false,
+        }),
+        Expr::Query { source, stages } => {
+            expr_mutates_or_shadows_param(*source, module, arena, name)
+                || stages.iter().any(|st| {
+                    arena.text.resolve(st.lambda_param) == name
+                        || st
+                            .second_param
+                            .is_some_and(|s| arena.text.resolve(s) == name)
+                        || st
+                            .rhs_region
+                            .is_some_and(|r| expr_mutates_or_shadows_param(r, module, arena, name))
+                        || expr_mutates_or_shadows_param(st.lambda_body, module, arena, name)
+                })
+        }
+        Expr::Lambda { params, body } => {
+            if params.iter().any(|p| arena.text.resolve(p.name) == name) {
+                return true;
+            }
+            match body {
+                LambdaBody::Expr(e) => expr_mutates_or_shadows_param(*e, module, arena, name),
+                LambdaBody::Block(stmts) => param_is_assigned(stmts, module, arena, name),
+            }
+        }
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::Ident(_)
+        | Expr::GenericInst { .. }
+        | Expr::OkVal(None) => false,
+    }
+}
+
+fn param_is_assigned(stmts: &[StmtId], module: &Module, arena: &AstArena, name: &str) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl {
+                name: decl_sym,
+                init,
+                ..
+            } => {
+                if arena.text.resolve(*decl_sym) == name
+                    || expr_mutates_or_shadows_param(*init, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if expr_roots_at_ident(*target, arena, name)
+                    || expr_mutates_or_shadows_param(*target, module, arena, name)
+                    || expr_mutates_or_shadows_param(*value, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                if expr_mutates_or_shadows_param(*e, module, arena, name) {
+                    return true;
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if expr_mutates_or_shadows_param(*cond, module, arena, name)
+                    || param_is_assigned(then_body, module, arena, name)
+                    || param_is_assigned(else_body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::While { cond, body } => {
+                if expr_mutates_or_shadows_param(*cond, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if init.is_some_and(|i| param_is_assigned(&[i], module, arena, name))
+                    || cond.is_some_and(|c| expr_mutates_or_shadows_param(c, module, arena, name))
+                    || step.is_some_and(|s| param_is_assigned(&[s], module, arena, name))
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                if arena.text.resolve(*var) == name
+                    || expr_mutates_or_shadows_param(*start, module, arena, name)
+                    || expr_mutates_or_shadows_param(*end, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                reductions,
+                body,
+                ..
+            } => {
+                if arena.text.resolve(*var) == name
+                    || reductions.iter().any(|r| arena.text.resolve(r.acc) == name)
+                    || expr_mutates_or_shadows_param(*region_expr, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                if arena.text.resolve(*var) == name
+                    || expr_mutates_or_shadows_param(*init, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                    || param_is_assigned(else_body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                if expr_mutates_or_shadows_param(*scrutinee, module, arena, name)
+                    || arms.iter().any(|arm| {
+                        let pat_hits = match arm.pattern {
+                            SwitchPattern::Expr(p) => {
+                                expr_mutates_or_shadows_param(p, module, arena, name)
+                            }
+                            _ => arm
+                                .pattern
+                                .binding()
+                                .is_some_and(|s| arena.text.resolve(s) == name),
+                        };
+                        pat_hits || param_is_assigned(&arm.body, module, arena, name)
+                    })
+                {
+                    return true;
+                }
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                if expr_mutates_or_shadows_param(*region_expr, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
+                if param_is_assigned(body, module, arena, name) {
+                    return true;
+                }
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+    false
 }
 
 /// Checks refinement obligations for a compound assignment (`x += delta` or `x -= delta`).
@@ -1368,6 +2398,198 @@ NonZeroU64 ! MathErr TryNz(u64 x) {
     }
 
     #[test]
+    fn propagates_dependent_refinement_through_returned_parameter() {
+        let src = r#"
+namespace Smt.F6Propagate;
+u32 IdIdx(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+u32 Need(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+u32 Drive(u32 n, u32 i) {
+    if (i < n) {
+        u32 j = IdIdx(n, i);
+        return Need(n, j);
+    }
+    return 0;
+}
+u32 DriveAssign(u32 n, u32 i) {
+    if (i < n) {
+        u32 j = 0;
+        j = IdIdx(n, i);
+        return Need(n, j);
+    }
+    return 0;
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            !report.has_failures() && !report.has_unimplemented(),
+            "dependent refinement should propagate through a returned parameter:\n{}",
+            report.to_human("f6.dk")
+        );
+    }
+
+    #[test]
+    fn synthesizes_return_refinement_from_guarded_arithmetic_free_body() {
+        let src = r#"
+namespace Smt.F6Synth;
+type NonZeroU64 = u64 where self != 0;
+u64 Positive(u64 x) {
+    if (x == 0) { return 1; }
+    return x;
+}
+u32 Clamp(u32 x) {
+    if (x > 100) { return 100; }
+    return x;
+}
+NonZeroU64 NeedNz(NonZeroU64 x) { return x; }
+u32 NeedClamp(u32 where self <= 100 v) { return v; }
+u64 DriveNz(u64 y) {
+    u64 z = Positive(y);
+    return NeedNz(z);
+}
+u32 DriveClamp(u32 x) {
+    u32 y = Clamp(x);
+    return NeedClamp(y);
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            !report.has_failures() && !report.has_unimplemented(),
+            "liquid inference should synthesize return refinements:\n{}",
+            report.to_human("f6-synth.dk")
+        );
+    }
+
+    #[test]
+    fn synthesizes_nonzero_for_bounded_increment() {
+        let src = r#"
+namespace Smt.F6Inc;
+type NonZeroU64 = u64 where self != 0;
+u64 Inc(u64 x)
+    requires(x < 1000)
+{
+    return x + 1;
+}
+NonZeroU64 Need(NonZeroU64 x) { return x; }
+u64 Drive() {
+    u64 z = Inc(3);
+    return Need(z);
+}
+u64 ConstSum() {
+    return 2 + 3;
+}
+NonZeroU64 UseConst() {
+    return ConstSum();
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Drive"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Proven
+            }),
+            "bounded increment should synthesize a nonzero return:\n{}",
+            report.to_human("f6-inc.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "UseConst"
+                    && o.kind == "refinement_return"
+                    && o.status == ProofStatus::Proven
+            }),
+            "constant arithmetic should synthesize a nonzero return:\n{}",
+            report.to_human("f6-inc.dk")
+        );
+    }
+
+    #[test]
+    fn synthesizes_dependent_return_refinement_from_requires() {
+        let src = r#"
+namespace Smt.F6Dep;
+u32 Keep(u32 cap, u32 idx)
+    requires(idx < cap)
+{
+    return idx;
+}
+u32 Need(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+u32 Drive(u32 n, u32 i) {
+    if (i < n) {
+        u32 j = Keep(n, i);
+        return Need(n, j);
+    }
+    return 0;
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Drive"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Proven
+            }),
+            "requires should synthesize a dependent return refinement:\n{}",
+            report.to_human("f6-dep.dk")
+        );
+    }
+
+    #[test]
+    fn does_not_synthesize_nonzero_for_wrapping_increment() {
+        let src = r#"
+namespace Smt.F6NoWrap;
+type NonZeroU64 = u64 where self != 0;
+u64 Inc(u64 x) {
+    return x + 1;
+}
+NonZeroU64 Need(NonZeroU64 x) { return x; }
+u64 Drive(u64 y) {
+    u64 z = Inc(y);
+    return Need(z);
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Drive"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "x + 1 must not be inferred nonzero across unsigned wrap"
+        );
+    }
+
+    #[test]
+    fn does_not_propagate_refinement_after_parameter_write() {
+        let src = r#"
+namespace Smt.F6StaleParam;
+u32 IdIdx(u32 cap, u32 where self < cap idx) {
+    idx = 0;
+    return idx;
+}
+u32 Need(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+u32 Drive(u32 n, u32 i) {
+    if (i < n) {
+        u32 j = IdIdx(n, i);
+        return Need(n, j);
+    }
+    return 0;
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.has_failures(),
+            "a written parameter must not keep its entry refinement"
+        );
+    }
+
+    #[test]
     fn fails_closed_on_unguarded_stale_or_violated_refinements() {
         let cases = [
             (
@@ -1607,6 +2829,174 @@ void CallUnguarded(u32 x) {
             bad_report.has_failures(),
             "unguarded Bump(ref x) must fail closed:\n{}",
             bad_report.to_human("ref_arg_refined_fail.dk")
+        );
+    }
+
+    #[test]
+    fn f6_signed_ne_zero_does_not_synthesize_positive() {
+        let src = r#"
+namespace Smt.F6SignedNeZero;
+type PosI32 = i32 where self > 0;
+i32 NonZeroSigned(i32 x) {
+    if (x == 0) {
+        return 1;
+    }
+    return x;
+}
+PosI32 NeedPos(PosI32 v) { return v; }
+i32 Bad(i32 a) {
+    i32 y = NonZeroSigned(a);
+    return NeedPos(y);
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Bad" && o.kind == "refinement_arg" && o.status == ProofStatus::Failed
+            }),
+            "signed `i32` `x != 0` can be negative (-1) and must NOT synthesize `self > 0`:\n{}",
+            report.to_human("f6_signed_ne_zero.dk")
+        );
+    }
+
+    #[test]
+    fn f6_nested_loop_and_switch_returns_abort_guarded_synthesis() {
+        let loop_ret = r#"
+namespace Smt.F6LoopReturn;
+type NonZeroU64 = u64 where self != 0;
+u64 LoopZero(u64 n) {
+    while (n > 0) {
+        return 0;
+    }
+    return 1;
+}
+NonZeroU64 NeedNz(NonZeroU64 v) { return v; }
+u64 DriveLoop(u64 n) {
+    u64 z = LoopZero(n);
+    return NeedNz(z);
+}
+"#;
+        let loop_rep = prove_release(loop_ret);
+        assert!(
+            loop_rep.obligations.iter().any(|o| {
+                o.subject == "DriveLoop"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "loop `return 0;` must prevent synthesizing `self != 0`:\n{}",
+            loop_rep.to_human("f6_loop_ret.dk")
+        );
+
+        let switch_ret = r#"
+namespace Smt.F6SwitchReturn;
+type NonZeroU64 = u64 where self != 0;
+u64 SwitchZero(u64 n) {
+    switch (n) {
+        case 0: { return 0; }
+        default: {}
+    }
+    return 1;
+}
+NonZeroU64 NeedNz(NonZeroU64 v) { return v; }
+u64 DriveSwitch(u64 n) {
+    u64 z = SwitchZero(n);
+    return NeedNz(z);
+}
+"#;
+        let switch_rep = prove_release(switch_ret);
+        assert!(
+            switch_rep.obligations.iter().any(|o| {
+                o.subject == "DriveSwitch"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "switch `return 0;` must prevent synthesizing `self != 0`:\n{}",
+            switch_rep.to_human("f6_switch_ret.dk")
+        );
+    }
+
+    #[test]
+    fn f6_rejects_ref_out_and_mutated_rhs_parameter_synthesis() {
+        let ref_mut = r#"
+namespace Smt.F6RefParamMut;
+type NonZeroU64 = u64 where self != 0;
+void ClobberRef(ref u64 v) { v = 0; }
+u64 BadRef(u64 x) {
+    if (x == 0) {
+        return 1;
+    }
+    ClobberRef(ref x);
+    return x;
+}
+NonZeroU64 NeedNz(NonZeroU64 v) { return v; }
+u64 DriveRef(u64 y) {
+    u64 z = BadRef(y);
+    return NeedNz(z);
+}
+"#;
+        let ref_rep = prove_release(ref_mut);
+        assert!(
+            ref_rep.obligations.iter().any(|o| {
+                o.subject == "DriveRef"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "`ref` mutation of parameter must reject F6 synthesis:\n{}",
+            ref_rep.to_human("f6_ref_mut.dk")
+        );
+
+        let out_mut = r#"
+namespace Smt.F6OutParamMut;
+type NonZeroU64 = u64 where self != 0;
+void WriteZero(out u64 v) { v = 0; }
+u64 BadOut(u64 x) {
+    if (x == 0) {
+        return 1;
+    }
+    WriteZero(out var x);
+    return x;
+}
+NonZeroU64 NeedNz(NonZeroU64 v) { return v; }
+u64 DriveOut(u64 y) {
+    u64 z = BadOut(y);
+    return NeedNz(z);
+}
+"#;
+        let out_rep = prove_release(out_mut);
+        assert!(
+            out_rep.obligations.iter().any(|o| {
+                o.subject == "DriveOut"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "`out` mutation of parameter must reject F6 synthesis:\n{}",
+            out_rep.to_human("f6_out_mut.dk")
+        );
+
+        let rhs_mut = r#"
+namespace Smt.F6RhsParamMut;
+u32 FakeBound(u32 a, u32 b) {
+    b = 100;
+    if (a < b) {
+        return a;
+    }
+    return 0;
+}
+u32 NeedLt(u32 cap, u32 where self < cap idx) { return idx; }
+u32 DriveRhs() {
+    u32 idx = FakeBound(50, 10);
+    return NeedLt(10, idx);
+}
+"#;
+        let rhs_rep = prove_release(rhs_mut);
+        assert!(
+            rhs_rep.obligations.iter().any(|o| {
+                o.subject == "DriveRhs"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "mutated RHS parameter `b` must NOT synthesize `self < b`:\n{}",
+            rhs_rep.to_human("f6_rhs_mut.dk")
         );
     }
 }
