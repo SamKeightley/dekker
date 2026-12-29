@@ -17570,11 +17570,138 @@ bool C23fColReferencesTargetRegion(
     return StrEq(ownerRegName, targetRegName) && StrEq(s, "Id");
 }
 
+u32 C23fFindReachColEntry(in C23hReachCols reachCols, u32 regDeclSlot) {
+    u32 i = 0;
+    while (i < reachCols.LiveCount) {
+        if (reachCols.TryGetAt(i, out var rc)) {
+            if (rc.RegionDeclSlot == regDeclSlot) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23fIsColStrippedByReach(in C23hReachCols reachCols, u32 reachIdx, u32 colBit) {
+    if (reachIdx == u32.MaxValue) {
+        return false;
+    }
+    if (!reachCols.TryGetAt(reachIdx, out var rc)) {
+        return false;
+    }
+    if (rc.StripEligible == 0) {
+        return false;
+    }
+    if (colBit >= 64) {
+        return false;
+    }
+    u64 bit = (1.ProvenTo<u64>()) << colBit.ProvenTo<u64>();
+    return (rc.UsedColMask & bit) == 0;
+}
+
+u32 C23fWalkFkMemberList(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    u32 reachIdx,
+    u32 firstMember,
+    u32 colOrd,
+    u32 depth,
+    in Text text,
+    str ownerRegName,
+    str ownerPtrStr,
+    str targetRegName,
+    Arena seenCols,
+    Arena fkBuf,
+    Arena cntBuf,
+) {
+    if (depth >= 4) {
+        return colOrd;
+    }
+    u32 curM = firstMember;
+    u32 curOrd = colOrd;
+    u32 guard = 0;
+    while (curM != u32.MaxValue && guard < 512) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 schSlot = FindColumnsDeclSlot(decls, m.Name);
+            if (schSlot != u32.MaxValue) {
+                if (decls.TryGetAt(schSlot, out var sd)) {
+                    curOrd = C23fWalkFkMemberList(
+                        decls,
+                        members,
+                        attrs,
+                        typeNodes,
+                        aliases,
+                        reachCols,
+                        reachIdx,
+                        sd.MemberFirst,
+                        curOrd,
+                        AddU32(depth, 1),
+                        text,
+                        ownerRegName,
+                        ownerPtrStr,
+                        targetRegName,
+                        seenCols,
+                        fkBuf,
+                        cntBuf,
+                    );
+                }
+            }
+        } else if (m.IsCase == 0) {
+            str colName = text.Get(m.Name);
+            if (!C23fArenaContainsLine(seenCols, colName)) {
+                C23fArenaAddLine(seenCols, colName);
+                u32 thisOrd = curOrd;
+                curOrd = AddU32(curOrd, 1);
+                bool isGhost = (m.MemberFlags & 2) != 0;
+                bool isDerived = (m.MemberFlags & 1) != 0;
+                bool isFused = C23hHasMemberAttr(attrs, text, curM, "FuseBits");
+                bool isStripped = C23fIsColStrippedByReach(reachCols, reachIdx, thisOrd);
+                if (!isGhost && !isDerived && !isFused && !isStripped) {
+                    if (C23fColReferencesTargetRegion(
+                        typeNodes,
+                        aliases,
+                        text,
+                        m.TypeName,
+                        m.TypeSlot,
+                        ownerRegName,
+                        targetRegName,
+                    )) {
+                        if (cntBuf.UsedBytes > 0) {
+                            C23hPushStr(fkBuf, ", ");
+                        }
+                        C23hPushStr(fkBuf, "{ ");
+                        C23hPushStr(fkBuf, ownerPtrStr);
+                        C23hPushStr(fkBuf, ", DK_");
+                        C23hPushStr(fkBuf, ownerRegName);
+                        C23hPushStr(fkBuf, "_COL_");
+                        C23hPushStr(fkBuf, colName);
+                        C23hPushStr(fkBuf, " }");
+                        C23hPushByte(cntBuf, 49);
+                    }
+                }
+            }
+        }
+        curM = m.NextMember;
+        guard = AddU32(guard, 1);
+    }
+    return curOrd;
+}
+
 void C23fCollectFkRefsForRegion(
     in Decls decls,
     in Members members,
+    in Attrs attrs,
     in TypeNodes typeNodes,
     in C23hAliases aliases,
+    in C23hReachCols reachCols,
     in Text text,
     str ownerRegName,
     str ownerPtrStr,
@@ -17590,41 +17717,32 @@ void C23fCollectFkRefsForRegion(
     if (!decls.TryGetAt(rSlot, out var rd)) {
         return;
     }
-    u32 curM = rd.MemberFirst;
-    while (curM != u32.MaxValue) {
-        if (!members.TryGetAt(curM, out var m)) {
-            break;
-        }
-        if (
-            m.IsInclude == 0
-            && m.IsCase == 0
-            && (m.MemberFlags & 2) == 0
-            && (m.MemberFlags & 1) == 0
-        ) {
-            if (C23fColReferencesTargetRegion(
-                typeNodes,
-                aliases,
-                text,
-                m.TypeName,
-                m.TypeSlot,
-                ownerRegName,
-                targetRegName,
-            )) {
-                if (cntBuf.UsedBytes > 0) {
-                    C23hPushStr(fkBuf, ", ");
-                }
-                C23hPushStr(fkBuf, "{ ");
-                C23hPushStr(fkBuf, ownerPtrStr);
-                C23hPushStr(fkBuf, ", DK_");
-                C23hPushStr(fkBuf, ownerRegName);
-                C23hPushStr(fkBuf, "_COL_");
-                C23hPushStr(fkBuf, text.Get(m.Name));
-                C23hPushStr(fkBuf, " }");
-                C23hPushByte(cntBuf, 49);
-            }
-        }
-        curM = m.NextMember;
+    u32 reachIdx = C23fFindReachColEntry(reachCols, rSlot);
+    u32 startOrd = 0;
+    if (rd.IsVariant == 1) {
+        startOrd = 1;
     }
+    using var seenCols = Arena.Scratch(2.KB);
+    C23fWalkFkMemberList(
+        decls,
+        members,
+        attrs,
+        typeNodes,
+        aliases,
+        reachCols,
+        reachIdx,
+        rd.MemberFirst,
+        startOrd,
+        0,
+        text,
+        ownerRegName,
+        ownerPtrStr,
+        targetRegName,
+        seenCols,
+        fkBuf,
+        cntBuf,
+    );
+
     if (fkCountDummy.LiveCount == u32.MaxValue) {
         return;
     }
@@ -17635,8 +17753,10 @@ void C23fEmitCompactCall(
     in Members members,
     in ArgLinks args,
     in Exprs exprs,
+    in Attrs attrs,
     in TypeNodes typeNodes,
     in C23hAliases aliases,
+    in C23hReachCols reachCols,
     in C23fVars vars,
     in C23fState st,
     u32 regVarSlot,
@@ -17652,8 +17772,10 @@ void C23fEmitCompactCall(
     C23fCollectFkRefsForRegion(
         decls,
         members,
+        attrs,
         typeNodes,
         aliases,
+        reachCols,
         text,
         targetRegName,
         selfPtr.AsStr(),
@@ -17680,8 +17802,10 @@ void C23fEmitCompactCall(
                                 C23fCollectFkRefsForRegion(
                                     decls,
                                     members,
+                                    attrs,
                                     typeNodes,
                                     aliases,
+                                    reachCols,
                                     text,
                                     text.Get(dv.RegionName),
                                     depPtr.AsStr(),
@@ -18255,8 +18379,10 @@ void C23fEmitRegionMethodCall(
             members,
             args,
             exprs,
+            attrs,
             typeNodes,
             aliases,
+            reachCols,
             vars,
             st,
             vSlot,

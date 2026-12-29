@@ -512,10 +512,48 @@ with tempfile.TemporaryDirectory(prefix="dekker1_p4c_") as td:
     h_c = tmp / "w2_h_all.c"
     r = run(compiler, "build", h_src, "-o", h_c)
     assert r.returncode == 0, (r.stdout, r.stderr)
+    h_c_txt = h_c.read_text(encoding="utf-8")
+    assert "DK_Others_COL_UnusedFk" not in h_c_txt, "[H-2] B3 did not strip UnusedFk or leaked it into compact"
+    assert "DK_Others_COL_LiveCol" in h_c_txt, "[H-4] B3 stripped LiveCol accessed via cursor alias c2"
     h_exe = tmp / "w2_h_all.exe"
     cc_compile(h_c, h_exe)
     ev = run(h_exe)
     assert ev.returncode == 0 and ev.stdout.strip() == "12", (ev.returncode, ev.stdout, ev.stderr)
+
+    # [H-2] explicit void Main() twin proving B3 FK strip + Compact compiles & runs
+    h2_src = tmp / "w2_h2_main_compact.dk"
+    h2_src.write_text(
+        "namespace Test.W2H2Main;\n\n"
+        "region Targets[16] {\n"
+        "    u64 Val;\n"
+        "}\n\n"
+        "region Others[16] {\n"
+        "    Id<Targets> UnusedFk;\n"
+        "    u64 LiveCol;\n"
+        "}\n\n"
+        "void Main() {\n"
+        "    using var t = Targets.Init();\n"
+        "    using var o = Others.Init();\n"
+        "    var tid = t.Spawn();\n"
+        "    t[tid].Val = 15;\n"
+        "    var oid = o.Spawn();\n"
+        "    o[oid].LiveCol = 27;\n"
+        "    t.Compact(ref o);\n"
+        "    Print(t.Sum(Val) + o[oid].LiveCol);\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    h2_c = tmp / "w2_h2_main_compact.c"
+    r = run(compiler, "build", h2_src, "-o", h2_c)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    h2_txt = h2_c.read_text(encoding="utf-8")
+    assert "DK_Others_COL_UnusedFk" not in h2_txt, "[H-2] void Main() leaked stripped FK col"
+    assert "DK_Others_COL_LiveCol" in h2_txt, "[H-2] live col missing"
+    h2_exe = tmp / "w2_h2_main_compact.exe"
+    cc_compile(h2_c, h2_exe)
+    ev = run(h2_exe)
+    assert ev.returncode == 0 and ev.stdout.strip() == "42", (ev.returncode, ev.stdout, ev.stderr)
 
     # [B-4] & [H-8] .bck secret Option CT eq, nested while/and/or/?> scopes, secret Slice[u32] & padded struct
     bck_sec_src = tmp / "w2_bck_sec.bck"
