@@ -4,13 +4,13 @@
 
 | Command | Purpose |
 |---|---|
-| `dekker0 check <target> [--perf] [--json] [--agent-diag] [--hole-json]` | Parse `.dk`/`.bck`, lower to `DIR`, enforce Freeze 0.2 + column-effect/capability/race laws, optionally emit `U8` performance warnings (`--perf`), JSON/JSONL agent diagnostics (`--json`, `--agent-diag`), or typed `??` hole metadata (`--hole-json`) |
+| `dekker0 check <target> [--perf] [--json] [--agent-diag] [--hole-json]` | Parse `.dk`/`.bck`, lower to `DIR`, enforce Freeze 0.2 + column-effect/capability/race laws + polynomial Tier-0 `QF_LIA`/Octagon & dominator-coalesced `must`/wire-bounds verification (`DK-E341`), and optionally emit `U8` performance warnings (`--perf`), JSON/JSONL agent diagnostics (`--json`, `--agent-diag`), or typed `??` hole metadata (`--hole-json`) |
 | `dekker0 outline <target>` | Emit body-free `.bcki` contract outline expanding exports, schemas/`pick` lenses, units, typestates, `T ! E` errors, inferred `using [...]` capabilities/effects, contracts, and `@profile(script)` CLI contracts |
 | `dekker0 view <target> --style=classic\|clean` *(or `--c-style`\|`--bck-style`)* | Project any `.dk`, `.bck`, or `dekker.toml` package target into Classic `.dk` (`--style=classic` / `--c-style`) or Clean C-Brace `.bck` (`--style=clean` / `--bck-style`) syntax on `stdout` |
 | `dekker0 fmt <targets>... [--check] [--stdout] [--heal] [--convert=classic\|clean [--write]]` | Format `.dk`/`.bck` files, directories, or `dekker.toml` packages to canonical 100-column style, optionally auto-healing `.bck` muscle-memory syntax (`--heal`) or converting a single file between dialects (`--convert=classic\|clean`, printing to `stdout` by default or rewriting in place with `--write`) |
 | `dekker0 inspect <target> [--layout] [--effects] [--json]` | Inspect SoA region physical layouts (`--layout`), interprocedural column effects / pipeline waves (`--effects`), or both (default); `--json` emits machine-readable layout and effect metadata |
 | `dekker0 doc <target> [--format=html\|md] [-o <out>]` | Generate searchable HTML (`index.html` + `search-index.json`) or Markdown API docs from `//!`/`///` comments and live `DIR` effects |
-| `dekker0 prove <target> [--mode=dev\|release] [--solver=auto\|builtin\|z3] [--emit-smt <dir>] [--json]` | Run SMT formal verification on arithmetic guards, contracts, and `claim` blocks |
+| `dekker0 prove <target> [--mode=dev\|release] [--solver=auto\|builtin\|z3] [--emit-smt <dir>] [--json]` | Run SSA WP formal verification (builtin CDCL(T) or external `z3`), compositional contract summaries, Liquid-Type inference, `[MaxUlp]` certification, `MaxSolverMs` fuel enforcement, and content-addressed incremental proof caching |
 | `dekker0 context <target>` | Emit token-compressed Semantic Skeleton (eliding bodies while retaining layouts, inferred effects, and contracts) |
 | `dekker0 build <target> [--emit=c23\|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <file.json>] [--no-line] [--single-thread-deterministic]` | Emit Tier 2 C23 executable source or linkable C ABI library + `.h` header + `dekker.proofs.json` |
 | `dekker0 run <target> [--cc <clang\|gcc\|cl>] [--runtime-dir <poc>] [--build-dir <dir>] [--no-line] [--single-thread-deterministic] [-- <args...>]` | Build via Tier 2 C23, compile with C compiler, and execute Classic `Main()` or Clean `.bck` `fn main` / `verify` / script entry points |
@@ -55,6 +55,31 @@ Passing `--perf` to `dekker0 check` runs static `U8` performance lints (`DK-W801
 
 - **Non-blocking exit code:** Performance diagnostics carry `"severity": "warning"` (`category: "perf"`). Warnings print to `stderr` alongside the normal `OK:` line on `stdout` (or appear in `diagnostics` with `"status": "OK"` under `--json`) and exit **`0`**. Exit code **`1`** occurs only when compilation errors exist.
 - **Short-circuit on errors:** If lexing, parsing, typechecking, or `DIR` lowering reports errors, `--perf` does not run.
+
+### Tier-0 Bounds & Scratch Verification (`dekker0 check`)
+
+During every error-free `DIR` lowering, `dekker0 check` executes the polynomial-time Tier-0 local `QF_LIA`/Octagon and dominator-coalesced `must`/slice/wire-bounds verifier (`P3.2` / `Binchkn U2`) across `.dk` and `.bck` modules:
+
+- **Dominator-coalesced bounds:** Dominating length guards (`if (buf.Len < 16) { return; }` or `must buf.len >= 16 else ...`) establish verified minimum carrier lengths down the Cooper-Harvey-Kennedy dominator tree, coalescing downstream constant-offset `Span`/`Slice` and `wire` reads (`offset + width <= 16`).
+- **Static failure reporting (`DK-E341`):** Statically violated Tier-0 slice/wire bounds and `@max_scratch(Bytes)` scratch-budget overruns fail `dekker0 check` with `DK-E341` (`E_SCRATCH_BUDGET` under `--agent-diag`; see [Diagnostic Code Index](../reference/diagnostics.md)).
+
+### Formal Verification, Proof Caching, Solver Fuel & `[MaxUlp]` (`dekker0 prove`)
+
+`dekker0 prove <target> [--mode=dev|release] [--solver=auto|builtin|z3] [--emit-smt <dir>] [--json]` lowers functions to SSA basic-block CFGs, generates linear-DAG Weakest-Precondition `QF_BV`/`QF_LIA` scripts, verifies callers compositionally against callee `requires`/`ensures` + `WriteMask` frame summaries, propagates Liquid-Type refinements (`F6`), and certifies `[MaxUlp]` floating-point bounds (`F20`):
+
+- **Modes & solver backends:**
+  - `--mode=release` *(default)*: Fails closed (exit `1`, `DK-P001`) on any `FAILED` or `UNIMPLEMENTED` obligation. `--mode=dev` downgrades unproved runtime-trappable arithmetic/bounds checks to `CHECKED_TRAP` (exit `0` when no hard contract/policy failure exists).
+  - `--solver=builtin`: Runs the zero-dependency builtin CDCL(T) solver (`cdcl.rs` + up-to-256-bit `QF_BV` bit-blaster + tight integer Octagon + Dual Simplex `QF_LIA` with Gomory cuts and branch-and-bound). `--solver=z3` delegates strictly to `z3` on `PATH` without fallback; `--solver=auto` *(default)* uses `z3` when available and otherwise runs `builtin`.
+- **Incremental Proof Cache (`C5`):**
+  - Enabled automatically in `dekker0 prove` under `<os_temp_dir>/dekker-proof-cache-<user_hash>/` (`dekker-proof-cache-v2`, outside the repository tree, written atomically via temp file + rename).
+  - Function cache keys hash `(cache_version, mode, solver_flag, resolved_solver_mode, canonical_proof_interface_sha256, subject, canonical_fn_decl_sha256)`; module-level passes (CRDT laws, silicon layout/migration VCs, and `claim` blocks) hash `dir.ast_sha256`, `canonical_proof_interface_sha256`, and (for `claim` blocks) the `fn_proven` status fingerprint.
+  - Unchanged functions replay cached obligations in deterministic `SMT-01..N` order without re-invoking the solver, while any edit to a callee contract, refinement alias, or module policy changes `canonical_proof_interface_sha256` and invalidates affected callers. Human output prints `Proof cache: <N> function proof(s) reused` / `Proof cache: <M> module-level pass(es) reused` on hits; `--json` emits `"cache_hits"` and `"module_cache_hits"`.
+- **Cooperative Solver Fuel (`MaxSolverMs` / `[policy].max_solver_ms`, `C4`):**
+  - Declare `[ModulePolicy(MaxSolverMs = 500)]` in `.dk` or `max_solver_ms = 500` under `[policy]` in `dekker.toml` to cap per-query solver execution time in milliseconds across both `builtin` and `z3`.
+  - A module's `MaxSolverMs` cannot exceed its package `[policy].max_solver_ms` ceiling (`DK-E703`). Queries exceeding the budget fail closed in `--mode=release` with `solver fuel exhausted (MaxSolverMs = <N>)`.
+- **Floating-Point ULP Certification & Dekker `f64x2` Promotion (`[MaxUlp]` / `[AutoF64x2]`, `F20`):**
+  - `[MaxUlp(N)]` on an `f32`- or `f64`-returning function certifies worst-case rounding drift `<= N` ULPs over finite `requires(...)` input/column intervals and constant-trip loops (`<= 256` trips).
+  - `[MaxUlp(N, AutoF64x2 = true)]` and `[AutoF64x2]` opt into Theodorus Dekker `TwoSum`/`TwoProd` double-double (`f64x2`) promotion in `dekker-c23` (`dekker0 build` / `dekker0 run`) and `max_ulp` verification.
 
 ## Stage 1 Native Self-Hosting Compiler (`dekker1`)
 
