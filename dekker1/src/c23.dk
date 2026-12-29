@@ -33,7 +33,9 @@ void EmitIndent(Arena outBuf, u32 level) {
     u32 i = 0;
     while (i < level) {
         outBuf.AppendStr("    ");
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -48,7 +50,9 @@ void EmitCleanNum(Arena outBuf, str raw) {
         if (b != 95) {
             outBuf.AppendByte(b);
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -61,7 +65,9 @@ bool IsDeclaredRegion(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -75,7 +81,9 @@ bool IsDeclaredVariantRegion(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -83,13 +91,13 @@ bool IsDeclaredVariantRegion(in Decls decls, TextId nameSym) {
 bool StrEqualsTagSuffix(str candidate, str baseName) {
     u32 cLen = StrLen(candidate);
     u32 bLen = StrLen(baseName);
-    if (cLen != bLen + 3) {
+    if (cLen != AddU32(bLen, 3)) {
         return false;
     }
     if (
         StrByteAt(candidate, bLen) != 84
-        || StrByteAt(candidate, bLen + 1) != 97
-        || StrByteAt(candidate, bLen + 2) != 103
+        || StrByteAt(candidate, AddU32(bLen, 1)) != 97
+        || StrByteAt(candidate, AddU32(bLen, 2)) != 103
     ) {
         return false;
     }
@@ -98,7 +106,9 @@ bool StrEqualsTagSuffix(str candidate, str baseName) {
         if (StrByteAt(candidate, idx) != StrByteAt(baseName, idx)) {
             return false;
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     return true;
 }
@@ -118,7 +128,9 @@ bool IsDeclaredEnumOrTag(in Decls decls, in Text text, TextId nameSym) {
                 }
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -132,7 +144,9 @@ bool IsDeclaredStruct(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -146,7 +160,9 @@ u32 FindColumnsDeclSlot(in Decls decls, TextId schemaSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -182,7 +198,9 @@ bool IsDeclaredFn(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -196,7 +214,9 @@ bool HasImplMethod(in Decls decls, TextId targetSym, TextId methodSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -211,7 +231,9 @@ TextId LookupFnRetType(in Decls decls, TextId nameSym) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -226,7 +248,9 @@ TextId LookupFnRetErrType(in Decls decls, TextId nameSym) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -269,7 +293,9 @@ TextId LookupRegionColType(in Decls decls, in Members members, TextId regionSym,
                 }
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -294,7 +320,7 @@ bool StrEndsWithQuestion(str s) {
     if (len == 0) {
         return false;
     }
-    return StrByteAt(s, len - 1) == 63;
+    return StrByteAt(s, SubU32(len, 1)) == 63;
 }
 
 bool TypeIsOptionalSym(in Text text, TextId tySym) {
@@ -306,8 +332,8 @@ bool TypeIsOptionalSym(in Text text, TextId tySym) {
 
 u32 OptionalInnerLen(str s) {
     u32 len = StrLen(s);
-    if (len > 0 && StrByteAt(s, len - 1) == 63) {
-        return len - 1;
+    if (len > 0 && StrByteAt(s, SubU32(len, 1)) == 63) {
+        return SubU32(len, 1);
     }
     return len;
 }
@@ -366,7 +392,9 @@ void EmitOptCTypeName(str optTy, Arena outBuf) {
         } else {
             outBuf.AppendByte(b);
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -377,7 +405,9 @@ TextId InternOptionalInner(Text text, TextId tySym) {
     u32 i = 0;
     while (i < len) {
         buf.AppendByte(StrByteAt(s, i));
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return text.Intern(buf.AsStr());
 }
@@ -474,14 +504,18 @@ void EmitInnerCTypeOfOptional(in Decls decls, Text text, TextId optTySym, Arena 
             cut = i;
             break;
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     if (cut != len) {
         using var buf = Arena.Scratch(1.KB);
         u32 j = 0;
         while (j < cut) {
             buf.AppendByte(StrByteAt(inner, j));
-            j += 1;
+            if (j < u32.MaxValue) {
+                j += 1;
+            }
         }
         innerSym = text.Intern(buf.AsStr());
     }
@@ -521,7 +555,9 @@ u32 FindActiveVar(in EmitVars vars, TextId vname) {
                 found = i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return found;
 }
@@ -530,7 +566,7 @@ void EmitCleanupFromDepth(in EmitVars vars, in Text text, u32 minDepth, u32 inde
     u32 count = vars.LiveCount;
     u32 idx = count;
     while (idx > 0) {
-        idx = idx - 1;
+        idx = SubU32(idx, 1);
         if (vars.TryGetAt(idx, out var v)) {
             if (v.Active == 1 && v.Depth >= minDepth) {
                 if (v.Kind == 6) {
@@ -573,7 +609,9 @@ void PopScopeDepth(
                 v.Active = 0;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -586,7 +624,9 @@ bool HasOwnedActiveVars(in EmitVars vars) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -1108,7 +1148,9 @@ void EmitRegionCode(in Decls decls, in Members members, in Text text, u32 declSl
         outBuf.AppendStr("_COL_Tag = ");
         outBuf.AppendU64(colIdx);
         EmitLn(outBuf, ",");
-        colIdx += 1;
+        if (colIdx < u32.MaxValue) {
+            colIdx += 1;
+        }
     }
     u32 curM = d.MemberFirst;
     while (curM != u32.MaxValue) {
@@ -1127,7 +1169,9 @@ void EmitRegionCode(in Decls decls, in Members members, in Text text, u32 declSl
                                 outBuf.AppendStr(" = ");
                                 outBuf.AppendU64(colIdx);
                                 EmitLn(outBuf, ",");
-                                colIdx += 1;
+                                if (colIdx < u32.MaxValue) {
+                                    colIdx += 1;
+                                }
                                 curS = sm.NextMember;
                             } else {
                                 break;
@@ -1144,7 +1188,9 @@ void EmitRegionCode(in Decls decls, in Members members, in Text text, u32 declSl
                     outBuf.AppendStr(" = ");
                     outBuf.AppendU64(colIdx);
                     EmitLn(outBuf, ",");
-                    colIdx += 1;
+                    if (colIdx < u32.MaxValue) {
+                        colIdx += 1;
+                    }
                 }
             }
             curM = m.NextMember;
@@ -1173,7 +1219,9 @@ void EmitRegionCode(in Decls decls, in Members members, in Text text, u32 declSl
         outBuf.AppendStr("Tag), ");
         outBuf.AppendStr(colFlagStr);
         outBuf.AppendStr(" }");
-        emitI += 1;
+        if (emitI < u32.MaxValue) {
+            emitI += 1;
+        }
         if (emitI < colIdx) {
             outBuf.AppendStr(",");
         }
@@ -1194,7 +1242,9 @@ void EmitRegionCode(in Decls decls, in Members members, in Text text, u32 declSl
                                 outBuf.AppendStr("), ");
                                 outBuf.AppendStr(colFlagStr);
                                 outBuf.AppendStr(" }");
-                                emitI += 1;
+                                if (emitI < u32.MaxValue) {
+                                    emitI += 1;
+                                }
                                 if (emitI < colIdx) {
                                     outBuf.AppendStr(",");
                                 }
@@ -1213,7 +1263,9 @@ void EmitRegionCode(in Decls decls, in Members members, in Text text, u32 declSl
                     outBuf.AppendStr("), ");
                     outBuf.AppendStr(colFlagStr);
                     outBuf.AppendStr(" }");
-                    emitI += 1;
+                    if (emitI < u32.MaxValue) {
+                        emitI += 1;
+                    }
                     if (emitI < colIdx) {
                         outBuf.AppendStr(",");
                     }
@@ -1439,7 +1491,9 @@ pub bool HasNumericConversions(in Exprs exprs) {
                 return true;
             }
         }
-        index += 1;
+        if (index < u32.MaxValue) {
+            index += 1;
+        }
     }
     return false;
 }
@@ -1540,7 +1594,9 @@ u64 ConversionIntegerValue(str raw) {
             }
             value = value *% base +% digit;
         }
-        pos += 1;
+        if (pos < u32.MaxValue) {
+            pos += 1;
+        }
     }
     return value;
 }
@@ -1884,7 +1940,9 @@ void EmitExprC(
                     outBuf.AppendStr(" = (");
                     EmitExprC(decls, members, args, exprs, vars, text, fl.ExprSlot, outBuf);
                     outBuf.AppendStr(")");
-                    fIdx += 1;
+                    if (fIdx < u32.MaxValue) {
+                        fIdx += 1;
+                    }
                     curF = fl.NextArg;
                 } else {
                     break;
@@ -1939,7 +1997,9 @@ u32 GetArgExprAt(in ArgLinks args, u32 head, u32 targetIdx) {
                 return al.ExprSlot;
             }
 
-            idx += 1;
+            if (idx < u32.MaxValue) {
+                idx += 1;
+            }
             cur = al.NextArg;
         } else {
             break;
@@ -2670,7 +2730,9 @@ void EmitCallExprC(
                     if (!passPtr) {
                         EmitExprC(decls, members, args, exprs, vars, text, al.ExprSlot, outBuf);
                     }
-                    idx += 1;
+                    if (idx < u32.MaxValue) {
+                        idx += 1;
+                    }
                     curA = al.NextArg;
                 } else {
                     break;
@@ -2690,7 +2752,9 @@ void EmitCallExprC(
                 outBuf.AppendStr(", ");
             }
             EmitExprC(decls, members, args, exprs, vars, text, al.ExprSlot, outBuf);
-            idx += 1;
+            if (idx < u32.MaxValue) {
+                idx += 1;
+            }
             curA = al.NextArg;
         } else {
             break;
@@ -3117,16 +3181,16 @@ bool TryEmitTryGetIf(
             thenFirst,
             retTy,
             retErrTy,
-            depth + 1,
-            indent + 1,
+            AddU32(depth, 1),
+            AddU32(indent, 1),
             outBuf,
         );
 
-        PopScopeDepth(vars, text, depth + 1, false, indent + 1, outBuf);
+        PopScopeDepth(vars, text, AddU32(depth, 1), false, AddU32(indent, 1), outBuf);
         if (elseFirst != u32.MaxValue) {
             EmitIndent(outBuf, indent);
             EmitLn(outBuf, "} else {");
-            PushScopeVar(vars, ov.Sym, 8, regTypeSym, rbe.Sym, regIsPtr, slotSym, depth + 1);
+            PushScopeVar(vars, ov.Sym, 8, regTypeSym, rbe.Sym, regIsPtr, slotSym, AddU32(depth, 1));
             EmitStmtList(
                 decls,
                 members,
@@ -3139,18 +3203,18 @@ bool TryEmitTryGetIf(
                 elseFirst,
                 retTy,
                 retErrTy,
-                depth + 1,
-                indent + 1,
+                AddU32(depth, 1),
+                AddU32(indent, 1),
                 outBuf,
             );
 
-            PopScopeDepth(vars, text, depth + 1, true, indent + 1, outBuf);
+            PopScopeDepth(vars, text, AddU32(depth, 1), true, AddU32(indent, 1), outBuf);
         }
         EmitIndent(outBuf, indent);
         EmitLn(outBuf, "}");
         PushScopeVar(vars, ov.Sym, 8, regTypeSym, rbe.Sym, regIsPtr, slotSym, depth);
     } else {
-        PushScopeVar(vars, ov.Sym, 8, regTypeSym, rbe.Sym, regIsPtr, slotSym, depth + 1);
+        PushScopeVar(vars, ov.Sym, 8, regTypeSym, rbe.Sym, regIsPtr, slotSym, AddU32(depth, 1));
         EmitStmtList(
             decls,
             members,
@@ -3163,17 +3227,17 @@ bool TryEmitTryGetIf(
             thenFirst,
             retTy,
             retErrTy,
-            depth + 1,
-            indent + 1,
+            AddU32(depth, 1),
+            AddU32(indent, 1),
             outBuf,
         );
 
         PopScopeDepth(
             vars,
             text,
-            depth + 1,
+            AddU32(depth, 1),
             !LastStmtTerminates(stmts, thenFirst),
-            indent + 1,
+            AddU32(indent, 1),
             outBuf,
         );
 
@@ -3192,17 +3256,17 @@ bool TryEmitTryGetIf(
                 elseFirst,
                 retTy,
                 retErrTy,
-                depth + 1,
-                indent + 1,
+                AddU32(depth, 1),
+                AddU32(indent, 1),
                 outBuf,
             );
 
             PopScopeDepth(
                 vars,
                 text,
-                depth + 1,
+                AddU32(depth, 1),
                 !LastStmtTerminates(stmts, elseFirst),
-                indent + 1,
+                AddU32(indent, 1),
                 outBuf,
             );
         }
@@ -3365,7 +3429,7 @@ bool TryEmitIsPatIf(
 
         if (bindTy != 0 && !StrEq(text.Get(bindTy), "void")) {
             var bStr = text.Get(pe.BindVar);
-            EmitIndent(outBuf, indent + 1);
+            EmitIndent(outBuf, AddU32(indent, 1));
             if (pe.PatKind == 3 && TypeIsIdOptionalSym(text, scrTy)) {
                 outBuf.AppendStr("DkId");
             } else if (pe.PatKind == 3) {
@@ -3388,7 +3452,7 @@ bool TryEmitIsPatIf(
             } else {
                 EmitLn(outBuf, ".ok;");
             }
-            EmitIndent(outBuf, indent + 1);
+            EmitIndent(outBuf, AddU32(indent, 1));
             outBuf.AppendStr("(void)");
             outBuf.AppendStr(bStr);
             EmitLn(outBuf, ";");
@@ -3396,7 +3460,7 @@ bool TryEmitIsPatIf(
             if (pe.PatKind == 3 && scrTy != 0 && !TypeIsIdOptionalSym(text, scrTy)) {
                 storedBindTy = bindTy;
             }
-            PushScopeVar(vars, pe.BindVar, 1, storedBindTy, 0, 0, 0, depth + 1);
+            PushScopeVar(vars, pe.BindVar, 1, storedBindTy, 0, 0, 0, AddU32(depth, 1));
         }
     }
     EmitStmtList(
@@ -3411,12 +3475,20 @@ bool TryEmitIsPatIf(
         thenFirst,
         retTy,
         retErrTy,
-        depth + 1,
-        indent + 1,
+        AddU32(depth, 1),
+        AddU32(indent, 1),
         outBuf,
     );
 
-    PopScopeDepth(vars, text, depth + 1, !LastStmtTerminates(stmts, thenFirst), indent + 1, outBuf);
+    PopScopeDepth(
+        vars,
+        text,
+        AddU32(depth, 1),
+        !LastStmtTerminates(stmts, thenFirst),
+        AddU32(indent, 1),
+        outBuf,
+    );
+
     if (elseFirst != u32.MaxValue) {
         EmitIndent(outBuf, indent);
         EmitLn(outBuf, "} else {");
@@ -3432,17 +3504,17 @@ bool TryEmitIsPatIf(
             elseFirst,
             retTy,
             retErrTy,
-            depth + 1,
-            indent + 1,
+            AddU32(depth, 1),
+            AddU32(indent, 1),
             outBuf,
         );
 
         PopScopeDepth(
             vars,
             text,
-            depth + 1,
+            AddU32(depth, 1),
             !LastStmtTerminates(stmts, elseFirst),
-            indent + 1,
+            AddU32(indent, 1),
             outBuf,
         );
     }
@@ -3491,8 +3563,8 @@ bool TryEmitTryVarDecl(
         outBuf.AppendStr("if (!");
         outBuf.AppendStr(tmpStr);
         EmitLn(outBuf, ".is_ok) {");
-        EmitCleanupFromDepth(vars, text, 0, indent + 1, outBuf);
-        EmitIndent(outBuf, indent + 1);
+        EmitCleanupFromDepth(vars, text, 0, AddU32(indent, 1), outBuf);
+        EmitIndent(outBuf, AddU32(indent, 1));
         outBuf.AppendStr("return (");
         EmitResTypeName(text, retTy, retErrTy, outBuf);
         outBuf.AppendStr("){ .is_ok = false, .err = ");
@@ -3561,22 +3633,22 @@ void EmitQueryStepC(
 ) {
     u32 bodyIndent = indent;
     if (whereBody != u32.MaxValue) {
-        PushScopeVar(vars, whereParam, 8, regTypeSym, regVarSym, rIsPtr, idxSym, depth + 1);
+        PushScopeVar(vars, whereParam, 8, regTypeSym, regVarSym, rIsPtr, idxSym, AddU32(depth, 1));
         EmitIndent(outBuf, indent);
         outBuf.AppendStr("if (");
         EmitCondExprC(decls, members, args, exprs, vars, text, whereBody, outBuf);
         EmitLn(outBuf, ") {");
-        PopScopeDepth(vars, text, depth + 1, false, indent, outBuf);
-        bodyIndent = indent + 1;
+        PopScopeDepth(vars, text, AddU32(depth, 1), false, indent, outBuf);
+        bodyIndent = AddU32(indent, 1);
     }
     if (aggBody != u32.MaxValue) {
-        PushScopeVar(vars, aggParam, 8, regTypeSym, regVarSym, rIsPtr, idxSym, depth + 1);
+        PushScopeVar(vars, aggParam, 8, regTypeSym, regVarSym, rIsPtr, idxSym, AddU32(depth, 1));
         EmitIndent(outBuf, bodyIndent);
         EmitCType(decls, text, retTy, outBuf);
         outBuf.AppendStr(" dk_v = ");
         EmitExprC(decls, members, args, exprs, vars, text, aggBody, outBuf);
         EmitLn(outBuf, ";");
-        PopScopeDepth(vars, text, depth + 1, false, bodyIndent, outBuf);
+        PopScopeDepth(vars, text, AddU32(depth, 1), false, bodyIndent, outBuf);
         var opStr = text.Get(aggOp);
         EmitIndent(outBuf, bodyIndent);
         if (StrEq(opStr, "max")) {
@@ -3661,9 +3733,9 @@ bool TryEmitQueryReturn(
     outBuf.AppendStr("DK_REGION_FOREACH_BLOCK(");
     EmitRegionPtrForVar(vars, text, rvSlot, outBuf);
     EmitLn(outBuf, ", dk_w, dk_base, dk_word, {");
-    EmitIndent(outBuf, indent + 1);
+    EmitIndent(outBuf, AddU32(indent, 1));
     EmitLn(outBuf, "for (uint32_t dk_i = 0u; dk_i < 64u; dk_i++) {");
-    EmitIndent(outBuf, indent + 2);
+    EmitIndent(outBuf, AddU32(indent, 2));
     EmitLn(outBuf, "const uint32_t dk_idx = dk_base + dk_i;");
     EmitQueryStepC(
         decls,
@@ -3683,15 +3755,15 @@ bool TryEmitQueryReturn(
         qe.AggBody,
         retTy,
         depth,
-        indent + 2,
+        AddU32(indent, 2),
         outBuf,
     );
 
-    EmitIndent(outBuf, indent + 1);
+    EmitIndent(outBuf, AddU32(indent, 1));
     EmitLn(outBuf, "}");
     EmitIndent(outBuf, indent);
     EmitLn(outBuf, "}, {");
-    EmitIndent(outBuf, indent + 1);
+    EmitIndent(outBuf, AddU32(indent, 1));
     EmitLn(outBuf, "const uint32_t dk_idx = dk_base + bit;");
     EmitQueryStepC(
         decls,
@@ -3711,7 +3783,7 @@ bool TryEmitQueryReturn(
         qe.AggBody,
         retTy,
         depth,
-        indent + 1,
+        AddU32(indent, 1),
         outBuf,
     );
 
@@ -3994,17 +4066,17 @@ void EmitSingleStmt(
                 s.ThenFirst,
                 retTy,
                 retErrTy,
-                depth + 1,
-                indent + 1,
+                AddU32(depth, 1),
+                AddU32(indent, 1),
                 outBuf,
             );
 
             PopScopeDepth(
                 vars,
                 text,
-                depth + 1,
+                AddU32(depth, 1),
                 !LastStmtTerminates(stmts, s.ThenFirst),
-                indent + 1,
+                AddU32(indent, 1),
                 outBuf,
             );
 
@@ -4023,17 +4095,17 @@ void EmitSingleStmt(
                     s.ElseFirst,
                     retTy,
                     retErrTy,
-                    depth + 1,
-                    indent + 1,
+                    AddU32(depth, 1),
+                    AddU32(indent, 1),
                     outBuf,
                 );
 
                 PopScopeDepth(
                     vars,
                     text,
-                    depth + 1,
+                    AddU32(depth, 1),
                     !LastStmtTerminates(stmts, s.ElseFirst),
-                    indent + 1,
+                    AddU32(indent, 1),
                     outBuf,
                 );
             }
@@ -4050,7 +4122,7 @@ void EmitSingleStmt(
             bool hasDefault = false;
             while (curArm != u32.MaxValue) {
                 if (arms.TryGetAt(curArm, out var arm)) {
-                    EmitIndent(outBuf, indent + 1);
+                    EmitIndent(outBuf, AddU32(indent, 1));
                     if (arm.PatExpr == u32.MaxValue) {
                         hasDefault = true;
                         EmitLn(outBuf, "default: {");
@@ -4071,18 +4143,26 @@ void EmitSingleStmt(
                         arm.BodyFirst,
                         retTy,
                         retErrTy,
-                        depth + 1,
-                        indent + 2,
+                        AddU32(depth, 1),
+                        AddU32(indent, 2),
                         outBuf,
                     );
 
                     bool armTerm = LastStmtTerminates(stmts, arm.BodyFirst);
-                    PopScopeDepth(vars, text, depth + 1, !armTerm, indent + 2, outBuf);
+                    PopScopeDepth(
+                        vars,
+                        text,
+                        AddU32(depth, 1),
+                        !armTerm,
+                        AddU32(indent, 2),
+                        outBuf,
+                    );
+
                     if (!armTerm) {
-                        EmitIndent(outBuf, indent + 2);
+                        EmitIndent(outBuf, AddU32(indent, 2));
                         EmitLn(outBuf, "break;");
                     }
-                    EmitIndent(outBuf, indent + 1);
+                    EmitIndent(outBuf, AddU32(indent, 1));
                     EmitLn(outBuf, "}");
                     curArm = arm.NextArm;
                 } else {
@@ -4090,7 +4170,7 @@ void EmitSingleStmt(
                 }
             }
             if (!hasDefault) {
-                EmitIndent(outBuf, indent + 1);
+                EmitIndent(outBuf, AddU32(indent, 1));
                 EmitLn(outBuf, "default: { exit(1); }");
             }
             EmitIndent(outBuf, indent);
@@ -4113,17 +4193,17 @@ void EmitSingleStmt(
                 s.BodyFirst,
                 retTy,
                 retErrTy,
-                depth + 1,
-                indent + 1,
+                AddU32(depth, 1),
+                AddU32(indent, 1),
                 outBuf,
             );
 
             PopScopeDepth(
                 vars,
                 text,
-                depth + 1,
+                AddU32(depth, 1),
                 !LastStmtTerminates(stmts, s.BodyFirst),
-                indent + 1,
+                AddU32(indent, 1),
                 outBuf,
             );
 
@@ -4146,13 +4226,13 @@ void EmitSingleStmt(
                     s.InitStmt,
                     retTy,
                     retErrTy,
-                    depth + 1,
-                    indent + 1,
+                    AddU32(depth, 1),
+                    AddU32(indent, 1),
                     outBuf,
                 );
             }
 
-            EmitIndent(outBuf, indent + 1);
+            EmitIndent(outBuf, AddU32(indent, 1));
             outBuf.AppendStr("while (");
             if (s.CondExpr != u32.MaxValue) {
                 EmitCondExprC(decls, members, args, exprs, vars, text, s.CondExpr, outBuf);
@@ -4172,12 +4252,12 @@ void EmitSingleStmt(
                 s.BodyFirst,
                 retTy,
                 retErrTy,
-                depth + 2,
-                indent + 2,
+                AddU32(depth, 2),
+                AddU32(indent, 2),
                 outBuf,
             );
 
-            PopScopeDepth(vars, text, depth + 2, true, indent + 2, outBuf);
+            PopScopeDepth(vars, text, AddU32(depth, 2), true, AddU32(indent, 2), outBuf);
             if (s.StepStmt != u32.MaxValue) {
                 EmitSingleStmt(
                     decls,
@@ -4191,15 +4271,15 @@ void EmitSingleStmt(
                     s.StepStmt,
                     retTy,
                     retErrTy,
-                    depth + 1,
-                    indent + 2,
+                    AddU32(depth, 1),
+                    AddU32(indent, 2),
                     outBuf,
                 );
             }
 
-            EmitIndent(outBuf, indent + 1);
+            EmitIndent(outBuf, AddU32(indent, 1));
             EmitLn(outBuf, "}");
-            PopScopeDepth(vars, text, depth + 1, true, indent + 1, outBuf);
+            PopScopeDepth(vars, text, AddU32(depth, 1), true, AddU32(indent, 1), outBuf);
             EmitIndent(outBuf, indent);
             EmitLn(outBuf, "}");
         }
@@ -4218,9 +4298,9 @@ void EmitSingleStmt(
                             outBuf.AppendStr("DK_REGION_FOREACH_BLOCK(");
                             EmitRegionPtrForVar(vars, text, rvSlot, outBuf);
                             EmitLn(outBuf, ", dk_w, dk_base, dk_word, {");
-                            EmitIndent(outBuf, indent + 1);
+                            EmitIndent(outBuf, AddU32(indent, 1));
                             EmitLn(outBuf, "for (uint32_t dk_i = 0u; dk_i < 64u; dk_i++) {");
-                            EmitIndent(outBuf, indent + 2);
+                            EmitIndent(outBuf, AddU32(indent, 2));
                             EmitLn(outBuf, "const uint32_t dk_idx = dk_base + dk_i;");
                             PushScopeVar(
                                 vars,
@@ -4230,7 +4310,7 @@ void EmitSingleStmt(
                                 re.Sym,
                                 rIsPtr,
                                 idxSym,
-                                depth + 1,
+                                AddU32(depth, 1),
                             );
 
                             EmitStmtList(
@@ -4245,17 +4325,25 @@ void EmitSingleStmt(
                                 s.BodyFirst,
                                 retTy,
                                 retErrTy,
-                                depth + 1,
-                                indent + 2,
+                                AddU32(depth, 1),
+                                AddU32(indent, 2),
                                 outBuf,
                             );
 
-                            PopScopeDepth(vars, text, depth + 1, false, indent + 2, outBuf);
-                            EmitIndent(outBuf, indent + 1);
+                            PopScopeDepth(
+                                vars,
+                                text,
+                                AddU32(depth, 1),
+                                false,
+                                AddU32(indent, 2),
+                                outBuf,
+                            );
+
+                            EmitIndent(outBuf, AddU32(indent, 1));
                             EmitLn(outBuf, "}");
                             EmitIndent(outBuf, indent);
                             EmitLn(outBuf, "}, {");
-                            EmitIndent(outBuf, indent + 1);
+                            EmitIndent(outBuf, AddU32(indent, 1));
                             EmitLn(outBuf, "const uint32_t dk_idx = dk_base + bit;");
                             PushScopeVar(
                                 vars,
@@ -4265,7 +4353,7 @@ void EmitSingleStmt(
                                 re.Sym,
                                 rIsPtr,
                                 idxSym,
-                                depth + 1,
+                                AddU32(depth, 1),
                             );
 
                             EmitStmtList(
@@ -4280,12 +4368,20 @@ void EmitSingleStmt(
                                 s.BodyFirst,
                                 retTy,
                                 retErrTy,
-                                depth + 1,
-                                indent + 1,
+                                AddU32(depth, 1),
+                                AddU32(indent, 1),
                                 outBuf,
                             );
 
-                            PopScopeDepth(vars, text, depth + 1, false, indent + 1, outBuf);
+                            PopScopeDepth(
+                                vars,
+                                text,
+                                AddU32(depth, 1),
+                                false,
+                                AddU32(indent, 1),
+                                outBuf,
+                            );
+
                             EmitIndent(outBuf, indent);
                             EmitLn(outBuf, "});");
                         }
@@ -4338,7 +4434,7 @@ void EmitSingleStmt(
             } else if (retErrTy != 0) {
                 EmitIndent(outBuf, indent);
                 EmitLn(outBuf, "{");
-                EmitIndent(outBuf, indent + 1);
+                EmitIndent(outBuf, AddU32(indent, 1));
                 EmitResTypeName(text, retTy, retErrTy, outBuf);
                 outBuf.AppendStr(" dk_ret = (");
                 EmitResTypeName(text, retTy, retErrTy, outBuf);
@@ -4373,8 +4469,8 @@ void EmitSingleStmt(
                 } else {
                     EmitLn(outBuf, "){ .is_ok = true };");
                 }
-                EmitCleanupFromDepth(vars, text, 0, indent + 1, outBuf);
-                EmitIndent(outBuf, indent + 1);
+                EmitCleanupFromDepth(vars, text, 0, AddU32(indent, 1), outBuf);
+                EmitIndent(outBuf, AddU32(indent, 1));
                 EmitLn(outBuf, "return dk_ret;");
                 EmitIndent(outBuf, indent);
                 EmitLn(outBuf, "}");
@@ -4386,13 +4482,13 @@ void EmitSingleStmt(
             } else {
                 EmitIndent(outBuf, indent);
                 EmitLn(outBuf, "{");
-                EmitIndent(outBuf, indent + 1);
+                EmitIndent(outBuf, AddU32(indent, 1));
                 EmitCType(decls, text, retTy, outBuf);
                 outBuf.AppendStr(" dk_ret = ");
                 EmitExprAs(decls, members, args, exprs, vars, text, s.ValueExpr, retTy, outBuf);
                 EmitLn(outBuf, ";");
-                EmitCleanupFromDepth(vars, text, 0, indent + 1, outBuf);
-                EmitIndent(outBuf, indent + 1);
+                EmitCleanupFromDepth(vars, text, 0, AddU32(indent, 1), outBuf);
+                EmitIndent(outBuf, AddU32(indent, 1));
                 EmitLn(outBuf, "return dk_ret;");
                 EmitIndent(outBuf, indent);
                 EmitLn(outBuf, "}");
@@ -4472,7 +4568,9 @@ void EmitConversionCoalesceTemps(in Exprs exprs, in Text text, Arena outBuf) {
                 }
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -4515,7 +4613,9 @@ void EmitFnCode(
         outBuf.AppendStr("DkRegion * restrict self");
         var selfSym = text.Intern("self");
         PushScopeVar(vars, selfSym, 3, d.ImplTarget, selfSym, 1, 0, 0);
-        pIdx += 1;
+        if (pIdx < u32.MaxValue) {
+            pIdx += 1;
+        }
     }
     u32 curP = d.ParamFirst;
     while (curP != u32.MaxValue) {
@@ -4538,7 +4638,9 @@ void EmitFnCode(
             } else {
                 PushScopeVar(vars, p.Name, 1, resolvedTy, 0, 0, 0, 0);
             }
-            pIdx += 1;
+            if (pIdx < u32.MaxValue) {
+                pIdx += 1;
+            }
             curP = p.NextParam;
         } else {
             break;
@@ -4610,7 +4712,9 @@ void EmitPipelineCode(
             } else {
                 PushScopeVar(vars, p.Name, 1, p.TypeName, 0, 0, 0, 0);
             }
-            pIdx += 1;
+            if (pIdx < u32.MaxValue) {
+                pIdx += 1;
+            }
             curP = p.NextParam;
         } else {
             break;
@@ -4656,23 +4760,27 @@ bool ArenaContainsLine(Arena seen, str name) {
             atNl = StrByteAt(blob, i) == 10;
         }
         if (atEnd || atNl) {
-            u32 lineLen = i - lineStart;
+            u32 lineLen = SubU32(i, lineStart);
             if (lineLen == nlen) {
                 bool eq = true;
                 u32 k = 0;
                 while (k < nlen) {
-                    if (StrByteAt(blob, lineStart + k) != StrByteAt(name, k)) {
+                    if (StrByteAt(blob, AddU32(lineStart, k)) != StrByteAt(name, k)) {
                         eq = false;
                     }
-                    k += 1;
+                    if (k < u32.MaxValue) {
+                        k += 1;
+                    }
                 }
                 if (eq) {
                     return true;
                 }
             }
-            lineStart = i + 1;
+            lineStart = AddU32(i, 1);
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -4726,7 +4834,9 @@ void EmitOptionalTypedefs(
                 MaybeEmitOptionalTypedef(decls, text, d.RetErrType, seen, outBuf);
             }
         }
-        di += 1;
+        if (di < u32.MaxValue) {
+            di += 1;
+        }
     }
     u32 pi = 0;
     u32 pCount = params.LiveCount;
@@ -4734,7 +4844,9 @@ void EmitOptionalTypedefs(
         if (params.TryGetAt(pi, out var p)) {
             MaybeEmitOptionalTypedef(decls, text, p.TypeName, seen, outBuf);
         }
-        pi += 1;
+        if (pi < u32.MaxValue) {
+            pi += 1;
+        }
     }
     u32 mi = 0;
     u32 mCount = members.LiveCount;
@@ -4742,7 +4854,9 @@ void EmitOptionalTypedefs(
         if (members.TryGetAt(mi, out var m)) {
             MaybeEmitOptionalTypedef(decls, text, m.TypeName, seen, outBuf);
         }
-        mi += 1;
+        if (mi < u32.MaxValue) {
+            mi += 1;
+        }
     }
     u32 si = 0;
     u32 sCount = stmts.LiveCount;
@@ -4752,7 +4866,9 @@ void EmitOptionalTypedefs(
                 MaybeEmitOptionalTypedef(decls, text, s.VarType, seen, outBuf);
             }
         }
-        si += 1;
+        if (si < u32.MaxValue) {
+            si += 1;
+        }
     }
     u32 ei = 0;
     while (ei < exprs.LiveCount) {
@@ -4761,7 +4877,9 @@ void EmitOptionalTypedefs(
                 MaybeEmitOptionalTypedef(decls, text, e.ConversionOptional, seen, outBuf);
             }
         }
-        ei += 1;
+        if (ei < u32.MaxValue) {
+            ei += 1;
+        }
     }
 }
 
@@ -4968,7 +5086,9 @@ void EmitConversionHelpers(in Decls decls, in Exprs exprs, Text text, Arena outB
                         }
                         EmitLn(outBuf, ";");
                         EmitLn(outBuf, "}");
-                        src += 1;
+                        if (src < u32.MaxValue) {
+                            src += 1;
+                        }
                     }
                     outBuf.AppendStr("#define dk_convert_");
                     outBuf.AppendStr(nameBuf.AsStr());
@@ -4992,7 +5112,9 @@ void EmitConversionHelpers(in Decls decls, in Exprs exprs, Text text, Arena outB
                 }
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -5004,7 +5126,9 @@ bool ResultPairSeenBefore(in Decls decls, u32 limitIdx, TextId okTy, TextId errT
                 return true;
             }
         }
-        j += 1;
+        if (j < u32.MaxValue) {
+            j += 1;
+        }
     }
     return false;
 }
@@ -5049,7 +5173,9 @@ pub void EmitC23Module(
                             EmitCleanNum(outBuf, text.Get(v.ValLit));
                         }
 
-                        vIdx += 1;
+                        if (vIdx < u32.MaxValue) {
+                            vIdx += 1;
+                        }
                         curV = v.NextMember;
                     } else {
                         break;
@@ -5078,8 +5204,10 @@ pub void EmitC23Module(
                             outBuf.AppendStr("Tag_");
                             outBuf.AppendStr(text.Get(m.Name));
                             outBuf.AppendStr(" = ");
-                            outBuf.AppendU64(cIdx + 1);
-                            cIdx += 1;
+                            outBuf.AppendU64(AddU32(cIdx, 1));
+                            if (cIdx < u32.MaxValue) {
+                                cIdx += 1;
+                            }
                         }
                         curC = m.NextMember;
                     } else {
@@ -5093,7 +5221,9 @@ pub void EmitC23Module(
                 EmitLn(outBuf, "");
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 
     // 2. Emit Structs
@@ -5124,7 +5254,9 @@ pub void EmitC23Module(
                 EmitLn(outBuf, "");
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 
     // 2b. Emit distinct Result union structs (`T ! E`)
@@ -5152,7 +5284,9 @@ pub void EmitC23Module(
                 }
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 
     // 2c. Emit DkOpt_* structs for used non-Id `T?` types
@@ -5167,7 +5301,9 @@ pub void EmitC23Module(
                 EmitRegionCode(decls, members, text, idx, outBuf);
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 
     // 4. Emit forward prototypes for all non-Main concrete functions & pipelines
@@ -5192,7 +5328,9 @@ pub void EmitC23Module(
                 u32 pIdx = 0;
                 if (d.ImplTarget != 0 && IsDeclaredRegion(decls, d.ImplTarget)) {
                     outBuf.AppendStr("DkRegion * restrict self");
-                    pIdx += 1;
+                    if (pIdx < u32.MaxValue) {
+                        pIdx += 1;
+                    }
                 }
                 u32 curP = d.ParamFirst;
                 while (curP != u32.MaxValue) {
@@ -5201,7 +5339,9 @@ pub void EmitC23Module(
                             outBuf.AppendStr(", ");
                         }
                         EmitParamSig(decls, text, p.TypeName, p.Name, p.IsIn, outBuf);
-                        pIdx += 1;
+                        if (pIdx < u32.MaxValue) {
+                            pIdx += 1;
+                        }
                         curP = p.NextParam;
                     } else {
                         break;
@@ -5223,7 +5363,9 @@ pub void EmitC23Module(
                             outBuf.AppendStr(", ");
                         }
                         EmitParamSig(decls, text, p.TypeName, p.Name, p.IsIn, outBuf);
-                        pIdx += 1;
+                        if (pIdx < u32.MaxValue) {
+                            pIdx += 1;
+                        }
                         curP = p.NextParam;
                     } else {
                         break;
@@ -5235,7 +5377,9 @@ pub void EmitC23Module(
                 EmitLn(outBuf, ");");
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     EmitLn(outBuf, "");
 
@@ -5268,7 +5412,9 @@ pub void EmitC23Module(
                             }
                         }
 
-                        rIdx += 1;
+                        if (rIdx < u32.MaxValue) {
+                            rIdx += 1;
+                        }
                     }
                 } else if (d.ImplTarget == 0 && StrEq(text.Get(d.Name), "Main")) {
                     mainSlot = idx;
@@ -5305,7 +5451,9 @@ pub void EmitC23Module(
             }
         }
 
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 
     // 6. Emit Main() and C entry wrapper

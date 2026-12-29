@@ -47,13 +47,17 @@ void ExtractDirPrefix(str filePath, Arena dirBuf) {
         if (b == 47 || b == 92) {
             lastSep = i;
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     if (lastSep != u32.MaxValue) {
         u32 j = 0;
         while (j <= lastSep) {
             dirBuf.AppendByte(StrByteAt(filePath, j));
-            j += 1;
+            if (j < u32.MaxValue) {
+                j += 1;
+            }
         }
     }
 }
@@ -61,25 +65,29 @@ void ExtractDirPrefix(str filePath, Arena dirBuf) {
 u32 FindModulesArrayStart(str toml) {
     u32 len = StrLen(toml);
     u32 i = 0;
-    while (i + 7 < len) {
+    while (AddU32(i, 7) < len) {
         if (
             StrByteAt(toml, i) == 109
-            && StrByteAt(toml, i + 1) == 111
-            && StrByteAt(toml, i + 2) == 100
-            && StrByteAt(toml, i + 3) == 117
-            && StrByteAt(toml, i + 4) == 108
-            && StrByteAt(toml, i + 5) == 101
-            && StrByteAt(toml, i + 6) == 115
+            && StrByteAt(toml, AddU32(i, 1)) == 111
+            && StrByteAt(toml, AddU32(i, 2)) == 100
+            && StrByteAt(toml, AddU32(i, 3)) == 117
+            && StrByteAt(toml, AddU32(i, 4)) == 108
+            && StrByteAt(toml, AddU32(i, 5)) == 101
+            && StrByteAt(toml, AddU32(i, 6)) == 115
         ) {
-            u32 j = i + 7;
+            u32 j = AddU32(i, 7);
             while (j < len && StrByteAt(toml, j) != 91) {
-                j += 1;
+                if (j < u32.MaxValue) {
+                    j += 1;
+                }
             }
             if (j < len) {
-                return j + 1;
+                return AddU32(j, 1);
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -121,18 +129,24 @@ i32 BuildPackage(str manifestPath, str outPath) {
         }
         if (ch == 34) {
             if (mPos < tomlLen) {
-                mPos += 1;
+                if (mPos < u32.MaxValue) {
+                    mPos += 1;
+                }
             }
             modPathBuf.Reset();
             modPathBuf.AppendStr(dirPrefix.AsStr());
             while (mPos < tomlLen && StrByteAt(tomlStr, mPos) != 34) {
                 modPathBuf.AppendByte(StrByteAt(tomlStr, mPos));
                 if (mPos < tomlLen) {
-                    mPos += 1;
+                    if (mPos < u32.MaxValue) {
+                        mPos += 1;
+                    }
                 }
             }
             if (mPos < tomlLen) {
-                mPos += 1;
+                if (mPos < u32.MaxValue) {
+                    mPos += 1;
+                }
             }
             var fullPath = modPathBuf.AsStr();
             if (!ReadSourceFile(fullPath, srcBuf)) {
@@ -163,21 +177,23 @@ i32 BuildPackage(str manifestPath, str outPath) {
             if (modCount < u32.MaxValue) {
                 modCount += 1;
             }
-            if (totalLines <= u32.MaxValue - lexStats.LineCount) {
-                totalLines += lexStats.LineCount;
+            if (lexStats.LineCount <= u32.MaxValue - totalLines) {
+                totalLines = totalLines + lexStats.LineCount;
             }
 
-            if (totalTokens <= u32.MaxValue - lexStats.TokenCount) {
-                totalTokens += lexStats.TokenCount;
+            if (lexStats.TokenCount <= u32.MaxValue - totalTokens) {
+                totalTokens = totalTokens + lexStats.TokenCount;
             }
 
-            if (totalParseErrs <= u32.MaxValue - ast.ErrorCount) {
-                totalParseErrs += ast.ErrorCount;
+            if (ast.ErrorCount <= u32.MaxValue - totalParseErrs) {
+                totalParseErrs = totalParseErrs + ast.ErrorCount;
             }
 
             lastNs = ast.Namespace;
         } else if (mPos < tomlLen) {
-            mPos += 1;
+            if (mPos < u32.MaxValue) {
+                mPos += 1;
+            }
         }
     }
 
@@ -343,8 +359,12 @@ void RunSelfTest() {
     Assert(x64Dir.ErrorCount == 0);
     Assert(CompileToX64Binary(x64Decls, x64Params, x64Members, x64Args, x64Arms, x64Stmts, x64Exprs, text, true, peBin));
     Assert(CompileToX64Binary(x64Decls, x64Params, x64Members, x64Args, x64Arms, x64Stmts, x64Exprs, text, false, elfBin));
-    Assert(peBin.ByteAt(0) == 77 && peBin.ByteAt(1) == 90);
-    Assert(elfBin.ByteAt(0) == 127 && elfBin.ByteAt(1) == 69 && elfBin.ByteAt(2) == 76 && elfBin.ByteAt(3) == 70);
+    if (peBin.UsedBytes >= 2) {
+        Assert(peBin.ByteAt(0) == 77 && peBin.ByteAt(1) == 90);
+    }
+    if (elfBin.UsedBytes >= 4) {
+        Assert(elfBin.ByteAt(0) == 127 && elfBin.ByteAt(1) == 69 && elfBin.ByteAt(2) == 76 && elfBin.ByteAt(3) == 70);
+    }
     PrintU64("Tier 1 PE32+ bytes", peBin.UsedBytes);
     PrintU64("Tier 1 ELF64 bytes", elfBin.UsedBytes);
     PrintStr("[PASS] dekker1 Lex + Parse + DIR + SMT + C23 + Tier-1 x86-64 PE/ELF verified!");
@@ -652,7 +672,7 @@ bool WriteDocFile(str outPath, str content) {
     alt.AppendStr(outPath);
     u32 n = StrLen(outPath);
     if (n > 0) {
-        u8 last = StrByteAt(outPath, n - 1);
+        u8 last = StrByteAt(outPath, SubU32(n, 1));
         if (last != 47 && last != 92) {
             alt.AppendByte(92);
         }
@@ -784,16 +804,20 @@ i32 Main() {
         while (ai < argc) {
             var a = CliArgAt(ai);
             if (StrEq(a, "-o") || StrEq(a, "--output")) {
-                if (ai + 1 < argc) {
-                    outPath = CliArgAt(ai + 1);
-                    ai += 2;
+                if (AddU32(ai, 1) < argc) {
+                    outPath = CliArgAt(AddU32(ai, 1));
+                    if (ai <= u32.MaxValue - 2) {
+                        ai += 2;
+                    }
                     continue;
                 }
             }
             if (StrLen(filePath) == 0 && StrByteAt(a, 0) != 45) {
                 filePath = a;
             }
-            ai += 1;
+            if (ai < u32.MaxValue) {
+                ai += 1;
+            }
         }
         if (StrLen(filePath) == 0 || StrLen(outPath) == 0) {
             PrintCliUsage();

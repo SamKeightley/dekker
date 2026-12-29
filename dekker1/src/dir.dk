@@ -89,7 +89,9 @@ bool IsCamelCaseName(str word) {
         if (StrByteAt(word, idx) == 95) {
             return false;
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     return true;
 }
@@ -120,7 +122,9 @@ void CheckExprCapabilities(
                             || StrEq(cname, "FsWriteArena")
                         ) {
                             if (dc.TryGetAt(0, out var st)) {
-                                st.CapErrors += 1;
+                                if (st.CapErrors < u32.MaxValue) {
+                                    st.CapErrors += 1;
+                                }
                             }
                         }
                     }
@@ -201,7 +205,9 @@ void CheckStmtChain(
             case StmtsTag.VarDecl: {
                 if (!IsCamelCaseName(text.Get(s.VarName))) {
                     if (dc.TryGetAt(0, out var st)) {
-                        st.NamingErrors += 1;
+                        if (st.NamingErrors < u32.MaxValue) {
+                            st.NamingErrors += 1;
+                        }
                     }
                 }
                 CheckExprCapabilities(exprs, args, text, s.InitExpr, hasCapFs, dc);
@@ -243,7 +249,9 @@ void CheckStmtChain(
             case StmtsTag.ForeachStmt: {
                 if (!IsCamelCaseName(text.Get(s.LoopVar))) {
                     if (dc.TryGetAt(0, out var st)) {
-                        st.NamingErrors += 1;
+                        if (st.NamingErrors < u32.MaxValue) {
+                            st.NamingErrors += 1;
+                        }
                     }
                 }
                 CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
@@ -277,7 +285,9 @@ void CheckRegionDuplicateCols(in Members members, u32 memberFirst, DirCounters d
                 }
                 if (om.IsCase == 0 && om.IsInclude == 0 && om.Name == m.Name) {
                     if (dc.TryGetAt(0, out var st)) {
-                        st.DupErrors += 1;
+                        if (st.DupErrors < u32.MaxValue) {
+                            st.DupErrors += 1;
+                        }
                     }
                     break;
                 }
@@ -291,7 +301,9 @@ void CheckRegionDuplicateCols(in Members members, u32 memberFirst, DirCounters d
 
 void BumpTypeError(DirCounters dc) {
     if (dc.TryGetAt(0, out var st)) {
-        st.TypeErrors += 1;
+        if (st.TypeErrors < u32.MaxValue) {
+            st.TypeErrors += 1;
+        }
     }
 }
 
@@ -308,7 +320,7 @@ bool DirTypeEndsOptional(str s) {
     if (len == 0) {
         return false;
     }
-    return StrByteAt(s, len - 1) == 63;
+    return StrByteAt(s, SubU32(len, 1)) == 63;
 }
 
 bool StrStartsUpper(str s) {
@@ -328,13 +340,13 @@ bool StrEndsWithTag(str s) {
     if (len < 3) {
         return false;
     }
-    if (StrByteAt(s, len - 3) != 84) {
+    if (StrByteAt(s, SubU32(len, 3)) != 84) {
         return false;
     }
-    if (StrByteAt(s, len - 2) != 97) {
+    if (StrByteAt(s, SubU32(len, 2)) != 97) {
         return false;
     }
-    if (StrByteAt(s, len - 1) != 103) {
+    if (StrByteAt(s, SubU32(len, 1)) != 103) {
         return false;
     }
     return true;
@@ -370,7 +382,9 @@ bool TypeBaseEq(str a, str b) {
         if (ca != cb) {
             return false;
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -432,7 +446,9 @@ bool IsDeclaredEnumName(in Decls decls, in Text text, TextId nameSym) {
                 }
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     if (StrEndsWithTag(nameStr)) {
         return true;
@@ -443,13 +459,13 @@ bool IsDeclaredEnumName(in Decls decls, in Text text, TextId nameSym) {
 bool StrEqualsDirTag(str candidate, str baseName) {
     u32 cLen = StrLen(candidate);
     u32 bLen = StrLen(baseName);
-    if (cLen != bLen + 3) {
+    if (cLen != AddU32(bLen, 3)) {
         return false;
     }
     if (
         StrByteAt(candidate, bLen) != 84
-        || StrByteAt(candidate, bLen + 1) != 97
-        || StrByteAt(candidate, bLen + 2) != 103
+        || StrByteAt(candidate, AddU32(bLen, 1)) != 97
+        || StrByteAt(candidate, AddU32(bLen, 2)) != 103
     ) {
         return false;
     }
@@ -458,7 +474,9 @@ bool StrEqualsDirTag(str candidate, str baseName) {
         if (StrByteAt(candidate, idx) != StrByteAt(baseName, idx)) {
             return false;
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     return true;
 }
@@ -472,7 +490,9 @@ bool IsDeclaredStructName(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -486,7 +506,9 @@ bool IsDeclaredRegionName(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -500,7 +522,9 @@ bool IsDeclaredColumnsName(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -514,7 +538,9 @@ u32 FindRegionDeclSlot(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -528,7 +554,9 @@ u32 FindStructDeclSlot(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -542,7 +570,9 @@ u32 FindColumnsDeclSlotDir(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -556,7 +586,9 @@ u32 FindFnDeclSlot(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -570,7 +602,9 @@ u32 FindPipelineDeclSlot(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -584,7 +618,9 @@ u32 FindImplMethodSlot(in Decls decls, TextId targetSym, TextId methodSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -601,7 +637,9 @@ TextId FindRegionNameByBase(in Decls decls, in Text text, str baseName) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -618,7 +656,9 @@ TextId FindStructNameByBase(in Decls decls, in Text text, str baseName) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -641,7 +681,9 @@ TextId FindEnumNameByBase(in Decls decls, in Text text, str baseName) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -680,7 +722,9 @@ bool TypeNameKnown(in Decls decls, in Text text, TextId tySym, TextId typeParam,
                 return true;
             }
         }
-        ci += 1;
+        if (ci < u32.MaxValue) {
+            ci += 1;
+        }
     }
     if (HasUsingsFlag(dc) && StrStartsUpper(s)) {
         return true;
@@ -862,7 +906,9 @@ u32 CtxScopeDepth(DirFnCtx ctx) {
 
 void PushScope(DirFnCtx ctx) {
     if (ctx.TryGetAt(0, out var st)) {
-        st.ScopeDepth += 1;
+        if (st.ScopeDepth < u32.MaxValue) {
+            st.ScopeDepth += 1;
+        }
     }
 }
 
@@ -876,11 +922,13 @@ void PopScope(DirFnCtx ctx, DirLocals locals) {
                 loc.Active = 0;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     if (ctx.TryGetAt(0, out var st)) {
         if (st.ScopeDepth > 0) {
-            st.ScopeDepth = st.ScopeDepth - 1;
+            st.ScopeDepth = SubU32(st.ScopeDepth, 1);
         }
     }
 }
@@ -910,7 +958,9 @@ u32 FindLocalSlot(in DirLocals locals, TextId name) {
                 found = i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return found;
 }
@@ -932,7 +982,9 @@ void ClearLocals(DirLocals locals) {
         if (locals.TryGetAt(i, out var loc)) {
             loc.Active = 0;
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -1019,7 +1071,9 @@ u32 GetArgExprAtDir(in ArgLinks args, u32 head, u32 targetIdx) {
                 return al.ExprSlot;
             }
 
-            idx += 1;
+            if (idx < u32.MaxValue) {
+                idx += 1;
+            }
             cur = al.NextArg;
         } else {
             break;
@@ -1032,7 +1086,9 @@ u32 CountArgLinks(in ArgLinks args, u32 head) {
     u32 n = 0;
     u32 cur = head;
     while (cur != u32.MaxValue) {
-        n += 1;
+        if (n < u32.MaxValue) {
+            n += 1;
+        }
         if (args.TryGetAt(cur, out var al)) {
             cur = al.NextArg;
         } else {
@@ -1140,8 +1196,12 @@ TextId FindTextIdByStr(in Text text, str word) {
         if (StrEq(text.Get(i), word)) {
             return i;
         }
-        i += 1;
-        idx += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     return 0;
 }
@@ -1173,7 +1233,9 @@ bool StmtChainReturns(in Stmts stmts, in SwitchArms arms, u32 firstStmt) {
             u32 curArm = s.ArmFirst;
             while (curArm != u32.MaxValue) {
                 if (arms.TryGetAt(curArm, out var arm)) {
-                    armCount += 1;
+                    if (armCount < u32.MaxValue) {
+                        armCount += 1;
+                    }
                     if (!StmtChainReturns(stmts, arms, arm.BodyFirst)) {
                         allRet = false;
                     }
@@ -1523,7 +1585,9 @@ DirTy CheckCall(
                                 BumpTypeError(dc);
                             }
                             pCur = p.NextParam;
-                            ai += 1;
+                            if (ai < u32.MaxValue) {
+                                ai += 1;
+                            }
                         } else {
                             break;
                         }
@@ -2366,7 +2430,9 @@ void CheckStmt(
                 BumpTypeError(dc);
             }
             if (ctx.TryGetAt(0, out var wst)) {
-                wst.LoopDepth += 1;
+                if (wst.LoopDepth < u32.MaxValue) {
+                    wst.LoopDepth += 1;
+                }
             }
             PushScope(ctx);
             CheckStmtChainTy(
@@ -2387,13 +2453,15 @@ void CheckStmt(
             PopScope(ctx, locals);
             if (ctx.TryGetAt(0, out var wst2)) {
                 if (wst2.LoopDepth > 0) {
-                    wst2.LoopDepth = wst2.LoopDepth - 1;
+                    wst2.LoopDepth = SubU32(wst2.LoopDepth, 1);
                 }
             }
         }
         case StmtsTag.ForStmt: {
             if (ctx.TryGetAt(0, out var fst)) {
-                fst.LoopDepth += 1;
+                if (fst.LoopDepth < u32.MaxValue) {
+                    fst.LoopDepth += 1;
+                }
             }
             PushScope(ctx);
             CheckStmt(
@@ -2447,7 +2515,7 @@ void CheckStmt(
             PopScope(ctx, locals);
             if (ctx.TryGetAt(0, out var fst2)) {
                 if (fst2.LoopDepth > 0) {
-                    fst2.LoopDepth = fst2.LoopDepth - 1;
+                    fst2.LoopDepth = SubU32(fst2.LoopDepth, 1);
                 }
             }
         }
@@ -2469,7 +2537,9 @@ void CheckStmt(
                 BumpTypeError(dc);
             }
             if (ctx.TryGetAt(0, out var fest)) {
-                fest.LoopDepth += 1;
+                if (fest.LoopDepth < u32.MaxValue) {
+                    fest.LoopDepth += 1;
+                }
             }
             PushScope(ctx);
             DirTy cur = MakeTy(14, rty.Name);
@@ -2505,7 +2575,7 @@ void CheckStmt(
             PopScope(ctx, locals);
             if (ctx.TryGetAt(0, out var fest2)) {
                 if (fest2.LoopDepth > 0) {
-                    fest2.LoopDepth = fest2.LoopDepth - 1;
+                    fest2.LoopDepth = SubU32(fest2.LoopDepth, 1);
                 }
             }
         }
@@ -2751,7 +2821,9 @@ void TypeCheckModule(
                 }
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     idx = 0;
     while (idx < declCount) {
@@ -2780,7 +2852,9 @@ void TypeCheckModule(
                 }
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     idx = 0;
     while (idx < declCount) {
@@ -2803,7 +2877,9 @@ void TypeCheckModule(
             }
         }
 
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 }
 
@@ -2859,21 +2935,27 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
         if (decls.TryGetAt(idx, out var d)) {
             if (d.Tag == DeclsTag.RegionDecl) {
                 if (dc.TryGetAt(0, out var st)) {
-                    st.RegionCount += 1;
+                    if (st.RegionCount < u32.MaxValue) {
+                        st.RegionCount += 1;
+                    }
                 }
                 if (d.IsVariant == 0) {
                     CheckRegionDuplicateCols(members, d.MemberFirst, dc);
                 }
             } else if (d.Tag == DeclsTag.FnDecl) {
                 if (dc.TryGetAt(0, out var st)) {
-                    st.FnCount += 1;
+                    if (st.FnCount < u32.MaxValue) {
+                        st.FnCount += 1;
+                    }
                 }
                 u32 curP = d.ParamFirst;
                 while (curP != u32.MaxValue) {
                     if (params.TryGetAt(curP, out var p)) {
                         if (!IsCamelCaseName(text.Get(p.Name))) {
                             if (dc.TryGetAt(0, out var stN)) {
-                                stN.NamingErrors += 1;
+                                if (stN.NamingErrors < u32.MaxValue) {
+                                    stN.NamingErrors += 1;
+                                }
                             }
                             EmitDiag(
                                 diags,
@@ -2883,7 +2965,7 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
                                 p.NameLine,
                                 p.NameCol,
                                 p.NameOffset,
-                                p.NameOffset + p.NameLen,
+                                AddU32(p.NameOffset, p.NameLen),
                                 "parameter name must use camelCase",
                                 "rename the parameter to use camelCase",
                                 "rename the parameter and its references to camelCase",
@@ -2900,7 +2982,9 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
                 }
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     using var locals = DirLocals.Init();
     using var ctx = DirFnCtx.Init();
@@ -2918,7 +3002,11 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
     }
     TypeCheckModule(decls, params, members, args, arms, stmts, exprs, text, dc, locals, ctx);
     if (dc.TryGetAt(0, out var fin)) {
-        u32 totalErr = fin.NamingErrors + fin.CapErrors + fin.DupErrors + fin.TypeErrors;
+        u32 totalErr = AddU32(
+            AddU32(fin.NamingErrors, fin.CapErrors),
+            AddU32(fin.DupErrors, fin.TypeErrors),
+        );
+
         return DirSummary {
             ErrorCount = totalErr,
             NamingErrors = fin.NamingErrors,
@@ -2972,7 +3060,9 @@ pub void EmitContextSkeleton(
                             outBuf.AppendStr(", ");
                         }
                         outBuf.AppendStr(text.Get(v.Name));
-                        vIdx += 1;
+                        if (vIdx < u32.MaxValue) {
+                            vIdx += 1;
+                        }
                         curV = v.NextMember;
                     } else {
                         break;
@@ -3061,7 +3151,9 @@ pub void EmitContextSkeleton(
                         outBuf.AppendStr(text.Get(p.TypeName));
                         outBuf.AppendStr(" ");
                         outBuf.AppendStr(text.Get(p.Name));
-                        pIdx += 1;
+                        if (pIdx < u32.MaxValue) {
+                            pIdx += 1;
+                        }
                         curP = p.NextParam;
                     } else {
                         break;
@@ -3083,6 +3175,8 @@ pub void EmitContextSkeleton(
                 outBuf.AppendByte(10);
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 }
