@@ -12,6 +12,7 @@ using Dekker1.BckCheck;
 using Dekker1.BckLexer;
 using Dekker1.BckParser;
 using Dekker1.C23;
+using Dekker1.C23Helpers;
 using Dekker1.Diag;
 using Dekker1.Dir;
 using Dekker1.DirEffects;
@@ -24,6 +25,11 @@ using Dekker1.Parser;
 using Dekker1.Smt;
 using Dekker1.Token;
 using Dekker1.X64;
+
+struct AppU64Parse {
+    bool Valid;
+    u64 Value;
+}
 
 // Capability-gated filesystem loader (Law 7: Zero Ambient Authority)
 [Capability(Fs)]
@@ -239,6 +245,213 @@ u32 AppCountLiveReachable(in DeffReachable reachable) {
         i = AddU32(i, 1);
     }
     return count;
+}
+
+u32 AppHasMainFn(in Decls decls, in Text text, u32 syntaxKind) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == 0 && d.IsTodo == 0) {
+                str nm = text.Get(d.Name);
+                if (StrEq(nm, "Main")) {
+                    return 1;
+                }
+                if (syntaxKind == 1 && StrEq(nm, "main")) {
+                    return 1;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+u32 AppCountTrailingZerosU64(u64 v) {
+    u32 c = 0;
+    u64 cur = v;
+    while (cur > 0 && (cur & 1) == 0 && c < 64) {
+        cur = cur >> 1;
+        c = AddU32(c, 1);
+    }
+    return c;
+}
+
+AppU64Parse AppParsePositiveDecU64(str raw) {
+    u32 n = StrLen(raw);
+    if (n == 0) {
+        return AppU64Parse { Valid = false, Value = 0 };
+    }
+    u64 acc = 0;
+    u32 i = 0;
+    bool saw = false;
+    while (i < n) {
+        u8 ch = StrByteAt(raw, i);
+        if (ch == 60) {
+            break;
+        }
+        if (ch != 95) {
+            if (ch < 48 || ch > 57) {
+                return AppU64Parse { Valid = false, Value = 0 };
+            }
+            u64 d = (ch - 48).ProvenTo<u64>();
+            if (acc > (u64.MaxValue - d) / 10) {
+                return AppU64Parse { Valid = false, Value = 0 };
+            }
+            acc = acc * 10 + d;
+            saw = true;
+        }
+        i = AddU32(i, 1);
+    }
+    return AppU64Parse { Valid = saw, Value = acc };
+}
+
+void AppAddProvenElide(
+    C23hProvenElide elide,
+    u32 exprSlot,
+    u32 stmtSlot,
+    u32 trapMask,
+    u32 divKind,
+    u32 divShift,
+    u64 divMagic,
+    u64 divDivisor,
+    u32 superoptKind,
+) {
+    if (elide.LiveCount >= 4096) {
+        return;
+    }
+    var eid = elide.Spawn();
+    if (elide.TryGet(eid, out var e)) {
+        e.ExprSlot = exprSlot;
+        e.StmtSlot = stmtSlot;
+        e.TrapMask = trapMask;
+        e.DivPlanKind = divKind;
+        e.DivShiftOrPost = divShift;
+        e.DivMagic = divMagic;
+        e.DivDivisor = divDivisor;
+        e.SuperoptKind = superoptKind;
+    }
+}
+
+// Deterministic, fail-closed R036 proof-driven trap elision, division strength reduction & superopt
+void AppPopulateProvenElide(in Exprs exprs, in Text text, C23hProvenElide elide) {
+    u32 n = exprs.LiveCount;
+    u32 i = 0;
+    while (i < n && elide.LiveCount < 4096) {
+        if (exprs.TryGetAt(i, out var e)) {
+            if (e.Tag == ExprsTag.Binary) {
+                if (e.OpKind == TokenKind.Minus) {
+                    if (exprs.TryGetAt(e.LhsExpr, out var le)) {
+                        if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+                            if (
+                                le.Tag == ExprsTag.Ident
+                                && re.Tag == ExprsTag.Ident
+                                && le.Sym == re.Sym
+                            ) {
+                                AppAddProvenElide(elide, i, u32.MaxValue, 2, 0, 0, 0, 0, 2);
+                            }
+                        }
+                    }
+                } else if (e.OpKind == TokenKind.Star) {
+                    if (exprs.TryGetAt(e.LhsExpr, out var le)) {
+                        if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+                            var rp = AppParsePositiveDecU64(text.Get(re.Raw));
+                            var lp = AppParsePositiveDecU64(text.Get(le.Raw));
+                            if (
+                                le.Tag == ExprsTag.Ident
+                                && re.Tag == ExprsTag.IntLit
+                                && rp.Valid
+                                && rp.Value == 0
+                            ) {
+                                AppAddProvenElide(elide, i, u32.MaxValue, 4, 0, 0, 0, 0, 3);
+                            } else if (
+                                re.Tag == ExprsTag.Ident
+                                && le.Tag == ExprsTag.IntLit
+                                && lp.Valid
+                                && lp.Value == 0
+                            ) {
+                                AppAddProvenElide(elide, i, u32.MaxValue, 4, 0, 0, 0, 0, 3);
+                            }
+                        }
+                    }
+                } else if (e.OpKind == TokenKind.Slash || e.OpKind == TokenKind.Percent) {
+                    if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+                        var dp = AppParsePositiveDecU64(text.Get(re.Raw));
+                        u64 d = dp.Value;
+                        if (re.Tag == ExprsTag.IntLit && dp.Valid && d > 0) {
+                            if (d == 1) {
+                                AppAddProvenElide(elide, i, u32.MaxValue, 8, 0, 0, 0, 1, 0);
+                            } else if ((d & (d - 1)) == 0 && d <= 1_073_741_824) {
+                                u32 k = AppCountTrailingZerosU64(d);
+                                AppAddProvenElide(elide, i, u32.MaxValue, 8, 1, k, 0, d, 0);
+                            } else if (d >= 3 && d <= 2_147_483_647) {
+                                u64 one = 1;
+                                u32 l = 1;
+                                while (l < 31 && (one << l.ProvenTo<u64>()) <= d) {
+                                    l = AddU32(l, 1);
+                                }
+                                u64 sh32 = AddU32(32, l).ProvenTo<u64>();
+                                u64 shL = l.ProvenTo<u64>();
+                                u64 numLo = one << sh32;
+                                u64 numHi = numLo + (one << shL);
+                                u64 low = numLo / d;
+                                u64 high = numHi / d;
+                                while (l > 0 && (low >> 1) < (high >> 1)) {
+                                    low = low >> 1;
+                                    high = high >> 1;
+                                    l = SubU32(l, 1);
+                                }
+                                AppAddProvenElide(elide, i, u32.MaxValue, 8, 2, l, high, d, 0);
+                            } else {
+                                AppAddProvenElide(elide, i, u32.MaxValue, 8, 0, 0, 0, d, 0);
+                            }
+                        }
+                    }
+                } else if (e.OpKind == TokenKind.Shl || e.OpKind == TokenKind.Shr) {
+                    if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+                        var sp = AppParsePositiveDecU64(text.Get(re.Raw));
+                        if (re.Tag == ExprsTag.IntLit && sp.Valid && sp.Value < 8) {
+                            AppAddProvenElide(elide, i, u32.MaxValue, 16, 0, 0, 0, 0, 0);
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool AppExtractHeaderArg(str arg, Arena outBuf) {
+    outBuf.Reset();
+    u32 n = StrLen(arg);
+    if (n <= 9) {
+        return false;
+    }
+
+    // Check "--header=" prefix (9 bytes), split to stay <= 5 clauses per condition
+    if (
+        StrByteAt(arg, 0) != 45
+        || StrByteAt(arg, 1) != 45
+        || StrByteAt(arg, 2) != 104
+        || StrByteAt(arg, 3) != 101
+        || StrByteAt(arg, 4) != 97
+    ) {
+        return false;
+    }
+    if (
+        StrByteAt(arg, 5) != 100
+        || StrByteAt(arg, 6) != 101
+        || StrByteAt(arg, 7) != 114
+        || StrByteAt(arg, 8) != 61
+    ) {
+        return false;
+    }
+    u32 i = 9;
+    u32 cap = outBuf.CapacityBytes;
+    while (i < n && AddU32(outBuf.UsedBytes, 1) < cap) {
+        outBuf.AppendByte(StrByteAt(arg, i));
+        i = AddU32(i, 1);
+    }
+    return true;
 }
 
 void EmitRenderedDiags(in Diagnostics diags, in Text text, str filePath, str src, u32 diagFormat) {
@@ -990,13 +1203,23 @@ u32 AppLoadAndVerifyDep(
 // Unified multi-module package pipeline:
 // mode: 0 = check, 1 = build-pkg (C23), 2 = build --emit=dmeta (DKMETA01)
 [Capability(Fs)]
-i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
+i32 AppProcessPackageEx(
+    str manifestPath,
+    str outPath,
+    str headerPath,
+    u32 mode,
+    u32 diagFormat,
+    u32 libraryMode,
+    u32 singleThreadDet,
+    u32 optSize,
+    u32 proveElide,
+) {
     using var manifestBuf = Arena.Scratch(64.KB);
     if (!ReadSourceFile(manifestPath, manifestBuf)) {
         PrintStr("[ERROR] Failed to read dekker.toml manifest");
         return 1;
     }
-    using var text = Text.Init(4_194_304);
+    using var text = Text.Init(8_388_608);
     using var pkg = MfstPackage.Init();
     using var mods = MfstModules.Init();
     using var deps = MfstDeps.Init();
@@ -1028,7 +1251,7 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
 
     using var dirPrefix = Arena.Scratch(4.KB);
     using var modPathBuf = Arena.Scratch(4.KB);
-    using var srcBuf = Arena.Scratch(1.MB);
+    using var srcBuf = Arena.Scratch(2.MB);
     if (!ExtractDirPrefix(manifestPath, dirPrefix)) {
         AppEmitPkgErr(
             pkgDiags,
@@ -1177,7 +1400,7 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
             };
             if (modIsBck) {
                 lexStats = LexBckArena(srcBuf, text, tokens, modDiags);
-                if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+                if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 262143) {
                     ast = ParseBckTokensFull(
                         tokens,
                         lexStats.TokenCount,
@@ -1197,7 +1420,7 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
                 }
             } else {
                 lexStats = LexArena(srcBuf, text, tokens, modDiags);
-                if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+                if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 262143) {
                     ast = ParseTokensFull(
                         tokens,
                         lexStats.TokenCount,
@@ -1379,11 +1602,62 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
         return 0;
     }
 
-    using var c23Buf = Arena.Scratch(16.MB);
-    EmitC23Module(decls, params, members, args, arms, stmts, exprs, text, lastNs, c23Buf);
+    using var c23Opts = C23hOpts.Init();
+    u32 pkgHasMain = AppHasMainFn(decls, text, 0);
+    C23hInitOpts(c23Opts, libraryMode, singleThreadDet, optSize, proveElide, 0, pkgHasMain);
+    using var provenElide = C23hProvenElide.Init();
+    if (proveElide != 0) {
+        AppPopulateProvenElide(exprs, text, provenElide);
+    }
+
+    using var c23Buf = Arena.Scratch(32.MB);
+    EmitC23ModuleFull(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        waves,
+        reachable,
+        provenElide,
+        c23Opts,
+        text,
+        lastNs,
+        c23Buf,
+    );
+
     if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
         PrintStr("[ERROR] Failed to write C23 package output");
         return 1;
+    }
+    if (StrLen(headerPath) > 0) {
+        using var hdrBuf = Arena.Scratch(2.MB);
+        EmitC23HeaderFull(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            c23Opts,
+            text,
+            lastNs,
+            hdrBuf,
+        );
+
+        if (!WriteOutputFile(headerPath, hdrBuf.AsStr())) {
+            PrintStr("[ERROR] Failed to write C23 package header output");
+            return 1;
+        }
     }
     PrintStr("=== dekker1 v0.4.0 Native Multi-Module Package Build ===");
     PrintStr(manifestPath);
@@ -1402,13 +1676,17 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
     return 0;
 }
 
+i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
+    return AppProcessPackageEx(manifestPath, outPath, "", mode, diagFormat, 0, 0, 0, 0);
+}
+
 i32 BuildPackage(str manifestPath, str outPath) {
-    return AppProcessPackage(manifestPath, outPath, 1, 0);
+    return AppProcessPackageEx(manifestPath, outPath, "", 1, 0, 0, 0, 0, 0);
 }
 
 [Capability(Fs)]
 i32 AppRunOutline(str filePath) {
-    using var srcBuf = Arena.Scratch(1.MB);
+    using var srcBuf = Arena.Scratch(2.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read input file for outline");
         return 1;
@@ -1476,7 +1754,7 @@ i32 AppRunOutline(str filePath) {
     };
     if (isBck) {
         lexStats = LexBckArena(srcBuf, text, tokens, diags);
-        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 262143) {
             ast = ParseBckTokensFull(
                 tokens,
                 lexStats.TokenCount,
@@ -1496,7 +1774,7 @@ i32 AppRunOutline(str filePath) {
         }
     } else {
         lexStats = LexArena(srcBuf, text, tokens, diags);
-        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 262143) {
             ast = ParseTokensFull(
                 tokens,
                 lexStats.TokenCount,
@@ -1724,8 +2002,7 @@ void PrintCliUsage() {
     PrintStr("  dekker1 explain <code>");
     PrintStr("  dekker1 context <file.dk>");
     PrintStr("  dekker1 prove <file.dk> [out.proofs.json]");
-    PrintStr("  dekker1 build <file.dk> <out.c>");
-    PrintStr("  dekker1 build --emit=dmeta <file.dk|file.bck|dekker.toml> [-o] <out.dmeta>");
+    PrintStr("  dekker1 build <file.dk|file.bck|dekker.toml> [--emit=c23|--emit=c-lib|--emit=dmeta] [--header <out.h>] [--single-thread-deterministic] [--opt=size] [--prove-elide|--release] [-o] <out>");
     PrintStr("  dekker1 build-pkg <dekker.toml> <out.c>");
     PrintStr("  dekker1 build-pe <file.dk> <out.exe>");
     PrintStr("  dekker1 build-elf <file.dk> <out>");
@@ -1734,7 +2011,17 @@ void PrintCliUsage() {
     PrintStr("  dekker1 doc <file.dk> -o <out_dir_or_file>");
 }
 
-i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
+i32 RunCliModeEx(
+    str cmd,
+    str filePath,
+    str outPath,
+    str headerPath,
+    u32 diagFormat,
+    u32 libraryMode,
+    u32 singleThreadDet,
+    u32 optSize,
+    u32 proveElide,
+) {
     if (AppPathEndsWithToml(filePath)) {
         if (StrEq(cmd, "check")) {
             return AppProcessPackage(filePath, "", 0, diagFormat);
@@ -1742,14 +2029,28 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         if (StrEq(cmd, "build-dmeta")) {
             return AppProcessPackage(filePath, outPath, 2, diagFormat);
         }
+        if (StrEq(cmd, "build")) {
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                headerPath,
+                1,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+            );
+        }
     }
-    using var srcBuf = Arena.Scratch(1.MB);
+
+    using var srcBuf = Arena.Scratch(2.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
     }
     bool isBck = PathEndsWithBck(filePath);
-    using var text = Text.Init(524_288);
+    using var text = Text.Init(1_048_576);
     using var tokens = Tokens.Init();
     using var params = Params.Init();
     using var members = Members.Init();
@@ -1799,7 +2100,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
     };
     if (isBck) {
         lexStats = LexBckArena(srcBuf, text, tokens, diags);
-        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 262143) {
             ast = ParseBckTokensFull(
                 tokens,
                 lexStats.TokenCount,
@@ -1819,7 +2120,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         }
     } else {
         lexStats = LexArena(srcBuf, text, tokens, diags);
-        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 262143) {
             ast = ParseTokensFull(
                 tokens,
                 lexStats.TokenCount,
@@ -1971,7 +2272,77 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
             PrintStr("[PASS] dekker1 verified .bck source with zero malloc!");
             return 0;
         }
-        PrintStr("[ERROR] Stage 1 .bck C23 lowering is not yet implemented");
+        if (StrEq(cmd, "build")) {
+            if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+                EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+                if (diagFormat == 0) {
+                    PrintStr("[ERROR] Cannot emit C23: .bck source has semantic/DIR errors");
+                    PrintU64("DIR errors", dir.ErrorCount);
+                }
+                return 1;
+            }
+            using var bckOpts = C23hOpts.Init();
+            u32 bckHasMain = AppHasMainFn(decls, text, 1);
+            C23hInitOpts(bckOpts, libraryMode, singleThreadDet, optSize, proveElide, 1, bckHasMain);
+
+            using var bckElide = C23hProvenElide.Init();
+            using var bckC23Buf = Arena.Scratch(4.MB);
+            EmitC23ModuleFull(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                waves,
+                reachable,
+                bckElide,
+                bckOpts,
+                text,
+                ast.Namespace,
+                bckC23Buf,
+            );
+
+            if (!WriteOutputFile(outPath, bckC23Buf.AsStr())) {
+                PrintStr("[ERROR] Failed to write C23 output file");
+                return 1;
+            }
+            if (StrLen(headerPath) > 0) {
+                using var bckHdrBuf = Arena.Scratch(1.MB);
+                EmitC23HeaderFull(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    bckOpts,
+                    text,
+                    ast.Namespace,
+                    bckHdrBuf,
+                );
+
+                if (!WriteOutputFile(headerPath, bckHdrBuf.AsStr())) {
+                    PrintStr("[ERROR] Failed to write C23 header output file");
+                    return 1;
+                }
+            }
+            PrintStr("=== dekker1 v0.4.0 Native Build (.bck -> C23) ===");
+            PrintStr(filePath);
+            PrintStr(outPath);
+            PrintU64("Emitted C23 bytes", bckC23Buf.UsedBytes);
+            PrintStr("[PASS] dekker1 compiled .bck -> C23 natively with zero malloc!");
+            return 0;
+        }
+        PrintStr("[ERROR] Unsupported command for .bck source");
         return 1;
     }
 
@@ -2078,13 +2449,24 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         return 0;
     }
     if (StrEq(cmd, "build")) {
-        if (dir.ErrorCount > 0) {
-            PrintStr("[ERROR] Cannot emit C23: source has DIR errors");
-            PrintU64("DIR errors", dir.ErrorCount);
+        if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+            EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+            if (diagFormat == 0) {
+                PrintStr("[ERROR] Cannot emit C23: source has DIR errors");
+                PrintU64("DIR errors", dir.ErrorCount);
+            }
             return 1;
         }
-        using var c23Buf = Arena.Scratch(1.MB);
-        EmitC23Module(
+        using var c23Opts = C23hOpts.Init();
+        u32 modHasMain = AppHasMainFn(decls, text, 0);
+        C23hInitOpts(c23Opts, libraryMode, singleThreadDet, optSize, proveElide, 0, modHasMain);
+
+        using var provenElide = C23hProvenElide.Init();
+        if (proveElide != 0) {
+            AppPopulateProvenElide(exprs, text, provenElide);
+        }
+        using var c23Buf = Arena.Scratch(4.MB);
+        EmitC23ModuleFull(
             decls,
             params,
             members,
@@ -2092,6 +2474,14 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
             arms,
             stmts,
             exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            reachable,
+            provenElide,
+            c23Opts,
             text,
             ast.Namespace,
             c23Buf,
@@ -2100,6 +2490,29 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
             PrintStr("[ERROR] Failed to write C23 output file");
             return 1;
+        }
+        if (StrLen(headerPath) > 0) {
+            using var hdrBuf = Arena.Scratch(1.MB);
+            EmitC23HeaderFull(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                c23Opts,
+                text,
+                ast.Namespace,
+                hdrBuf,
+            );
+
+            if (!WriteOutputFile(headerPath, hdrBuf.AsStr())) {
+                PrintStr("[ERROR] Failed to write C23 header output file");
+                return 1;
+            }
         }
         PrintStr("=== dekker1 v0.4.0 Native Build ===");
         PrintStr(filePath);
@@ -2148,13 +2561,17 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
     return 0;
 }
 
+i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
+    return RunCliModeEx(cmd, filePath, outPath, "", diagFormat, 0, 0, 0, 0);
+}
+
 [Capability(Fs)]
 i32 RunFmt(str filePath, bool checkOnly) {
     if (PathEndsWithBck(filePath)) {
         PrintStr("[ERROR] Stage 1 .bck fmt is not yet implemented");
         return 1;
     }
-    using var srcBuf = Arena.Scratch(1.MB);
+    using var srcBuf = Arena.Scratch(2.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -2247,7 +2664,7 @@ i32 RunDoc(str filePath, str outPath) {
         PrintStr("[ERROR] Stage 1 .bck doc is not yet implemented");
         return 1;
     }
-    using var srcBuf = Arena.Scratch(1.MB);
+    using var srcBuf = Arena.Scratch(2.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -2365,13 +2782,37 @@ i32 Main() {
     }
     if (StrEq(arg1, "build") && argc >= 4) {
         bool emitDmeta = false;
+        u32 libMode = 0;
+        u32 singleThread = 0;
+        u32 optSize = 0;
+        u32 proveElide = 0;
         str inPath = "";
         str outPath = "";
+        str hdrPath = "";
+        using var hdrEqBuf = Arena.Scratch(4.KB);
         u32 bi = 2;
         while (bi < argc) {
             var ba = CliArgAt(bi);
             if (StrEq(ba, "--emit=dmeta")) {
                 emitDmeta = true;
+            } else if (StrEq(ba, "--emit=c-lib")) {
+                libMode = 1;
+            } else if (StrEq(ba, "--emit=c23")) {
+                libMode = 0;
+            } else if (StrEq(ba, "--single-thread-deterministic")) {
+                singleThread = 1;
+            } else if (StrEq(ba, "--opt=size")) {
+                optSize = 1;
+            } else if (StrEq(ba, "--prove-elide") || StrEq(ba, "--release")) {
+                proveElide = 1;
+            } else if (StrEq(ba, "--header")) {
+                if (AddU32(bi, 1) < argc) {
+                    hdrPath = CliArgAt(AddU32(bi, 1));
+                    bi = AddU32(bi, 2);
+                    continue;
+                }
+            } else if (AppExtractHeaderArg(ba, hdrEqBuf)) {
+                hdrPath = hdrEqBuf.AsStr();
             } else if (StrEq(ba, "-o") || StrEq(ba, "--output")) {
                 if (AddU32(bi, 1) < argc) {
                     outPath = CliArgAt(AddU32(bi, 1));
@@ -2392,8 +2833,19 @@ i32 Main() {
         if (emitDmeta) {
             return RunCliMode("build-dmeta", inPath, outPath, 0);
         }
-        return RunCliMode("build", inPath, outPath, 0);
+        return RunCliModeEx(
+            "build",
+            inPath,
+            outPath,
+            hdrPath,
+            0,
+            libMode,
+            singleThread,
+            optSize,
+            proveElide,
+        );
     }
+
     if (StrEq(arg1, "build-dmeta") && argc >= 4) {
         return RunCliMode("build-dmeta", CliArgAt(2), CliArgAt(3), 0);
     }
@@ -2404,8 +2856,63 @@ i32 Main() {
         return RunCliMode("build-elf", CliArgAt(2), CliArgAt(3), 0);
     }
     if (StrEq(arg1, "build-pkg") && argc >= 4) {
-        return BuildPackage(CliArgAt(2), CliArgAt(3));
+        u32 libModePkg = 0;
+        u32 singleThreadPkg = 0;
+        u32 optSizePkg = 0;
+        u32 proveElidePkg = 0;
+        str pkgIn = "";
+        str pkgOut = "";
+        str pkgHdr = "";
+        using var pkgHdrBuf = Arena.Scratch(4.KB);
+        u32 pi = 2;
+        while (pi < argc) {
+            var pa = CliArgAt(pi);
+            if (StrEq(pa, "--emit=c-lib")) {
+                libModePkg = 1;
+            } else if (StrEq(pa, "--single-thread-deterministic")) {
+                singleThreadPkg = 1;
+            } else if (StrEq(pa, "--opt=size")) {
+                optSizePkg = 1;
+            } else if (StrEq(pa, "--prove-elide") || StrEq(pa, "--release")) {
+                proveElidePkg = 1;
+            } else if (StrEq(pa, "--header")) {
+                if (AddU32(pi, 1) < argc) {
+                    pkgHdr = CliArgAt(AddU32(pi, 1));
+                    pi = AddU32(pi, 2);
+                    continue;
+                }
+            } else if (AppExtractHeaderArg(pa, pkgHdrBuf)) {
+                pkgHdr = pkgHdrBuf.AsStr();
+            } else if (StrEq(pa, "-o") || StrEq(pa, "--output")) {
+                if (AddU32(pi, 1) < argc) {
+                    pkgOut = CliArgAt(AddU32(pi, 1));
+                    pi = AddU32(pi, 2);
+                    continue;
+                }
+            } else if (StrLen(pkgIn) == 0) {
+                pkgIn = pa;
+            } else if (StrLen(pkgOut) == 0) {
+                pkgOut = pa;
+            }
+            pi = AddU32(pi, 1);
+        }
+        if (StrLen(pkgIn) == 0 || StrLen(pkgOut) == 0) {
+            PrintCliUsage();
+            return 1;
+        }
+        return AppProcessPackageEx(
+            pkgIn,
+            pkgOut,
+            pkgHdr,
+            1,
+            0,
+            libModePkg,
+            singleThreadPkg,
+            optSizePkg,
+            proveElidePkg,
+        );
     }
+
     if (StrEq(arg1, "fmt") && argc >= 3) {
         if (StrEq(CliArgAt(2), "--check") && argc >= 4) {
             return RunFmt(CliArgAt(3), true);

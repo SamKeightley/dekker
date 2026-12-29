@@ -1,42 +1,15 @@
 # stage | category/file.dk | exact observed failure
-# run_output/numeric_conversions.dk passes on both C23 backends.
-dekker1 | pass/comptime_const.dk | C generation failed, exit=1
-dekker1 | run_output/comptime_const.dk | C generation failed, exit=1
+# All pass/*.dk, compile_fail/*.dk, and run_output/*.dk fixtures pass on dekker1 (P4.2 + P4.3).
+# Remaining 12 entries are Phase 4 PR D (P4.4) native SMT prover parity items.
 dekker1 | prove_fail/double_sub.dk | expected failed proof, exit=0, Underflow checks: 2; Overflow checks: 0; Claims checked: 0; Obligations proven: 2; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
 dekker1 | prove_fail/requires.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 0; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
 dekker1 | prove_fail/unknown_claim.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 1; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
-dekker1 | run_output/arithmetic.dk | output mismatch: exit=1, stdout='', stderr='DEKKER ASSERT FAILED: assertion\n'
-dekker1 | run_output/p14_entry_print_arena_mark.dk | C generation failed, exit=1
 dekker1 | prove_pass/p14_range_for_bounds.dk | expected VERIFIED, exit=1
-dekker1 | run_output/p14_range_for_defer_defaults.dk | C generation failed, exit=1
-dekker1 | run_output/p14_switch_expr_bidir.dk | C generation failed, exit=1
-dekker1 | run_output/p15_interp_string.dk | C generation failed, exit=1
-dekker1 | run_output/p15_generics_const_generics.dk | C generation failed, exit=1
-dekker1 | run_output/p15_closures.dk | C generation failed, exit=1
-dekker1 | run_output/p16_units.dk | C generation failed, exit=1
-dekker1 | run_output/p16_pub_qualified.dk | C generation failed, exit=1
-dekker1 | run_output/p16_wire_struct.dk | C generation failed, exit=1
 dekker1 | prove_pass/p17_refinement_prove.dk | expected VERIFIED, exit=1
-dekker1 | prove_fail/p17_refinement_violated.dk | expected failed proof, exit=1
-dekker1 | run_output/p17_refinement_types.dk | C generation failed, exit=1
-dekker1 | run_output/p17_protocol.dk | C generation failed, exit=1
-dekker1 | run_output/p21_proven_id_and_sugar.dk | C generation failed, exit=1
-dekker1 | run_output/p22_monotonic_stack_frame_resizable.dk | C generation failed, exit=1
-dekker1 | run_output/p23_spawn_full_traps.dk | C generation failed, exit=1
-dekker1 | run_output/p23_try_spawn_and_strict_epoch.dk | C generation failed, exit=1
-dekker1 | prove_pass/p24_compact_preserves_sum.dk | expected VERIFIED, exit=1
-dekker1 | prove_fail/p24_compact_invalidates_retired_guard.dk | expected failed proof, exit=1
-dekker1 | run_output/p24_quiescent_compaction.dk | C generation failed, exit=1
-dekker1 | run_output/p25_owned_span_island_pageflip.dk | C generation failed, exit=1
-dekker1 | prove_pass/p26_derived_zero_storage_budget.dk | expected VERIFIED, exit=1
-dekker1 | run_output/p26_relational_memory_primitives.dk | C generation failed, exit=1
-dekker1 | prove_pass/p27_packed_bits_and_migrate_proof.dk | expected VERIFIED, exit=1
-dekker1 | prove_fail/p27_packed_bits_overflow_fail.dk | expected failed proof, exit=1
-dekker1 | run_output/p27_silicon_layout_engine.dk | C generation failed, exit=1
+dekker1 | prove_fail/p17_refinement_violated.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 0; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
+dekker1 | prove_fail/p24_compact_invalidates_retired_guard.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 0; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
+dekker1 | prove_fail/p27_packed_bits_overflow_fail.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 0; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
 dekker1 | prove_fail/p29_crdt_non_idempotent_lattice.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 0; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
-dekker1 | run_output/p29_reduce_channel_query_crdt.dk | C generation failed, exit=1
 dekker1 | prove_fail/p31_loop_decreases_violated.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 0; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
-dekker1 | run_output/p31_ghost_erasure.dk | C generation failed, exit=1
-dekker1 | prove_pass/p34_compositional_liquid_maxulp.dk | expected VERIFIED, exit=1
 dekker1 | prove_fail/p32_signed_div_min_neg_one.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 0; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!
 dekker1 | prove_fail/p34_unmet_callee_requires.dk | expected failed proof, exit=0, Underflow checks: 0; Overflow checks: 0; Claims checked: 0; Obligations proven: 0; Obligations failed: 0; [PASS] VERIFIED natively by dekker1!

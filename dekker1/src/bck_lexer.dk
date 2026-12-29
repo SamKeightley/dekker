@@ -270,8 +270,8 @@ void BckLexReportOverflow(
             col,
             offset,
             AddU32(offset, tokLen),
-            "token limit exceeded (131071)",
-            "split the `.bck` source file into smaller modules under 131071 tokens",
+            "token limit exceeded (262143)",
+            "split the `.bck` source file into smaller modules under 262143 tokens",
             "split source file",
         );
     }
@@ -677,7 +677,7 @@ bool BckLexPushNewline(
     if (!needSpawn) {
         return false;
     }
-    if (tokens.LiveCount >= 131071) {
+    if (tokens.LiveCount >= 262143) {
         BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
         return false;
     }
@@ -760,7 +760,7 @@ bool BckLexPushToken(
         }
         return true;
     }
-    if (tokens.LiveCount >= 131071) {
+    if (tokens.LiveCount >= 262143) {
         BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
         return false;
     }
@@ -804,10 +804,10 @@ bool BckLexEmitRawToken(
     u32 col,
 ) {
     if (kind != TokenKind.Eof) {
-        if (tokens.LiveCount >= 131071) {
+        if (tokens.LiveCount >= 262143) {
             return false;
         }
-    } else if (tokens.LiveCount >= 131072) {
+    } else if (tokens.LiveCount >= 262144) {
         return false;
     }
 
@@ -861,7 +861,7 @@ pub LexStats LexBckSource(str src, Text text, Tokens tokens, Diagnostics diags) 
             );
         }
 
-        if (tokens.LiveCount < 131072) {
+        if (tokens.LiveCount < 262144) {
             BckLexEmitRawToken(tokens, TokenKind.Eof, text.Intern(""), 0, 0, 1, 1);
         }
         return LexStats {
