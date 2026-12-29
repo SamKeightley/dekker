@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! A small, deterministic CDCL solver for Boolean formulas.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +23,10 @@ pub enum Result {
     Unknown,
 }
 
+use std::time::Instant;
+
 const MAX_CLAUSES: usize = 1_000_000;
+const MAX_CNF_VARS: usize = 250_000;
 
 #[derive(Clone, Copy)]
 enum Lit {
@@ -177,6 +182,19 @@ impl Encoder {
 /// Solve a formula whose variables are numbered from zero through
 /// `variable_count - 1`. Fuel counts decisions and conflicts.
 pub fn solve(formula: &Formula, variable_count: usize, fuel: usize) -> Result {
+    solve_with_deadline(formula, variable_count, fuel, None)
+}
+
+/// Solve a formula subject to both a decision/conflict fuel budget and an optional wall-clock deadline.
+pub fn solve_with_deadline(
+    formula: &Formula,
+    variable_count: usize,
+    fuel: usize,
+    deadline: Option<Instant>,
+) -> Result {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Result::Unknown;
+    }
     let Some(mut encoder) = Encoder::new(variable_count) else {
         return Result::Unknown;
     };
@@ -198,7 +216,7 @@ pub fn solve(formula: &Formula, variable_count: usize, fuel: usize) -> Result {
 
     let nvars = (encoder.next_var - 1) as usize;
     let mut solver = Cdcl::new(nvars, encoder.clauses);
-    match solver.solve(fuel) {
+    match solver.solve_with_deadline(fuel, deadline) {
         Result::Sat(values) => {
             Result::Sat(values.into_iter().skip(1).take(variable_count).collect())
         }
@@ -218,6 +236,11 @@ struct Cdcl {
     trail_limits: Vec<usize>,
     queue_head: usize,
     fuel_used: usize,
+    activity: Vec<u64>,
+    saved_phase: Vec<bool>,
+    conflicts_since_restart: usize,
+    luby_index: usize,
+    restarts: usize,
 }
 
 impl Cdcl {
@@ -234,6 +257,11 @@ impl Cdcl {
             trail_limits: Vec::new(),
             queue_head: 0,
             fuel_used: 0,
+            activity: vec![0; nvars + 1],
+            saved_phase: vec![false; nvars + 1],
+            conflicts_since_restart: 0,
+            luby_index: 1,
+            restarts: 0,
         };
         for mut clause in clauses {
             clause.sort_unstable();
@@ -290,8 +318,18 @@ impl Cdcl {
         }
     }
 
-    fn propagate(&mut self) -> Option<usize> {
+    fn propagate(
+        &mut self,
+        deadline: Option<Instant>,
+        ticks: &mut usize,
+        timed_out: &mut bool,
+    ) -> Option<usize> {
         while self.queue_head < self.trail.len() {
+            *ticks = ticks.wrapping_add(1);
+            if (*ticks & 255) == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+                *timed_out = true;
+                return None;
+            }
             let assigned = self.trail[self.queue_head];
             self.queue_head += 1;
             let false_lit = -assigned;
@@ -299,6 +337,12 @@ impl Cdcl {
             let mut watching = std::mem::take(&mut self.watches[watch_id]);
             let mut offset = 0;
             while offset < watching.len() {
+                *ticks = ticks.wrapping_add(1);
+                if (*ticks & 255) == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    self.watches[watch_id] = watching;
+                    *timed_out = true;
+                    return None;
+                }
                 let clause_id = watching[offset];
                 let positions = self.watch_pos[clause_id];
                 let false_position = if self.clauses[clause_id][positions[0]] == false_lit {
@@ -405,12 +449,25 @@ impl Cdcl {
         let keep = self.trail_limits[level];
         for lit in self.trail.drain(keep..) {
             let variable = lit.unsigned_abs() as usize;
+            self.saved_phase[variable] = lit > 0;
             self.values[variable] = 0;
             self.levels[variable] = 0;
             self.reasons[variable] = None;
         }
         self.trail_limits.truncate(level);
         self.queue_head = self.trail.len();
+    }
+
+    fn reset_trail(&mut self) {
+        for lit in self.trail.drain(..) {
+            let variable = lit.unsigned_abs() as usize;
+            self.saved_phase[variable] = lit > 0;
+            self.values[variable] = 0;
+            self.levels[variable] = 0;
+            self.reasons[variable] = None;
+        }
+        self.trail_limits.clear();
+        self.queue_head = 0;
     }
 
     fn add_learned(&mut self, clause: Vec<i32>) -> usize {
@@ -424,7 +481,12 @@ impl Cdcl {
         index
     }
 
-    fn solve(&mut self, fuel: usize) -> Result {
+    fn solve_with_deadline(&mut self, fuel: usize, deadline: Option<Instant>) -> Result {
+        if deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return Result::Unknown;
+        }
+        let mut ticks = 0usize;
+        let mut timed_out = false;
         for clause_id in 0..self.clauses.len() {
             if self.clauses[clause_id].is_empty() {
                 return Result::Unsat;
@@ -435,13 +497,24 @@ impl Cdcl {
                 return self.consume_conflict(fuel);
             }
         }
-        if let Some(conflict) = self.propagate() {
+        if let Some(conflict) = self.propagate(deadline, &mut ticks, &mut timed_out) {
             let _ = conflict;
             return self.consume_conflict(fuel);
         }
+        if timed_out {
+            return Result::Unknown;
+        }
 
         loop {
-            if let Some(conflict) = self.propagate() {
+            ticks = ticks.wrapping_add(1);
+            if (ticks & 255) == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return Result::Unknown;
+            }
+            let conflict = self.propagate(deadline, &mut ticks, &mut timed_out);
+            if timed_out {
+                return Result::Unknown;
+            }
+            if let Some(conflict) = conflict {
                 if !self.consume_fuel(fuel) {
                     return Result::Unknown;
                 }
@@ -451,18 +524,27 @@ impl Cdcl {
                 let Some((learned, backtrack_level)) = self.analyze(conflict) else {
                     return Result::Unknown;
                 };
+                self.bump_conflict(&learned);
+                self.conflicts_since_restart += 1;
                 self.backtrack(backtrack_level);
                 let asserting = learned[0];
                 let clause_id = self.add_learned(learned);
                 if !self.enqueue(asserting, Some(clause_id)) {
                     return Result::Unknown;
                 }
-            } else if let Some(variable) = (1..=self.nvars).find(|&v| self.values[v] == 0) {
+            } else if let Some(variable) = self.pick_vsids() {
                 if !self.consume_fuel(fuel) {
                     return Result::Unknown;
                 }
+                self.maybe_restart();
                 self.trail_limits.push(self.trail.len());
-                if !self.enqueue(-(variable as i32), None) {
+                let phase = self.saved_phase[variable];
+                let lit = if phase {
+                    variable as i32
+                } else {
+                    -(variable as i32)
+                };
+                if !self.enqueue(lit, None) {
                     return Result::Unknown;
                 }
             } else {
@@ -486,6 +568,199 @@ impl Cdcl {
         self.fuel_used += 1;
         true
     }
+
+    fn pick_vsids(&self) -> Option<usize> {
+        let mut best: Option<(u64, usize)> = None;
+        for variable in 1..=self.nvars {
+            if self.values[variable] != 0 {
+                continue;
+            }
+            let score = self.activity[variable];
+            let take = match best {
+                None => true,
+                Some((best_score, best_var)) => {
+                    score > best_score || (score == best_score && variable < best_var)
+                }
+            };
+            if take {
+                best = Some((score, variable));
+            }
+        }
+        best.map(|(_, variable)| variable)
+    }
+
+    fn bump_conflict(&mut self, learned: &[i32]) {
+        for &lit in learned {
+            let variable = lit.unsigned_abs() as usize;
+            if variable == 0 || variable > self.nvars {
+                continue;
+            }
+            self.activity[variable] = self.activity[variable].saturating_add(1);
+        }
+        if self.conflicts_since_restart > 0 && self.conflicts_since_restart.is_multiple_of(32) {
+            for score in &mut self.activity {
+                *score /= 2;
+            }
+        }
+    }
+
+    fn maybe_restart(&mut self) {
+        let limit = 64usize.saturating_mul(luby(self.luby_index));
+        if self.conflicts_since_restart < limit || self.trail_limits.is_empty() {
+            return;
+        }
+        self.backtrack(0);
+        self.conflicts_since_restart = 0;
+        self.luby_index = self.luby_index.saturating_add(1);
+        self.restarts = self.restarts.saturating_add(1);
+    }
+}
+
+fn luby(mut index: usize) -> usize {
+    if index == 0 {
+        return 1;
+    }
+    let mut size = 1usize;
+    let mut seq = 1usize;
+    while size < index + 1 {
+        seq += 1;
+        size = 2 * size + 1;
+    }
+    while size - 1 != index {
+        size = (size - 1) / 2;
+        index %= size;
+        seq -= 1;
+    }
+    1usize << (seq - 1)
+}
+
+/// Incremental CNF solver sharing the same deterministic CDCL core.
+pub struct CnfSolver {
+    inner: Cdcl,
+}
+
+impl CnfSolver {
+    pub fn new(num_vars: usize) -> Self {
+        Self {
+            inner: Cdcl::new(num_vars, Vec::new()),
+        }
+    }
+
+    pub fn fresh_var(&mut self) -> Option<i32> {
+        let new_nvars = self.inner.nvars.checked_add(1)?;
+        if new_nvars > MAX_CNF_VARS {
+            return None;
+        }
+        let var = i32::try_from(new_nvars).ok()?;
+        self.grow(new_nvars);
+        Some(var)
+    }
+
+    pub fn add_clause(&mut self, lits: Vec<i32>) -> bool {
+        if self.inner.clauses.len() >= MAX_CLAUSES {
+            return false;
+        }
+        if lits.contains(&0) {
+            return false;
+        }
+        let mut clause = lits;
+        clause.sort_unstable();
+        clause.dedup();
+        if clause
+            .iter()
+            .any(|lit| clause.binary_search(&-*lit).is_ok())
+        {
+            return true;
+        }
+        let max_var = clause
+            .iter()
+            .map(|lit| lit.unsigned_abs() as usize)
+            .max()
+            .unwrap_or(0);
+        if max_var > MAX_CNF_VARS {
+            return false;
+        }
+        if max_var > self.inner.nvars {
+            self.grow(max_var);
+        }
+        let index = self.inner.clauses.len();
+        match clause.len() {
+            0 => {
+                self.inner.clauses.push(clause);
+                self.inner.watch_pos.push([0, 0]);
+            }
+            1 => {
+                self.inner.watches[watch_index(clause[0])].push(index);
+                self.inner.clauses.push(clause);
+                self.inner.watch_pos.push([0, 0]);
+            }
+            _ => {
+                self.inner.watches[watch_index(clause[0])].push(index);
+                self.inner.watches[watch_index(clause[1])].push(index);
+                self.inner.clauses.push(clause);
+                self.inner.watch_pos.push([0, 1]);
+            }
+        }
+        true
+    }
+
+    pub fn solve(&mut self, remaining_fuel: &mut usize) -> Result {
+        self.solve_with_deadline(remaining_fuel, None)
+    }
+
+    pub fn solve_with_deadline(
+        &mut self,
+        remaining_fuel: &mut usize,
+        deadline: Option<Instant>,
+    ) -> Result {
+        // Completely clear the assignment trail (including level-0 unit propagations)
+        // so any clauses added incrementally since the previous solve preserve the
+        // 2-watched-literal invariant when unit clauses re-propagate at level 0.
+        self.inner.reset_trail();
+        self.inner.fuel_used = 0;
+        let fuel = *remaining_fuel;
+        let before = self.inner.fuel_used;
+        let result = self.inner.solve_with_deadline(fuel, deadline);
+        let used = self.inner.fuel_used.saturating_sub(before);
+        *remaining_fuel = remaining_fuel.saturating_sub(used);
+        match result {
+            Result::Sat(values) => Result::Sat(values.into_iter().skip(1).collect()),
+            other => other,
+        }
+    }
+
+    fn grow(&mut self, nvars: usize) {
+        self.inner.nvars = nvars;
+        self.inner
+            .watches
+            .resize(nvars.saturating_mul(2), Vec::new());
+        self.inner.values.resize(nvars + 1, 0);
+        self.inner.levels.resize(nvars + 1, 0);
+        self.inner.reasons.resize(nvars + 1, None);
+        self.inner.activity.resize(nvars + 1, 0);
+        self.inner.saved_phase.resize(nvars + 1, false);
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn solve_cnf(num_vars: usize, clauses: &[Vec<i32>], max_fuel: usize) -> Result {
+    solve_cnf_with_deadline(num_vars, clauses, max_fuel, None)
+}
+
+pub(crate) fn solve_cnf_with_deadline(
+    num_vars: usize,
+    clauses: &[Vec<i32>],
+    max_fuel: usize,
+    deadline: Option<Instant>,
+) -> Result {
+    let mut solver = CnfSolver::new(num_vars);
+    for clause in clauses {
+        if !solver.add_clause(clause.clone()) {
+            return Result::Unknown;
+        }
+    }
+    let mut fuel = max_fuel;
+    solver.solve_with_deadline(&mut fuel, deadline)
 }
 
 fn watch_index(lit: i32) -> usize {
