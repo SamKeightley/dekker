@@ -1,0 +1,12 @@
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.P34UnmetCalleeRequires;
+
+u64 RequirePositive(u64 amount)
+    requires(amount > 0)
+    ensures(result == amount) {
+    return amount;
+}
+
+u64 CallWithZero() {
+    return RequirePositive(0);
+}
