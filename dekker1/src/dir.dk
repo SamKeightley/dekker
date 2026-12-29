@@ -8,7 +8,11 @@
 namespace Dekker1.Dir;
 
 using Dekker1.Ast;
+using Dekker1.BckCheck;
 using Dekker1.Diag;
+using Dekker1.DirEffects;
+using Dekker1.DirMemory;
+using Dekker1.DirTypes;
 using Dekker1.Token;
 
 struct DirSummary {
@@ -2866,6 +2870,9 @@ void CheckStmt(
             );
         }
         case StmtsTag.IfStmt: {
+            if ((s.StmtFlags & 4) != 0) {
+                return;
+            }
             DirTy ct = CheckExpr(
                 decls,
                 params,
@@ -3636,6 +3643,104 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
     Text text,
     Diagnostics diags,
 ) {
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    using var fnEffects = DeffFnEffects.Init();
+    using var fnHashes = DeffFnHashes.Init();
+    using var reachable = DeffReachable.Init();
+    using var waves = DeffWaves.Init();
+    using var holes = BchkHoles.Init();
+    return AnalyzeModuleDirFull(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        0,
+        0,
+        0,
+        0,
+        fnEffects,
+        fnHashes,
+        reachable,
+        waves,
+        holes,
+        text,
+        diags,
+    );
+}
+
+pub DirSummary AnalyzeModuleDirFull(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    u32 syntaxKind,
+    TextId profileName,
+    u32 policyNoDynGrowth,
+    u32 policyDeterministic,
+    DeffFnEffects fnEffects,
+    DeffFnHashes fnHashes,
+    DeffReachable reachable,
+    DeffWaves waves,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+) {
+    if (syntaxKind == 1) {
+        u32 bckFnCount = 0;
+        u32 bckRegCount = 0;
+        u32 bi = 0;
+        while (bi < decls.LiveCount) {
+            if (decls.TryGetAt(bi, out var bd)) {
+                if (bd.Tag == DeclsTag.FnDecl) {
+                    bckFnCount = AddU32(bckFnCount, 1);
+                } else if (bd.Tag == DeclsTag.RegionDecl || bd.Tag == DeclsTag.SchemaDecl) {
+                    bckRegCount = AddU32(bckRegCount, 1);
+                }
+            }
+            bi = AddU32(bi, 1);
+        }
+        u32 bckErrs = BchkCheckModule(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            profileName,
+            holes,
+            text,
+            diags,
+        );
+
+        return DirSummary {
+            ErrorCount = bckErrs,
+            NamingErrors = 0,
+            CapErrors = 0,
+            DupErrors = 0,
+            TypeErrors = bckErrs,
+            RegionCount = bckRegCount,
+            FnCount = bckFnCount,
+        };
+    }
+
     using var dc = DirCounters.Init();
     var cId = dc.Spawn();
     if (dc.TryGet(cId, out var initSt)) {
@@ -3733,18 +3838,73 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
     }
     TypeCheckModule(decls, params, members, args, arms, stmts, exprs, text, dc, locals, ctx, diags);
 
+    u32 dtypErrs = DtypAnalyzeTypes(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        text,
+        diags,
+    );
+
+    u32 dmemErrs = DmemAnalyzeMemory(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        policyNoDynGrowth,
+        policyDeterministic,
+        text,
+        diags,
+    );
+
+    u32 deffErrs = DeffAnalyzeEffects(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        fnHashes,
+        reachable,
+        waves,
+        text,
+        diags,
+    );
+
+    u32 extraErrs = AddU32(AddU32(dtypErrs, dmemErrs), deffErrs);
+
     if (dc.TryGetAt(0, out var fin)) {
-        u32 totalErr = AddU32(
+        u32 baseErr = AddU32(
             AddU32(fin.NamingErrors, fin.CapErrors),
             AddU32(fin.DupErrors, fin.TypeErrors),
         );
+
+        u32 totalErr = AddU32(baseErr, extraErrs);
 
         return DirSummary {
             ErrorCount = totalErr,
             NamingErrors = fin.NamingErrors,
             CapErrors = fin.CapErrors,
             DupErrors = fin.DupErrors,
-            TypeErrors = fin.TypeErrors,
+            TypeErrors = AddU32(fin.TypeErrors, extraErrs),
             RegionCount = fin.RegionCount,
             FnCount = fin.FnCount,
         };

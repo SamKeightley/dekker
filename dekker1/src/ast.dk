@@ -71,11 +71,14 @@ pub region ParseState[64] {
 }
 
 // Function and pipeline parameter list nodes
+// ParamMode: 0=default, 1=in, 2=ref/mut, 3=out, 4=move/iso
 [Static]
 pub region Params[16_384] {
     TextId Name;
     TextId TypeName;
     u32 IsIn;
+    u32 ParamMode;
+    u32 TypeSlot;
     u32 Line;
     u32 NameLine;
     u32 NameCol;
@@ -85,6 +88,8 @@ pub region Params[16_384] {
 }
 
 // Enum variants, struct fields, columns, region members/cases, and claim verifies
+// MemberFlags: 1=derived, 2=ghost, 4=lattice, 8=mig_keep, 16=mig_drop,
+//              32=mig_rename, 64=mig_add, 128=mig_xform, 256=iface_method
 [Static]
 pub region Members[32_768] {
     TextId Name;
@@ -93,27 +98,37 @@ pub region Members[32_768] {
     u32 HasVal;
     u32 IsCase;
     u32 IsInclude;
+    u32 MemberFlags;
+    u32 TypeSlot;
+    u32 ExprSlot;
+    TextId ExtraSym;
     u32 Line;
     u32 NextMember;
 }
 
 // Call arguments and struct-literal field initializers
+// ArgFlags: 1=ref, 2=move
 [Static]
 pub region ArgLinks[131_072] {
     TextId FieldName;
     u32 ExprSlot;
+    u32 ArgFlags;
     u32 NextArg;
 }
 
 // Switch arm nodes linking pattern expressions to statement chains
+// PatKind: 0=default/_, 1=expr, 2=ok, 3=err, 4=some, 5=none
 [Static]
 pub region SwitchArms[16_384] {
     u32 PatExpr;
     u32 BodyFirst;
+    u32 PatKind;
+    TextId BindVar;
     u32 NextArm;
 }
 
 // Companion SoA region for `[Attr(args)]` / `@attr(args)` metadata (keeps Decls < 64 cols)
+// OwnerKind: 0=Module/Policy, 1=Decl, 2=Member, 3=Param
 [Static]
 pub region Attrs[16_384] {
     TextId Name;
@@ -125,8 +140,11 @@ pub region Attrs[16_384] {
 }
 
 // Companion SoA region for structured generic/refinement/branded/optional/result types
+// Kind: 0=Named, 1=Opt, 2=Res, 3=Fn, 4=Generic, 5=Unit, 6=Refined, 7=Link,
+//       8=Topology, 9=Slice, 10=Columnar, 11=Span, 12=ROSpan, 13=OwnedReg, 14=Channel
+// Flags: 1=iso, 2=mut, 4=secret, 8=opt, 16=inout, 32=const_param
 [Static]
-pub region TypeNodes[32_768] {
+pub region TypeNodes[65_536] {
     u32 Kind;
     TextId Name;
     TextId UnitOrBrand;
@@ -134,17 +152,21 @@ pub region TypeNodes[32_768] {
     u32 InnerSlot;
     u32 ErrSlot;
     u32 ArgFirst;
+    u32 RefExprSlot;
     u32 Flags;
     u32 Line;
     u32 NextType;
 }
 
 // Companion SoA region for typed requires/ensures/invariant/decreases/reads/writes contracts
+// OwnerKind: 0=Decl, 1=Member, 2=Stmt
+// Kind: 0=requires, 1=ensures, 2=invariant, 3=decreases, 4=reads, 5=writes, 6=mutates_layout
 [Static]
 pub region Contracts[8_192] {
     u32 Kind;
     u32 ExprSlot;
     TextId RawText;
+    u32 OwnerKind;
     u32 OwnerSlot;
     u32 Line;
     u32 NextContract;
@@ -154,6 +176,8 @@ pub region Contracts[8_192] {
 [Static]
 pub variant region Exprs[262_144] {
     u32 Line;
+    TextId UnitSym;
+    u32 TypeSlot;
     case IntLit {
         TextId Raw;
     }
@@ -283,10 +307,13 @@ pub variant region Exprs[262_144] {
 }
 
 // Flat SoA variant statement arena with intrusive NextStmt links + SliceRange<Stmts>
+// StmtFlags: 1=const, 2=ghost, 4=comptime, 8=has_reduce, 16=inclusive_range
 [Static]
 pub variant region Stmts[131_072] {
     u32 Line;
     u32 NextStmt;
+    u32 StmtFlags;
+    u32 TypeSlot;
     case VarDecl {
         TextId VarName;
         TextId VarType;
@@ -390,12 +417,17 @@ pub variant region Stmts[131_072] {
 }
 
 // Flat SoA variant top-level declaration arena
+// DeclFlags: 1=pub, 2=ghost, 4=comptime, 8=async
 [Static]
 pub variant region Decls[16_384] {
     TextId Name;
     u32 Line;
     u32 AttrCount;
     u32 HasCapFs;
+    u32 DeclFlags;
+    u32 RetTypeSlot;
+    u32 GenericFirst;
+    TextId ImplInterface;
     case Policy {
         u32 ArgCount;
     }
@@ -404,6 +436,7 @@ pub variant region Decls[16_384] {
     }
     case UnitDecl {
         u32 HasExpr;
+        TextId TargetType;
     }
     case EnumDecl {
         u32 VariantCount;
@@ -420,6 +453,7 @@ pub variant region Decls[16_384] {
     }
     case InterfaceDecl {
         u32 MethodCount;
+        u32 MemberFirst;
     }
     case RegionDecl {
         u32 MemberCount;
@@ -427,6 +461,7 @@ pub variant region Decls[16_384] {
         u32 IsVariant;
         u32 IsTmr;
         TextId CapacityLit;
+        TextId TargetType;
         u32 MemberFirst;
     }
     case ImplementDecl {
@@ -503,4 +538,219 @@ pub variant region Decls[16_384] {
         u32 MemberCount;
         u32 MemberFirst;
     }
+}
+
+// Shared Wave 0 pure AST metadata construction & read-only query helpers
+pub u32 AstAddAttr(
+    Attrs attrs,
+    TextId name,
+    TextId argsRaw,
+    u32 ownerKind,
+    u32 ownerSlot,
+    u32 line,
+) {
+    if (attrs.LiveCount >= 16_384) {
+        return u32.MaxValue;
+    }
+    var id = attrs.Spawn();
+    if (attrs.TryGet(id, out var a)) {
+        a.Name = name;
+        a.ArgsRaw = argsRaw;
+        a.OwnerKind = ownerKind;
+        a.OwnerSlot = ownerSlot;
+        a.Line = line;
+        a.NextAttr = u32.MaxValue;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+pub u32 AstAddTypeNode(
+    TypeNodes typeNodes,
+    u32 kind,
+    TextId name,
+    TextId unitOrBrand,
+    TextId refinementRaw,
+    u32 innerSlot,
+    u32 errSlot,
+    u32 argFirst,
+    u32 refExprSlot,
+    u32 flags,
+    u32 line,
+) {
+    if (typeNodes.LiveCount >= 65_536) {
+        return u32.MaxValue;
+    }
+    var id = typeNodes.Spawn();
+    if (typeNodes.TryGet(id, out var tn)) {
+        tn.Kind = kind;
+        tn.Name = name;
+        tn.UnitOrBrand = unitOrBrand;
+        tn.RefinementRaw = refinementRaw;
+        tn.InnerSlot = innerSlot;
+        tn.ErrSlot = errSlot;
+        tn.ArgFirst = argFirst;
+        tn.RefExprSlot = refExprSlot;
+        tn.Flags = flags;
+        tn.Line = line;
+        tn.NextType = u32.MaxValue;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+pub u32 AstAddContract(
+    Contracts contracts,
+    u32 kind,
+    u32 exprSlot,
+    TextId rawText,
+    u32 ownerKind,
+    u32 ownerSlot,
+    u32 line,
+) {
+    if (contracts.LiveCount >= 8_192) {
+        return u32.MaxValue;
+    }
+    var id = contracts.Spawn();
+    if (contracts.TryGet(id, out var c)) {
+        c.Kind = kind;
+        c.ExprSlot = exprSlot;
+        c.RawText = rawText;
+        c.OwnerKind = ownerKind;
+        c.OwnerSlot = ownerSlot;
+        c.Line = line;
+        c.NextContract = u32.MaxValue;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+pub u32 AstFindOwnerAttr(in Attrs attrs, in Text text, u32 ownerKind, u32 ownerSlot, str attrName) {
+    u32 i = 0;
+    while (i < attrs.LiveCount) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (
+                a.OwnerKind == ownerKind
+                && a.OwnerSlot == ownerSlot
+                && StrEq(text.Get(a.Name), attrName)
+            ) {
+                return i;
+            }
+        }
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+    }
+    return u32.MaxValue;
+}
+
+pub u32 AstFindDeclAttr(in Attrs attrs, in Text text, u32 declSlot, str attrName) {
+    return AstFindOwnerAttr(attrs, text, 1, declSlot, attrName);
+}
+
+pub u32 AstFindMemberAttr(in Attrs attrs, in Text text, u32 memberSlot, str attrName) {
+    return AstFindOwnerAttr(attrs, text, 2, memberSlot, attrName);
+}
+
+pub str AstAttrRaw(in Attrs attrs, in Text text, u32 attrSlot) {
+    if (attrSlot == u32.MaxValue) {
+        return "";
+    }
+    if (attrs.TryGetAt(attrSlot, out var a)) {
+        return text.Get(a.ArgsRaw);
+    }
+    return "";
+}
+
+pub u32 AstTypeArgCount(in TypeNodes typeNodes, u32 typeSlot) {
+    if (typeSlot == u32.MaxValue) {
+        return 0;
+    }
+    if (!typeNodes.TryGetAt(typeSlot, out var tn)) {
+        return 0;
+    }
+    u32 count = 0;
+    u32 cur = tn.ArgFirst;
+    while (cur != u32.MaxValue && count < 64) {
+        if (typeNodes.TryGetAt(cur, out var arg)) {
+            count = AddU32(count, 1);
+            cur = arg.NextType;
+        } else {
+            break;
+        }
+    }
+    return count;
+}
+
+pub u32 AstTypeArgAt(in TypeNodes typeNodes, u32 typeSlot, u32 idx) {
+    if (typeSlot == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!typeNodes.TryGetAt(typeSlot, out var tn)) {
+        return u32.MaxValue;
+    }
+    u32 cur = tn.ArgFirst;
+    u32 k = 0;
+    while (cur != u32.MaxValue && k < 64) {
+        if (k == idx) {
+            return cur;
+        }
+        if (typeNodes.TryGetAt(cur, out var arg)) {
+            cur = arg.NextType;
+            k = AddU32(k, 1);
+        } else {
+            break;
+        }
+    }
+    return u32.MaxValue;
+}
+
+pub u64 AstParseU64Lit(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return 0;
+    }
+    u32 base = 10;
+    u32 pos = 0;
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 120 || p == 88) {
+            base = 16;
+            pos = 2;
+        } else if (p == 98 || p == 66) {
+            base = 2;
+            pos = 2;
+        }
+    }
+    u64 acc = 0;
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch != 95) {
+            u64 d = 0;
+            bool isValid = false;
+            if (ch >= 48 && ch <= 57) {
+                d = (ch - 48).ProvenTo<u64>();
+                isValid = true;
+            } else if (base == 16 && ch >= 65 && ch <= 70) {
+                d = (ch - 55).ProvenTo<u64>();
+                isValid = true;
+            } else if (base == 16 && ch >= 97 && ch <= 102) {
+                d = (ch - 87).ProvenTo<u64>();
+                isValid = true;
+            }
+            if (!isValid || d >= base.ProvenTo<u64>()) {
+                break;
+            }
+            u64 b64 = base.ProvenTo<u64>();
+            if (acc <= (u64.MaxValue - d) / b64) {
+                acc = acc * b64 + d;
+            } else {
+                return u64.MaxValue;
+            }
+        }
+        if (pos < u32.MaxValue) {
+            pos += 1;
+        }
+    }
+    return acc;
 }
