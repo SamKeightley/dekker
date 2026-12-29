@@ -1307,6 +1307,25 @@ impl<'a> ModuleRewriter<'a> {
                             v.args = resolved;
                         }
                     }
+                } else if v.kind == "equivalence" {
+                    let parts: Vec<&str> = v.args.split(',').map(str::trim).collect();
+                    if parts.len() == 2
+                        && parts.iter().all(|p| {
+                            !p.is_empty()
+                                && p.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                        })
+                    {
+                        let r0 =
+                            self.resolve_dotted_or_simple(parts[0], LookupContext::FnOnly, v.span);
+                        let r1 =
+                            self.resolve_dotted_or_simple(parts[1], LookupContext::FnOnly, v.span);
+                        let joined = format!("{r0}, {r1}");
+                        if joined != v.args.trim() {
+                            self.changed = true;
+                            v.args = joined;
+                        }
+                    }
                 }
             }
             out.claims.push(cloned);

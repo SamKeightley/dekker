@@ -12,6 +12,7 @@ pub mod bck_check;
 pub mod check;
 pub mod comptime;
 pub mod crdt_perf;
+pub mod dmeta;
 pub mod doc;
 pub mod fmt;
 pub mod fusion_query;
@@ -21,6 +22,7 @@ pub mod outline;
 pub mod par_reduce_chan;
 pub mod poly_effects;
 pub mod protocol;
+pub mod proven_ops;
 pub mod refinement;
 pub(crate) mod scan;
 pub mod sha256;
@@ -31,6 +33,11 @@ pub mod visibility;
 pub mod wire;
 
 pub use autodiff_tensor::{AutoDiffFnPlan, EinsumPlan};
+
+/// Default static element capacity for Clean (`.bck`) `Columnar`, `SpscRing`,
+/// and `topology`/`pool` containers when no explicit capacity argument is given.
+/// Shared by `dekker-c23` (codegen) and `dekker-smt` (WCMC `MaxMemoryBytes`).
+pub const DEFAULT_BCK_POOL_CAP: usize = 256;
 pub use fusion_query::MultiRegionQueryPlan;
 
 pub const AGENT_POLICY_KEYS: &[(&str, &str)] = &[
@@ -39,6 +46,10 @@ pub const AGENT_POLICY_KEYS: &[(&str, &str)] = &[
     ("ConstantTime", "requires constant-time behavior"),
     ("NoDynamicGrowth", "forbids dynamically growing storage"),
     ("MaxStackBytes", "sets the maximum stack budget"),
+    (
+        "MaxMemoryBytes",
+        "sets the maximum total static + region + scratch + stack memory budget",
+    ),
     (
         "MaxSolverMs",
         "sets the per-obligation SMT solver time limit in milliseconds",
@@ -64,6 +75,7 @@ pub struct DirPolicy {
     pub constant_time: bool,
     pub no_dynamic_growth: bool,
     pub max_stack_bytes: Option<u32>,
+    pub max_memory_bytes: Option<u64>,
     pub max_solver_ms: Option<u32>,
     pub forbid_capabilities: BTreeSet<String>,
 }
@@ -76,6 +88,7 @@ impl Default for DirPolicy {
             constant_time: false,
             no_dynamic_growth: false,
             max_stack_bytes: None,
+            max_memory_bytes: None,
             max_solver_ms: None,
             forbid_capabilities: BTreeSet::new(),
         }
@@ -4199,6 +4212,19 @@ fn validate_module_policy(module: &Module, diags: &mut DiagnosticBag) {
                 span,
             );
         }
+        if arg.key.as_deref() == Some("MaxMemoryBytes")
+            && arg.value.replace('_', "").parse::<u64>().is_err()
+        {
+            diags.error(
+                "DK-E709",
+                "policy",
+                format!(
+                    "invalid integer value `{}` for `[ModulePolicy].MaxMemoryBytes`",
+                    arg.value
+                ),
+                span,
+            );
+        }
     }
 }
 
@@ -4221,6 +4247,9 @@ fn parse_policy(module: &Module) -> DirPolicy {
             "NoDynamicGrowth" => policy.no_dynamic_growth = arg.value == "true",
             "MaxStackBytes" => {
                 policy.max_stack_bytes = arg.value.replace('_', "").parse::<u32>().ok();
+            }
+            "MaxMemoryBytes" => {
+                policy.max_memory_bytes = arg.value.replace('_', "").parse::<u64>().ok();
             }
             "MaxSolverMs" => {
                 policy.max_solver_ms = arg.value.replace('_', "").parse::<u32>().ok();
@@ -7500,9 +7529,10 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
 fn push_fn_decl(out: &mut String, arena: &AstArena, f: &FnDecl) {
     let _ = write!(
         out,
-        "fndecl(pub={}:ghost={}:",
+        "fndecl(pub={}:ghost={}:dmeta_ext={}:",
         u8::from(f.is_pub),
-        u8::from(f.is_ghost)
+        u8::from(f.is_ghost),
+        u8::from(crate::dmeta::is_dmeta_verified_extern(f)),
     );
     push_attrs(out, &f.attrs);
     push_type_ref(out, &f.ret_ty);
@@ -7568,6 +7598,9 @@ fn compute_canonical_ast_sha256(
             let _ = write!(canonical, "stack=1:{};", bytes);
         }
         None => canonical.push_str("stack=0;"),
+    }
+    if let Some(bytes) = policy.max_memory_bytes {
+        let _ = write!(canonical, "mem=1:{};", bytes);
     }
     match policy.max_solver_ms {
         Some(ms) => {
@@ -8139,11 +8172,12 @@ pub fn canonical_proof_interface_sha256(module: &Module, dir: &DirModule) -> Str
     push_len_str(&mut canonical, &dir.policy.environment);
     let _ = write!(
         canonical,
-        "det={};ct={};ndg={};stack={:?};solver_ms={:?};forbid[{}](",
+        "det={};ct={};ndg={};stack={:?};mem={:?};solver_ms={:?};forbid[{}](",
         u8::from(dir.policy.deterministic),
         u8::from(dir.policy.constant_time),
         u8::from(dir.policy.no_dynamic_growth),
         dir.policy.max_stack_bytes,
+        dir.policy.max_memory_bytes,
         dir.policy.max_solver_ms,
         dir.policy.forbid_capabilities.len()
     );
@@ -8704,6 +8738,12 @@ fn push_proof_iface_callable(
         || !refinement::effective_refinement_predicates(&func.ret_ty, &dir.type_aliases).is_empty();
     let called_by_other =
         referenced_by_others.contains(subject) || referenced_by_others.contains(&func.name);
+
+    let _ = write!(
+        canonical,
+        "dmeta_ext={}:",
+        u8::from(crate::dmeta::is_dmeta_verified_extern(func))
+    );
 
     if func.is_ghost || is_lattice || is_float_ret || (called_by_other && !has_explicit_contract) {
         push_fn_decl(canonical, &module.arena, func);

@@ -1742,10 +1742,56 @@ fn render_clean_verify(out: &mut String, module: &Module, v: &VerifyBlockDecl) {
 fn render_clean_claim_as_verify(out: &mut String, cl: &ClaimDecl) {
     let _ = writeln!(out, "verify \"{}\" {{", escape_string_lit(&cl.description));
     for v in &cl.verifies {
+        if v.kind == "equivalence" {
+            let parts: Vec<&str> = v
+                .args
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.len() == 2 {
+                let _ = writeln!(out, "    check equivalence({}, {})", parts[0], parts[1]);
+                continue;
+            }
+        }
         let _ = writeln!(out, "    // verify {}({})", v.kind, v.args.trim());
         out.push_str("    check true\n");
     }
     out.push_str("}\n");
+}
+
+fn extract_verify_equivalence_pairs(
+    arena: &AstArena,
+    body: &[StmtId],
+) -> Option<Vec<(String, String)>> {
+    if body.is_empty() {
+        return None;
+    }
+    let mut pairs = Vec::with_capacity(body.len());
+    for &sid in body {
+        if !arena.check_stmts.contains(&sid) {
+            return None;
+        }
+        let cond_id = extract_check_expr(arena, sid)?;
+        let Expr::Call { callee, args } = arena.expr(cond_id) else {
+            return None;
+        };
+        let Expr::Ident(callee_sym) = arena.expr(*callee) else {
+            return None;
+        };
+        if arena.text.resolve(*callee_sym) != "equivalence" || args.len() != 2 {
+            return None;
+        }
+        let (Expr::Ident(a_sym), Expr::Ident(b_sym)) = (arena.expr(args[0]), arena.expr(args[1]))
+        else {
+            return None;
+        };
+        pairs.push((
+            arena.text.resolve(*a_sym).to_string(),
+            arena.text.resolve(*b_sym).to_string(),
+        ));
+    }
+    Some(pairs)
 }
 
 fn collect_mutated_locals(module: &Module, stmts: &[StmtId]) -> BTreeSet<String> {
@@ -3065,11 +3111,19 @@ fn render_classic_module(module: &Module) -> String {
             }
             UnifiedTopItem::Verify(i) => {
                 let v = &module.verifies[i];
-                let fn_name = sanitize_classic_ident(&v.name);
-                let _ = writeln!(out, "// verify {}", v.name);
-                let _ = writeln!(out, "void Verify_{fn_name}() {{");
-                render_classic_stmt_list(&mut out, module, &v.body, "    ");
-                out.push_str("}\n");
+                if let Some(pairs) = extract_verify_equivalence_pairs(&module.arena, &v.body) {
+                    let _ = writeln!(out, "claim \"{}\" {{", escape_string_lit(&v.name));
+                    for (ref_fn, opt_fn) in pairs {
+                        let _ = writeln!(out, "    verify equivalence({ref_fn}, {opt_fn});");
+                    }
+                    out.push_str("}\n");
+                } else {
+                    let fn_name = sanitize_classic_ident(&v.name);
+                    let _ = writeln!(out, "// verify {}", v.name);
+                    let _ = writeln!(out, "void Verify_{fn_name}() {{");
+                    render_classic_stmt_list(&mut out, module, &v.body, "    ");
+                    out.push_str("}\n");
+                }
             }
             UnifiedTopItem::Claim(i) => {
                 let cl = &module.claims[i];

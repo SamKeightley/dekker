@@ -4286,6 +4286,63 @@ impl<'a> BckChecker<'a> {
                         }
                         _ => eid,
                     };
+                    if ctx.fn_name.starts_with("verify:") {
+                        if let Expr::Call { callee, args } = arena.expr(inner_eid) {
+                            if matches!(
+                                arena.expr(*callee),
+                                Expr::Ident(sym) if arena.text.resolve(*sym) == "equivalence"
+                            ) {
+                                let eq_span = arena.expr_span(inner_eid);
+                                if args.len() != 2 {
+                                    self.diags.error(
+                                        "DK-E303",
+                                        "arity",
+                                        format!(
+                                            "`equivalence(ref_fn, opt_fn)` expects 2 function arguments, found {}",
+                                            args.len()
+                                        ),
+                                        eq_span,
+                                    );
+                                } else {
+                                    for &arg_eid in args {
+                                        let arg_span = arena.expr_span(arg_eid);
+                                        match arena.expr(arg_eid) {
+                                            Expr::Ident(sym) => {
+                                                let fname = arena.text.resolve(*sym);
+                                                let known = self.functions.contains_key(fname)
+                                                    || self
+                                                        .module
+                                                        .functions
+                                                        .iter()
+                                                        .any(|f| f.name == fname);
+                                                if !known {
+                                                    self.diags.error(
+                                                        "DK-E302",
+                                                        "name",
+                                                        format!(
+                                                            "unknown function `{fname}` in `equivalence(...)`"
+                                                        ),
+                                                        arg_span,
+                                                    );
+                                                }
+                                            }
+                                            _ => {
+                                                self.diags.error(
+                                                    "DK-E303",
+                                                    "type",
+                                                    "`equivalence(ref_fn, opt_fn)` arguments must be function identifiers",
+                                                    arg_span,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                self.expr_types
+                                    .insert(inner_eid, BckTy::Bool.to_type_ref(eq_span));
+                                return false;
+                            }
+                        }
+                    }
                     let val = self.check_expr(ctx, inner_eid, Some(&BckTy::Bool));
                     let bool_qly = BckQualTy {
                         ty: BckTy::Bool,
