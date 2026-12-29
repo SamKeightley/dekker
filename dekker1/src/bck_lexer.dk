@@ -1,0 +1,1258 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.BckLexer;
+
+using Dekker1.Diag;
+using Dekker1.Token;
+
+// Mutable single-slot lexer cursor state for Clean C-Brace (.bck) LL(1) lexing
+[Static]
+region BckLexState[16] {
+    u32 TokCount;
+    u32 LastSlot;
+    u32 LastWasNewline;
+    u32 LastWasCont;
+    u32 ParenDepth;
+    u32 BracketDepth;
+    u32 KeywordCount;
+    u32 IdentCount;
+    u32 LiteralCount;
+    u32 ForeignIdiomCount;
+    u32 UnknownCount;
+    u32 LineCount;
+    u32 Overflowed;
+}
+
+void BckLexInitState(BckLexState ls) {
+    var slotId = ls.Spawn();
+    if (ls.TryGet(slotId, out var st)) {
+        st.TokCount = 0;
+        st.LastSlot = u32.MaxValue;
+        st.LastWasNewline = 0;
+        st.LastWasCont = 0;
+        st.ParenDepth = 0;
+        st.BracketDepth = 0;
+        st.KeywordCount = 0;
+        st.IdentCount = 0;
+        st.LiteralCount = 0;
+        st.ForeignIdiomCount = 0;
+        st.UnknownCount = 0;
+        st.LineCount = 1;
+        st.Overflowed = 0;
+    }
+}
+
+LexStats BckLexFinishStats(in BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        return LexStats {
+            TokenCount = st.TokCount,
+            KeywordCount = st.KeywordCount,
+            IdentCount = st.IdentCount,
+            LiteralCount = st.LiteralCount,
+            ForeignIdiomCount = st.ForeignIdiomCount,
+            UnknownCount = st.UnknownCount,
+            LineCount = st.LineCount,
+        };
+    }
+    return LexStats {
+        TokenCount = 0,
+        KeywordCount = 0,
+        IdentCount = 0,
+        LiteralCount = 0,
+        ForeignIdiomCount = 0,
+        UnknownCount = 0,
+        LineCount = 1,
+    };
+}
+
+void BckLexBumpUnknown(BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.UnknownCount = AddU32(st.UnknownCount, 1);
+    }
+}
+
+void BckLexEmitDiag(
+    BckLexState ls,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str bckCode,
+    str category,
+    u32 line,
+    u32 col,
+    u32 startOff,
+    u32 endOff,
+    str msg,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount < 256) {
+        EmitDiagWithBck(
+            diags,
+            text,
+            code,
+            bckCode,
+            category,
+            line,
+            col,
+            startOff,
+            endOff,
+            msg,
+            hint,
+            repair,
+            "",
+        );
+    }
+
+    BckLexBumpUnknown(ls);
+}
+
+void BckLexReportOverflow(
+    BckLexState ls,
+    Diagnostics diags,
+    Text text,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    bool firstOverflow = false;
+    if (ls.TryGetAt(0, out var st)) {
+        if (st.Overflowed == 0) {
+            st.Overflowed = 1;
+            firstOverflow = true;
+        }
+    }
+    if (firstOverflow) {
+        BckLexEmitDiag(
+            ls,
+            diags,
+            text,
+            "DK-E100",
+            "E_PARSE",
+            "lex",
+            line,
+            col,
+            offset,
+            AddU32(offset, tokLen),
+            "token limit exceeded (131071)",
+            "split the `.bck` source file into smaller modules under 131071 tokens",
+            "split source file",
+        );
+    }
+}
+
+void BckLexBumpKeyword(BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.KeywordCount = AddU32(st.KeywordCount, 1);
+    }
+}
+
+void BckLexBumpIdent(BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.IdentCount = AddU32(st.IdentCount, 1);
+    }
+}
+
+void BckLexBumpLiteral(BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.LiteralCount = AddU32(st.LiteralCount, 1);
+    }
+}
+
+void BckLexSetLine(BckLexState ls, u32 line) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.LineCount = line;
+    }
+}
+
+u8 BckLexPeekByte(str src, u32 srcLen, u32 pos) {
+    if (pos >= srcLen) {
+        return 0;
+    }
+    return StrByteAt(src, pos);
+}
+
+u32 BckLexSkipUtf8Cont(str src, u32 srcLen, u32 pos) {
+    u32 cur = pos;
+    while (cur < srcLen) {
+        u8 b = BckLexPeekByte(src, srcLen, cur);
+        if (b >= 128 && b < 192) {
+            cur = AddU32(cur, 1);
+        } else {
+            break;
+        }
+    }
+    return cur;
+}
+
+bool BckLexIsDigit(u8 ch) {
+    return ch >= 48 && ch <= 57;
+}
+
+bool BckLexIsHexDigit(u8 ch) {
+    if (BckLexIsDigit(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexIsAlpha(u8 ch) {
+    if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexIsIdentStart(u8 ch) {
+    if (BckLexIsAlpha(ch) || ch == 95) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexIsIdentCont(u8 ch) {
+    if (BckLexIsIdentStart(ch) || BckLexIsDigit(ch)) {
+        return true;
+    }
+    return false;
+}
+
+// Canonical Freeze 0.2 Clean C-Brace (.bck) keyword set (mirrors BCK_KEYWORDS in bck_lexer.rs)
+bool BckLexIsKeyword(str word) {
+    if (
+        StrEq(word, "module")
+        || StrEq(word, "exports")
+        || StrEq(word, "import")
+        || StrEq(word, "const")
+        || StrEq(word, "type")
+        || StrEq(word, "state")
+        || StrEq(word, "schema")
+        || StrEq(word, "pick")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "invariant")
+        || StrEq(word, "variant")
+        || StrEq(word, "effect")
+        || StrEq(word, "fn")
+        || StrEq(word, "verify")
+        || StrEq(word, "require")
+        || StrEq(word, "ensure")
+        || StrEq(word, "using")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "let")
+        || StrEq(word, "var")
+        || StrEq(word, "must")
+        || StrEq(word, "else")
+        || StrEq(word, "when")
+        || StrEq(word, "if")
+        || StrEq(word, "match")
+        || StrEq(word, "for")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "in")
+        || StrEq(word, "inout")
+        || StrEq(word, "while")
+        || StrEq(word, "break")
+        || StrEq(word, "continue")
+        || StrEq(word, "return")
+        || StrEq(word, "fail")
+        || StrEq(word, "handle")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "with")
+        || StrEq(word, "check")
+        || StrEq(word, "and")
+        || StrEq(word, "or")
+        || StrEq(word, "not")
+        || StrEq(word, "true")
+        || StrEq(word, "false")
+        || StrEq(word, "none")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "some")
+        || StrEq(word, "iso")
+        || StrEq(word, "mut")
+        || StrEq(word, "val")
+        || StrEq(word, "secret")
+        || StrEq(word, "topology")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+// Tokens that cannot terminate a .bck statement/declaration and suppress a following Newline.
+// Postfix `?` (`Question`) and hole `??` (`Coalesce`) intentionally return false.
+// Mirrors `is_continuation_token` in `compiler/crates/dekker-front/src/bck_lexer.rs`.
+bool BckLexIsContinuation(TokenKind kind, str lexStr) {
+    if (kind == TokenKind.Keyword) {
+        if (StrEq(lexStr, "and") || StrEq(lexStr, "or") || StrEq(lexStr, "not")) {
+            return true;
+        }
+        return false;
+    }
+    if (
+        kind == TokenKind.ColonAssign
+        || kind == TokenKind.Assign
+        || kind == TokenKind.LeftArrow
+        || kind == TokenKind.PlusEq
+        || kind == TokenKind.MinusEq
+        || kind == TokenKind.StarEq
+    ) {
+        return true;
+    }
+    if (
+        kind == TokenKind.PipeArrow
+        || kind == TokenKind.QuestionGt
+        || kind == TokenKind.Comma
+        || kind == TokenKind.Dot
+        || kind == TokenKind.DotDot
+        || kind == TokenKind.TildeArrow
+        || kind == TokenKind.At
+        || kind == TokenKind.LParen
+        || kind == TokenKind.LBracket
+        || kind == TokenKind.LBrace
+    ) {
+        return true;
+    }
+    if (
+        kind == TokenKind.Plus
+        || kind == TokenKind.Minus
+        || kind == TokenKind.Star
+        || kind == TokenKind.Slash
+        || kind == TokenKind.Percent
+        || kind == TokenKind.Caret
+    ) {
+        return true;
+    }
+    if (
+        kind == TokenKind.EqEq
+        || kind == TokenKind.NotEq
+        || kind == TokenKind.LAngle
+        || kind == TokenKind.RAngle
+        || kind == TokenKind.Le
+        || kind == TokenKind.Ge
+        || kind == TokenKind.Colon
+        || kind == TokenKind.Arrow
+        || kind == TokenKind.Bang
+        || kind == TokenKind.Pipe
+        || kind == TokenKind.FatArrow
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexSuppressesPrevNewline(TokenKind kind, str lexStr) {
+    if (kind == TokenKind.PipeArrow || kind == TokenKind.QuestionGt) {
+        return true;
+    }
+    if (kind == TokenKind.Keyword && StrEq(lexStr, "else")) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexPushNewline(
+    BckLexState ls,
+    Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    TextId nlSym,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    bool needSpawn = false;
+    if (ls.TryGetAt(0, out var st)) {
+        if (st.Overflowed != 0) {
+            return false;
+        }
+        if (
+            st.ParenDepth > 0
+            || st.BracketDepth > 0
+            || st.TokCount == 0
+            || st.LastWasNewline == 1
+            || st.LastWasCont == 1
+        ) {
+            return true;
+        }
+        needSpawn = true;
+    }
+    if (!needSpawn) {
+        return false;
+    }
+    if (tokens.LiveCount >= 131071) {
+        BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
+        return false;
+    }
+    bool spawned = false;
+    u32 spawnedSlot = u32.MaxValue;
+    var tokId = tokens.Spawn();
+    if (tokens.TryGet(tokId, out var tok)) {
+        tok.Kind = TokenKind.Newline;
+        tok.Lexeme = nlSym;
+        tok.Offset = offset;
+        tok.Len = tokLen;
+        tok.Line = line;
+        tok.Col = col;
+        spawned = true;
+        spawnedSlot = tokId.Slot;
+    }
+    if (!spawned) {
+        BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
+        return false;
+    }
+    if (ls.TryGetAt(0, out var st2)) {
+        st2.LastSlot = spawnedSlot;
+        st2.LastWasNewline = 1;
+        st2.LastWasCont = 0;
+        st2.TokCount = AddU32(st2.TokCount, 1);
+    }
+    return true;
+}
+
+bool BckLexPushToken(
+    BckLexState ls,
+    Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    TokenKind kind,
+    TextId lexeme,
+    str lexStr,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    bool cont = BckLexIsContinuation(kind, lexStr);
+    bool overwritePrev = false;
+    u32 prevSlot = u32.MaxValue;
+    bool okState = false;
+    if (ls.TryGetAt(0, out var st)) {
+        if (st.Overflowed != 0) {
+            return false;
+        }
+        okState = true;
+        if (
+            BckLexSuppressesPrevNewline(kind, lexStr)
+            && st.LastWasNewline == 1
+            && st.LastSlot != u32.MaxValue
+        ) {
+            overwritePrev = true;
+            prevSlot = st.LastSlot;
+        }
+    }
+    if (!okState) {
+        return false;
+    }
+    if (overwritePrev) {
+        if (tokens.TryGetAt(prevSlot, out var prevTok)) {
+            prevTok.Kind = kind;
+            prevTok.Lexeme = lexeme;
+            prevTok.Offset = offset;
+            prevTok.Len = tokLen;
+            prevTok.Line = line;
+            prevTok.Col = col;
+        }
+        if (ls.TryGetAt(0, out var stOw)) {
+            stOw.LastWasNewline = 0;
+            if (cont) {
+                stOw.LastWasCont = 1;
+            } else {
+                stOw.LastWasCont = 0;
+            }
+        }
+        return true;
+    }
+    if (tokens.LiveCount >= 131071) {
+        BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
+        return false;
+    }
+    bool spawned = false;
+    u32 spawnedSlot = u32.MaxValue;
+    var tokId = tokens.Spawn();
+    if (tokens.TryGet(tokId, out var tok)) {
+        tok.Kind = kind;
+        tok.Lexeme = lexeme;
+        tok.Offset = offset;
+        tok.Len = tokLen;
+        tok.Line = line;
+        tok.Col = col;
+        spawned = true;
+        spawnedSlot = tokId.Slot;
+    }
+    if (!spawned) {
+        BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
+        return false;
+    }
+    if (ls.TryGetAt(0, out var st2)) {
+        st2.LastSlot = spawnedSlot;
+        st2.LastWasNewline = 0;
+        if (cont) {
+            st2.LastWasCont = 1;
+        } else {
+            st2.LastWasCont = 0;
+        }
+        st2.TokCount = AddU32(st2.TokCount, 1);
+    }
+    return true;
+}
+
+bool BckLexEmitRawToken(
+    Tokens tokens,
+    TokenKind kind,
+    TextId lexeme,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    if (kind != TokenKind.Eof) {
+        if (tokens.LiveCount >= 131071) {
+            return false;
+        }
+    } else if (tokens.LiveCount >= 131072) {
+        return false;
+    }
+
+    var tokId = tokens.Spawn();
+    if (tokens.TryGet(tokId, out var tok)) {
+        tok.Kind = kind;
+        tok.Lexeme = lexeme;
+        tok.Offset = offset;
+        tok.Len = tokLen;
+        tok.Line = line;
+        tok.Col = col;
+        return true;
+    }
+    return false;
+}
+
+void BckLexAdjustDelims(BckLexState ls, TokenKind kind) {
+    if (!ls.TryGetAt(0, out var st)) {
+        return;
+    }
+    if (kind == TokenKind.LParen) {
+        st.ParenDepth = AddU32(st.ParenDepth, 1);
+    } else if (kind == TokenKind.RParen) {
+        st.ParenDepth = SubU32(st.ParenDepth, 1);
+    } else if (kind == TokenKind.LBracket) {
+        st.BracketDepth = AddU32(st.BracketDepth, 1);
+    } else if (kind == TokenKind.RBracket) {
+        st.BracketDepth = SubU32(st.BracketDepth, 1);
+    }
+}
+
+// Stage 1 Clean C-Brace (.bck) LL(1) lexer entrypoint
+pub LexStats LexBckSource(str src, Text text, Tokens tokens, Diagnostics diags) {
+    using var ls = BckLexState.Init();
+    BckLexInitState(ls);
+    u32 srcLen = StrLen(src);
+    u32 pos = 0;
+    u32 line = 1;
+    u32 col = 1;
+    var nlSym = text.Intern("\n");
+
+    // Optional shebang `#!...` on line 1
+    if (
+        srcLen >= 2
+        && BckLexPeekByte(src, srcLen, 0) == 35
+        && BckLexPeekByte(src, srcLen, 1) == 33
+    ) {
+        while (pos < srcLen && BckLexPeekByte(src, srcLen, pos) != 10) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+        }
+    }
+
+    while (pos < srcLen) {
+        u8 ch = BckLexPeekByte(src, srcLen, pos);
+
+        // Horizontal whitespace
+        if (ch == 32 || ch == 9) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            continue;
+        }
+
+        // Carriage return
+        if (ch == 13) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+
+        // Line break (significant Newline subject to LL(1) suppression rules)
+        if (ch == 10) {
+            u32 nlStart = pos;
+            u32 nlLine = line;
+            u32 nlCol = col;
+            pos = AddU32(pos, 1);
+            line = AddU32(line, 1);
+            col = 1;
+            BckLexSetLine(ls, line);
+            if (!BckLexPushNewline(ls, tokens, diags, text, nlSym, nlStart, 1, nlLine, nlCol)) {
+                break;
+            }
+            continue;
+        }
+
+        u8 nextB = BckLexPeekByte(src, srcLen, AddU32(pos, 1));
+
+        // Line comments: // ... (block comments `/* ... */` are intentionally unsupported in `.bck`)
+        if (ch == 47 && nextB == 47) {
+            pos = AddU32(pos, 2);
+            col = AddU32(col, 2);
+            while (pos < srcLen && BckLexPeekByte(src, srcLen, pos) != 10) {
+                if (BckLexPeekByte(src, srcLen, pos) == 13) {
+                    pos = AddU32(pos, 1);
+                } else {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                }
+            }
+            continue;
+        }
+
+        u32 start = pos;
+        u32 startLine = line;
+        u32 startCol = col;
+
+        // Hard trap: semicolon `;` -> DK-E151 (E_SEMICOLON)
+        if (ch == 59) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            BckLexEmitDiag(
+                ls,
+                diags,
+                text,
+                "DK-E151",
+                "E_SEMICOLON",
+                "lex",
+                startLine,
+                startCol,
+                start,
+                pos,
+                "semicolons `;` are forbidden in Clean C-Brace (`.bck`) syntax; statements are newline-terminated",
+                "omit semicolons `;` in Clean C-Brace (`.bck`) syntax; statements are newline-terminated",
+                "remove `;`",
+            );
+
+            // Recover as statement boundary so `a; b` and `a;\n` parse without cascades.
+            if (!BckLexPushNewline(ls, tokens, diags, text, nlSym, start, 1, startLine, startCol)) {
+                break;
+            }
+            continue;
+        }
+
+        // UTF-8 string literal: "..." with escape validation
+        if (ch == 34) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            bool closed = false;
+            while (pos < srcLen) {
+                u8 sc = BckLexPeekByte(src, srcLen, pos);
+                if (sc == 34) {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                    closed = true;
+                    break;
+                }
+                if (sc == 10 || sc == 13) {
+                    break;
+                }
+                if (sc == 92) {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                    if (pos >= srcLen) {
+                        break;
+                    }
+                    u8 esc = BckLexPeekByte(src, srcLen, pos);
+                    if (esc == 10 || esc == 13) {
+                        // Trailing `\` before line break: stop before the newline so the outer
+                        // loop increments `line` and resets `col = 1` cleanly.
+                        break;
+                    }
+                    pos = AddU32(pos, 1);
+                    if (esc >= 128) {
+                        pos = BckLexSkipUtf8Cont(src, srcLen, pos);
+                    }
+                    col = AddU32(col, 1);
+                    if (esc == 120) {
+                        u8 hi = BckLexPeekByte(src, srcLen, pos);
+                        u8 lo = BckLexPeekByte(src, srcLen, AddU32(pos, 1));
+                        if (
+                            AddU32(pos, 1) < srcLen
+                            && BckLexIsHexDigit(hi)
+                            && BckLexIsHexDigit(lo)
+                        ) {
+                            pos = AddU32(pos, 2);
+                            col = AddU32(col, 2);
+                        } else {
+                            BckLexEmitDiag(
+                                ls,
+                                diags,
+                                text,
+                                "DK-E100",
+                                "E_PARSE",
+                                "lex",
+                                startLine,
+                                startCol,
+                                start,
+                                pos,
+                                "invalid `\\x` escape in string literal; expected two hex digits",
+                                "write two hexadecimal digits after `\\x`",
+                                "use `\\xHH`",
+                            );
+                        }
+                    } else if (
+                        esc != 110
+                        && esc != 114
+                        && esc != 116
+                        && esc != 92
+                        && esc != 34
+                        && esc != 48
+                    ) {
+                        BckLexEmitDiag(
+                            ls,
+                            diags,
+                            text,
+                            "DK-E100",
+                            "E_PARSE",
+                            "lex",
+                            startLine,
+                            startCol,
+                            start,
+                            pos,
+                            "unknown escape sequence in string literal",
+                            "use a valid escape (`\\n`, `\\r`, `\\t`, `\\\\`, `\\\"`, `\\0`, or `\\xHH`)",
+                            "fix escape sequence",
+                        );
+                    }
+
+                    continue;
+                }
+                pos = AddU32(pos, 1);
+                if (sc >= 128) {
+                    pos = BckLexSkipUtf8Cont(src, srcLen, pos);
+                }
+                col = AddU32(col, 1);
+            }
+            if (!closed) {
+                BckLexEmitDiag(
+                    ls,
+                    diags,
+                    text,
+                    "DK-E100",
+                    "E_PARSE",
+                    "lex",
+                    startLine,
+                    startCol,
+                    start,
+                    pos,
+                    "unterminated string literal",
+                    "close the string literal with a double quote before end of line or EOF",
+                    "add closing `\"`",
+                );
+            }
+
+            u32 strLen = SubU32(pos, start);
+            var strSym = text.InternSlice(src, start, strLen);
+            if (!BckLexPushToken(
+                ls,
+                tokens,
+                diags,
+                text,
+                TokenKind.StrLit,
+                strSym,
+                text.Get(strSym),
+                start,
+                strLen,
+                startLine,
+                startCol,
+            )) {
+                break;
+            }
+
+            BckLexBumpLiteral(ls);
+            continue;
+        }
+
+        // Numeric literals: decimal, `0x` hex, `0b` binary, `_` separators, floats `1.0`, `1e-5`
+        if (BckLexIsDigit(ch)) {
+            bool isFloat = false;
+            if (ch == 48 && (nextB == 120 || nextB == 88)) {
+                pos = AddU32(pos, 2);
+                col = AddU32(col, 2);
+                u32 digitsStart = pos;
+                bool sawHex = false;
+                while (
+                    pos < srcLen
+                    && (BckLexIsHexDigit(BckLexPeekByte(src, srcLen, pos)) || BckLexPeekByte(src, srcLen, pos) == 95)
+                ) {
+                    if (BckLexIsHexDigit(BckLexPeekByte(src, srcLen, pos))) {
+                        sawHex = true;
+                    }
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                }
+                if (!sawHex || pos == digitsStart) {
+                    BckLexEmitDiag(
+                        ls,
+                        diags,
+                        text,
+                        "DK-E100",
+                        "E_PARSE",
+                        "lex",
+                        startLine,
+                        startCol,
+                        start,
+                        pos,
+                        "expected hexadecimal digits after `0x`",
+                        "provide at least one hex digit (`0-9`, `a-f`, `A-F`) after `0x`",
+                        "add hex digits",
+                    );
+                }
+            } else if (ch == 48 && (nextB == 98 || nextB == 66)) {
+                pos = AddU32(pos, 2);
+                col = AddU32(col, 2);
+                u32 digitsStart = pos;
+                bool sawBin = false;
+                bool badBin = false;
+                while (pos < srcLen) {
+                    u8 bc = BckLexPeekByte(src, srcLen, pos);
+                    if (!BckLexIsIdentCont(bc)) {
+                        break;
+                    }
+                    if (bc == 48 || bc == 49) {
+                        sawBin = true;
+                    } else if (bc != 95) {
+                        badBin = true;
+                    }
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                }
+                if (!sawBin || badBin || pos == digitsStart) {
+                    BckLexEmitDiag(
+                        ls,
+                        diags,
+                        text,
+                        "DK-E100",
+                        "E_PARSE",
+                        "lex",
+                        startLine,
+                        startCol,
+                        start,
+                        pos,
+                        "invalid binary literal after `0b`",
+                        "use only binary digits `0` and `1` (with optional `_` separators) after `0b`",
+                        "fix binary digits",
+                    );
+                }
+            } else {
+                while (
+                    pos < srcLen
+                    && (BckLexIsDigit(BckLexPeekByte(src, srcLen, pos)) || BckLexPeekByte(src, srcLen, pos) == 95)
+                ) {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                }
+
+                // Fractional part `.digits` (avoid consuming `..` range operator)
+                if (
+                    AddU32(pos, 1) < srcLen
+                    && BckLexPeekByte(src, srcLen, pos) == 46
+                    && BckLexIsDigit(BckLexPeekByte(src, srcLen, AddU32(pos, 1)))
+                ) {
+                    isFloat = true;
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                    while (
+                        pos < srcLen
+                        && (BckLexIsDigit(BckLexPeekByte(src, srcLen, pos)) || BckLexPeekByte(src, srcLen, pos) == 95)
+                    ) {
+                        pos = AddU32(pos, 1);
+                        col = AddU32(col, 1);
+                    }
+                }
+
+                // Scientific exponent `e`/`E` `[+|-]?` `digits`
+                u8 expCh = BckLexPeekByte(src, srcLen, pos);
+                if (pos < srcLen && (expCh == 101 || expCh == 69)) {
+                    u8 e1 = BckLexPeekByte(src, srcLen, AddU32(pos, 1));
+                    u8 e2 = BckLexPeekByte(src, srcLen, AddU32(pos, 2));
+                    bool hasExpDigits = false;
+                    if (AddU32(pos, 1) < srcLen && BckLexIsDigit(e1)) {
+                        hasExpDigits = true;
+                    } else if (
+                        AddU32(pos, 2) < srcLen
+                        && (e1 == 43 || e1 == 45)
+                        && BckLexIsDigit(e2)
+                    ) {
+                        hasExpDigits = true;
+                    }
+                    if (hasExpDigits) {
+                        isFloat = true;
+                        pos = AddU32(pos, 1);
+                        col = AddU32(col, 1);
+                        u8 signCh = BckLexPeekByte(src, srcLen, pos);
+                        if (signCh == 43 || signCh == 45) {
+                            pos = AddU32(pos, 1);
+                            col = AddU32(col, 1);
+                        }
+                        while (
+                            pos < srcLen
+                            && (BckLexIsDigit(BckLexPeekByte(src, srcLen, pos)) || BckLexPeekByte(src, srcLen, pos) == 95)
+                        ) {
+                            pos = AddU32(pos, 1);
+                            col = AddU32(col, 1);
+                        }
+                    }
+                }
+            }
+            u32 numLen = SubU32(pos, start);
+            var numSym = text.InternSlice(src, start, numLen);
+            TokenKind numKind = TokenKind.IntLit;
+            if (isFloat) {
+                numKind = TokenKind.FloatLit;
+            }
+            if (!BckLexPushToken(
+                ls,
+                tokens,
+                diags,
+                text,
+                numKind,
+                numSym,
+                text.Get(numSym),
+                start,
+                numLen,
+                startLine,
+                startCol,
+            )) {
+                break;
+            }
+
+            BckLexBumpLiteral(ls);
+            continue;
+        }
+
+        // Identifiers, wildcard `_`, and .bck keywords
+        if (BckLexIsIdentStart(ch)) {
+            while (pos < srcLen && BckLexIsIdentCont(BckLexPeekByte(src, srcLen, pos))) {
+                pos = AddU32(pos, 1);
+                col = AddU32(col, 1);
+            }
+            u32 idLen = SubU32(pos, start);
+            var idSym = text.InternSlice(src, start, idLen);
+            var idStr = text.Get(idSym);
+            if (BckLexIsKeyword(idStr)) {
+                if (!BckLexPushToken(
+                    ls,
+                    tokens,
+                    diags,
+                    text,
+                    TokenKind.Keyword,
+                    idSym,
+                    idStr,
+                    start,
+                    idLen,
+                    startLine,
+                    startCol,
+                )) {
+                    break;
+                }
+
+                BckLexBumpKeyword(ls);
+            } else {
+                if (!BckLexPushToken(
+                    ls,
+                    tokens,
+                    diags,
+                    text,
+                    TokenKind.Ident,
+                    idSym,
+                    idStr,
+                    start,
+                    idLen,
+                    startLine,
+                    startCol,
+                )) {
+                    break;
+                }
+
+                BckLexBumpIdent(ls);
+            }
+            continue;
+        }
+
+        // Two-character operators (exact Stage 0 `bck_lexer.rs` set)
+        TokenKind opKind = TokenKind.Unknown;
+        u32 step = 0;
+        if (ch == 58 && nextB == 61) {
+            opKind = TokenKind.ColonAssign;
+            step = 2;
+        } else if (ch == 60 && nextB == 45) {
+            opKind = TokenKind.LeftArrow;
+            step = 2;
+        } else if (ch == 45 && nextB == 62) {
+            opKind = TokenKind.Arrow;
+            step = 2;
+        } else if (ch == 61 && nextB == 62) {
+            opKind = TokenKind.FatArrow;
+            step = 2;
+        } else if (ch == 126 && nextB == 62) {
+            opKind = TokenKind.TildeArrow;
+            step = 2;
+        } else if (ch == 63 && nextB == 62) {
+            opKind = TokenKind.QuestionGt;
+            step = 2;
+        } else if (ch == 124 && nextB == 62) {
+            opKind = TokenKind.PipeArrow;
+            step = 2;
+        } else if (ch == 63 && nextB == 63) {
+            opKind = TokenKind.Coalesce;
+            step = 2;
+        } else if (ch == 46 && nextB == 46) {
+            opKind = TokenKind.DotDot;
+            step = 2;
+        } else if (ch == 61 && nextB == 61) {
+            opKind = TokenKind.EqEq;
+            step = 2;
+        } else if (ch == 33 && nextB == 61) {
+            opKind = TokenKind.NotEq;
+            step = 2;
+        } else if (ch == 60 && nextB == 61) {
+            opKind = TokenKind.Le;
+            step = 2;
+        } else if (ch == 62 && nextB == 61) {
+            opKind = TokenKind.Ge;
+            step = 2;
+        } else if (ch == 43 && nextB == 61) {
+            opKind = TokenKind.PlusEq;
+            step = 2;
+        } else if (ch == 45 && nextB == 61) {
+            opKind = TokenKind.MinusEq;
+            step = 2;
+        } else if (ch == 42 && nextB == 61) {
+            opKind = TokenKind.StarEq;
+            step = 2;
+        }
+
+        if (step > 0) {
+            pos = AddU32(pos, step);
+            col = AddU32(col, step);
+            var opSym = text.InternSlice(src, start, step);
+            if (!BckLexPushToken(
+                ls,
+                tokens,
+                diags,
+                text,
+                opKind,
+                opSym,
+                text.Get(opSym),
+                start,
+                step,
+                startLine,
+                startCol,
+            )) {
+                break;
+            }
+
+            continue;
+        }
+
+        // Hard trap: bare `=` -> DK-E150 (E_BARE_EQ)
+        if (ch == 61) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            BckLexEmitDiag(
+                ls,
+                diags,
+                text,
+                "DK-E150",
+                "E_BARE_EQ",
+                "lex",
+                startLine,
+                startCol,
+                start,
+                pos,
+                "bare `=` is forbidden in Clean C-Brace (`.bck`) syntax; use `:=` to bind, `<-` to assign, or `==` to compare",
+                "use `:=` to bind, `<-` to assign, and `==` to compare; bare `=` is forbidden in Clean C-Brace (`.bck`) syntax",
+                "replace `=` with `:=`, `<-`, or `==`",
+            );
+
+            var eqSym = text.InternSlice(src, start, 1);
+            if (!BckLexPushToken(
+                ls,
+                tokens,
+                diags,
+                text,
+                TokenKind.Assign,
+                eqSym,
+                text.Get(eqSym),
+                start,
+                1,
+                startLine,
+                startCol,
+            )) {
+                break;
+            }
+
+            continue;
+        }
+
+        // Single-character punctuation & operators (exact Stage 0 `bck_lexer.rs` set)
+        TokenKind oneKind = TokenKind.Unknown;
+        switch (ch) {
+            case 40: {
+                oneKind = TokenKind.LParen;
+            }
+            case 41: {
+                oneKind = TokenKind.RParen;
+            }
+            case 91: {
+                oneKind = TokenKind.LBracket;
+            }
+            case 93: {
+                oneKind = TokenKind.RBracket;
+            }
+            case 123: {
+                oneKind = TokenKind.LBrace;
+            }
+            case 125: {
+                oneKind = TokenKind.RBrace;
+            }
+            case 44: {
+                oneKind = TokenKind.Comma;
+            }
+            case 46: {
+                oneKind = TokenKind.Dot;
+            }
+            case 58: {
+                oneKind = TokenKind.Colon;
+            }
+            case 64: {
+                oneKind = TokenKind.At;
+            }
+            case 63: {
+                oneKind = TokenKind.Question;
+            }
+            case 43: {
+                oneKind = TokenKind.Plus;
+            }
+            case 45: {
+                oneKind = TokenKind.Minus;
+            }
+            case 42: {
+                oneKind = TokenKind.Star;
+            }
+            case 47: {
+                oneKind = TokenKind.Slash;
+            }
+            case 37: {
+                oneKind = TokenKind.Percent;
+            }
+            case 94: {
+                oneKind = TokenKind.Caret;
+            }
+            case 60: {
+                oneKind = TokenKind.LAngle;
+            }
+            case 62: {
+                oneKind = TokenKind.RAngle;
+            }
+            case 33: {
+                oneKind = TokenKind.Bang;
+            }
+            case 124: {
+                oneKind = TokenKind.Pipe;
+            }
+            default: {
+                oneKind = TokenKind.Unknown;
+            }
+        }
+        if (oneKind != TokenKind.Unknown) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            BckLexAdjustDelims(ls, oneKind);
+            var oneSym = text.InternSlice(src, start, 1);
+            if (!BckLexPushToken(
+                ls,
+                tokens,
+                diags,
+                text,
+                oneKind,
+                oneSym,
+                text.Get(oneSym),
+                start,
+                1,
+                startLine,
+                startCol,
+            )) {
+                break;
+            }
+
+            continue;
+        }
+
+        // Unexpected character
+        pos = AddU32(pos, 1);
+        if (ch >= 128) {
+            pos = BckLexSkipUtf8Cont(src, srcLen, pos);
+        }
+        col = AddU32(col, 1);
+        BckLexEmitDiag(
+            ls,
+            diags,
+            text,
+            "DK-E100",
+            "E_PARSE",
+            "lex",
+            startLine,
+            startCol,
+            start,
+            pos,
+            "unexpected character in `.bck` source",
+            "remove or replace the unexpected character with valid Clean C-Brace (`.bck`) syntax",
+            "remove unexpected character",
+        );
+    }
+
+    // Ensure non-empty token streams end with a synthetic Newline before Eof
+    bool needSynthNl = false;
+    if (ls.TryGetAt(0, out var stEnd)) {
+        if (stEnd.Overflowed == 0 && stEnd.TokCount > 0 && stEnd.LastWasNewline == 0) {
+            needSynthNl = true;
+        }
+    }
+    if (needSynthNl) {
+        if (BckLexEmitRawToken(tokens, TokenKind.Newline, nlSym, pos, 0, line, col)) {
+            if (ls.TryGetAt(0, out var stEnd2)) {
+                stEnd2.TokCount = AddU32(stEnd2.TokCount, 1);
+            }
+        } else {
+            BckLexReportOverflow(ls, diags, text, pos, 0, line, col);
+        }
+    }
+    var eofSym = text.Intern("");
+    BckLexEmitRawToken(tokens, TokenKind.Eof, eofSym, pos, 0, line, col);
+    return BckLexFinishStats(ls);
+}

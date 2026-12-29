@@ -1462,8 +1462,8 @@ fn emit_text_and_arena_helpers(out: &mut String) {
 
 DK_MAYBE_UNUSED static inline bool dk_text_init(DkTextPool *t, uint32_t byte_capacity) {
     memset(t, 0, sizeof(*t));
-    const uint32_t entry_cap = 16384u;
-    const uint32_t table_cap = 32768u;
+    const uint32_t entry_cap = 65536u;
+    const uint32_t table_cap = 131072u;
     const size_t gran = dk_os_page_granularity();
     const size_t byte_cap = dk_align_up((size_t)(byte_capacity < 4096u ? 4096u : byte_capacity), gran);
     const size_t off_offsets = 0u;
