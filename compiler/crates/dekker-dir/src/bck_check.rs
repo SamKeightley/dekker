@@ -6229,6 +6229,7 @@ impl<'a> BckChecker<'a> {
         };
 
         let mut combined_origin = src_val.origin;
+        let mut any_secret = src_val.is_secret;
         let mut seen_fields = BTreeSet::new();
         for (fname, veid) in updates {
             let vspan = self.module.arena.expr_span(veid);
@@ -6260,6 +6261,7 @@ impl<'a> BckChecker<'a> {
             }
             self.verify_assignable(&finfo.qly, &fval, vspan);
             combined_origin = combined_origin.combine(fval.origin);
+            any_secret |= fval.is_secret;
         }
 
         // Consuming `src_eid` marks the source `iso` variable moved.
@@ -6271,7 +6273,7 @@ impl<'a> BckChecker<'a> {
             brand: brand.clone(),
             state: Some(target_state.to_string()),
         };
-        let is_secret = src_val.is_secret;
+        let is_secret = any_secret || self.type_contains_secret(&out_ty);
         BckVal {
             ty: out_ty,
             cap: Some(OwnershipCap::Iso),
@@ -7288,6 +7290,57 @@ impl<'a> BckChecker<'a> {
             return v;
         }
 
+        // 1b. Functional primitive numeric conversions (`usize(x)`, `u64(x)`, `i64(x)`, `f32(x)`, `f64(x)`).
+        if IntKind::from_name(cname).is_some() || matches!(cname, "f32" | "f64") {
+            if args.len() != 1 {
+                self.diags.error(
+                    "DK-E303",
+                    "arity",
+                    format!("`{cname}(expr)` expects 1 argument, found {}", args.len()),
+                    span,
+                );
+                return BckVal::unknown();
+            }
+            let rval = self.eval_pipe_first_arg(ctx, args[0], None, is_pipe_try);
+            if is_link_ty(&rval.ty) {
+                self.diags.error(
+                    "DK-E328",
+                    "link",
+                    "unforgeable `Link[T @G]` cannot be converted to an integer",
+                    span,
+                );
+            } else if !matches!(
+                rval.ty,
+                BckTy::Int { .. }
+                    | BckTy::IntLit { .. }
+                    | BckTy::Float { .. }
+                    | BckTy::FloatLit { .. }
+                    | BckTy::Bool
+                    | BckTy::Unknown
+            ) {
+                self.diags.error(
+                    "DK-E303",
+                    "type",
+                    format!("cannot convert `{}` to `{cname}`", rval.ty.display_bck()),
+                    span,
+                );
+            }
+            let out_ty = if let Some(kind) = IntKind::from_name(cname) {
+                BckTy::Int {
+                    kind,
+                    unit: BckUnitDim::dimensionless(),
+                }
+            } else {
+                BckTy::Float {
+                    bits: if cname == "f32" { 32 } else { 64 },
+                    unit: BckUnitDim::dimensionless(),
+                }
+            };
+            let mut out = BckVal::rvalue(out_ty);
+            out.is_secret = rval.is_secret;
+            return out;
+        }
+
         // 2. Declared user function in module.
         if let Some(sig) = self.functions.get(cname).cloned() {
             return self.check_user_fn_call(
@@ -7297,6 +7350,7 @@ impl<'a> BckChecker<'a> {
                 args,
                 labels,
                 is_pipe_try,
+                false,
                 span,
             );
         }
@@ -7486,6 +7540,7 @@ impl<'a> BckChecker<'a> {
         args: &[ExprId],
         labels: &[Option<String>],
         is_pipe_try: bool,
+        is_effect_op: bool,
         span: Span,
     ) -> BckVal {
         ctx.called_fns.insert(sig.name.clone());
@@ -7642,6 +7697,21 @@ impl<'a> BckChecker<'a> {
                 self.consume_for_iso(ctx, aeid, aspan);
             }
 
+            if is_effect_op
+                && !param.qly.is_secret
+                && (aval.is_secret || self.type_contains_secret(&aval.ty))
+            {
+                self.diags.error(
+                    "DK-E922",
+                    "secret",
+                    format!(
+                        "cannot leak `secret` value into non-`secret` effect operation `{}`",
+                        sig.name
+                    ),
+                    aspan,
+                );
+            }
+
             self.verify_assignable(&instantiated_param, &aval, aspan);
 
             // `VA-C4` Vector 1: passing a local `Columnar`/`topology`/`SpscRing` owner or local slice
@@ -7727,10 +7797,11 @@ impl<'a> BckChecker<'a> {
     ) {
         if let BckTy::TypeParam(ref tp) = pattern.ty {
             if !matches!(actual.ty, BckTy::Unknown) {
+                let sec = actual.is_secret || self.type_contains_secret(&actual.ty);
                 subst.types.entry(tp.clone()).or_insert_with(|| BckQualTy {
                     ty: actual.ty.materialize_default(),
                     cap: actual.cap.filter(|c| *c == OwnershipCap::Iso),
-                    is_secret: actual.is_secret,
+                    is_secret: sec,
                 });
             }
             return;
@@ -8069,7 +8140,9 @@ impl<'a> BckChecker<'a> {
                 fval.origin
             };
             combined_origin = combined_origin.combine(field_origin);
-            any_arg_secret |= fval.is_secret;
+            if fval.is_secret && !expected_fqly.is_secret {
+                any_arg_secret = true;
+            }
         }
 
         let out_ty = BckTy::Schema {
@@ -8077,8 +8150,7 @@ impl<'a> BckChecker<'a> {
             brand: inferred_brand,
             state: None,
         };
-        let _ = any_arg_secret;
-        let is_secret = false;
+        let is_secret = any_arg_secret;
         let out_cap = if self.is_type_affine_or_non_copy(&out_ty) {
             Some(OwnershipCap::Iso)
         } else {
@@ -8184,7 +8256,9 @@ impl<'a> BckChecker<'a> {
                 aval.origin
             };
             combined_origin = combined_origin.combine(arg_origin);
-            any_arg_secret |= aval.is_secret;
+            if aval.is_secret && !instantiated.is_secret {
+                any_arg_secret = true;
+            }
         }
 
         let out_targs: Vec<BckQualTy> = vinfo
@@ -8202,8 +8276,7 @@ impl<'a> BckChecker<'a> {
             name: variant_name.to_string(),
             type_args: out_targs,
         };
-        let _ = any_arg_secret;
-        let is_secret = false;
+        let is_secret = any_arg_secret;
         let out_cap = if self.is_type_affine_or_non_copy(&out_ty) {
             Some(OwnershipCap::Iso)
         } else {
@@ -8416,35 +8489,7 @@ impl<'a> BckChecker<'a> {
                     );
                     return BckVal::unknown();
                 };
-                // Enforce effect operation signature (`VA-M1`) AND reject leaking `secret`
-                // values into effect operations not explicitly declared `secret` (`VA-C2` -> `DK-E922`).
-                let any_param_explicit_secret = msig.params.iter().any(|p| p.qly.is_secret);
-                if !any_param_explicit_secret {
-                    for &a in args {
-                        let av_preview = self.check_expr(ctx, a, None);
-                        if av_preview.is_secret || self.type_contains_secret(&av_preview.ty) {
-                            let aspan = self.module.arena.expr_span(a);
-                            let already = self
-                                .diags
-                                .items()
-                                .iter()
-                                .any(|d| d.code == "DK-E922" && d.span == aspan);
-                            if !already {
-                                self.diags.error(
-                                    "DK-E922",
-                                    "secret",
-                                    format!(
-                                        "cannot pass `secret` data to effect operation `{ns}.{method}`"
-                                    ),
-                                    aspan,
-                                );
-                            }
-                        }
-                    }
-                    // Reset any side-effect moves from preview? Wait: `check_expr` does NOT consume moves
-                    // (only `consume_if_affine` / `consume_for_iso` does!), except `check_morph_expr`.
-                }
-                self.check_user_fn_call(ctx, &msig, &[], args, labels, is_pipe_try, span)
+                self.check_user_fn_call(ctx, &msig, &[], args, labels, is_pipe_try, true, span)
             }
             _ => {
                 for &a in args {
@@ -9585,7 +9630,12 @@ impl<'a> BckChecker<'a> {
         }
 
         // 1. Constant-Time `secret` Taint Leak (`DK-E922` / `E_SECRET_LEAK`).
-        if found.is_secret && !expected.is_secret {
+        //    An aggregate `Schema`/`Variant` whose own declaration carries a `secret` field
+        //    (`self.type_contains_secret(&expected.ty)`) preserves field-level secrecy when bound
+        //    or returned as that aggregate, whereas non-`secret` types without secret fields
+        //    (and `fail`, `Effect` ops, `Console`/`Fs`/`Net`/`Store`, and `==`/`!=` branches) reject it!
+        let expected_allows_secret = expected.is_secret || self.type_contains_secret(&expected.ty);
+        if (found.is_secret || self.type_contains_secret(&found.ty)) && !expected_allows_secret {
             self.diags.error(
                 "DK-E922",
                 "secret",
@@ -12689,5 +12739,273 @@ fn bad(x : i64) using [Rng] {
                 .any(|c| c == "DK-E308" || c == "DK-E302" || c == "DK-E335"),
             "expected unknown effect op diagnostic in {va_m1:?}"
         );
+
+        // VA-M1 (signature arity/type/return check on declared effect operation) + VA-C2 (secret leak to effect op).
+        let va_m1_sig = check_bck_src(
+            r#"@profile(systems)
+module exploit.m1_sig exports [bad_eff]
+effect Audit {
+    fn log_code(code : u32) -> u64 ! IoErr
+}
+fn bad_eff(sec : secret u32) -> u64 ! IoErr using [Audit] {
+    let wrong_ty : bool := Audit.log_code("not_a_u32")?
+    let leaked := Audit.log_code(sec)?
+    return leaked
+}
+"#,
+        );
+        assert!(va_m1_sig.contains(&"DK-E303".to_string()), "{va_m1_sig:?}");
+        assert!(va_m1_sig.contains(&"DK-E922".to_string()), "{va_m1_sig:?}");
+
+        // VA-C3 (inner-scope local `@L` pool brand escaping via `<-` assignment to outer `var` + duplicate `@L` local pools).
+        let va_c3_assign = check_bck_src(
+            r#"@profile(systems)
+module exploit.c3_assign exports [Plain, outer_escape, dup_local_brand]
+schema Plain { id : u64 }
+fn outer_escape(cond : bool) {
+    var outer_p : topology[Plain, 4] @L := pool()
+    var saved : Link[Plain @L]? := none
+    if cond {
+        var inner_p : topology[Plain, 4] @L := pool()
+        let h := inner_p.mint(Plain(@id 9))
+        saved <- some(h)
+    }
+}
+fn dup_local_brand() {
+    var p1 : topology[Plain, 4] @L := pool()
+    var p2 : topology[Plain, 4] @L := pool()
+    let h1 := p1.mint(Plain(@id 1))
+    let _ := p2.get(h1)
+}
+"#,
+        );
+        assert!(
+            va_c3_assign
+                .iter()
+                .filter(|c| c.as_str() == "DK-E330")
+                .count()
+                >= 2,
+            "expected >=2 DK-E330 errors for lexical & duplicate @L pool brands, got {va_c3_assign:?}"
+        );
+    }
+
+    #[test]
+    fn va_m2_cross_module_schema_opacity_and_mixed_dk_bck_package_guard() {
+        use dekker_front::ast::AttrArg;
+
+        // 1. Cross-module `.bck` `schema` opacity (`__bck_origin_ns` mismatch -> `DK-E333`),
+        //    while `pick` projection fields remain accessible across modules.
+        let mut vault_diags = DiagnosticBag::new();
+        let mut m = dekker_front::bck_parser::parse_bck_module(
+            r#"@profile(app)
+module pkg.app exports [read_public, break_opaque_field, break_opaque_ctor]
+
+schema Vault {
+    id : u64
+    pin : u32
+}
+
+schema VaultPublic := Vault pick [id]
+
+fn read_public(vp : VaultPublic) -> u64 {
+    return vp.id
+}
+
+fn break_opaque_field(v : Vault) -> u32 {
+    return v.pin
+}
+
+fn break_opaque_ctor() -> Vault {
+    return Vault(@id 1, @pin 2)
+}
+"#,
+            &mut vault_diags,
+        );
+        assert!(!vault_diags.has_errors(), "{:?}", vault_diags.items());
+
+        for sc in &mut m.structs {
+            sc.attrs.push(Attr {
+                name: "__bck_origin_ns".to_string(),
+                args: vec![AttrArg {
+                    key: None,
+                    value: "pkg.vault".to_string(),
+                }],
+                span: sp(),
+            });
+        }
+        let (codes, _) = check_codes(&m);
+        assert_eq!(
+            codes.iter().filter(|c| c.as_str() == "DK-E333").count(),
+            2,
+            "expected 2 DK-E333 errors (field read + direct constructor) across module boundary, got {codes:?}"
+        );
+
+        // 2. Mixed `.dk`+`.bck` package guard (`SyntaxStyle::Classic` entry with `.bck`-origin declarations):
+        //    Freeze 0.2 errors in `.bck` helper functions AND cross-module `.bck` `schema` opacity in `.dk`
+        //    functions MUST NOT be bypassed!
+        let mut bck_helper_diags = DiagnosticBag::new();
+        let mut helper_mod = dekker_front::bck_parser::parse_bck_module(
+            r#"@profile(systems)
+module pkg.helper exports [Vault, leak_helper]
+
+schema Vault {
+    code : u64
+}
+
+fn leak_helper(flag : secret bool) -> u64 {
+    when flag => return 1
+    return 0
+}
+"#,
+            &mut bck_helper_diags,
+        );
+        assert!(!bck_helper_diags.has_errors());
+        for sc in &mut helper_mod.structs {
+            sc.attrs.push(Attr {
+                name: "__bck_origin_ns".to_string(),
+                args: vec![AttrArg {
+                    key: None,
+                    value: "pkg.helper".to_string(),
+                }],
+                span: sp(),
+            });
+        }
+        for f in &mut helper_mod.functions {
+            f.attrs.push(Attr {
+                name: "__bck_origin_ns".to_string(),
+                args: vec![AttrArg {
+                    key: None,
+                    value: "pkg.helper".to_string(),
+                }],
+                span: sp(),
+            });
+        }
+
+        helper_mod.syntax_style = SyntaxStyle::Classic;
+        helper_mod.namespace = "pkg.entry".to_string();
+        let sym_v = helper_mod.arena.text.intern("v");
+        let sym_code = helper_mod.arena.text.intern("code");
+        let ev = helper_mod.arena.alloc_expr(Expr::Ident(sym_v), sp());
+        let ef = helper_mod.arena.alloc_expr(
+            Expr::Field {
+                base: ev,
+                field: sym_code,
+            },
+            sp(),
+        );
+        let sret = helper_mod.arena.alloc_stmt(Stmt::Return(Some(ef)), sp());
+        helper_mod.functions.push(FnDecl {
+            attrs: Vec::new(),
+            is_pub: true,
+            is_ghost: false,
+            ret_ty: tr("u64"),
+            name: "ClassicCaller".to_string(),
+            type_params: Vec::new(),
+            generic_params: Vec::new(),
+            params: vec![ParamDecl {
+                mode: ParamMode::Default,
+                ty: tr("Vault"),
+                name: "v".to_string(),
+                span: sp(),
+            }],
+            where_preds: Vec::new(),
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            body: FnBody::Block(vec![sret]),
+            span: sp(),
+        });
+
+        let mut mixed_diags = DiagnosticBag::new();
+        let _ = lower_to_dir(&helper_mod, &mut mixed_diags);
+        let mixed_codes: Vec<String> = mixed_diags.items().iter().map(|d| d.code.clone()).collect();
+        assert!(
+            mixed_codes.contains(&"DK-E920".to_string()),
+            "mixed `.dk`+`.bck` package must enforce Freeze 0.2 `DK-E920` on `.bck` helper: {mixed_codes:?}"
+        );
+        assert!(
+            mixed_codes.contains(&"DK-E333".to_string()),
+            "mixed `.dk`+`.bck` package must enforce cross-module `.bck` `schema` opacity `DK-E333` on `.dk` caller: {mixed_codes:?}"
+        );
+    }
+
+    #[test]
+    fn all_33_binchkn_conformance_corpus_files_pass_freeze02_checker() {
+        use std::fs;
+        use std::path::PathBuf;
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .expect("repo root")
+            .to_path_buf();
+        let corpus = repo_root.join("tests").join("conformance").join("binchkn");
+
+        for subdir in ["rosetta", "positive"] {
+            let dir = corpus.join(subdir);
+            let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
+                .expect("read corpus dir")
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("bck"))
+                .collect();
+            entries.sort();
+            assert!(!entries.is_empty(), "empty {subdir} corpus");
+            for path in entries {
+                let src = fs::read_to_string(&path).expect("read .bck");
+                let mut diags = DiagnosticBag::new();
+                let m = dekker_front::bck_parser::parse_bck_module(&src, &mut diags);
+                let _ = lower_to_dir(&m, &mut diags);
+                assert!(
+                    !diags.has_errors(),
+                    "expected positive `{}` to pass cleanly, got:\n{}",
+                    path.display(),
+                    diags.to_human(&path.to_string_lossy())
+                );
+            }
+        }
+
+        let expected_negatives: &[(&str, &str)] = &[
+            ("e_ambient_io.bck", "E_AMBIENT_IO"),
+            ("e_angle_generic.bck", "E_ANGLE_GENERIC"),
+            ("e_bare_eq.bck", "E_BARE_EQ"),
+            ("e_chained_cmp.bck", "E_CHAINED_CMP"),
+            ("e_cycle_schema.bck", "E_CYCLE_SCHEMA"),
+            ("e_export_missing.bck", "E_EXPORT_MISSING"),
+            ("e_isr_alloc.bck", "E_ISR_ALLOC"),
+            ("e_link_forge.bck", "E_LINK_FORGE"),
+            ("e_missing_cap.bck", "E_MISSING_CAP"),
+            ("e_mixed_bool.bck", "E_MIXED_BOOL"),
+            ("e_must_else.bck", "E_MUST_ELSE"),
+            ("e_mut_alias.bck", "E_MUT_ALIAS"),
+            ("e_nonexhaustive.bck", "E_NONEXHAUSTIVE"),
+            ("e_ref_escape.bck", "E_REF_ESCAPE"),
+            ("e_secret_branch.bck", "E_SECRET_BRANCH"),
+            ("e_secret_index.bck", "E_SECRET_INDEX"),
+            ("e_semicolon.bck", "E_SEMICOLON"),
+            ("e_typestate.bck", "E_TYPESTATE"),
+            ("e_unit_mismatch.bck", "E_UNIT_MISMATCH"),
+            ("e_unused_result.bck", "E_UNUSED_RESULT"),
+            ("e_use_after_move.bck", "E_USE_AFTER_MOVE"),
+        ];
+
+        for &(fname, expected_alias) in expected_negatives {
+            let path = corpus.join("negative").join(fname);
+            let src = fs::read_to_string(&path).expect("read negative .bck");
+            let mut diags = DiagnosticBag::new();
+            let m = dekker_front::bck_parser::parse_bck_module(&src, &mut diags);
+            let _ = lower_to_dir(&m, &mut diags);
+            let aliases: Vec<&str> = diags
+                .items()
+                .iter()
+                .filter_map(|d| bck_alias_for_code(&d.code))
+                .collect();
+            assert!(
+                aliases.contains(&expected_alias),
+                "negative `{fname}` expected `{expected_alias}`, got codes {:?} (aliases {:?})",
+                diags.items().iter().map(|d| &d.code).collect::<Vec<_>>(),
+                aliases
+            );
+        }
     }
 }

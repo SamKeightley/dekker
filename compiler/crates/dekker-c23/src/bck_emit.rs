@@ -9258,7 +9258,16 @@ mod tests {
         let exe_path = tmp_dir.join(format!("dekker_bck_{tag}_{pid}{exe_ext}"));
         std::fs::write(&c_path, c_code).expect("write temp C file");
 
-        for compiler in ["clang", "gcc"] {
+        let mut clang_bin = "clang".to_string();
+        if cfg!(windows) && Command::new("clang").arg("--version").output().is_err() {
+            let llvm_clang = PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe");
+            if llvm_clang.exists() {
+                clang_bin = llvm_clang.to_string_lossy().into_owned();
+            }
+        }
+
+        let mut ran_any_compiler = false;
+        for compiler in [clang_bin.as_str(), "gcc"] {
             let mut cmd = Command::new(compiler);
             cmd.args([
                 "-std=c11",
@@ -9280,6 +9289,7 @@ mod tests {
             let Ok(compile_out) = cmd.output() else {
                 continue;
             };
+            ran_any_compiler = true;
             if !compile_out.status.success() {
                 let _ = std::fs::remove_file(&c_path);
                 let _ = std::fs::remove_file(&exe_path);
@@ -9299,6 +9309,44 @@ mod tests {
                 String::from_utf8_lossy(&run_out.stderr)
             );
         }
+        if cfg!(windows) {
+            let obj_path = tmp_dir.join(format!("dekker_bck_{tag}_{pid}.obj"));
+            let msvc_exe = tmp_dir.join(format!("dekker_bck_{tag}_{pid}_msvc.exe"));
+            let mut cl_cmd = Command::new("cl");
+            cl_cmd.args([
+                "/nologo",
+                "/std:c11",
+                "/W4",
+                "/WX",
+                &format!("/I{}", poc_dir.to_str().unwrap()),
+                c_path.to_str().unwrap(),
+                &format!("/Fo{}", obj_path.to_str().unwrap()),
+                &format!("/Fe{}", msvc_exe.to_str().unwrap()),
+            ]);
+            if let Ok(cl_out) = cl_cmd.output() {
+                let _ = std::fs::remove_file(&obj_path);
+                if !cl_out.status.success() {
+                    let _ = std::fs::remove_file(&c_path);
+                    let _ = std::fs::remove_file(&msvc_exe);
+                    panic!(
+                        "MSVC cl /std:c11 /W4 /WX compile failed ({tag}):\nstdout:\n{}\nstderr:\n{}\n--- C ---\n{c_code}",
+                        String::from_utf8_lossy(&cl_out.stdout),
+                        String::from_utf8_lossy(&cl_out.stderr)
+                    );
+                }
+                let run_out = Command::new(&msvc_exe)
+                    .output()
+                    .expect("execute compiled MSVC C11 binary");
+                let _ = std::fs::remove_file(&msvc_exe);
+                assert!(
+                    run_out.status.success(),
+                    "MSVC binary failed ({tag}):\nstdout:\n{}\nstderr:\n{}\n--- C ---\n{c_code}",
+                    String::from_utf8_lossy(&run_out.stdout),
+                    String::from_utf8_lossy(&run_out.stderr)
+                );
+            }
+        }
+        let _ = ran_any_compiler;
         let _ = std::fs::remove_file(&c_path);
     }
 
@@ -10559,6 +10607,619 @@ mod tests {
             let emitted = emit_c23(&parsed, &pdir);
             assert_strict_c11_if_compiler_available(&emitted, &format!("corpus_{idx}"));
         }
+    }
+
+    #[test]
+    fn u1_wave2_interp_str_saturation_nested_single_eval_and_secret_zeroize() {
+        let mut m = Module {
+            syntax_style: SyntaxStyle::Clean,
+            profile: Some(ExecProfile::Systems),
+            namespace: "wave2.interp".to_string(),
+            ..Module::default()
+        };
+        let sp = dummy_span();
+
+        // fn bump(cnt : mut u32) -> u32 { cnt += 1; return cnt }
+        let sym_cnt = m.arena.text.intern("cnt");
+        let e_cnt_lhs = m.arena.alloc_expr(Expr::Ident(sym_cnt), sp);
+        let e_one = m.arena.alloc_expr(Expr::IntLit("1".to_string()), sp);
+        let s_inc = m.arena.alloc_stmt(
+            Stmt::Assign {
+                target: e_cnt_lhs,
+                op: AssignOp::AddAssign,
+                value: e_one,
+            },
+            sp,
+        );
+        let e_cnt_ret = m.arena.alloc_expr(Expr::Ident(sym_cnt), sp);
+        let s_ret_bump = m.arena.alloc_stmt(Stmt::Return(Some(e_cnt_ret)), sp);
+        m.functions.push(FnDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            is_ghost: false,
+            ret_ty: ty_ref("u32"),
+            name: "bump".to_string(),
+            type_params: Vec::new(),
+            generic_params: Vec::new(),
+            params: vec![ParamDecl {
+                mode: ParamMode::Ref,
+                ty: ty_ref("u32"),
+                name: "cnt".to_string(),
+                span: sp,
+            }],
+            where_preds: Vec::new(),
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            body: FnBody::Block(vec![s_inc, s_ret_bump]),
+            span: sp,
+        });
+
+        // fn inner_fmt(x : u32) -> Text { return $"<{x}>" }
+        let sym_x = m.arena.text.intern("x");
+        let e_x = m.arena.alloc_expr(Expr::Ident(sym_x), sp);
+        let e_inner_interp = m.arena.alloc_expr(
+            Expr::InterpStr(vec![
+                InterpPart::Literal("<".to_string()),
+                InterpPart::Expr(e_x),
+                InterpPart::Literal(">".to_string()),
+            ]),
+            sp,
+        );
+        let s_ret_inner = m.arena.alloc_stmt(Stmt::Return(Some(e_inner_interp)), sp);
+        m.functions.push(FnDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            is_ghost: false,
+            ret_ty: ty_ref("Text"),
+            name: "inner_fmt".to_string(),
+            type_params: Vec::new(),
+            generic_params: Vec::new(),
+            params: vec![ParamDecl {
+                mode: ParamMode::Default,
+                ty: ty_ref("u32"),
+                name: "x".to_string(),
+                span: sp,
+            }],
+            where_preds: Vec::new(),
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            body: FnBody::Block(vec![s_ret_inner]),
+            span: sp,
+        });
+
+        // fn scrub_secret_interp(tok : secret u64) -> usize { let s := $"tok={tok}"; return s.len }
+        let sym_tok = m.arena.text.intern("tok");
+        let sym_s = m.arena.text.intern("s");
+        let sym_len = m.arena.text.intern("len");
+        let e_tok = m.arena.alloc_expr(Expr::Ident(sym_tok), sp);
+        let e_sec_interp = m.arena.alloc_expr(
+            Expr::InterpStr(vec![
+                InterpPart::Literal("tok=".to_string()),
+                InterpPart::Expr(e_tok),
+            ]),
+            sp,
+        );
+        let s_let_sec = m.arena.alloc_stmt(
+            Stmt::VarDecl {
+                is_using: false,
+                ty: None,
+                name: sym_s,
+                init: e_sec_interp,
+            },
+            sp,
+        );
+        let e_s_ref = m.arena.alloc_expr(Expr::Ident(sym_s), sp);
+        let e_s_len = m.arena.alloc_expr(
+            Expr::Field {
+                base: e_s_ref,
+                field: sym_len,
+            },
+            sp,
+        );
+        let s_ret_slen = m.arena.alloc_stmt(Stmt::Return(Some(e_s_len)), sp);
+        m.arena.bck_param_meta.insert(
+            ("scrub_secret_interp".to_string(), 0),
+            BckParamMeta {
+                type_meta: BckTypeMeta {
+                    is_secret: true,
+                    ..BckTypeMeta::default()
+                },
+                ..BckParamMeta::default()
+            },
+        );
+        m.functions.push(FnDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            is_ghost: false,
+            ret_ty: ty_ref("usize"),
+            name: "scrub_secret_interp".to_string(),
+            type_params: Vec::new(),
+            generic_params: Vec::new(),
+            params: vec![ParamDecl {
+                mode: ParamMode::Default,
+                ty: ty_ref("u64"),
+                name: "tok".to_string(),
+                span: sp,
+            }],
+            where_preds: Vec::new(),
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            body: FnBody::Block(vec![s_let_sec, s_ret_slen]),
+            span: sp,
+        });
+
+        // verify block testing:
+        // 1) 1x side-effect evaluation in $"n={bump(mut calls)}"
+        // 2) Nested cross-fn & inline $"outer({inner_fmt(7)}, {inner_fmt(8)}, {$"mid({2})"})"
+        // 3) >1024-byte saturation without OOB or unsigned wraparound
+        // 4) secret interpolation execution & zeroize
+        let sym_calls = m.arena.text.intern("calls");
+        let sym_bump = m.arena.text.intern("bump");
+        let sym_one_msg = m.arena.text.intern("one_msg");
+        let sym_inner_fmt = m.arena.text.intern("inner_fmt");
+        let sym_nested = m.arena.text.intern("nested");
+        let sym_chunk = m.arena.text.intern("chunk");
+        let sym_big = m.arena.text.intern("big");
+        let sym_scrub = m.arena.text.intern("scrub_secret_interp");
+
+        let e_zero = m.arena.alloc_expr(Expr::IntLit("0".to_string()), sp);
+        let s_calls = m.arena.alloc_stmt(
+            Stmt::VarDecl {
+                is_using: false,
+                ty: Some(ty_ref("u32")),
+                name: sym_calls,
+                init: e_zero,
+            },
+            sp,
+        );
+        m.arena.explicit_mut_locals.insert(s_calls);
+
+        let e_bump_fn = m.arena.alloc_expr(Expr::Ident(sym_bump), sp);
+        let e_calls_arg = m.arena.alloc_expr(Expr::Ident(sym_calls), sp);
+        let e_calls_mut = m.arena.alloc_expr(Expr::Ref(e_calls_arg), sp);
+        let e_bump_call = m.arena.alloc_expr(
+            Expr::Call {
+                callee: e_bump_fn,
+                args: vec![e_calls_mut],
+            },
+            sp,
+        );
+        let e_one_interp = m.arena.alloc_expr(
+            Expr::InterpStr(vec![
+                InterpPart::Literal("n=".to_string()),
+                InterpPart::Expr(e_bump_call),
+            ]),
+            sp,
+        );
+        let s_one_msg = m.arena.alloc_stmt(
+            Stmt::VarDecl {
+                is_using: false,
+                ty: None,
+                name: sym_one_msg,
+                init: e_one_interp,
+            },
+            sp,
+        );
+
+        // check calls == 1 and one_msg == "n=1"
+        let e_calls_chk = m.arena.alloc_expr(Expr::Ident(sym_calls), sp);
+        let e_1_chk = m.arena.alloc_expr(Expr::IntLit("1".to_string()), sp);
+        let e_c_eq_1 = m.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Eq,
+                lhs: e_calls_chk,
+                rhs: e_1_chk,
+            },
+            sp,
+        );
+        let e_om_ref = m.arena.alloc_expr(Expr::Ident(sym_one_msg), sp);
+        let e_n1_lit = m.arena.alloc_expr(Expr::StrLit("n=1".to_string()), sp);
+        let e_om_eq = m.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Eq,
+                lhs: e_om_ref,
+                rhs: e_n1_lit,
+            },
+            sp,
+        );
+        let e_chk1_cond = m.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::And,
+                lhs: e_c_eq_1,
+                rhs: e_om_eq,
+            },
+            sp,
+        );
+        let s_chk1 = m.arena.alloc_stmt(Stmt::ExprStmt(e_chk1_cond), sp);
+        m.arena.check_stmts.insert(s_chk1);
+
+        // Nested interpolation
+        let e_ifn1 = m.arena.alloc_expr(Expr::Ident(sym_inner_fmt), sp);
+        let e_7 = m.arena.alloc_expr(Expr::IntLit("7".to_string()), sp);
+        let e_ic1 = m.arena.alloc_expr(
+            Expr::Call {
+                callee: e_ifn1,
+                args: vec![e_7],
+            },
+            sp,
+        );
+        let e_ifn2 = m.arena.alloc_expr(Expr::Ident(sym_inner_fmt), sp);
+        let e_8 = m.arena.alloc_expr(Expr::IntLit("8".to_string()), sp);
+        let e_ic2 = m.arena.alloc_expr(
+            Expr::Call {
+                callee: e_ifn2,
+                args: vec![e_8],
+            },
+            sp,
+        );
+        let e_2 = m.arena.alloc_expr(Expr::IntLit("2".to_string()), sp);
+        let e_mid_interp = m.arena.alloc_expr(
+            Expr::InterpStr(vec![
+                InterpPart::Literal("mid(".to_string()),
+                InterpPart::Expr(e_2),
+                InterpPart::Literal(")".to_string()),
+            ]),
+            sp,
+        );
+        let e_outer_interp = m.arena.alloc_expr(
+            Expr::InterpStr(vec![
+                InterpPart::Literal("outer(".to_string()),
+                InterpPart::Expr(e_ic1),
+                InterpPart::Literal(", ".to_string()),
+                InterpPart::Expr(e_ic2),
+                InterpPart::Literal(", ".to_string()),
+                InterpPart::Expr(e_mid_interp),
+                InterpPart::Literal(")".to_string()),
+            ]),
+            sp,
+        );
+        let s_nested = m.arena.alloc_stmt(
+            Stmt::VarDecl {
+                is_using: false,
+                ty: None,
+                name: sym_nested,
+                init: e_outer_interp,
+            },
+            sp,
+        );
+        let e_nested_ref = m.arena.alloc_expr(Expr::Ident(sym_nested), sp);
+        let e_nested_exp = m
+            .arena
+            .alloc_expr(Expr::StrLit("outer(<7>, <8>, mid(2))".to_string()), sp);
+        let e_nested_eq = m.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Eq,
+                lhs: e_nested_ref,
+                rhs: e_nested_exp,
+            },
+            sp,
+        );
+        let s_chk2 = m.arena.alloc_stmt(Stmt::ExprStmt(e_nested_eq), sp);
+        m.arena.check_stmts.insert(s_chk2);
+
+        // >1024-byte saturation without OOB: 3 x 500-byte chunks + large u64 + literal tail -> clamps to 1023!
+        let chunk_500 = "A".repeat(500);
+        let e_chunk_lit = m.arena.alloc_expr(Expr::StrLit(chunk_500), sp);
+        let s_chunk = m.arena.alloc_stmt(
+            Stmt::VarDecl {
+                is_using: false,
+                ty: None,
+                name: sym_chunk,
+                init: e_chunk_lit,
+            },
+            sp,
+        );
+        let e_ch1 = m.arena.alloc_expr(Expr::Ident(sym_chunk), sp);
+        let e_ch2 = m.arena.alloc_expr(Expr::Ident(sym_chunk), sp);
+        let e_ch3 = m.arena.alloc_expr(Expr::Ident(sym_chunk), sp);
+        let e_big_num = m
+            .arena
+            .alloc_expr(Expr::IntLit("123456789012345".to_string()), sp);
+        let e_big_interp = m.arena.alloc_expr(
+            Expr::InterpStr(vec![
+                InterpPart::Expr(e_ch1),
+                InterpPart::Expr(e_ch2),
+                InterpPart::Expr(e_big_num),
+                InterpPart::Expr(e_ch3),
+                InterpPart::Literal("TAIL_AFTER_FULL".to_string()),
+            ]),
+            sp,
+        );
+        let s_big = m.arena.alloc_stmt(
+            Stmt::VarDecl {
+                is_using: false,
+                ty: None,
+                name: sym_big,
+                init: e_big_interp,
+            },
+            sp,
+        );
+        let e_big_ref = m.arena.alloc_expr(Expr::Ident(sym_big), sp);
+        let e_big_len = m.arena.alloc_expr(
+            Expr::Field {
+                base: e_big_ref,
+                field: sym_len,
+            },
+            sp,
+        );
+        let e_1023 = m.arena.alloc_expr(Expr::IntLit("1023".to_string()), sp);
+        let e_big_eq = m.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Eq,
+                lhs: e_big_len,
+                rhs: e_1023,
+            },
+            sp,
+        );
+        let s_chk3 = m.arena.alloc_stmt(Stmt::ExprStmt(e_big_eq), sp);
+        m.arena.check_stmts.insert(s_chk3);
+
+        // check scrub_secret_interp(98765) == 9
+        let e_sc_fn = m.arena.alloc_expr(Expr::Ident(sym_scrub), sp);
+        let e_98765 = m.arena.alloc_expr(Expr::IntLit("98765".to_string()), sp);
+        let e_sc_call = m.arena.alloc_expr(
+            Expr::Call {
+                callee: e_sc_fn,
+                args: vec![e_98765],
+            },
+            sp,
+        );
+        let e_9 = m.arena.alloc_expr(Expr::IntLit("9".to_string()), sp);
+        let e_sc_eq = m.arena.alloc_expr(
+            Expr::Binary {
+                op: BinaryOp::Eq,
+                lhs: e_sc_call,
+                rhs: e_9,
+            },
+            sp,
+        );
+        let s_chk4 = m.arena.alloc_stmt(Stmt::ExprStmt(e_sc_eq), sp);
+        m.arena.check_stmts.insert(s_chk4);
+
+        m.verifies.push(VerifyBlockDecl {
+            name: "wave2_interp_smoke".to_string(),
+            body: vec![
+                s_calls, s_one_msg, s_chk1, s_nested, s_chk2, s_chunk, s_big, s_chk3, s_chk4,
+            ],
+            span: sp,
+        });
+
+        let mut diags = DiagnosticBag::new();
+        let dir = lower_to_dir(&m, &mut diags);
+        let c_code = emit_c23(&m, &dir);
+
+        assert!(
+            !c_code.contains("static char _bck_ibuf"),
+            "interpolation buffer must be stack-allocated, never static:\n{c_code}"
+        );
+        assert!(
+            c_code.contains("char _bck_ibuf_"),
+            "expected caller-frame stack interpolation buffer:\n{c_code}"
+        );
+        assert!(
+            c_code.contains("dk_bck_zeroize(_bck_ibuf_"),
+            "expected volatile zeroize of secret interpolation buffer:\n{c_code}"
+        );
+        assert_strict_c11_if_compiler_available(&c_code, "u1_wave2_interp");
+    }
+
+    #[test]
+    fn u1_wave2_verlet_cap64_multichar_brand_handle_consts_generics_and_hygiene() {
+        let src = r#"@profile(systems)
+module wave2.audit exports [Particle, verlet_step]
+
+const MIN_TEMP : f64 := -40.0
+const HALF_SPAN : f64 := -40.0 + 52.5
+const ENABLED : bool := not false
+const NONE_VAL : u32? := none
+const SOME_VAL : u32? := some(19)
+
+// Uninstantiated generic templates must NOT emit broken concrete C structs
+schema Box[T] {
+    item : T
+}
+
+variant Maybe[T] {
+    Just(value : T),
+    Nothing
+}
+
+// Brand-only schema MUST still emit concrete C struct (brands erase cleanly)
+schema Node[@G] {
+    value : u32
+}
+
+schema Particle {
+    px, py : f32[m]
+    vx, vy : f32[m / s]
+    ax, ay : f32[m / s * s]
+}
+
+@hot
+fn verlet_step[N : usize](swarm : mut Columnar[Particle, N], dt : f32[s])
+require dt > 0.0[s]
+{
+    let half_dt2 := 0.5 * dt * dt
+    for p in swarm {
+        p.px += p.vx * dt + p.ax * half_dt2
+        p.py += p.vy * dt + p.ay * half_dt2
+        p.vx += p.ax * dt
+        p.vy += p.ay * dt
+    }
+}
+
+fn cross[@G1, @G2](p1 : mut topology[Node] @G1, p2 : mut topology[Node] @G2, id2 : Link[Node @G2]) -> u32 {
+    return id2 ~> value
+}
+
+fn bump_link(evals : mut u32, l : Link[Node @G1]) -> Link[Node @G1] {
+    evals += 1
+    return l
+}
+
+fn check_sec_col(k : secret u32) -> usize {
+    var col : Columnar[secret u32, 4] := columnar_new[secret u32, 4]()
+    col.push(k)
+    return col.len
+}
+
+fn inf_loop_ret(k : secret u64) -> i32 {
+    while true {
+        return 7
+    }
+}
+
+fn run_audit_checks[@G1, @G2](p1 : mut topology[Node] @G1, p2 : mut topology[Node] @G2) {
+    // 1. Multi-char brands `@G1` vs `@G2`: both mint slot 0 gen 1 with distinct payloads!
+    let id1 := p1.mint(Node(111))
+    let id2 := p2.mint(Node(222))
+    check cross(mut p1, mut p2, id2) == 222
+
+    // 2. `secret_eq` on DkLink: 1x side-effect evaluation + bitwise `&` (no `&&`)
+    var link_evals : u32 := 0
+    let same_link := secret_eq(bump_link(mut link_evals, id1), id1)
+    check same_link and link_evals == 1
+
+    // 3. `Rosetta 01` caller with inferred `columnar_new[Particle, 64]()` + `mut swarm`
+    var swarm := columnar_new[Particle, 64]()
+    swarm.push(Particle(1.0, 0.0, 2.0, 0.0, 4.0, 0.0))
+    verlet_step(mut swarm, 0.5[s])
+    let sl := swarm.as_slice()
+    let p0 := sl.get(0)
+    check p0.px > 2.49 and p0.px < 2.51
+
+    // 4. `handle ... with ... { body }` executes `body` AND collects `Option[u64]` inside `body`
+    var handled_ran : u64 := 0
+    handle handled_ran with MockEffect {
+        let opt_in_handle : Option[u64] := some(77)
+        match opt_in_handle {
+            some(v) => handled_ran <- v
+            none => handled_ran <- 1
+        }
+    }
+    check handled_ran == 77
+
+    // 5. Module `const` negative float, `not false`, and file-scope `Option` brace initializers
+    check MIN_TEMP < -39.5 and HALF_SPAN > 12.4 and ENABLED
+    match NONE_VAL {
+        some(_) => check false
+        none => check true
+    }
+    match SOME_VAL {
+        some(v) => check v == 19
+        none => check false
+    }
+
+    // 6. `Columnar[secret u32, 4]`, `while true { return 7 }`, and `bck_*` / `Dk*` local hygiene
+    check check_sec_col(99) == 1
+    let bck_zeroize : i32 := inf_loop_ret(42)
+    let DkShadow : i32 := 8
+    check bck_zeroize == 7 and DkShadow == 8
+}
+
+verify wave2_all {
+    var pool1 := pool_new[Node, 256]()
+    var pool2 := pool_new[Node, 256]()
+    run_audit_checks(mut pool1, mut pool2)
+}
+"#;
+
+        let mut diags = DiagnosticBag::new();
+        let mut parsed = dekker_front::bck_parser::parse_bck_module(src, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "unexpected parse errors: {:?}",
+            diags.items()
+        );
+
+        // Also merge a Classic `.dk`-style `"void"` helper function into the `.bck` module (`VB-L1`)
+        let sp = dummy_span();
+        parsed.functions.push(FnDecl {
+            attrs: Vec::new(),
+            is_pub: false,
+            is_ghost: false,
+            ret_ty: ty_ref("void"),
+            name: "classic_void_helper".to_string(),
+            type_params: Vec::new(),
+            generic_params: Vec::new(),
+            params: vec![ParamDecl {
+                mode: ParamMode::Default,
+                ty: ty_ref("int"),
+                name: "x".to_string(),
+                span: sp,
+            }],
+            where_preds: Vec::new(),
+            effects: Vec::new(),
+            contracts: Vec::new(),
+            body: FnBody::Block(Vec::new()),
+            span: sp,
+        });
+
+        let dir = lower_to_dir(&parsed, &mut diags);
+        let c_code = emit_c23(&parsed, &dir);
+
+        // VB-C3: `cross` dereferences `p2`, NOT `p1`!
+        assert!(
+            c_code.contains("DkTopology_Node_256_deref_ptr(p2, id2)->value"),
+            "expected multi-char brand @G2 to bind `id2 ~> value` to `p2`:\n{c_code}"
+        );
+        // VB-C4: `verlet_step` specialized for capacity 64!
+        assert!(
+            c_code.contains("bck_verlet_step__cap_64("),
+            "expected const-generic capacity specialization `bck_verlet_step__cap_64`:\n{c_code}"
+        );
+        // VB-H3: uninstantiated generic templates skipped, brand-only `Node` emitted, file-scope Option const has no call/compound literal
+        assert!(
+            !c_code.contains("struct bck_Maybe") && !c_code.contains("struct bck_Box"),
+            "uninstantiated generic templates must not emit broken C structs:\n{c_code}"
+        );
+        assert!(
+            c_code.contains("struct bck_Node {"),
+            "brand-only `schema Node[@G]` must emit concrete C struct:\n{c_code}"
+        );
+        assert!(
+            c_code.contains("bck_const_MIN_TEMP = (-40.0);"),
+            "expected folded negative float constant:\n{c_code}"
+        );
+        assert!(
+            c_code.contains("bck_const_NONE_VAL = { .has_value = false"),
+            "expected C11 brace initializer for file-scope Option const:\n{c_code}"
+        );
+        // VB-H4: `Columnar[secret u32, 4]` volatile zeroize & bitwise `&` on DkLink `secret_eq`
+        assert!(
+            c_code.contains("DkColumnar_u32_4 col =")
+                && c_code.contains("dk_bck_zeroize(&col, sizeof(col));"),
+            "expected volatile zeroize of `Columnar[secret u32, 4]`:\n{c_code}"
+        );
+        assert!(
+            c_code.contains("& (unsigned int)dk_bck_secret_eq_u64("),
+            "expected non-short-circuiting bitwise `&` in DkLink secret_eq:\n{c_code}"
+        );
+        // VB-M1 & VB-L1: MSVC 4996 pragma, `for (;;)` without unreachable post-loop cleanup, `bck_v_` prefix, `void` helper
+        assert!(
+            c_code.contains("#pragma warning(disable: 4996)"),
+            "expected MSVC C4996 warning suppression around fopen shims:\n{c_code}"
+        );
+        assert!(
+            c_code.contains("bck_v_bck_zeroize") && c_code.contains("bck_v_DkShadow"),
+            "expected `bck_v_` prefix on user locals starting with `bck_` or `Dk`:\n{c_code}"
+        );
+        assert!(
+            c_code.contains("void bck_classic_void_helper(int32_t x)"),
+            "expected Classic `.dk` `void`/`int` helper signature:\n{c_code}"
+        );
+        let inf_fn_idx = c_code
+            .find("int32_t bck_inf_loop_ret(uint64_t k) {")
+            .expect("bck_inf_loop_ret definition emitted");
+        let inf_body = &c_code[inf_fn_idx..];
+        let inf_end = inf_body.find("\n}\n").expect("end of bck_inf_loop_ret");
+        let inf_slice = &inf_body[..inf_end];
+        assert!(
+            inf_slice.contains("for (;;) {") && inf_slice.trim_end().ends_with('}'),
+            "expected `for (;;)` with zero unreachable post-loop statements in `bck_inf_loop_ret`:\n{inf_slice}"
+        );
+
+        assert_strict_c11_if_compiler_available(&c_code, "u1_wave2_all");
     }
 
     #[test]
