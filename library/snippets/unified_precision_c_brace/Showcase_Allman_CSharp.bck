@@ -1,0 +1,270 @@
+// ============================================================================
+//  Showcase.bck — 100% Pure Binchkn LL(1) with C# Casing & Allman Formatting
+// ============================================================================
+
+@profile(systems)
+module Telemetry.Clearing exports [
+    MagicBckn, MaxPayload,
+    Particle, EscrowState, Escrow, EscrowCard, OpsErr,
+    ClearingPort, UnsafeHw,
+    StepParticles, DecodeFrame, FundEscrow, AuthTagCt,
+    RunSchedulerPool, DmaIrqHandler,
+    SpringPotential, SpringForce, MigrateV1ToV2, SettleAtomic
+]
+
+// ── 1. CONSTANTS, TYPESTATES, UNITS, BRANDS & SCHEMAS ───────────────────────
+
+const MagicBckn  : u32   := 0x4E4B_4342
+const MaxPayload : usize := 16_384
+
+state EscrowState { Created | Funded | Settled | Aborted }
+
+schema Particle
+{
+    Px, Py : f32[m]
+    Vx, Vy : f32[m / s]
+    Ax, Ay : f32[m / (s * s)]
+}
+
+schema Escrow[@Tenant]
+{
+    Id              : u64
+    Principal, Fee  : i64[AudCents]
+    UpdatedAt       : Instant[@Tai]
+    @since(2) Tax   : u16 := 10
+    invariant (Principal >= 0[AudCents]) and (Fee >= 0[AudCents])
+}
+
+schema EscrowCard[@Tenant] := Escrow[@Tenant] pick [Id, Principal, Fee]
+
+schema WireFrame
+{
+    Version, Flags : u8
+    Seq            : u64
+    Body           : Slice[u8]
+    invariant Body.Len <= 16_384
+}
+
+schema TaskNode
+{
+    Prio : u8
+    Next : Option[Link[TaskNode @G]]
+}
+
+variant OpsErr
+{
+    Truncated(needed : usize, actual : usize)
+    BadMagic(found : u32)
+    Oversized(declared : usize)
+    BadMac
+    PoolFull
+    InsufficientFunds(have : i64[AudCents], need : i64[AudCents])
+    LinkFault(code : u16)
+}
+
+// ── 2. OBJECT-CAPABILITY ALGEBRAIC EFFECTS ──────────────────────────────────
+
+effect ClearingPort
+{
+    @tail fn PostEntry(id : u64, amount : i64[AudCents], timeout : i64[ms]) -> u64 ! OpsErr
+    @tail fn VoidEntry(receipt : u64) -> Unit ! OpsErr
+}
+
+effect UnsafeHw
+{
+    @tail fn ReadReg(reg : Mmio[u32]) -> u32
+    @tail fn WriteReg(reg : Mmio[u32], val : u32) -> Unit
+}
+
+// ── 3. SIMD SoA KERNEL, SECOND-CLASS BORROWS & STRUCTURED LOOP CONTROL ──────
+
+fn StepParticles[N : usize](
+    swarm : inout Columnar[Particle, N],
+    dt    : in f32[s],
+    limit : usize
+)
+    require (dt > 0.0[s]) and (limit <= N)
+{
+    let halfDt2 := 0.5 * dt * dt
+    let mut active : usize := 0
+
+    for p in swarm
+    {
+        when active >= limit => break
+        when (p.Vx == 0.0[m / s]) and (p.Vy == 0.0[m / s]) => continue
+
+        p.Px += p.Vx * dt + p.Ax * halfDt2
+        p.Py += p.Vy * dt + p.Ay * halfDt2
+        p.Vx += p.Ax * dt
+        p.Vy += p.Ay * dt
+        active <- active + 1
+    }
+}
+
+fn SwapAxes(a : inout f32[m], b : inout f32[m])
+{
+    let tmp := a
+    a <- b
+    b <- tmp
+}
+
+// ── 4. BINARY WIRE PARSING, OPERATORS, PIPELINES & GRADUATED NARROW ─────────
+
+fn DecodeFrame(buf : in Slice[u8], rows : usize, cols : usize) -> WireFrame ! OpsErr
+{
+    must buf.Len >= 16 else fail Truncated(@needed 16, @actual buf.Len)
+
+    let magic := buf.U32Le(0)
+    must magic == MagicBckn else fail BadMagic(@found magic)
+
+    let version := buf.U8(4)
+    let flags   := buf.U8(5)
+    let bodyN   := buf.U16Le(6) as usize
+
+    must ((version >= 1) and (version <= 3)) or (flags == 0xFF) else fail Oversized(@declared bodyN)
+    must (bodyN <= MaxPayload) and (16 + bodyN <= buf.Len) else fail Truncated(@needed 16 + bodyN, @actual buf.Len)
+
+    narrow((rows * cols) <= bodyN) else fail Oversized(@declared rows * cols)
+
+    let seq  := buf.U64Le(8)
+    let body := buf.Slice(16, bodyN)
+    return WireFrame(@Version version, @Flags flags, @Seq seq, @Body body)
+}
+
+fn SanitizeAndScore(raw : in Slice[u8], rows : usize, cols : usize) -> u64 ! OpsErr
+{
+    let frame := raw ?> DecodeFrame(@rows, @cols)?
+    let score := frame.Body.ChecksumU64()
+        |> MixCrc(@seed frame.Seq)
+        |> ClampU64(@lo 1, @hi 999_999)
+    return score
+}
+
+// ── 5. LINEAR 'iso' TYPESTATE TRANSITIONS & CONSTANT-TIME 'secret' ──────────
+
+fn FundEscrow[@Tenant](
+    acct    : iso Escrow[@Tenant]@Created,
+    deposit : i64[AudCents],
+    fee     : i64[AudCents]
+) -> iso Escrow[@Tenant]@Funded ! OpsErr
+    require (deposit > 0[AudCents]) and (fee >= 0[AudCents])
+    ensure  result.Principal == deposit - fee
+{
+    must deposit > fee else fail InsufficientFunds(@have deposit, @need fee)
+    return acct@Funded(@Principal deposit - fee, @Fee fee)
+}
+
+fn AuthTagCt(expected : secret Slice[u8], actual : secret Slice[u8]) -> u8
+{
+    let mut diff : secret u8 := 0
+    for i in 0..expected.Len
+    {
+        diff <- diff | (expected.At(i) ^ actual.At(i))
+    }
+    let isZero : secret bool := (diff == 0)
+    return Select(isZero, 1, 0)
+}
+
+// ── 6. GENERATIONAL BRANDED TOPOLOGY POOLS ──────────────────────────────────
+
+fn RunSchedulerPool() -> u8 ! OpsErr
+{
+    arena
+    {
+        topology[TaskNode, 64] @G as pool
+        {
+            let h1 : Link[TaskNode @G] := pool.Mint(TaskNode(@Prio 1, @Next None))?
+            let h2 : Link[TaskNode @G] := pool.Mint(TaskNode(@Prio 2, @Next Some(h1)))?
+
+            let pTop := h2 ~> Prio
+            pool.Destroy(h1)
+
+            match pool.Get(h1)
+            {
+                Some(node) => return node.Prio
+                None       => return pTop
+            }
+        }
+    }
+}
+
+// ── 7. FREESTANDING BARE-METAL ISR & TYPED SYNTHESIS HOLE ───────────────────
+
+@isr(@maxStack 512)
+fn DmaIrqHandler(statusReg : Mmio[u32], ackReg : Mmio[u32]) using [UnsafeHw]
+{
+    let flags := UnsafeHw.ReadReg(statusReg)
+    when (flags & 0x01) != 0 => UnsafeHw.WriteReg(ackReg, 0x01)
+}
+
+fn PendingRetryBackoff(attempt : u32) -> i64[ms]
+    require (attempt >= 1) and (attempt <= 8)
+{
+    return ??
+}
+
+// ── 8. INLINE VERIFICATION & DETERMINISTIC EFFECT SIMULATION ────────────────
+
+verify "escrow funding conservation and mocked clearing"
+{
+    let e0 := Escrow[@Acme](@Id 42, @Principal 0[AudCents], @Fee 0[AudCents])@Created
+    let e1 := FundEscrow(iso e0, 1000[AudCents], 25[AudCents])?
+    check (e1.Principal == 975[AudCents]) and (not (e1.Fee == 0[AudCents]))
+
+    handle
+    {
+        let receipt := ClearingPort.PostEntry(e1.Id, e1.Principal, @timeout 50[ms])?
+        check receipt == 9001
+    }
+    with
+    {
+        ClearingPort.PostEntry(id, amt, t) => resume(9001)
+        ClearingPort.VoidEntry(rcpt)       => resume(Unit)
+    }
+}
+
+// ── PROPOSED FRONTIER MECHANISMS ────────────────────────────────────────────
+
+@schedule(CpuSimd | GpuWarp64)
+@wcet(cycles <= 128)
+fn SpringPotential(x : f32[m], target : f32[m], k : f32) -> f32
+{
+    let d := x - target
+    return 0.5 * k * d * d
+}
+
+fn SpringForce(x : f32[m], target : f32[m], k : f32) -> f32
+{
+    return -grad(SpringPotential, @wrt x)(x, target, k)
+}
+
+@version(1) schema AccountV1 { Id : u64, Balance : i64[AudCents], LegacyBranch : u16 }
+@version(2) schema AccountV2 { Id : u64, Balance : i64[AudCents], Currency : u16 }
+
+fn MigrateV1ToV2(old : AccountV1) -> Pair[AccountV2, u16]
+{
+    return morph old -> AccountV2(@Currency 36) keeping [LegacyBranch]
+}
+
+@homeostatic(maxInflight <= 64)
+fn SettleAtomic[@Tenant](
+    acct : iso Escrow[@Tenant]@Funded,
+    wal  : iso DiskPage@Dirty
+) -> Pair[iso Escrow[@Tenant]@Settled, iso DiskPage@Synced] ! OpsErr using [ClearingPort, Storage]
+{
+    let receipt := ClearingPort.PostEntry(acct.Id, acct.Principal, @timeout 100[ms])?
+    compensate
+    {
+        let _ := ClearingPort.VoidEntry(receipt)
+    }
+
+    let syncedWal := Storage.Fsync(iso wal)?
+    let settled   := acct@Settled(@Principal 0[AudCents])
+    return Pair(settled, syncedWal)
+}
+
+fn FeeRoundingPolicy(gross : i64[AudCents], bps : u16) -> i64[AudCents]
+    fork witness(@gross 101[AudCents], @bps 50) => [CeilCent]
+{
+    return synthesize ??
+}

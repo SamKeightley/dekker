@@ -1,0 +1,98 @@
+File         ::= Attr* ( "module" Path ( "exports" "[" IdentList? "]" )? NL )?
+                 ( Attr* ( TopDecl | Stmt ) )* EOF ;
+Attr         ::= "@" IDENT ( "(" ArgList? ")" )? NL? ;
+Path         ::= IDENT ( "." IDENT )* ;
+IdentList    ::= IDENT ( "," IDENT )* ;
+
+TopDecl      ::= ImportDecl | ConstDecl | RegionDecl | SchemaDecl
+               | VariantDecl | StateDecl | EffectDecl | FnDecl | VerifyDecl ;
+
+ImportDecl   ::= "import" Path NL ;
+ConstDecl    ::= "const" IDENT ":" Type ":=" Expr NL ;
+StateDecl    ::= "state" IDENT NL? "{" IDENT ( "|" IDENT )* "}" NL? ;
+
+RegionDecl   ::= "region" IDENT TypeParams? NL? "{" NL
+                 ( Attr* IdentList ":" Type ( ":=" Expr )? NL )*
+                 ( "invariant" Expr NL )* "}" NL? ;
+
+SchemaDecl   ::= "schema" IDENT TypeParams?
+                 ( ":=" IDENT "pick" "[" IdentList "]" NL
+                 | NL? "{" NL ( Attr* IdentList ":" Type ( ":=" Expr )? NL )*
+                   ( "invariant" Expr NL )* "}" NL? ) ;
+
+VariantDecl  ::= "variant" IDENT TypeParams? NL? "{" NL
+                 ( IDENT ParamList? NL )* "}" NL? ;
+
+EffectDecl   ::= "effect" IDENT TypeParams? NL? "{" NL
+                 ( Attr* "fn" IDENT ParamList ( "->" RetSig )? NL )* "}" NL? ;
+
+FnDecl       ::= "fn" IDENT TypeParams? ParamList ( "->" RetSig )?
+                 ( "using" "[" TypeList? "]" )?
+                 ( "=>" Expr NL
+                 | NL? ( ( "require" | "ensure" ) Expr NL )*
+                   NL? "{" NL Stmt* "}" NL? ) ;
+
+RetSig       ::= Type ( "!" Type )? ;
+VerifyDecl   ::= "verify" STR NL? "{" NL Stmt* "}" NL? ;
+
+TypeParams   ::= "[" TypeParam ( "," TypeParam )* "]" ;
+TypeParam    ::= "@" IDENT | IDENT ( ":" Type )? ;
+ParamList    ::= "(" ( Param ( "," Param )* )? ")" ;
+Param        ::= "@"? IDENT ":" Type ( ":=" Expr )? ;
+
+Type         ::= CapMode*
+                 ( "topology" "[" Type ( "," TypeOrUnit )? "]" ( "@" IDENT )?
+                 | IDENT ( "@" IDENT )? ( "[" TypeOrUnit ( "," TypeOrUnit )* "]" )? ) ;
+CapMode      ::= "in" | "inout" | "iso" | "secret" ;
+TypeOrUnit   ::= INT | "@" IDENT | Type ( ( "/" | "*" ) ( IDENT | "(" TypeOrUnit ")" ) )* ;
+TypeList     ::= Type ( "," Type )* ;
+
+Stmt         ::= LetStmt | MustStmt | FailStmt | NarrowStmt | ProveStmt
+               | TopologyStmt | ArenaStmt | WhenStmt | MatchStmt
+               | LoopStmt | ParStmt | HandleStmt | ReturnStmt | CheckStmt
+               | BreakContinueStmt | AssignOrPipeStmt ;
+
+LetStmt      ::= "let" "mut"? ( IDENT | "(" IdentList ")" ) ( ":" Type )? ":=" Expr NL ;
+MustStmt     ::= "must" Expr "else" InlineAction ;
+FailStmt     ::= "fail" Expr NL ;
+NarrowStmt   ::= "narrow" "(" Expr ")" "else" InlineAction ;
+ProveStmt    ::= "prove" Expr NL ;
+TopologyStmt ::= "topology" "[" Type "," Expr "]" "@" IDENT "as" IDENT NL? "{" NL Stmt* "}" NL? ;
+ArenaStmt    ::= "arena" IDENT? NL? "{" NL Stmt* "}" NL? ;
+ReturnStmt   ::= "return" Expr? NL ;
+CheckStmt    ::= "check" Expr NL ;
+BreakContinueStmt ::= ( "break" | "continue" ) NL ;
+
+WhenStmt     ::= "when" Expr
+                 ( "=>" InlineAction
+                 | NL? "{" NL Stmt* "}"
+                   ( "else" "when" Expr NL? "{" NL Stmt* "}" )*
+                   ( "else" NL? "{" NL Stmt* "}" )? NL? ) ;
+InlineAction ::= ReturnStmt | FailStmt | BreakContinueStmt | Stmt ;
+
+MatchStmt    ::= "match" Expr NL? "{" NL
+                 ( Pattern "=>" ( NL? "{" NL Stmt* "}" NL? | Stmt ) )* "}" NL? ;
+Pattern      ::= Path ( "(" IdentList? ")" )? ;
+
+LoopStmt     ::= "parallel"? "for" IDENT "in" Expr NL? "{" NL Stmt* "}" NL? ;
+ParStmt      ::= "par" NL? "{" NL ( "branch" IDENT ":=" Expr NL )* Stmt* "}" NL? ;
+HandleStmt   ::= "handle" NL? "{" NL Stmt* "}" NL? "with" NL? "{" NL
+                 ( Pattern "=>" Expr NL )* "}" NL? ;
+
+AssignOrPipeStmt ::= PostfixExpr ( MutOp Expr | ( ( "|>" | "?>" ) LogicExpr )* ) NL ;
+MutOp        ::= "<-" | "+=" | "-=" | "*=" ;
+
+Expr         ::= LogicExpr ( ( "|>" | "?>" ) LogicExpr )* ;
+LogicExpr    ::= NotExpr ( "and" NotExpr ( "and" NotExpr )* | "or" NotExpr ( "or" NotExpr )* )? ;
+NotExpr      ::= "not"? CmpExpr ;
+CmpExpr      ::= RangeExpr ( ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) RangeExpr )? ;
+RangeExpr    ::= AddExpr ( ".." AddExpr )? ;
+AddExpr      ::= MulExpr ( ( "+" | "-" ) MulExpr )* ;
+MulExpr      ::= UnaryExpr ( ( "*" | "/" | "%" | "&" | "|" | "^" ) UnaryExpr )* ;
+UnaryExpr    ::= "-"? PostfixExpr ;
+PostfixExpr  ::= PrimaryExpr ( "." IDENT | "~>" IDENT | "@" IDENT
+                             | "(" ArgList? ")" | "[" TypeOrUnit ( "," TypeOrUnit )* "]" | "?" )* ;
+ArgList      ::= Arg ( "," Arg )* ;
+Arg          ::= "@" IDENT Expr? | Expr ;
+PrimaryExpr  ::= "??" | INT | FLOAT | STR | "true" | "false"
+               | CapMode IDENT | IDENT | "(" Expr ")" ;

@@ -1,0 +1,80 @@
+@profile(systems)
+module Order.QuotaService exports [Fs, Clock, FsOs, FsMem, ClockVirtual, QuotaLimit, ComputeBatchPages]
+
+// 1. Abstract service contracts carry ZERO intrinsic OS kernel privileges
+service Fs {
+    fn ReadText(path : Str) -> Str ! IoErr
+    fn WriteAtomic(path : Str, body : Str) -> Unit ! IoErr
+}
+
+service Clock {
+    @tail
+    fn NowMillis() -> i64[ms]
+}
+
+// 2. Concrete live OS layer attaches @Capability(Fs) at the implementation boundary
+@Capability(Fs)
+layer FsOs : Fs {
+    fn ReadText(path : Str) -> Str ! IoErr {
+        return SysReadTextUtf8(path)
+    }
+
+    fn WriteAtomic(path : Str, body : Str) -> Unit ! IoErr {
+        return SysWriteAtomicUtf8(path, body)
+    }
+}
+
+// 3. Pure in-memory SoA region layer: requires ZERO OS capabilities & snapshots in O(1) CoW!
+layer FsMem : Fs {
+    region Entries {
+        Path : Str
+        Body : Str
+    }
+
+    fn ReadText(path : Str) -> Str ! IoErr {
+        return MemFindBody(path)
+    }
+
+    fn WriteAtomic(path : Str, body : Str) -> Unit ! IoErr {
+        return MemUpsertBody(path, body)
+    }
+}
+
+layer ClockVirtual : Clock {
+    let mut current : i64[ms] := 1_000[ms]
+
+    @tail
+    fn NowMillis() -> i64[ms] => current
+}
+
+// 4. Domain logic: ceiling-safe pagination with explicit release-provable conservation postcondition
+fn ComputeBatchPages(totalRows : u64, pageSize : u64) -> u64
+    require pageSize > 0
+    ensure result * pageSize >= totalRows
+{
+    return (totalRows + pageSize - 1) / pageSize
+}
+
+fn QuotaLimit(cfgPath : Str, rows : u64) -> u64 ! IoErr using [Fs, Clock] {
+    let now := Clock.NowMillis()
+    must now >= 0[ms] else fail ClockSkew
+    let txt := Fs.ReadText(cfgPath)?
+    let pageSize := ParsePageSizeOr25(txt)
+    return ComputeBatchPages(rows, pageSize)
+}
+
+// 5. Deterministic zero-socket / zero-filesystem verification & Goodhart-proof law
+verify "virtual layer wiring, pagination conservation, and zero-OS-capability test cone" {
+    law PaginationFitsAllRows forall (rows : u64) {
+        when rows <= 1_000_000 {
+            let pages := ComputeBatchPages(rows, 25)
+            check pages * 25 >= rows
+        }
+    }
+
+    provide (FsMem(), ClockVirtual()) {
+        Fs.WriteAtomic("quota.cfg", "50")?
+        let pages := QuotaLimit("quota.cfg", 101)?
+        check pages == 3
+    }
+}

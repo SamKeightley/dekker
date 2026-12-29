@@ -1,0 +1,90 @@
+// ============================================================================
+// isa/aarch64_core.ulsc — Official ULSC Stratum-0 ARM64 (ARMv8-A A64) Catalog
+// ULSC: Unified Logic Separation Core | ULSC Locally Separates & Condenses
+// ============================================================================
+// Pinned Registers:
+//   x18 : Reserved OS platform register (macOS Apple Silicon / Windows ARM64)
+//   x27 : Globally pinned ULSC `@tail` Evidence / CoreShard* context pointer
+//   x28 : Globally pinned Menhir deterministic cycle-fuel counter
+
+arch aarch64
+pinned [x18, x27, x28]
+flags  [N, Z, C, V]
+
+rule a64.movz_w_imm16(dst, imm16) {
+    consume: reg(dst : bv32)
+    produce: reg(dst : bv32 == imm16) &* taint(dst : Public)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule a64.and_w_pow2_mask(reg_idx, mask_imm) {
+    consume: reg(reg_idx : bv32)
+    produce: reg(reg_idx : bv32_masked)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true spectre_mask=true
+}
+
+rule a64.ldr_x_scaled_lsl3_masked(dst64, base, idx) {
+    consume: reg(base : ptr) &* reg(idx : bv32_masked) &* taint(base : Public) &* taint(idx : Public) &* mem(base, R)
+    produce: reg(dst64 : bv64) &* mem(base, R)
+    physics: cyc=3 uops=1 stack=0 ct_safe=true
+}
+
+rule a64.ldr_w_uoff(dst32, base, byte_off) {
+    consume: reg(base : ptr) &* taint(base : Public) &* mem(base, R)
+    produce: reg(dst32 : bv32) &* mem(base, R)
+    physics: cyc=3 uops=1 stack=0 ct_safe=true
+}
+
+rule a64.ldrh_w_uoff(dst32, base, byte_off) {
+    consume: reg(base : ptr) &* taint(base : Public) &* mem(base, R)
+    produce: reg(dst32 : bv32) &* mem(base, R)
+    physics: cyc=3 uops=1 stack=0 ct_safe=true
+}
+
+rule a64.str_w_uoff(src32, base, byte_off) {
+    consume: reg(base : ptr) &* reg(src32 : bv32) &* taint(base : Public) &* mem(base, RW)
+    produce: mem(base, RW)
+    physics: cyc=2 uops=1 stack=0 ct_safe=true
+}
+
+rule a64.adds_w_checked(dst32, lhs32, rhs32) {
+    consume: reg(lhs32 : bv32) &* reg(rhs32 : bv32) &* flag(N) &* flag(Z) &* flag(C) &* flag(V)
+    produce: reg(dst32 : bv32) &* flag(V == sadd_ovf32(lhs32, rhs32)) &* flag(C == uadd_carry32(lhs32, rhs32))
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule a64.b_vs_ovf_trap(rel19) {
+    consume: flag(V) &* taint(V : Public)
+    produce: fallthrough_fact(V == 0)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule a64.cmn_wzr_clc_ok() {
+    consume: flag(N) &* flag(Z) &* flag(C) &* flag(V)
+    produce: flag(C == 0) &* flag(V == 0)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true cf_abi=true
+}
+
+rule a64.cmp_wzr_stc_err() {
+    consume: flag(N) &* flag(Z) &* flag(C) &* flag(V)
+    produce: flag(C == 1) &* flag(V == 0)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true cf_abi=true
+}
+
+rule a64.csel_w_ct(dst32, t_reg, f_reg, cond) {
+    consume: reg(t_reg : bv32) &* reg(f_reg : bv32) &* flag(Z)
+    produce: reg(dst32 : bv32)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule a64.stnp_x_stream(src_a, src_b, base, byte_off) {
+    consume: reg(base : ptr) &* reg(src_a : bv64) &* reg(src_b : bv64) &* taint(base : Public) &* mem(base, WO)
+    produce: mem(base, WO)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true rfo_stream=true
+}
+
+rule a64.sdiv_w_vartime(dst32, lhs32, rhs32) {
+    consume: reg(lhs32 : bv32) &* reg(rhs32 : bv32) &* taint(lhs32 : Public) &* taint(rhs32 : Public)
+    produce: reg(dst32 : bv32)
+    physics: cyc=12 uops=4 stack=0 ct_safe=false
+}

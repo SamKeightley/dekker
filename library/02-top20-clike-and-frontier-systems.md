@@ -1,6 +1,6 @@
 # Volume II — The Top 20 C-Like Languages & Frontier Systems Analysis
 
-> **PL Research & Dekker Baseline Suite:** [00 Master Atlas](./00-master-research-atlas-and-dekker-roadmap.md) · [01a Top 50 (#1–17)](./01a-top50-languages-01-to-17.md) · [01b Top 50 (#18–34)](./01b-top50-languages-18-to-34.md) · [01c Top 50 (#35–50)](./01c-top50-languages-35-to-50.md) · [02 Top 20 C-Like & Systems](./02-top20-clike-and-frontier-systems.md) · [03 Syntax Statistics (66 Langs)](./03-statistical-syntax-analysis-66-languages.md) · [04 Empirical & Cognitive Studies](./04-empirical-studies-cognition-and-theories.md) · [05 Clean Code & Next Paradigms](./05-clean-code-deconstructed-and-dekker-audit.md) · [06 Clean-Slate `Verid` Synthesis](./06-first-principles-clean-slate-language-verid.md)
+> **PL Research & Dekker Baseline Suite:** [00 Master Atlas](./00-master-research-atlas-and-dekker-roadmap.md) · [01a Top 50 (#1–17)](./01a-top50-languages-01-to-17.md) · [01b Top 50 (#18–34)](./01b-top50-languages-18-to-34.md) · [01c Top 50 (#35–50)](./01c-top50-languages-35-to-50.md) · `02 Top 20 C-Like & Systems` (`./02-top20-clike-and-frontier-systems.md`) · `03 Syntax Statistics (66 Langs)` (`./03-statistical-syntax-analysis-66-languages.md`) · `04 Empirical & Cognitive Studies` (`./04-empirical-studies-cognition-and-theories.md`) · `05 Clean Code & Next Paradigms` (`./05-clean-code-deconstructed-and-dekker-audit.md`) · `06 Clean-Slate `Verid` Synthesis` (`./06-first-principles-clean-slate-language-verid.md`)
 
 > *Volume 2 — Comparative genealogy, 7 head-to-head 21-language matrices across all Top 20 C-Like languages, and deep profiles of modern C-successors & verified systems languages.*
 
@@ -1338,7 +1338,7 @@ fn align_up_verified(val: u64, align: u64) -> (res: Option<u64>)
 } // verus!
 ```
 
-*(Compare `align_up_verified` directly against Dekker's [`Std.Core.Math.AlignUpU64`](../std/core/src/math_int.dk#L53-L66)! They implement the exact same algorithm—and Verus shows how cleanly an isolated `QF_BV` proof certifies it in ~2 milliseconds!)*
+*(Compare `align_up_verified` directly against Dekker's [`Std.Core.Math.AlignUpU64`](https://github.com/SamKeightley/dekker/blob/main/dekker/std/core/src/math_int.dk#L53-L66)! They implement the exact same algorithm—and Verus shows how cleanly an isolated `QF_BV` proof certifies it in ~2 milliseconds!)*
 
 #### 4. Ecosystem, Compiler Architecture & Tooling (2024–2026 Status)
 * **Toolchain (`cargo verus`):** Hooks directly into `rustc`'s HIR/THIR frontend, runs lifetime/linearity + `AIR` VCGen into Z3, and emits 100% standard `rustc`/LLVM binaries with zero runtime verification overhead.

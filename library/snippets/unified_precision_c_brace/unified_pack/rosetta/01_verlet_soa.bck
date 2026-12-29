@@ -1,0 +1,23 @@
+@profile(systems)
+module Physics.Verlet exports [Particle, IntegrateVerlet]
+
+// Logical schema declared once; Columnar[Particle, N] projects fields to 64B-aligned SIMD SoA slabs
+schema Particle {
+    Px, Py : f32[m]
+    Vx, Vy : f32[m / s]
+    Ax, Ay : f32[m / (s * s)]
+}
+
+// No 'using [...]' clause => statically pure, Stratum-0 zero-GC, fused FMA SIMD loop
+@hot
+fn IntegrateVerlet[N : usize](swarm : inout Columnar[Particle, N], dt : in f32[s])
+    require dt > 0.0[s]
+{
+    let halfDt2 := 0.5 * dt * dt
+    for p in swarm {
+        p.Px += p.Vx * dt + p.Ax * halfDt2
+        p.Py += p.Vy * dt + p.Ay * halfDt2
+        p.Vx += p.Ax * dt
+        p.Vy += p.Ay * dt
+    }
+}
