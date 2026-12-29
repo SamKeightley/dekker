@@ -110,12 +110,14 @@ for bck in bck_files:
         assert (exp_dk, exp_bck) in codes, (name, exp_dk, exp_bck, codes)
         r_agent = run("check", bck, "--agent-diag")
         assert r_agent.returncode != 0, (name, r_agent.stdout)
-        agent_codes = [
-            (json.loads(ln)["code"], json.loads(ln).get("bck_code"))
-            for ln in r_agent.stdout.splitlines()
-            if ln.strip()
-        ]
-        assert (exp_dk, exp_bck) in agent_codes, (name, exp_dk, exp_bck, agent_codes)
+        rows = [json.loads(ln) for ln in r_agent.stdout.splitlines() if ln.strip()]
+        assert any(
+            r["code"] == exp_dk
+            and r.get("bck_code") == exp_bck
+            and r.get("sev") == "error"
+            and "msg" in r
+            for r in rows
+        ), (name, exp_dk, exp_bck, rows)
     else:
         assert res.returncode == 0, (name, res.stdout, res.stderr)
         assert data["status"] == "OK" and data["diagnostics"] == [], (name, data)

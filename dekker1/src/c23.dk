@@ -662,6 +662,16 @@ void EmitPreamble(TextId nsSym, in Text text, Arena outBuf) {
     );
 
     EmitLn(outBuf, "}");
+    EmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_shl_u64(uint64_t lhs, uint64_t rhs) { dk_assert(rhs < 64u, \"shift count out of range\"); return lhs << rhs; }",
+    );
+
+    EmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_shr_u64(uint64_t lhs, uint64_t rhs) { dk_assert(rhs < 64u, \"shift count out of range\"); return lhs >> rhs; }",
+    );
+
     EmitLn(outBuf, "typedef struct DkSliceRange { uint32_t Offset; uint32_t Len; } DkSliceRange;");
     EmitLn(
         outBuf,
@@ -1645,6 +1655,54 @@ void EmitConversionSource(
     EmitExprC(decls, members, args, exprs, vars, text, sourceSlot, outBuf);
 }
 
+str TildePrefixStr(TextId rhsTy, in Text text) {
+    if (rhsTy == 0) {
+        return "(~(uint64_t)(";
+    }
+    var tyStr = text.Get(rhsTy);
+    if (StrEq(tyStr, "u8") || StrEq(tyStr, "byte")) {
+        return "((uint8_t)(~(uint32_t)(";
+    }
+    if (StrEq(tyStr, "u16")) {
+        return "((uint16_t)(~(uint32_t)(";
+    }
+    if (StrEq(tyStr, "u32")) {
+        return "(~(uint32_t)(";
+    }
+    if (StrEq(tyStr, "i8")) {
+        return "((int8_t)(~(uint32_t)(uint8_t)(";
+    }
+    if (StrEq(tyStr, "i16")) {
+        return "((int16_t)(~(uint32_t)(uint16_t)(";
+    }
+    if (StrEq(tyStr, "i32")) {
+        return "((int32_t)(~(uint32_t)(";
+    }
+    if (StrEq(tyStr, "i64")) {
+        return "((int64_t)(~(uint64_t)(";
+    }
+    return "(~(uint64_t)(";
+}
+
+str TildeSuffixStr(TextId rhsTy, in Text text) {
+    if (rhsTy == 0) {
+        return "))";
+    }
+    var tyStr = text.Get(rhsTy);
+    if (
+        StrEq(tyStr, "u8")
+        || StrEq(tyStr, "byte")
+        || StrEq(tyStr, "u16")
+        || StrEq(tyStr, "i8")
+        || StrEq(tyStr, "i16")
+        || StrEq(tyStr, "i32")
+        || StrEq(tyStr, "i64")
+    ) {
+        return ")))";
+    }
+    return "))";
+}
+
 void EmitExprC(
     in Decls decls,
     in Members members,
@@ -1700,20 +1758,33 @@ void EmitExprC(
                 EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
                 outBuf.AppendStr("))");
             } else if (e.OpKind == TokenKind.Tilde) {
-                outBuf.AppendStr("(~(");
+                var rhsTy = LookupExprDkType(decls, exprs, vars, e.RhsExpr);
+                outBuf.AppendStr(TildePrefixStr(rhsTy, text));
                 EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
-                outBuf.AppendStr("))");
+                outBuf.AppendStr(TildeSuffixStr(rhsTy, text));
             } else {
                 EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
             }
         }
         case ExprsTag.Binary: {
             if (e.OpKind == TokenKind.LBracket) {
-                outBuf.AppendStr("((((");
+                outBuf.AppendStr("((dk_shr_u64((uint64_t)(");
                 EmitExprC(decls, members, args, exprs, vars, text, e.LhsExpr, outBuf);
-                outBuf.AppendStr(") >> (");
+                outBuf.AppendStr("), (uint64_t)(");
                 EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
-                outBuf.AppendStr(")) & 1u) != 0u)");
+                outBuf.AppendStr(")) & 1ULL) != 0ULL)");
+            } else if (e.OpKind == TokenKind.Shl) {
+                outBuf.AppendStr("dk_shl_u64((uint64_t)(");
+                EmitExprC(decls, members, args, exprs, vars, text, e.LhsExpr, outBuf);
+                outBuf.AppendStr("), (uint64_t)(");
+                EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
+                outBuf.AppendStr("))");
+            } else if (e.OpKind == TokenKind.Shr) {
+                outBuf.AppendStr("dk_shr_u64((uint64_t)(");
+                EmitExprC(decls, members, args, exprs, vars, text, e.LhsExpr, outBuf);
+                outBuf.AppendStr("), (uint64_t)(");
+                EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
+                outBuf.AppendStr("))");
             } else if (e.OpKind == TokenKind.Coalesce) {
                 var lhsTy = LookupExprDkType(decls, exprs, vars, e.LhsExpr);
                 bool conversionLhs = false;
@@ -3301,14 +3372,18 @@ void EmitCondExprC(
         if (exprs.TryGetAt(exprSlot, out var e)) {
             if (e.Tag == ExprsTag.Binary) {
                 if (e.OpKind == TokenKind.LBracket) {
-                    outBuf.AppendStr("(((");
+                    outBuf.AppendStr("(dk_shr_u64((uint64_t)(");
                     EmitExprC(decls, members, args, exprs, vars, text, e.LhsExpr, outBuf);
-                    outBuf.AppendStr(") >> (");
+                    outBuf.AppendStr("), (uint64_t)(");
                     EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
-                    outBuf.AppendStr(")) & 1u) != 0u");
+                    outBuf.AppendStr(")) & 1ULL) != 0ULL");
                     return;
                 }
-                if (e.OpKind == TokenKind.Coalesce) {
+                if (
+                    e.OpKind == TokenKind.Coalesce
+                    || e.OpKind == TokenKind.Shl
+                    || e.OpKind == TokenKind.Shr
+                ) {
                     EmitExprC(decls, members, args, exprs, vars, text, exprSlot, outBuf);
                     return;
                 }

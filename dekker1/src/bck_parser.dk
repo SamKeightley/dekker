@@ -55,6 +55,9 @@ region BckParseRanges[4_096] {
 }
 
 void BckParseInitState(ParseState ps, u32 tokenCount, TextId emptySym) {
+    if (ps.LiveCount >= 64) {
+        return;
+    }
     var slotId = ps.Spawn();
     if (ps.TryGet(slotId, out var st)) {
         st.Pos = 0;
@@ -89,6 +92,9 @@ void BckParseInitState(ParseState ps, u32 tokenCount, TextId emptySym) {
 }
 
 void BckParseInitExtra(BckParseExtra ex, TextId emptySym) {
+    if (ex.LiveCount >= 16) {
+        return;
+    }
     var slotId = ex.Spawn();
     if (ex.TryGet(slotId, out var x)) {
         x.Depth = 0;
@@ -373,6 +379,44 @@ void BckParseEmitAtCur(
         hint,
         repair,
     );
+}
+
+void BckParseEmitSlabFull(ParseState ps, in Tokens tokens, Diagnostics diags, Text text) {
+    BckParseEmitAtCur(
+        ps,
+        tokens,
+        diags,
+        text,
+        "DK-E140",
+        "",
+        "parse",
+        "AST region capacity exceeded",
+        "split this source file into smaller modules",
+        "",
+    );
+}
+
+bool BckParseSlabsFull(
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Decls decls,
+    in Stmts stmts,
+    in Exprs exprs,
+) {
+    if (
+        params.LiveCount >= 16383
+        || members.LiveCount >= 32767
+        || args.LiveCount >= 131071
+        || arms.LiveCount >= 16383
+        || decls.LiveCount >= 16383
+        || stmts.LiveCount >= 131068
+        || exprs.LiveCount >= 262136
+    ) {
+        return true;
+    }
+    return false;
 }
 
 bool BckParseEnterDepth(
@@ -942,6 +986,33 @@ bool BckParseLooksLikeAngleGenericCall(
 // =========================================================================
 // Leaf AST / Text / Range / Metadata Helpers
 // =========================================================================
+void BckParsePushByteCap(Arena buf, u32 cap, u8 b) {
+    if (AddU32(buf.UsedBytes, 1) < cap) {
+        buf.AppendByte(b);
+    }
+}
+
+void BckParsePushStrCap(Arena buf, u32 cap, str s) {
+    u32 n = StrLen(s);
+    if (n == 0 || cap <= 1) {
+        return;
+    }
+    u32 maxUsed = SubU32(cap, 1);
+    if (buf.UsedBytes >= maxUsed) {
+        return;
+    }
+    u32 avail = SubU32(maxUsed, buf.UsedBytes);
+    if (n <= avail) {
+        buf.AppendStr(s);
+        return;
+    }
+    u32 i = 0;
+    while (i < avail && AddU32(buf.UsedBytes, 1) < cap) {
+        buf.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
 TextId BckParseFormatTokenRange(in Tokens tokens, Text text, u32 startPos, u32 endPos) {
     if (startPos >= endPos) {
         return text.Intern("");
@@ -954,9 +1025,9 @@ TextId BckParseFormatTokenRange(in Tokens tokens, Text text, u32 startPos, u32 e
         if (tokens.TryGetAt(idx, out var tok)) {
             if (tok.Kind != TokenKind.Newline && tok.Kind != TokenKind.Eof) {
                 if (hasAny && tok.Offset > prevEnd) {
-                    buf.AppendByte(32);
+                    BckParsePushByteCap(buf, 2048, 32);
                 }
-                buf.AppendStr(text.Get(tok.Lexeme));
+                BckParsePushStrCap(buf, 2048, text.Get(tok.Lexeme));
                 prevEnd = AddU32(tok.Offset, tok.Len);
                 hasAny = true;
             }
@@ -1050,8 +1121,8 @@ void BckParseBackfillContractOwner(
 
 TextId BckParseMakeOptType(Text text, TextId baseSym) {
     using var buf = Arena.Scratch(1.KB);
-    buf.AppendStr(text.Get(baseSym));
-    buf.AppendByte(63);
+    BckParsePushStrCap(buf, 1024, text.Get(baseSym));
+    BckParsePushByteCap(buf, 1024, 63);
     return text.Intern(buf.AsStr());
 }
 
@@ -1070,12 +1141,12 @@ TextId BckParseDottedPath(
         return first;
     }
     using var buf = Arena.Scratch(1.KB);
-    buf.AppendStr(text.Get(first));
+    BckParsePushStrCap(buf, 1024, text.Get(first));
     while (BckParseEatKind(ps, tokens, TokenKind.Dot)) {
-        buf.AppendByte(46);
+        BckParsePushByteCap(buf, 1024, 46);
         var part = BckParsePeekLex(ps, tokens);
         if (BckParseExpectIdent(ps, tokens, diags, text, label)) {
-            buf.AppendStr(text.Get(part));
+            BckParsePushStrCap(buf, 1024, text.Get(part));
         } else {
             break;
         }
@@ -1084,6 +1155,10 @@ TextId BckParseDottedPath(
 }
 
 u32 BckParseAppendMember(
+    ParseState ps,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
     Members members,
     u32 head,
     u32 tail,
@@ -1095,6 +1170,10 @@ u32 BckParseAppendMember(
     u32 isInclude,
     u32 line,
 ) {
+    if (members.LiveCount >= 32768) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var mId = members.Spawn();
     u32 memSlot = mId.Slot;
     if (members.TryGet(mId, out var m)) {
@@ -1119,7 +1198,21 @@ u32 BckParseAppendMember(
     return memSlot;
 }
 
-u32 BckParseAppendArg(ArgLinks args, u32 head, u32 tail, TextId fname, u32 exprSlot) {
+u32 BckParseAppendArg(
+    ParseState ps,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    ArgLinks args,
+    u32 head,
+    u32 tail,
+    TextId fname,
+    u32 exprSlot,
+) {
+    if (args.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var aId = args.Spawn();
     u32 linkSlot = aId.Slot;
     if (args.TryGet(aId, out var a)) {
@@ -1136,7 +1229,19 @@ u32 BckParseAppendArg(ArgLinks args, u32 head, u32 tail, TextId fname, u32 exprS
     return linkSlot;
 }
 
-u32 BckParseEmitIdent(Exprs exprs, TextId sym, u32 line) {
+u32 BckParseEmitIdent(
+    ParseState ps,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Exprs exprs,
+    TextId sym,
+    u32 line,
+) {
+    if (exprs.LiveCount >= 262144) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var id = exprs.Spawn(ExprsTag.Ident);
     if (exprs.TryGet(id, out var e)) {
         e.Line = line;
@@ -2402,7 +2507,31 @@ u32 BckParseExpr(
     TypeNodes typeNodes,
 ) {
     if (!BckParseEnterDepth(ps, ex, tokens, diags, text)) {
-        return BckParseEmitIdent(exprs, text.Intern(""), BckParsePeekLine(ps, tokens));
+        return BckParseEmitIdent(
+            ps,
+            tokens,
+            diags,
+            text,
+            exprs,
+            text.Intern(""),
+            BckParsePeekLine(ps, tokens),
+        );
+    }
+
+    if (exprs.LiveCount >= 262136) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        var ek = BckParsePeekKind(ps, tokens);
+        if (
+            ek != TokenKind.RBrace
+            && ek != TokenKind.Newline
+            && ek != TokenKind.RParen
+            && ek != TokenKind.RBracket
+            && ek != TokenKind.Eof
+        ) {
+            BckParseAdvance(ps);
+        }
+        BckParseLeaveDepth(ex);
+        return u32.MaxValue;
     }
     u32 res = BckParsePipe(
         ps,
@@ -2458,6 +2587,11 @@ u32 BckParsePipe(
         );
 
         if (opK == TokenKind.QuestionGt) {
+            if (exprs.LiveCount >= 262144) {
+                BckParseEmitSlabFull(ps, tokens, diags, text);
+                lhs = u32.MaxValue;
+                break;
+            }
             var tfId = exprs.Spawn(ExprsTag.TryFallbackExpr);
             if (exprs.TryGet(tfId, out var tf)) {
                 tf.Line = line;
@@ -2468,6 +2602,11 @@ u32 BckParsePipe(
             }
             lhs = tfId.Slot;
         } else {
+            if (exprs.LiveCount >= 262144) {
+                BckParseEmitSlabFull(ps, tokens, diags, text);
+                lhs = u32.MaxValue;
+                break;
+            }
             var bId = exprs.Spawn(ExprsTag.Binary);
             if (exprs.TryGet(bId, out var be)) {
                 be.Line = line;
@@ -2554,6 +2693,11 @@ u32 BckParseOr(
         if (rhsSawAnd) {
             sawAnd = true;
         }
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            lhs = u32.MaxValue;
+            break;
+        }
         var bId = exprs.Spawn(ExprsTag.Binary);
         if (exprs.TryGet(bId, out var be)) {
             be.Line = orLine;
@@ -2601,6 +2745,11 @@ u32 BckParseAnd(
             typeNodes,
         );
 
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            lhs = u32.MaxValue;
+            break;
+        }
         var bId = exprs.Spawn(ExprsTag.Binary);
         if (exprs.TryGet(bId, out var be)) {
             be.Line = line;
@@ -2636,8 +2785,17 @@ u32 BckParseNot(
     TypeNodes typeNodes,
 ) {
     if (!BckParseEnterDepth(ps, ex, tokens, diags, text)) {
-        return BckParseEmitIdent(exprs, text.Intern(""), BckParsePeekLine(ps, tokens));
+        return BckParseEmitIdent(
+            ps,
+            tokens,
+            diags,
+            text,
+            exprs,
+            text.Intern(""),
+            BckParsePeekLine(ps, tokens),
+        );
     }
+
     u32 res = 0;
     if (BckParseIsKw(ps, tokens, text, "not")) {
         u32 line = BckParsePeekLine(ps, tokens);
@@ -2656,15 +2814,20 @@ u32 BckParseNot(
             typeNodes,
         );
 
-        var uId = exprs.Spawn(ExprsTag.Unary);
-        if (exprs.TryGet(uId, out var ue)) {
-            ue.Line = line;
-            ue.UnitSym = 0;
-            ue.TypeSlot = u32.MaxValue;
-            ue.OpKind = TokenKind.Bang;
-            ue.RhsExpr = rhs;
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            res = u32.MaxValue;
+        } else {
+            var uId = exprs.Spawn(ExprsTag.Unary);
+            if (exprs.TryGet(uId, out var ue)) {
+                ue.Line = line;
+                ue.UnitSym = 0;
+                ue.TypeSlot = u32.MaxValue;
+                ue.OpKind = TokenKind.Bang;
+                ue.RhsExpr = rhs;
+            }
+            res = uId.Slot;
         }
-        res = uId.Slot;
     } else {
         res = BckParseCmp(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs, typeNodes);
     }
@@ -2731,6 +2894,10 @@ u32 BckParseCmp(
             typeNodes,
         );
 
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var bId = exprs.Spawn(ExprsTag.Binary);
         if (exprs.TryGet(bId, out var be)) {
             be.Line = line;
@@ -2775,6 +2942,11 @@ u32 BckParseCmp(
                     typeNodes,
                 );
 
+                if (exprs.LiveCount >= 262144) {
+                    BckParseEmitSlabFull(ps, tokens, diags, text);
+                    lhs = u32.MaxValue;
+                    break;
+                }
                 var cId = exprs.Spawn(ExprsTag.Binary);
                 if (exprs.TryGet(cId, out var ce)) {
                     ce.Line = extraLine;
@@ -2836,6 +3008,10 @@ u32 BckParseRange(
             typeNodes,
         );
 
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var bId = exprs.Spawn(ExprsTag.Binary);
         if (exprs.TryGet(bId, out var be)) {
             be.Line = line;
@@ -2890,6 +3066,11 @@ u32 BckParseAdd(
             typeNodes,
         );
 
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            lhs = u32.MaxValue;
+            break;
+        }
         var bId = exprs.Spawn(ExprsTag.Binary);
         if (exprs.TryGet(bId, out var be)) {
             be.Line = line;
@@ -2952,6 +3133,11 @@ u32 BckParseMul(
             typeNodes,
         );
 
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            lhs = u32.MaxValue;
+            break;
+        }
         var bId = exprs.Spawn(ExprsTag.Binary);
         if (exprs.TryGet(bId, out var be)) {
             be.Line = line;
@@ -2980,8 +3166,17 @@ u32 BckParseUnary(
     TypeNodes typeNodes,
 ) {
     if (!BckParseEnterDepth(ps, ex, tokens, diags, text)) {
-        return BckParseEmitIdent(exprs, text.Intern(""), BckParsePeekLine(ps, tokens));
+        return BckParseEmitIdent(
+            ps,
+            tokens,
+            diags,
+            text,
+            exprs,
+            text.Intern(""),
+            BckParsePeekLine(ps, tokens),
+        );
     }
+
     var k = BckParsePeekKind(ps, tokens);
     u32 res = 0;
     if (k == TokenKind.Minus) {
@@ -3001,15 +3196,20 @@ u32 BckParseUnary(
             typeNodes,
         );
 
-        var uId = exprs.Spawn(ExprsTag.Unary);
-        if (exprs.TryGet(uId, out var ue)) {
-            ue.Line = line;
-            ue.UnitSym = 0;
-            ue.TypeSlot = u32.MaxValue;
-            ue.OpKind = k;
-            ue.RhsExpr = rhs;
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            res = u32.MaxValue;
+        } else {
+            var uId = exprs.Spawn(ExprsTag.Unary);
+            if (exprs.TryGet(uId, out var ue)) {
+                ue.Line = line;
+                ue.UnitSym = 0;
+                ue.TypeSlot = u32.MaxValue;
+                ue.OpKind = k;
+                ue.RhsExpr = rhs;
+            }
+            res = uId.Slot;
         }
-        res = uId.Slot;
     } else if (BckParseIsKw(ps, tokens, text, "not")) {
         u32 line = BckParsePeekLine(ps, tokens);
         BckParseAdvance(ps);
@@ -3027,15 +3227,20 @@ u32 BckParseUnary(
             typeNodes,
         );
 
-        var uId = exprs.Spawn(ExprsTag.Unary);
-        if (exprs.TryGet(uId, out var ue)) {
-            ue.Line = line;
-            ue.UnitSym = 0;
-            ue.TypeSlot = u32.MaxValue;
-            ue.OpKind = TokenKind.Bang;
-            ue.RhsExpr = rhs;
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            res = u32.MaxValue;
+        } else {
+            var uId = exprs.Spawn(ExprsTag.Unary);
+            if (exprs.TryGet(uId, out var ue)) {
+                ue.Line = line;
+                ue.UnitSym = 0;
+                ue.TypeSlot = u32.MaxValue;
+                ue.OpKind = TokenKind.Bang;
+                ue.RhsExpr = rhs;
+            }
+            res = uId.Slot;
         }
-        res = uId.Slot;
     } else {
         res = BckParsePostfix(
             ps,
@@ -3144,6 +3349,11 @@ u32 BckParsePostfix(
             BckParseAdvance(ps);
             var fname = BckParsePeekLex(ps, tokens);
             BckParseExpectIdent(ps, tokens, diags, text, "expected field or method name after `.`");
+            if (exprs.LiveCount >= 262144) {
+                BckParseEmitSlabFull(ps, tokens, diags, text);
+                base = u32.MaxValue;
+                break;
+            }
             var fId = exprs.Spawn(ExprsTag.Field);
             if (exprs.TryGet(fId, out var fe)) {
                 fe.Line = line;
@@ -3160,6 +3370,11 @@ u32 BckParsePostfix(
             BckParseAdvance(ps);
             var fname = BckParsePeekLex(ps, tokens);
             BckParseExpectIdent(ps, tokens, diags, text, "expected link target field after `~>`");
+            if (exprs.LiveCount >= 262144) {
+                BckParseEmitSlabFull(ps, tokens, diags, text);
+                base = u32.MaxValue;
+                break;
+            }
             var fId = exprs.Spawn(ExprsTag.OptField);
             if (exprs.TryGet(fId, out var fe)) {
                 fe.Line = line;
@@ -3193,7 +3408,7 @@ u32 BckParsePostfix(
                         BckParseExpectIdent(ps, tokens, diags, text, "expected morph field label");
                         var nk = BckParsePeekKind(ps, tokens);
                         if (nk == TokenKind.Comma || nk == TokenKind.RParen) {
-                            fVal = BckParseEmitIdent(exprs, fLabel, fLine);
+                            fVal = BckParseEmitIdent(ps, tokens, diags, text, exprs, fLabel, fLine);
                         } else {
                             fVal = BckParseExpr(
                                 ps,
@@ -3245,12 +3460,25 @@ u32 BckParsePostfix(
                         );
                     }
 
-                    u32 linkSlot = BckParseAppendArg(args, argHead, argTail, fLabel, fVal);
-                    if (argHead == u32.MaxValue) {
-                        argHead = linkSlot;
+                    u32 linkSlot = BckParseAppendArg(
+                        ps,
+                        tokens,
+                        diags,
+                        text,
+                        args,
+                        argHead,
+                        argTail,
+                        fLabel,
+                        fVal,
+                    );
+
+                    if (linkSlot != u32.MaxValue) {
+                        if (argHead == u32.MaxValue) {
+                            argHead = linkSlot;
+                        }
+                        argTail = linkSlot;
+                        argCount = AddU32(argCount, 1);
                     }
-                    argTail = linkSlot;
-                    argCount = AddU32(argCount, 1);
                     if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
                         break;
                     }
@@ -3265,6 +3493,11 @@ u32 BckParsePostfix(
                 );
             }
 
+            if (exprs.LiveCount >= 262144) {
+                BckParseEmitSlabFull(ps, tokens, diags, text);
+                base = u32.MaxValue;
+                break;
+            }
             var mId = exprs.Spawn(ExprsTag.MorphExpr);
             if (exprs.TryGet(mId, out var me)) {
                 me.Line = line;
@@ -3301,7 +3534,7 @@ u32 BckParsePostfix(
 
                     var nk = BckParsePeekKind(ps, tokens);
                     if (nk == TokenKind.Comma || nk == TokenKind.RParen) {
-                        argE = BckParseEmitIdent(exprs, lbl, lLine);
+                        argE = BckParseEmitIdent(ps, tokens, diags, text, exprs, lbl, lLine);
                     } else {
                         argE = BckParseExpr(
                             ps,
@@ -3333,12 +3566,25 @@ u32 BckParsePostfix(
                     );
                 }
 
-                u32 linkSlot = BckParseAppendArg(args, argHead, argTail, lbl, argE);
-                if (argHead == u32.MaxValue) {
-                    argHead = linkSlot;
+                u32 linkSlot = BckParseAppendArg(
+                    ps,
+                    tokens,
+                    diags,
+                    text,
+                    args,
+                    argHead,
+                    argTail,
+                    lbl,
+                    argE,
+                );
+
+                if (linkSlot != u32.MaxValue) {
+                    if (argHead == u32.MaxValue) {
+                        argHead = linkSlot;
+                    }
+                    argTail = linkSlot;
+                    argCount = AddU32(argCount, 1);
                 }
-                argTail = linkSlot;
-                argCount = AddU32(argCount, 1);
                 if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
                     break;
                 }
@@ -3352,6 +3598,11 @@ u32 BckParsePostfix(
                 "expected `)` closing call arguments",
             );
 
+            if (exprs.LiveCount >= 262144) {
+                BckParseEmitSlabFull(ps, tokens, diags, text);
+                base = u32.MaxValue;
+                break;
+            }
             var cId = exprs.Spawn(ExprsTag.Call);
             if (exprs.TryGet(cId, out var ce)) {
                 ce.Line = line;
@@ -3431,6 +3682,11 @@ u32 BckParsePostfix(
                     hiE = rr.StartExpr;
                     loE = rr.EndExpr;
                 }
+                if (exprs.LiveCount >= 262144) {
+                    BckParseEmitSlabFull(ps, tokens, diags, text);
+                    base = u32.MaxValue;
+                    break;
+                }
                 var bsId = exprs.Spawn(ExprsTag.BitSliceExpr);
                 if (exprs.TryGet(bsId, out var bse)) {
                     bse.Line = line;
@@ -3442,6 +3698,11 @@ u32 BckParsePostfix(
                 }
                 base = bsId.Slot;
             } else {
+                if (exprs.LiveCount >= 262144) {
+                    BckParseEmitSlabFull(ps, tokens, diags, text);
+                    base = u32.MaxValue;
+                    break;
+                }
                 var ixId = exprs.Spawn(ExprsTag.IndexExpr);
                 if (exprs.TryGet(ixId, out var ixe)) {
                     ixe.Line = line;
@@ -3457,6 +3718,11 @@ u32 BckParsePostfix(
 
         if (k == TokenKind.Question) {
             BckParseAdvance(ps);
+            if (exprs.LiveCount >= 262144) {
+                BckParseEmitSlabFull(ps, tokens, diags, text);
+                base = u32.MaxValue;
+                break;
+            }
             var tId = exprs.Spawn(ExprsTag.TryOp);
             if (exprs.TryGet(tId, out var te)) {
                 te.Line = line;
@@ -3493,6 +3759,10 @@ u32 BckParsePrimary(
     // Typed synthesis hole `??` / `???`
     if (k == TokenKind.Coalesce) {
         BckParseAdvance(ps);
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var hId = exprs.Spawn(ExprsTag.HoleExpr);
         if (exprs.TryGet(hId, out var he)) {
             he.Line = line;
@@ -3505,6 +3775,10 @@ u32 BckParsePrimary(
 
     if (k == TokenKind.IntLit) {
         BckParseAdvance(ps);
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var iId = exprs.Spawn(ExprsTag.IntLit);
         if (exprs.TryGet(iId, out var ie)) {
             ie.Line = line;
@@ -3517,6 +3791,10 @@ u32 BckParsePrimary(
 
     if (k == TokenKind.FloatLit) {
         BckParseAdvance(ps);
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var fId = exprs.Spawn(ExprsTag.FloatLit);
         if (exprs.TryGet(fId, out var fe)) {
             fe.Line = line;
@@ -3529,6 +3807,10 @@ u32 BckParsePrimary(
 
     if (k == TokenKind.StrLit) {
         BckParseAdvance(ps);
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var sId = exprs.Spawn(ExprsTag.StrLit);
         if (exprs.TryGet(sId, out var se)) {
             se.Line = line;
@@ -3542,6 +3824,10 @@ u32 BckParsePrimary(
     if (BckParseIsKw(ps, tokens, text, "true") || BckParseIsKw(ps, tokens, text, "false")) {
         bool isTrue = StrEq(text.Get(lex), "true");
         BckParseAdvance(ps);
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var bId = exprs.Spawn(ExprsTag.BoolLit);
         if (exprs.TryGet(bId, out var be)) {
             be.Line = line;
@@ -3561,7 +3847,7 @@ u32 BckParsePrimary(
         || (k == TokenKind.Ident && StrEq(text.Get(lex), "None"))
     ) {
         BckParseAdvance(ps);
-        return BckParseEmitIdent(exprs, text.Intern("none"), line);
+        return BckParseEmitIdent(ps, tokens, diags, text, exprs, text.Intern("none"), line);
     }
 
     if (
@@ -3600,7 +3886,11 @@ u32 BckParsePrimary(
         u32 nLine = BckParsePeekLine(ps, tokens);
         var nSym = BckParsePeekLex(ps, tokens);
         BckParseExpectIdent(ps, tokens, diags, text, "expected identifier after `iso`");
-        u32 inner = BckParseEmitIdent(exprs, nSym, nLine);
+        u32 inner = BckParseEmitIdent(ps, tokens, diags, text, exprs, nSym, nLine);
+        if (exprs.LiveCount >= 262144) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var mvId = exprs.Spawn(ExprsTag.MoveExpr);
         if (exprs.TryGet(mvId, out var mve)) {
             mve.Line = line;
@@ -3625,7 +3915,7 @@ u32 BckParsePrimary(
             "expected identifier after capability qualifier",
         );
 
-        return BckParseEmitIdent(exprs, nSym, line);
+        return BckParseEmitIdent(ps, tokens, diags, text, exprs, nSym, line);
     }
 
     if (k == TokenKind.LParen) {
@@ -3658,7 +3948,7 @@ u32 BckParsePrimary(
 
     if (k == TokenKind.Ident) {
         BckParseAdvance(ps);
-        return BckParseEmitIdent(exprs, lex, line);
+        return BckParseEmitIdent(ps, tokens, diags, text, exprs, lex, line);
     }
 
     if (k == TokenKind.LAngle) {
@@ -3676,7 +3966,7 @@ u32 BckParsePrimary(
         );
 
         BckParseAdvance(ps);
-        return BckParseEmitIdent(exprs, text.Intern(""), line);
+        return BckParseEmitIdent(ps, tokens, diags, text, exprs, text.Intern(""), line);
     }
 
     BckParseEmitAtCur(
@@ -3701,7 +3991,7 @@ u32 BckParsePrimary(
     ) {
         BckParseAdvance(ps);
     }
-    return BckParseEmitIdent(exprs, text.Intern(""), line);
+    return BckParseEmitIdent(ps, tokens, diags, text, exprs, text.Intern(""), line);
 }
 
 // =========================================================================
@@ -3790,6 +4080,10 @@ u32 BckParseBlock(
     u32 head = u32.MaxValue;
     u32 tail = u32.MaxValue;
     while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (stmts.LiveCount >= 131068 || exprs.LiveCount >= 262136) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         BckParseSkipNewlines(ps, tokens);
         if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
             break;
@@ -3877,6 +4171,10 @@ u32 BckParseVarDecl(
 
     BckParseEatTerminator(ps, tokens, diags, text);
 
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.VarDecl);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -3929,6 +4227,10 @@ u32 BckParseReturnNoTerm(
         );
     }
 
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.ReturnStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -3969,6 +4271,10 @@ u32 BckParseFailNoTerm(
         typeNodes,
     );
 
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.FailStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -4035,6 +4341,10 @@ u32 BckParseMustStmt(
         );
 
         BckParseEatKind(ps, tokens, TokenKind.Newline);
+        if (stmts.LiveCount >= 131072) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var missId = stmts.Spawn(StmtsTag.MustElseStmt);
         if (stmts.TryGet(missId, out var ms)) {
             ms.Line = mLine;
@@ -4126,6 +4436,10 @@ u32 BckParseMustStmt(
         );
     }
 
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.MustElseStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = mLine;
@@ -4214,6 +4528,10 @@ u32 BckParseWhenStmt(
         );
     }
 
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.WhenStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -4317,6 +4635,11 @@ u32 BckParseIfStmt(
 
         elseR = SliceRange.New(eStart, SubU32(stmts.LiveCount, eStart));
     }
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        BckParseLeaveDepth(ex);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.IfStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -4355,7 +4678,7 @@ u32 BckParseMatchPattern(
     }
     if (BckParseEatKw(ps, tokens, text, "none")) {
         BckParseSetLastPat(ex, 5, 0);
-        return BckParseEmitIdent(exprs, text.Intern("none"), line);
+        return BckParseEmitIdent(ps, tokens, diags, text, exprs, text.Intern("none"), line);
     }
     if (
         BckParsePeekKindAt(tokens, pos) == TokenKind.Ident
@@ -4364,7 +4687,7 @@ u32 BckParseMatchPattern(
     ) {
         BckParseAdvance(ps);
         BckParseSetLastPat(ex, 5, 0);
-        return BckParseEmitIdent(exprs, text.Intern("none"), line);
+        return BckParseEmitIdent(ps, tokens, diags, text, exprs, text.Intern("none"), line);
     }
     if (
         BckParseEatKw(ps, tokens, text, "some")
@@ -4401,12 +4724,12 @@ u32 BckParseMatchPattern(
         }
 
         BckParseSetLastPat(ex, 4, patBind);
-        return BckParseEmitIdent(exprs, bindSym, line);
+        return BckParseEmitIdent(ps, tokens, diags, text, exprs, bindSym, line);
     }
     if (BckParseIsRealIdentAt(tokens, text, pos)) {
         var firstSym = BckParsePeekLex(ps, tokens);
         BckParseAdvance(ps);
-        u32 patE = BckParseEmitIdent(exprs, firstSym, line);
+        u32 patE = BckParseEmitIdent(ps, tokens, diags, text, exprs, firstSym, line);
         while (BckParseEatKind(ps, tokens, TokenKind.Dot)) {
             u32 segLine = BckParsePeekLine(ps, tokens);
             var segSym = BckParsePeekLex(ps, tokens);
@@ -4417,6 +4740,11 @@ u32 BckParseMatchPattern(
                 text,
                 "expected qualified variant arm identifier",
             )) {
+                break;
+            }
+            if (exprs.LiveCount >= 262144) {
+                BckParseEmitSlabFull(ps, tokens, diags, text);
+                patE = u32.MaxValue;
                 break;
             }
             var fId = exprs.Spawn(ExprsTag.Field);
@@ -4515,6 +4843,10 @@ u32 BckParseMatchStmt(
     u32 armTail = u32.MaxValue;
     u32 armCount = 0;
     while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (stmts.LiveCount >= 131068 || exprs.LiveCount >= 262136) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         BckParseSkipNewlines(ps, tokens);
         if (BckParseEatKind(ps, tokens, TokenKind.Comma)) {
             continue;
@@ -4584,6 +4916,10 @@ u32 BckParseMatchStmt(
             );
         }
 
+        if (arms.LiveCount >= 16384) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         var aId = arms.Spawn();
         u32 aSlot = aId.Slot;
         if (arms.TryGet(aId, out var a)) {
@@ -4614,6 +4950,10 @@ u32 BckParseMatchStmt(
 
     BckParseEatKind(ps, tokens, TokenKind.Newline);
 
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.SwitchStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -4731,6 +5071,10 @@ u32 BckParseForStmt(
             endE = rr.EndExpr;
             isInc = rr.IsInclusive;
         }
+        if (stmts.LiveCount >= 131072) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var rfId = stmts.Spawn(StmtsTag.RangeForStmt);
         if (stmts.TryGet(rfId, out var rf)) {
             rf.Line = line;
@@ -4748,6 +5092,10 @@ u32 BckParseForStmt(
         }
         BckParseBackfillContractOwner(contracts, invStart, invEnd, 2, rfId.Slot);
         return rfId.Slot;
+    }
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
     }
     var feId = stmts.Spawn(StmtsTag.ForeachStmt);
     if (stmts.TryGet(feId, out var fe)) {
@@ -4830,6 +5178,10 @@ u32 BckParseWhileStmt(
     );
 
     var bodyR = SliceRange.New(bStart, SubU32(stmts.LiveCount, bStart));
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.WhileStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -4874,6 +5226,10 @@ u32 BckParseCheckStmt(
     );
 
     BckParseEatTerminator(ps, tokens, diags, text);
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.CheckStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -4949,6 +5305,10 @@ u32 BckParseHandleStmt(
         contracts,
     );
 
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var sId = stmts.Spawn(StmtsTag.HandleStmt);
     if (stmts.TryGet(sId, out var s)) {
         s.Line = line;
@@ -5020,6 +5380,10 @@ u32 BckParseAssignOrExprStmt(
         );
 
         BckParseEatTerminator(ps, tokens, diags, text);
+        if (stmts.LiveCount >= 131072) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var sId = stmts.Spawn(StmtsTag.Assign);
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
@@ -5033,6 +5397,10 @@ u32 BckParseAssignOrExprStmt(
         return sId.Slot;
     }
     BckParseEatTerminator(ps, tokens, diags, text);
+    if (stmts.LiveCount >= 131072) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var eId = stmts.Spawn(StmtsTag.ExprStmt);
     if (stmts.TryGet(eId, out var es)) {
         es.Line = line;
@@ -5059,6 +5427,12 @@ u32 BckParseStmt(
     Contracts contracts,
 ) {
     if (!BckParseEnterDepth(ps, ex, tokens, diags, text)) {
+        return u32.MaxValue;
+    }
+    if (stmts.LiveCount >= 131068 || exprs.LiveCount >= 262136) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        BckParseSyncToLineOrBrace(ps, tokens);
+        BckParseLeaveDepth(ex);
         return u32.MaxValue;
     }
     u32 res = u32.MaxValue;
@@ -5185,26 +5559,36 @@ u32 BckParseStmt(
         );
     } else if (BckParseEatKw(ps, tokens, text, "break")) {
         BckParseEatTerminator(ps, tokens, diags, text);
-        var bId = stmts.Spawn(StmtsTag.BreakStmt);
-        if (stmts.TryGet(bId, out var bs)) {
-            bs.Line = line;
-            bs.NextStmt = u32.MaxValue;
-            bs.StmtFlags = 0;
-            bs.TypeSlot = u32.MaxValue;
-            bs.Kind = 1;
+        if (stmts.LiveCount >= 131072) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            res = u32.MaxValue;
+        } else {
+            var bId = stmts.Spawn(StmtsTag.BreakStmt);
+            if (stmts.TryGet(bId, out var bs)) {
+                bs.Line = line;
+                bs.NextStmt = u32.MaxValue;
+                bs.StmtFlags = 0;
+                bs.TypeSlot = u32.MaxValue;
+                bs.Kind = 1;
+            }
+            res = bId.Slot;
         }
-        res = bId.Slot;
     } else if (BckParseEatKw(ps, tokens, text, "continue")) {
         BckParseEatTerminator(ps, tokens, diags, text);
-        var cId = stmts.Spawn(StmtsTag.ContinueStmt);
-        if (stmts.TryGet(cId, out var cs)) {
-            cs.Line = line;
-            cs.NextStmt = u32.MaxValue;
-            cs.StmtFlags = 0;
-            cs.TypeSlot = u32.MaxValue;
-            cs.Kind = 1;
+        if (stmts.LiveCount >= 131072) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            res = u32.MaxValue;
+        } else {
+            var cId = stmts.Spawn(StmtsTag.ContinueStmt);
+            if (stmts.TryGet(cId, out var cs)) {
+                cs.Line = line;
+                cs.NextStmt = u32.MaxValue;
+                cs.StmtFlags = 0;
+                cs.TypeSlot = u32.MaxValue;
+                cs.Kind = 1;
+            }
+            res = cId.Slot;
         }
-        res = cId.Slot;
     } else if (BckParseIsKw(ps, tokens, text, "return")) {
         res = BckParseReturnNoTerm(
             ps,
@@ -5412,6 +5796,10 @@ void BckParseModuleHeader(
                         break;
                     }
                     u32 mSlot = BckParseAppendMember(
+                        ps,
+                        tokens,
+                        diags,
+                        text,
                         members,
                         expHead,
                         expTail,
@@ -5424,11 +5812,13 @@ void BckParseModuleHeader(
                         eLine,
                     );
 
-                    if (expHead == u32.MaxValue) {
-                        expHead = mSlot;
+                    if (mSlot != u32.MaxValue) {
+                        if (expHead == u32.MaxValue) {
+                            expHead = mSlot;
+                        }
+                        expTail = mSlot;
+                        expCount = AddU32(expCount, 1);
                     }
-                    expTail = mSlot;
-                    expCount = AddU32(expCount, 1);
                     if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
                         break;
                     }
@@ -5454,6 +5844,10 @@ void BckParseModuleHeader(
     u32 capAttrEnd = attrs.LiveCount;
 
     BckParseEatTerminator(ps, tokens, diags, text);
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return;
+    }
     var dId = decls.Spawn(DeclsTag.ModuleHeaderDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = nsSym;
@@ -5489,6 +5883,10 @@ void BckParseImportDecl(
     );
 
     BckParseEatTerminator(ps, tokens, diags, text);
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return;
+    }
     var dId = decls.Spawn(DeclsTag.UsingDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = pathSym;
@@ -5577,6 +5975,10 @@ u32 BckParseConstDecl(
     );
 
     BckParseEatTerminator(ps, tokens, diags, text);
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.ConstDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = cName;
@@ -5617,6 +6019,10 @@ u32 BckParseTypeAliasDecl(
     var baseTy = BckParseType(ps, ex, tokens, diags, text, typeNodes);
     u32 baseTySlot = BckParseGetLastTypeSlot(ex);
     BckParseEatTerminator(ps, tokens, diags, text);
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.TypeAliasDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = tName;
@@ -5666,6 +6072,10 @@ u32 BckParseStateDecl(
     u32 mTail = u32.MaxValue;
     u32 mCount = 0;
     while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (members.LiveCount >= 32768) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         BckParseSkipNewlines(ps, tokens);
         if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
             break;
@@ -5675,12 +6085,30 @@ u32 BckParseStateDecl(
         if (!BckParseExpectIdent(ps, tokens, diags, text, "expected state name")) {
             break;
         }
-        u32 mSlot = BckParseAppendMember(members, mHead, mTail, stSym, 0, 0, 0, 0, 0, stLine);
-        if (mHead == u32.MaxValue) {
-            mHead = mSlot;
+        u32 mSlot = BckParseAppendMember(
+            ps,
+            tokens,
+            diags,
+            text,
+            members,
+            mHead,
+            mTail,
+            stSym,
+            0,
+            0,
+            0,
+            0,
+            0,
+            stLine,
+        );
+
+        if (mSlot != u32.MaxValue) {
+            if (mHead == u32.MaxValue) {
+                mHead = mSlot;
+            }
+            mTail = mSlot;
+            mCount = AddU32(mCount, 1);
         }
-        mTail = mSlot;
-        mCount = AddU32(mCount, 1);
         BckParseSkipNewlines(ps, tokens);
         if (!BckParseEatKind(ps, tokens, TokenKind.Pipe)) {
             break;
@@ -5698,6 +6126,10 @@ u32 BckParseStateDecl(
 
     BckParseEatTerminator(ps, tokens, diags, text);
 
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.StateDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = sName;
@@ -5793,12 +6225,30 @@ u32 BckParseSchemaDecl(
                 )) {
                     break;
                 }
-                u32 mSlot = BckParseAppendMember(members, pHead, pTail, fSym, 0, 0, 0, 0, 0, fLine);
-                if (pHead == u32.MaxValue) {
-                    pHead = mSlot;
+                u32 mSlot = BckParseAppendMember(
+                    ps,
+                    tokens,
+                    diags,
+                    text,
+                    members,
+                    pHead,
+                    pTail,
+                    fSym,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    fLine,
+                );
+
+                if (mSlot != u32.MaxValue) {
+                    if (pHead == u32.MaxValue) {
+                        pHead = mSlot;
+                    }
+                    pTail = mSlot;
+                    pCount = AddU32(pCount, 1);
                 }
-                pTail = mSlot;
-                pCount = AddU32(pCount, 1);
                 if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
                     break;
                 }
@@ -5814,6 +6264,10 @@ u32 BckParseSchemaDecl(
         }
 
         BckParseEatTerminator(ps, tokens, diags, text);
+        if (decls.LiveCount >= 16384) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            return u32.MaxValue;
+        }
         var sdId = decls.Spawn(DeclsTag.SchemaDecl);
         if (decls.TryGet(sdId, out var sd)) {
             sd.Name = sName;
@@ -5852,6 +6306,10 @@ u32 BckParseSchemaDecl(
     u32 mTail = u32.MaxValue;
     u32 fCount = 0;
     while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (members.LiveCount >= 32768 || stmts.LiveCount >= 131068 || exprs.LiveCount >= 262136) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         BckParseSkipNewlines(ps, tokens);
         if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
             break;
@@ -5915,6 +6373,10 @@ u32 BckParseSchemaDecl(
             continue;
         }
         u32 firstSlot = BckParseAppendMember(
+            ps,
+            tokens,
+            diags,
+            text,
             members,
             mHead,
             mTail,
@@ -5927,12 +6389,14 @@ u32 BckParseSchemaDecl(
             fLine,
         );
 
-        if (mHead == u32.MaxValue) {
-            mHead = firstSlot;
+        if (firstSlot != u32.MaxValue) {
+            if (mHead == u32.MaxValue) {
+                mHead = firstSlot;
+            }
+            mTail = firstSlot;
+            groupCount = 1;
+            fCount = AddU32(fCount, 1);
         }
-        mTail = firstSlot;
-        groupCount = 1;
-        fCount = AddU32(fCount, 1);
 
         while (BckParseEatKind(ps, tokens, TokenKind.Comma)) {
             u32 nLine = BckParsePeekLine(ps, tokens);
@@ -5940,10 +6404,31 @@ u32 BckParseSchemaDecl(
             if (!BckParseExpectIdent(ps, tokens, diags, text, "expected schema field name")) {
                 break;
             }
-            u32 nSlot = BckParseAppendMember(members, mHead, mTail, nName, 0, 0, 0, 0, 0, nLine);
-            mTail = nSlot;
-            groupCount = AddU32(groupCount, 1);
-            fCount = AddU32(fCount, 1);
+            u32 nSlot = BckParseAppendMember(
+                ps,
+                tokens,
+                diags,
+                text,
+                members,
+                mHead,
+                mTail,
+                nName,
+                0,
+                0,
+                0,
+                0,
+                0,
+                nLine,
+            );
+
+            if (nSlot != u32.MaxValue) {
+                if (mHead == u32.MaxValue) {
+                    mHead = nSlot;
+                }
+                mTail = nSlot;
+                groupCount = AddU32(groupCount, 1);
+                fCount = AddU32(fCount, 1);
+            }
         }
 
         if (!BckParseExpectKind(
@@ -6013,6 +6498,10 @@ u32 BckParseSchemaDecl(
 
     BckParseEatTerminator(ps, tokens, diags, text);
 
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.SchemaDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = sName;
@@ -6070,6 +6559,10 @@ u32 BckParseVariantDecl(
     u32 mTail = u32.MaxValue;
     u32 armCount = 0;
     while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (members.LiveCount >= 32768) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         BckParseSkipNewlines(ps, tokens);
         if (BckParseEatKind(ps, tokens, TokenKind.Comma)) {
             continue;
@@ -6135,6 +6628,10 @@ u32 BckParseVariantDecl(
         }
 
         u32 mSlot = BckParseAppendMember(
+            ps,
+            tokens,
+            diags,
+            text,
             members,
             mHead,
             mTail,
@@ -6147,14 +6644,16 @@ u32 BckParseVariantDecl(
             aLine,
         );
 
-        if (members.TryGetAt(mSlot, out var vm)) {
-            vm.TypeSlot = payHead;
+        if (mSlot != u32.MaxValue) {
+            if (members.TryGetAt(mSlot, out var vm)) {
+                vm.TypeSlot = payHead;
+            }
+            if (mHead == u32.MaxValue) {
+                mHead = mSlot;
+            }
+            mTail = mSlot;
+            armCount = AddU32(armCount, 1);
         }
-        if (mHead == u32.MaxValue) {
-            mHead = mSlot;
-        }
-        mTail = mSlot;
-        armCount = AddU32(armCount, 1);
 
         if (
             !BckParseEatKind(ps, tokens, TokenKind.Comma)
@@ -6189,6 +6688,10 @@ u32 BckParseVariantDecl(
 
     BckParseEatTerminator(ps, tokens, diags, text);
 
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.VariantDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = vName;
@@ -6466,6 +6969,10 @@ u32 BckParseParamList(
             BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs, typeNodes);
         }
 
+        if (params.LiveCount >= 16384) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         var pId = params.Spawn();
         u32 pSlot = pId.Slot;
         if (params.TryGet(pId, out var p)) {
@@ -6568,6 +7075,10 @@ u32 BckParseEffectDecl(
     u32 mTail = u32.MaxValue;
     u32 mCount = 0;
     while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (members.LiveCount >= 32768 || stmts.LiveCount >= 131068 || exprs.LiveCount >= 262136) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         BckParseSkipNewlines(ps, tokens);
         if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
             break;
@@ -6603,6 +7114,10 @@ u32 BckParseEffectDecl(
             continue;
         }
         u32 mSlot = BckParseAppendMember(
+            ps,
+            tokens,
+            diags,
+            text,
             members,
             mHead,
             mTail,
@@ -6615,12 +7130,14 @@ u32 BckParseEffectDecl(
             opLine,
         );
 
-        if (mHead == u32.MaxValue) {
-            mHead = mSlot;
-        }
-        mTail = mSlot;
-        if (opAttrCount > 0) {
-            BckParseAttachPendingAttrs(subPend, opAttrCount, attrs, 2, mSlot);
+        if (mSlot != u32.MaxValue) {
+            if (mHead == u32.MaxValue) {
+                mHead = mSlot;
+            }
+            mTail = mSlot;
+            if (opAttrCount > 0) {
+                BckParseAttachPendingAttrs(subPend, opAttrCount, attrs, 2, mSlot);
+            }
         }
         BckParseParamList(
             ps,
@@ -6645,10 +7162,12 @@ u32 BckParseEffectDecl(
             opRetTy = BckParseType(ps, ex, tokens, diags, text, typeNodes);
             opRetSlot = BckParseGetLastTypeSlot(ex);
         }
-        if (members.TryGetAt(mSlot, out var opM)) {
-            opM.TypeName = opRetTy;
-            opM.TypeSlot = opRetSlot;
-            opM.MemberFlags = 256;
+        if (mSlot != u32.MaxValue) {
+            if (members.TryGetAt(mSlot, out var opM)) {
+                opM.TypeName = opRetTy;
+                opM.TypeSlot = opRetSlot;
+                opM.MemberFlags = 256;
+            }
         }
         BckParseFnContracts(
             ps,
@@ -6681,6 +7200,10 @@ u32 BckParseEffectDecl(
 
     BckParseEatTerminator(ps, tokens, diags, text);
 
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.InterfaceDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = eName;
@@ -6830,6 +7353,10 @@ u32 BckParseFnDecl(
 
     var bodyR = SliceRange.New(bStart, SubU32(stmts.LiveCount, bStart));
 
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.FnDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = fnName;
@@ -6913,6 +7440,10 @@ u32 BckParseVerifyDecl(
         contracts,
     );
 
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.VerifyDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = vName;
@@ -7137,6 +7668,10 @@ void BckParseFile(
     }
 
     while (!BckParseIsEof(ps, tokens)) {
+        if (BckParseSlabsFull(params, members, args, arms, decls, stmts, exprs)) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         BckParseSkipNewlines(ps, tokens);
         if (BckParseIsEof(ps, tokens)) {
             break;

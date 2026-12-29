@@ -239,6 +239,28 @@ void DmemEmit(
     }
 }
 
+void DmemSafeAppendStr(Arena buf, str s) {
+    u32 cap = buf.CapacityBytes;
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
+    if (buf.UsedBytes >= limit) {
+        return;
+    }
+    u32 rem = SubU32(limit, buf.UsedBytes);
+    u32 sLen = StrLen(s);
+    if (sLen <= rem) {
+        buf.AppendStr(s);
+        return;
+    }
+    u32 i = 0;
+    while (i < rem) {
+        buf.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
 void DmemEmitSym(
     DmemState ms,
     Diagnostics diags,
@@ -256,11 +278,11 @@ void DmemEmitSym(
         return;
     }
     using var msgBuf = Arena.Scratch(1.KB);
-    msgBuf.AppendStr(prefix);
+    DmemSafeAppendStr(msgBuf, prefix);
     if (nameSym != 0) {
-        msgBuf.AppendStr(text.Get(nameSym));
+        DmemSafeAppendStr(msgBuf, text.Get(nameSym));
     }
-    msgBuf.AppendStr(suffix);
+    DmemSafeAppendStr(msgBuf, suffix);
     EmitDiag(
         diags,
         text,
@@ -303,7 +325,7 @@ TextId DmemInternTrimmed(Text text, str raw) {
     }
     using var buf = Arena.Scratch(512);
     u32 i = lo;
-    while (i < hi) {
+    while (i < hi && buf.UsedBytes < 511) {
         buf.AppendByte(StrByteAt(raw, i));
         i = AddU32(i, 1);
     }
@@ -340,7 +362,7 @@ TextId DmemInternDotPrefix(Text text, str raw) {
     }
     using var buf = Arena.Scratch(512);
     u32 i = lo;
-    while (i < hi) {
+    while (i < hi && buf.UsedBytes < 511) {
         buf.AppendByte(StrByteAt(raw, i));
         i = AddU32(i, 1);
     }
@@ -366,7 +388,7 @@ TextId DmemInternDotSuffix(Text text, str raw) {
     }
     using var buf = Arena.Scratch(512);
     u32 i = lo;
-    while (i < hi) {
+    while (i < hi && buf.UsedBytes < 511) {
         buf.AppendByte(StrByteAt(raw, i));
         i = AddU32(i, 1);
     }
@@ -6502,8 +6524,9 @@ DmemExprVal DmemPeekScrutinee(
     in DmemLocals locals,
     Text text,
     u32 exprSlot,
+    u32 depth,
 ) {
-    if (exprSlot == u32.MaxValue) {
+    if (exprSlot == u32.MaxValue || depth >= 64) {
         return DmemEmptyExprVal();
     }
     if (!exprs.TryGetAt(exprSlot, out var e)) {
@@ -6542,6 +6565,7 @@ DmemExprVal DmemPeekScrutinee(
                 locals,
                 text,
                 ce.BaseExpr,
+                AddU32(depth, 1),
             );
 
             if (recv.VarKind == 1) {
@@ -6663,7 +6687,16 @@ void DmemBindCondPatterns(
         return;
     }
     if (e.Tag == ExprsTag.IsPat && e.BindVar != 0 && (e.PatKind == 1 || e.PatKind == 3)) {
-        var sv = DmemPeekScrutinee(decls, exprs, typeNodes, regInfo, locals, text, e.ScrutineeExpr);
+        var sv = DmemPeekScrutinee(
+            decls,
+            exprs,
+            typeNodes,
+            regInfo,
+            locals,
+            text,
+            e.ScrutineeExpr,
+            0,
+        );
 
         u32 bindFlags = sv.HandleFlags;
 
@@ -6727,6 +6760,7 @@ void DmemBindCondPatterns(
                         locals,
                         text,
                         ce.BaseExpr,
+                        0,
                     );
 
                     if (recv.VarKind == 1 && e.ArgFirst != u32.MaxValue) {

@@ -217,12 +217,8 @@ u64 DeffHashU64(u64 h, u64 v) {
 u64 DeffHashStr(u64 h, str s) {
     u32 len = StrLen(s);
     u64 cur = DeffHashU32(h, len);
-    u32 limit = len;
-    if (limit > 256) {
-        limit = 256;
-    }
     u32 i = 0;
-    while (i < limit) {
+    while (i < len) {
         cur = DeffHashU8(cur, StrByteAt(s, i));
         i = AddU32(i, 1);
     }
@@ -269,6 +265,28 @@ void DeffEmitErr(
     }
 }
 
+void DeffSafeAppendStr(Arena buf, str s) {
+    u32 cap = buf.CapacityBytes;
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
+    if (buf.UsedBytes >= limit) {
+        return;
+    }
+    u32 rem = SubU32(limit, buf.UsedBytes);
+    u32 sLen = StrLen(s);
+    if (sLen <= rem) {
+        buf.AppendStr(s);
+        return;
+    }
+    u32 i = 0;
+    while (i < rem) {
+        buf.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
 void DeffEmitErrSym(
     DeffState st,
     Diagnostics diags,
@@ -286,11 +304,11 @@ void DeffEmitErrSym(
         return;
     }
     using var msgBuf = Arena.Scratch(1.KB);
-    msgBuf.AppendStr(prefix);
+    DeffSafeAppendStr(msgBuf, prefix);
     if (sym != 0) {
-        msgBuf.AppendStr(text.Get(sym));
+        DeffSafeAppendStr(msgBuf, text.Get(sym));
     }
-    msgBuf.AppendStr(suffix);
+    DeffSafeAppendStr(msgBuf, suffix);
     DeffEmitErr(st, diags, text, code, category, line, msgBuf.AsStr(), hint, repair);
 }
 
@@ -514,7 +532,7 @@ TextId DeffStripTypeSuffix(Text text, TextId rawSym) {
     }
     using var tmpBuf = Arena.Scratch(256);
     u32 k = 0;
-    while (k < endPos && k < 255) {
+    while (k < endPos && tmpBuf.UsedBytes < 255) {
         tmpBuf.AppendByte(StrByteAt(s, k));
         k = AddU32(k, 1);
     }

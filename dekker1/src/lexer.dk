@@ -17,6 +17,11 @@ struct LexInterpRes {
     u32 Errors;
 }
 
+struct LexInternRes {
+    TextId Sym;
+    u32 Errors;
+}
+
 // Pre-interned punctuation, operator, and EOF TextIds (stack-allocated, zero syscalls)
 struct LexPunctCache {
     TextId LParen;
@@ -141,18 +146,43 @@ LexPunctCache LexInitPunctCache(Text text) {
 }
 
 // O(tokLen) arena slice interning using reusable 64 KB scratch buffer (zero prefix memchr)
-TextId LexInternRange(in Arena srcBuf, u32 start, u32 tokLen, Arena tokBuf, Text text) {
+LexInternRes LexInternRange(
+    in Arena srcBuf,
+    u32 start,
+    u32 tokLen,
+    u32 startLine,
+    u32 startCol,
+    Arena tokBuf,
+    Text text,
+    Diagnostics diags,
+) {
     tokBuf.Reset();
     u32 copyLen = tokLen;
+    u32 errs = 0;
     if (copyLen > 65534) {
         copyLen = 65534;
+        LexEmitDiag(
+            diags,
+            text,
+            "DK-E003",
+            "lex",
+            startLine,
+            startCol,
+            start,
+            AddU32(start, tokLen),
+            "token length exceeds 65534-byte Stage 1 limit",
+            "split or shorten the token to stay within the 65534-byte Stage 1 lexer limit",
+            "shorten token",
+        );
+
+        errs = 1;
     }
     u32 i = 0;
     while (i < copyLen) {
         tokBuf.AppendByte(srcBuf.ByteAt(AddU32(start, i)));
         i = AddU32(i, 1);
     }
-    return text.Intern(tokBuf.AsStr());
+    return LexInternRes { Sym = text.Intern(tokBuf.AsStr()), Errors = errs };
 }
 
 bool IsIdentStart(u8 ch) {
@@ -747,11 +777,37 @@ pub LexStats LexSource(str src, Text text, Tokens tokens) {
 }
 
 pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnostics diags) {
-    using var tmpBuf = Arena.Scratch(4.MB);
     u32 srcLen = StrLen(src);
-    if (srcLen < 4_194_304) {
-        tmpBuf.AppendStr(src);
+    if (srcLen >= 4_194_304) {
+        LexEmitDiag(
+            diags,
+            text,
+            "DK-E003",
+            "lex",
+            1,
+            1,
+            0,
+            0,
+            "source exceeds 4 MB Stage 1 lexer limit",
+            "split the source file into smaller modules under 4 MB",
+            "split source file",
+        );
+
+        if (tokens.LiveCount < 131072) {
+            EmitToken(tokens, TokenKind.Eof, text.Intern(""), 0, 0, 1, 1);
+        }
+        return LexStats {
+            TokenCount = 0,
+            KeywordCount = 0,
+            IdentCount = 0,
+            LiteralCount = 0,
+            ForeignIdiomCount = 0,
+            UnknownCount = 1,
+            LineCount = 1,
+        };
     }
+    using var tmpBuf = Arena.Scratch(4.MB);
+    tmpBuf.AppendStr(src);
     return LexArena(tmpBuf, text, tokens, diags);
 }
 
@@ -907,7 +963,19 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                 col = AddU32(col, 1);
             }
             u32 dirLen = SubU32(pos, start);
-            var dirSym = LexInternRange(srcBuf, start, dirLen, tokBuf, text);
+            var dirRes = LexInternRange(
+                srcBuf,
+                start,
+                dirLen,
+                startLine,
+                startCol,
+                tokBuf,
+                text,
+                diags,
+            );
+
+            var dirSym = dirRes.Sym;
+            unknownCount = AddU32(unknownCount, dirRes.Errors);
             EmitToken(tokens, TokenKind.ForeignIdiom, dirSym, start, dirLen, startLine, startCol);
             tokCount = AddU32(tokCount, 1);
             foreignCount = AddU32(foreignCount, 1);
@@ -926,7 +994,19 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
             col = ir.Col;
             unknownCount = AddU32(unknownCount, ir.Errors);
             u32 interpLen = SubU32(pos, start);
-            var interpSym = LexInternRange(srcBuf, start, interpLen, tokBuf, text);
+            var interpRes = LexInternRange(
+                srcBuf,
+                start,
+                interpLen,
+                startLine,
+                startCol,
+                tokBuf,
+                text,
+                diags,
+            );
+
+            var interpSym = interpRes.Sym;
+            unknownCount = AddU32(unknownCount, interpRes.Errors);
             EmitToken(
                 tokens,
                 TokenKind.InterpStr,
@@ -987,7 +1067,19 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                 unknownCount = AddU32(unknownCount, 1);
             }
             u32 strLen = SubU32(pos, start);
-            var strSym = LexInternRange(srcBuf, start, strLen, tokBuf, text);
+            var strRes = LexInternRange(
+                srcBuf,
+                start,
+                strLen,
+                startLine,
+                startCol,
+                tokBuf,
+                text,
+                diags,
+            );
+
+            var strSym = strRes.Sym;
+            unknownCount = AddU32(unknownCount, strRes.Errors);
             EmitToken(tokens, TokenKind.StrLit, strSym, start, strLen, startLine, startCol);
             tokCount = AddU32(tokCount, 1);
             litCount = AddU32(litCount, 1);
@@ -1138,7 +1230,19 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                 unknownCount = AddU32(unknownCount, 1);
             }
             u32 charLen = SubU32(pos, start);
-            var charSym = LexInternRange(srcBuf, start, charLen, tokBuf, text);
+            var charRes = LexInternRange(
+                srcBuf,
+                start,
+                charLen,
+                startLine,
+                startCol,
+                tokBuf,
+                text,
+                diags,
+            );
+
+            var charSym = charRes.Sym;
+            unknownCount = AddU32(unknownCount, charRes.Errors);
             EmitToken(tokens, TokenKind.CharLit, charSym, start, charLen, startLine, startCol);
             tokCount = AddU32(tokCount, 1);
             litCount = AddU32(litCount, 1);
@@ -1215,7 +1319,19 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                 }
             }
             u32 numLen = SubU32(pos, start);
-            var numSym = LexInternRange(srcBuf, start, numLen, tokBuf, text);
+            var numRes = LexInternRange(
+                srcBuf,
+                start,
+                numLen,
+                startLine,
+                startCol,
+                tokBuf,
+                text,
+                diags,
+            );
+
+            var numSym = numRes.Sym;
+            unknownCount = AddU32(unknownCount, numRes.Errors);
             if (isFloat) {
                 EmitToken(tokens, TokenKind.FloatLit, numSym, start, numLen, startLine, startCol);
             } else {
@@ -1251,7 +1367,19 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                 col = AddU32(col, 1);
             }
             u32 idLen = SubU32(pos, start);
-            var idSym = LexInternRange(srcBuf, start, idLen, tokBuf, text);
+            var idRes = LexInternRange(
+                srcBuf,
+                start,
+                idLen,
+                startLine,
+                startCol,
+                tokBuf,
+                text,
+                diags,
+            );
+
+            var idSym = idRes.Sym;
+            unknownCount = AddU32(unknownCount, idRes.Errors);
             var idStr = text.Get(idSym);
             if (IsDekkerKeyword(idStr)) {
                 EmitToken(tokens, TokenKind.Keyword, idSym, start, idLen, startLine, startCol);
@@ -1560,7 +1688,19 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
                 );
 
                 unknownCount = AddU32(unknownCount, 1);
-                opSym = LexInternRange(srcBuf, start, step, tokBuf, text);
+                var opRes = LexInternRange(
+                    srcBuf,
+                    start,
+                    step,
+                    startLine,
+                    startCol,
+                    tokBuf,
+                    text,
+                    diags,
+                );
+
+                opSym = opRes.Sym;
+                unknownCount = AddU32(unknownCount, opRes.Errors);
             }
         }
         EmitToken(tokens, kind, opSym, start, step, startLine, startCol);
