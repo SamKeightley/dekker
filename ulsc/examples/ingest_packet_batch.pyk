@@ -1,0 +1,26 @@
+# Decodes raw network frames into an isolated batch ready for worker handoff.
+pub def ingest_packet_batch(
+    raw_stream: val[Slice[u8]],
+    telemetry: mut[TelemetrySink],
+    max_frames: usize,
+) -> iso[PacketBatch]
+    where raw_stream.len > 0 and max_frames <= 4096
+    effects ParseAbort:
+
+    # Scratch region frees all temporary headers in O(1) at block exit
+    with region Scratch(64.KiB):
+        batch = PacketBatch.create_iso(capacity=max_frames)
+        cursor: usize = 0
+
+        while cursor < raw_stream.len and batch.count < max_frames:
+            header: val = try decode_header(raw_stream.slice_from(cursor), region=Scratch)
+            cursor += header.frame_bytes
+
+            if header.is_checksum_valid:
+                batch.push(header.extract_payload_iso())
+                telemetry.record_accepted(header.frame_bytes)
+            else:
+                telemetry.record_dropped()
+                abort ParseAbort.corrupt_checksum(offset=cursor)
+
+        return consume batch

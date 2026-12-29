@@ -1,0 +1,29 @@
+/// Decodes raw network frames into an isolated batch ready for worker handoff.
+pub Iso<PacketBatch> IngestPacketBatch(
+    Val<Slice<u8>> rawStream,
+    Mut<TelemetrySink> telemetry,
+    usize maxFrames
+) where rawStream.Len > 0 && maxFrames <= 4096
+  effects ParseAbort
+{
+    // Scratch region frees all temporary headers in O(1) at block exit
+    region Scratch(64.KiB) {
+        var batch = PacketBatch.CreateIso(capacity: maxFrames);
+        var cursor: usize = 0;
+
+        while cursor < rawStream.Len && batch.Count < maxFrames {
+            val header = DecodeHeader(rawStream.SliceFrom(cursor), in: Scratch)!;
+            cursor += header.FrameBytes;
+
+            if header.IsChecksumValid {
+                batch.Push(header.ExtractPayloadIso());
+                telemetry.RecordAccepted(header.FrameBytes);
+            } else {
+                telemetry.RecordDropped();
+                abort ParseAbort.CorruptChecksum(offset: cursor);
+            }
+        }
+
+        return consume batch;
+    }
+}

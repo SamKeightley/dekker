@@ -1,0 +1,34 @@
+@profile(systems)
+module Sim.Physics exports [Bodies, StepWave, CompactWorld, PendingImpulse]
+
+@StrictEpoch
+region Bodies {
+    Px, Py : f32[m]
+    Vx, Vy : f32[m / s]
+    Mass   : f32[kg]
+    invariant Mass > 0.0[kg]
+}
+
+@Vectorize
+fn StepWave(world : inout Bodies, dt : in f32[s])
+    require dt > 0.0[s]
+{
+    parallel for b in world {
+        b.Px += b.Vx * dt
+        b.Py += b.Vy * dt
+    }
+}
+
+fn CompactWorld(world : inout Bodies) -> usize
+    ensure result <= world.Len
+{
+    let liveCount := world.Compact()
+    prove liveCount <= world.Capacity
+    return liveCount
+}
+
+fn PendingImpulse(mass : f32[kg], dv : f32[m / s]) -> f32[N * s]
+    require mass > 0.0[kg]
+{
+    return ??
+}
