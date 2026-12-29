@@ -2547,6 +2547,7 @@ pub i32 Main() {
                 source_file: None,
                 library_mode: false,
                 single_thread_deterministic: true,
+                proven_ops: None,
             },
         );
 

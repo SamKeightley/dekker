@@ -95,6 +95,11 @@ pub fn function_cache_key(
     material.push('\n');
     material.push_str(subject);
     material.push('\n');
+    material.push_str(if dekker_dir::dmeta::is_dmeta_verified_extern(func) {
+        "dmeta_verified_extern=1\n"
+    } else {
+        "dmeta_verified_extern=0\n"
+    });
     material.push_str(&canonical_fn_decl_sha256(module, func));
     sha256_hex(material.as_bytes())
 }

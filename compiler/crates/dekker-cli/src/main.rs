@@ -15,6 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dekker_c23::{emit_c23_with_options, emit_c_header, C23EmitOptions};
 use dekker_dir::check::AGENT_BUILTINS;
+use dekker_dir::dmeta::{
+    decode_dmeta, emit_bcki_from_dmeta, encode_dmeta, render_dmeta_inspect, DmetaArtifact,
+    DmetaDepLink, DMETA_MAGIC,
+};
 use dekker_dir::doc::{generate_docs, DocSourceModule};
 use dekker_dir::fmt::format_source;
 use dekker_dir::manifest::{load_package, resolve_manifest_path, DependencyProofRoot};
@@ -32,9 +36,11 @@ use dekker_front::diag::{
 use dekker_front::lexer::{lex, TokenKind, AGENT_KEYWORDS};
 use dekker_front::parse_module_for_path;
 use dekker_front::parser::parse_module;
+use dekker_smt::concolic::{run_guided_fuzz, GuidedFuzzConfig};
 use dekker_smt::{
-    check_module_tier0_wire_bounds, emit_verified_proofs_json_with_deps, enable_default_disk_cache,
-    verify_module_with_mode, ProofStatus, SolverBackend, VerificationReport, VerifyMode,
+    check_module_tier0_wire_bounds, compute_proof_merkle_roots,
+    emit_verified_proofs_json_with_deps, enable_default_disk_cache, verify_module_with_mode,
+    ProofStatus, SolverBackend, VerificationReport, VerifyMode,
 };
 
 const VERSION: &str = "dekker0 0.2.0 (Stage 0 Bootstrap, Edition 2027, #![forbid(unsafe_code)])";
@@ -44,6 +50,7 @@ const AGENT_TOKEN_LIMIT: usize = 2_500;
 struct LoadedTarget {
     display_label: String,
     package_name: String,
+    package_version: String,
     artifact_stem: String,
     single_source_file: Option<String>,
     module: Module,
@@ -69,9 +76,15 @@ fn load_target(input: &str, diags: &mut DiagnosticBag) -> Option<LoadedTarget> {
         let pkg = load_package(&manifest_path, diags)?;
         let stem = sanitize_stem(&pkg.manifest.package.name);
         let mod_count = pkg.module_files.len();
+        let pkg_ver = if pkg.manifest.package.version.is_empty() {
+            "0.1.0".to_string()
+        } else {
+            pkg.manifest.package.version
+        };
         return Some(LoadedTarget {
             display_label: manifest_path.display().to_string(),
             package_name: pkg.manifest.package.name,
+            package_version: pkg_ver,
             artifact_stem: stem,
             single_source_file: None,
             module: pkg.merged_module,
@@ -90,6 +103,7 @@ fn load_target(input: &str, diags: &mut DiagnosticBag) -> Option<LoadedTarget> {
     Some(LoadedTarget {
         display_label: input.to_string(),
         package_name: stem.clone(),
+        package_version: "0.1.0".to_string(),
         artifact_stem: stem,
         single_source_file: Some(input.to_string()),
         module,
@@ -140,6 +154,7 @@ fn run_cli() {
         "build" => cmd_build(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "prove" => cmd_prove(&args[1..]),
+        "fuzz" => cmd_fuzz(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
         "outline" => cmd_outline(&args[1..]),
         "view" => cmd_view(&args[1..]),
@@ -162,13 +177,14 @@ fn print_usage() {
     println!();
     println!("USAGE:");
     println!("    dekker0 check <file.dk|file.bck|dekker.toml|pkg_dir> [--perf] [--json] [--hole-json] [--agent-diag]");
-    println!("    dekker0 build <file.dk|file.bck|dekker.toml|pkg_dir> [--emit=c23|c-lib] [-o <out.c>] [--header <out.h>] [--proofs <dekker.proofs.json>] [--no-line] [--single-thread-deterministic]");
-    println!("    dekker0 run <file.dk|file.bck|dekker.toml|pkg_dir> [--cc <clang|gcc|cl>] [--runtime-dir <path/to/poc>] [--build-dir <dir>] [--no-line] [--single-thread-deterministic] [-- <program_args...>]");
+    println!("    dekker0 build <file.dk|file.bck|dekker.toml|pkg_dir> [--emit=c23|c-lib|dmeta] [-o <out>] [--header <out.h>] [--proofs <dekker.proofs.json>] [--release] [--prove-elide] [--no-line] [--single-thread-deterministic]");
+    println!("    dekker0 run <file.dk|file.bck|dekker.toml|pkg_dir> [--cc <clang|gcc|cl>] [--runtime-dir <path/to/poc>] [--build-dir <dir>] [--release] [--prove-elide] [--no-line] [--single-thread-deterministic] [-- <program_args...>]");
     println!("    dekker0 prove <file.dk|file.bck|dekker.toml|pkg_dir> [--json] [--emit-smt <dir>] [--solver=auto|builtin|z3] [--mode=dev|release]");
+    println!("    dekker0 fuzz --guided <file.dk|file.bck|dekker.toml|pkg_dir> [--seeds <N>] [--seed <u64>] [--fn <name>] [--json]");
     println!("    dekker0 fmt <file.dk|file.bck|dekker.toml|pkg_dir>... [--check] [--stdout] [--heal] [--convert=classic|clean [--write]]");
-    println!("    dekker0 outline <file.dk|file.bck|dekker.toml|pkg_dir>");
+    println!("    dekker0 outline <file.dk|file.bck|file.dmeta|dekker.toml|pkg_dir>");
     println!("    dekker0 view <file.dk|file.bck|dekker.toml|pkg_dir> --style=classic|clean|--c-style|--bck-style");
-    println!("    dekker0 inspect <file.dk|file.bck|dekker.toml|pkg_dir> [--layout] [--effects] [--json]");
+    println!("    dekker0 inspect <file.dk|file.bck|file.dmeta|dekker.toml|pkg_dir> [--layout] [--effects] [--json]");
     println!("    dekker0 fix <file.dk> [--apply]");
     println!("        Concurrent-edit detection during apply is best effort, not atomic.");
     println!(
@@ -598,6 +614,33 @@ fn render_module_outline(module: &Module, diags: &mut DiagnosticBag) -> Option<S
     Some(emit_bcki_outline(module, &dir))
 }
 
+fn try_load_dmeta(path: &str) -> Option<Result<DmetaArtifact, String>> {
+    let p = Path::new(path);
+    let has_ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("dmeta"));
+    if !has_ext && !p.is_file() {
+        return None;
+    }
+    let bytes = match fs::read(p) {
+        Ok(b) => b,
+        Err(err) => {
+            if has_ext {
+                return Some(Err(format!("failed to read `{path}`: {err}")));
+            }
+            return None;
+        }
+    };
+    if !has_ext && !bytes.starts_with(DMETA_MAGIC) {
+        return None;
+    }
+    Some(
+        decode_dmeta(&bytes)
+            .map_err(|err| format!("failed to decode `.dmeta` artifact `{path}`: {err}")),
+    )
+}
+
 fn cmd_outline(args: &[String]) {
     let path = match parse_outline_args(args) {
         Ok(p) => p,
@@ -606,6 +649,18 @@ fn cmd_outline(args: &[String]) {
             process::exit(2);
         }
     };
+    if let Some(dmeta_res) = try_load_dmeta(path) {
+        match dmeta_res {
+            Ok(art) => {
+                print!("{}", emit_bcki_from_dmeta(&art));
+                return;
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                process::exit(1);
+            }
+        }
+    }
     let mut diags = DiagnosticBag::new();
     let Some(target) = load_target(path, &mut diags) else {
         eprint_diags(&diags, path);
@@ -768,6 +823,27 @@ fn cmd_inspect(args: &[String]) {
             process::exit(2);
         }
     };
+
+    if let Some(dmeta_res) = try_load_dmeta(path) {
+        match dmeta_res {
+            Ok(art) => {
+                print!("{}", render_dmeta_inspect(&art, json));
+                return;
+            }
+            Err(err) => {
+                if json {
+                    println!(
+                        "{{\"status\":\"ERROR\",\"file\":\"{}\",\"error\":\"{}\"}}",
+                        json_escape(path),
+                        json_escape(&err)
+                    );
+                } else {
+                    eprintln!("error: {err}");
+                }
+                process::exit(1);
+            }
+        }
+    }
 
     let mut diags = DiagnosticBag::new();
     let Some(target) = load_target(path, &mut diags) else {
@@ -2392,12 +2468,27 @@ fn apply_verified_fix(
     Ok(())
 }
 
-fn cmd_build(args: &[String]) {
+#[derive(Debug, PartialEq, Eq)]
+struct BuildArgs<'a> {
+    file: &'a str,
+    out_path: Option<String>,
+    header_path: Option<String>,
+    proofs_path: Option<String>,
+    emit_mode: &'a str,
+    release_mode: bool,
+    prove_elide: bool,
+    no_line: bool,
+    single_thread_deterministic: bool,
+}
+
+fn parse_build_args(args: &[String]) -> Result<BuildArgs<'_>, String> {
     let mut file: Option<&str> = None;
     let mut out_path: Option<String> = None;
     let mut header_path: Option<String> = None;
     let mut proofs_path: Option<String> = None;
     let mut emit_mode = "c23";
+    let mut release_mode = false;
+    let mut prove_elide = false;
     let mut no_line = false;
     let mut single_thread_deterministic = false;
 
@@ -2422,6 +2513,8 @@ fn cmd_build(args: &[String]) {
                     proofs_path = Some(args[i].clone());
                 }
             }
+            "--release" => release_mode = true,
+            "--prove-elide" => prove_elide = true,
             "--no-line" => no_line = true,
             "--single-thread-deterministic" => single_thread_deterministic = true,
             s if s.starts_with("--emit=") => {
@@ -2431,29 +2524,59 @@ fn cmd_build(args: &[String]) {
                 file = Some(s);
             }
             other => {
-                eprintln!("error: unknown build flag `{}`", other);
-                process::exit(2);
+                return Err(format!("unknown build flag `{other}`"));
             }
         }
         i += 1;
     }
 
-    if !matches!(emit_mode, "c23" | "c-lib") {
-        eprintln!(
-            "error: Stage 0 (`dekker0`) supports `--emit=c23` and `--emit=c-lib` (Tier 1 direct machine code begins in Stage 1 `dekker1`); got `--emit={}`",
-            emit_mode
-        );
-        process::exit(2);
+    if !matches!(emit_mode, "c23" | "c-lib" | "dmeta") {
+        return Err(format!(
+            "Stage 0 (`dekker0`) supports `--emit=c23`, `--emit=c-lib`, and `--emit=dmeta` (Tier 1 direct machine code begins in Stage 1 `dekker1`); got `--emit={emit_mode}`"
+        ));
     }
 
-    let Some(path) = file else {
-        eprintln!("error: `dekker0 build` requires a `<file.dk|file.bck|dekker.toml>` target");
-        process::exit(2);
+    let file = file.ok_or_else(|| {
+        "`dekker0 build` requires a `<file.dk|file.bck|dekker.toml>` target".to_string()
+    })?;
+
+    Ok(BuildArgs {
+        file,
+        out_path,
+        header_path,
+        proofs_path,
+        emit_mode,
+        release_mode,
+        prove_elide,
+        no_line,
+        single_thread_deterministic,
+    })
+}
+
+fn build_dmeta_dep_links(deps: &[dekker_dir::manifest::DependencyProofRoot]) -> Vec<DmetaDepLink> {
+    deps.iter()
+        .map(|d| DmetaDepLink {
+            package: d.package.clone(),
+            version: d.version.clone(),
+            dmeta_sha256: d.dmeta_sha256.clone(),
+            proof_merkle_root: d.proof_merkle_root.clone().unwrap_or_default(),
+            capabilities: d.capabilities.clone(),
+        })
+        .collect()
+}
+
+fn cmd_build(args: &[String]) {
+    let parsed = match parse_build_args(args) {
+        Ok(opts) => opts,
+        Err(err) => {
+            eprintln!("error: {err}");
+            process::exit(2);
+        }
     };
 
     let mut diags = DiagnosticBag::new();
-    let Some(target) = load_target(path, &mut diags) else {
-        eprint_diags(&diags, path);
+    let Some(target) = load_target(parsed.file, &mut diags) else {
+        eprint_diags(&diags, parsed.file);
         process::exit(1);
     };
     let dir = lower_to_dir(&target.module, &mut diags);
@@ -2463,24 +2586,91 @@ fn cmd_build(args: &[String]) {
         process::exit(1);
     }
 
-    let library_mode = emit_mode == "c-lib";
-    let opts = C23EmitOptions {
-        source_file: if no_line {
-            None
-        } else {
-            target.single_source_file.clone()
-        },
-        library_mode,
-        single_thread_deterministic,
-    };
-    let c23 = emit_c23_with_options(&target.module, &dir, &opts);
-
     let report = verify_module_with_mode(
         &target.module,
         &dir,
         SolverBackend::Auto,
         VerifyMode::Release,
     );
+
+    if parsed.release_mode && (report.has_failures() || report.has_unimplemented()) {
+        eprint!(
+            "{}",
+            render_prove_human(&report, &target.display_label, &target.module)
+        );
+        eprintln!(
+            "error: `--release` build failed closed for `{}` (status: {})",
+            target.display_label,
+            report.overall_status()
+        );
+        process::exit(1);
+    }
+
+    if parsed.emit_mode == "dmeta" {
+        let (own_root, _dep_root, proof_root) =
+            compute_proof_merkle_roots(&dir, &report, &target.deps);
+        let dep_links = build_dmeta_dep_links(&target.deps);
+        let proof_verified =
+            !report.has_failures() && !report.has_unimplemented() && !report.has_checked_traps();
+        let bytes = encode_dmeta(
+            &target.module,
+            &dir,
+            &target.package_name,
+            &target.package_version,
+            own_root,
+            proof_root,
+            report.obligations.len() as u32,
+            proof_verified,
+            &dep_links,
+        );
+        let dmeta_path = parsed
+            .out_path
+            .unwrap_or_else(|| format!("{}.dmeta", target.artifact_stem));
+        write_output_bytes(&dmeta_path, &bytes);
+        eprintln!(
+            "Wrote `.dmeta` interface & proof-chain artifact to `{}` ({} bytes, status: {})",
+            dmeta_path,
+            bytes.len(),
+            report.overall_status()
+        );
+        if let Some(p_file) = parsed.proofs_path {
+            let proofs = emit_verified_proofs_json_with_deps(
+                &target.module,
+                &dir,
+                &report,
+                &target.package_name,
+                "",
+                &target.deps,
+            );
+            write_output_file(&p_file, &proofs);
+            eprintln!(
+                "Wrote SMT-verified proof manifest to `{}` (status: {}, deps: {})",
+                p_file,
+                report.overall_status(),
+                target.deps.len()
+            );
+        }
+        return;
+    }
+
+    let library_mode = parsed.emit_mode == "c-lib";
+    let proven_ops = if parsed.release_mode || parsed.prove_elide {
+        Some(report.proven_ops.clone())
+    } else {
+        None
+    };
+    let opts = C23EmitOptions {
+        source_file: if parsed.no_line {
+            None
+        } else {
+            target.single_source_file.clone()
+        },
+        library_mode,
+        single_thread_deterministic: parsed.single_thread_deterministic,
+        proven_ops,
+    };
+    let c23 = emit_c23_with_options(&target.module, &dir, &opts);
+
     let proofs = emit_verified_proofs_json_with_deps(
         &target.module,
         &dir,
@@ -2492,8 +2682,8 @@ fn cmd_build(args: &[String]) {
 
     if library_mode {
         let header = emit_c_header(&target.module, &dir, &target.artifact_stem);
-        let resolved_header = header_path.or_else(|| {
-            out_path.as_deref().map(|p| {
+        let resolved_header = parsed.header_path.or_else(|| {
+            parsed.out_path.as_deref().map(|p| {
                 Path::new(p)
                     .with_extension("h")
                     .to_string_lossy()
@@ -2516,14 +2706,14 @@ fn cmd_build(args: &[String]) {
         }
     }
 
-    if let Some(out_file) = out_path {
+    if let Some(out_file) = parsed.out_path {
         write_output_file(&out_file, &c23);
         eprintln!("Wrote C23 output to `{}` ({} bytes)", out_file, c23.len());
     } else {
         print!("{}", c23);
     }
 
-    if let Some(p_file) = proofs_path {
+    if let Some(p_file) = parsed.proofs_path {
         write_output_file(&p_file, &proofs);
         eprintln!(
             "Wrote SMT-verified proof manifest to `{}` (status: {}, deps: {})",
@@ -2533,7 +2723,7 @@ fn cmd_build(args: &[String]) {
         );
     }
 
-    if report.has_failures() {
+    if !parsed.release_mode && report.has_failures() {
         eprintln!(
             "warning: `{}` built, but formal verification status is {} (use `dekker0 prove` for the fail-closed report)",
             target.display_label,
@@ -2543,6 +2733,10 @@ fn cmd_build(args: &[String]) {
 }
 
 fn write_output_file(path: &str, contents: &str) {
+    write_output_bytes(path, contents.as_bytes());
+}
+
+fn write_output_bytes(path: &str, contents: &[u8]) {
     if let Some(parent) = Path::new(path).parent() {
         if !parent.as_os_str().is_empty() {
             let _ = fs::create_dir_all(parent);
@@ -2576,6 +2770,8 @@ fn cmd_run_inner(args: &[String]) -> i32 {
     let mut cc_override: Option<String> = None;
     let mut runtime_dir_override: Option<PathBuf> = None;
     let mut build_dir_override: Option<PathBuf> = None;
+    let mut release_mode = false;
+    let mut prove_elide = false;
     let mut no_line = false;
     let mut single_thread_deterministic = false;
     let mut program_args: Vec<String> = Vec::new();
@@ -2605,6 +2801,8 @@ fn cmd_run_inner(args: &[String]) -> i32 {
                     build_dir_override = Some(PathBuf::from(&args[i]));
                 }
             }
+            "--release" => release_mode = true,
+            "--prove-elide" => prove_elide = true,
             "--no-line" => no_line = true,
             "--single-thread-deterministic" => single_thread_deterministic = true,
             s if !s.starts_with('-') => {
@@ -2648,6 +2846,30 @@ fn cmd_run_inner(args: &[String]) -> i32 {
         return 1;
     }
 
+    let pre_report = if release_mode || prove_elide {
+        let rep = verify_module_with_mode(
+            &target.module,
+            &dir,
+            SolverBackend::Auto,
+            VerifyMode::Release,
+        );
+        if release_mode && (rep.has_failures() || rep.has_unimplemented()) {
+            eprint!(
+                "{}",
+                render_prove_human(&rep, &target.display_label, &target.module)
+            );
+            eprintln!(
+                "error: `--release` run failed closed for `{}` (status: {})",
+                target.display_label,
+                rep.overall_status()
+            );
+            return 1;
+        }
+        Some(rep)
+    } else {
+        None
+    };
+
     let opts = C23EmitOptions {
         source_file: if no_line {
             None
@@ -2656,6 +2878,7 @@ fn cmd_run_inner(args: &[String]) -> i32 {
         },
         library_mode: false,
         single_thread_deterministic,
+        proven_ops: pre_report.as_ref().map(|r| r.proven_ops.clone()),
     };
     let c23 = emit_c23_with_options(&target.module, &dir, &opts);
     let stem = &target.artifact_stem;
@@ -2682,8 +2905,9 @@ fn cmd_run_inner(args: &[String]) -> i32 {
         eprintln!("error: failed to write `{}`: {}", c_path.display(), err);
         return 1;
     }
-    let report =
-        verify_module_with_mode(&target.module, &dir, SolverBackend::Auto, VerifyMode::Dev);
+    let report = pre_report.unwrap_or_else(|| {
+        verify_module_with_mode(&target.module, &dir, SolverBackend::Auto, VerifyMode::Dev)
+    });
     let proofs = emit_verified_proofs_json_with_deps(
         &target.module,
         &dir,
@@ -3136,6 +3360,180 @@ fn run_prove_command(args: &[String], use_disk_cache: bool) -> (i32, String, Str
 
 fn cmd_prove(args: &[String]) {
     let (code, stdout, stderr) = run_prove_command(args, true);
+    if !stderr.is_empty() {
+        eprint!("{stderr}");
+    }
+    if !stdout.is_empty() {
+        print!("{stdout}");
+    }
+    if code != 0 {
+        process::exit(code);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FuzzArgs<'a> {
+    path: &'a str,
+    guided: bool,
+    max_seeds: usize,
+    rng_seed: u64,
+    target_fn: Option<String>,
+    json_mode: bool,
+}
+
+fn parse_u64_flag(raw: &str, flag: &str) -> Result<u64, String> {
+    let clean = raw.trim().replace('_', "");
+    if let Some(hex) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).map_err(|_| format!("invalid integer `{raw}` for `{flag}`"))
+    } else {
+        clean
+            .parse::<u64>()
+            .map_err(|_| format!("invalid integer `{raw}` for `{flag}`"))
+    }
+}
+
+fn parse_fuzz_args(args: &[String]) -> Result<FuzzArgs<'_>, String> {
+    let defaults = GuidedFuzzConfig::default();
+    let mut file: Option<&str> = None;
+    let mut guided = false;
+    let mut max_seeds = defaults.max_seeds;
+    let mut rng_seed = defaults.rng_seed;
+    let mut target_fn: Option<String> = None;
+    let mut json_mode = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--guided" => guided = true,
+            "--json" => json_mode = true,
+            "--seeds" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or_else(|| "`--seeds` requires a positive integer".to_string())?;
+                max_seeds = val
+                    .replace('_', "")
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid `--seeds` value `{val}`"))?;
+            }
+            s if s.starts_with("--seeds=") => {
+                let val = &s["--seeds=".len()..];
+                max_seeds = val
+                    .replace('_', "")
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid `--seeds` value `{val}`"))?;
+            }
+            "--seed" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or_else(|| "`--seed` requires an unsigned 64-bit integer".to_string())?;
+                rng_seed = parse_u64_flag(val, "--seed")?;
+            }
+            s if s.starts_with("--seed=") => {
+                rng_seed = parse_u64_flag(&s["--seed=".len()..], "--seed")?;
+            }
+            "--fn" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .filter(|v| !v.starts_with('-'))
+                    .ok_or_else(|| "`--fn` requires a function name".to_string())?;
+                target_fn = Some(val.clone());
+            }
+            s if s.starts_with("--fn=") => {
+                let val = &s["--fn=".len()..];
+                if val.is_empty() {
+                    return Err("`--fn` requires a function name".to_string());
+                }
+                target_fn = Some(val.to_string());
+            }
+            s if s.starts_with('-') => {
+                return Err(format!("unknown fuzz flag `{s}`"));
+            }
+            s => {
+                if file.replace(s).is_some() {
+                    return Err("`fuzz` accepts exactly one input target".to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if !guided {
+        return Err(
+            "`dekker0 fuzz` requires `--guided` (`dekker0 fuzz --guided <file.dk|file.bck|dekker.toml>`)"
+                .to_string(),
+        );
+    }
+    let path = file.ok_or_else(|| {
+        "`dekker0 fuzz --guided` requires a `<file.dk|file.bck|dekker.toml>` target".to_string()
+    })?;
+
+    Ok(FuzzArgs {
+        path,
+        guided,
+        max_seeds,
+        rng_seed,
+        target_fn,
+        json_mode,
+    })
+}
+
+fn run_fuzz_command(args: &[String]) -> (i32, String, String) {
+    let parsed = match parse_fuzz_args(args) {
+        Ok(opts) => opts,
+        Err(err) => return (2, String::new(), format!("error: {err}\n")),
+    };
+
+    let mut diags = DiagnosticBag::new();
+    let Some(target) = load_target(parsed.path, &mut diags) else {
+        if parsed.json_mode {
+            return (1, diags.to_json(parsed.path), String::new());
+        }
+        return (1, String::new(), diags.to_human(parsed.path));
+    };
+    let dir = lower_to_dir(&target.module, &mut diags);
+    if diags.has_errors() {
+        if parsed.json_mode {
+            return (1, diags.to_json(&target.display_label), String::new());
+        }
+        let owned = load_diag_sources(&target.display_label);
+        let stderr = if owned.is_empty() {
+            diags.to_human_with_source(&target.display_label, None)
+        } else {
+            let refs: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            diags.to_human_with_sources(&target.display_label, &refs)
+        };
+        return (1, String::new(), stderr);
+    }
+
+    let defaults = GuidedFuzzConfig::default();
+    let cfg = GuidedFuzzConfig {
+        target_fn: parsed.target_fn,
+        max_seeds: parsed.max_seeds,
+        rng_seed: parsed.rng_seed,
+        max_steps: defaults.max_steps,
+        max_solver_ms: dir.policy.max_solver_ms.or(defaults.max_solver_ms),
+    };
+    let report = run_guided_fuzz(&target.module, &dir, &cfg);
+    let stdout = if parsed.json_mode {
+        report.to_json(&target.display_label)
+    } else {
+        report.to_human(&target.display_label)
+    };
+    let code = if report.findings.is_empty() { 0 } else { 1 };
+    (code, stdout, String::new())
+}
+
+fn cmd_fuzz(args: &[String]) {
+    let (code, stdout, stderr) = run_fuzz_command(args);
     if !stderr.is_empty() {
         eprint!("{stderr}");
     }
@@ -3788,9 +4186,11 @@ fn generate_agent_primer() -> String {
     out.push_str(
         "\n## Tool workflow\n\n\
          - `dekker check <file.dk|dekker.toml>` — parse and type-check.\n\
+         - `dekker build <target> [--release|--prove-elide] [--emit=c23|c-lib|dmeta]` — emit C23 or `.dmeta`.\n\
          - `dekker fmt <file.dk>` / `dekker fmt --check <file.dk>` — format or verify canonical form.\n\
          - `dekker doc <file.dk|dekker.toml>` — generate Markdown or HTML docs from doc comments.\n\
          - `dekker prove <file.dk|dekker.toml> [--mode=dev|release]` — verify proof obligations.\n\
+         - `dekker fuzz --guided <target> [--seeds N] [--fn Name] [--json]` — SMT-guided concolic fuzzing.\n\
          - `dekker0 spec --agent --write [path]` — regenerate this primer.\n\
          - `dekker0 spec --agent --check [path]` — check byte-for-byte drift and token budget.\n",
     );
@@ -5311,6 +5711,204 @@ region Accounts[64] {
             );
             assert_eq!(pkg_code, 1);
             assert!(pkg_json.contains("\"code\": \"DK-E703\""), "{pkg_json}");
+        }
+
+        #[test]
+        fn p35_fuzz_cli_parses_flags_and_exits_nonzero_on_finding_zero_on_clean() {
+            assert!(parse_fuzz_args(&[]).is_err());
+            assert!(parse_fuzz_args(&["demo.dk".into()]).is_err());
+            let fuzz_raw = [
+                "--guided".into(),
+                "demo.dk".into(),
+                "--seeds".into(),
+                "32".into(),
+                "--seed".into(),
+                "0x1234".into(),
+                "--fn".into(),
+                "Parse".into(),
+                "--json".into(),
+            ];
+            let parsed = parse_fuzz_args(&fuzz_raw).expect("parse valid fuzz args");
+            assert!(parsed.guided);
+            assert_eq!(parsed.path, "demo.dk");
+            assert_eq!(parsed.max_seeds, 32);
+            assert_eq!(parsed.rng_seed, 0x1234);
+            assert_eq!(parsed.target_fn.as_deref(), Some("Parse"));
+            assert!(parsed.json_mode);
+
+            let sandbox =
+                RunBuildDir::create_private_in(&env::temp_dir()).expect("fuzz cli sandbox");
+            let buggy_path = sandbox.path().join("magic_bug.dk");
+            fs::write(
+                &buggy_path,
+                "namespace Cli.FuzzBug;\npub u32 Parse(u32 magic, u32 payload) {\n    if (magic == 0xCAFEBABE && payload > 100) {\n        u32 x = payload - 200;\n        return x;\n    }\n    return 0;\n}\n",
+            )
+            .unwrap();
+            let (code_bug, out_json, _) = run_fuzz_command(&[
+                "--guided".into(),
+                buggy_path.to_string_lossy().into_owned(),
+                "--seeds".into(),
+                "32".into(),
+                "--json".into(),
+            ]);
+            assert_eq!(code_bug, 1, "buggy target must exit 1:\n{out_json}");
+            assert!(out_json.contains("\"arith_underflow\""), "{out_json}");
+            assert!(out_json.contains("0xCAFEBABE"), "{out_json}");
+
+            let safe_path = sandbox.path().join("safe_fn.dk");
+            fs::write(
+                &safe_path,
+                "namespace Cli.FuzzSafe;\npub u32 SafeSub(u32 a, u32 b) requires(a >= b) {\n    return a - b;\n}\n",
+            )
+            .unwrap();
+            let (code_safe, out_human, _) = run_fuzz_command(&[
+                "--guided".into(),
+                safe_path.to_string_lossy().into_owned(),
+                "--seeds".into(),
+                "24".into(),
+            ]);
+            assert_eq!(
+                code_safe, 0,
+                "properly guarded fn must exit 0:\n{out_human}"
+            );
+            assert!(out_human.contains("Findings: 0"), "{out_human}");
+        }
+
+        #[test]
+        fn p35_build_and_dmeta_flags_parse_and_fail_closed_on_corrupt_dmeta() {
+            let build_raw = [
+                "app.dk".into(),
+                "--release".into(),
+                "--prove-elide".into(),
+                "--emit=dmeta".into(),
+                "-o".into(),
+                "out.dmeta".into(),
+            ];
+            let b_args = parse_build_args(&build_raw).expect("parse build flags");
+            assert_eq!(b_args.file, "app.dk");
+            assert!(b_args.release_mode);
+            assert!(b_args.prove_elide);
+            assert_eq!(b_args.emit_mode, "dmeta");
+            assert_eq!(b_args.out_path.as_deref(), Some("out.dmeta"));
+            assert!(parse_build_args(&["app.dk".into(), "--emit=wasm".into()]).is_err());
+
+            let sandbox =
+                RunBuildDir::create_private_in(&env::temp_dir()).expect("dmeta cli sandbox");
+            let bad_dmeta = sandbox.path().join("corrupt.dmeta");
+            fs::write(&bad_dmeta, b"NOT_DMETA_MAGIC").unwrap();
+            let res = try_load_dmeta(&bad_dmeta.to_string_lossy())
+                .expect(".dmeta extension must be intercepted");
+            assert!(res.is_err(), "corrupt .dmeta must fail closed");
+
+            let magic_no_ext = sandbox.path().join("artifact_bin");
+            fs::write(&magic_no_ext, DMETA_MAGIC).unwrap();
+            let res_magic = try_load_dmeta(&magic_no_ext.to_string_lossy())
+                .expect("DKMETA01 magic bytes must be intercepted");
+            assert!(res_magic.is_err(), "truncated DKMETA01 must fail closed");
+
+            let normal_dk = sandbox.path().join("normal.dk");
+            fs::write(&normal_dk, "namespace Demo;\nvoid F() { }\n").unwrap();
+            assert!(
+                try_load_dmeta(&normal_dk.to_string_lossy()).is_none(),
+                "ordinary .dk source must not be treated as .dmeta"
+            );
+
+            // `--release` run must fail closed before invoking the C compiler when a proof fails.
+            let fail_run = sandbox.path().join("fail_release.dk");
+            fs::write(
+                &fail_run,
+                "namespace Cli.FailRelease;\nu64 Bad(u64 x) ensures(result > x) { return x; }\ni32 Main() { return 0; }\n",
+            )
+            .unwrap();
+            assert_eq!(
+                cmd_run_inner(&[fail_run.to_string_lossy().into_owned(), "--release".into()]),
+                1,
+                "`dekker0 run --release` must fail closed on failed proof obligations"
+            );
+
+            // Proof Merkle root computation matches `dekker.proofs.json` and round-trips `.dmeta`.
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(
+                "namespace Demo.Merkle;\npub u32 Safe(u32 a, u32 b) requires(a >= b) { return a - b; }\npub u32 GuardedAdd(u32 a, u32 b) { if (a > u32.MaxValue - b) { return 0; } return a + b; }\n",
+                &mut diags,
+            );
+            let dir = lower_to_dir(&module, &mut diags);
+            let report =
+                verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+            let r1 = compute_proof_merkle_roots(&dir, &report, &[]);
+            let r2 = compute_proof_merkle_roots(&dir, &report, &[]);
+            assert_eq!(r1, r2);
+            assert_ne!(r1.0, [0u8; 32]);
+            assert_ne!(r1.2, [0u8; 32]);
+
+            let bytes = encode_dmeta(
+                &module,
+                &dir,
+                "demo_merkle",
+                "0.2.0",
+                r1.0,
+                r1.2,
+                report.obligations.len() as u32,
+                true,
+                &[],
+            );
+            let dmeta_file = sandbox.path().join("demo_merkle.dmeta");
+            fs::write(&dmeta_file, &bytes).unwrap();
+            let decoded = try_load_dmeta(&dmeta_file.to_string_lossy())
+                .expect("valid .dmeta file must be intercepted")
+                .expect("valid .dmeta must decode cleanly");
+            assert_eq!(decoded.proof_merkle_root, r1.2);
+            assert!(emit_bcki_from_dmeta(&decoded).contains("GuardedAdd"));
+            assert!(render_dmeta_inspect(&decoded, true).contains("\"proof_merkle_root\""));
+
+            let proofs_json =
+                emit_verified_proofs_json_with_deps(&module, &dir, &report, "demo_merkle", "", &[]);
+            let expected_hex = dekker_dir::sha256::sha256_to_hex(&r1.2);
+            assert!(
+                proofs_json.contains(&format!("\"proof_merkle_root\": \"{expected_hex}\"")),
+                "`.dmeta` and `dekker.proofs.json` must share the exact same proof_merkle_root"
+            );
+
+            // End-to-end SMT -> ProvenOps -> C23 trap elision check.
+            let elided_c = emit_c23_with_options(
+                &module,
+                &dir,
+                &C23EmitOptions {
+                    proven_ops: Some(report.proven_ops.clone()),
+                    ..C23EmitOptions::default()
+                },
+            );
+            assert!(
+                elided_c.contains("dk_unchecked_add_u("),
+                "release ProvenOps must elide proven guarded addition to dk_unchecked_add_u"
+            );
+            let checked_c = emit_c23_with_options(&module, &dir, &C23EmitOptions::default());
+            assert!(
+                checked_c.contains("dk_add_trap_u("),
+                "default C23 emit without ProvenOps must retain dk_add_trap_u"
+            );
+
+            // Medium #9 regression: source deps (`proof_merkle_root: None`) must keep `""`
+            // in `.dmeta` dep links rather than copying `dmeta_sha256`, matching `proofs.rs`.
+            let links = build_dmeta_dep_links(&[
+                dekker_dir::manifest::DependencyProofRoot {
+                    package: "dep.source".into(),
+                    version: "0.1.0".into(),
+                    dmeta_sha256: "a".repeat(64),
+                    proof_merkle_root: None,
+                    capabilities: vec![],
+                },
+                dekker_dir::manifest::DependencyProofRoot {
+                    package: "dep.precompiled".into(),
+                    version: "0.2.0".into(),
+                    dmeta_sha256: "b".repeat(64),
+                    proof_merkle_root: Some("c".repeat(64)),
+                    capabilities: vec!["Clock".into()],
+                },
+            ]);
+            assert_eq!(links[0].proof_merkle_root, "");
+            assert_eq!(links[0].dmeta_sha256, "a".repeat(64));
+            assert_eq!(links[1].proof_merkle_root, "c".repeat(64));
         }
     }
 }
