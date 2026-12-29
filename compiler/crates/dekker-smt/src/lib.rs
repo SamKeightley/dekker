@@ -515,22 +515,28 @@ fn verify_module_internal(
         },
     );
 
-    // Precompute module call graph & SCCs once for mutual-recursion `decreases(...)` checks.
+    // Precompute module call graph & SCCs once for mutual-recursion `decreases(...)` checks,
+    // and precompute the module proof interface hash once instead of per-function (O(F) vs O(F^2)).
     let call_graph = build_module_call_graph(module, dir);
+    let interface_sha = if use_cache {
+        dekker_dir::canonical_proof_interface_sha256(module, dir)
+    } else {
+        String::new()
+    };
 
     // 1. Verify every function's arithmetic guards & contracts
     for func in &module.functions {
         let start_len = obligations.len();
-        let cache_key = proof_cache::function_cache_key(
-            module,
-            dir,
-            func,
-            &func.name,
-            backend,
-            mode,
-            solver_mode_tag(solver.mode),
-        );
         if use_cache {
+            let cache_key = proof_cache::function_cache_key(
+                module,
+                &interface_sha,
+                func,
+                &func.name,
+                backend,
+                mode,
+                solver_mode_tag(solver.mode),
+            );
             if let Some(cached) = proof_cache::lookup(&cache_key) {
                 proof_cache::replay(&mut obligations, cached);
                 cache_hits += 1;
@@ -576,16 +582,16 @@ fn verify_module_internal(
         for method in &imp.methods {
             let subject = format!("{}.{}", imp.target_ty, method.name);
             let start_len = obligations.len();
-            let cache_key = proof_cache::function_cache_key(
-                module,
-                dir,
-                method,
-                &subject,
-                backend,
-                mode,
-                solver_mode_tag(solver.mode),
-            );
             if use_cache {
+                let cache_key = proof_cache::function_cache_key(
+                    module,
+                    &interface_sha,
+                    method,
+                    &subject,
+                    backend,
+                    mode,
+                    solver_mode_tag(solver.mode),
+                );
                 if let Some(cached) = proof_cache::lookup(&cache_key) {
                     proof_cache::replay(&mut obligations, cached);
                     cache_hits += 1;

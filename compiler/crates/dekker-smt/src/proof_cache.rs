@@ -27,7 +27,6 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 struct ProofCacheState {
     entries: BTreeMap<String, Vec<ProofObligation>>,
     disk_dir: Option<PathBuf>,
-    loaded_disk: bool,
 }
 
 fn state() -> &'static Mutex<ProofCacheState> {
@@ -60,7 +59,6 @@ pub fn enable_default_disk_cache() {
     let dir = default_cache_dir();
     let mut guard = lock_state();
     guard.disk_dir = Some(dir);
-    guard.loaded_disk = false;
 }
 
 /// Drops in-memory cache entries. Disk files are left in place.
@@ -71,7 +69,7 @@ pub fn clear_memory_cache() {
 
 pub fn function_cache_key(
     module: &Module,
-    dir: &DirModule,
+    interface_sha: &str,
     func: &FnDecl,
     subject: &str,
     backend: SolverBackend,
@@ -91,7 +89,7 @@ pub fn function_cache_key(
     material.push('\n');
     material.push_str(solver_mode);
     material.push('\n');
-    material.push_str(&canonical_proof_interface_sha256(module, dir));
+    material.push_str(interface_sha);
     material.push('\n');
     material.push_str(subject);
     material.push('\n');
@@ -186,15 +184,28 @@ fn silicon_fingerprint(dir: &DirModule) -> String {
 }
 
 pub fn lookup(key: &str) -> Option<Vec<ProofObligation>> {
+    let disk_dir = {
+        let guard = lock_state();
+        if let Some(hit) = guard.entries.get(key) {
+            return Some(hit.clone());
+        }
+        guard.disk_dir.clone()
+    };
+    let dir = disk_dir?;
+    let path = dir.join(format!("{key}.cache"));
+    let text = fs::read_to_string(&path).ok()?;
+    let obligations = decode_obligations(&text)?;
     let mut guard = lock_state();
-    load_disk_locked(&mut guard);
-    guard.entries.get(key).cloned()
+    guard
+        .entries
+        .entry(key.to_string())
+        .or_insert_with(|| obligations.clone());
+    Some(obligations)
 }
 
 pub fn store(key: String, obligations: &[ProofObligation]) {
     let disk_dir = {
         let mut guard = lock_state();
-        load_disk_locked(&mut guard);
         guard.entries.insert(key.clone(), obligations.to_vec());
         guard.disk_dir.clone()
     };
@@ -225,34 +236,6 @@ pub fn replay(obligations: &mut Vec<ProofObligation>, cached: Vec<ProofObligatio
     for mut ob in cached {
         ob.id = format!("SMT-{:02}", obligations.len() + 1);
         obligations.push(ob);
-    }
-}
-
-fn load_disk_locked(guard: &mut ProofCacheState) {
-    if guard.loaded_disk {
-        return;
-    }
-    guard.loaded_disk = true;
-    let Some(dir) = guard.disk_dir.clone() else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("cache") {
-            continue;
-        }
-        let Some(key) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        if let Some(obligations) = decode_obligations(&text) {
-            guard.entries.entry(key.to_string()).or_insert(obligations);
-        }
     }
 }
 
