@@ -388,7 +388,177 @@ with tempfile.TemporaryDirectory(prefix="dekker1_p4c_") as td:
     ev = run(p29_det_exe)
     assert ev.returncode == exp_exit and ev.stdout.replace("\r\n", "\n") == exp_stdout
 
+    # ------------------------------------------------------------------
+    # 8. Wave 2 Adversarial Regressions (B-1..B-4, H-1..H-9)
+    # ------------------------------------------------------------------
+    # [B-1] R036 must NOT elide shift-overflow traps on `<<` under --prove-elide
+    b1_src = tmp / "w2_b1_shl_trap.dk"
+    b1_src.write_text(
+        "namespace Test.W2B1;\n\n"
+        "u8 BadShift(u8 x) { return x << 1; }\n\n"
+        "void Main() {\n"
+        "    u8 y = BadShift(200);\n"
+        "    Print(y);\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    b1_c = tmp / "w2_b1_shl_trap.c"
+    r = run(compiler, "build", b1_src, "--prove-elide", "-o", b1_c)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "dk_shl_trap_u" in b1_c.read_text(encoding="utf-8"), "[B-1] << must retain dk_shl_trap_u"
+    b1_exe = tmp / "w2_b1_shl_trap.exe"
+    cc_compile(b1_c, b1_exe)
+    ev = run(b1_exe)
+    assert ev.returncode != 0, f"[B-1] expected shift-overflow trap exit != 0, got {ev.returncode} out={ev.stdout!r}"
+
+    # [B-2] & [B-3] Size-Class ABI safety (bool/u8, f32/u32, fail-closed for-loop arithmetic)
+    b23_src = tmp / "w2_b23_size_class.dk"
+    b23_src.write_text(
+        "namespace Test.W2B23;\n\n"
+        "T IdVal<T>(T x) { return x; }\n\n"
+        "T Sum3<T>(T x) {\n"
+        "    T acc = x;\n"
+        "    for (u32 i = 0; i < 2; i = i + 1) {\n"
+        "        acc = acc + x;\n"
+        "    }\n"
+        "    return acc;\n"
+        "}\n\n"
+        "void Main() {\n"
+        "    bool b0 = IdVal<bool>(true);\n"
+        "    u8 u0 = IdVal<u8>(42);\n"
+        "    f32 f0 = IdVal<f32>(2.5);\n"
+        "    u32 snanBits = IdVal<u32>(2139095041);\n"
+        "    u32 su = Sum3<u32>(10);\n"
+        "    f32 sf = Sum3<f32>(1.5);\n"
+        "    Assert(b0);\n"
+        "    Assert(u0 == 42);\n"
+        "    Assert(f0 > 2.0);\n"
+        "    Assert(snanBits == 2139095041);\n"
+        "    Assert(su == 30);\n"
+        "    Assert(sf > 4.0 && sf < 5.0);\n"
+        "    Print(u0);\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    b23_c = tmp / "w2_b23_size_class.c"
+    r = run(compiler, "build", b23_src, "--opt=size", "-o", b23_c)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    b23_txt = b23_c.read_text(encoding="utf-8")
+    assert "dk_Sum3__sc_" not in b23_txt, "[B-3] non-structural for-loop arithmetic collapsed into size-class!"
+    b23_exe = tmp / "w2_b23_size_class.exe"
+    cc_compile(b23_c, b23_exe)
+    ev = run(b23_exe)
+    assert ev.returncode == 0 and ev.stdout.strip() == "42", (ev.returncode, ev.stdout, ev.stderr)
+
+    # [H-1], [H-2], [H-4], [H-5], [H-6], [H-9] combined classic adversarial regression
+    h_src = tmp / "w2_h_all.dk"
+    h_src.write_text(
+        "namespace Test.W2High;\n\n"
+        "enum FailErr : u32 { Boom = 1 }\n\n"
+        "region Targets[16] {\n"
+        "    u64 Val;\n"
+        "}\n\n"
+        "region Others[16] {\n"
+        "    Id<Targets> UnusedFk;\n"
+        "    u64 LiveCol;\n"
+        "}\n\n"
+        "u32 PrivateFromLambda(u32 x) { return x + 10; }\n\n"
+        "u32 ! FailErr MustNotRun() { return err FailErr.Boom; }\n\n"
+        "u32 ! FailErr LazyCheck(u32? opt, bool flag) {\n"
+        "    u32 v = opt ?? MustNotRun()?;\n"
+        "    bool shortCirc = flag && (MustNotRun()? == 0);\n"
+        "    Assert(!shortCirc);\n"
+        "    return ok v;\n"
+        "}\n\n"
+        "u32 ReadArenaLen(in Arena a) {\n"
+        "    fn(u32) -> u32 f = (u32 k) => a.UsedBytes + PrivateFromLambda(k);\n"
+        "    return f(5);\n"
+        "}\n\n"
+        "[Entry]\n"
+        "void RunEntry() {\n"
+        "    using var t = Targets.Init();\n"
+        "    using var o = Others.Init();\n"
+        "    var tid = t.Spawn();\n"
+        "    t[tid].Val = 9;\n"
+        "    var oid = o.Spawn();\n"
+        "    if (o.TryGet(oid, out var c)) {\n"
+        "        var c2 = c;\n"
+        "        c2.LiveCol = 77;\n"
+        "        Assert(c2.LiveCol == 77);\n"
+        "    }\n"
+        "    t.Compact(ref o);\n"
+        "    u32 sum = 0;\n"
+        "    for (u32 i = 0; i < 6; i = i + 1) {\n"
+        "        if (i == 3) { continue; }\n"
+        "        sum = sum + i;\n"
+        "    }\n"
+        "    Assert(sum == 12);\n"
+        "    var r = LazyCheck(42, false);\n"
+        "    if (r is ok var rv) {\n"
+        "        Assert(rv == 42);\n"
+        "    } else {\n"
+        "        Assert(false);\n"
+        "    }\n"
+        "    using var a = Arena.Scratch(1.KB);\n"
+        "    a.AppendStr(\"abc\");\n"
+        "    Assert(ReadArenaLen(a) == 18);\n"
+        "    Print(sum);\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    h_c = tmp / "w2_h_all.c"
+    r = run(compiler, "build", h_src, "-o", h_c)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    h_exe = tmp / "w2_h_all.exe"
+    cc_compile(h_c, h_exe)
+    ev = run(h_exe)
+    assert ev.returncode == 0 and ev.stdout.strip() == "12", (ev.returncode, ev.stdout, ev.stderr)
+
+    # [B-4] & [H-8] .bck secret Option CT eq, nested while/and/or/?> scopes, secret Slice[u32] & padded struct
+    bck_sec_src = tmp / "w2_bck_sec.bck"
+    bck_sec_src.write_text(
+        "@profile(systems)\n"
+        "module w2.bcksec exports [PaddedSecret, check_secret]\n\n"
+        "schema PaddedSecret {\n"
+        "    tag : u8\n"
+        "    key : secret u64\n"
+        "}\n\n"
+        "fn check_secret(a : secret u64, b : secret u64, flag : bool) -> bool {\n"
+        "    var i : u32 := 0\n"
+        "    while (i < 2) and secret_eq(a, b) {\n"
+        "        i <- i + 1\n"
+        "    }\n"
+        "    let p1 : PaddedSecret := PaddedSecret(@tag 1, @key a)\n"
+        "    let p2 : PaddedSecret := PaddedSecret(@tag 1, @key b)\n"
+        "    let eq_struct : bool := secret_eq(p1, p2)\n"
+        "    let opt_a : Option[secret u64] := some(a)\n"
+        "    let opt_b : Option[secret u64] := some(b)\n"
+        "    let eq_opt_sec : secret bool := opt_a == opt_b\n"
+        "    let eq_opt : bool := secret_eq(eq_opt_sec, true)\n"
+        "    return (flag and eq_struct) and eq_opt\n"
+        "}\n\n"
+        "verify \"secret nested scopes and CT equality\" {\n"
+        "    check check_secret(12345, 12345, true)\n"
+        "    check not check_secret(12345, 99999, true)\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    bck_sec_c = tmp / "w2_bck_sec.c"
+    r = run(compiler, "build", bck_sec_src, "-o", bck_sec_c)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    bck_sec_txt = bck_sec_c.read_text(encoding="utf-8")
+    assert "dk_bck_zeroize(" in bck_sec_txt, "[B-4] missing dk_bck_zeroize in .bck secret test"
+    assert "dk_bck_secret_eq_u64" in bck_sec_txt, "[B-4]/[H-8] missing constant-time u64 equality"
+    bck_sec_exe = tmp / "w2_bck_sec.exe"
+    cc_compile(bck_sec_c, bck_sec_exe)
+    ev = run(bck_sec_exe)
+    assert ev.returncode == 0, (ev.returncode, ev.stdout, ev.stderr)
+
 print(
     "Phase 4 PR C Stage 1 C23 parity checks passed "
-    "(24/24 .dk XFAILs + 12/12 .bck + --emit=c-lib .dk/.bck + B3 strip + B4/F24 Size-Class + R036 GM-div/superopt + --single-thread-deterministic)"
+    "(24/24 .dk XFAILs + 12/12 .bck + --emit=c-lib .dk/.bck + B3 strip + B4/F24 Size-Class + R036 GM-div/superopt + --single-thread-deterministic + Wave 2 adversarial regressions)"
 )
