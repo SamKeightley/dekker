@@ -449,3 +449,383 @@ bool BckLexPushToken(
     bool okState = false;
     if (ls.TryGetAt(0, out var st)) {
         if (st.Overflowed != 0) {
+            return false;
+        }
+        okState = true;
+        if (
+            BckLexSuppressesPrevNewline(kind, lexStr)
+            && st.LastWasNewline == 1
+            && st.LastSlot != u32.MaxValue
+        ) {
+            overwritePrev = true;
+            prevSlot = st.LastSlot;
+        }
+    }
+    if (!okState) {
+        return false;
+    }
+    if (overwritePrev) {
+        if (tokens.TryGetAt(prevSlot, out var prevTok)) {
+            prevTok.Kind = kind;
+            prevTok.Lexeme = lexeme;
+            prevTok.Offset = offset;
+            prevTok.Len = tokLen;
+            prevTok.Line = line;
+            prevTok.Col = col;
+        }
+        if (ls.TryGetAt(0, out var stOw)) {
+            stOw.LastWasNewline = 0;
+            if (cont) {
+                stOw.LastWasCont = 1;
+            } else {
+                stOw.LastWasCont = 0;
+            }
+        }
+        return true;
+    }
+    if (tokens.LiveCount >= 131071) {
+        BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
+        return false;
+    }
+    bool spawned = false;
+    u32 spawnedSlot = u32.MaxValue;
+    var tokId = tokens.Spawn();
+    if (tokens.TryGet(tokId, out var tok)) {
+        tok.Kind = kind;
+        tok.Lexeme = lexeme;
+        tok.Offset = offset;
+        tok.Len = tokLen;
+        tok.Line = line;
+        tok.Col = col;
+        spawned = true;
+        spawnedSlot = tokId.Slot;
+    }
+    if (!spawned) {
+        BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
+        return false;
+    }
+    if (ls.TryGetAt(0, out var st2)) {
+        st2.LastSlot = spawnedSlot;
+        st2.LastWasNewline = 0;
+        if (cont) {
+            st2.LastWasCont = 1;
+        } else {
+            st2.LastWasCont = 0;
+        }
+        st2.TokCount = AddU32(st2.TokCount, 1);
+    }
+    return true;
+}
+
+bool BckLexEmitRawToken(
+    Tokens tokens,
+    TokenKind kind,
+    TextId lexeme,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    if (kind != TokenKind.Eof) {
+        if (tokens.LiveCount >= 131071) {
+            return false;
+        }
+    } else if (tokens.LiveCount >= 131072) {
+        return false;
+    }
+
+    var tokId = tokens.Spawn();
+    if (tokens.TryGet(tokId, out var tok)) {
+        tok.Kind = kind;
+        tok.Lexeme = lexeme;
+        tok.Offset = offset;
+        tok.Len = tokLen;
+        tok.Line = line;
+        tok.Col = col;
+        return true;
+    }
+    return false;
+}
+
+void BckLexAdjustDelims(BckLexState ls, TokenKind kind) {
+    if (!ls.TryGetAt(0, out var st)) {
+        return;
+    }
+    if (kind == TokenKind.LParen) {
+        st.ParenDepth = AddU32(st.ParenDepth, 1);
+    } else if (kind == TokenKind.RParen) {
+        st.ParenDepth = SubU32(st.ParenDepth, 1);
+    } else if (kind == TokenKind.LBracket) {
+        st.BracketDepth = AddU32(st.BracketDepth, 1);
+    } else if (kind == TokenKind.RBracket) {
+        st.BracketDepth = SubU32(st.BracketDepth, 1);
+    }
+}
+
+// Stage 1 Clean C-Brace (.bck) LL(1) lexer entrypoint
+pub LexStats LexBckSource(str src, Text text, Tokens tokens, Diagnostics diags) {
+    using var ls = BckLexState.Init();
+    BckLexInitState(ls);
+    u32 srcLen = StrLen(src);
+    u32 pos = 0;
+    u32 line = 1;
+    u32 col = 1;
+    var nlSym = text.Intern("\n");
+
+    // Optional shebang `#!...` on line 1
+    if (
+        srcLen >= 2
+        && BckLexPeekByte(src, srcLen, 0) == 35
+        && BckLexPeekByte(src, srcLen, 1) == 33
+    ) {
+        while (pos < srcLen && BckLexPeekByte(src, srcLen, pos) != 10) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+        }
+    }
+
+    while (pos < srcLen) {
+        u8 ch = BckLexPeekByte(src, srcLen, pos);
+
+        // Horizontal whitespace
+        if (ch == 32 || ch == 9) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            continue;
+        }
+
+        // Carriage return
+        if (ch == 13) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+
+        // Line break (significant Newline subject to LL(1) suppression rules)
+        if (ch == 10) {
+            u32 nlStart = pos;
+            u32 nlLine = line;
+            u32 nlCol = col;
+            pos = AddU32(pos, 1);
+            line = AddU32(line, 1);
+            col = 1;
+            BckLexSetLine(ls, line);
+            if (!BckLexPushNewline(ls, tokens, diags, text, nlSym, nlStart, 1, nlLine, nlCol)) {
+                break;
+            }
+            continue;
+        }
+
+        u8 nextB = BckLexPeekByte(src, srcLen, AddU32(pos, 1));
+
+        // Line comments: // ... (block comments `/* ... */` are intentionally unsupported in `.bck`)
+        if (ch == 47 && nextB == 47) {
+            pos = AddU32(pos, 2);
+            col = AddU32(col, 2);
+            while (pos < srcLen && BckLexPeekByte(src, srcLen, pos) != 10) {
+                if (BckLexPeekByte(src, srcLen, pos) == 13) {
+                    pos = AddU32(pos, 1);
+                } else {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                }
+            }
+            continue;
+        }
+
+        u32 start = pos;
+        u32 startLine = line;
+        u32 startCol = col;
+
+        // Hard trap: semicolon `;` -> DK-E151 (E_SEMICOLON)
+        if (ch == 59) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            BckLexEmitDiag(
+                ls,
+                diags,
+                text,
+                "DK-E151",
+                "E_SEMICOLON",
+                "lex",
+                startLine,
+                startCol,
+                start,
+                pos,
+                "semicolons `;` are forbidden in Clean C-Brace (`.bck`) syntax; statements are newline-terminated",
+                "omit semicolons `;` in Clean C-Brace (`.bck`) syntax; statements are newline-terminated",
+                "remove `;`",
+            );
+
+            // Recover as statement boundary so `a; b` and `a;\n` parse without cascades.
+            if (!BckLexPushNewline(ls, tokens, diags, text, nlSym, start, 1, startLine, startCol)) {
+                break;
+            }
+            continue;
+        }
+
+        // UTF-8 string literal: "..." with escape validation
+        if (ch == 34) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            bool closed = false;
+            while (pos < srcLen) {
+                u8 sc = BckLexPeekByte(src, srcLen, pos);
+                if (sc == 34) {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                    closed = true;
+                    break;
+                }
+                if (sc == 10 || sc == 13) {
+                    break;
+                }
+                if (sc == 92) {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                    if (pos >= srcLen) {
+                        break;
+                    }
+                    u8 esc = BckLexPeekByte(src, srcLen, pos);
+                    if (esc == 10 || esc == 13) {
+                        // Trailing `\` before line break: stop before the newline so the outer
+                        // loop increments `line` and resets `col = 1` cleanly.
+                        break;
+                    }
+                    pos = AddU32(pos, 1);
+                    if (esc >= 128) {
+                        pos = BckLexSkipUtf8Cont(src, srcLen, pos);
+                    }
+                    col = AddU32(col, 1);
+                    if (esc == 120) {
+                        u8 hi = BckLexPeekByte(src, srcLen, pos);
+                        u8 lo = BckLexPeekByte(src, srcLen, AddU32(pos, 1));
+                        if (
+                            AddU32(pos, 1) < srcLen
+                            && BckLexIsHexDigit(hi)
+                            && BckLexIsHexDigit(lo)
+                        ) {
+                            pos = AddU32(pos, 2);
+                            col = AddU32(col, 2);
+                        } else {
+                            BckLexEmitDiag(
+                                ls,
+                                diags,
+                                text,
+                                "DK-E100",
+                                "E_PARSE",
+                                "lex",
+                                startLine,
+                                startCol,
+                                start,
+                                pos,
+                                "invalid `\\x` escape in string literal; expected two hex digits",
+                                "write two hexadecimal digits after `\\x`",
+                                "use `\\xHH`",
+                            );
+                        }
+                    } else if (
+                        esc != 110
+                        && esc != 114
+                        && esc != 116
+                        && esc != 92
+                        && esc != 34
+                        && esc != 48
+                    ) {
+                        BckLexEmitDiag(
+                            ls,
+                            diags,
+                            text,
+                            "DK-E100",
+                            "E_PARSE",
+                            "lex",
+                            startLine,
+                            startCol,
+                            start,
+                            pos,
+                            "unknown escape sequence in string literal",
+                            "use a valid escape (`\\n`, `\\r`, `\\t`, `\\\\`, `\\\"`, `\\0`, or `\\xHH`)",
+                            "fix escape sequence",
+                        );
+                    }
+
+                    continue;
+                }
+                pos = AddU32(pos, 1);
+                if (sc >= 128) {
+                    pos = BckLexSkipUtf8Cont(src, srcLen, pos);
+                }
+                col = AddU32(col, 1);
+            }
+            if (!closed) {
+                BckLexEmitDiag(
+                    ls,
+                    diags,
+                    text,
+                    "DK-E100",
+                    "E_PARSE",
+                    "lex",
+                    startLine,
+                    startCol,
+                    start,
+                    pos,
+                    "unterminated string literal",
+                    "close the string literal with a double quote before end of line or EOF",
+                    "add closing `\"`",
+                );
+            }
+
+            u32 strLen = SubU32(pos, start);
+            var strSym = text.InternSlice(src, start, strLen);
+            if (!BckLexPushToken(
+                ls,
+                tokens,
+                diags,
+                text,
+                TokenKind.StrLit,
+                strSym,
+                text.Get(strSym),
+                start,
+                strLen,
+                startLine,
+                startCol,
+            )) {
+                break;
+            }
+
+            BckLexBumpLiteral(ls);
+            continue;
+        }
+
+        // Numeric literals: decimal, `0x` hex, `0b` binary, `_` separators, floats `1.0`, `1e-5`
+        if (BckLexIsDigit(ch)) {
+            bool isFloat = false;
+            if (ch == 48 && (nextB == 120 || nextB == 88)) {
+                pos = AddU32(pos, 2);
+                col = AddU32(col, 2);
+                u32 digitsStart = pos;
+                bool sawHex = false;
+                while (
+                    pos < srcLen
+                    && (BckLexIsHexDigit(BckLexPeekByte(src, srcLen, pos)) || BckLexPeekByte(src, srcLen, pos) == 95)
+                ) {
+                    if (BckLexIsHexDigit(BckLexPeekByte(src, srcLen, pos))) {
+                        sawHex = true;
+                    }
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                }
+                if (!sawHex || pos == digitsStart) {
+                    BckLexEmitDiag(
+                        ls,
+                        diags,
+                        text,
+                        "DK-E100",
+                        "E_PARSE",
+                        "lex",
+                        startLine,
+                        startCol,
+                        start,
+                        pos,
+                        "expected hexadecimal digits after `0x`",
+                        "provide at least one hex digit (`0-9`, `a-f`, `A-F`) after `0x`",
+                        "add hex digits",
