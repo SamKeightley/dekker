@@ -7455,6 +7455,78 @@ void SchkWalkStmtChain(
             }
             case StmtsTag.SnapshotStmt: {
                 u32 vMark = vars.LiveCount;
+                u32 pMark = prems.LiveCount;
+                u32 uMark = undoLog.LiveCount;
+                SchkWalkStmtChain(
+                    s.BodyFirst,
+                    fnDeclSlot,
+                    subjectSym,
+                    fnRetType,
+                    fnRetTypeSlot,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    nextD,
+                );
+
+                SchkRestoreBranchScope(vars, prems, undoLog, vMark, pMark, uMark);
+            }
+            case StmtsTag.ParallelStmt: {
+                u32 vMark = vars.LiveCount;
+                u32 pMark = prems.LiveCount;
+                u32 uMark = undoLog.LiveCount;
+                SchkWalkStmtChain(
+                    s.BodyFirst,
+                    fnDeclSlot,
+                    subjectSym,
+                    fnRetType,
+                    fnRetTypeSlot,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    nextD,
+                );
+
+                SchkRestoreBranchScope(vars, prems, undoLog, vMark, pMark, uMark);
+            }
+            default: {
+            }
+        }
+
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
     }
 }
 
@@ -7475,27 +7547,53 @@ pub void SchkVerifyFnRefinementsAndPackedBits(
     SmtcObligations obs,
     SmtcModel scratchModel,
 ) {
-    if (
-        fnDeclSlot == u32.MaxValue
-        && decls.LiveCount == 0
-        && params.LiveCount == 0
-        && members.LiveCount == 0
-        && args.LiveCount == 0
-        && arms.LiveCount == 0
-        && stmts.LiveCount == 0
-        && exprs.LiveCount == 0
-    ) {
-        if (
-            attrs.LiveCount == 0
-            && typeNodes.LiveCount == 0
-            && contracts.LiveCount == 0
-            && obs.LiveCount == 0
-            && scratchModel.LiveCount == 0
-            && opts.Mode == 99
-        ) {
-            TextId k = text.Intern("");
-            if (k == 0) {
-                return;
+    if (fnDeclSlot == u32.MaxValue) {
+        return;
+    }
+    if (!decls.TryGetAt(fnDeclSlot, out var fnDecl)) {
+        return;
+    }
+    if (fnDecl.Tag != DeclsTag.FnDecl || fnDecl.IsTodo == 1) {
+        return;
+    }
+    if (!SchkHasAnyRefinedTypeNode(typeNodes) && !SchkHasAnyPackedBitsAttr(attrs, text)) {
+        return;
+    }
+
+    TextId subjectSym = fnDecl.Name;
+    using var vars = SchkVars.Init();
+    using var prems = SchkPremises.Init();
+    using var premVars = SchkPremVars.Init();
+    using var undoLog = SchkUndoLog.Init();
+    using var tmpState = SchkEmitTmp.Init();
+
+    // Pass 1: register all parameters in scope (for dependent param predicates like `self < cap`)
+    u32 pCur = fnDecl.ParamFirst;
+    u32 pGuard = 0;
+    while (pCur != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        SchkTypeWrap ptw = SchkInspectTypeWrap(decls, typeNodes, text, pr.TypeName, pr.TypeSlot);
+        u32 isBool = 0;
+        u32 isInt = 0;
+        u32 isReg = 0;
+        TextId regName = 0;
+        if (ptw.IsOpt == 0 && ptw.IsRes == 0) {
+            if (StrEq(text.Get(ptw.BaseName), "bool")) {
+                isBool = 1;
+            } else if (SmtcIntTypeRange(text.Get(ptw.BaseName)).Valid == 1) {
+                isInt = 1;
+            } else if (SchkFindRegionOrColsDecl(decls, ptw.BaseName) != u32.MaxValue) {
+                isReg = 1;
+                regName = ptw.BaseName;
+            } else if (
+                fnDecl.TypeParam != 0
+                && pr.TypeName == fnDecl.TypeParam
+                && fnDecl.HasSchema != 0
+            ) {
+                isReg = 1;
+                regName = fnDecl.HasSchema;
             }
         }
     }
