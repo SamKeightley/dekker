@@ -9513,6 +9513,386 @@ void SssaWalkStmt(
             contracts,
             fnEffects,
             st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            snaps,
+            deltas,
+            pureCalls,
+            subst,
+            modVars,
+            loopCtcs,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            s.ThenFirst,
+            AddU32(depth, 1),
+        );
+
+        u32 thenTerm = SssaGetTerminated(st);
+        u32 thenSnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
+        u32 thenSnapEnd = SssaGetSnapTop(st);
+
+        // Restore pre-if state for else-branch
+        SssaSetVarCount(st, outerVars);
+        SssaSetFactCount(st, outerFacts);
+        SssaSetDeltaCount(st, outerDeltas);
+        SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+        if (st.TryGetAt(0, out var sR1)) {
+            sR1.Terminated = 0;
+            sR1.BreakHit = 0;
+            sR1.ContHit = 0;
+        }
+
+        u32 elseTerm = 0;
+        u32 elseSnapStart = preSnapStart;
+        u32 elseSnapEnd = preSnapEnd;
+        if (s.ElseFirst != u32.MaxValue) {
+            SssaPushFactFlattened(terms, st, vars, facts, SssaMkNot(terms, condT), 1, 0);
+            SssaWalkStmts(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                snaps,
+                deltas,
+                pureCalls,
+                subst,
+                modVars,
+                loopCtcs,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                s.ElseFirst,
+                AddU32(depth, 1),
+            );
+
+            elseTerm = SssaGetTerminated(st);
+            elseSnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
+            elseSnapEnd = SssaGetSnapTop(st);
+
+            SssaSetVarCount(st, outerVars);
+            SssaSetFactCount(st, outerFacts);
+            SssaSetDeltaCount(st, outerDeltas);
+            SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+            if (st.TryGetAt(0, out var sR2)) {
+                sR2.Terminated = 0;
+                sR2.BreakHit = 0;
+                sR2.ContHit = 0;
+            }
+        }
+
+        // Join control-flow outcomes
+        if (thenTerm == 1 && elseTerm == 1) {
+            SssaSetTerminated(st, 1);
+        } else if (thenTerm == 1 && elseTerm == 0) {
+            SssaRestoreSnapshot(snaps, vars, deltas, elseSnapStart, elseSnapEnd);
+            SssaPushFactFlattened(terms, st, vars, facts, SssaMkNot(terms, condT), 1, 0);
+        } else if (thenTerm == 0 && elseTerm == 1) {
+            SssaRestoreSnapshot(snaps, vars, deltas, thenSnapStart, thenSnapEnd);
+            SssaPushFactFlattened(terms, st, vars, facts, condT, 1, 0);
+        } else {
+            SssaJoinSnapshots(
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                deltas,
+                snaps,
+                text,
+                condT,
+                thenSnapStart,
+                thenSnapEnd,
+                elseSnapStart,
+                elseSnapEnd,
+            );
+        }
+
+        SssaSetSnapTop(st, preSnapStart);
+        return;
+    }
+
+    if (s.Tag == StmtsTag.SwitchStmt) {
+        u32 scrutT = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            s.ScrutineeExpr,
+            SssaUnknownType(),
+            AddU32(depth, 1),
+        );
+
+        u32 outerVars = SssaGetVarCount(st);
+        u32 outerFacts = SssaGetFactCount(st);
+        u32 outerDeltas = SssaGetDeltaCount(st);
+        u32 preSnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
+        u32 preSnapEnd = SssaGetSnapTop(st);
+
+        u32 savedMod = 0;
+        if (st.TryGetAt(0, out var sm0)) {
+            savedMod = sm0.ModCount;
+        }
+        u32 aCur = s.ArmFirst;
+        u32 aGuard = 0;
+        while (aCur != u32.MaxValue && aGuard < 128) {
+            if (!arms.TryGetAt(aCur, out var arm)) {
+                break;
+            }
+            SssaScanModStmts(
+                arms,
+                stmts,
+                exprs,
+                st,
+                vars,
+                modVars,
+                savedMod,
+                outerVars,
+                arm.BodyFirst,
+                0,
+            );
+
+            if (arm.PatKind == 1 && arm.PatExpr != u32.MaxValue) {
+                u32 patT = SssaLowerExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    st,
+                    terms,
+                    ssaDecls,
+                    vars,
+                    facts,
+                    deltas,
+                    pureCalls,
+                    subst,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    arm.PatExpr,
+                    SssaUnknownType(),
+                    AddU32(depth, 1),
+                );
+
+                SssaPushFactFlattened(
+                    terms,
+                    st,
+                    vars,
+                    facts,
+                    SssaMkBin(terms, 6, scrutT, patT),
+                    1,
+                    0,
+                );
+            }
+
+            if (arm.BindVar != 0) {
+                SssaPushVar(
+                    st,
+                    vars,
+                    ssaDecls,
+                    text,
+                    arm.BindVar,
+                    0,
+                    SssaUnknownType(),
+                    0,
+                    0,
+                    0,
+                    u32.MaxValue,
+                );
+            }
+
+            SssaWalkStmts(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                snaps,
+                deltas,
+                pureCalls,
+                subst,
+                modVars,
+                loopCtcs,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                arm.BodyFirst,
+                AddU32(depth, 1),
+            );
+
+            SssaSetVarCount(st, outerVars);
+            SssaSetFactCount(st, outerFacts);
+            SssaSetDeltaCount(st, outerDeltas);
+            SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+            if (st.TryGetAt(0, out var sRs)) {
+                sRs.Terminated = 0;
+                sRs.BreakHit = 0;
+                sRs.ContHit = 0;
+            }
+            aCur = arm.NextArm;
+            aGuard = AddU32(aGuard, 1);
+        }
+
+        // Havoc any outer vars modified inside switch arms
+        u32 endMod = 0;
+        if (st.TryGetAt(0, out var sm1)) {
+            endMod = sm1.ModCount;
+        }
+        u32 mi = savedMod;
+        while (mi < endMod) {
+            if (modVars.TryGetAt(mi, out var mv)) {
+                SssaBumpVar(st, vars, ssaDecls, text, mv.VarIdx, u32.MaxValue);
+            }
+            mi = AddU32(mi, 1);
+        }
+        if (st.TryGetAt(0, out var smPop)) {
+            smPop.ModCount = savedMod;
+        }
+        SssaSetSnapTop(st, preSnapStart);
+        return;
+    }
+
+    if (s.Tag == StmtsTag.WhileStmt) {
+        SssaWalkLoop(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            snaps,
+            deltas,
+            pureCalls,
+            subst,
+            modVars,
+            loopCtcs,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            stmtSlot,
+            s.CondExpr,
+            s.BodyFirst,
+            u32.MaxValue,
+            depth,
+        );
+
+        return;
+    }
+
+    if (s.Tag == StmtsTag.ForStmt) {
+        u32 outerVars = SssaGetVarCount(st);
+        if (s.InitStmt != u32.MaxValue) {
+            SssaWalkStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                snaps,
+                deltas,
+                pureCalls,
+                subst,
+                modVars,
+                loopCtcs,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                s.InitStmt,
+                AddU32(depth, 1),
+            );
+        }
+
+        SssaWalkLoop(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            snaps,
+            deltas,
+            pureCalls,
+            subst,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
