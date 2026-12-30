@@ -12,7 +12,385 @@ using Dekker1.C23Helpers;
 using Dekker1.DirEffects;
 using Dekker1.Token;
 
-// Stage 1 Tier-2 C23 parallel pool, reduce, channel, query-join & pipeline codegen (P4.3 Wave 1 W2)
+// ============================================================================
+// Stage 1 Tier-2 C23 Parallel Pool, Reduce, Channel, Query & Pipeline Codegen
+// Prefix: C23p* (zero heap / zero malloc / deterministic / strict C11 + MSVC)
+// ============================================================================
+// Active cursor bindings during expression & loop emission
+// SlotKind: 0 = (dk_qr1, dk_qs1), 1 = (dk_qr2, dk_qs2), 2 = (dk_pr_reg, dk_s)
+[Static]
+region C23pCursors[16] {
+    TextId VarName;
+    u32 RegDeclSlot;
+    TextId RegName;
+    u32 SlotKind;
+    u32 HasIdCol;
+    u32 HasSlotCol;
+}
+
+// Reduction clauses parsed from ForeachStmt.ReduceFirst ArgLinks chain
+// OpCode: 1=+, 2=*, 3=min, 4=max, 5=&, 6=|
+// CTypeKind: 0=u64, 1=i64, 2=u32, 3=i32, 4=u16, 5=i16, 6=u8, 7=i8, 8=f32, 9=f64
+[Static]
+region C23pReduceClauses[32] {
+    TextId AccName;
+    u32 OpCode;
+    u32 CTypeKind;
+}
+
+// Scanned local variable bindings inside an enclosing function
+[Static]
+region C23pLocalVars[128] {
+    TextId VarName;
+    TextId TypeName;
+    u32 TypeSlot;
+    u32 RegDeclSlot;
+}
+
+// Collected column names accessed on a cursor (for region disambiguation)
+[Static]
+region C23pColNames[64] {
+    TextId ColName;
+}
+
+// Iterative DFS stack for scanning statements without deep stack frames
+[Static]
+region C23pStmtStack[256] {
+    u32 StmtSlot;
+}
+
+// Iterative DFS stack for scanning expressions without deep stack frames
+[Static]
+region C23pExprStack[256] {
+    u32 ExprSlot;
+}
+
+// Pipeline steps with wave assignments & trampoline classifications
+// TrampKind: 0=seq, 1=R, 2=CR, 3=RF32, 4=RF64, 5=RU32, 6=RU64, 7=RI32, 8=RI64,
+//            9=RR, 10=RCR, 11=CRR, 12=Void
+[Static]
+region C23pPipeSteps[256] {
+    u32 StmtSlot;
+    u32 StepIdx;
+    u32 WaveIdx;
+    u32 CalleeDeclSlot;
+    u32 TrampKind;
+    TextId MonoRegName;
+    u32 IsStreamWrite;
+}
+
+// M8 [Scratch] column liveness intervals & overlay group assignments
+[Static]
+region C23pScratchCols[64] {
+    TextId ParamName;
+    u32 RegDeclSlot;
+    TextId ColName;
+    u32 PhysColIdx;
+    u32 FirstWave;
+    u32 LastWave;
+    u32 GroupId;
+    u32 MemberIdx;
+}
+
+// [CascadeFrom] child->parent sweep pairs active in a pipeline
+[Static]
+region C23pCascadePairs[32] {
+    TextId ChildParam;
+    TextId ParentParam;
+    u32 ParentRegDecl;
+    u32 FkPhysColIdx;
+}
+
+struct C23pReduceMatch {
+    u32 Matched;
+    u32 ClauseIdx;
+    u32 OpCode;
+    u32 ContribExpr;
+}
+
+struct C23pColInfo {
+    u32 Found;
+    TextId TypeName;
+    u32 TypeSlot;
+    u32 MemberSlot;
+    u32 PhysIdx;
+}
+
+struct C23pHeaderUsage {
+    u32 HasPar;
+    u32 HasChan;
+    u32 HasReduce;
+    u32 HasQuery;
+    u32 HasPipe;
+}
+
+// ============================================================================
+// Section 1: Pure String, Type & AST Lookup Utilities
+// ============================================================================
+u8 C23pToLowerAscii(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return (b + 32).ProvenTo<u8>();
+    }
+    return b;
+}
+
+bool C23pStrEqIgnoreCase(str a, str b) {
+    u32 la = StrLen(a);
+    u32 lb = StrLen(b);
+    if (la != lb) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < la) {
+        if (C23pToLowerAscii(StrByteAt(a, i)) != C23pToLowerAscii(StrByteAt(b, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool C23pStrPrefixIgnoreCase(str prefix, str full) {
+    u32 lp = StrLen(prefix);
+    u32 lf = StrLen(full);
+    if (lp == 0 || lp > lf) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        if (C23pToLowerAscii(StrByteAt(prefix, i)) != C23pToLowerAscii(StrByteAt(full, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool C23pStrContainsTrimmed(str raw, str target) {
+    u32 rLen = StrLen(raw);
+    u32 sIdx = 0;
+    while (sIdx < rLen) {
+        u8 b = StrByteAt(raw, sIdx);
+        if (b == 32 || b == 9 || b == 40) {
+            sIdx = AddU32(sIdx, 1);
+        } else {
+            break;
+        }
+    }
+    u32 eIdx = rLen;
+    while (eIdx > sIdx) {
+        u8 b2 = StrByteAt(raw, SubU32(eIdx, 1));
+        if (b2 == 32 || b2 == 9 || b2 == 41) {
+            eIdx = SubU32(eIdx, 1);
+        } else {
+            break;
+        }
+    }
+    u32 tLen = StrLen(target);
+    if (SubU32(eIdx, sIdx) != tLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < tLen) {
+        if (StrByteAt(raw, AddU32(sIdx, i)) != StrByteAt(target, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+u32 C23pFindDeclByTagAndName(in Decls decls, in Text text, DeclsTag wantTag, str name) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == wantTag && StrEq(text.Get(d.Name), name)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23pFindRegionDeclBySym(in Decls decls, TextId nameSym) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23pFindRegionDeclByStr(in Decls decls, in Text text, str name) {
+    if (StrLen(name) == 0) {
+        return u32.MaxValue;
+    }
+    u32 exact = C23pFindDeclByTagAndName(decls, text, DeclsTag.RegionDecl, name);
+    if (exact != u32.MaxValue) {
+        return exact;
+    }
+    using var tailBuf = Arena.Scratch(256);
+    C23hStripLastDotSegment(name, tailBuf);
+    return C23pFindDeclByTagAndName(decls, text, DeclsTag.RegionDecl, tailBuf.AsStr());
+}
+
+u32 C23pFindFnDeclBySym(in Decls decls, TextId nameSym) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == 0 && d.Name == nameSym) {
+                return i;
+            }
+            if (d.Tag == DeclsTag.PipelineDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23pIsDeclaredEnumOrTagSym(in Decls decls, in Text text, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    str s = text.Get(sym);
+    u32 sLen = StrLen(s);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl && d.Name == sym) {
+                return true;
+            }
+            if (d.Tag == DeclsTag.RegionDecl && d.IsVariant == 1) {
+                str rn = text.Get(d.Name);
+                u32 rnLen = StrLen(rn);
+                if (sLen == AddU32(rnLen, 3)) {
+                    if (
+                        StrByteAt(s, rnLen) == 84
+                        && StrByteAt(s, AddU32(rnLen, 1)) == 97
+                        && StrByteAt(s, AddU32(rnLen, 2)) == 103
+                    ) {
+                        bool eq = true;
+                        u32 k = 0;
+                        while (k < rnLen) {
+                            if (StrByteAt(s, k) != StrByteAt(rn, k)) {
+                                eq = false;
+                                break;
+                            }
+                            k = AddU32(k, 1);
+                        }
+                        if (eq) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool C23pIsDeclaredTypeSym(in Decls decls, in Text text, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Name == sym) {
+                if (
+                    d.Tag == DeclsTag.RegionDecl
+                    || d.Tag == DeclsTag.StructDecl
+                    || d.Tag == DeclsTag.EnumDecl
+                    || d.Tag == DeclsTag.ColumnsDecl
+                    || d.Tag == DeclsTag.VariantDecl
+                    || d.Tag == DeclsTag.SchemaDecl
+                    || d.Tag == DeclsTag.TypeAliasDecl
+                ) {
+                    return true;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return C23pIsDeclaredEnumOrTagSym(decls, text, sym);
+}
+
+bool C23pHasAnyImplMethod(in Decls decls, TextId methodSym) {
+    if (methodSym == 0) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0 && d.Name == methodSym) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+u32 C23pFindColumnsDeclBySym(in Decls decls, TextId sym) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ColumnsDecl && d.Name == sym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+C23pColInfo C23pFindRegionColumn(
+    in Decls decls,
+    in Members members,
+    in Text text,
+    u32 regDeclSlot,
+    str colName,
+) {
+    if (regDeclSlot == u32.MaxValue || StrLen(colName) == 0) {
+        return C23pColInfo {
+            Found = 0,
+            TypeName = 0,
+            TypeSlot = u32.MaxValue,
+            MemberSlot = u32.MaxValue,
+            PhysIdx = 0,
+        };
+    }
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return C23pColInfo {
+            Found = 0,
+            TypeName = 0,
+            TypeSlot = u32.MaxValue,
+            MemberSlot = u32.MaxValue,
+            PhysIdx = 0,
+        };
+    }
+    if (rd.Tag != DeclsTag.RegionDecl) {
+        return C23pColInfo {
+            Found = 0,
+            TypeName = 0,
+            TypeSlot = u32.MaxValue,
+            MemberSlot = u32.MaxValue,
+            PhysIdx = 0,
+        };
 pub void C23pEmitParRuntimeHelpers(
     in Decls decls,
     in Stmts stmts,
