@@ -1902,6 +1902,375 @@ fn verify_function_with_call_graph(
             }
         }
     }
+
+    max_ulp::verify_fn_max_ulp(func, subject, module, dir, solver, mode, obligations);
+    let p31_loop_inv = walk.p31_loop_invariant_spans.into_inner();
+    let p31_arith = walk.p31_arith_guard_spans.into_inner();
+    emit_ssa_wp_obligations(
+        func,
+        subject,
+        implement_self_region,
+        module,
+        dir,
+        solver,
+        mode,
+        fn_ob_start,
+        &p31_loop_inv,
+        &p31_arith,
+        obligations,
+    );
+}
+
+type LimitedSmtAnswer = (SmtAnswer, Option<BTreeMap<String, String>>, bool);
+
+fn solve_ssa_scripts(
+    scripts: &[Option<String>],
+    max_solver_ms: Option<u32>,
+) -> Vec<LimitedSmtAnswer> {
+    let solve_one = |script: &Option<String>| match script {
+        Some(text) => interpret_smt2_limited(text, max_solver_ms),
+        None => (SmtAnswer::Unsat, None, false),
+    };
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(scripts.len().max(1));
+    if workers <= 1 || scripts.len() < 4 {
+        return scripts.iter().map(solve_one).collect();
+    }
+    let mut solved = vec![(SmtAnswer::Unknown, None, false); scripts.len()];
+    std::thread::scope(|scope| {
+        let chunk = scripts.len().div_ceil(workers);
+        let mut rest = solved.as_mut_slice();
+        let mut start = 0usize;
+        while start < scripts.len() {
+            let end = (start + chunk).min(scripts.len());
+            let (head, tail) = rest.split_at_mut(end - start);
+            rest = tail;
+            let slice = &scripts[start..end];
+            scope.spawn(move || {
+                for (idx, script) in slice.iter().enumerate() {
+                    head[idx] = solve_one(script);
+                }
+            });
+            start = end;
+        }
+    });
+    solved
+}
+
+fn ssa_wp_builtin_result(
+    solved_answer: LimitedSmtAnswer,
+    vc: &vc_kinds::GeneratedVc,
+    max_solver_ms: Option<u32>,
+) -> (ProofStatus, String, Option<String>) {
+    match solved_answer {
+        (_, _, true) => (
+            ProofStatus::Failed,
+            "dekker_smt_builtin".to_string(),
+            Some(fuel_exhausted_message(max_solver_ms.unwrap_or(0))),
+        ),
+        (SmtAnswer::Unsat, _, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
+        (SmtAnswer::Sat, model, _) => (
+            ProofStatus::Failed,
+            "dekker_smt_builtin".to_string(),
+            Some(match model {
+                Some(values) if !values.is_empty() => format_counterexample_with_smt2(
+                    format!("SSA WP counterexample for `{}`", vc.expr),
+                    &values,
+                    &vc.smt2,
+                ),
+                _ => format!("SSA WP counterexample for `{}`", vc.expr),
+            }),
+        ),
+        (SmtAnswer::Unknown, _, _) => (
+            ProofStatus::Unimplemented,
+            "dekker_smt_builtin".to_string(),
+            Some(format!(
+                "SSA WP encoding for `{}` returned unknown",
+                vc.expr
+            )),
+        ),
+    }
+}
+
+type P31ArithGuardSpanMap = BTreeMap<usize, (Vec<(u32, u32)>, String, bool)>;
+
+#[allow(clippy::too_many_arguments)]
+fn emit_ssa_wp_obligations(
+    func: &FnDecl,
+    subject: &str,
+    implement_self_region: Option<&str>,
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    fn_ob_start: usize,
+    p31_loop_invariant_spans: &BTreeSet<((u32, u32), String)>,
+    p31_arith_guard_spans: &P31ArithGuardSpanMap,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let Some(cfg) = ssa_cfg::lower_fn_to_ssa_cfg(func, subject, implement_self_region, module, dir)
+    else {
+        return;
+    };
+    let arena = &module.arena;
+    let has_snapshot = fn_body_has_snapshot(func, arena);
+    let tier0 = tier0_bounds::analyze_tier0_bounds(&cfg);
+    let vcs = wp_vcgen::generate_ssa_wp_vcs(&cfg, &tier0);
+
+    let is_emitted_kind = |kind: &str| {
+        matches!(
+            kind,
+            "div_by_zero"
+                | "shift_bounds"
+                | "slice_bounds"
+                | "bit_bounds"
+                | "wire_bounds"
+                | "overflow_guard"
+                | "underflow_guard"
+                | "call_requires"
+                | "loop_invariant_entry"
+                | "loop_invariant_step"
+        )
+    };
+    let is_dup_p31_loop_inv = |vc: &vc_kinds::GeneratedVc| {
+        if !matches!(
+            vc.kind.as_str(),
+            "loop_invariant_entry" | "loop_invariant_step"
+        ) {
+            return false;
+        }
+        let Some(sp) = vc
+            .expr_id
+            .map(|e| arena.expr_span(e))
+            .or_else(|| vc.stmt_id.map(|s| arena.stmt_span(s)))
+        else {
+            return false;
+        };
+        p31_loop_invariant_spans.contains(&((sp.start, sp.end), vc.kind.clone()))
+    };
+
+    let pre_solved = if solver.mode == SolverMode::Builtin {
+        let scripts: Vec<Option<String>> = vcs
+            .iter()
+            .map(|vc| {
+                if !is_emitted_kind(&vc.kind) || is_dup_p31_loop_inv(vc) {
+                    return None;
+                }
+                if mode == VerifyMode::Dev && vc.tier0_discharged && solver.max_solver_ms != Some(0)
+                {
+                    None
+                } else {
+                    Some(vc.smt2.clone())
+                }
+            })
+            .collect();
+        Some(solve_ssa_scripts(&scripts, solver.max_solver_ms))
+    } else {
+        None
+    };
+
+    let ssa_start = obligations.len();
+    let mut covered_p31_arith_spans: BTreeSet<((u32, u32), String)> = BTreeSet::new();
+
+    for (idx, vc) in vcs.into_iter().enumerate() {
+        if !is_emitted_kind(&vc.kind) || is_dup_p31_loop_inv(&vc) {
+            continue;
+        }
+        let already = obligations.iter().any(|o| {
+            o.subject == vc.subject
+                && o.kind == vc.kind
+                && o.description == format!("SSA WP check `{}`", vc.expr)
+                && o.smt2_script == vc.smt2
+        });
+        if already {
+            continue;
+        }
+        let (mut status, solver_name, mut cex) = match solver.mode {
+            SolverMode::Builtin => {
+                let ans = pre_solved
+                    .as_ref()
+                    .and_then(|v| v.get(idx).cloned())
+                    .unwrap_or_else(|| interpret_smt2_limited(&vc.smt2, solver.max_solver_ms));
+                ssa_wp_builtin_result(ans, &vc, solver.max_solver_ms)
+            }
+            SolverMode::Z3Missing => (
+                ProofStatus::Unimplemented,
+                "z3_missing".to_string(),
+                Some("`--solver=z3` was requested but z3 is not available".to_string()),
+            ),
+            SolverMode::Z3 => {
+                if solver.max_solver_ms == Some(0) {
+                    (
+                        ProofStatus::Failed,
+                        "z3_smtlib2".to_string(),
+                        Some(fuel_exhausted_message(0)),
+                    )
+                } else if let Some((is_unsat, model)) = call_z3_limited(solver, &vc.smt2) {
+                    if is_unsat {
+                        (ProofStatus::Proven, "z3_smtlib2".to_string(), None)
+                    } else {
+                        (
+                            ProofStatus::Failed,
+                            "z3_smtlib2".to_string(),
+                            Some(model.unwrap_or_else(|| {
+                                format!("SSA WP counterexample for `{}`", vc.expr)
+                            })),
+                        )
+                    }
+                } else if let Some(limit) = solver.max_solver_ms {
+                    (
+                        ProofStatus::Failed,
+                        "z3_smtlib2".to_string(),
+                        Some(fuel_exhausted_message(limit)),
+                    )
+                } else {
+                    (
+                        ProofStatus::Failed,
+                        "z3_smtlib2".to_string(),
+                        Some("z3 invocation failed".to_string()),
+                    )
+                }
+            }
+            SolverMode::AutoZ3 => {
+                if solver.max_solver_ms == Some(0) {
+                    (
+                        ProofStatus::Failed,
+                        "dekker_smt_builtin".to_string(),
+                        Some(fuel_exhausted_message(0)),
+                    )
+                } else if let Some((is_unsat, model)) = call_z3_limited(solver, &vc.smt2) {
+                    if is_unsat {
+                        (ProofStatus::Proven, "z3_smtlib2".to_string(), None)
+                    } else {
+                        (
+                            ProofStatus::Failed,
+                            "z3_smtlib2".to_string(),
+                            Some(model.unwrap_or_else(|| {
+                                format!("SSA WP counterexample for `{}`", vc.expr)
+                            })),
+                        )
+                    }
+                } else {
+                    let ans = interpret_smt2_limited(&vc.smt2, solver.max_solver_ms);
+                    ssa_wp_builtin_result(ans, &vc, solver.max_solver_ms)
+                }
+            }
+        };
+        if mode == VerifyMode::Dev
+            && vc.dev_trappable
+            && solver.mode != SolverMode::Z3Missing
+            && matches!(status, ProofStatus::Failed | ProofStatus::Unimplemented)
+        {
+            status = ProofStatus::CheckedTrap;
+            cex = Some(format!(
+                "dev-mode runtime trap enabled ({}); add guard for --release proof",
+                cex.unwrap_or_default()
+            ));
+        }
+        if matches!(vc.kind.as_str(), "overflow_guard" | "underflow_guard")
+            && matches!(
+                status,
+                ProofStatus::Proven | ProofStatus::Failed | ProofStatus::CheckedTrap
+            )
+        {
+            if let Some(eid) = vc.expr_id {
+                let sp = arena.expr_span(eid);
+                let sp_pair = (sp.start, sp.end);
+                if has_snapshot
+                    && status == ProofStatus::Proven
+                    && p31_arith_guard_spans
+                        .iter()
+                        .any(|(&ob_idx, (spans, k, is_region_place))| {
+                            *is_region_place
+                                && k == &vc.kind
+                                && spans.contains(&sp_pair)
+                                && obligations
+                                    .get(ob_idx)
+                                    .is_some_and(|o| o.status == ProofStatus::Failed)
+                        })
+                {
+                    // Never allow SSA WP to erase a P3.1 region-invalidation failure across `snapshot`/`Rollback`.
+                    continue;
+                }
+                covered_p31_arith_spans.insert((sp_pair, vc.kind.clone()));
+            }
+        }
+        push_obligation(
+            obligations,
+            vc.subject,
+            vc.kind,
+            format!("SSA WP check `{}`", vc.expr),
+            vc.smt2,
+            status,
+            solver_name,
+            cex,
+        );
+    }
+
+    if !covered_p31_arith_spans.is_empty() && !p31_arith_guard_spans.is_empty() {
+        let mut removed_any = false;
+        let mut new_obs = Vec::with_capacity(obligations.len());
+        for (idx, ob) in obligations.drain(..).enumerate() {
+            if idx >= fn_ob_start && idx < ssa_start && ob.subject == subject {
+                if let Some((spans, kind, _)) = p31_arith_guard_spans.get(&idx) {
+                    if spans
+                        .iter()
+                        .any(|&sp| covered_p31_arith_spans.contains(&(sp, kind.clone())))
+                    {
+                        removed_any = true;
+                        continue;
+                    }
+                }
+            }
+            new_obs.push(ob);
+        }
+        if removed_any {
+            for (idx, ob) in new_obs.iter_mut().enumerate().skip(fn_ob_start) {
+                ob.id = format!("SMT-{:02}", idx + 1);
+            }
+        }
+        *obligations = new_obs;
+    }
+}
+
+fn fn_body_has_snapshot(func: &FnDecl, arena: &AstArena) -> bool {
+    let FnBody::Block(stmts) = &func.body else {
+        return false;
+    };
+    fn stmts_have_snapshot(stmts: &[StmtId], arena: &AstArena) -> bool {
+        stmts.iter().any(|&sid| match arena.stmt(sid) {
+            Stmt::Snapshot { .. } => true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => stmts_have_snapshot(then_body, arena) || stmts_have_snapshot(else_body, arena),
+            Stmt::With { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Foreach { body, .. }
+            | Stmt::GhostBlock(body) => stmts_have_snapshot(body, arena),
+            Stmt::For {
+                init, step, body, ..
+            } => {
+                init.is_some_and(|s| stmts_have_snapshot(&[s], arena))
+                    || step.is_some_and(|s| stmts_have_snapshot(&[s], arena))
+                    || stmts_have_snapshot(body, arena)
+            }
+            Stmt::Switch { arms, .. } => arms.iter().any(|a| stmts_have_snapshot(&a.body, arena)),
+            Stmt::Parallel(branches) => stmts_have_snapshot(branches, arena),
+            Stmt::VarDecl { .. }
+            | Stmt::Assign { .. }
+            | Stmt::ExprStmt(_)
+            | Stmt::Return(_)
+            | Stmt::Break
+            | Stmt::Continue => false,
+        })
+    }
+    stmts_have_snapshot(stmts, arena)
 }
 
 #[derive(Clone)]
@@ -1949,6 +2318,8 @@ struct FnWalk<'a> {
     parallel_depth: u32,
     solver: SolverCtx<'a>,
     mode: VerifyMode,
+    p31_loop_invariant_spans: RefCell<BTreeSet<((u32, u32), String)>>,
+    p31_arith_guard_spans: RefCell<P31ArithGuardSpanMap>,
 }
 
 impl FnWalk<'_> {
@@ -2092,6 +2463,7 @@ fn walk_expr(
                                 callee_fn,
                                 args,
                                 arena,
+                                walk.module,
                                 &walk.ref_env,
                                 dir,
                                 walk.solver,
@@ -2131,6 +2503,7 @@ fn walk_expr(
                             &fn_ty,
                             args,
                             arena,
+                            walk.module,
                             &walk.ref_env,
                             dir,
                             walk.solver,
@@ -2324,6 +2697,7 @@ fn walk_expr(
                                 method,
                                 args,
                                 arena,
+                                walk.module,
                                 &walk.ref_env,
                                 dir,
                                 walk.solver,
@@ -3305,6 +3679,7 @@ fn walk_stmt_inner(
                         ty,
                         *init,
                         arena,
+                        walk.module,
                         &walk.ref_env,
                         dir,
                         walk.solver,
