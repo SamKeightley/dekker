@@ -6485,6 +6485,85 @@ void LirlFlattenEmitAndFinishFn(
                     if (okind == 0) {
                         vOrVal = LirlRemapVRegAndCountUse(stInsts, lVRegs, vOrVal);
                     } else if (okind == 1) {
+                        if (stBlks.TryGetAt(vOrVal, out var bo1)) {
+                            vOrVal = bo1.FinalGlobalBlk;
+                        }
+                    } else if (stBlks.TryGetAt(auxV, out var bo2)) {
+                        auxV = bo2.FinalGlobalBlk;
+                    }
+                    var loid = lOps.Spawn();
+                    if (lOps.TryGet(loid, out var lop)) {
+                        lop.VRegOrVal = vOrVal;
+                        lop.AuxBlockOrTag = auxV;
+                        lop.Kind = okind;
+                    }
+                    oi = AddU32(oi, 1);
+                }
+            }
+            var liid = lInsts.Spawn();
+            u32 instGlobalId = liid.Slot;
+            if (lInsts.TryGet(liid, out var lins)) {
+                lins.BlockId = gb;
+                lins.Op = op;
+                lins.Ty = ty;
+                lins.DstVReg = dstGv;
+                lins.SrcA = outA;
+                lins.SrcB = outB;
+                lins.Extra = outExtra;
+                lins.OpFirst = outOpFirst;
+                lins.OpCount = stOpCount;
+                lins.Stratum = iStrat;
+                lins.Flags = iFlags;
+                lins.Line = iLine;
+                lins.PhysReg = 255;
+                lins.SpillOff = 0;
+            }
+            if (dstGv != u32.MaxValue) {
+                if (lVRegs.TryGetAt(dstGv, out var gvrI)) {
+                    gvrI.DefBlock = gb;
+                    gvrI.DefIdx = instGlobalId;
+                }
+            }
+            instCount = AddU32(instCount, 1);
+            instCur = nxtI;
+            iGuard = AddU32(iGuard, 1);
+        }
+
+        var lbid = lBlocks.Spawn();
+        if (lBlocks.TryGet(lbid, out var lBlk)) {
+            lBlk.FnId = curLirFn;
+            lBlk.LocalIdx = ri;
+            lBlk.InstFirst = instFirst;
+            lBlk.InstCount = instCount;
+            lBlk.PhiFirst = phiFirst;
+            lBlk.PhiCount = phiCount;
+            lBlk.PredFirst = predFirst;
+            lBlk.PredCount = predCount;
+            lBlk.SuccFirst = succFirst;
+            lBlk.SuccCount = succCount.ProvenTo<u32>();
+            lBlk.LoopDepth = loopDepth;
+            lBlk.Stratum = bStrat;
+            lBlk.IdomBlock = u32.MaxValue;
+            lBlk.Sealed = 1;
+        }
+        ri = AddU32(ri, 1);
+    }
+
+    LirlComputeChkIdoms(st, stBlks, lPreds, lBlocks, fnBlockFirst);
+
+    u32 fnVRegCount = SubU32(lVRegs.LiveCount, fnVRegFirst);
+    if (lFns.TryGetAt(curLirFn, out var lfOut)) {
+        lfOut.BlockFirst = fnBlockFirst;
+        lfOut.BlockCount = reachCnt;
+        lfOut.VRegFirst = fnVRegFirst;
+        lfOut.VRegCount = fnVRegCount;
+        lfOut.FrameBytes = frameBytes;
+    }
+}
+
+// ============================================================================
+// Section 6: Locked Public Entry Point `LirLowerFromBcast`
+// ============================================================================
 pub LirSummary LirLowerFromBcast(
     in Decls decls,
     in Params params,
@@ -6515,51 +6594,236 @@ pub LirSummary LirLowerFromBcast(
     LirSuccs lSuccs,
     LirConsts lConsts,
 ) {
-    u32 t1 = AddU32(
-        AddU32(decls.LiveCount, params.LiveCount),
-        AddU32(members.LiveCount, nodes.LiveCount),
-    );
+    using var st = LirlState.Init();
+    using var maps = LirlMaps.Init();
+    using var nodeMap = LirlNodeMap.Init();
+    using var stBlks = LirlStBlks.Init();
+    using var stInsts = LirlStInsts.Init();
+    using var stPhis = LirlStPhis.Init();
+    using var aux = LirlAux.Init();
+    using var frames = LirlFrames.Init();
 
-    u32 t2 = AddU32(
-        AddU32(bFns.LiveCount, bRegions.LiveCount),
-        AddU32(bTypes.LiveCount, bConsts.LiveCount),
-    );
+    var stId = st.Spawn();
+    if (st.TryGet(stId, out var initS)) {
+        initS.CurFnGen = 0;
+        initS.CurBFn = u32.MaxValue;
+        initS.CurLirFn = u32.MaxValue;
+        initS.CurRetTy = LirTyVoid;
+        initS.CurBlk = 0;
+        initS.CurStratum = 0;
+        initS.LoopDepth = 0;
+        initS.SimdDepth = 0;
+        initS.EntryParamTail = u32.MaxValue;
+        initS.FrameBytes = 0;
+        initS.ErrCount = 0;
+        initS.FailCode = 0;
+        initS.FailLine = 0;
+        initS.Failed = 0;
+        initS.StrippedFnCount = 0;
+        initS.StrippedColCount = 0;
+        initS.ElidedTrapCount = 0;
+        initS.StreamStoreCount = 0;
+        initS.StBlkCount = 0;
+        initS.StInstCount = 0;
+        initS.StOpCount = 0;
+        initS.StPhiCount = 0;
+        initS.StPhiArgCount = 0;
+        initS.StVRegCount = 0;
+        initS.VarCount = 0;
+        initS.SnapCount = 0;
+        initS.FrameTop = 0;
+        initS.LoopTop = 0;
+        initS.LoopPhiCount = 0;
+        initS.ReachCount = 0;
+    }
 
-    u32 t3 = AddU32(
-        AddU32(bArgs.LiveCount, bCols.LiveCount),
-        AddU32(bDynTables.LiveCount, bDynImpls.LiveCount),
-    );
+    // Pass 1: B3/C7 live non-ghost column stripping & bCol -> lCol map
+    LirlPassCols(bCols, bTypes, members, st, maps, lCols);
 
-    u32 t4 = AddU32(
-        AddU32(bDynCalls.LiveCount, diags.LiveCount),
-        AddU32(lFns.LiveCount, lBlocks.LiveCount),
-    );
+    // Pass 2: C7 reachable function stripping & bFn -> lFn pre-allocation
+    if (!LirlIsFailed(st)) {
+        LirlPassFns(decls, bFns, bTypes, st, maps, lFns);
+    }
 
-    u32 t5 = AddU32(
-        AddU32(lInsts.LiveCount, lOps.LiveCount),
-        AddU32(lPhis.LiveCount, lPhiArgs.LiveCount),
-    );
+    // Pass 3: Closed bounded Dyn<Proto, @G> tables & TargetLirFn remapping
+    if (!LirlIsFailed(st)) {
+        LirlPassDynTables(bDynTables, bDynImpls, st, maps, lDynTables, lDynImpls);
+    }
 
-    u32 t6 = AddU32(
-        AddU32(lVRegs.LiveCount, lCols.LiveCount),
-        AddU32(lDynTables.LiveCount, lDynImpls.LiveCount),
-    );
+    // Ensure generation-stamped node/region map covers input BCAST nodes & regions
+    if (!LirlIsFailed(st)) {
+        u32 needNm = nodes.LiveCount;
+        if (bRegions.LiveCount > needNm) {
+            needNm = bRegions.LiveCount;
+        }
+        if (!LirlEnsureNodeMapCap(nodeMap, needNm)) {
+            LirlMarkFail(st, 4, 0);
+        }
+    }
 
-    u32 t7 = AddU32(AddU32(lPreds.LiveCount, lSuccs.LiveCount), lConsts.LiveCount);
-    bool isOk = AddU32(AddU32(t1, t2), AddU32(t3, t4)) >= 0 && AddU32(AddU32(t5, t6), t7) >= 0 && StrLen(text.Get(0)) == 0;
+    // Pass 4: Lower each reachable function into staged CFG/SSA, finalize & flatten contiguously
+    u32 fnCnt = bFns.LiveCount;
+    u32 fi = 0;
+    while (fi < fnCnt && !LirlIsFailed(st)) {
+        u32 lirFnIdx = LirlLookupMappedFn(maps, fi);
+        if (lirFnIdx != u32.MaxValue) {
+            u8 retTy = LirTyVoid;
+            u8 fnStrat = 0;
+            if (lFns.TryGetAt(lirFnIdx, out var lf0)) {
+                retTy = lf0.RetTy;
+                fnStrat = lf0.Stratum;
+            }
+            if (st.TryGetAt(0, out var sFn)) {
+                sFn.CurFnGen = AddU32(sFn.CurFnGen, 1);
+                sFn.CurBFn = fi;
+                sFn.CurLirFn = lirFnIdx;
+                sFn.CurRetTy = retTy;
+                sFn.CurBlk = 0;
+                sFn.CurStratum = fnStrat;
+                sFn.LoopDepth = 0;
+                sFn.SimdDepth = 0;
+                sFn.EntryParamTail = u32.MaxValue;
+                sFn.FrameBytes = 0;
+                sFn.StBlkCount = 0;
+                sFn.StInstCount = 0;
+                sFn.StOpCount = 0;
+                sFn.StPhiCount = 0;
+                sFn.StPhiArgCount = 0;
+                sFn.StVRegCount = 0;
+                sFn.VarCount = 0;
+                sFn.SnapCount = 0;
+                sFn.FrameTop = 0;
+                sFn.LoopTop = 0;
+                sFn.LoopPhiCount = 0;
+                sFn.ReachCount = 0;
+            }
+
+            LirlStampFnRegionOwners(bRegions, nodes, st, nodeMap, fi);
+            u32 entryBlk = LirlAllocStBlk(st, stBlks, u32.MaxValue, 0, fnStrat);
+            if (entryBlk == 0 && !LirlIsFailed(st)) {
+                LirlLowerFnBodyIterative(
+                    params,
+                    nodes,
+                    bFns,
+                    bRegions,
+                    bTypes,
+                    bConsts,
+                    bArgs,
+                    bDynCalls,
+                    maps,
+                    lCols,
+                    lDynTables,
+                    st,
+                    nodeMap,
+                    stBlks,
+                    stInsts,
+                    stPhis,
+                    aux,
+                    frames,
+                    lConsts,
+                    fi,
+                );
+            }
+
+            if (!LirlIsFailed(st)) {
+                LirlFlattenCleanTerms(st, stBlks, stInsts, lConsts);
+            }
+            u32 fnBlockFirst = u32.MaxValue;
+            if (!LirlIsFailed(st)) {
+                fnBlockFirst = LirlFlattenReachAndCfg(st, stBlks, lBlocks, lPreds, lSuccs);
+            }
+            u32 fnVRegFirst = u32.MaxValue;
+            if (!LirlIsFailed(st) && fnBlockFirst != u32.MaxValue) {
+                fnVRegFirst = LirlFlattenDemotePhisAndAllocVRegs(
+                    st,
+                    stBlks,
+                    stInsts,
+                    stPhis,
+                    aux,
+                    lPreds,
+                    lVRegs,
+                    lConsts,
+                );
+            }
+
+            if (!LirlIsFailed(st) && fnBlockFirst != u32.MaxValue && fnVRegFirst != u32.MaxValue) {
+                LirlFlattenEmitAndFinishFn(
+                    st,
+                    stBlks,
+                    stInsts,
+                    stPhis,
+                    aux,
+                    lFns,
+                    lBlocks,
+                    lInsts,
+                    lOps,
+                    lPhis,
+                    lPhiArgs,
+                    lVRegs,
+                    lPreds,
+                    fnBlockFirst,
+                    fnVRegFirst,
+                );
+            }
+        }
+
+        fi = AddU32(fi, 1);
+    }
+
+    bool okOut = true;
+    u32 errCntOut = 0;
+    u32 failCodeOut = 0;
+    u32 failLineOut = 0;
+    u32 stripFnOut = 0;
+    u32 stripColOut = 0;
+    u32 elideOut = 0;
+    u32 streamOut = 0;
+    if (st.TryGetAt(0, out var sFin)) {
+        if (sFin.Failed != 0 || sFin.ErrCount > 0) {
+            okOut = false;
+        }
+        errCntOut = sFin.ErrCount;
+        failCodeOut = sFin.FailCode;
+        failLineOut = sFin.FailLine;
+        stripFnOut = sFin.StrippedFnCount;
+        stripColOut = sFin.StrippedColCount;
+        elideOut = sFin.ElidedTrapCount;
+        streamOut = sFin.StreamStoreCount;
+    }
+
+    if (!okOut) {
+        EmitDiag(
+            diags,
+            text,
+            "DK-E504",
+            "lir",
+            failLineOut,
+            1,
+            0,
+            0,
+            LirlFailMessage(failCodeOut),
+            "keep module IR within static SoA LIR slab capacities",
+            "split large functions or reduce live IR footprint",
+        );
+    }
+
     return LirSummary {
-        Ok = isOk,
+        Ok = okOut,
         FnCount = lFns.LiveCount,
         BlockCount = lBlocks.LiveCount,
         InstCount = lInsts.LiveCount,
         PhiCount = lPhis.LiveCount,
         VRegCount = lVRegs.LiveCount,
         LiveColCount = lCols.LiveCount,
-        StrippedFnCount = 0,
-        StrippedColCount = 0,
+        StrippedFnCount = stripFnOut,
+        StrippedColCount = stripColOut,
         DynTableCount = lDynTables.LiveCount,
-        ElidedTrapCount = 0,
-        StreamStoreCount = 0,
-        ErrorCount = 0,
+        ElidedTrapCount = elideOut,
+        StreamStoreCount = streamOut,
+        ErrorCount = errCntOut,
     };
+}
+
+claim "DEKKER1-LIR-02: Stage 1 BCAST->LIR lowerer is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.Lir, Deterministic && NoDynamicGrowth);
 }
