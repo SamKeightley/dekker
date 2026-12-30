@@ -3693,25 +3693,6 @@ void LirlLowerLeafMemCall(
             LirlBindNodeVReg(st, nodeMap, nid, dstDyn, curBlk);
         }
     }
-        return u32.MaxValue;
-    }
-    if (sp > 0) {
-        LirlMarkFail(st, 5, 0);
-        return u32.MaxValue;
-    }
-    return LirlGetNodeVReg(
-        nodes,
-        bTypes,
-        bConsts,
-        st,
-        nodeMap,
-        stBlks,
-        stInsts,
-        aux,
-        lConsts,
-        rootCondNode,
-        LirTyI8,
-    );
 }
 
 bool LirlPushRegionFrame(in BcastRegions bRegions, LirlState st, LirlFrames frames, u32 regId) {
@@ -4018,25 +3999,58 @@ void LirlEnterGamma(
 void LirlEnterTheta(
     in BcastNodes nodes,
     in BcastRegions bRegions,
-    in BcastTypes bTypes,
-    in BcastConsts bConsts,
-    in BcastArgs bArgs,
-    in BcastDynCalls bDynCalls,
-    in LirlMaps maps,
-    in LirCols lCols,
-    in LirDynTables lDynTables,
     LirlState st,
-    LirlNodeMap nodeMap,
     LirlStBlks stBlks,
     LirlStInsts stInsts,
     LirlStPhis stPhis,
     LirlAux aux,
     LirlFrames frames,
-    LirConsts lConsts,
     u32 bFnIdx,
     u32 nid,
     BcastNode16 n16,
 ) {
+    u32 condRegId = n16.InA;
+    u32 bodyRegId = n16.InB;
+    u32 stepRegId = n16.InC;
+    if (condRegId >= bRegions.LiveCount || bodyRegId >= bRegions.LiveCount) {
+        LirlMarkFail(st, 11, 0);
+        return;
+    }
+    if (stepRegId != u32.MaxValue && stepRegId >= bRegions.LiveCount) {
+        LirlMarkFail(st, 11, 0);
+        return;
+    }
+    u32 condResNode = u32.MaxValue;
+    u8 condKind = 255;
+    u32 condOwner = u32.MaxValue;
+    if (bRegions.TryGetAt(condRegId, out var cReg)) {
+        condResNode = cReg.ResultNode;
+        condKind = cReg.Kind;
+        condOwner = cReg.OwnerFn;
+    }
+    u32 bodyOwner = u32.MaxValue;
+    if (bRegions.TryGetAt(bodyRegId, out var bReg)) {
+        bodyOwner = bReg.OwnerFn;
+    }
+    if (condKind != BcastRegThetaCond || condOwner != bFnIdx || bodyOwner != bFnIdx) {
+        LirlMarkFail(st, 11, 0);
+        return;
+    }
+    if (condResNode != u32.MaxValue && condResNode >= nodes.LiveCount) {
+        LirlMarkFail(st, 11, 0);
+        return;
+    }
+    if (stepRegId != u32.MaxValue) {
+        u32 stepOwner = u32.MaxValue;
+        if (bRegions.TryGetAt(stepRegId, out var sReg)) {
+            stepOwner = sReg.OwnerFn;
+        }
+        if (stepOwner != bFnIdx) {
+            LirlMarkFail(st, 11, 0);
+            return;
+        }
+    }
+
     u32 curBlk = 0;
     u32 loopDepth = 0;
     u8 curStrat = 0;
@@ -4055,7 +4069,7 @@ void LirlEnterTheta(
     u32 exBlk = LirlAllocStBlk(st, stBlks, hdrBlk, loopDepth, curStrat);
     u32 stpBlk = u32.MaxValue;
     u8 hasStep = 0;
-    if (n16.InC != u32.MaxValue && n16.InC < bRegions.LiveCount) {
+    if (stepRegId != u32.MaxValue) {
         stpBlk = LirlAllocStBlk(st, stBlks, hdrBlk, innerDepth, curStrat);
         hasStep = 1;
     }
@@ -4097,8 +4111,9 @@ void LirlEnterTheta(
         stPhis,
         aux,
         bFnIdx,
-        n16.InB,
-        n16.InC,
+        condRegId,
+        bodyRegId,
+        stepRegId,
         curBlk,
         hdrBlk,
         stpBlk,
@@ -4106,12 +4121,15 @@ void LirlEnterTheta(
         curStrat,
     );
 
+    if (LirlIsFailed(st)) {
+        return;
+    }
     u32 lpEnd = lpStart;
     if (st.TryGetAt(0, out var sLp1)) {
         lpEnd = sLp1.LoopPhiCount;
     }
     u32 markV = u32.MaxValue;
-    if (LirlLoopHasS0Scratch(bRegions, nodes, bFnIdx, n16.InB, n16.InC)) {
+    if (LirlLoopHasS0Scratch(bRegions, nodes, bFnIdx, condRegId, bodyRegId, stepRegId)) {
         markV = LirlEmitValInst(
             st,
             stBlks,
@@ -4130,46 +4148,9 @@ void LirlEnterTheta(
         );
     }
 
-    u32 vCondT = LirlEvalCondInHeader(
-        nodes,
-        bTypes,
-        bConsts,
-        bArgs,
-        bDynCalls,
-        maps,
-        lCols,
-        lDynTables,
-        st,
-        nodeMap,
-        stBlks,
-        stInsts,
-        stPhis,
-        aux,
-        frames,
-        lConsts,
-        n16.InA,
-    );
-
-    if (LirlIsFailed(st) || vCondT == u32.MaxValue) {
+    if (LirlIsFailed(st)) {
         return;
     }
-
-    LirlEmitVoidInst(
-        st,
-        stBlks,
-        stInsts,
-        hdrBlk,
-        LirOpCondBr,
-        LirTyVoid,
-        vCondT,
-        bdyBlk,
-        exBlk,
-        0,
-        0,
-        nStrat,
-        nFl,
-        0,
-    );
 
     u32 lcIdx = 0;
     if (st.TryGetAt(0, out var sLc)) {
@@ -4206,7 +4187,7 @@ void LirlEnterTheta(
     }
     if (frames.TryGetAt(tFi, out var tf)) {
         tf.NodeId = nid;
-        tf.RegId = n16.InC;
+        tf.RegId = stepRegId;
         tf.BlkA = hdrBlk;
         tf.BlkB = stpBlk;
         tf.BlkC = exBlk;
@@ -4216,10 +4197,24 @@ void LirlEnterTheta(
         tf.AuxC = markV;
         tf.AuxD = curVarCnt;
     }
-    if (st.TryGetAt(0, out var sBdy)) {
-        sBdy.CurBlk = bdyBlk;
+    u32 cFi = LirlPushCtrlFrame(st, frames, 9);
+    if (cFi == u32.MaxValue) {
+        return;
     }
-    LirlPushRegionFrame(bRegions, st, frames, n16.InB);
+    if (frames.TryGetAt(cFi, out var cf)) {
+        cf.NodeId = nid;
+        cf.RegId = condRegId;
+        cf.BlkA = hdrBlk;
+        cf.BlkB = bdyBlk;
+        cf.BlkC = exBlk;
+        cf.BlkD = condResNode;
+        cf.AuxA = lpStart;
+        cf.AuxB = lpEnd;
+        cf.AuxC = bodyRegId;
+        cf.AuxD = nStrat.ProvenTo<u32>();
+        cf.ResTy = nFl;
+    }
+    LirlPushRegionFrame(bRegions, st, frames, condRegId);
 }
 
 void LirlEnterOmega(
@@ -4395,6 +4390,7 @@ void LirlEnterOmega(
         stPhis,
         aux,
         bFnIdx,
+        u32.MaxValue,
         n16.InB,
         u32.MaxValue,
         curBlk,
@@ -4417,7 +4413,7 @@ void LirlEnterOmega(
         LirlAddStPhiArg(st, stPhis, aux, ivPhi, curBlk, ivInitV);
     }
     u32 markVO = u32.MaxValue;
-    if (LirlLoopHasS0Scratch(bRegions, nodes, bFnIdx, n16.InB, u32.MaxValue)) {
+    if (LirlLoopHasS0Scratch(bRegions, nodes, bFnIdx, u32.MaxValue, n16.InB, u32.MaxValue)) {
         markVO = LirlEmitValInst(
             st,
             stBlks,
@@ -4460,6 +4456,7 @@ void LirlEnterOmega(
         return;
     }
 
+    LirlAppendLoopEdgePhis(st, stPhis, aux, lpStartO, lpEndO, 2, hdrBlkO);
     LirlEmitVoidInst(
         st,
         stBlks,
@@ -4950,6 +4947,76 @@ void LirlFinishLoopOrScopeFrame(
     u8 curTerm = 0;
     if (stBlks.TryGetAt(curBlk, out var cb0)) {
         curTerm = cb0.Terminated;
+    }
+
+    if (fKind == 9) {
+        u8 condStrat = (fAuxD & 3).ClampTo<u8>();
+        u8 condFl = fResTy;
+        if (curTerm == 0) {
+            u32 vCondT = u32.MaxValue;
+            if (fBlkD != u32.MaxValue) {
+                vCondT = LirlGetNodeVReg(
+                    nodes,
+                    bTypes,
+                    bConsts,
+                    st,
+                    nodeMap,
+                    stBlks,
+                    stInsts,
+                    aux,
+                    lConsts,
+                    fBlkD,
+                    LirTyI8,
+                );
+            } else {
+                vCondT = LirlEmitIntConstInBlk(
+                    st,
+                    stBlks,
+                    stInsts,
+                    lConsts,
+                    curBlk,
+                    LirTyI8,
+                    1,
+                    curStrat,
+                    0,
+                );
+            }
+
+            if (LirlIsFailed(st) || vCondT == u32.MaxValue) {
+                return;
+            }
+            LirlAppendLoopEdgePhis(st, stPhis, aux, fAuxA, fAuxB, 2, curBlk);
+            LirlEmitVoidInst(
+                st,
+                stBlks,
+                stInsts,
+                curBlk,
+                LirOpCondBr,
+                LirTyVoid,
+                vCondT,
+                fBlkB,
+                fBlkC,
+                0,
+                0,
+                condStrat,
+                condFl,
+                0,
+            );
+
+            if (stBlks.TryGetAt(fBlkB, out var bdyDom)) {
+                bdyDom.StructDom = curBlk;
+            }
+        } else if (stBlks.TryGetAt(fBlkB, out var bdyDead)) {
+            bdyDead.Terminated = 1;
+        }
+        if (st.TryGetAt(0, out var sPop9)) {
+            sPop9.CurBlk = fBlkB;
+            sPop9.FrameTop = SubU32(fTop, 1);
+        }
+        if (curTerm == 0) {
+            LirlPushRegionFrame(bRegions, st, frames, fAuxC);
+        }
+        return;
     }
 
     if (fKind == 3 && fBlkB != u32.MaxValue) {
@@ -5447,21 +5514,12 @@ void LirlLowerFnBodyIterative(
                 LirlEnterTheta(
                     nodes,
                     bRegions,
-                    bTypes,
-                    bConsts,
-                    bArgs,
-                    bDynCalls,
-                    maps,
-                    lCols,
-                    lDynTables,
                     st,
-                    nodeMap,
                     stBlks,
                     stInsts,
                     stPhis,
                     aux,
                     frames,
-                    lConsts,
                     bFnIdx,
                     fCurNode,
                     n16,
