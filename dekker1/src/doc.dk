@@ -2914,6 +2914,386 @@ void DocCollectExprIdentsForDerived(
         || e.Kind == 11
         || e.Kind == 14
         || e.Kind == 15
+        || e.Kind == 20
+        || e.Kind == 22
+        || e.Kind == 23
+    ) {
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        return;
+    }
+    if (e.Kind == 24 || e.Kind == 28 || (e.Kind == 27 && (e.Flags & 1) != 0)) {
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        return;
+    }
+    if (e.Kind == 12 || e.Kind == 16) {
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.B, outIds, nd);
+        return;
+    }
+    if (e.Kind == 13) {
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.B, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.C, outIds, nd);
+        return;
+    }
+    if (e.Kind == 17) {
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        u32 curA = e.B;
+        while (curA != u32.MaxValue) {
+            if (eaux.TryGetAt(curA, out var ax)) {
+                DocCollectExprIdentsForDerived(exprs, eaux, ax.Expr1, outIds, nd);
+                curA = ax.NextAux;
+            } else {
+                break;
+            }
+        }
+        return;
+    }
+    if (e.Kind == 18) {
+        u32 curF = e.B;
+        while (curF != u32.MaxValue) {
+            if (eaux.TryGetAt(curF, out var fx)) {
+                DocCollectExprIdentsForDerived(exprs, eaux, fx.Expr1, outIds, nd);
+                curF = fx.NextAux;
+            } else {
+                break;
+            }
+        }
+        return;
+    }
+    if (e.Kind == 19) {
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        u32 curSw = e.B;
+        while (curSw != u32.MaxValue) {
+            if (eaux.TryGetAt(curSw, out var sw)) {
+                if (sw.TyOrPatKind == 0) {
+                    DocCollectExprIdentsForDerived(exprs, eaux, sw.Expr1, outIds, nd);
+                }
+                DocCollectExprIdentsForDerived(exprs, eaux, sw.Expr2, outIds, nd);
+                curSw = sw.NextAux;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+void DocPopulateDerivedDepsForRegion(
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocCols cols,
+    DocColAux colAux,
+    DocColDeps colDeps,
+    u32 colStart,
+    u32 colCount,
+) {
+    u32 ci = 0;
+    while (ci < colCount) {
+        u32 absIdx = AddU32(colStart, ci);
+        u32 dexpr = u32.MaxValue;
+        if (colAux.TryGetAt(absIdx, out var ca)) {
+            dexpr = ca.DerivedExpr;
+        }
+        if (dexpr != u32.MaxValue) {
+            using var work = DocStrTmp.Init();
+            DocCollectExprIdentsForDerived(exprs, eaux, dexpr, work, 0);
+            u32 wi = 0;
+            u32 depHead = u32.MaxValue;
+            while (wi < work.LiveCount && wi < 512) {
+                TextId curSym = 0;
+                if (work.TryGetAt(wi, out var wr)) {
+                    curSym = wr.Val;
+                }
+                u32 cj = 0;
+                while (cj < colCount) {
+                    u32 jIdx = AddU32(colStart, cj);
+                    TextId jName = 0;
+                    u32 jPhys = u32.MaxValue;
+                    if (cols.TryGetAt(jIdx, out var jc)) {
+                        jName = jc.Name;
+                        jPhys = jc.PhysIdx;
+                    }
+                    if (jName == curSym) {
+                        if (jPhys != u32.MaxValue) {
+                            bool exists = false;
+                            u32 dc = depHead;
+                            while (dc != u32.MaxValue) {
+                                if (colDeps.TryGetAt(dc, out var dr)) {
+                                    if (dr.ColName == curSym) {
+                                        exists = true;
+                                        break;
+                                    }
+                                    dc = dr.NextDep;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if (!exists && colDeps.LiveCount < 8_192) {
+                                var did = colDeps.Spawn();
+                                if (colDeps.TryGet(did, out var dnr)) {
+                                    dnr.ColName = curSym;
+                                    dnr.NextDep = depHead;
+                                    depHead = did.Slot;
+                                }
+                            }
+                        } else {
+                            u32 subExpr = u32.MaxValue;
+                            if (colAux.TryGetAt(jIdx, out var jca)) {
+                                subExpr = jca.DerivedExpr;
+                            }
+                            if (subExpr != u32.MaxValue) {
+                                DocCollectExprIdentsForDerived(exprs, eaux, subExpr, work, 0);
+                            }
+                        }
+                        break;
+                    }
+                    cj = AddU32(cj, 1);
+                }
+                wi = AddU32(wi, 1);
+            }
+            if (colAux.TryGetAt(absIdx, out var caSet)) {
+                caSet.DepFirst = depHead;
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+}
+
+bool DocRegionHasColName(in DocCols cols, u32 colStart, u32 colCount, TextId nameSym) {
+    u32 i = 0;
+    while (i < colCount) {
+        if (cols.TryGetAt(AddU32(colStart, i), out var c)) {
+            if (c.Name == nameSym) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void DocAddRegExtra(
+    DocRegExtra extra,
+    u32 kind,
+    u32 regIdx,
+    TextId nameSym,
+    u32 physIdx,
+    u32 totalBits,
+) {
+    u32 i = 0;
+    while (i < extra.LiveCount) {
+        if (extra.TryGetAt(i, out var ex)) {
+            if (ex.Kind == kind && ex.RegIdx == regIdx && ex.Name == nameSym) {
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (extra.LiveCount >= 2_048) {
+        return;
+    }
+    var eid = extra.Spawn();
+    if (extra.TryGet(eid, out var nr)) {
+        nr.Kind = kind;
+        nr.RegIdx = regIdx;
+        nr.Name = nameSym;
+        nr.PhysIdx = physIdx;
+        nr.TotalBits = totalBits;
+    }
+}
+
+u32 DocAppendColDeclToRegion(
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in Text text,
+    DocCols cols,
+    DocColAux colAux,
+    u32 regIdx,
+    u32 colStart,
+    u32 curCount,
+    u32 nextPhys,
+    bool regIsTmr,
+    u32 memSlot,
+    TextId fromSchemaSym,
+) {
+    if (!members.TryGetAt(memSlot, out var cm)) {
+        return curCount;
+    }
+    if (DocRegionHasColName(cols, colStart, curCount, cm.Name)) {
+        return curCount;
+    }
+    if (cols.LiveCount >= 8_192 || colAux.LiveCount >= 8_192) {
+        return curCount;
+    }
+    bool isGhost = (cm.Flags & 1) != 0;
+    bool hasDer = (cm.Flags & 2) != 0 && cm.ExprSlot != u32.MaxValue;
+    bool hasLat = (cm.Flags & 4) != 0;
+    u32 phys = u32.MaxValue;
+    if (!isGhost && !hasDer) {
+        phys = nextPhys;
+    }
+    u32 cFlags = 0;
+    if (!hasDer && !isGhost && (regIsTmr || DocHasAttr(attrs, text, cm.AttrFirst, "Tmr"))) {
+        cFlags = cFlags | 1;
+    }
+    if (DocHasAttr(attrs, text, cm.AttrFirst, "Diff")) {
+        cFlags = cFlags | 2048;
+    }
+    if (isGhost) {
+        cFlags = cFlags | 4096;
+    }
+    if (hasDer) {
+        cFlags = cFlags | 8192;
+    }
+    TextId cascSym = DocAttrFirstVal(attrs, aargs, text, cm.AttrFirst, "CascadeFrom");
+    if (cascSym != 0) {
+        cFlags = cFlags | 16384;
+    }
+    if (fromSchemaSym != 0) {
+        cFlags = cFlags | 32768;
+    }
+    if (hasLat) {
+        cFlags = cFlags | 65536;
+    }
+    u32 alignVal = DocParseAlignAttr(attrs, aargs, text, cm.AttrFirst);
+    var cid = cols.Spawn();
+    if (cols.TryGet(cid, out var dc)) {
+        dc.RegIdx = regIdx;
+        dc.Name = cm.Name;
+        dc.TySlot = cm.TySlot;
+        dc.SynthTyName = 0;
+        dc.Align = alignVal;
+        dc.PhysIdx = phys;
+        dc.ColFlags = cFlags;
+        dc.PackedBits = 0;
+        dc.CompressMode = 0;
+        dc.AoSoATile = 0;
+        dc.FuseWordPhys = 0;
+        dc.FuseBitOff = 0;
+        dc.FuseBitWidth = 0;
+        dc.FuseGroup = 0;
+        dc.FromSchema = fromSchemaSym;
+        dc.CascadeFrom = cascSym;
+    }
+    var aid = colAux.Spawn();
+    if (colAux.TryGet(aid, out var da)) {
+        if (hasDer) {
+            da.DerivedExpr = cm.ExprSlot;
+        } else {
+            da.DerivedExpr = u32.MaxValue;
+        }
+        da.LatKind = cm.AuxSym;
+        da.LatArgsFirst = cm.SubFirst;
+        da.AttrFirst = cm.AttrFirst;
+        da.DepFirst = u32.MaxValue;
+    }
+    return AddU32(curCount, 1);
+}
+
+u32 DocFindColumnsDecl(in CastDecls decls, TextId schemaSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 6 && d.Name == schemaSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DocFlattenMemberList(
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in Text text,
+    DocCols cols,
+    DocColAux colAux,
+    DocRegExtra regExtra,
+    u32 regIdx,
+    u32 colStart,
+    u32 curCount,
+    bool regIsTmr,
+    u32 memFirst,
+) {
+    u32 count = curCount;
+    u32 cur = memFirst;
+    while (cur != u32.MaxValue) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.Kind == 2) {
+            u32 sDecl = DocFindColumnsDecl(decls, m.Name);
+            if (sDecl != u32.MaxValue) {
+                DocAddRegExtra(regExtra, 1, regIdx, m.Name, 0, 0);
+                if (decls.TryGetAt(sDecl, out var sd)) {
+                    u32 sc = sd.MemberFirst;
+                    while (sc != u32.MaxValue) {
+                        u32 nPhys = 0;
+                        u32 pi = 0;
+                        while (pi < count) {
+                            if (cols.TryGetAt(AddU32(colStart, pi), out var pc)) {
+                                if (pc.PhysIdx != u32.MaxValue) {
+                                    nPhys = AddU32(nPhys, 1);
+                                }
+                            }
+                            pi = AddU32(pi, 1);
+                        }
+                        count = DocAppendColDeclToRegion(
+                            members,
+                            attrs,
+                            aargs,
+                            text,
+                            cols,
+                            colAux,
+                            regIdx,
+                            colStart,
+                            count,
+                            nPhys,
+                            regIsTmr,
+                            sc,
+                            m.Name,
+                        );
+
+                        if (members.TryGetAt(sc, out var sm)) {
+                            sc = sm.NextMember;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (m.Kind == 3) {
+            u32 nPhys2 = 0;
+            u32 pi2 = 0;
+            while (pi2 < count) {
+                if (cols.TryGetAt(AddU32(colStart, pi2), out var pc2)) {
+                    if (pc2.PhysIdx != u32.MaxValue) {
+                        nPhys2 = AddU32(nPhys2, 1);
+                    }
+                }
+                pi2 = AddU32(pi2, 1);
+            }
+            count = DocAppendColDeclToRegion(
+                members,
+                attrs,
+                aargs,
+                text,
+                cols,
+                colAux,
+                regIdx,
+                colStart,
+                count,
+                nPhys2,
+                regIsTmr,
+                cur,
+                0,
+            );
+        }
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
