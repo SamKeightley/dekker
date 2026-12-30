@@ -21320,6 +21320,164 @@ void C23fEmitExpr(
                 outBuf,
             );
         }
+        case ExprsTag.IsPat: {
+            var ipScrInf = C23fInferExprInfo(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.ScrutineeExpr,
+                text,
+            );
+
+            bool ipScrIsOptId = (ipScrInf.Kind == 7 || (ipScrInf.DkType != 0 && C23fStrIsOptId(aliases, text, text.Get(ipScrInf.DkType))));
+
+            if (e.PatKind == 1) {
+                C23hPushStr(outBuf, "((");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.ScrutineeExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ").is_ok)");
+            } else if (e.PatKind == 2) {
+                C23hPushStr(outBuf, "(!((");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.ScrutineeExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ").is_ok))");
+            } else if (e.PatKind == 3) {
+                C23hPushStr(outBuf, "((");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.ScrutineeExpr,
+                    text,
+                    outBuf,
+                );
+
+                if (ipScrIsOptId) {
+                    C23hPushStr(outBuf, ") != DK_ID_NONE)");
+                } else {
+                    C23hPushStr(outBuf, ").is_some)");
+                }
+            } else if (ipScrIsOptId) {
+                C23hPushStr(outBuf, "((");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.ScrutineeExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ") == DK_ID_NONE)");
+            } else {
+                C23hPushStr(outBuf, "(!((");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.ScrutineeExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ").is_some))");
+            }
+        }
         default: {
             C23hPushStr(outBuf, "0");
         }
@@ -22964,6 +23122,20 @@ void C23fEmitVarDeclStmt(
     if (uTySlot != u32.MaxValue) {
         if (typeNodes.TryGetAt(uTySlot, out var vtn)) {
             handledVarTn = true;
+            if (vtn.Kind == 2 && finalErrTy == 0) {
+                if (vtn.InnerSlot != u32.MaxValue) {
+                    u32 vOkSlot = C23fUnwrapRefinedNode(typeNodes, vtn.InnerSlot);
+                    if (typeNodes.TryGetAt(vOkSlot, out var vOkTn)) {
+                        finalDkTy = C23fSubstSym(tenv, vOkTn.Name);
+                    }
+                }
+                if (vtn.ErrSlot != u32.MaxValue) {
+                    u32 vErrSlot = C23fUnwrapRefinedNode(typeNodes, vtn.ErrSlot);
+                    if (typeNodes.TryGetAt(vErrSlot, out var vErrTn)) {
+                        finalErrTy = C23fSubstSym(tenv, vErrTn.Name);
+                    }
+                }
+            }
             if (vtn.Kind == 3) {
                 vKind = 19;
                 if (vtn.InnerSlot != u32.MaxValue) {
@@ -23027,6 +23199,7 @@ void C23fEmitVarDeclStmt(
     }
 
     C23hEmitIndent(outBuf, indent);
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED ");
     if (vKind == 20) {
         C23hPushStr(outBuf, "DkRegion");
     } else if (vKind == 17) {
@@ -23149,6 +23322,10 @@ void C23fEmitVarDeclStmt(
         vMonoIdx,
         depth,
     );
+
+    if (finalErrTy != 0) {
+        C23fSetLastVarErrType(vars, finalErrTy);
+    }
 }
 
 void C23fEmitCompoundRhs(
@@ -24404,14 +24581,14 @@ void C23fEmitIfStmt(
 
             C23hEmitIndent(outBuf, indent);
             C23hPushStr(outBuf, "if (");
-            if (ip.PatKind == 2) {
+            if (ip.PatKind == 1) {
                 C23hPushStr(outBuf, tmpIpStr);
                 C23hPushStr(outBuf, ".is_ok");
-            } else if (ip.PatKind == 3) {
+            } else if (ip.PatKind == 2) {
                 C23hPushStr(outBuf, "!");
                 C23hPushStr(outBuf, tmpIpStr);
                 C23hPushStr(outBuf, ".is_ok");
-            } else if (ip.PatKind == 4) {
+            } else if (ip.PatKind == 3) {
                 C23hPushStr(outBuf, tmpIpStr);
                 if (scrIsOptId) {
                     C23hPushStr(outBuf, " != DK_ID_NONE");
@@ -24431,9 +24608,9 @@ void C23fEmitIfStmt(
             u32 thenDepth2 = AddU32(depth, 1);
             if (ip.BindVar != 0 && !StrEq(text.Get(ip.BindVar), "_")) {
                 TextId bDkTy = scrInf.DkType;
-                if (ip.PatKind == 3) {
+                if (ip.PatKind == 2) {
                     bDkTy = scrInf.ErrType;
-                } else if (ip.PatKind == 4) {
+                } else if (ip.PatKind == 3) {
                     bDkTy = C23fUnwrapOptTypeSym(aliases, text, scrInf.DkType);
                 }
                 if (bDkTy == 0) {
@@ -24441,7 +24618,8 @@ void C23fEmitIfStmt(
                 }
                 if (!StrEq(text.Get(bDkTy), "void")) {
                     C23hEmitIndent(outBuf, AddU32(indent, 1));
-                    if (scrIsOptId && ip.PatKind == 4) {
+                    C23hPushStr(outBuf, "DK_MAYBE_UNUSED ");
+                    if (scrIsOptId && ip.PatKind == 3) {
                         C23hPushStr(outBuf, "DkId ");
                     } else {
                         C23fEmitCTypeSpec(
@@ -24462,9 +24640,9 @@ void C23fEmitIfStmt(
                     C23hPushStr(outBuf, text.Get(ip.BindVar));
                     C23hPushStr(outBuf, " = ");
                     C23hPushStr(outBuf, tmpIpStr);
-                    if (ip.PatKind == 2) {
+                    if (ip.PatKind == 1) {
                         C23hEmitLn(outBuf, ".ok;");
-                    } else if (ip.PatKind == 3) {
+                    } else if (ip.PatKind == 2) {
                         C23hEmitLn(outBuf, ".err;");
                     } else if (scrIsOptId) {
                         C23hEmitLn(outBuf, ";");
@@ -24596,7 +24774,7 @@ void C23fEmitIfStmt(
     );
 
     C23hEmitIndent(outBuf, indent);
-    C23hPushStr(outBuf, "if (");
+    C23hPushStr(outBuf, "if ((bool)(");
     C23fEmitExpr(
         decls,
         params,
@@ -24620,7 +24798,7 @@ void C23fEmitIfStmt(
         outBuf,
     );
 
-    C23hEmitLn(outBuf, ") {");
+    C23hEmitLn(outBuf, ")) {");
     C23fEmitBlockWithCleanup(
         decls,
         params,
@@ -24927,6 +25105,7 @@ void C23fEmitSwitchStmt(
                 }
                 if (!StrEq(text.Get(bTy), "void")) {
                     C23hEmitIndent(outBuf, AddU32(indent, 1));
+                    C23hPushStr(outBuf, "DK_MAYBE_UNUSED ");
                     if (scrIsOptId && arm.PatKind == 4) {
                         C23hPushStr(outBuf, "DkId ");
                     } else {
@@ -25175,7 +25354,7 @@ void C23fEmitRangeForStmt(
         hoisted,
         tenv,
         st,
-        s.ValueExpr,
+        s.CondExpr,
         0,
         u32.MaxValue,
         depth,
@@ -25207,7 +25386,7 @@ void C23fEmitRangeForStmt(
         hoisted,
         tenv,
         st,
-        s.CondExpr,
+        s.ValueExpr,
         0,
         u32.MaxValue,
         depth,
@@ -25234,7 +25413,7 @@ void C23fEmitRangeForStmt(
             hoisted,
             tenv,
             st,
-            s.ValueExpr,
+            s.CondExpr,
             text,
         );
 
@@ -25253,7 +25432,7 @@ void C23fEmitRangeForStmt(
             hoisted,
             tenv,
             st,
-            s.CondExpr,
+            s.ValueExpr,
             text,
         );
 
@@ -25329,7 +25508,7 @@ void C23fEmitRangeForStmt(
         hoisted,
         tenv,
         st,
-        s.ValueExpr,
+        s.CondExpr,
         text,
         outBuf,
     );
@@ -25385,7 +25564,7 @@ void C23fEmitRangeForStmt(
         hoisted,
         tenv,
         st,
-        s.CondExpr,
+        s.ValueExpr,
         text,
         outBuf,
     );
@@ -25634,7 +25813,7 @@ void C23fEmitWithStmt(
                                                 u32 bodyDepth = AddU32(depth, 1);
                                                 C23fPushVarFull(
                                                     vars,
-                                                    s.VarName,
+                                                    s.LoopVar,
                                                     8,
                                                     0,
                                                     u32.MaxValue,
@@ -25851,6 +26030,7 @@ void C23fEmitWithStmt(
         innerTy = text.Intern("u64");
     }
     C23hEmitIndent(outBuf, AddU32(indent, 1));
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED ");
     if (isOptId) {
         C23hPushStr(outBuf, "DkId ");
     } else {
@@ -25869,7 +26049,7 @@ void C23fEmitWithStmt(
 
         C23hPushByte(outBuf, 32);
     }
-    C23hPushStr(outBuf, text.Get(s.VarName));
+    C23hPushStr(outBuf, text.Get(s.LoopVar));
     C23hPushStr(outBuf, " = ");
     C23hPushStr(outBuf, tmpOptStr);
     if (isOptId) {
@@ -25879,7 +26059,7 @@ void C23fEmitWithStmt(
     }
     C23fPushVarFull(
         vars,
-        s.VarName,
+        s.LoopVar,
         1,
         innerTy,
         u32.MaxValue,
@@ -26447,16 +26627,34 @@ void C23fEmitForeachStmt(
                         C23hEmitIndent(outBuf, indent);
                         C23hEmitLn(outBuf, "} else {");
                         C23hEmitIndent(outBuf, lInd);
-                        C23hPushStr(outBuf, "DK_REGION_FOREACH_BLOCK(");
-                        C23hPushStr(outBuf, rPtr);
-                        C23hPushStr(outBuf, ", ");
+                        C23hPushStr(outBuf, "for (uint32_t ");
                         C23hPushStr(outBuf, text.Get(wSym));
-                        C23hPushStr(outBuf, ", ");
-                        C23hPushStr(outBuf, text.Get(bSym));
-                        C23hPushStr(outBuf, ", ");
-                        C23hPushStr(outBuf, text.Get(mSym));
-                        C23hEmitLn(outBuf, ", {");
+                        C23hPushStr(outBuf, " = 0u; ");
+                        C23hPushStr(outBuf, text.Get(wSym));
+                        C23hPushStr(outBuf, " < (");
+                        C23hPushStr(outBuf, rPtr);
+                        C23hPushStr(outBuf, ")->high_water_word; ");
+                        C23hPushStr(outBuf, text.Get(wSym));
+                        C23hEmitLn(outBuf, "++) {");
                         u32 fInd = AddU32(lInd, 1);
+                        C23hEmitIndent(outBuf, fInd);
+                        C23hPushStr(outBuf, "const uint64_t ");
+                        C23hPushStr(outBuf, text.Get(mSym));
+                        C23hPushStr(outBuf, " = (");
+                        C23hPushStr(outBuf, rPtr);
+                        C23hPushStr(outBuf, ")->liveness[");
+                        C23hPushStr(outBuf, text.Get(wSym));
+                        C23hEmitLn(outBuf, "];");
+                        C23hEmitIndent(outBuf, fInd);
+                        C23hPushStr(outBuf, "if (");
+                        C23hPushStr(outBuf, text.Get(mSym));
+                        C23hEmitLn(outBuf, " == 0ULL) { continue; }");
+                        C23hEmitIndent(outBuf, fInd);
+                        C23hPushStr(outBuf, "const uint32_t ");
+                        C23hPushStr(outBuf, text.Get(bSym));
+                        C23hPushStr(outBuf, " = ");
+                        C23hPushStr(outBuf, text.Get(wSym));
+                        C23hEmitLn(outBuf, " << 6;");
                         C23hEmitIndent(outBuf, fInd);
                         C23hPushStr(outBuf, "if (");
                         C23hPushStr(outBuf, text.Get(mSym));
@@ -26603,7 +26801,7 @@ void C23fEmitForeachStmt(
                         C23hEmitIndent(outBuf, fInd);
                         C23hEmitLn(outBuf, "}");
                         C23hEmitIndent(outBuf, lInd);
-                        C23hEmitLn(outBuf, "});");
+                        C23hEmitLn(outBuf, "}");
                         C23hEmitIndent(outBuf, indent);
                         C23hEmitLn(outBuf, "}");
                     }
@@ -27295,7 +27493,7 @@ void C23fEmitStmt(
                 C23hEmitLn(outBuf, "}");
             } else {
                 C23hEmitIndent(outBuf, indent);
-                C23hPushStr(outBuf, "while (");
+                C23hPushStr(outBuf, "while ((bool)(");
                 C23fEmitExpr(
                     decls,
                     params,
@@ -27319,7 +27517,7 @@ void C23fEmitStmt(
                     outBuf,
                 );
 
-                C23hEmitLn(outBuf, ") {");
+                C23hEmitLn(outBuf, ")) {");
                 C23fEmitBlockWithCleanup(
                     decls,
                     params,
@@ -28525,6 +28723,33 @@ void C23fEmitFnSignature(
     C23hPushByte(outBuf, 41);
 }
 
+void C23fEmitUnusedParamSilencers(
+    in Decls decls,
+    in Params params,
+    u32 declSlot,
+    Text text,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0) {
+        C23hEmitLn(outBuf, "    (void)self;");
+    }
+    u32 curP = d.ParamFirst;
+    while (curP != u32.MaxValue) {
+        if (!params.TryGetAt(curP, out var pm)) {
+            break;
+        }
+        if (pm.ParamMode != 5 && pm.Name != 0) {
+            C23hPushStr(outBuf, "    (void)");
+            C23hPushStr(outBuf, text.Get(pm.Name));
+            C23hEmitLn(outBuf, ";");
+        }
+        curP = pm.NextParam;
+    }
+}
+
 void C23fEmitFnImpl(
     in Decls decls,
     in Params params,
@@ -28597,6 +28822,7 @@ void C23fEmitFnImpl(
         );
 
         C23hEmitLn(fnBuf, " {");
+        C23fEmitUnusedParamSilencers(decls, params, declSlot, text, fnBuf);
         C23fEmitStmtList(
             decls,
             params,
@@ -28690,6 +28916,7 @@ void C23fEmitFnImpl(
     );
 
     C23hEmitLn(outBuf, " {");
+    C23fEmitUnusedParamSilencers(decls, params, declSlot, text, outBuf);
 
     if (d.IsTodo == 1) {
         C23hEmitLn(outBuf, "    fprintf(stderr, \"DEKKER TODO UNIMPLEMENTED\\n\");");
@@ -29218,6 +29445,12 @@ void C23fEmitEnumsAndVariantTags(in Decls decls, in Members members, in Text tex
         if (decls.TryGetAt(i, out var d)) {
             if (d.Tag == DeclsTag.EnumDecl && (d.DeclFlags & 2) == 0) {
                 str eName = text.Get(d.Name);
+                C23hPushStr(outBuf, "#ifndef DK_ENUM_");
+                C23hPushStr(outBuf, eName);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "#define DK_ENUM_");
+                C23hPushStr(outBuf, eName);
+                C23hEmitLn(outBuf, "_DEFINED");
                 C23hPushStr(outBuf, "typedef enum ");
                 C23hPushStr(outBuf, eName);
                 C23hEmitLn(outBuf, " {");
@@ -29247,6 +29480,7 @@ void C23fEmitEnumsAndVariantTags(in Decls decls, in Members members, in Text tex
                 C23hPushStr(outBuf, "} ");
                 C23hPushStr(outBuf, eName);
                 C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "#endif");
                 C23hEmitLn(outBuf, "");
             } else if (
                 d.Tag == DeclsTag.RegionDecl
@@ -29254,12 +29488,12 @@ void C23fEmitEnumsAndVariantTags(in Decls decls, in Members members, in Text tex
                 && d.GenericFirst == u32.MaxValue
             ) {
                 str rName = text.Get(d.Name);
-                C23hPushStr(outBuf, "#ifndef DK_");
+                C23hPushStr(outBuf, "#ifndef DK_ENUM_");
                 C23hPushStr(outBuf, rName);
-                C23hEmitLn(outBuf, "_TAG_DEFINED");
-                C23hPushStr(outBuf, "#define DK_");
+                C23hEmitLn(outBuf, "Tag_DEFINED");
+                C23hPushStr(outBuf, "#define DK_ENUM_");
                 C23hPushStr(outBuf, rName);
-                C23hEmitLn(outBuf, "_TAG_DEFINED");
+                C23hEmitLn(outBuf, "Tag_DEFINED");
                 C23hPushStr(outBuf, "typedef enum ");
                 C23hPushStr(outBuf, rName);
                 C23hEmitLn(outBuf, "Tag {");
@@ -29313,6 +29547,12 @@ void C23fEmitOneStructDef(
     if (!decls.TryGetAt(declSlot, out var d)) {
         return;
     }
+    C23hPushStr(outBuf, "#ifndef DK_STRUCT_");
+    C23hPushStr(outBuf, emitName);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_STRUCT_");
+    C23hPushStr(outBuf, emitName);
+    C23hEmitLn(outBuf, "_DEFINED");
     C23hPushStr(outBuf, "typedef struct ");
     C23hPushStr(outBuf, emitName);
     C23hEmitLn(outBuf, " {");
@@ -29352,6 +29592,7 @@ void C23fEmitOneStructDef(
     C23hPushStr(outBuf, "} ");
     C23hPushStr(outBuf, emitName);
     C23hEmitLn(outBuf, ";");
+    C23hEmitLn(outBuf, "#endif");
     C23hEmitLn(outBuf, "");
 }
 
