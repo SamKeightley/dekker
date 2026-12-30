@@ -391,6 +391,386 @@ bool C23lIsPrimitiveScalarName(str s) {
     if (StrEq(s, "u8") || StrEq(s, "u16") || StrEq(s, "u32") || StrEq(s, "u64")) {
         return true;
     }
+    if (StrEq(s, "i8") || StrEq(s, "i16") || StrEq(s, "i32") || StrEq(s, "i64")) {
+        return true;
+    }
+    if (StrEq(s, "f32") || StrEq(s, "f64") || StrEq(s, "usize") || StrEq(s, "isize")) {
+        return true;
+    }
+    return StrEq(s, "str") || StrEq(s, "TextId");
+}
+
+bool C23lIsConstIntLitStr(str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return false;
+    }
+    u32 pos = 0;
+    if (StrByteAt(s, 0) == 45) {
+        if (len == 1) {
+            return false;
+        }
+        pos = 1;
+    }
+    bool sawDigit = false;
+    if (
+        SubU32(len, pos) >= 2
+        && StrByteAt(s, pos) == 48
+        && (StrByteAt(s, AddU32(pos, 1)) == 120 || StrByteAt(s, AddU32(pos, 1)) == 88)
+    ) {
+        pos = AddU32(pos, 2);
+        while (pos < len) {
+            u8 b = StrByteAt(s, pos);
+            if (b != 95) {
+                bool isHex = C23lIsDigitByte(b) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
+                if (!isHex) {
+                    return false;
+                }
+                sawDigit = true;
+            }
+            pos = AddU32(pos, 1);
+        }
+        return sawDigit;
+    }
+    while (pos < len) {
+        u8 b = StrByteAt(s, pos);
+        if (b != 95) {
+            if (!C23lIsDigitByte(b)) {
+                return false;
+            }
+            sawDigit = true;
+        }
+        pos = AddU32(pos, 1);
+    }
+    return sawDigit;
+}
+
+void C23lPushTrimmed(Arena outBuf, str s) {
+    u32 len = StrLen(s);
+    u32 lo = 0;
+    while (lo < len && C23lIsSpaceByte(StrByteAt(s, lo))) {
+        lo = AddU32(lo, 1);
+    }
+    u32 hi = len;
+    while (hi > lo && C23lIsSpaceByte(StrByteAt(s, SubU32(hi, 1)))) {
+        hi = SubU32(hi, 1);
+    }
+    C23hPushSlice(outBuf, s, lo, hi);
+}
+
+void C23lSanitizeIdentPart(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (C23lIsIdentByte(b)) {
+            C23hPushByte(outBuf, b);
+        } else if (b == 45) {
+            C23hPushStr(outBuf, "neg");
+        } else if (b == 63) {
+            C23hPushStr(outBuf, "_Opt");
+        } else if (b == 33) {
+            C23hPushStr(outBuf, "_Res_");
+        } else if (b == 62 || b == 32) {
+        } else {
+            // Skip closing angle brackets and spaces
+            C23hPushByte(outBuf, 95);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23lSanitizeGuardName(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        C23hPushStr(outBuf, "MODULE");
+        return;
+    }
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (C23lIsDigitByte(b) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) {
+            C23hPushByte(outBuf, C23lToUpperByte(b));
+        } else {
+            C23hPushByte(outBuf, 95);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u32 C23lUnwrapRefined(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 cur = typeSlot;
+    u32 hop = 0;
+    while (cur != u32.MaxValue && hop < 16) {
+        if (typeNodes.TryGetAt(cur, out var tn)) {
+            if (tn.Kind == 6 && tn.InnerSlot != u32.MaxValue) {
+                cur = tn.InnerSlot;
+                hop = AddU32(hop, 1);
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    return cur;
+}
+
+bool C23lIsGenericDecl(in Decls decls, in TypeNodes typeNodes, u32 declSlot) {
+    if (declSlot == u32.MaxValue || declSlot >= decls.LiveCount) {
+        return false;
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return false;
+    }
+    return d.GenericFirst != u32.MaxValue && d.GenericFirst < typeNodes.LiveCount;
+}
+
+bool C23lDeclHasConstGenericParam(in Decls decls, in TypeNodes typeNodes, u32 declSlot) {
+    if (!C23lIsGenericDecl(decls, typeNodes, declSlot)) {
+        return false;
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return false;
+    }
+    u32 cur = d.GenericFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 32) {
+        if (!typeNodes.TryGetAt(cur, out var gp)) {
+            break;
+        }
+        if ((gp.Flags & 32) != 0) {
+            return true;
+        }
+        cur = gp.NextType;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+bool C23lIsHasSchemaOnlyFn(in Decls decls, in TypeNodes typeNodes, u32 declSlot) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return false;
+    }
+    if (d.Tag != DeclsTag.FnDecl) {
+        return false;
+    }
+    if (d.TypeParam == 0 || d.HasSchema == 0) {
+        return false;
+    }
+    return !C23lDeclHasConstGenericParam(decls, typeNodes, declSlot);
+}
+
+u32 C23lFindDeclByTag(in Decls decls, in Text text, DeclsTag wantTag, str name) {
+    if (StrLen(name) == 0) {
+        return u32.MaxValue;
+    }
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == wantTag && C23lStrEqOrTail(text.Get(d.Name), name)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23lFindFreeFnDecl(in Decls decls, in Text text, str name) {
+    if (StrLen(name) == 0) {
+        return u32.MaxValue;
+    }
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.FnDecl
+                && d.ImplTarget == 0
+                && C23lStrEqOrTail(text.Get(d.Name), name)
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23lRegionIncludesSchema(
+    in Decls decls,
+    in Members members,
+    in Text text,
+    u32 regDeclSlot,
+    str schemaName,
+    u32 depth,
+) {
+    if (depth >= 4 || regDeclSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!decls.TryGetAt(regDeclSlot, out var d)) {
+        return false;
+    }
+    u32 curM = d.MemberFirst;
+    u32 guard = 0;
+    while (curM != u32.MaxValue && guard < 512) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            str incName = text.Get(m.Name);
+            if (C23lStrEqOrTail(incName, schemaName)) {
+                return true;
+            }
+            u32 schDecl = C23lFindDeclByTag(decls, text, DeclsTag.ColumnsDecl, incName);
+            if (schDecl != u32.MaxValue) {
+                if (C23lRegionIncludesSchema(
+                    decls,
+                    members,
+                    text,
+                    schDecl,
+                    schemaName,
+                    AddU32(depth, 1),
+                )) {
+                    return true;
+                }
+            }
+        }
+        curM = m.NextMember;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+u32 C23lFindMonoSpecBySpecName(in C23hMonoSpecs monoSpecs, in Text text, str specName, u32 kind) {
+    u32 count = monoSpecs.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (monoSpecs.TryGetAt(i, out var ms)) {
+            if (ms.Kind == kind && StrEq(text.Get(ms.SpecName), specName)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23lFindMonoSpecAnyKind(in C23hMonoSpecs monoSpecs, in Text text, str specName) {
+    u32 count = monoSpecs.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (monoSpecs.TryGetAt(i, out var ms)) {
+            if (StrEq(text.Get(ms.SpecName), specName)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23lFindMonoSpecExact(
+    in C23hMonoSpecs monoSpecs,
+    in Text text,
+    u32 declSlot,
+    u32 kind,
+    str specName,
+) {
+    u32 count = monoSpecs.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (monoSpecs.TryGetAt(i, out var ms)) {
+            if (
+                ms.DeclSlot == declSlot
+                && ms.Kind == kind
+                && StrEq(text.Get(ms.SpecName), specName)
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23lFindSizeClass(in C23hSizeClass sizeClasses, in Text text, u32 fnSlot, str layoutSig) {
+    u32 count = sizeClasses.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (sizeClasses.TryGetAt(i, out var sc)) {
+            if (sc.CanonicalFnSlot == fnSlot && StrEq(text.Get(sc.LayoutSig), layoutSig)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23lStrEqTagSuffix(str candidate, str baseName) {
+    u32 cLen = StrLen(candidate);
+    u32 bLen = StrLen(baseName);
+    if (cLen != AddU32(bLen, 3)) {
+        return false;
+    }
+    if (
+        StrByteAt(candidate, bLen) != 84
+        || StrByteAt(candidate, AddU32(bLen, 1)) != 97
+        || StrByteAt(candidate, AddU32(bLen, 2)) != 103
+    ) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < bLen) {
+        if (StrByteAt(candidate, i) != StrByteAt(baseName, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+// ============================================================================
+// Section 2: B3 Whole-Program Per-Region Reachable Column Stripping
+// ============================================================================
+void C23lPushLocalBind(C23lLocalBind binds, C23lCursor cur, TextId varName, u32 regIdx, u32 kind) {
+    if (varName == 0) {
+        return;
+    }
+    u32 len = C23lCurGet(cur);
+    if (len >= 2_048) {
+        return;
+    }
+    if (len < binds.LiveCount) {
+        if (binds.TryGetAt(len, out var b)) {
+            b.VarName = varName;
+            b.RegIdx = regIdx;
+            b.Kind = kind;
+        }
+    } else {
+        var bid = binds.Spawn();
+        if (binds.TryGet(bid, out var b2)) {
+            b2.VarName = varName;
+            b2.RegIdx = regIdx;
+            b2.Kind = kind;
+        }
+    }
+    C23lCurSet(cur, AddU32(len, 1));
+}
+
+u32 C23lLookupLocalBind(in C23lLocalBind binds, in C23lCursor cur, TextId varName) {
+    if (varName == 0) {
+        return u32.MaxValue;
+    }
+    u32 len = C23lCurGet(cur);
+    u32 idx = len;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (binds.TryGetAt(idx, out var b)) {
+            if (b.VarName == varName) {
 pub void C23lComputeReachableCols(
     in Decls decls,
     in Params params,
