@@ -4986,6 +4986,386 @@ void DeffCheckAliasInExpr(
             DeffCheckAliasInExpr(
                 decls,
                 params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.BaseExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.Unary: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.RhsExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.Binary: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.LhsExpr,
+                nextD,
+            );
+
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.RhsExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.IndexExpr: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.LhsExpr,
+                nextD,
+            );
+
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.RhsExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.TryFallbackExpr: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.LhsExpr,
+                nextD,
+            );
+
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.RhsExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.NumericConversion: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.ConversionSource,
+                nextD,
+            );
+        }
+        case ExprsTag.OkVal: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.ErrVal: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.TryOp: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.MoveExpr: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.IsPat: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.ScrutineeExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.StructLit: {
+            u32 curF = e.FieldFirst;
+            u32 fG = 0;
+            while (curF != u32.MaxValue && fG < 128) {
+                if (!args.TryGetAt(curF, out var fl)) {
+                    break;
+                }
+                DeffCheckAliasInExpr(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    scope,
+                    st,
+                    text,
+                    diags,
+                    fl.ExprSlot,
+                    nextD,
+                );
+
+                curF = fl.NextArg;
+                fG = AddU32(fG, 1);
+            }
+        }
+        case ExprsTag.SwitchExpr: {
+            DeffCheckAliasInExpr(
+                decls,
+                params,
+                args,
+                arms,
+                exprs,
+                buckets,
+                nextLinks,
+                scope,
+                st,
+                text,
+                diags,
+                e.ScrutineeExpr,
+                nextD,
+            );
+
+            u32 curA = e.ArgFirst;
+            u32 aG = 0;
+            while (curA != u32.MaxValue && aG < 128) {
+                if (!arms.TryGetAt(curA, out var arm)) {
+                    break;
+                }
+                DeffCheckAliasInExpr(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    scope,
+                    st,
+                    text,
+                    diags,
+                    arm.BodyFirst,
+                    nextD,
+                );
+
+                curA = arm.NextArm;
+                aG = AddU32(aG, 1);
+            }
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void DeffCheckAliasInStmtChain(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    DeffBindScope scope,
+    DeffState st,
+    Text text,
+    Diagnostics diags,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (depth >= 64) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 16_384) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) == 0 && s.Tag != StmtsTag.GhostBlock) {
+            switch (s.Tag) {
+                case StmtsTag.VarDecl: {
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.InitExpr,
+                        0,
+                    );
+
+                    DeffBindVarDecl(
+                        decls,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        s.VarName,
+                        s.VarType,
+                        s.InitExpr,
+                        text,
+                    );
+                }
+                case StmtsTag.Assign: {
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
