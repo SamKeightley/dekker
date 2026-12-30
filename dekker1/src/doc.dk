@@ -10894,6 +10894,386 @@ void DocHashClassicDeclsPart1(
                 DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
                 DocHashLenStr(outBuf, text.Get(d.Name));
                 DocHashTypeRef(types, text, d.RetTySlot, outBuf, 0);
+                DocBufPushByte(outBuf, 10);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // consts (Kind 3)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 3) {
+                DocBufPushStr(outBuf, "const:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                DocHashTypeRef(types, text, d.RetTySlot, outBuf, 0);
+                DocHashExpr(
+                    types,
+                    meta,
+                    contracts,
+                    stmts,
+                    exprs,
+                    eaux,
+                    text,
+                    d.BodyFirst,
+                    outBuf,
+                    0,
+                );
+
+                DocBufPushByte(outBuf, 10);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // enums (Kind 4)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 4) {
+                DocBufPushStr(outBuf, "enum:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                DocHashOptStr(outBuf, (d.Flags & 1) != 0, text.Get(d.AuxSym));
+                u32 vc = 0;
+                u32 vm = d.MemberFirst;
+                while (vm != u32.MaxValue) {
+                    if (members.TryGetAt(vm, out var v)) {
+                        vc = AddU32(vc, 1);
+                        vm = v.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "vars[");
+                DocAppendU32Dec(outBuf, vc);
+                DocBufPushStr(outBuf, "](");
+                vm = d.MemberFirst;
+                while (vm != u32.MaxValue) {
+                    if (members.TryGetAt(vm, out var v)) {
+                        DocHashLenStr(outBuf, text.Get(v.Name));
+                        if ((v.Flags & 1) != 0) {
+                            DocBufPushStr(outBuf, "1:");
+                            DocAppendI64Dec(outBuf, v.I64Val);
+                            DocBufPushByte(outBuf, 59);
+                        } else {
+                            DocBufPushStr(outBuf, "0;");
+                        }
+                        vm = v.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, ")\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // structs (Kind 5)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 5) {
+                DocBufPushStr(outBuf, "struct:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
+                DocBufPushStr(outBuf, "wire=");
+                DocHashBit(outBuf, (d.Flags & 1) != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                u32 fc = 0;
+                u32 fm = d.MemberFirst;
+                while (fm != u32.MaxValue) {
+                    if (members.TryGetAt(fm, out var f)) {
+                        fc = AddU32(fc, 1);
+                        fm = f.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "fields[");
+                DocAppendU32Dec(outBuf, fc);
+                DocBufPushStr(outBuf, "](");
+                fm = d.MemberFirst;
+                while (fm != u32.MaxValue) {
+                    if (members.TryGetAt(fm, out var f)) {
+                        DocHashAttrs(attrs, aargs, text, f.AttrFirst, outBuf);
+                        DocHashTypeRef(types, text, f.TySlot, outBuf, 0);
+                        DocHashLenStr(outBuf, text.Get(f.Name));
+                        fm = f.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, ")\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // phases (Kind 9)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 9) {
+                DocBufPushStr(outBuf, "phase:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                u32 sc = 0;
+                u32 sm = d.ParamFirst;
+                while (sm != u32.MaxValue) {
+                    if (meta.TryGetAt(sm, out var stn)) {
+                        sc = AddU32(sc, 1);
+                        sm = stn.NextNode;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "stages[");
+                DocAppendU32Dec(outBuf, sc);
+                DocBufPushStr(outBuf, "](");
+                sm = d.ParamFirst;
+                while (sm != u32.MaxValue) {
+                    if (meta.TryGetAt(sm, out var stn)) {
+                        DocHashLenStr(outBuf, text.Get(stn.Name));
+                        sm = stn.NextNode;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, ")\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // columns (Kind 6)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 6) {
+                DocBufPushStr(outBuf, "columns:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                u32 cc = 0;
+                u32 cm = d.MemberFirst;
+                while (cm != u32.MaxValue) {
+                    if (members.TryGetAt(cm, out var c)) {
+                        cc = AddU32(cc, 1);
+                        cm = c.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "cols[");
+                DocAppendU32Dec(outBuf, cc);
+                DocBufPushStr(outBuf, "](");
+                cm = d.MemberFirst;
+                while (cm != u32.MaxValue) {
+                    if (members.TryGetAt(cm, out var c)) {
+                        DocBufPushStr(outBuf, "ghost=");
+                        DocHashBit(outBuf, (c.Flags & 1) != 0);
+                        DocBufPushStr(outBuf, ":der=");
+                        DocHashBit(outBuf, (c.Flags & 2) != 0 && c.ExprSlot != u32.MaxValue);
+                        DocBufPushByte(outBuf, 58);
+                        DocHashAttrs(attrs, aargs, text, c.AttrFirst, outBuf);
+                        DocHashLatticeSpec(
+                            aargs,
+                            text,
+                            (c.Flags & 4) != 0,
+                            c.AuxSym,
+                            c.SubFirst,
+                            outBuf,
+                        );
+
+                        DocHashTypeRef(types, text, c.TySlot, outBuf, 0);
+                        DocHashLenStr(outBuf, text.Get(c.Name));
+                        cm = c.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, ")\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // interfaces (Kind 7)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 7) {
+                DocBufPushStr(outBuf, "interface:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                u32 mc = 0;
+                u32 mm = d.MemberFirst;
+                while (mm != u32.MaxValue) {
+                    if (members.TryGetAt(mm, out var m)) {
+                        mc = AddU32(mc, 1);
+                        mm = m.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "methods[");
+                DocAppendU32Dec(outBuf, mc);
+                DocBufPushStr(outBuf, "](");
+                mm = d.MemberFirst;
+                while (mm != u32.MaxValue) {
+                    if (members.TryGetAt(mm, out var m)) {
+                        DocHashAttrs(attrs, aargs, text, m.AttrFirst, outBuf);
+                        DocHashTypeRef(types, text, m.TySlot, outBuf, 0);
+                        DocHashLenStr(outBuf, text.Get(m.Name));
+                        DocHashParams(types, meta, text, m.SubFirst, outBuf);
+                        DocHashEffectsClause(meta, text, m.ExprSlot, outBuf);
+                        DocHashContracts(
+                            types,
+                            meta,
+                            contracts,
+                            stmts,
+                            exprs,
+                            eaux,
+                            text,
+                            m.ContractFirst,
+                            outBuf,
+                            0,
+                        );
+
+                        mm = m.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, ")\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // protocols (Kind 8)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 8) {
+                DocBufPushStr(outBuf, "protocol:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                u32 sc2 = 0;
+                u32 sm2 = d.MemberFirst;
+                while (sm2 != u32.MaxValue) {
+                    if (members.TryGetAt(sm2, out var pst)) {
+                        sc2 = AddU32(sc2, 1);
+                        sm2 = pst.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "states[");
+                DocAppendU32Dec(outBuf, sc2);
+                DocBufPushStr(outBuf, "](");
+                sm2 = d.MemberFirst;
+                while (sm2 != u32.MaxValue) {
+                    if (members.TryGetAt(sm2, out var pst)) {
+                        DocHashAttrs(attrs, aargs, text, pst.AttrFirst, outBuf);
+                        DocHashLenStr(outBuf, text.Get(pst.Name));
+                        u32 tc = 0;
+                        u32 tr = pst.SubFirst;
+                        while (tr != u32.MaxValue) {
+                            if (members.TryGetAt(tr, out var trm)) {
+                                tc = AddU32(tc, 1);
+                                tr = trm.NextMember;
+                            } else {
+                                break;
+                            }
+                        }
+                        DocBufPushStr(outBuf, "tr[");
+                        DocAppendU32Dec(outBuf, tc);
+                        DocBufPushStr(outBuf, "](");
+                        tr = pst.SubFirst;
+                        while (tr != u32.MaxValue) {
+                            if (members.TryGetAt(tr, out var trm)) {
+                                DocHashLenStr(outBuf, text.Get(trm.Name));
+                                DocHashLenStr(outBuf, text.Get(trm.AuxSym));
+                                tr = trm.NextMember;
+                            } else {
+                                break;
+                            }
+                        }
+                        DocBufPushByte(outBuf, 41);
+                        sm2 = pst.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, ")\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // region_ast (Kind 10)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 10) {
+                DocBufPushStr(outBuf, "region_ast:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
+                DocBufPushStr(outBuf, "var=");
+                DocHashBit(outBuf, (d.Flags & 1) != 0);
+                DocBufPushStr(outBuf, ":cap=");
+                DocAppendU32Dec(outBuf, d.CapVal);
+                DocBufPushByte(outBuf, 58);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                DocHashOptStr(outBuf, (d.Flags & 2) != 0, text.Get(d.AuxSym));
+                if ((d.Flags & 4) != 0) {
+                    DocBufPushStr(outBuf, "phase=1:");
+                    DocHashLenStr(outBuf, text.Get(d.AuxSym2));
+                    DocHashLenStr(outBuf, text.Get(d.AuxSym3));
+                } else {
+                    DocBufPushStr(outBuf, "phase=0;");
+                }
+                DocHashRegionMembers(attrs, aargs, types, members, text, d.MemberFirst, outBuf);
+                u32 cc2 = 0;
+                u32 vc = d.BodyFirst;
+                while (vc != u32.MaxValue) {
+                    if (members.TryGetAt(vc, out var cm)) {
+                        cc2 = AddU32(cc2, 1);
+                        vc = cm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "cases[");
+                DocAppendU32Dec(outBuf, cc2);
+                DocBufPushStr(outBuf, "](");
+                vc = d.BodyFirst;
+                while (vc != u32.MaxValue) {
+                    if (members.TryGetAt(vc, out var cm)) {
+                        DocHashLenStr(outBuf, text.Get(cm.Name));
+                        DocHashRegionMembers(
+                            attrs,
+                            aargs,
+                            types,
+                            members,
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
