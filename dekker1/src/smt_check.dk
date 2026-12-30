@@ -11824,6 +11824,386 @@ SchkSymExecOut SchkSymExecSwitchArms(
         if (env.TryGetAt(ei, out var ePre)) {
             if (saveStack.LiveCount >= 512) {
                 return failOut;
+            }
+            var sid = saveStack.Spawn();
+            if (saveStack.TryGet(sid, out var sv)) {
+                sv.EnvIdx = ei;
+                sv.OldNodeIdx = ePre.NodeIdx;
+                sv.OldActive = ePre.Active;
+            }
+        }
+        ei = AddU32(ei, 1);
+    }
+    SchkSymExecOut tOut = SchkSymExecStmtChain(
+        arm.BodyFirst,
+        inSt,
+        dom,
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        text,
+        nodes,
+        env,
+        saveStack,
+        inlineDepth,
+        nextD,
+    );
+
+    if (tOut.IsOk == 0) {
+        return failOut;
+    }
+    u32 thenSnapStart = saveStack.LiveCount;
+    ei = 0;
+    while (ei < baseEnvLen) {
+        if (env.TryGetAt(ei, out var eThen)) {
+            if (saveStack.LiveCount >= 512) {
+                return failOut;
+            }
+            var sid2 = saveStack.Spawn();
+            if (saveStack.TryGet(sid2, out var sv2)) {
+                sv2.EnvIdx = ei;
+                sv2.OldNodeIdx = eThen.NodeIdx;
+                sv2.OldActive = eThen.Active;
+            }
+        }
+        ei = AddU32(ei, 1);
+    }
+    ei = 0;
+    while (ei < baseEnvLen) {
+        if (saveStack.TryGetAt(AddU32(preSnapStart, ei), out var preSv)) {
+            if (env.TryGetAt(ei, out var eRest)) {
+                eRest.NodeIdx = preSv.OldNodeIdx;
+                eRest.Active = preSv.OldActive;
+            }
+        }
+        ei = AddU32(ei, 1);
+    }
+    SchkSymExecOut eOut = SchkSymExecSwitchArms(
+        scrN,
+        arm.NextArm,
+        inSt,
+        dom,
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        text,
+        nodes,
+        env,
+        saveStack,
+        inlineDepth,
+        nextD,
+    );
+
+    if (eOut.IsOk == 0) {
+        return failOut;
+    }
+    ei = 0;
+    while (ei < baseEnvLen) {
+        u32 tNode = u32.MaxValue;
+        if (saveStack.TryGetAt(AddU32(thenSnapStart, ei), out var tSv)) {
+            tNode = tSv.OldNodeIdx;
+        }
+        if (env.TryGetAt(ei, out var eCur)) {
+            if (eCur.Active == 1 && tNode != eCur.NodeIdx) {
+                eCur.NodeIdx = SchkSymNewIte(
+                    nodes,
+                    condN,
+                    tNode,
+                    eCur.NodeIdx,
+                    SchkSymNodeIsBool(nodes, tNode),
+                );
+            }
+        }
+
+        ei = AddU32(ei, 1);
+    }
+    return SchkSymMergeReturnStates(nodes, condN, tOut, eOut);
+}
+
+u32 SchkLowerLatticeTemplate(
+    u32 latDeclIdx,
+    SchkLatDomain dom,
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    SchkSymNodes nodes,
+    u32 inlineDepth,
+) {
+    if (inlineDepth > 4 || latDeclIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!decls.TryGetAt(latDeclIdx, out var d)) {
+        return u32.MaxValue;
+    }
+    u32 paramFirst = u32.MaxValue;
+    u32 bodyFirst = u32.MaxValue;
+    if (d.Tag == DeclsTag.LatticeDecl) {
+        paramFirst = d.ParamFirst;
+        bodyFirst = d.BodyFirst;
+    } else if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 0) {
+        paramFirst = d.ParamFirst;
+        bodyFirst = d.BodyFirst;
+    } else {
+        return u32.MaxValue;
+    }
+    if (paramFirst == u32.MaxValue || bodyFirst == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!params.TryGetAt(paramFirst, out var p0)) {
+        return u32.MaxValue;
+    }
+    if (p0.NextParam == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!params.TryGetAt(p0.NextParam, out var p1)) {
+        return u32.MaxValue;
+    }
+
+    using var env = SchkSymEnv.Init();
+    using var saveStack = SchkSymSave.Init();
+    u32 nP0 = SchkSymNewParam(nodes, 0, dom.IsBool);
+    u32 nP1 = SchkSymNewParam(nodes, 1, dom.IsBool);
+    SchkSymEnvPush(env, p0.Name, nP0);
+    SchkSymEnvPush(env, p1.Name, nP1);
+    SchkSymExecOut initSt = SchkSymExecOut {
+        IsOk = 1,
+        HasRet = 0,
+        AlwaysRet = 0,
+        RetCondNode = u32.MaxValue,
+        RetValNode = u32.MaxValue,
+    };
+    SchkSymExecOut res = SchkSymExecStmtChain(
+        bodyFirst,
+        initSt,
+        dom,
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        text,
+        nodes,
+        env,
+        saveStack,
+        inlineDepth,
+        0,
+    );
+
+    if (res.IsOk == 1 && res.AlwaysRet == 1 && res.RetValNode != u32.MaxValue) {
+        return res.RetValNode;
+    }
+    return u32.MaxValue;
+}
+
+bool SchkSymIsLiaCompat(in SchkSymNodes nodes, u32 nIdx, u32 depth) {
+    if (nIdx == u32.MaxValue || depth >= 48) {
+        return false;
+    }
+    if (!nodes.TryGetAt(nIdx, out var n)) {
+        return false;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (n.Kind == 0 || n.Kind == 1 || n.Kind == 2) {
+        return true;
+    }
+    if (n.Kind == 6 || n.Kind == 7) {
+        return false;
+    }
+    if (n.Kind == 3) {
+        if (n.OpKind == TokenKind.Tilde) {
+            return false;
+        }
+        return SchkSymIsLiaCompat(nodes, n.Lhs, nextD);
+    }
+    if (n.Kind == 5) {
+        return SchkSymIsLiaCompat(nodes, n.Cond, nextD) && SchkSymIsLiaCompat(nodes, n.Lhs, nextD) && SchkSymIsLiaCompat(nodes, n.Rhs, nextD);
+    }
+    if (n.Kind == 4) {
+        bool isLinArith = n.OpKind == TokenKind.Plus || n.OpKind == TokenKind.Minus || n.OpKind == TokenKind.SatAdd || n.OpKind == TokenKind.SatSub;
+
+        bool isCmpOrBool = n.OpKind == TokenKind.AndAnd || n.OpKind == TokenKind.OrOr || n.OpKind == TokenKind.EqEq || n.OpKind == TokenKind.LAngle || n.OpKind == TokenKind.Le || n.OpKind == TokenKind.RAngle || n.OpKind == TokenKind.Ge;
+
+        if (isLinArith || isCmpOrBool) {
+            return SchkSymIsLiaCompat(nodes, n.Lhs, nextD) && SchkSymIsLiaCompat(nodes, n.Rhs, nextD);
+        }
+        if (n.OpKind == TokenKind.Star) {
+            bool lLit = false;
+            bool rLit = false;
+            if (nodes.TryGetAt(n.Lhs, out var ln)) {
+                lLit = ln.Kind == 0;
+            }
+            if (nodes.TryGetAt(n.Rhs, out var rn)) {
+                rLit = rn.Kind == 0;
+            }
+            if (lLit || rLit) {
+                return SchkSymIsLiaCompat(nodes, n.Lhs, nextD) && SchkSymIsLiaCompat(nodes, n.Rhs, nextD);
+            }
+        }
+    }
+    return false;
+}
+
+// Pure Bool SMT-LIB2 Emitter
+bool SchkEmitSymPureBool(
+    in SchkSymNodes nodes,
+    u32 nIdx,
+    str p0Name,
+    str p1Name,
+    Arena outBuf,
+    u32 depth,
+) {
+    if (nIdx == u32.MaxValue || depth >= 48) {
+        return false;
+    }
+    if (!nodes.TryGetAt(nIdx, out var n)) {
+        return false;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (n.Kind == 1) {
+        if (n.AuxA != 0) {
+            return SmtcPushStr(outBuf, "true");
+        }
+        return SmtcPushStr(outBuf, "false");
+    }
+    if (n.Kind == 2) {
+        if (n.AuxA == 0) {
+            return SmtcPushStr(outBuf, p0Name);
+        }
+        return SmtcPushStr(outBuf, p1Name);
+    }
+    if (n.Kind == 3 && n.OpKind == TokenKind.Bang) {
+        SmtcPushStr(outBuf, "(not ");
+        if (!SchkEmitSymPureBool(nodes, n.Lhs, p0Name, p1Name, outBuf, nextD)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    if (n.Kind == 4) {
+        if (n.OpKind == TokenKind.AndAnd) {
+            SmtcPushStr(outBuf, "(and ");
+        } else if (n.OpKind == TokenKind.OrOr) {
+            SmtcPushStr(outBuf, "(or ");
+        } else if (n.OpKind == TokenKind.EqEq) {
+            SmtcPushStr(outBuf, "(= ");
+        } else {
+            return false;
+        }
+        if (!SchkEmitSymPureBool(nodes, n.Lhs, p0Name, p1Name, outBuf, nextD)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 32);
+        if (!SchkEmitSymPureBool(nodes, n.Rhs, p0Name, p1Name, outBuf, nextD)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    if (n.Kind == 5) {
+        SmtcPushStr(outBuf, "(ite ");
+        if (!SchkEmitSymPureBool(nodes, n.Cond, p0Name, p1Name, outBuf, nextD)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 32);
+        if (!SchkEmitSymPureBool(nodes, n.Lhs, p0Name, p1Name, outBuf, nextD)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 32);
+        if (!SchkEmitSymPureBool(nodes, n.Rhs, p0Name, p1Name, outBuf, nextD)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    return false;
+}
+
+// QF_LIA SMT-LIB2 Emitter (with hoisted Boolean-ITE definitions for Int terms)
+bool SchkEmitSymLiaNode(
+    in SchkSymNodes nodes,
+    u32 nIdx,
+    str p0Name,
+    str p1Name,
+    SmtcI128 satLo,
+    SmtcI128 satHi,
+    Arena declsBuf,
+    Arena assertsBuf,
+    Arena termOut,
+    SchkEmitTmp tmpState,
+    u32 depth,
+) {
+    if (nIdx == u32.MaxValue || depth >= 48) {
+        return false;
+    }
+    if (!nodes.TryGetAt(nIdx, out var n)) {
+        return false;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (n.Kind == 0) {
+        SmtcI128 iv = SmtcI128 { Neg = n.ValNeg, Hi = n.ValHi, Lo = n.ValLo };
+        SmtcFmtSmtInt(iv, termOut);
+        return true;
+    }
+    if (n.Kind == 1) {
+        if (n.AuxA != 0) {
+            return SmtcPushStr(termOut, "true");
+        }
+        return SmtcPushStr(termOut, "false");
+    }
+    if (n.Kind == 2) {
+        if (n.AuxA == 0) {
+            return SmtcPushStr(termOut, p0Name);
+        }
+        return SmtcPushStr(termOut, p1Name);
+    }
+    if (n.Kind == 3) {
+        using var rB = Arena.Scratch(2.KB);
+        if (!SchkEmitSymLiaNode(
+            nodes,
+            n.Lhs,
+            p0Name,
+            p1Name,
+            satLo,
+            satHi,
+            declsBuf,
+            assertsBuf,
+            rB,
+            tmpState,
+            nextD,
+        )) {
+            return false;
+        }
+        if (n.OpKind == TokenKind.Bang) {
+            SmtcPushStr(termOut, "(not ");
+        } else if (n.OpKind == TokenKind.Minus) {
+            SmtcPushStr(termOut, "(- ");
+        } else {
+            return false;
+        }
+        SmtcPushStr(termOut, rB.AsStr());
+        SmtcPushByte(termOut, 41);
+        return true;
+    }
+    if (n.Kind == 4) {
+        using var lB = Arena.Scratch(2.KB);
+        using var rB = Arena.Scratch(2.KB);
+        if (!SchkEmitSymLiaNode(
+            nodes,
 }
 
 pub void SchkVerifyCrdtLattices(
