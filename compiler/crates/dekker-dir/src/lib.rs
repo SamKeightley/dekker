@@ -8845,6 +8845,386 @@ fn push_wire_layout(out: &mut String, name: &str, layout: &wire::WireLayout) {
                 );
                 for v in valid_values {
                     let _ = write!(out, "{v};");
+                }
+                out.push(')');
+            }
+            wire::WireFieldKind::NestedWire { name: nname } => {
+                out.push_str("nested:");
+                push_len_str(out, nname);
+            }
+        }
+    }
+    out.push_str(")\n");
+}
+
+fn push_column_decl_full(out: &mut String, arena: &AstArena, col: &ColumnDecl) {
+    let _ = write!(out, "ghost={}:", u8::from(col.is_ghost));
+    match col.derived_expr {
+        Some(eid) => {
+            out.push_str("der=1:");
+            push_expr(out, arena, eid);
+        }
+        None => out.push_str("der=0;"),
+    }
+    push_attrs(out, &col.attrs);
+    push_lattice_spec(out, &col.lattice_spec);
+    push_type_ref(out, &col.ty);
+    push_len_str(out, &col.name);
+}
+
+fn push_region_members_full(out: &mut String, arena: &AstArena, members: &[RegionMember]) {
+    let _ = write!(out, "members[{}](", members.len());
+    for member in members {
+        match member {
+            RegionMember::Include { schema, .. } => {
+                out.push_str("inc:");
+                push_len_str(out, schema);
+            }
+            RegionMember::Column(col) => {
+                out.push_str("col:");
+                push_column_decl_full(out, arena, col);
+            }
+        }
+    }
+    out.push(')');
+}
+
+fn collect_requires_target_names(module: &Module) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for f in module.functions.iter().chain(module.lattices.iter()) {
+        if f.contracts.iter().any(|c| c.kind == ContractKind::Requires) {
+            out.insert(f.name.clone());
+        }
+    }
+    for iface in &module.interfaces {
+        for m in &iface.methods {
+            if m.contracts.iter().any(|c| c.kind == ContractKind::Requires) {
+                out.insert(m.name.clone());
+                out.insert(format!("{}.{}", iface.name, m.name));
+            }
+        }
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            if m.contracts.iter().any(|c| c.kind == ContractKind::Requires) {
+                out.insert(m.name.clone());
+                out.insert(format!("{}.{}", imp.target_ty, m.name));
+            }
+        }
+    }
+    out
+}
+
+fn collect_callees_referenced_by_others(module: &Module) -> BTreeSet<String> {
+    let mut items: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for f in module.functions.iter().chain(module.lattices.iter()) {
+        let mut refs = BTreeSet::new();
+        for c in &f.contracts {
+            if let Some(eid) = c.expr {
+                collect_expr_call_targets(eid, &module.arena, &mut refs);
+            }
+            for &extra in &c.extra_exprs {
+                collect_expr_call_targets(extra, &module.arena, &mut refs);
+            }
+        }
+        if let FnBody::Block(stmts) = &f.body {
+            collect_stmts_call_targets(stmts, &module.arena, &mut refs);
+        }
+        items.push((f.name.clone(), refs));
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            let subject = format!("{}.{}", imp.target_ty, m.name);
+            let mut refs = BTreeSet::new();
+            for c in &m.contracts {
+                if let Some(eid) = c.expr {
+                    collect_expr_call_targets(eid, &module.arena, &mut refs);
+                }
+                for &extra in &c.extra_exprs {
+                    collect_expr_call_targets(extra, &module.arena, &mut refs);
+                }
+            }
+            if let FnBody::Block(stmts) = &m.body {
+                collect_stmts_call_targets(stmts, &module.arena, &mut refs);
+            }
+            items.push((subject, refs));
+        }
+    }
+    let mut extra_refs = BTreeSet::new();
+    for pipe in &module.pipelines {
+        collect_stmts_call_targets(&pipe.steps, &module.arena, &mut extra_refs);
+    }
+    for ver in &module.verifies {
+        collect_stmts_call_targets(&ver.body, &module.arena, &mut extra_refs);
+    }
+    if !module.top_stmts.is_empty() {
+        collect_stmts_call_targets(&module.top_stmts, &module.arena, &mut extra_refs);
+    }
+    for mig in &module.migrations {
+        for c in &mig.contracts {
+            if let Some(eid) = c.expr {
+                collect_expr_call_targets(eid, &module.arena, &mut extra_refs);
+            }
+        }
+    }
+    let mut referenced = extra_refs;
+    for (owner, refs) in &items {
+        let short = owner.rsplit('.').next().unwrap_or(owner.as_str());
+        for target in refs {
+            if target != owner && target != short {
+                referenced.insert(target.clone());
+            }
+        }
+    }
+    referenced
+}
+
+fn push_callable_call_summary(
+    out: &mut String,
+    arena: &AstArena,
+    stmts: &[StmtId],
+    requires_targets: &BTreeSet<String>,
+) {
+    let mut callees = BTreeSet::new();
+    let mut req_calls = Vec::new();
+    collect_stmts_calls_and_req_sites(stmts, arena, requires_targets, &mut callees, &mut req_calls);
+    let _ = write!(out, "cg[{}](", callees.len());
+    for c in &callees {
+        push_len_str(out, c);
+    }
+    let _ = write!(out, ")reqcalls[{}](", req_calls.len());
+    for &(callee, args) in &req_calls {
+        push_expr(out, arena, callee);
+        let _ = write!(out, "[{}](", args.len());
+        for &arg in args {
+            push_expr(out, arena, arg);
+        }
+        out.push(')');
+    }
+    out.push(')');
+}
+
+fn collect_stmts_call_targets(stmts: &[StmtId], arena: &AstArena, out: &mut BTreeSet<String>) {
+    let empty_req = BTreeSet::new();
+    let mut unused = Vec::new();
+    collect_stmts_calls_and_req_sites(stmts, arena, &empty_req, out, &mut unused);
+}
+
+fn collect_expr_call_targets(expr_id: ExprId, arena: &AstArena, out: &mut BTreeSet<String>) {
+    let empty_req = BTreeSet::new();
+    let mut unused = Vec::new();
+    collect_expr_calls_and_req_sites(expr_id, arena, &empty_req, out, &mut unused);
+}
+
+fn collect_stmts_calls_and_req_sites<'a>(
+    stmts: &[StmtId],
+    arena: &'a AstArena,
+    requires_targets: &BTreeSet<String>,
+    callees: &mut BTreeSet<String>,
+    req_calls: &mut Vec<(ExprId, &'a [ExprId])>,
+) {
+    for &sid in stmts {
+        if let Some(lcontracts) = arena.loop_contracts.get(&sid) {
+            for c in lcontracts {
+                if let Some(eid) = c.expr {
+                    collect_expr_calls_and_req_sites(
+                        eid,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                for &extra in &c.extra_exprs {
+                    collect_expr_calls_and_req_sites(
+                        extra,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+            }
+        }
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => {
+                collect_expr_calls_and_req_sites(
+                    *init,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_expr_calls_and_req_sites(
+                    *target,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_expr_calls_and_req_sites(
+                    *value,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                collect_expr_calls_and_req_sites(*e, arena, requires_targets, callees, req_calls);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_expr_calls_and_req_sites(
+                    *cond,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    then_body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    else_body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_expr_calls_and_req_sites(
+                    *init,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    else_body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_expr_calls_and_req_sites(
+                    *scrutinee,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                for arm in arms {
+                    if let SwitchPattern::Expr(p) = arm.pattern {
+                        collect_expr_calls_and_req_sites(
+                            p,
+                            arena,
+                            requires_targets,
+                            callees,
+                            req_calls,
+                        );
+                    }
+                    collect_stmts_calls_and_req_sites(
+                        &arm.body,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_expr_calls_and_req_sites(
+                    *cond,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    collect_stmts_calls_and_req_sites(
+                        &[*i],
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                if let Some(c) = cond {
+                    collect_expr_calls_and_req_sites(
+                        *c,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                if let Some(s) = step {
+                    collect_stmts_calls_and_req_sites(
+                        &[*s],
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_expr_calls_and_req_sites(
+                    *start,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_expr_calls_and_req_sites(*end, arena, requires_targets, callees, req_calls);
 }
 
 #[cfg(test)]
