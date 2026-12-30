@@ -11398,6 +11398,386 @@ void SspcVerifyPolicyClaim(
     SmtcObligations obs,
 ) {
     // Extract predicate after first comma (if any)
+    u32 len = StrLen(argsStr);
+    u32 commaPos = u32.MaxValue;
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(argsStr, i) == 44) {
+            commaPos = i;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    using var predBuf = Arena.Scratch(512);
+    if (commaPos != u32.MaxValue) {
+        SspcCopyTrimmedSlice(argsStr, AddU32(commaPos, 1), len, predBuf);
+    } else {
+        SspcCopyTrimmedSlice(argsStr, 0, len, predBuf);
+    }
+    str pred = predBuf.AsStr();
+    u32 pLen = StrLen(pred);
+
+    bool satisfied = pLen > 0;
+    using var failBuf = Arena.Scratch(512);
+    if (pLen == 0) {
+        SmtcPushStr(failBuf, "empty policy flag expression");
+    } else {
+        using var flagBuf = Arena.Scratch(256);
+        u32 pos = 0;
+        while (pos <= pLen) {
+            u32 nextAmp = pos;
+            while (nextAmp < pLen) {
+                if (
+                    StrByteAt(pred, nextAmp) == 38
+                    && AddU32(nextAmp, 1) < pLen
+                    && StrByteAt(pred, AddU32(nextAmp, 1)) == 38
+                ) {
+                    break;
+                }
+                nextAmp = AddU32(nextAmp, 1);
+            }
+            SspcCopyTrimmedSlice(pred, pos, nextAmp, flagBuf);
+            str flag = flagBuf.AsStr();
+            if (StrEq(flag, "Deterministic")) {
+                if (opts.PolicyDet != 1) {
+                    satisfied = false;
+                    if (failBuf.UsedBytes > 0) {
+                        SmtcPushStr(failBuf, ", ");
+                    }
+                    SmtcPushStr(failBuf, "Deterministic");
+                }
+            } else if (StrEq(flag, "NoDynamicGrowth")) {
+                if (opts.PolicyNoDyn != 1) {
+                    satisfied = false;
+                    if (failBuf.UsedBytes > 0) {
+                        SmtcPushStr(failBuf, ", ");
+                    }
+                    SmtcPushStr(failBuf, "NoDynamicGrowth");
+                }
+            } else if (StrEq(flag, "ConstantTime")) {
+                if (opts.PolicyCt != 1) {
+                    satisfied = false;
+                    if (failBuf.UsedBytes > 0) {
+                        SmtcPushStr(failBuf, ", ");
+                    }
+                    SmtcPushStr(failBuf, "ConstantTime");
+                }
+            } else {
+                // Unknown or empty policy flag MUST fail closed!
+                satisfied = false;
+                if (failBuf.UsedBytes > 0) {
+                    SmtcPushStr(failBuf, ", ");
+                }
+                if (StrLen(flag) == 0) {
+                    SmtcPushStr(failBuf, "<empty>");
+                } else {
+                    SmtcPushStr(failBuf, flag);
+                }
+            }
+            if (nextAmp >= pLen) {
+                break;
+            }
+            pos = AddU32(nextAmp, 2);
+        }
+    }
+
+    using var smtBuf = Arena.Scratch(1.KB);
+    SmtcPushStr(smtBuf, "; Dekker Policy Claim: ");
+    SspcPushSanitizedComment(smtBuf, descStr);
+    SmtcPushStr(
+        smtBuf,
+        "\n(set-logic QF_UF)\n(declare-const policy_holds Bool)\n(assert (= policy_holds ",
+    );
+
+    if (satisfied) {
+        SmtcPushStr(smtBuf, "true");
+    } else {
+        SmtcPushStr(smtBuf, "false");
+    }
+    SmtcPushStr(smtBuf, "))\n(assert (not policy_holds))\n(check-sat)\n");
+
+    TextId subj = nsSym;
+    if (subj == 0) {
+        subj = text.Intern("module");
+    }
+    if (satisfied) {
+        SspcAddDirectObligation(
+            smtBuf,
+            subj,
+            "claim_policy",
+            descStr,
+            0,
+            "",
+            u32.MaxValue,
+            u32.MaxValue,
+            claimDeclIdx,
+            u32.MaxValue,
+            text,
+            obs,
+        );
+    } else {
+        using var cexBuf = Arena.Scratch(512);
+        SmtcPushStr(cexBuf, "[ModulePolicy] does not satisfy required flag(s): ");
+        SmtcPushStr(cexBuf, failBuf.AsStr());
+        SspcAddDirectObligation(
+            smtBuf,
+            subj,
+            "claim_policy",
+            descStr,
+            2,
+            cexBuf.AsStr(),
+            u32.MaxValue,
+            u32.MaxValue,
+            claimDeclIdx,
+            u32.MaxValue,
+            text,
+            obs,
+        );
+    }
+}
+
+void SspcVerifyStaticProofClaim(
+    u32 claimDeclIdx,
+    str descStr,
+    str targetStr,
+    in Decls decls,
+    in SmtcFnProven fnProven,
+    Text text,
+    SmtcObligations obs,
+) {
+    using var cleanTarget = Arena.Scratch(256);
+    SspcTrimAndCollapseDots(targetStr, cleanTarget);
+    str tgt = cleanTarget.AsStr();
+    TextId tgtSym = text.Intern(tgt);
+
+    bool found = false;
+    u32 isTodo = 0;
+    u32 allProven = 0;
+    u32 hasFailedReq = 0;
+
+    u32 fi = 0;
+    while (fi < fnProven.LiveCount) {
+        if (fnProven.TryGetAt(fi, out var fp)) {
+            if (StrEq(text.Get(fp.Subject), tgt)) {
+                found = true;
+                isTodo = fp.IsTodo;
+                allProven = fp.AllProven;
+                hasFailedReq = fp.HasFailedReq;
+                break;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+
+    // Fallback: check LatticeDecl or FnDecl directly if not yet in fnProven
+    if (!found) {
+        u32 di = 0;
+        while (di < decls.LiveCount) {
+            if (decls.TryGetAt(di, out var d)) {
+                if (d.Tag == DeclsTag.LatticeDecl && StrEq(text.Get(d.Name), tgt)) {
+                    found = true;
+                    if (d.BodyFirst == u32.MaxValue) {
+                        isTodo = 1;
+                    } else {
+                        allProven = 1;
+                        u32 oi = 0;
+                        while (oi < obs.LiveCount) {
+                            if (obs.TryGetAt(oi, out var ob)) {
+                                if (ob.DeclSlot == di || ob.Subject == d.Name) {
+                                    if (ob.Status != 0) {
+                                        allProven = 0;
+                                    }
+                                }
+                            }
+                            oi = AddU32(oi, 1);
+                        }
+                    }
+                    break;
+                }
+            }
+            di = AddU32(di, 1);
+        }
+    }
+
+    u32 status = 2;
+    using var cexBuf = Arena.Scratch(512);
+    if (!found) {
+        status = 2;
+        SmtcPushStr(cexBuf, "static_proof target `");
+        SmtcPushStr(cexBuf, tgt);
+        SmtcPushStr(cexBuf, "` not found in module");
+    } else if (isTodo == 1) {
+        status = 3;
+    } else if (allProven == 1 && hasFailedReq == 0) {
+        status = 0;
+    } else {
+        status = 2;
+        SmtcPushStr(cexBuf, "function `");
+        SmtcPushStr(cexBuf, tgt);
+        SmtcPushStr(cexBuf, "` has one or more unverified SMT obligations");
+    }
+
+    using var smtBuf = Arena.Scratch(1.KB);
+    SmtcPushStr(smtBuf, "; Dekker Claim: ");
+    SspcPushSanitizedComment(smtBuf, descStr);
+    SmtcPushStr(smtBuf, "\n; verify static_proof(");
+    SspcPushSanitizedComment(smtBuf, tgt);
+    SmtcPushStr(
+        smtBuf,
+        ")\n(set-logic QF_UF)\n(declare-const all_vcs_proven Bool)\n(assert (= all_vcs_proven ",
+    );
+
+    if (status == 0) {
+        SmtcPushStr(smtBuf, "true");
+    } else {
+        SmtcPushStr(smtBuf, "false");
+    }
+    SmtcPushStr(smtBuf, "))\n(assert (not all_vcs_proven))\n(check-sat)\n");
+
+    SspcAddDirectObligation(
+        smtBuf,
+        tgtSym,
+        "claim_static_proof",
+        descStr,
+        status,
+        cexBuf.AsStr(),
+        u32.MaxValue,
+        u32.MaxValue,
+        claimDeclIdx,
+        u32.MaxValue,
+        text,
+        obs,
+    );
+}
+
+pub void SspcVerifyClaimsAndEquiv(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SmtcOptions opts,
+    Text text,
+    TextId nsSym,
+    SmtcObligations obs,
+    SmtcFnProven fnProven,
+    SmtcModel scratchModel,
+) {
+    // 1. Classic `.dk` ClaimDecl blocks
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.ClaimDecl) {
+                str descStr = text.Get(d.Name);
+                u32 curV = d.MemberFirst;
+                u32 vGuard = 0;
+                while (curV != u32.MaxValue && vGuard < 128) {
+                    if (!members.TryGetAt(curV, out var v)) {
+                        break;
+                    }
+                    str vKind = text.Get(v.Name);
+                    str vArgs = text.Get(v.TypeName);
+                    if (v.HasVal == 1) {
+                        vArgs = text.Get(v.ValLit);
+                    }
+
+                    if (StrEq(vKind, "policy")) {
+                        SspcVerifyPolicyClaim(di, descStr, vArgs, opts, text, nsSym, obs);
+                    } else if (StrEq(vKind, "static_proof")) {
+                        SspcVerifyStaticProofClaim(di, descStr, vArgs, decls, fnProven, text, obs);
+                    } else if (StrEq(vKind, "equivalence")) {
+                        // Split vArgs on comma into exactly 2 function names
+                        u32 aLen = StrLen(vArgs);
+                        u32 comma1 = u32.MaxValue;
+                        u32 comma2 = u32.MaxValue;
+                        u32 ci = 0;
+                        while (ci < aLen) {
+                            if (StrByteAt(vArgs, ci) == 44) {
+                                if (comma1 == u32.MaxValue) {
+                                    comma1 = ci;
+                                } else {
+                                    comma2 = ci;
+                                    break;
+                                }
+                            }
+                            ci = AddU32(ci, 1);
+                        }
+                        if (comma1 == u32.MaxValue || comma2 != u32.MaxValue) {
+                            SspcEmitEquivFail(
+                                di,
+                                text.Intern(vArgs),
+                                descStr,
+                                2,
+                                "verify equivalence(RefFn, OptFn) requires exactly 2 function names",
+                                text,
+                                obs,
+                            );
+                        } else {
+                            using var refBuf = Arena.Scratch(256);
+                            using var optBuf = Arena.Scratch(256);
+                            SspcCopyTrimmedSlice(vArgs, 0, comma1, refBuf);
+                            SspcCopyTrimmedSlice(vArgs, AddU32(comma1, 1), aLen, optBuf);
+                            if (refBuf.UsedBytes == 0 || optBuf.UsedBytes == 0) {
+                                SspcEmitEquivFail(
+                                    di,
+                                    text.Intern(vArgs),
+                                    descStr,
+                                    2,
+                                    "verify equivalence(RefFn, OptFn) requires 2 non-empty function names",
+                                    text,
+                                    obs,
+                                );
+                            } else {
+                                SspcVerifyEquivalencePair(
+                                    di,
+                                    descStr,
+                                    refBuf.AsStr(),
+                                    optBuf.AsStr(),
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    contracts,
+                                    opts,
+                                    text,
+                                    obs,
+                                    scratchModel,
+                                );
+                            }
+                        }
+                    } else {
+                        // Fail-closed on ANY unknown verify kind (e.g. `verify totally_made_up(Nop);`)
+                        u32 unkStatus = 2;
+                        using var firstArg = Arena.Scratch(256);
+                        u32 uLen = StrLen(vArgs);
+                        u32 uComma = uLen;
+                        u32 ui = 0;
+                        while (ui < uLen) {
+                            if (StrByteAt(vArgs, ui) == 44) {
+                                uComma = ui;
+                                break;
+                            }
+                            ui = AddU32(ui, 1);
+                        }
+                        SspcCopyTrimmedSlice(vArgs, 0, uComma, firstArg);
+                        u32 fiChk = 0;
+                        while (fiChk < fnProven.LiveCount) {
+                            if (fnProven.TryGetAt(fiChk, out var fp)) {
+                                if (
+                                    StrEq(text.Get(fp.Subject), firstArg.AsStr())
+                                    && fp.IsTodo == 1
+                                ) {
+                                    unkStatus = 3;
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
