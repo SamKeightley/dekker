@@ -8738,6 +8738,386 @@ SspcEqExecState SspcEqMergeIfBranches(
     if (meta.TryGetAt(0, out var mPop)) {
         mPop.LocalLen = outerLocLen;
         mPop.SnapLocalLen = preLocBase;
+        mPop.SnapColLen = preColBase;
+        mPop.SnapRetLen = preRetBase;
+    }
+    st.Returned = SspcEqMkIteBool(
+        meta,
+        declBuf,
+        assertBuf,
+        text,
+        condB,
+        thenSt.Returned,
+        elseSt.Returned,
+    );
+
+    st.Broken = SspcEqMkIteBool(
+        meta,
+        declBuf,
+        assertBuf,
+        text,
+        condB,
+        thenSt.Broken,
+        elseSt.Broken,
+    );
+
+    st.Continued = SspcEqMkIteBool(
+        meta,
+        declBuf,
+        assertBuf,
+        text,
+        condB,
+        thenSt.Continued,
+        elseSt.Continued,
+    );
+
+    st.Trapped = SspcEqMkIteBool(
+        meta,
+        declBuf,
+        assertBuf,
+        text,
+        condB,
+        thenSt.Trapped,
+        elseSt.Trapped,
+    );
+
+    if (thenSt.HasRetVal == 1 && elseSt.HasRetVal == 1) {
+        st.RetVal = SspcEqMkIteVal(
+            meta,
+            declBuf,
+            assertBuf,
+            text,
+            condB,
+            thenSt.RetVal,
+            elseSt.RetVal,
+        );
+
+        st.HasRetVal = 1;
+    } else if (thenSt.HasRetVal == 1) {
+        st.RetVal = thenSt.RetVal;
+        st.HasRetVal = 1;
+    } else if (elseSt.HasRetVal == 1) {
+        st.RetVal = elseSt.RetVal;
+        st.HasRetVal = 1;
+    }
+    return st;
+}
+
+SspcEqExecState SspcEqExecAssignIdent(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    SspcEqMeta meta,
+    SspcEqLocals locals,
+    SspcEqRetLocals retLocals,
+    SspcEqCols cols,
+    SspcEqCursors cursors,
+    SspcEqHandles handles,
+    SspcEqSnapLocals snapLocals,
+    SspcEqSnapCols snapCols,
+    SspcEqSnapRets snapRets,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    TextId targetSym,
+    u32 valueExpr,
+    TokenKind assignOp,
+    SspcEqExecState stIn,
+    u32 depth,
+) {
+    SspcEqExecState st = stIn;
+    SspcEqBool act = SspcEqActiveCond(meta, declBuf, assertBuf, text, st);
+    SspcEqVal curV = SspcEqLookupLocal(meta, locals, targetSym);
+    if (curV.Valid == 0) {
+        st.Valid = 0;
+        st.IsUnsupported = 1;
+        st.ErrMsg = text.Intern("assignment to unknown local in equivalence check");
+        return st;
+    }
+    SspcEqExprRes vr = SspcEqEvalExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        meta,
+        locals,
+        retLocals,
+        cols,
+        cursors,
+        handles,
+        snapLocals,
+        snapCols,
+        snapRets,
+        declBuf,
+        assertBuf,
+        text,
+        valueExpr,
+        st,
+        curV.Bits,
+        curV.IsSigned,
+        AddU32(depth, 1),
+    );
+
+    st = vr.St;
+    if (vr.Val.Valid == 0) {
+        st.Valid = 0;
+        st.IsUnsupported = vr.Val.IsUnsupported;
+        st.ErrMsg = vr.Val.ErrMsg;
+        return st;
+    }
+    SspcEqVal nextV = vr.Val;
+    if (assignOp == TokenKind.Assign) {
+        if (curV.Kind == 0) {
+            nextV = SspcEqCoerceInt(
+                meta,
+                declBuf,
+                assertBuf,
+                text,
+                nextV,
+                curV.IsSigned,
+                curV.Bits,
+            );
+        }
+    } else {
+        TokenKind binOp = TokenKind.Plus;
+        if (assignOp == TokenKind.MinusEq) {
+            binOp = TokenKind.Minus;
+        } else if (assignOp == TokenKind.StarEq) {
+            binOp = TokenKind.Star;
+        } else if (assignOp == TokenKind.SlashEq) {
+            binOp = TokenKind.Slash;
+        } else if (assignOp == TokenKind.PercentEq) {
+            binOp = TokenKind.Percent;
+        } else if (assignOp == TokenKind.AmpEq) {
+            binOp = TokenKind.Amp;
+        } else if (assignOp == TokenKind.PipeEq) {
+            binOp = TokenKind.Pipe;
+        } else if (assignOp == TokenKind.CaretEq) {
+            binOp = TokenKind.Caret;
+        }
+        nextV = SspcEqEvalBinary(meta, declBuf, assertBuf, text, binOp, curV, vr.Val, st, st);
+
+        SspcEqBool trA = SspcEqBinaryTrapCond(
+            meta,
+            declBuf,
+            assertBuf,
+            text,
+            binOp,
+            curV,
+            vr.Val,
+            nextV,
+        );
+
+        st = SspcEqRecordTrap(meta, declBuf, assertBuf, text, st, trA);
+    }
+    if (nextV.Valid == 0) {
+        st.Valid = 0;
+        st.IsUnsupported = nextV.IsUnsupported;
+        st.ErrMsg = nextV.ErrMsg;
+        return st;
+    }
+    SspcEqVal finV = SspcEqMkIteVal(meta, declBuf, assertBuf, text, act, nextV, curV);
+    SspcEqSetLocal(meta, locals, targetSym, finV, 0, u32.MaxValue);
+    return st;
+}
+
+SspcEqExecState SspcEqExecAssignField(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    SspcEqMeta meta,
+    SspcEqLocals locals,
+    SspcEqRetLocals retLocals,
+    SspcEqCols cols,
+    SspcEqCursors cursors,
+    SspcEqHandles handles,
+    SspcEqSnapLocals snapLocals,
+    SspcEqSnapCols snapCols,
+    SspcEqSnapRets snapRets,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    u32 baseExpr,
+    TextId fieldName,
+    u32 valueExpr,
+    TokenKind assignOp,
+    SspcEqExecState stIn,
+    u32 depth,
+) {
+    SspcEqExecState st = stIn;
+    SspcEqBool act = SspcEqActiveCond(meta, declBuf, assertBuf, text, st);
+    u32 regIdx = u32.MaxValue;
+    if (exprs.TryGetAt(baseExpr, out var be)) {
+        if (be.Tag == ExprsTag.Ident) {
+            regIdx = SspcEqLookupCursor(meta, cursors, be.Sym);
+        }
+    }
+    if (regIdx == u32.MaxValue) {
+        st.Valid = 0;
+        st.IsUnsupported = 1;
+        st.ErrMsg = text.Intern("field assignment on non-cursor in equivalence check");
+        return st;
+    }
+    u32 colIdx = SspcEqGetOrInitCol(
+        decls,
+        members,
+        typeNodes,
+        meta,
+        cols,
+        handles,
+        declBuf,
+        text,
+        regIdx,
+        fieldName,
+    );
+
+    if (colIdx == u32.MaxValue) {
+        st.Valid = 0;
+        st.IsUnsupported = 1;
+        st.ErrMsg = text.Intern("unknown column in equivalence assignment");
+        return st;
+    }
+    SspcEqVal curC = SspcEqValErr(1, 0);
+    if (cols.TryGetAt(colIdx, out var colR)) {
+        curC = SspcEqVal {
+            Valid = 1,
+            IsUnsupported = 0,
+            Kind = colR.Kind,
+            SmtExpr = colR.CurSmt,
+            Bits = colR.Bits,
+            IsSigned = colR.IsSigned,
+            HasConst = 0,
+            ConstVal = 0,
+            RegIdx = u32.MaxValue,
+            ErrMsg = 0,
+        };
+    }
+    SspcEqExprRes vrC = SspcEqEvalExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        meta,
+        locals,
+        retLocals,
+        cols,
+        cursors,
+        handles,
+        snapLocals,
+        snapCols,
+        snapRets,
+        declBuf,
+        assertBuf,
+        text,
+        valueExpr,
+        st,
+        curC.Bits,
+        curC.IsSigned,
+        AddU32(depth, 1),
+    );
+
+    st = vrC.St;
+    if (vrC.Val.Valid == 0) {
+        st.Valid = 0;
+        st.IsUnsupported = vrC.Val.IsUnsupported;
+        st.ErrMsg = vrC.Val.ErrMsg;
+        return st;
+    }
+    SspcEqVal nextC = vrC.Val;
+    if (assignOp == TokenKind.Assign) {
+        if (curC.Kind == 0) {
+            nextC = SspcEqCoerceInt(
+                meta,
+                declBuf,
+                assertBuf,
+                text,
+                nextC,
+                curC.IsSigned,
+                curC.Bits,
+            );
+        }
+    } else {
+        TokenKind binOpC = TokenKind.Plus;
+        if (assignOp == TokenKind.MinusEq) {
+            binOpC = TokenKind.Minus;
+        } else if (assignOp == TokenKind.StarEq) {
+            binOpC = TokenKind.Star;
+        } else if (assignOp == TokenKind.SlashEq) {
+            binOpC = TokenKind.Slash;
+        }
+        nextC = SspcEqEvalBinary(meta, declBuf, assertBuf, text, binOpC, curC, vrC.Val, st, st);
+
+        SspcEqBool trC2 = SspcEqBinaryTrapCond(
+            meta,
+            declBuf,
+            assertBuf,
+            text,
+            binOpC,
+            curC,
+            vrC.Val,
+            nextC,
+        );
+
+        st = SspcEqRecordTrap(meta, declBuf, assertBuf, text, st, trC2);
+    }
+    SspcEqVal finC = SspcEqMkIteVal(meta, declBuf, assertBuf, text, act, nextC, curC);
+    if (cols.TryGetAt(colIdx, out var colW)) {
+        colW.CurSmt = finC.SmtExpr;
+        colW.Dirty = 1;
+    }
+    return st;
+}
+
+SspcEqExecState SspcEqExecStmts(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    SspcEqMeta meta,
+    SspcEqLocals locals,
+    SspcEqRetLocals retLocals,
+    SspcEqCols cols,
+    SspcEqCursors cursors,
+    SspcEqHandles handles,
+    SspcEqSnapLocals snapLocals,
+    SspcEqSnapCols snapCols,
+    SspcEqSnapRets snapRets,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    u32 stmtFirst,
+    SspcEqExecState stIn,
+    SspcEqVal retTy,
+    u32 depth,
+) {
+    SspcEqExecState st = stIn;
+    if (depth >= 24) {
+        st.Valid = 0;
+        st.IsUnsupported = 1;
+        st.ErrMsg = text.Intern("statement nesting too deep in equivalence check");
+        return st;
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
