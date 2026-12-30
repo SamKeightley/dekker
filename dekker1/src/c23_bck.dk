@@ -390,6 +390,386 @@ void C23bSanitizeIdentPart(str raw, Arena outBuf) {
     }
     u32 start = 0;
     while (start < stop && StrByteAt(raw, start) == 32) {
+        start = AddU32(start, 1);
+    }
+    while (stop > start && StrByteAt(raw, SubU32(stop, 1)) == 32) {
+        stop = SubU32(stop, 1);
+    }
+    if (start >= stop) {
+        C23hPushStr(outBuf, "anon");
+        return;
+    }
+    u32 j = start;
+    while (j < stop) {
+        u8 ch = StrByteAt(raw, j);
+        if (C23bIsAsciiAlnum(ch) || ch == 95) {
+            C23hPushByte(outBuf, ch);
+        } else {
+            C23hPushByte(outBuf, 95);
+        }
+        j = AddU32(j, 1);
+    }
+}
+
+void C23bSanitizeLocalToBuf(str raw, Arena outBuf) {
+    using var cleanBuf = Arena.Scratch(1.KB);
+    C23bSanitizeIdentPart(raw, cleanBuf);
+    str clean = cleanBuf.AsStr();
+    bool needPrefix = C23bIsCKeyword(clean);
+    if (!needPrefix) {
+        if (
+            C23bStartsWithStr(clean, "_bck_")
+            || C23bStartsWithStr(clean, "bck_")
+            || C23bStartsWithStr(clean, "dk_")
+            || C23bStartsWithStr(clean, "DK_")
+            || C23bStartsWithStr(clean, "Dk")
+        ) {
+            needPrefix = true;
+        }
+    }
+    if (needPrefix) {
+        C23hPushStr(outBuf, "bck_v_");
+    }
+    C23hPushStr(outBuf, clean);
+}
+
+void C23bSanitizeFieldToBuf(str raw, Arena outBuf) {
+    using var cleanBuf = Arena.Scratch(1.KB);
+    C23bSanitizeIdentPart(raw, cleanBuf);
+    str clean = cleanBuf.AsStr();
+    if (C23bIsCKeyword(clean)) {
+        C23hPushStr(outBuf, "bck_f_");
+    }
+    C23hPushStr(outBuf, clean);
+}
+
+void C23bEmitUpperGuard(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        C23hPushStr(outBuf, "MODULE");
+        return;
+    }
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b >= 97 && b <= 122) {
+            C23hPushByte(outBuf, b - 32);
+        } else if ((b >= 65 && b <= 90) || (b >= 48 && b <= 57)) {
+            C23hPushByte(outBuf, b);
+        } else {
+            C23hPushByte(outBuf, 95);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23bEmitKebabName(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 95) {
+            C23hPushByte(outBuf, 45);
+        } else {
+            C23hPushByte(outBuf, b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23bEmitStrLitC(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    if (len >= 2 && StrByteAt(raw, 0) == 34 && StrByteAt(raw, SubU32(len, 1)) == 34) {
+        // Lexer already preserved quotes and escape sequences; only break C11 `??` trigraphs.
+        C23hPushByte(outBuf, 34);
+        u32 i = 1;
+        u32 lim = SubU32(len, 1);
+        u8 prev = 0;
+        while (i < lim) {
+            u8 b = StrByteAt(raw, i);
+            if (b == 63 && prev == 63) {
+                C23hPushStr(outBuf, "\\?");
+            } else {
+                C23hPushByte(outBuf, b);
+            }
+            prev = b;
+            i = AddU32(i, 1);
+        }
+        C23hPushByte(outBuf, 34);
+        return;
+    }
+    C23hEmitEscapedStr(outBuf, raw);
+}
+
+TextId C23bFreshTmp(C23bCtx ctx, Text text, str tag) {
+    u32 id = 0;
+    if (ctx.TryGetAt(0, out var c)) {
+        id = c.TmpId;
+        c.TmpId = AddU32(id, 1);
+    }
+    using var buf = Arena.Scratch(128);
+    C23hPushStr(buf, "_bck_");
+    C23hPushStr(buf, tag);
+    C23hPushByte(buf, 95);
+    C23hPushU64(buf, id.ProvenTo<u64>());
+    return text.Intern(buf.AsStr());
+}
+
+u64 C23bParseU64(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return 0;
+    }
+    u32 base = 10;
+    u32 pos = 0;
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 120 || p == 88) {
+            base = 16;
+            pos = 2;
+        } else if (p == 98 || p == 66) {
+            base = 2;
+            pos = 2;
+        } else if (p == 111 || p == 79) {
+            base = 8;
+            pos = 2;
+        }
+    }
+    u64 acc = 0;
+    u64 b64 = base.ProvenTo<u64>();
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 60 || ch == 91) {
+            break;
+        }
+        if (ch != 95) {
+            u64 d = 0;
+            bool good = false;
+            if (ch >= 48 && ch <= 57) {
+                d = (ch - 48).ProvenTo<u64>();
+                good = true;
+            } else if (base == 16 && ch >= 65 && ch <= 70) {
+                d = (ch - 55).ProvenTo<u64>();
+                good = true;
+            } else if (base == 16 && ch >= 97 && ch <= 102) {
+                d = (ch - 87).ProvenTo<u64>();
+                good = true;
+            }
+            if (!good || d >= b64) {
+                break;
+            }
+            if (acc <= (u64.MaxValue - d) / b64) {
+                acc = acc * b64 + d;
+            } else {
+                return u64.MaxValue;
+            }
+        }
+        pos = AddU32(pos, 1);
+    }
+    return acc;
+}
+
+bool C23bIsValidU64Lit(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return false;
+    }
+    u32 base = 10;
+    u32 pos = 0;
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 120 || p == 88) {
+            base = 16;
+            pos = 2;
+        } else if (p == 98 || p == 66) {
+            base = 2;
+            pos = 2;
+        } else if (p == 111 || p == 79) {
+            base = 8;
+            pos = 2;
+        }
+    }
+    bool saw = false;
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 95) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (ch >= 48 && ch <= 57) {
+            u32 d = (ch - 48).ProvenTo<u32>();
+            if (d >= base) {
+                return false;
+            }
+            saw = true;
+        } else if (base == 16 && ((ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102))) {
+            saw = true;
+        } else {
+            return false;
+        }
+        pos = AddU32(pos, 1);
+    }
+    return saw;
+}
+
+void C23bEmitCleanFloatLit(str raw, bool isF32, Arena outBuf) {
+    u32 len = StrLen(raw);
+    bool hasDotOrExp = false;
+    bool endsWithF = false;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 60 || b == 91) {
+            break;
+        }
+        if (b == 95) {
+            i = AddU32(i, 1);
+            continue;
+        }
+        if (b == 46 || b == 101 || b == 69) {
+            hasDotOrExp = true;
+        }
+        if (b == 102 || b == 70) {
+            endsWithF = true;
+            if (isF32) {
+                C23hPushByte(outBuf, 102);
+            }
+        } else {
+            C23hPushByte(outBuf, b);
+        }
+        i = AddU32(i, 1);
+    }
+    if (!hasDotOrExp) {
+        C23hPushStr(outBuf, ".0");
+    }
+    if (isF32 && !endsWithF) {
+        C23hPushByte(outBuf, 102);
+    }
+}
+
+// ============================================================================
+// 2. Scalar Kinds & Canonical Type Pool (`C23bTypes`)
+// ============================================================================
+u32 C23bScalarFromName(str name) {
+    if (StrEq(name, "bool")) {
+        return 1;
+    }
+    if (StrEq(name, "u8") || StrEq(name, "byte")) {
+        return 2;
+    }
+    if (StrEq(name, "u16") || StrEq(name, "ushort")) {
+        return 3;
+    }
+    if (StrEq(name, "u32") || StrEq(name, "uint")) {
+        return 4;
+    }
+    if (StrEq(name, "u64") || StrEq(name, "ulong")) {
+        return 5;
+    }
+    if (StrEq(name, "usize")) {
+        return 6;
+    }
+    if (StrEq(name, "i8") || StrEq(name, "sbyte")) {
+        return 7;
+    }
+    if (StrEq(name, "i16") || StrEq(name, "short")) {
+        return 8;
+    }
+    if (StrEq(name, "i32") || StrEq(name, "int")) {
+        return 9;
+    }
+    if (StrEq(name, "i64") || StrEq(name, "long")) {
+        return 10;
+    }
+    if (StrEq(name, "isize")) {
+        return 11;
+    }
+    if (StrEq(name, "f32") || StrEq(name, "float")) {
+        return 12;
+    }
+    if (StrEq(name, "f64") || StrEq(name, "double")) {
+        return 13;
+    }
+    return 0;
+}
+
+str C23bScalarCType(u32 sk) {
+    switch (sk) {
+        case 1: {
+            return "bool";
+        }
+        case 2: {
+            return "uint8_t";
+        }
+        case 3: {
+            return "uint16_t";
+        }
+        case 4: {
+            return "uint32_t";
+        }
+        case 5: {
+            return "uint64_t";
+        }
+        case 6: {
+            return "size_t";
+        }
+        case 7: {
+            return "int8_t";
+        }
+        case 8: {
+            return "int16_t";
+        }
+        case 9: {
+            return "int32_t";
+        }
+        case 10: {
+            return "int64_t";
+        }
+        case 11: {
+            return "ptrdiff_t";
+        }
+        case 12: {
+            return "float";
+        }
+        case 13: {
+            return "double";
+        }
+        default: {
+            return "int64_t";
+        }
+    }
+}
+
+str C23bScalarMangle(u32 sk) {
+    switch (sk) {
+        case 1: {
+            return "bool";
+        }
+        case 2: {
+            return "u8";
+        }
+        case 3: {
+            return "u16";
+        }
+        case 4: {
+            return "u32";
+        }
+        case 5: {
+            return "u64";
+        }
+        case 6: {
+            return "usize";
+        }
+        case 7: {
+            return "i8";
+        }
+        case 8: {
+            return "i16";
+        }
+        case 9: {
+            return "i32";
+        }
+        case 10: {
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
