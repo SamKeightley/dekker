@@ -4570,6 +4570,386 @@ void DtypCheckAssignCompat(
             || got.Kind == 19
             || (got.Kind == 3 && got.Signed == 0 && got.Bits == 32)
         ) {
+            return;
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "type mismatch: expected `TextId`",
+            "provide a `TextId` value",
+            "match the `TextId` type",
+        );
+
+        return;
+    }
+
+    // Enum accepts same Enum or IntLit (e.g. `Flag flag = 0;`)
+    if (want.Kind == 12) {
+        if (got.Kind == 19) {
+            return;
+        }
+        if (got.Kind == 12) {
+            if (want.Name != 0 && got.Name != 0 && want.Name != got.Name) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "enum type mismatch",
+                    "use a variant of the expected enum type",
+                    "match the enum type",
+                );
+            }
+
+            return;
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "type mismatch: expected enum value",
+            "provide a variant of the declared enum type",
+            "match the enum type",
+        );
+
+        return;
+    }
+
+    // Str accepts Str and InterpStr
+    if (want.Kind == 5) {
+        if (got.Kind == 5 || got.Kind == 22) {
+            return;
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "type mismatch: expected `str`",
+            "provide a `str` value",
+            "match the `str` type",
+        );
+
+        return;
+    }
+
+    // Result accepts Result
+    if (want.Kind == 17) {
+        if (got.Kind == 17) {
+            return;
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "type mismatch: expected result type `T ! E`",
+            "return `ok <val>` or `err <errVal>`",
+            "wrap the value in `ok` or `err`",
+        );
+
+        return;
+    }
+
+    // Struct / Region / Cursor nominal matching
+    if (want.Kind == 13 || want.Kind == 14 || want.Kind == 15) {
+        if (got.Kind == want.Kind) {
+            if (want.Name != 0 && got.Name != 0 && want.Name != got.Name) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "nominal struct/region type mismatch",
+                    "make the value type match the declared type",
+                    "use the expected nominal type",
+                );
+            }
+
+            return;
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "type mismatch: incompatible value type",
+            "make the value type match the declared type",
+            "provide a value of the declared type",
+        );
+
+        return;
+    }
+
+    // Same kind (Bool, Arena, Text, Closure, SliceRange, OtherBuiltin, Void)
+    if (want.Kind != got.Kind) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "type mismatch: expression type does not match expected type",
+            "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+            "align the expression type with the expected type",
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Interpolated String (`$"..."`) Mini-Checker (DK-E303)
+// ---------------------------------------------------------------------------
+DtypTy DtypEvalInterpInnerSlice(
+    str raw,
+    u32 startIdx,
+    u32 endIdx,
+    u32 line,
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in DtypConsts consts,
+    in DtypAliases aliases,
+    in DtypLocals locals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (depth >= 16) {
+        return DtypUnknownTy();
+    }
+    u32 lo = DtypSkipSpaces(raw, startIdx, endIdx);
+    u32 hi = endIdx;
+    while (hi > lo && DtypIsSpaceByte(StrByteAt(raw, SubU32(hi, 1)))) {
+        hi = SubU32(hi, 1);
+    }
+    if (lo >= hi) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "empty interpolation `{}` in interpolated string",
+            "provide a printable scalar or string expression inside `{...}`",
+            "add an expression inside `{...}`",
+        );
+
+        return DtypUnknownTy();
+    }
+
+    // Check if the slice is a single plain identifier (e.g. `{p}`, `{id}`, `{scaled}`)
+    bool isPlainIdent = DtypIsIdentStartByte(StrByteAt(raw, lo));
+    u32 scan = AddU32(lo, 1);
+    while (isPlainIdent && scan < hi) {
+        if (!DtypIsIdentContByte(StrByteAt(raw, scan))) {
+            isPlainIdent = false;
+        }
+        scan = AddU32(scan, 1);
+    }
+    if (isPlainIdent) {
+        if (DtypSliceEq(raw, lo, hi, "true") || DtypSliceEq(raw, lo, hi, "false")) {
+            return DtypBoolTy();
+        }
+        TextId sym = DtypInternSlice(text, raw, lo, hi);
+        u32 locIdx = DtypFindLocalIdx(locals, sym);
+        if (locIdx != u32.MaxValue) {
+            DtypTy lt = DtypLocalToTy(locals, locIdx);
+            u32 gDepth = 0;
+            if (st.TryGetAt(0, out var curSt)) {
+                gDepth = curSt.GhostDepth;
+            }
+            if (gDepth == 0 && (lt.Flags & 2) != 0) {
+                DtypEmitErrSym(
+                    st,
+                    diags,
+                    text,
+                    "DK-E326",
+                    "contract",
+                    line,
+                    "cannot read `ghost` variable `",
+                    sym,
+                    "` inside runtime interpolated string",
+                    "restrict `ghost` variables to `ghost { ... }` blocks and contracts",
+                    "remove the `ghost` variable from runtime code",
+                );
+            }
+
+            return lt;
+        }
+        u32 cIdx = DtypFindConstIdx(consts, text, sym);
+        if (cIdx != u32.MaxValue) {
+            if (consts.TryGetAt(cIdx, out var cv)) {
+                return DtypResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    cv.TypeSlot,
+                    cv.TypeName,
+                    line,
+                    0,
+                );
+            }
+        }
+
+        if (!DtypHasUsings(st)) {
+            DtypEmitErrSym(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "undefined identifier `",
+                sym,
+                "` in interpolated string",
+                "declare the variable before interpolating it",
+                "fix the identifier inside `{...}`",
+            );
+        }
+
+        return DtypUnknownTy();
+    }
+
+    // Check if the slice starts with a digit or quote (literal) -> printable
+    u8 ch0 = StrByteAt(raw, lo);
+    if (DtypIsDigitByte(ch0) || ch0 == 34 || ch0 == 39) {
+        return DtypIntLitTy(0);
+    }
+
+    // Check if it ends with `.Field` at top-level depth (e.g. `p.A`, `Point { X = 4, .. }.X`)
+    u32 pDepth = 0;
+    u32 bDepth = 0;
+    u32 lastTopDot = u32.MaxValue;
+    u32 p = lo;
+    while (p < hi) {
+        u8 bc = StrByteAt(raw, p);
+        if (bc == 34) {
+            p = AddU32(p, 1);
+            while (p < hi && StrByteAt(raw, p) != 34) {
+                if (StrByteAt(raw, p) == 92) {
+                    p = AddU32(p, 1);
+                }
+                p = AddU32(p, 1);
+            }
+        } else if (bc == 40) {
+            pDepth = AddU32(pDepth, 1);
+        } else if (bc == 41 && pDepth > 0) {
+            pDepth = SubU32(pDepth, 1);
+        } else if (bc == 123) {
+            bDepth = AddU32(bDepth, 1);
+        } else if (bc == 125 && bDepth > 0) {
+            bDepth = SubU32(bDepth, 1);
+        } else if (bc == 46 && pDepth == 0 && bDepth == 0) {
+            lastTopDot = p;
+        }
+        p = AddU32(p, 1);
+    }
+
+    // If contains `Format($"...")`, recursively validate nested `$"..."` and return `str`
+    if (lastTopDot != u32.MaxValue) {
+        u32 afterDot = AddU32(lastTopDot, 1);
+        if (afterDot < hi && StrByteAt(raw, SubU32(hi, 1)) == 41) {
+            // Method call like `scratch.Format($"...")` or `scratch.AsStr()`
+            u32 mEnd = afterDot;
+            while (mEnd < hi && DtypIsIdentContByte(StrByteAt(raw, mEnd))) {
+                mEnd = AddU32(mEnd, 1);
+            }
+            if (
+                DtypSliceEq(raw, afterDot, mEnd, "Format")
+                || DtypSliceEq(raw, afterDot, mEnd, "AsStr")
+            ) {
+                // Check for nested `$"..."` inside Format(...)
+                u32 q = mEnd;
+                while (AddU32(q, 1) < hi) {
+                    if (StrByteAt(raw, q) == 36 && StrByteAt(raw, AddU32(q, 1)) == 34) {
+                        DtypCheckInterpRaw(
+                            raw,
+                            q,
+                            hi,
+                            line,
+                            true,
+                            decls,
+                            members,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            locals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            AddU32(depth, 1),
+                        );
+
+                        break;
+                    }
+                    q = AddU32(q, 1);
+                }
+                return DtypStrTy();
+            }
+            return DtypUnknownTy();
+        }
+
+        // Simple field access `ident.Field` or `Struct { ... }.Field`
+        u32 fEnd = afterDot;
+        while (fEnd < hi && DtypIsIdentContByte(StrByteAt(raw, fEnd))) {
+            fEnd = AddU32(fEnd, 1);
+        }
+        if (fEnd == hi && afterDot < hi) {
+            TextId fieldSym = DtypInternSlice(text, raw, afterDot, hi);
+            u32 baseEnd = lo;
+            while (baseEnd < lastTopDot && DtypIsIdentContByte(StrByteAt(raw, baseEnd))) {
+                baseEnd = AddU32(baseEnd, 1);
+            }
+            if (baseEnd > lo) {
+                TextId baseSym = DtypInternSlice(text, raw, lo, baseEnd);
+                u32 sDecl = DtypFindStructDecl(decls, text, baseSym);
+                if (sDecl == u32.MaxValue) {
+                    u32 locIdx = DtypFindLocalIdx(locals, baseSym);
+                    if (locIdx != u32.MaxValue) {
+                        DtypTy lt = DtypLocalToTy(locals, locIdx);
+                        if (lt.Kind == 13) {
+                            sDecl = DtypFindStructDecl(decls, text, lt.Name);
+                        }
+                    }
+                }
+                if (sDecl != u32.MaxValue) {
+                    if (decls.TryGetAt(sDecl, out var sd)) {
+                        u32 mSlot = DtypFindMemberInChain(
+                            decls,
+                            members,
+                            text,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
