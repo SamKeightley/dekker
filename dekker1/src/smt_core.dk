@@ -1643,12 +1643,15 @@ void SmtcReduceMerkleLevel(Arena levelBuf, u32 leafCount, Arena outRoot32) {
     using var nodeIn = Arena.Scratch(1.KB);
     using var nodeDigest = Arena.Scratch(1.KB);
     u32 curCount = leafCount;
+    if (curCount > 32_768) {
+        curCount = 32_768;
+    }
     while (curCount > 1) {
         u32 outCount = 0;
         u32 idx = 0;
-        while (idx < curCount) {
+        while (idx < curCount && idx < 32_768) {
             u32 dstOff = outCount * 32;
-            if (AddU32(idx, 1) < curCount) {
+            if (AddU32(idx, 1) < curCount && AddU32(idx, 1) < 32_768) {
                 nodeIn.Reset();
                 SmtcPushStr(nodeIn, "dekker:merkle:node:v1");
                 SmtcPushByte(nodeIn, 0);
