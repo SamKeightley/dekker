@@ -332,3 +332,212 @@ def main():
             "showcase/multicore_ecs/src/world.dk",
         ]
 
+        # Synthetic comprehensive doc fixture (rustdoc sections, XSS hrefs, silicon/ghost/derived/Compact/Zero-S-(R))
+        doc_torture = tmp / "doc_torture.dk"
+        doc_torture.write_text(
+            "//! Module overview for `Doc.Torture`.\n"
+            "//!\n"
+            "//! See [Ledger] and [Step] and [unsafe](javascript:alert(1)) and [obf](java\tscript:alert(2)).\n\n"
+            "[ModulePolicy(\n"
+            "    Environment = Std.Env.Sys,\n"
+            "    ForbidCapabilities = [Capability.Net, Capability.Ffi],\n"
+            "    Deterministic = true,\n"
+            "    NoDynamicGrowth = true,\n"
+            "    MaxStackBytes = 4096,\n"
+            ")]\n"
+            "namespace Doc.Torture;\n\n"
+            "/// Safe positive balance alias.\n"
+            "pub type Balance = u64 where self > 0;\n\n"
+            "/// Account status code.\n"
+            "pub enum Status : u8 {\n"
+            "    Open = 0,\n"
+            "    Closed = 1,\n"
+            "}\n\n"
+            "/// Wire packet header </script><script>alert(1)</script>.\n"
+            "[Endian(Little)]\n"
+            "pub wire struct Pkt {\n"
+            "    u32 Id;\n"
+            "    u32 Len;\n"
+            "}\n\n"
+            "/// Shared kinematics columns.\n"
+            "pub columns Kin {\n"
+            "    f32 X;\n"
+            "    derived f32 Sum = X + 1.0f;\n"
+            "    ghost u32 Audit;\n"
+            "}\n\n"
+            "/// Lifecycle phases.\n"
+            "pub phase Stage {\n"
+            "    Boot -> Run -> Stop;\n"
+            "}\n\n"
+            "/// Main ledger region.\n"
+            "[Static, Tmr, Align(128)]\n"
+            "pub region Ledger[1_024] in Stage.Run {\n"
+            "    include Kin;\n"
+            "    [Cold]\n"
+            "    u64 Amount;\n"
+            "}\n\n"
+            "/// Bit-packed flags region.\n"
+            "[Static]\n"
+            "pub region FlagsReg[128] {\n"
+            "    [BitPacked]\n"
+            "    bool Active;\n"
+            "}\n\n"
+            "/// Replicated CRDT region.\n"
+            "[Static, Replicated]\n"
+            "pub region CrState[64] {\n"
+            "    lattice(Max) u32 Watermark;\n"
+            "}\n\n"
+            "/// Advances the ledger.\n"
+            "///\n"
+            "/// # Examples\n"
+            "/// ```dekker\n"
+            "/// Step(l, 1);\n"
+            "/// ```\n"
+            "/// # Returns\n"
+            "/// Total amount.\n"
+            "/// # Safety\n"
+            "/// Zero dynamic heap growth.\n"
+            "pub u64 Step(Ledger l, u64 delta)\n"
+            "    requires(delta < 1000)\n"
+            "    ensures(result >= 0)\n"
+            "{\n"
+            "    u64 total = 0;\n"
+            "    foreach (var e in l) {\n"
+            "        if (e.Amount <= u64.MaxValue - delta) {\n"
+            "            e.Amount += delta;\n"
+            "        }\n"
+            "        if (total <= u64.MaxValue - e.Amount) {\n"
+            "            total += e.Amount;\n"
+            "        }\n"
+            "    }\n"
+            "    return total;\n"
+            "}\n\n"
+            "/// Main pipeline.\n"
+            "pub pipeline RunAll(Ledger l) {\n"
+            "    Step(l, 1);\n"
+            "}\n\n"
+            "claim \"DOC-TORTURE-01: deterministic\" {\n"
+            "    verify policy(Doc.Torture, Deterministic && NoDynamicGrowth);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        single_doc_targets = doc_examples + [str(doc_torture)]
+        for idx, tgt in enumerate(single_doc_targets):
+            label = Path(tgt).name
+            md1 = tmp / f"s1_{idx}.md"
+            md0 = tmp / f"s0_{idx}.md"
+            dir1 = tmp / f"html1_{idx}"
+            dir0 = tmp / f"html0_{idx}"
+            dir1.mkdir()
+            dir0.mkdir()
+
+            rm1 = run_text(d1, "doc", tgt, "--format=md", "-o", md1)
+            rm0 = run_text(d0, "doc", tgt, "--format=md", "-o", md0)
+            assert rm1.returncode == 0, f"dekker1 doc md {label} failed:\n{rm1.stdout}\n{rm1.stderr}"
+            assert rm0.returncode == 0, f"dekker0 doc md {label} failed:\n{rm0.stdout}\n{rm0.stderr}"
+            assert_bytes_equal(f"doc md {label}", md1.read_bytes(), md0.read_bytes())
+
+            rh1 = run_text(d1, "doc", tgt, "--format=html", "-o", dir1)
+            rh0 = run_text(d0, "doc", tgt, "--format=html", "-o", dir0)
+            assert rh1.returncode == 0, f"dekker1 doc html {label} failed:\n{rh1.stdout}\n{rh1.stderr}"
+            assert rh0.returncode == 0, f"dekker0 doc html {label} failed:\n{rh0.stdout}\n{rh0.stderr}"
+            assert_bytes_equal(
+                f"doc index.html {label}",
+                (dir1 / "index.html").read_bytes(),
+                (dir0 / "index.html").read_bytes(),
+            )
+            assert_bytes_equal(
+                f"doc search-index.json {label}",
+                (dir1 / "search-index.json").read_bytes(),
+                (dir0 / "search-index.json").read_bytes(),
+            )
+
+        # Verify XSS defenses explicitly on doc_torture HTML
+        torture_html = (tmp / f"html1_{len(single_doc_targets) - 1}" / "index.html").read_text(encoding="utf-8")
+        assert "javascript:alert" not in torture_html
+        assert "</script><script>alert" not in torture_html
+
+        # Negative doc checks (parse error, DIR error, invalid flag, missing out dir)
+        assert run_text(d1, "doc", bad_dk, "--format=md", "-o", tmp / "bad.md").returncode != 0
+        bad_dir_dk = tmp / "bad_dir.dk"
+        bad_dir_dk.write_text("namespace BadDir;\nu32 F() { return unknownVar; }\n", encoding="utf-8")
+        assert run_text(d1, "doc", bad_dir_dk, "--format=md", "-o", tmp / "baddir.md").returncode != 0
+        assert run_text(d1, "doc", doc_torture, "--format=pdf", "-o", tmp / "x.pdf").returncode == 2
+        assert run_text(d1, "doc", doc_torture, "--bad-flag").returncode == 2
+        assert run_text(d1, "doc", doc_torture, "-o", tmp / "nonexistent_dir_xyz").returncode != 0
+        print(f"[PASS] 4. All {len(single_doc_targets)} single-file doc targets match dekker0 byte-for-byte (MD + HTML + search-index.json) + XSS/negative checks")
+
+        # ------------------------------------------------------------------
+        # 5. Multi-module dekker.toml & Clean .bck doc parity
+        # ------------------------------------------------------------------
+        for name, manifest in [
+            ("std_core", "std/core/dekker.toml"),
+            ("math_safe", "compiler/examples/pkg_demo/deps/math_safe/dekker.toml"),
+        ]:
+            md1 = tmp / f"pkg1_{name}.md"
+            md0 = tmp / f"pkg0_{name}.md"
+            hdir1 = tmp / f"pkgh1_{name}"
+            hdir0 = tmp / f"pkgh0_{name}"
+            hdir1.mkdir()
+            hdir0.mkdir()
+            assert run_text(d1, "doc", manifest, "--format=md", "-o", md1).returncode == 0
+            assert run_text(d0, "doc", manifest, "--format=md", "-o", md0).returncode == 0
+            assert_bytes_equal(
+                f"multi-mod doc md {name}",
+                normalize_win_sep_in_paths(md1.read_bytes()),
+                normalize_win_sep_in_paths(md0.read_bytes()),
+            )
+            assert run_text(d1, "doc", manifest, "--format=html", "-o", hdir1).returncode == 0
+            assert run_text(d0, "doc", manifest, "--format=html", "-o", hdir0).returncode == 0
+            assert_bytes_equal(
+                f"multi-mod doc index.html {name}",
+                normalize_win_sep_in_paths((hdir1 / "index.html").read_bytes()),
+                normalize_win_sep_in_paths((hdir0 / "index.html").read_bytes()),
+            )
+            assert_bytes_equal(
+                f"multi-mod doc search-index.json {name}",
+                normalize_win_sep_in_paths((hdir1 / "search-index.json").read_bytes()),
+                normalize_win_sep_in_paths((hdir0 / "search-index.json").read_bytes()),
+            )
+
+        # Full 31-module self-documentation of dekker1/dekker.toml!
+        dk1_doc_dir = tmp / "dekker1_self_doc"
+        dk1_doc_dir.mkdir()
+        r_self_doc = run_text(d1, "doc", "dekker1/dekker.toml", "--format=html", "-o", dk1_doc_dir, timeout=180)
+        assert r_self_doc.returncode == 0, f"dekker1 self-doc failed:\n{r_self_doc.stdout}\n{r_self_doc.stderr}"
+        self_idx = json.loads((dk1_doc_dir / "search-index.json").read_text(encoding="utf-8"))
+        assert len(self_idx) >= 2500, f"expected >= 2500 documented items in dekker1, got {len(self_idx)}"
+        self_html = (dk1_doc_dir / "index.html").read_text(encoding="utf-8")
+        assert "Dekker1.CanonAst" in self_html and "Dekker1.Fmt" in self_html and "Dekker1.Doc" in self_html
+
+        # Clean .bck doc parity (w0_runqueue.bck)
+        bck_doc_tgt = "tests/conformance/binchkn/positive/w0_runqueue.bck"
+        bmd1 = tmp / "bck1.md"
+        bmd0 = tmp / "bck0.md"
+        bdir1 = tmp / "bckh1"
+        bdir0 = tmp / "bckh0"
+        bdir1.mkdir()
+        bdir0.mkdir()
+        assert run_text(d1, "doc", bck_doc_tgt, "--format=md", "-o", bmd1).returncode == 0
+        assert run_text(d0, "doc", bck_doc_tgt, "--format=md", "-o", bmd0).returncode == 0
+        assert run_text(d1, "doc", bck_doc_tgt, "--format=html", "-o", bdir1).returncode == 0
+        assert run_text(d0, "doc", bck_doc_tgt, "--format=html", "-o", bdir0).returncode == 0
+        # Compare structure ignoring only AST SHA-256 hex digest difference from .bck desugaring
+        sha_re = re.compile(r"[0-9a-f]{16}")
+        b1_md_norm = sha_re.sub("<sha16>", bmd1.read_text(encoding="utf-8"))
+        b0_md_norm = sha_re.sub("<sha16>", bmd0.read_text(encoding="utf-8"))
+        assert b1_md_norm == b0_md_norm, f".bck doc md mismatch:\n--- d1 ---\n{b1_md_norm[:600]}\n--- d0 ---\n{b0_md_norm[:600]}"
+        assert json.loads((bdir1 / "search-index.json").read_text(encoding="utf-8")) == json.loads(
+            (bdir0 / "search-index.json").read_text(encoding="utf-8")
+        )
+        print(
+            f"[PASS] 5. Multi-module doc (std_core, math_safe, 31-module dekker1 with {len(self_idx)} items) & .bck doc verified"
+        )
+
+    print("\nALL P4.5 FMT / VIEW / DOC PARITY CHECKS PASSED!")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
