@@ -366,3 +366,380 @@ impl Seed {
         map
     }
 }
+
+fn write_seed_val_fp(out: &mut String, v: &SeedVal) {
+    match v {
+        SeedVal::Int(spec, n) => {
+            let _ = write!(out, "{:?}:{n}", spec);
+        }
+        SeedVal::Bool(b) => {
+            let _ = write!(out, "{b}");
+        }
+        SeedVal::Bytes(bs) => {
+            let _ = write!(out, "[");
+            for (i, b) in bs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{b:02x}");
+            }
+            out.push(']');
+        }
+        SeedVal::WireStruct { name, fields } => {
+            let _ = write!(out, "{name}{{");
+            for (fk, fv) in fields {
+                let _ = write!(out, "{fk}:");
+                write_seed_val_fp(out, fv);
+                out.push(',');
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn format_seed_val_human(v: &SeedVal) -> String {
+    match v {
+        SeedVal::Int(spec, n) => {
+            if !spec.is_signed() && *n >= 0x10000 {
+                format!("0x{n:X}")
+            } else {
+                n.to_string()
+            }
+        }
+        SeedVal::Bool(b) => b.to_string(),
+        SeedVal::Bytes(bs) => {
+            let elems: Vec<String> = bs.iter().take(32).map(|b| format!("0x{b:02X}")).collect();
+            if bs.len() > 32 {
+                format!("[{}, ...] (len={})", elems.join(", "), bs.len())
+            } else {
+                format!("[{}] (len={})", elems.join(", "), bs.len())
+            }
+        }
+        SeedVal::WireStruct { name, fields } => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(fk, fv)| format!("{fk} = {}", format_seed_val_human(fv)))
+                .collect();
+            format!("{name} {{ {} }}", parts.join(", "))
+        }
+    }
+}
+
+fn format_seed_val_repro(v: &SeedVal, style: SyntaxStyle) -> String {
+    match v {
+        SeedVal::Int(spec, n) => {
+            if !spec.is_signed() && *n >= 0x10000 {
+                format!("0x{n:X}")
+            } else {
+                n.to_string()
+            }
+        }
+        SeedVal::Bool(b) => b.to_string(),
+        SeedVal::Bytes(bs) => {
+            let elems: Vec<String> = bs.iter().take(32).map(|b| format!("0x{b:02X}")).collect();
+            match style {
+                SyntaxStyle::Clean => format!("bytes([{}])", elems.join(", ")),
+                SyntaxStyle::Classic => {
+                    format!("/* Span<u8> len={} */ [{}]", bs.len(), elems.join(", "))
+                }
+            }
+        }
+        SeedVal::WireStruct { name, fields } => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(fk, fv)| match style {
+                    SyntaxStyle::Clean => format!("{fk}: {}", format_seed_val_repro(fv, style)),
+                    SyntaxStyle::Classic => format!("{fk} = {}", format_seed_val_repro(fv, style)),
+                })
+                .collect();
+            format!("{name} {{ {} }}", parts.join(", "))
+        }
+    }
+}
+
+fn build_repro_snippet(func: &FnDecl, seed: &Seed, style: SyntaxStyle) -> String {
+    let args: Vec<String> = func
+        .params
+        .iter()
+        .map(|p| {
+            seed.values
+                .get(&p.name)
+                .map(|v| format_seed_val_repro(v, style))
+                .unwrap_or_else(|| "0".to_string())
+        })
+        .collect();
+    match style {
+        SyntaxStyle::Clean => format!("{}({})", func.name, args.join(", ")),
+        SyntaxStyle::Classic => format!("{}({});", func.name, args.join(", ")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Target Discovery
+// ---------------------------------------------------------------------------
+
+fn discover_targets(
+    module: &Module,
+    dir: &DirModule,
+    explicit_fn: Option<&str>,
+) -> Vec<(usize, Vec<FuzzParam>)> {
+    if let Some(target_name) = explicit_fn {
+        for (idx, func) in module.functions.iter().enumerate() {
+            if func.name == target_name && !matches!(func.body, FnBody::Todo) && !func.is_ghost {
+                if let Some(params) = build_fuzz_params(func, module, dir) {
+                    return vec![(idx, params)];
+                }
+            }
+        }
+        return Vec::new();
+    }
+
+    let mut priority = Vec::new();
+    let mut pub_fallback = Vec::new();
+    let mut any_fallback = Vec::new();
+
+    for (idx, func) in module.functions.iter().enumerate() {
+        if func.is_ghost
+            || matches!(func.body, FnBody::Todo)
+            || !func.type_params.is_empty()
+            || func.name == "Main"
+            || func.name == "main"
+        {
+            continue;
+        }
+        let Some(params) = build_fuzz_params(func, module, dir) else {
+            continue;
+        };
+        if params.is_empty() {
+            continue;
+        }
+        if is_priority_target(func, &params, module, dir) {
+            priority.push((idx, params));
+        } else if func.is_pub {
+            pub_fallback.push((idx, params));
+        } else {
+            any_fallback.push((idx, params));
+        }
+    }
+
+    if !priority.is_empty() {
+        priority
+    } else if !pub_fallback.is_empty() {
+        pub_fallback
+    } else {
+        any_fallback
+    }
+}
+
+fn is_priority_target(
+    func: &FnDecl,
+    params: &[FuzzParam],
+    module: &Module,
+    dir: &DirModule,
+) -> bool {
+    if func
+        .contracts
+        .iter()
+        .any(|c| matches!(c.kind, ContractKind::Requires | ContractKind::Ensures))
+    {
+        return true;
+    }
+    for (p_idx, p) in func.params.iter().enumerate() {
+        if p.ty.name.eq_ignore_ascii_case("untrusted") {
+            return true;
+        }
+        if !effective_refinement_predicates(&p.ty, &dir.type_aliases).is_empty() {
+            return true;
+        }
+        let unwrapped = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+        if dir.wire_layouts.contains_key(&unwrapped.name) {
+            return true;
+        }
+        if is_byte_slice_type(&unwrapped, &func.name, p_idx, module) {
+            return true;
+        }
+    }
+    params
+        .iter()
+        .any(|p| matches!(p.spec, ParamSpec::ByteSlice | ParamSpec::WireStruct { .. }))
+}
+
+fn is_byte_slice_type(ty: &TypeRef, fn_name: &str, param_idx: usize, module: &Module) -> bool {
+    if matches!(ty.name.as_str(), "Span" | "ReadOnlySpan") {
+        return ty
+            .unit
+            .as_deref()
+            .is_some_and(|u| matches!(u.trim(), "u8" | "byte"));
+    }
+    if ty.name == "Slice" {
+        if let Some(u) = ty.unit.as_deref() {
+            return matches!(u.trim(), "u8" | "byte");
+        }
+        if let Some(meta) = module
+            .arena
+            .bck_param_meta
+            .get(&(fn_name.to_string(), param_idx))
+        {
+            if let Some(first) = meta.type_meta.type_args.first() {
+                return matches!(first.trim(), "u8" | "byte");
+            }
+        }
+        if let Some(meta) = module
+            .arena
+            .bck_type_meta_by_span
+            .get(&(ty.span.start, ty.span.end))
+        {
+            if let Some(first) = meta.type_args.first() {
+                return matches!(first.trim(), "u8" | "byte");
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn build_fuzz_params(func: &FnDecl, module: &Module, dir: &DirModule) -> Option<Vec<FuzzParam>> {
+    let mut out = Vec::with_capacity(func.params.len());
+    for (idx, param) in func.params.iter().enumerate() {
+        let spec = classify_param_spec(param, &func.name, idx, module, dir)?;
+        let clean = sanitize_smt_ident(&param.name);
+        out.push(FuzzParam {
+            index: idx,
+            name: param.name.clone(),
+            spec,
+            smt_sym: format!("p_{idx}_{clean}"),
+        });
+    }
+    Some(out)
+}
+
+fn classify_param_spec(
+    param: &ParamDecl,
+    fn_name: &str,
+    param_idx: usize,
+    module: &Module,
+    dir: &DirModule,
+) -> Option<ParamSpec> {
+    let unwrapped = unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+    if unwrapped.name.eq_ignore_ascii_case("untrusted") {
+        let inner = unwrapped
+            .unit
+            .as_deref()
+            .map(|s| s.trim().to_string())
+            .or_else(|| {
+                module
+                    .arena
+                    .bck_param_meta
+                    .get(&(fn_name.to_string(), param_idx))
+                    .and_then(|m| m.type_meta.type_args.first().cloned())
+            })
+            .or_else(|| {
+                module
+                    .arena
+                    .bck_type_meta_by_span
+                    .get(&(unwrapped.span.start, unwrapped.span.end))
+                    .and_then(|m| m.type_args.first().cloned())
+            })?;
+        return classify_type_name(&inner, dir);
+    }
+    if is_byte_slice_type(&unwrapped, fn_name, param_idx, module) {
+        return Some(ParamSpec::ByteSlice);
+    }
+    classify_type_name(&unwrapped.name, dir)
+}
+
+fn classify_type_name(name: &str, dir: &DirModule) -> Option<ParamSpec> {
+    let trimmed = name.trim();
+    if let Some(int_spec) = parse_int_spec(trimmed) {
+        return Some(ParamSpec::Int(int_spec));
+    }
+    if trimmed == "bool" {
+        return Some(ParamSpec::Bool);
+    }
+    if trimmed.starts_with("Span<u8>")
+        || trimmed.starts_with("ReadOnlySpan<u8>")
+        || trimmed.starts_with("Slice[u8]")
+        || trimmed.starts_with("Slice<u8>")
+    {
+        return Some(ParamSpec::ByteSlice);
+    }
+    if let Some(layout) = dir.wire_layouts.get(trimmed) {
+        let mut fields = Vec::new();
+        for f in &layout.fields {
+            let fspec = match &f.kind {
+                WireFieldKind::Bool => ParamFieldSpec::Bool,
+                WireFieldKind::Int { signed, bits } => ParamFieldSpec::Int(if *signed {
+                    IntSpec::Signed(u32::from(*bits))
+                } else {
+                    IntSpec::Unsigned(u32::from(*bits))
+                }),
+                WireFieldKind::Enum {
+                    backing_bits,
+                    signed,
+                    ..
+                } => ParamFieldSpec::Int(if *signed {
+                    IntSpec::Signed(u32::from(*backing_bits))
+                } else {
+                    IntSpec::Unsigned(u32::from(*backing_bits))
+                }),
+                _ => return None,
+            };
+            fields.push((f.name.clone(), fspec));
+        }
+        return Some(ParamSpec::WireStruct {
+            name: trimmed.to_string(),
+            fields,
+        });
+    }
+    None
+}
+
+fn sanitize_smt_ident(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "x".to_string()
+    } else {
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic SplitMix64 PRNG
+// ---------------------------------------------------------------------------
+
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn next_range(&mut self, upper_exclusive: usize) -> usize {
+        if upper_exclusive <= 1 {
+            return 0;
+        }
+        (self.next_u64() as usize) % upper_exclusive
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Symbolic Expressions & Runtime Values
+// ---------------------------------------------------------------------------
+
