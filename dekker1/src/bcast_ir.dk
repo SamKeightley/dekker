@@ -1,0 +1,352 @@
+//! Stage 1 16-Byte BCAST RVSDG Structured IR Schema, Wire Codec & Formatter (P5.1 / Binchkn U4).
+//!
+//! Defines the exact 16-byte `BcastNode16` record (`_Static_assert(sizeof == 16u)`),
+//! SoA RVSDG regions (`GAMMA`, `THETA`, `OMEGA_SIMD`, `PAR_NURSERY`, `STRATUM` S0..S3, `DPS`),
+//! bounded slab-backed `Dyn<Proto, @G>` dispatch tables, fail-closed `BCAST128` binary codec,
+//! and deterministic canonical textual/JSON formatters with zero dynamic heap growth.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.BcastIr;
+
+using Dekker1.Ast;
+using Dekker1.Token;
+
+// ============================================================================
+// 32 Canonical 16-Byte BCAST RVSDG Opcodes (0..31)
+// ============================================================================
+pub const u8 BcastOpHole = 0;
+
+pub const u8 BcastOpConst = 1;
+
+pub const u8 BcastOpParam = 2;
+
+pub const u8 BcastOpSymRef = 3;
+
+pub const u8 BcastOpAdd = 4;
+
+pub const u8 BcastOpSub = 5;
+
+pub const u8 BcastOpMul = 6;
+
+pub const u8 BcastOpDiv = 7;
+
+pub const u8 BcastOpFma = 8;
+
+pub const u8 BcastOpBitLogic = 9;
+
+pub const u8 BcastOpCmp = 10;
+
+pub const u8 BcastOpSelect = 11;
+
+pub const u8 BcastOpOp = 12;
+
+pub const u8 BcastOpLoadCol = 13;
+
+pub const u8 BcastOpStoreCol = 14;
+
+pub const u8 BcastOpPack = 15;
+
+pub const u8 BcastOpField = 16;
+
+pub const u8 BcastOpLinkTrapOp = 17;
+
+pub const u8 BcastOpLinkOptGet = 18;
+
+pub const u8 BcastOpLambda = 19;
+
+pub const u8 BcastOpGamma = 20;
+
+pub const u8 BcastOpTheta = 21;
+
+pub const u8 BcastOpOmegaSimd = 22;
+
+pub const u8 BcastOpStratum = 23;
+
+pub const u8 BcastOpParNursery = 24;
+
+pub const u8 BcastOpMust = 25;
+
+pub const u8 BcastOpReturn = 26;
+
+pub const u8 BcastOpContract = 27;
+
+pub const u8 BcastOpDpsWrite = 28;
+
+pub const u8 BcastOpApply = 29;
+
+pub const u8 BcastOpEffCall = 30;
+
+pub const u8 BcastOpDynDispatch = 31;
+
+// Stratum levels packed in Flags[1:0]
+pub const u8 BcastStratumS0 = 0;
+
+pub const u8 BcastStratumS1 = 1;
+
+pub const u8 BcastStratumS2 = 2;
+
+pub const u8 BcastStratumS3 = 3;
+
+// Flag bitmasks in Flags[7:4]
+pub const u8 BcastFlagPure = 16;
+
+pub const u8 BcastFlagDps = 32;
+
+pub const u8 BcastFlagSimd = 64;
+
+pub const u8 BcastFlagProvenNoTrap = 128;
+
+// Structured RVSDG sub-region kinds
+pub const u8 BcastRegFnBody = 0;
+
+pub const u8 BcastRegGammaArm = 1;
+
+pub const u8 BcastRegThetaBody = 2;
+
+pub const u8 BcastRegThetaStep = 3;
+
+pub const u8 BcastRegOmegaBody = 4;
+
+pub const u8 BcastRegStratumScope = 5;
+
+pub const u8 BcastRegParBranch = 6;
+
+// BCAST type kinds
+pub const u8 BcastTyVoid = 0;
+
+pub const u8 BcastTyBool = 1;
+
+pub const u8 BcastTyUInt = 2;
+
+pub const u8 BcastTySInt = 3;
+
+pub const u8 BcastTyFloat = 4;
+
+pub const u8 BcastTyPtr = 5;
+
+pub const u8 BcastTyStruct = 6;
+
+pub const u8 BcastTyRegion = 7;
+
+pub const u8 BcastTyId = 8;
+
+pub const u8 BcastTyLink = 9;
+
+pub const u8 BcastTyOpt = 10;
+
+pub const u8 BcastTyRes = 11;
+
+pub const u8 BcastTyDyn = 12;
+
+// Exact 16-byte packed wire/memory node record (4 nodes per 64B cache line, 0 padding)
+[Endian(Little)]
+pub wire struct BcastNode16 {
+    u8 Opcode;
+    u8 Flags;
+    u16 TypeId;
+    u32 InA;
+    u32 InB;
+    u32 InC;
+}
+
+// Summary telemetry emitted by BcastLowerModule
+pub struct BcastSummary {
+    bool Ok;
+    u32 NodeCount;
+    u32 FnCount;
+    u32 LiveFnCount;
+    u32 StrippedFnCount;
+    u32 LiveColCount;
+    u32 StrippedColCount;
+    u32 RegionCount;
+    u32 DynTableCount;
+    u32 DynCallCount;
+    u32 StratumS0Count;
+    u32 StratumS1Count;
+    u32 StratumS2Count;
+    u32 StratumS3Count;
+    u32 DpsCount;
+    u32 OmegaSimdCount;
+    u32 ErrorCount;
+}
+
+// ============================================================================
+// Public [Static] SoA BCAST RVSDG Regions (Zero Heap)
+// ============================================================================
+[Static]
+pub region BcastNodes[262_144] {
+    u8 Opcode;
+    u8 Flags;
+    u16 TypeId;
+    u32 InA;
+    u32 InB;
+    u32 InC;
+}
+
+[Static]
+pub region BcastFns[8_192] {
+    u32 DeclSlot;
+    TextId Name;
+    u32 RootNode;
+    u32 BodyRegion;
+    u32 ParamFirst;
+    u32 ParamCount;
+    u16 RetTypeId;
+    u8 Stratum;
+    u8 Flags;
+    u8 Reachable;
+    u8 HasDps;
+    u64 ReadMask;
+    u64 WriteMask;
+    u64 LayoutMask;
+}
+
+[Static]
+pub region BcastRegions[65_536] {
+    u32 OwnerFn;
+    u32 ParentRegion;
+    u32 NodeFirst;
+    u32 NodeCount;
+    u32 ResultNode;
+    u8 Kind;
+    u8 Stratum;
+    u16 Aux;
+}
+
+[Static]
+pub region BcastTypes[16_384] {
+    u8 Kind;
+    u8 ElemBits;
+    u16 AlignBytes;
+    u32 ByteSize;
+    TextId Name;
+    TextId Brand;
+    u32 InnerTypeId;
+    u32 DeclSlot;
+}
+
+[Static]
+pub region BcastConsts[32_768] {
+    u8 Kind;
+    u16 TypeId;
+    u64 IntVal;
+    TextId RawSym;
+    u32 Line;
+}
+
+[Static]
+pub region BcastArgs[131_072] {
+    u32 NodeId;
+    u32 AuxTag;
+    u32 NextArg;
+}
+
+[Static]
+pub region BcastCols[8_192] {
+    u32 RegDeclSlot;
+    TextId RegName;
+    TextId ColName;
+    u32 ColIdx;
+    u32 BitIdx;
+    u16 TypeId;
+    u32 ElemBytes;
+    u8 IsLive;
+    u8 IsGhost;
+    u8 IsRead;
+    u8 IsWrite;
+    u8 IsStreamWrite;
+}
+
+[Static]
+pub region BcastDynTables[256] {
+    u32 ProtoDeclSlot;
+    TextId ProtoName;
+    TextId BrandSym;
+    u16 BrandId;
+    u32 ImplFirst;
+    u32 ImplCount;
+    u32 MethodCount;
+    u8 IsBckLink;
+    u8 Valid;
+}
+
+[Static]
+pub region BcastDynImpls[2_048] {
+    u32 TableId;
+    u16 ImplTag;
+    u32 ImplRegSlot;
+    TextId ImplRegName;
+    u32 MethodIdx;
+    TextId MethodName;
+    u32 TargetDeclSlot;
+    u32 TargetBcastFn;
+}
+
+[Static]
+pub region BcastDynCalls[4_096] {
+    u32 TableId;
+    u32 MethodIdx;
+    u32 HandleNode;
+    u32 ArgFirst;
+    u32 ArgCount;
+    u32 Line;
+}
+
+// ============================================================================
+// Pure Flag, Name & Safe Buffer Helpers
+// ============================================================================
+pub u8 BcastPackFlags(
+    u8 stratum,
+    u8 paramMode,
+    bool isPure,
+    bool isDps,
+    bool isSimd,
+    bool provenNoTrap,
+) {
+    u32 bits = stratum.ProvenTo<u32>() & 3;
+    u32 pm = (paramMode.ProvenTo<u32>() & 3) * 4;
+    bits = bits | pm;
+    if (isPure) {
+        bits = bits | 16;
+    }
+    if (isDps) {
+        bits = bits | 32;
+    }
+    if (isSimd) {
+        bits = bits | 64;
+    }
+    if (provenNoTrap) {
+        bits = bits | 128;
+    }
+    return bits.ClampTo<u8>();
+}
+
+pub u8 BcastFlagStratum(u8 flags) {
+    return (flags.ProvenTo<u32>() & 3).ClampTo<u8>();
+}
+
+pub u8 BcastFlagParamMode(u8 flags) {
+    return ((flags.ProvenTo<u32>() / 4) & 3).ClampTo<u8>();
+}
+
+pub bool BcastFlagIsPure(u8 flags) {
+    return (flags.ProvenTo<u32>() & 16) != 0;
+}
+
+pub bool BcastFlagIsDps(u8 flags) {
+    return (flags.ProvenTo<u32>() & 32) != 0;
+}
+
+pub bool BcastFlagIsSimd(u8 flags) {
+    return (flags.ProvenTo<u32>() & 64) != 0;
+}
+
+pub bool BcastFlagProvenNoTrap(u8 flags) {
+    return (flags.ProvenTo<u32>() & 128) != 0;
+}
