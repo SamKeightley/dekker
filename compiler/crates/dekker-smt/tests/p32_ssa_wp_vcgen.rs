@@ -683,3 +683,277 @@ u64 Count(u64 n) {
     }
 }
 
+#[test]
+fn loop_back_keeps_preheader_bounds_for_byte_scan() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let guarded = r#"
+namespace Proof.ByteScan;
+bool Scan(in Arena a, u32 off, u32 len) {
+    if (off > a.UsedBytes || a.UsedBytes -% off < len) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < len) {
+        u8 b = a.ByteAt(off +% i);
+        i = i +% 1;
+    }
+    return true;
+}
+"#;
+    let bare = r#"
+namespace Proof.ByteScanBare;
+bool Scan(in Arena a, u32 off, u32 len) {
+    u32 i = 0;
+    while (i < len) {
+        u8 b = a.ByteAt(off +% i);
+        i = i +% 1;
+    }
+    return true;
+}
+"#;
+    for (src, expect_proven) in [(guarded, true), (bare, false)] {
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("scan.dk"));
+        let dir = lower_to_dir(&module, &mut diags);
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        let bounds: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "Scan" && o.kind == "slice_bounds")
+            .collect();
+        assert!(!bounds.is_empty(), "Scan should emit a slice-bounds check");
+        if expect_proven {
+            assert!(
+                bounds.iter().all(|o| o.status == ProofStatus::Proven),
+                "guarded byte scan should prove slice bounds: {:?}",
+                bounds
+                    .iter()
+                    .map(|o| (o.status, o.counterexample.as_deref()))
+                    .collect::<Vec<_>>()
+            );
+        } else {
+            assert!(
+                bounds.iter().any(|o| o.status == ProofStatus::Failed),
+                "unguarded byte scan must fail closed: {:?}",
+                bounds.iter().map(|o| o.status).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn add_assign_one_overflow_proves_and_refutes() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let bad = r#"
+namespace Proof.AddOneBad;
+void Inc(u64 x) {
+    x += 1;
+}
+"#;
+    let good = r#"
+namespace Proof.AddOneOk;
+void Inc(u64 x) {
+    if (x == u64.MaxValue) {
+        return;
+    }
+    x += 1;
+}
+"#;
+    let loop_ok = r#"
+namespace Proof.AddOneLoop;
+u64 Count(u64 n)
+    requires(n <= 1000)
+{
+    u64 acc = 0;
+    for (u64 i = 0; i < n; i += 1)
+        invariant(i <= n && acc <= i)
+        decreases(n - i)
+    {
+        acc = acc + 1;
+    }
+    return acc;
+}
+"#;
+    for (src, subject, expect_fail) in [
+        (bad, "Inc", true),
+        (good, "Inc", false),
+        (loop_ok, "Count", false),
+    ] {
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("add1.dk"));
+        let dir = lower_to_dir(&module, &mut diags);
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        let sites: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == subject && o.kind == "overflow_guard")
+            .collect();
+        assert!(!sites.is_empty(), "expected overflow VC for {subject}");
+        if expect_fail {
+            assert!(sites.iter().any(|o| o.status == ProofStatus::Failed));
+        } else {
+            assert!(
+                sites.iter().all(|o| o.status == ProofStatus::Proven),
+                "{subject} overflow VCs: {:?}",
+                sites
+                    .iter()
+                    .map(|o| (&o.description, o.status))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn guarded_add_and_sub_overflow_vcs_prove() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::ssa_cfg::lower_fn_to_ssa_cfg;
+    use dekker_smt::tier0_bounds::analyze_tier0_bounds;
+
+    let src = r#"
+namespace T;
+u64 AddGuarded(u64 a, u64 b) {
+    if (a > u64.MaxValue - b) { return 0; }
+    return a + b;
+}
+u64 SubGuarded(u64 a, u64 b) {
+    if (a < b) { return 0; }
+    return a - b;
+}
+u64 AddBare(u64 a, u64 b) { return a + b; }
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("t.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    for (name, expect) in [
+        ("AddGuarded", Result::Unsat),
+        ("SubGuarded", Result::Unsat),
+        ("AddBare", Result::Sat(Default::default())),
+    ] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        let cfg = lower_fn_to_ssa_cfg(f, name, None, &module, &dir).unwrap();
+        let vcs = generate_ssa_wp_vcs(&cfg, &analyze_tier0_bounds(&cfg));
+        let arith: Vec<_> = vcs
+            .iter()
+            .filter(|vc| vc.kind == "overflow_guard" || vc.kind == "underflow_guard")
+            .collect();
+        assert!(
+            !arith.is_empty(),
+            "{name} should emit overflow/underflow VCs"
+        );
+        for vc in arith {
+            let result = solve(&vc.smt2);
+            match (&expect, &result) {
+                (Result::Unsat, Result::Unsat) => {}
+                (Result::Sat(_), Result::Sat(_)) => {}
+                _ => panic!(
+                    "{name} {} expected {expect:?} got {result:?}\n{}",
+                    vc.kind, vc.smt2
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn end_to_end_signed_div_rem_min_neg_one_refutes_and_proves() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.SignedDivMin;
+
+i32 BadDiv(i32 a) {
+    return a / -1;
+}
+
+i32 BadRem(i32 a) {
+    return a % -1;
+}
+
+i32 BadDivAssign(i32 a) {
+    a /= -1;
+    return a;
+}
+
+i32 GoodDiv(i32 a, i32 b) {
+    if (b == 0 || (a == i32.MinValue && b == -1)) {
+        return 0;
+    }
+    return a / b;
+}
+
+i32 GoodDivReq(i32 a, i32 b)
+    requires(b != 0 && (a != i32.MinValue || b != -1))
+{
+    return a / b;
+}
+
+i32 GoodRemReq(i32 a, i32 b)
+    requires(b != 0 && (a != i32.MinValue || b != -1))
+{
+    return a % b;
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("div_min.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    for bad in ["BadDiv", "BadRem", "BadDivAssign"] {
+        let ovf: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == bad && o.kind == "overflow_guard")
+            .collect();
+        assert!(!ovf.is_empty(), "{bad} must emit signed overflow_guard VC");
+        assert!(
+            ovf.iter().any(|o| o.status == ProofStatus::Failed),
+            "{bad} must fail INT_MIN / -1 overflow check: {:?}",
+            ovf.iter()
+                .map(|o| (&o.description, o.status))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    for good in ["GoodDiv", "GoodDivReq", "GoodRemReq"] {
+        let obs: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == good && matches!(o.kind.as_str(), "overflow_guard" | "div_by_zero")
+            })
+            .collect();
+        assert!(
+            obs.len() >= 2,
+            "{good} should emit both div_by_zero and overflow_guard VCs"
+        );
+        assert!(
+            obs.iter().all(|o| o.status == ProofStatus::Proven),
+            "{good} should prove safe: {:?}",
+            obs.iter()
+                .map(|o| (&o.kind, &o.description, o.status))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
