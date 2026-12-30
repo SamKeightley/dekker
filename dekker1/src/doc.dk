@@ -765,6 +765,386 @@ u64 DocParseU64Strict(str raw) {
                 d = (ch - 87).ProvenTo<u64>();
             }
             if (d >= base) {
+                return u64.MaxValue;
+            }
+            anyDigit = true;
+            if (acc > (u64.MaxValue - d) / base) {
+                return u64.MaxValue;
+            }
+            acc = acc * base + d;
+        }
+        i = AddU32(i, 1);
+    }
+    if (!anyDigit) {
+        return u64.MaxValue;
+    }
+    return acc;
+}
+
+// Decimal-only u32 parser ignoring `_` (matches `.replace('_', "").parse::<u32>()`)
+u32 DocParseDecU32(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return u32.MaxValue;
+    }
+    bool anyDigit = false;
+    u64 acc = 0;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(raw, i);
+        if (ch != 95) {
+            if (ch < 48 || ch > 57) {
+                return u32.MaxValue;
+            }
+            anyDigit = true;
+            u64 d = (ch - 48).ProvenTo<u64>();
+            if (acc > 429_496_729) {
+                return u32.MaxValue;
+            }
+            acc = acc * 10 + d;
+            if (acc > 4_294_967_295) {
+                return u32.MaxValue;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (!anyDigit) {
+        return u32.MaxValue;
+    }
+    return acc.ClampTo<u32>();
+}
+
+// Pure 64-bit FNV-1a (`dekker-region-schema-v1`), safe against literal & overflow traps
+u64 DocFnvInit() {
+    u64 hiHalf = 9_000_000_000_000_000_000;
+    u64 loHalf = 5_695_981_039_346_656_037;
+    return hiHalf +% loHalf;
+}
+
+u64 DocFnvByte(u64 h, u8 b) {
+    u64 prime = 1_099_511_628_211;
+    return (h ^ b.ProvenTo<u64>()) *% prime;
+}
+
+u64 DocFnvU32(u64 h, u32 v) {
+    u64 cur = DocFnvByte(h, (v & 255).ClampTo<u8>());
+    cur = DocFnvByte(cur, ((v >> 8) & 255).ClampTo<u8>());
+    cur = DocFnvByte(cur, ((v >> 16) & 255).ClampTo<u8>());
+    return DocFnvByte(cur, ((v >> 24) & 255).ClampTo<u8>());
+}
+
+u64 DocFnvU64(u64 h, u64 v) {
+    u32 lo = (v & 4_294_967_295).ClampTo<u32>();
+    u32 hi = ((v >> 32) & 4_294_967_295).ClampTo<u32>();
+    u64 cur = DocFnvU32(h, lo);
+    return DocFnvU32(cur, hi);
+}
+
+u64 DocFnvStr(u64 h, str s) {
+    u32 len = StrLen(s);
+    u64 cur = DocFnvU64(h, len.ProvenTo<u64>());
+    u32 i = 0;
+    while (i < len) {
+        cur = DocFnvByte(cur, StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+    return cur;
+}
+
+u64 DocFnvRange(u64 h, in Arena buf, u32 start, u32 end) {
+    u32 len = 0;
+    if (end > start && end <= buf.UsedBytes) {
+        len = SubU32(end, start);
+    }
+    u64 cur = DocFnvU64(h, len.ProvenTo<u64>());
+    u32 i = 0;
+    while (i < len) {
+        cur = DocFnvByte(cur, buf.ByteAt(AddU32(start, i)));
+        i = AddU32(i, 1);
+    }
+    return cur;
+}
+
+u64 DocAlignUpU64(u64 val, u64 align) {
+    if (align <= 1) {
+        return val;
+    }
+    u64 rem = val % align;
+    if (rem == 0 || rem >= align) {
+        return val;
+    }
+    u64 pad = align - rem;
+    if (val > u64.MaxValue - pad) {
+        return u64.MaxValue;
+    }
+    return val + pad;
+}
+
+u64 DocSatAddU64(u64 a, u64 b) {
+    if (a > u64.MaxValue - b) {
+        return u64.MaxValue;
+    }
+    return a + b;
+}
+
+u64 DocSatMulU64(u64 a, u64 b) {
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    if (a > u64.MaxValue / b) {
+        return u64.MaxValue;
+    }
+    return a * b;
+}
+
+// ============================================================================
+// Section 2: O(1) `//!` & `///` Comment Extraction and `bind_item_docs`
+// ============================================================================
+void DocFlushExtBlock(DocExtBlocks extBlocks, in Arena docTextBuf, u32 curStart, u32 curEndOff) {
+    if (extBlocks.LiveCount >= 2_048) {
+        return;
+    }
+    var bid = extBlocks.Spawn();
+    if (extBlocks.TryGet(bid, out var blk)) {
+        blk.EndOff = curEndOff;
+        blk.TextOff = curStart;
+        if (docTextBuf.UsedBytes >= curStart) {
+            blk.TextLen = SubU32(docTextBuf.UsedBytes, curStart);
+        } else {
+            blk.TextLen = 0;
+        }
+    }
+}
+
+void DocExtractCommentsFromArena(
+    in Arena srcBuf,
+    DocExtBlocks extBlocks,
+    Arena modDocBuf,
+    Arena docTextBuf,
+) {
+    modDocBuf.Reset();
+    docTextBuf.Reset();
+    u32 len = srcBuf.UsedBytes;
+    u32 pos = 0;
+    bool modHasLines = false;
+    bool curHasLines = false;
+    u32 curStart = 0;
+    u32 curEndOff = 0;
+
+    while (pos < len) {
+        u8 b = srcBuf.ByteAt(pos);
+        if (b == 32 || b == 9 || b == 13) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 10) {
+            pos = AddU32(pos, 1);
+            u32 look = pos;
+            while (look < len) {
+                u8 lb = srcBuf.ByteAt(look);
+                if (lb == 32 || lb == 9 || lb == 13) {
+                    look = AddU32(look, 1);
+                } else {
+                    break;
+                }
+            }
+            if (look < len && srcBuf.ByteAt(look) == 10) {
+                if (curHasLines) {
+                    DocFlushExtBlock(extBlocks, docTextBuf, curStart, curEndOff);
+                    curHasLines = false;
+                }
+            }
+            continue;
+        }
+        if (b == 34) {
+            if (curHasLines) {
+                DocFlushExtBlock(extBlocks, docTextBuf, curStart, curEndOff);
+                curHasLines = false;
+            }
+            pos = CastAdvanceQuoted(srcBuf, len, pos, 34);
+            continue;
+        }
+        if (b == 47 && AddU32(pos, 1) < len && srcBuf.ByteAt(AddU32(pos, 1)) == 47) {
+            u32 start = pos;
+            pos = CastAdvanceLineComment(srcBuf, len, pos);
+            u32 trimEnd = pos;
+            while (trimEnd > start && DocIsAsciiSpace(srcBuf.ByteAt(SubU32(trimEnd, 1)))) {
+                trimEnd = SubU32(trimEnd, 1);
+            }
+            u32 kind = CastClassifyLineComment(srcBuf, start, trimEnd);
+            if (kind == 1) {
+                if (curHasLines) {
+                    DocFlushExtBlock(extBlocks, docTextBuf, curStart, curEndOff);
+                    curHasLines = false;
+                }
+                u32 rest = AddU32(start, 3);
+                if (rest < trimEnd && srcBuf.ByteAt(rest) == 32) {
+                    rest = AddU32(rest, 1);
+                }
+                if (modHasLines) {
+                    DocBufPushByte(modDocBuf, 10);
+                }
+                DocBufPushRange(modDocBuf, srcBuf, rest, trimEnd);
+                modHasLines = true;
+            } else if (kind == 2) {
+                u32 rest2 = AddU32(start, 3);
+                if (rest2 < trimEnd && srcBuf.ByteAt(rest2) == 32) {
+                    rest2 = AddU32(rest2, 1);
+                }
+                if (curHasLines) {
+                    DocBufPushByte(docTextBuf, 10);
+                } else {
+                    curStart = docTextBuf.UsedBytes;
+                    curHasLines = true;
+                }
+                DocBufPushRange(docTextBuf, srcBuf, rest2, trimEnd);
+                curEndOff = pos;
+            } else if (curHasLines) {
+                DocFlushExtBlock(extBlocks, docTextBuf, curStart, curEndOff);
+                curHasLines = false;
+            }
+            continue;
+        }
+        if (b == 47 && AddU32(pos, 1) < len && srcBuf.ByteAt(AddU32(pos, 1)) == 42) {
+            if (curHasLines) {
+                DocFlushExtBlock(extBlocks, docTextBuf, curStart, curEndOff);
+                curHasLines = false;
+            }
+            pos = CastAdvanceBlockComment(srcBuf, len, pos);
+            continue;
+        }
+        if (curHasLines) {
+            DocFlushExtBlock(extBlocks, docTextBuf, curStart, curEndOff);
+            curHasLines = false;
+        }
+        pos = AddU32(pos, 1);
+    }
+    if (curHasLines) {
+        DocFlushExtBlock(extBlocks, docTextBuf, curStart, curEndOff);
+    }
+}
+
+void DocInsertSortedStart(DocItemStarts starts, u32 startOff) {
+    u32 count = starts.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (starts.TryGetAt(i, out var cur)) {
+            if (cur.StartOff == startOff) {
+                return;
+            }
+            if (cur.StartOff > startOff) {
+                break;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (count >= 4_096) {
+        return;
+    }
+    var nid = starts.Spawn();
+    if (starts.TryGet(nid, out var nr)) {
+        nr.StartOff = startOff;
+        nr.BlockIdx = u32.MaxValue;
+    }
+    u32 j = count;
+    while (j > i) {
+        u32 prevIdx = SubU32(j, 1);
+        u32 prevVal = 0;
+        if (starts.TryGetAt(prevIdx, out var pr)) {
+            prevVal = pr.StartOff;
+        }
+        if (starts.TryGetAt(j, out var jr)) {
+            jr.StartOff = prevVal;
+            jr.BlockIdx = u32.MaxValue;
+        }
+        j = prevIdx;
+    }
+    if (starts.TryGetAt(i, out var ins)) {
+        ins.StartOff = startOff;
+        ins.BlockIdx = u32.MaxValue;
+    }
+}
+
+void DocFinishBindStarts(in DocExtBlocks extBlocks, DocItemStarts starts) {
+    u32 sCount = starts.LiveCount;
+    u32 bCount = extBlocks.LiveCount;
+    u32 prevStart = 0;
+    u32 i = 0;
+    while (i < sCount) {
+        u32 startOff = 0;
+        if (starts.TryGetAt(i, out var sr)) {
+            startOff = sr.StartOff;
+        }
+        u32 best = u32.MaxValue;
+        u32 bi = 0;
+        while (bi < bCount) {
+            if (extBlocks.TryGetAt(bi, out var blk)) {
+                if (blk.EndOff > prevStart && blk.EndOff <= startOff) {
+                    best = bi;
+                }
+            }
+            bi = AddU32(bi, 1);
+        }
+        if (starts.TryGetAt(i, out var sr2)) {
+            sr2.BlockIdx = best;
+        }
+        prevStart = startOff;
+        i = AddU32(i, 1);
+    }
+}
+
+u32 DocClassicDeclBindStart(in CastDecls decls, in CastAttrs attrs, u32 dIdx) {
+    if (!decls.TryGetAt(dIdx, out var d)) {
+        return u32.MaxValue;
+    }
+    if (d.Kind == 1 || d.Kind == 16) {
+        return d.StartOff;
+    }
+    if (d.Kind == 12) {
+        return CastDeclStart(attrs, d.AttrFirst, d.RetTyStartOff);
+    }
+    if (d.Kind == 13) {
+        u32 fb = d.StartOff;
+        if (d.RetTyStartOff < fb) {
+            fb = d.RetTyStartOff;
+        }
+        return CastDeclStart(attrs, d.AttrFirst, fb);
+    }
+    if (d.Kind == 2 || d.Kind == 4 || d.Kind == 5 || d.Kind == 6 || d.Kind == 7 || d.Kind == 8) {
+        return CastDeclStart(attrs, d.AttrFirst, d.StartOff);
+    }
+    if (d.Kind == 9 || d.Kind == 10 || d.Kind == 11 || d.Kind == 14 || d.Kind == 15) {
+        return CastDeclStart(attrs, d.AttrFirst, d.StartOff);
+    }
+    return u32.MaxValue;
+}
+
+void DocBindClassicItemDocs(
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in DocExtBlocks extBlocks,
+    DocItemStarts starts,
+) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        u32 st = DocClassicDeclBindStart(decls, attrs, i);
+        if (st != u32.MaxValue) {
+            DocInsertSortedStart(starts, st);
+        }
+        i = AddU32(i, 1);
+    }
+    DocFinishBindStarts(extBlocks, starts);
+}
+
+DocRange DocLookupBoundDoc(in DocItemStarts starts, in DocExtBlocks extBlocks, u32 startOff) {
+    u32 sCount = starts.LiveCount;
+    u32 i = 0;
+    while (i < sCount) {
+        if (starts.TryGetAt(i, out var sr)) {
+            if (sr.StartOff == startOff) {
+                if (sr.BlockIdx != u32.MaxValue) {
+                    if (extBlocks.TryGetAt(sr.BlockIdx, out var blk)) {
     }
     return 0;
 }
