@@ -15834,6 +15834,386 @@ void DocHashBckStmts(
                 DocHashBckExpr(exprs, args, text, s2.ExprSlot, outBuf, nd);
             } else if (s2.Tag == StmtsTag.ReturnStmt) {
                 DocBufPushStr(outBuf, "ret:");
+                DocHashBckExpr(exprs, args, text, s2.ValueExpr, outBuf, nd);
+            } else if (s2.Tag == StmtsTag.IfStmt || s2.Tag == StmtsTag.WhenStmt) {
+                DocBufPushStr(outBuf, "if:");
+                DocHashBckExpr(exprs, args, text, s2.CondExpr, outBuf, nd);
+                DocHashBckStmts(stmts, exprs, args, text, s2.ThenFirst, outBuf, nd);
+                DocHashBckStmts(stmts, exprs, args, text, s2.ElseFirst, outBuf, nd);
+            } else if (s2.Tag == StmtsTag.WhileStmt) {
+                DocBufPushStr(outBuf, "wh:");
+                DocHashBckExpr(exprs, args, text, s2.CondExpr, outBuf, nd);
+                DocHashBckStmts(stmts, exprs, args, text, s2.BodyFirst, outBuf, nd);
+            } else {
+                DocBufPushStr(outBuf, "st;");
+            }
+            guard = AddU32(guard, 1);
+            cur = s2.NextStmt;
+        } else {
+            break;
+        }
+    }
+    DocBufPushByte(outBuf, 41);
+}
+
+void DocComputeCleanBckAstSha16(
+    str nsStr,
+    str profileStr,
+    DocPolicy pol,
+    in DocForbidCaps forbidCaps,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in Stmts stmts,
+    in Exprs exprs,
+    in ArgLinks args,
+    Text text,
+    Arena astHash16,
+) {
+    using var canon = Arena.Scratch(1.MB);
+    DocHashPolicyHeader(nsStr, pol, forbidCaps, text, canon);
+
+    // Type aliases
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl) {
+                DocBufPushStr(canon, "type_alias:pub=");
+                DocHashBit(canon, (d.DeclFlags & 1) != 0);
+                DocBufPushByte(canon, 58);
+                DocHashLenStr(canon, text.Get(d.Name));
+                DocHashBckTypeRef(typeNodes, text, d.RetTypeSlot, d.RetType, canon, 0);
+                DocBufPushByte(canon, 10);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // Structs / Schemas
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d2)) {
+            if (d2.Tag == DeclsTag.StructDecl || d2.Tag == DeclsTag.SchemaDecl) {
+                DocBufPushStr(canon, "struct:pub=");
+                DocHashBit(canon, (d2.DeclFlags & 1) != 0);
+                DocBufPushStr(canon, ":wire=0:");
+                DocHashLenStr(canon, text.Get(d2.Name));
+                DocBufPushStr(canon, "fields[");
+                DocAppendU32Dec(canon, d2.FieldCount);
+                DocBufPushStr(canon, "](");
+                bool isPick = d2.Tag == DeclsTag.SchemaDecl && StrLen(text.Get(d2.TargetType)) > 0;
+                u32 mCur = d2.MemberFirst;
+                while (mCur != u32.MaxValue) {
+                    if (members.TryGetAt(mCur, out var fm)) {
+                        DocHashLenStr(canon, text.Get(fm.Name));
+                        u32 fTySlot = fm.TypeSlot;
+                        TextId fTySym = fm.TypeName;
+                        if (isPick) {
+                            u32 bm = DocFindBckSchemaPickField(
+                                decls,
+                                members,
+                                d2.TargetType,
+                                fm.Name,
+                            );
+
+                            if (bm != u32.MaxValue) {
+                                if (members.TryGetAt(bm, out var bfm)) {
+                                    fTySlot = bfm.TypeSlot;
+                                    fTySym = bfm.TypeName;
+                                }
+                            }
+                        }
+                        DocHashBckTypeRef(typeNodes, text, fTySlot, fTySym, canon, 0);
+                        mCur = fm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(canon, ")\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // Functions
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d3)) {
+            if (d3.Tag == DeclsTag.FnDecl) {
+                DocBufPushStr(canon, "fn:");
+                DocHashLenStr(canon, text.Get(d3.Name));
+                DocHashBckTypeRef(typeNodes, text, d3.RetTypeSlot, d3.RetType, canon, 0);
+                DocBufPushStr(canon, "params[");
+                DocAppendU32Dec(canon, d3.ParamCount);
+                DocBufPushStr(canon, "](");
+                u32 pCur = d3.ParamFirst;
+                while (pCur != u32.MaxValue) {
+                    if (params.TryGetAt(pCur, out var pm)) {
+                        DocHashLenStr(canon, text.Get(pm.Name));
+                        DocHashBckTypeRef(typeNodes, text, pm.TypeSlot, pm.TypeName, canon, 0);
+                        pCur = pm.NextParam;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushByte(canon, 41);
+                DocHashBckStmts(stmts, exprs, args, text, d3.BodyFirst, canon, 0);
+                DocBufPushByte(canon, 10);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // Clean style tail
+    DocBufPushStr(canon, "style:clean\nprofile:");
+    if (StrLen(profileStr) > 0) {
+        DocBufPushStr(canon, profileStr);
+    } else {
+        DocBufPushStr(canon, "none");
+    }
+    DocBufPushByte(canon, 10);
+
+    // Exports & state_set / variant / effect / verify
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d4)) {
+            if (d4.Tag == DeclsTag.ModuleHeaderDecl) {
+                DocBufPushStr(canon, "exports[");
+                DocAppendU32Dec(canon, d4.MemberCount);
+                DocBufPushStr(canon, "](");
+                u32 ec = d4.MemberFirst;
+                while (ec != u32.MaxValue) {
+                    if (members.TryGetAt(ec, out var em)) {
+                        DocHashLenStr(canon, text.Get(em.Name));
+                        ec = em.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(canon, ")\n");
+            } else if (d4.Tag == DeclsTag.StateDecl) {
+                DocBufPushStr(canon, "state_set:");
+                DocHashLenStr(canon, text.Get(d4.Name));
+                DocBufPushStr(canon, "states[");
+                DocAppendU32Dec(canon, d4.MemberCount);
+                DocBufPushStr(canon, "](");
+                u32 sc = d4.MemberFirst;
+                while (sc != u32.MaxValue) {
+                    if (members.TryGetAt(sc, out var sm)) {
+                        DocHashLenStr(canon, text.Get(sm.Name));
+                        sc = sm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(canon, ")\n");
+            } else if (d4.Tag == DeclsTag.VariantDecl) {
+                DocBufPushStr(canon, "value_variant:");
+                DocHashLenStr(canon, text.Get(d4.Name));
+                DocBufPushByte(canon, 10);
+            } else if (d4.Tag == DeclsTag.InterfaceDecl) {
+                DocBufPushStr(canon, "effect_decl:");
+                DocHashLenStr(canon, text.Get(d4.Name));
+                DocBufPushByte(canon, 10);
+            } else if (d4.Tag == DeclsTag.VerifyDecl) {
+                DocBufPushStr(canon, "verify_block:");
+                DocHashLenStr(canon, text.Get(d4.Name));
+                DocHashBckStmts(stmts, exprs, args, text, d4.BodyFirst, canon, 0);
+                DocBufPushByte(canon, 10);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // Include contracts & attrs deterministically
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var cc)) {
+            DocBufPushStr(canon, "c:");
+            DocAppendU32Dec(canon, cc.Kind);
+            DocBufPushByte(canon, 58);
+            DocHashLenStr(canon, text.Get(cc.RawText));
+        }
+        ci = AddU32(ci, 1);
+    }
+    u32 ai = 0;
+    while (ai < attrs.LiveCount) {
+        if (attrs.TryGetAt(ai, out var aa)) {
+            DocBufPushStr(canon, "a:");
+            DocHashLenStr(canon, text.Get(aa.Name));
+            DocHashLenStr(canon, text.Get(aa.ArgsRaw));
+        }
+        ai = AddU32(ai, 1);
+    }
+
+    using var dig32 = Arena.Scratch(64);
+    using var hex64 = Arena.Scratch(128);
+    DmtaSha256Arena(canon, canon.UsedBytes, dig32);
+    DmtaHexDigest(dig32, hex64);
+    astHash16.Reset();
+    DocBufPushRange(astHash16, hex64, 0, 16);
+}
+
+void DocBuildCleanBckLinks(str nsSlug, in Decls decls, Text text, DocLinks links) {
+    using var anc = Arena.Scratch(1.KB);
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "type", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d2)) {
+            if (d2.Tag == DeclsTag.EnumDecl) {
+                var nm = text.Get(d2.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "enum", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d3)) {
+            if (d3.Tag == DeclsTag.StructDecl || d3.Tag == DeclsTag.SchemaDecl) {
+                var nm = text.Get(d3.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "struct", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d4)) {
+            if (d4.Tag == DeclsTag.FnDecl) {
+                var nm = text.Get(d4.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "fn", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+}
+
+u32 DocRenderCleanBckTypes(
+    str nsStr,
+    str nsSlug,
+    in Arena srcBuf,
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    bool hasTypes = false;
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var dc)) {
+            if (
+                dc.Tag == DeclsTag.TypeAliasDecl
+                || dc.Tag == DeclsTag.EnumDecl
+                || dc.Tag == DeclsTag.StructDecl
+                || dc.Tag == DeclsTag.SchemaDecl
+            ) {
+                hasTypes = true;
+                break;
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    if (!hasTypes) {
+        return itemCount;
+    }
+
+    DocBufPushStr(mdBuf, "### Types & Schemas\n\n");
+    DocBufPushStr(mainHtmlBuf, "  <h3>Types &amp; Schemas</h3>\n");
+    DocBufPushStr(sidebarBuf, "  <div class=\"nav-group\">Types</div><ul>");
+
+    using var anc = Arena.Scratch(1.KB);
+    using var tyBuf = Arena.Scratch(2.KB);
+
+    // 1. TypeAliasDecl
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var ta)) {
+            if (ta.Tag == DeclsTag.TypeAliasDecl) {
+                u32 st = DocBckDeclBindStart(srcBuf, decls, attrs, text, di);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, st);
+                var nm = text.Get(ta.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "type", nm);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, nm);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
+                    itemCount,
+                    nm,
+                    "type",
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                tyBuf.Reset();
+                DocFormatBckTypeNode(typeNodes, text, ta.RetTypeSlot, ta.RetType, tyBuf, 0);
+                DocBufPushStr(mdBuf, "#### `type ");
+                DocBufPushStr(mdBuf, nm);
+                DocBufPushStr(mdBuf, " = ");
+                DocBufPushRange(mdBuf, tyBuf, 0, tyBuf.UsedBytes);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
+                    );
+
+                    DocBufPushStr(mdBuf, "\n\n");
+                }
+
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(
+                    mainHtmlBuf,
+                    "\"><div class=\"card-head\"><span class=\"kw\">type</span> <code class=\"sym\">",
+                );
+
+                DocAppendHtmlEscStr(mainHtmlBuf, nm);
+                DocBufPushStr(mainHtmlBuf, " = ");
+                DocAppendHtmlEscRange(mainHtmlBuf, tyBuf, 0, tyBuf.UsedBytes);
+                DocBufPushStr(mainHtmlBuf, "</code></div>\n");
+                if (docRange.Len > 0) {
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
