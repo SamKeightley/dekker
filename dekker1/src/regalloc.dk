@@ -1,0 +1,383 @@
+//! Stage 1 Deterministic Linear-Scan Register Allocator & Fail-Closed R1-R6 Verifier (P5.3).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.RegAlloc;
+
+using Dekker1.Ast;
+using Dekker1.LirIr;
+using Dekker1.OptIr;
+using Dekker1.OptUtil;
+using Dekker1.RegAllocAbi;
+using Dekker1.Token;
+
+[Static]
+region RegActive[64] {
+    u32 LiveEnd;
+    u8 PhysReg;
+    u8 RegClass;
+    u8 Used;
+}
+
+u8 RegPickBit(u64 mask) {
+    u32 i = 0;
+    while (i < 64) {
+        u64 one = 1;
+        u64 sh = i.ProvenTo<u64>();
+        if (sh < 64) {
+            if ((mask & (one << sh)) != 0) {
+                return i.ClampTo<u8>();
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return RegPhysNone;
+}
+
+u64 RegBitFor(u8 r) {
+    if (r >= 64) {
+        return 0;
+    }
+    u64 one = 1;
+    u64 sh = r.ProvenTo<u64>();
+    if (sh < 64) {
+        return one << sh;
+    }
+    return 0;
+}
+
+u32 RegPopCount(u64 mask) {
+    u32 cnt = 0;
+    u32 i = 0;
+    while (i < 64) {
+        u64 one = 1;
+        u64 sh = i.ProvenTo<u64>();
+        if (sh < 64) {
+            if ((mask & (one << sh)) != 0) {
+                cnt = AddU32(cnt, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return cnt;
+}
+
+u32 RegAlign16(u32 v) {
+    u32 rem = v & 15;
+    if (rem == 0) {
+        return v;
+    }
+    return AddU32(v, SubU32(16, rem));
+}
+
+void RegResetActive(RegActive act) {
+    while (act.LiveCount < 64) {
+        var id = act.Spawn();
+        if (act.TryGet(id, out var a)) {
+            a.Used = 0;
+        }
+    }
+    u32 i = 0;
+    while (i < 64) {
+        if (act.TryGetAt(i, out var a)) {
+            a.LiveEnd = 0;
+            a.PhysReg = RegPhysNone;
+            a.RegClass = 0;
+            a.Used = 0;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+pub RegAllocReport RegAllocModule(
+    RegAllocConfig cfg,
+    in Attrs attrs,
+    in Text text,
+    LirFns fns,
+    in LirBlocks blocks,
+    LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    LirVRegs vregs,
+    in LirDynImpls dynImpls,
+    RegAbiSigs abiSigs,
+    RegAbiArgs abiArgs,
+    RegIntervals ivs,
+) {
+    RegAllocReport rep = RegAllocReport {
+        Ok = true,
+        TargetAbi = cfg.TargetAbi,
+        AllocatedFns = fns.LiveCount,
+        AllocatedVRegs = 0,
+        GprAssigned = 0,
+        FprAssigned = 0,
+        SpilledVRegs = 0,
+        MaxFrameBytes = 0,
+        RegCallFns = 0,
+        CAbiFns = 0,
+        SavedSpillsEst = 0,
+        VerifyOk = true,
+        VerifyErrors = 0,
+        FirstErrKind = 0,
+        FirstErrFn = u32.MaxValue,
+        FirstErrVReg = u32.MaxValue,
+    };
+    rep.RegCallFns = RegBuildAbiSigsModule(
+        cfg,
+        attrs,
+        text,
+        fns,
+        vregs,
+        dynImpls,
+        abiSigs,
+        abiArgs,
+    );
+
+    if (fns.LiveCount >= rep.RegCallFns) {
+        rep.CAbiFns = SubU32(fns.LiveCount, rep.RegCallFns);
+    }
+    u64 allGpr = RegAllocatableGprMask(cfg.TargetAbi);
+    u64 allFpr = RegAllocatableFprMask(cfg.TargetAbi);
+    u64 csGpr = RegCalleeSaveGprMask(cfg.TargetAbi);
+    u64 csFpr = RegCalleeSaveFprMask(cfg.TargetAbi);
+    using var active = RegActive.Init();
+
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        RegResetActive(active);
+        u32 ivBase = RegBuildIntervalsFn(fns, blocks, insts, ops, phis, phiArgs, vregs, ivs, fi);
+        u32 vCount = 0;
+        if (fns.TryGetAt(fi, out var fn)) {
+            vCount = fn.VRegCount;
+        }
+        u64 freeG = allGpr;
+        u64 freeF = allFpr;
+        u64 clobG = 0;
+        u64 clobF = 0;
+        u32 spillBytes = 0;
+        u32 vi = 0;
+        while (vi < vCount) {
+            u32 idx = AddU32(ivBase, vi);
+            if (idx >= ivs.LiveCount) {
+                break;
+            }
+            u32 lStart = u32.MaxValue;
+            u32 lEnd = 0;
+            u8 rClass = RegClassGpr;
+            u32 vid = u32.MaxValue;
+            if (ivs.TryGetAt(idx, out var cur)) {
+                lStart = cur.LiveStart;
+                lEnd = cur.LiveEnd;
+                rClass = cur.RegClass;
+                vid = cur.VRegId;
+            }
+            if (lStart != u32.MaxValue) {
+                // Expire intervals ending strictly before lStart
+                u32 ai = 0;
+                while (ai < 64) {
+                    if (active.TryGetAt(ai, out var a)) {
+                        if (a.Used != 0 && a.LiveEnd < lStart) {
+                            u64 b = RegBitFor(a.PhysReg);
+                            if (a.RegClass == RegClassFpr) {
+                                freeF = freeF | b;
+                            } else {
+                                freeG = freeG | b;
+                            }
+                            a.Used = 0;
+                        }
+                    }
+                    ai = AddU32(ai, 1);
+                }
+                u8 chosen = RegPhysNone;
+                if (rClass == RegClassFpr) {
+                    chosen = RegPickBit(freeF);
+                } else {
+                    chosen = RegPickBit(freeG);
+                }
+                u8 spilled = 0;
+                i32 sOff = 0;
+                if (chosen != RegPhysNone) {
+                    u64 cb = RegBitFor(chosen);
+                    if (rClass == RegClassFpr) {
+                        freeF = freeF & (u64.MaxValue ^ cb);
+                        clobF = clobF | cb;
+                        rep.FprAssigned = AddU32(rep.FprAssigned, 1);
+                    } else {
+                        freeG = freeG & (u64.MaxValue ^ cb);
+                        clobG = clobG | cb;
+                        rep.GprAssigned = AddU32(rep.GprAssigned, 1);
+                    }
+                    ai = 0;
+                    while (ai < 64) {
+                        if (active.TryGetAt(ai, out var a)) {
+                            if (a.Used == 0) {
+                                a.LiveEnd = lEnd;
+                                a.PhysReg = chosen;
+                                a.RegClass = rClass;
+                                a.Used = 1;
+                                break;
+                            }
+                        }
+                        ai = AddU32(ai, 1);
+                    }
+                } else {
+                    spilled = 1;
+                    chosen = RegPhysSpilled;
+                    spillBytes = AddU32(spillBytes, 8);
+                    i32 sbI = spillBytes.ClampTo<i32>();
+                    if (sbI > 0 && sbI <= 1_048_576) {
+                        sOff = 0 - sbI;
+                    } else {
+                        sOff = -8;
+                    }
+                    rep.SpilledVRegs = AddU32(rep.SpilledVRegs, 1);
+                }
+                if (ivs.TryGetAt(idx, out var dstIv)) {
+                    dstIv.PhysReg = chosen;
+                    dstIv.IsSpilled = spilled;
+                    dstIv.SpillOff = sOff;
+                }
+                u32 dIdx = u32.MaxValue;
+                u8 dKind = 0;
+                if (vid < vregs.LiveCount) {
+                    if (vregs.TryGetAt(vid, out var vr)) {
+                        vr.LiveStart = lStart;
+                        vr.LiveEnd = lEnd;
+                        vr.PhysReg = chosen;
+                        dIdx = vr.DefIdx;
+                        dKind = vr.DefKind;
+                    }
+                }
+                if (dKind == LirDefInst && dIdx < insts.LiveCount) {
+                    if (insts.TryGetAt(dIdx, out var ins)) {
+                        ins.PhysReg = chosen;
+                        ins.SpillOff = sOff;
+                    }
+                }
+                rep.AllocatedVRegs = AddU32(rep.AllocatedVRegs, 1);
+            }
+            vi = AddU32(vi, 1);
+        }
+        u64 saveG = clobG & csGpr;
+        u64 saveF = clobF & csFpr;
+        u32 pcG = RegPopCount(saveG);
+        if (pcG > 64) {
+            pcG = 64;
+        }
+        u32 pcF = RegPopCount(saveF);
+        if (pcF > 64) {
+            pcF = 64;
+        }
+        u32 saveBytes = AddU32(pcG * 8, pcF * 16);
+        u32 frameBytes = RegAlign16(AddU32(spillBytes, saveBytes));
+        if (frameBytes > rep.MaxFrameBytes) {
+            rep.MaxFrameBytes = frameBytes;
+        }
+        if (fns.TryGetAt(fi, out var fmut)) {
+            fmut.FrameBytes = frameBytes;
+        }
+        if (fi < abiSigs.LiveCount) {
+            if (abiSigs.TryGetAt(fi, out var sig)) {
+                sig.ClobberGprMask = clobG;
+                sig.ClobberFprMask = clobF;
+                sig.CalleeSaveGprMask = saveG;
+                sig.CalleeSaveFprMask = saveF;
+                sig.SpillBytes = spillBytes;
+                sig.TotalFrameBytes = frameBytes;
+                if (sig.AbiKind == LirAbiRegCall && sig.ArgCount > 4) {
+                    rep.SavedSpillsEst = AddU32(rep.SavedSpillsEst, SubU32(sig.ArgCount, 4));
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+
+    // Fail-closed R1-R6 verification
+    u32 errs = 0;
+    u32 firstKind = 0;
+    u32 firstFn = u32.MaxValue;
+    u32 firstVr = u32.MaxValue;
+    u32 si = 0;
+    while (si < abiSigs.LiveCount) {
+        if (abiSigs.TryGetAt(si, out var sig)) {
+            if ((sig.TotalFrameBytes & 15) != 0) {
+                errs = AddU32(errs, 1);
+                if (firstKind == 0) {
+                    firstKind = 3;
+                    firstFn = sig.FnId;
+                }
+            }
+            if (
+                (sig.ClobberGprMask & (u64.MaxValue ^ allGpr)) != 0
+                || (sig.ClobberFprMask & (u64.MaxValue ^ allFpr)) != 0
+            ) {
+                errs = AddU32(errs, 1);
+                if (firstKind == 0) {
+                    firstKind = 5;
+                    firstFn = sig.FnId;
+                }
+            }
+            if (sig.IsPinnedCAbi != 0 && sig.AbiKind != LirAbiC) {
+                errs = AddU32(errs, 1);
+                if (firstKind == 0) {
+                    firstKind = 6;
+                    firstFn = sig.FnId;
+                }
+            }
+        }
+        si = AddU32(si, 1);
+    }
+    u32 ii = 0;
+    while (ii < ivs.LiveCount) {
+        if (ivs.TryGetAt(ii, out var iv)) {
+            if (iv.LiveStart != u32.MaxValue) {
+                bool valid = false;
+                if (iv.IsSpilled != 0) {
+                    valid = iv.PhysReg == RegPhysSpilled && iv.SpillOff < 0;
+                } else {
+                    u64 m = allGpr;
+                    if (iv.RegClass == RegClassFpr) {
+                        m = allFpr;
+                    }
+                    valid = (m & RegBitFor(iv.PhysReg)) != 0;
+                }
+                if (!valid) {
+                    errs = AddU32(errs, 1);
+                    if (firstKind == 0) {
+                        firstKind = 1;
+                        firstFn = iv.FnId;
+                        firstVr = iv.VRegId;
+                    }
+                }
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+    rep.VerifyErrors = errs;
+    rep.VerifyOk = errs == 0;
+    rep.Ok = errs == 0;
+    rep.FirstErrKind = firstKind;
+    rep.FirstErrFn = firstFn;
+    rep.FirstErrVReg = firstVr;
+    return rep;
+}
+
+pub bool RegAllocFormatSummaryJson(RegAllocReport rep, Arena outBuf) {
+    bool isOk = OptPushStr(outBuf, "{\"ok\":");
+    if (rep.Ok && rep.VerifyOk) {
+        isOk = isOk && OptPushStr(outBuf, "true");
+    } else {
+        isOk = isOk && OptPushStr(outBuf, "false");
+    }
+    isOk = isOk && OptPushStr(outBuf, ",\"target\":\"") && OptPushStr(outBuf, RegTargetName(rep.TargetAbi)) && OptPushStr(outBuf, "\",\"fns\":") && OptPushU32(outBuf, rep.AllocatedFns);
+    isOk = isOk && OptPushStr(outBuf, ",\"vregs\":") && OptPushU32(outBuf, rep.AllocatedVRegs) && OptPushStr(outBuf, ",\"gpr\":") && OptPushU32(outBuf, rep.GprAssigned);
+    isOk = isOk && OptPushStr(outBuf, ",\"fpr\":") && OptPushU32(outBuf, rep.FprAssigned) && OptPushStr(outBuf, ",\"spills\":") && OptPushU32(outBuf, rep.SpilledVRegs);
+    isOk = isOk && OptPushStr(outBuf, ",\"max_frame_bytes\":") && OptPushU32(outBuf, rep.MaxFrameBytes) && OptPushStr(outBuf, ",\"regcall_fns\":") && OptPushU32(outBuf, rep.RegCallFns);
+    return isOk && OptPushStr(outBuf, ",\"c_abi_fns\":") && OptPushU32(outBuf, rep.CAbiFns) && OptPushStr(outBuf, ",\"verify_errors\":") && OptPushU32(outBuf, rep.VerifyErrors) && OptPushByte(outBuf, 125);
+}
