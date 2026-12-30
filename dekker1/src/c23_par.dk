@@ -84,6 +84,7 @@ region C23pPipeSteps[256] {
 region C23pScratchCols[64] {
     TextId ParamName;
     u32 RegDeclSlot;
+    TextId RegName;
     TextId ColName;
     u32 PhysColIdx;
     u32 FirstWave;
@@ -96,8 +97,10 @@ region C23pScratchCols[64] {
 [Static]
 region C23pCascadePairs[32] {
     TextId ChildParam;
+    TextId ChildRegName;
     TextId ParentParam;
     u32 ParentRegDecl;
+    TextId FkColName;
     u32 FkPhysColIdx;
 }
 
@@ -178,6 +181,14 @@ bool C23pStrContainsTrimmed(str raw, str target) {
         }
     }
     u32 eIdx = rLen;
+    u32 scan = sIdx;
+    while (scan < rLen) {
+        if (StrByteAt(raw, scan) == 44) {
+            eIdx = scan;
+            break;
+        }
+        scan = AddU32(scan, 1);
+    }
     while (eIdx > sIdx) {
         u8 b2 = StrByteAt(raw, SubU32(eIdx, 1));
         if (b2 == 32 || b2 == 9 || b2 == 41) {
@@ -356,6 +367,19 @@ u32 C23pFindColumnsDeclBySym(in Decls decls, TextId sym) {
         i = AddU32(i, 1);
     }
     return u32.MaxValue;
+}
+
+u32 C23pFindColumnsDeclByStr(in Decls decls, in Text text, str name) {
+    if (StrLen(name) == 0) {
+        return u32.MaxValue;
+    }
+    u32 exact = C23pFindDeclByTagAndName(decls, text, DeclsTag.ColumnsDecl, name);
+    if (exact != u32.MaxValue) {
+        return exact;
+    }
+    using var tailBuf = Arena.Scratch(256);
+    C23hStripLastDotSegment(name, tailBuf);
+    return C23pFindDeclByTagAndName(decls, text, DeclsTag.ColumnsDecl, tailBuf.AsStr());
 }
 
 C23pColInfo C23pFindRegionColumn(
@@ -5447,6 +5471,115 @@ bool C23pFnRefsColSym(
     return false;
 }
 
+bool C23pCascadePairsHas(
+    in C23pCascadePairs cascades,
+    TextId childParam,
+    TextId parentParam,
+    TextId fkColName,
+) {
+    u32 i = 0;
+    while (i < cascades.LiveCount) {
+        if (cascades.TryGetAt(i, out var p)) {
+            if (
+                p.ChildParam == childParam
+                && p.ParentParam == parentParam
+                && p.FkColName == fkColName
+            ) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void C23pCollectCascadesFromMembers(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    u32 pipeParamFirst,
+    TextId childParamSym,
+    TextId childRegNameSym,
+    u32 memberFirst,
+    u32 depth,
+    C23pCascadePairs cascades,
+    in Text text,
+) {
+    if (memberFirst == u32.MaxValue || depth >= 8) {
+        return;
+    }
+    u32 curM = memberFirst;
+    u32 mGuard = 0;
+    while (curM != u32.MaxValue && mGuard < 256) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 schDecl = C23pFindColumnsDeclByStr(decls, text, text.Get(m.Name));
+            if (schDecl != u32.MaxValue) {
+                if (decls.TryGetAt(schDecl, out var sd)) {
+                    C23pCollectCascadesFromMembers(
+                        decls,
+                        params,
+                        members,
+                        attrs,
+                        pipeParamFirst,
+                        childParamSym,
+                        childRegNameSym,
+                        sd.MemberFirst,
+                        AddU32(depth, 1),
+                        cascades,
+                        text,
+                    );
+                }
+            }
+        } else if (m.IsCase == 0) {
+            bool isPhys = (m.MemberFlags & 3) == 0 && !C23hHasMemberAttr(attrs, text, curM, "FuseBits");
+            u32 casAttr = AstFindMemberAttr(attrs, text, curM, "CascadeFrom");
+            if (casAttr != u32.MaxValue && isPhys) {
+                str rawParent = AstAttrRaw(attrs, text, casAttr);
+                u32 curPP = pipeParamFirst;
+                u32 ppGuard = 0;
+                while (curPP != u32.MaxValue && ppGuard < 64) {
+                    if (!params.TryGetAt(curPP, out var pp)) {
+                        break;
+                    }
+                    u32 parentDecl = C23pFindRegionDeclByStr(decls, text, text.Get(pp.TypeName));
+                    bool matchedParent = C23pStrContainsTrimmed(rawParent, text.Get(pp.TypeName));
+                    if (!matchedParent && parentDecl != u32.MaxValue) {
+                        if (decls.TryGetAt(parentDecl, out var prd)) {
+                            matchedParent = C23pStrContainsTrimmed(rawParent, text.Get(prd.Name));
+                        }
+                    }
+                    if (matchedParent) {
+                        if (
+                            parentDecl != u32.MaxValue
+                            && cascades.LiveCount < 32
+                            && !C23pCascadePairsHas(cascades, childParamSym, pp.Name, m.Name)
+                        ) {
+                            var cid = cascades.Spawn();
+                            if (cascades.TryGet(cid, out var pair)) {
+                                pair.ChildParam = childParamSym;
+                                pair.ChildRegName = childRegNameSym;
+                                pair.ParentParam = pp.Name;
+                                pair.ParentRegDecl = parentDecl;
+                                pair.FkColName = m.Name;
+                                pair.FkPhysColIdx = 0;
+                            }
+                        }
+                        break;
+                    }
+                    curPP = pp.NextParam;
+                    ppGuard = AddU32(ppGuard, 1);
+                }
+            }
+        }
+        curM = m.NextMember;
+        mGuard = AddU32(mGuard, 1);
+    }
+}
+
 void C23pCollectPipeCascades(
     in Decls decls,
     in Params params,
@@ -5463,63 +5596,141 @@ void C23pCollectPipeCascades(
             break;
         }
         if (cp.IsIn == 0) {
-            u32 childRegDecl = C23pFindRegionDeclBySym(decls, cp.TypeName);
+            u32 childRegDecl = C23pFindRegionDeclByStr(decls, text, text.Get(cp.TypeName));
             if (childRegDecl != u32.MaxValue) {
                 if (decls.TryGetAt(childRegDecl, out var crd)) {
-                    u32 physIdx = 0;
-                    if (crd.IsVariant == 1) {
-                        physIdx = 1;
-                    }
-                    u32 curM = crd.MemberFirst;
-                    u32 mGuard = 0;
-                    while (curM != u32.MaxValue && mGuard < 256) {
-                        if (!members.TryGetAt(curM, out var m)) {
-                            break;
-                        }
-                        if (m.IsCase == 0 && m.IsInclude == 0) {
-                            bool isPhys = (m.MemberFlags & 3) == 0;
-                            u32 casAttr = AstFindMemberAttr(attrs, text, curM, "CascadeFrom");
-                            if (casAttr != u32.MaxValue && isPhys) {
-                                str rawParent = AstAttrRaw(attrs, text, casAttr);
-                                u32 curPP = pipeParamFirst;
-                                u32 ppGuard = 0;
-                                while (curPP != u32.MaxValue && ppGuard < 64) {
-                                    if (!params.TryGetAt(curPP, out var pp)) {
-                                        break;
-                                    }
-                                    if (C23pStrContainsTrimmed(rawParent, text.Get(pp.TypeName))) {
-                                        u32 parentDecl = C23pFindRegionDeclBySym(
-                                            decls,
-                                            pp.TypeName,
-                                        );
+                    C23pCollectCascadesFromMembers(
+                        decls,
+                        params,
+                        members,
+                        attrs,
+                        pipeParamFirst,
+                        cp.Name,
+                        crd.Name,
+                        crd.MemberFirst,
+                        0,
+                        cascades,
+                        text,
+                    );
+                }
+            }
+        }
 
-                                        if (parentDecl != u32.MaxValue && cascades.LiveCount < 32) {
-                                            var cid = cascades.Spawn();
-                                            if (cascades.TryGet(cid, out var pair)) {
-                                                pair.ChildParam = cp.Name;
-                                                pair.ParentParam = pp.Name;
-                                                pair.ParentRegDecl = parentDecl;
-                                                pair.FkPhysColIdx = physIdx;
-                                            }
-                                        }
-                                        break;
-                                    }
-                                    curPP = pp.NextParam;
-                                    ppGuard = AddU32(ppGuard, 1);
-                                }
+        curP = cp.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+}
+
+bool C23pScratchColsHas(in C23pScratchCols scratchCols, u32 regDeclSlot, TextId colName) {
+    u32 i = 0;
+    while (i < scratchCols.LiveCount) {
+        if (scratchCols.TryGetAt(i, out var sc)) {
+            if (sc.RegDeclSlot == regDeclSlot && sc.ColName == colName) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void C23pCollectScratchFromMembers(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in C23pPipeSteps pipeSteps,
+    TextId paramNameSym,
+    u32 regDeclSlot,
+    TextId regNameSym,
+    u32 memberFirst,
+    u32 depth,
+    C23pScratchCols scratchCols,
+    in Text text,
+) {
+    if (memberFirst == u32.MaxValue || depth >= 8) {
+        return;
+    }
+    u32 curM = memberFirst;
+    u32 mGuard = 0;
+    while (curM != u32.MaxValue && mGuard < 256) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 schDecl = C23pFindColumnsDeclByStr(decls, text, text.Get(m.Name));
+            if (schDecl != u32.MaxValue) {
+                if (decls.TryGetAt(schDecl, out var sd)) {
+                    C23pCollectScratchFromMembers(
+                        decls,
+                        members,
+                        args,
+                        stmts,
+                        exprs,
+                        attrs,
+                        pipeSteps,
+                        paramNameSym,
+                        regDeclSlot,
+                        regNameSym,
+                        sd.MemberFirst,
+                        AddU32(depth, 1),
+                        scratchCols,
+                        text,
+                    );
+                }
+            }
+        } else if (m.IsCase == 0) {
+            bool isPhys = (m.MemberFlags & 3) == 0;
+            if (
+                isPhys
+                && C23hHasMemberAttr(attrs, text, curM, "Scratch")
+                && !C23hHasMemberAttr(attrs, text, curM, "Tmr")
+                && !C23hHasMemberAttr(attrs, text, curM, "FuseBits")
+                && !C23pScratchColsHas(scratchCols, regDeclSlot, m.Name)
+            ) {
+                u32 firstW = u32.MaxValue;
+                u32 lastW = 0;
+                u32 si = 0;
+                while (si < pipeSteps.LiveCount) {
+                    if (pipeSteps.TryGetAt(si, out var ps)) {
+                        if (C23pFnRefsColSym(
+                            decls,
+                            args,
+                            stmts,
+                            exprs,
+                            ps.CalleeDeclSlot,
+                            m.Name,
+                        )) {
+                            if (firstW == u32.MaxValue || ps.WaveIdx < firstW) {
+                                firstW = ps.WaveIdx;
                             }
-                            if (isPhys) {
-                                physIdx = AddU32(physIdx, 1);
+                            if (ps.WaveIdx > lastW) {
+                                lastW = ps.WaveIdx;
                             }
                         }
-                        curM = m.NextMember;
-                        mGuard = AddU32(mGuard, 1);
+                    }
+                    si = AddU32(si, 1);
+                }
+                if (firstW != u32.MaxValue && scratchCols.LiveCount < 64) {
+                    var sid = scratchCols.Spawn();
+                    if (scratchCols.TryGet(sid, out var sc)) {
+                        sc.ParamName = paramNameSym;
+                        sc.RegDeclSlot = regDeclSlot;
+                        sc.RegName = regNameSym;
+                        sc.ColName = m.Name;
+                        sc.PhysColIdx = 0;
+                        sc.FirstWave = firstW;
+                        sc.LastWave = lastW;
+                        sc.GroupId = u32.MaxValue;
+                        sc.MemberIdx = 0;
                     }
                 }
             }
         }
-        curP = cp.NextParam;
-        pGuard = AddU32(pGuard, 1);
+        curM = m.NextMember;
+        mGuard = AddU32(mGuard, 1);
     }
 }
 
@@ -5544,7 +5755,7 @@ u32 C23pPlanPipeScratchOverlays(
             break;
         }
         if (p.IsIn == 0 && C23pCountPipeParamKind(decls, params, pipeParamFirst, p.TypeName) == 1) {
-            u32 rDecl = C23pFindRegionDeclBySym(decls, p.TypeName);
+            u32 rDecl = C23pFindRegionDeclByStr(decls, text, text.Get(p.TypeName));
             if (rDecl != u32.MaxValue) {
                 if (decls.TryGetAt(rDecl, out var rd)) {
                     if (rd.IsTmr == 0) {
