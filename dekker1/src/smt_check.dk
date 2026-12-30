@@ -392,6 +392,386 @@ SchkBitRange SchkPackedBitRange(u32 width, u32 isSigned) {
             Max = SmtcI128FromU64(u64.MaxValue),
         };
     }
+    u64 oneU = 1;
+    u64 maxU = (oneU << width.ProvenTo<u64>()) - 1;
+    return SchkBitRange {
+        Valid = 1,
+        Width = width,
+        IsSigned = 0,
+        Min = SmtcI128Zero(),
+        Max = SmtcI128FromU64(maxU),
+    };
+}
+
+u32 SchkFindDeclByTag(in Decls decls, TextId nameSym, DeclsTag wantTag) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == wantTag && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkFindFreeFnDecl(in Decls decls, TextId nameSym) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.Name == nameSym && d.ImplTarget == 0) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkFindMethodDecl(in Decls decls, TextId targetSym, TextId methodSym) {
+    if (targetSym == 0 || methodSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.Name == methodSym && d.ImplTarget == targetSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkFindRegionOrColsDecl(in Decls decls, TextId nameSym) {
+    u32 rIdx = SchkFindDeclByTag(decls, nameSym, DeclsTag.RegionDecl);
+    if (rIdx != u32.MaxValue) {
+        return rIdx;
+    }
+    return SchkFindDeclByTag(decls, nameSym, DeclsTag.ColumnsDecl);
+}
+
+bool SchkStrEndsWithQuestion(str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return false;
+    }
+    return StrByteAt(s, SubU32(len, 1)) == 63;
+}
+
+SchkTypeWrap SchkInspectTypeWrap(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId typeName,
+    u32 typeSlot,
+) {
+    u32 isOpt = 0;
+    u32 isRes = 0;
+    TextId curName = typeName;
+    u32 curSlot = typeSlot;
+    u32 depth = 0;
+    while (depth < 16) {
+        if (curSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(curSlot, out var tn)) {
+                if (tn.Kind == 1) {
+                    isOpt = 1;
+                    curSlot = tn.InnerSlot;
+                    if (curSlot != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(curSlot, out var itn)) {
+                            if (itn.Name != 0) {
+                                curName = itn.Name;
+                            }
+                        }
+                    }
+                    depth = AddU32(depth, 1);
+                    continue;
+                }
+                if (tn.Kind == 2) {
+                    isRes = 1;
+                    curSlot = tn.InnerSlot;
+                    if (curSlot != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(curSlot, out var itn2)) {
+                            if (itn2.Name != 0) {
+                                curName = itn2.Name;
+                            }
+                        }
+                    }
+                    depth = AddU32(depth, 1);
+                    continue;
+                }
+                if (tn.Kind == 6) {
+                    curSlot = tn.InnerSlot;
+                    if (curSlot != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(curSlot, out var itn3)) {
+                            if (itn3.Name != 0) {
+                                curName = itn3.Name;
+                            }
+                        }
+                    } else if (tn.Name != 0) {
+                        curName = tn.Name;
+                    }
+                    depth = AddU32(depth, 1);
+                    continue;
+                }
+                if (tn.Name != 0) {
+                    curName = tn.Name;
+                }
+            }
+        }
+        u32 aliasIdx = SchkFindDeclByTag(decls, curName, DeclsTag.TypeAliasDecl);
+        if (aliasIdx == u32.MaxValue) {
+            break;
+        }
+        if (decls.TryGetAt(aliasIdx, out var ad)) {
+            curName = ad.RetType;
+            curSlot = ad.RetTypeSlot;
+            depth = AddU32(depth, 1);
+        } else {
+            break;
+        }
+    }
+    if (isOpt == 0 && SchkStrEndsWithQuestion(text.Get(typeName))) {
+        isOpt = 1;
+    }
+    return SchkTypeWrap { IsOpt = isOpt, IsRes = isRes, BaseName = curName, BaseSlot = curSlot };
+}
+
+u32 SchkCollectEffectiveRefPreds(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId typeName,
+    u32 typeSlot,
+    SmtcRefPreds outPreds,
+) {
+    u32 direct = SmtcCollectTypeRefinements(decls, typeNodes, text, typeName, typeSlot, outPreds);
+    if (direct > 0) {
+        return direct;
+    }
+    return SmtcCollectPayloadRefinements(decls, typeNodes, text, typeName, typeSlot, outPreds);
+}
+
+SchkIntParse SchkEvalConstIntExpr(
+    in Decls decls,
+    in Exprs exprs,
+    in Text text,
+    u32 exprIdx,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 12) {
+        return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (e.Tag == ExprsTag.IntLit) {
+        return SchkParseIntLitStr(text.Get(e.Raw));
+    }
+    if (e.Tag == ExprsTag.CharLit) {
+        return SchkParseCharLitStr(text.Get(e.Raw));
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 cDecl = SchkFindDeclByTag(decls, e.Sym, DeclsTag.ConstDecl);
+        if (cDecl != u32.MaxValue) {
+            if (decls.TryGetAt(cDecl, out var cd)) {
+                return SchkEvalConstIntExpr(decls, exprs, text, cd.BodyFirst, AddU32(depth, 1));
+            }
+        }
+        return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (e.Tag == ExprsTag.Field) {
+        u32 bIdx = SchkUnwrapMoveExpr(exprs, e.BaseExpr);
+        if (exprs.TryGetAt(bIdx, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                SmtcIntRange rng = SmtcIntTypeRange(text.Get(be.Sym));
+                if (rng.Valid == 1) {
+                    str fnStr = text.Get(e.FieldName);
+                    if (StrEq(fnStr, "MinValue")) {
+                        return SchkIntParse { Valid = 1, Val = rng.Min };
+                    }
+                    if (StrEq(fnStr, "MaxValue")) {
+                        return SchkIntParse { Valid = 1, Val = rng.Max };
+                    }
+                }
+            }
+        }
+        return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Minus) {
+        SchkIntParse inner = SchkEvalConstIntExpr(decls, exprs, text, e.RhsExpr, AddU32(depth, 1));
+
+        if (inner.Valid == 1) {
+            return SchkIntParse { Valid = 1, Val = SmtcI128Neg(inner.Val) };
+        }
+        return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        if (e.OpKind == TokenKind.Plus || e.OpKind == TokenKind.Minus) {
+            SchkIntParse lv = SchkEvalConstIntExpr(decls, exprs, text, e.LhsExpr, AddU32(depth, 1));
+
+            SchkIntParse rv = SchkEvalConstIntExpr(decls, exprs, text, e.RhsExpr, AddU32(depth, 1));
+
+            if (lv.Valid == 1 && rv.Valid == 1) {
+                if (e.OpKind == TokenKind.Plus) {
+                    return SchkIntParse { Valid = 1, Val = SmtcI128Add(lv.Val, rv.Val) };
+                }
+                return SchkIntParse { Valid = 1, Val = SmtcI128Sub(lv.Val, rv.Val) };
+            }
+        }
+    }
+    return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+}
+
+u32 SchkEvalConstBoolExpr(in Decls decls, in Exprs exprs, in Text text, u32 exprIdx, u32 depth) {
+    // Returns 0=unknown, 1=false, 2=true
+    if (exprIdx == u32.MaxValue || depth >= 12) {
+        return 0;
+    }
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return 0;
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        if (e.BoolVal != 0) {
+            return 2;
+        }
+        return 1;
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 cDecl = SchkFindDeclByTag(decls, e.Sym, DeclsTag.ConstDecl);
+        if (cDecl != u32.MaxValue) {
+            if (decls.TryGetAt(cDecl, out var cd)) {
+                return SchkEvalConstBoolExpr(decls, exprs, text, cd.BodyFirst, AddU32(depth, 1));
+            }
+        }
+    }
+    return 0;
+}
+
+bool SchkHasAnyRefinedTypeNode(in TypeNodes typeNodes) {
+    u32 i = 0;
+    while (i < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(i, out var tn)) {
+            if (tn.Kind == 6) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool SchkHasAnyPackedBitsAttr(in Attrs attrs, in Text text) {
+    u32 i = 0;
+    while (i < attrs.LiveCount) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (a.OwnerKind == 2 && StrEq(text.Get(a.Name), "PackedBits")) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+// ============================================================================
+// Section 2: Refinement Environment, Undo-Log Premises & QF_LIA Lowering
+// ============================================================================
+u32 SchkFindVar(in SchkVars vars, TextId nameSym) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = vars.LiveCount;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.Active == 1 && v.Name == nameSym) {
+                return i;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkPushVar(
+    SchkVars vars,
+    TextId nameSym,
+    TextId baseType,
+    TextId declType,
+    u32 declTypeSlot,
+    u32 isBool,
+    u32 isInt,
+    u32 isRegion,
+    TextId regionName,
+    u32 isOpt,
+    u32 isRes,
+    u32 isGhost,
+) {
+    if (nameSym == 0 || vars.LiveCount >= 2_048) {
+        return u32.MaxValue;
+    }
+    var vid = vars.Spawn();
+    if (vars.TryGet(vid, out var v)) {
+        v.Name = nameSym;
+        v.BaseType = baseType;
+        v.DeclType = declType;
+        v.DeclTypeSlot = declTypeSlot;
+        v.IsBool = isBool;
+        v.IsInt = isInt;
+        v.IsRegion = isRegion;
+        v.RegionName = regionName;
+        v.IsOpt = isOpt;
+        v.IsRes = isRes;
+        v.IsGhost = isGhost;
+        v.Active = 1;
+        return vid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+void SchkPopVarsTo(SchkVars vars, u32 mark) {
+    u32 i = mark;
+    while (i < vars.LiveCount) {
+        if (vars.TryGetAt(i, out var v)) {
+            v.Active = 0;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u32 SchkFindSubst(in SchkSubst subst, TextId keySym) {
+    if (keySym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = subst.LiveCount;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (subst.TryGetAt(i, out var s)) {
+            if (s.Key == keySym) {
+                return i;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+void SchkPushSubst(SchkSubst subst, TextId keySym, TextId smtText, u32 isBool) {
+    if (keySym == 0 || subst.LiveCount >= 64) {
+        return;
+    }
+    var sid = subst.Spawn();
+    if (subst.TryGet(sid, out var s)) {
+        s.Key = keySym;
 pub void SchkVerifyConstRefinements(
     in Decls decls,
     in Members members,
