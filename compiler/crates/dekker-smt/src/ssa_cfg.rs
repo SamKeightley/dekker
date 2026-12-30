@@ -3423,3 +3423,383 @@ impl<'a> Lowerer<'a> {
         };
         let recv = self.lower_expr(*base)?;
         subst.insert("self".into(), recv);
+        field_root_name(*base, &self.module.arena).or_else(|| ident_name(*base, &self.module.arena))
+    }
+
+    fn materialize_contract_fields(
+        &mut self,
+        contracts: &[dekker_front::ast::ContractClause],
+        recv_root: Option<&str>,
+        arg_roots: &BTreeMap<String, (String, dekker_front::ast::TypeRef)>,
+    ) {
+        if recv_root.is_none() && arg_roots.is_empty() {
+            return;
+        }
+        for contract in contracts {
+            if let Some(eid) = contract.expr {
+                self.materialize_expr_fields(eid, recv_root, arg_roots);
+            }
+        }
+    }
+
+    fn materialize_expr_fields(
+        &mut self,
+        eid: ExprId,
+        recv_root: Option<&str>,
+        arg_roots: &BTreeMap<String, (String, dekker_front::ast::TypeRef)>,
+    ) {
+        match self.module.arena.expr(eid).clone() {
+            Expr::Field { .. } => {
+                if let Some(parts) = field_path_parts(eid, &self.module.arena) {
+                    if parts.len() >= 2 {
+                        let head = parts[0].as_str();
+                        if head == "self" {
+                            if let Some(root) = recv_root {
+                                let mut key_parts = vec![root.to_string()];
+                                key_parts.extend(parts.into_iter().skip(1));
+                                let fname = key_parts.last().cloned().unwrap_or_default();
+                                let _ = self.subst_receiver_path(
+                                    eid,
+                                    &key_parts,
+                                    &fname,
+                                    None,
+                                    false,
+                                    &BTreeMap::new(),
+                                );
+                            }
+                        } else if let Some((aroot, pty)) = arg_roots.get(head) {
+                            let mut key_parts = vec![aroot.clone()];
+                            key_parts.extend(parts.into_iter().skip(1));
+                            let fname = key_parts.last().cloned().unwrap_or_default();
+                            let _ = self.subst_receiver_path(
+                                eid,
+                                &key_parts,
+                                &fname,
+                                Some(pty),
+                                false,
+                                &BTreeMap::new(),
+                            );
+                        }
+                    }
+                }
+            }
+            Expr::Grouped(inner)
+            | Expr::Ref(inner)
+            | Expr::Move(inner)
+            | Expr::Unary { rhs: inner, .. } => {
+                self.materialize_expr_fields(inner, recv_root, arg_roots)
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                self.materialize_expr_fields(lhs, recv_root, arg_roots);
+                self.materialize_expr_fields(rhs, recv_root, arg_roots);
+            }
+            Expr::Call { callee, args } => {
+                self.materialize_expr_fields(callee, recv_root, arg_roots);
+                for arg in args {
+                    self.materialize_expr_fields(arg, recv_root, arg_roots);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn snapshot_receiver_fields(&self, root: &str) -> BTreeMap<String, SsaVar> {
+        let prefix = format!("col_{root}_");
+        self.versions
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(key, var)| (key.clone(), var.clone()))
+            .collect()
+    }
+
+    fn subst_receiver_path(
+        &mut self,
+        eid: ExprId,
+        parts: &[String],
+        fname: &str,
+        param_ty_hint: Option<&dekker_front::ast::TypeRef>,
+        in_old: bool,
+        old_fields: &BTreeMap<String, SsaVar>,
+    ) -> Option<SsaExpr> {
+        let root = parts.first()?;
+        if parts.len() == 2 && matches!(fname, "Len" | "Length" | "len") {
+            if let Some(var) = self.current_var(root) {
+                return Some(SsaExpr::SpanLen(var));
+            }
+        }
+        if parts.len() == 2 && fname == "UsedBytes" {
+            if let Some(var) = self.current_var(root) {
+                return Some(SsaExpr::ArenaUsed(var));
+            }
+        }
+        if parts.len() == 2 && fname == "CapacityBytes" {
+            if let Some(var) = self.current_var(root) {
+                return Some(SsaExpr::ArenaCap(var));
+            }
+        }
+        let sort = self
+            .dir
+            .expr_types
+            .get(&eid)
+            .and_then(|t| sort_of_type(&t.name))
+            .or_else(|| self.resolve_path_field_sort(parts, param_ty_hint))
+            .or_else(|| self.receiver_field_sort(root, fname))
+            .unwrap_or(SsaSort::Opaque);
+        if sort.is_int() {
+            let key = format!("col_{}", parts.join("_"));
+            if in_old {
+                if let Some(var) = old_fields.get(&key) {
+                    return Some(SsaExpr::Var(var.clone()));
+                }
+            }
+            if let Some(var) = self.current_var(&key) {
+                return Some(SsaExpr::Var(var));
+            }
+            let var = self.fresh(&key, sort);
+            if parts.len() == 2 && fname == "Capacity" {
+                let rname = param_ty_hint
+                    .map(|t| {
+                        dekker_dir::refinement::unwrap_alias_type_ref(t, &self.dir.type_aliases)
+                            .name
+                    })
+                    .or_else(|| {
+                        self.sorts.get(root).and_then(|s| match s {
+                            SsaSort::Region(r) => Some(r.clone()),
+                            _ => None,
+                        })
+                    });
+                if let Some(rname) = rname {
+                    if let Some(&r_idx) = self.dir.region_index.get(&rname) {
+                        let reg = &self.dir.regions[r_idx];
+                        if !reg.is_resizable {
+                            self.emit(SsaInst::Assume {
+                                pred: cmp(
+                                    SsaBinOp::Eq,
+                                    SsaExpr::Var(var.clone()),
+                                    SsaExpr::IntConst(i128::from(reg.capacity)),
+                                ),
+                                reason: format!("region_cap:{root}"),
+                            });
+                        }
+                    }
+                }
+            }
+            return Some(SsaExpr::Var(var));
+        }
+        None
+    }
+
+    fn resolve_path_field_sort(
+        &self,
+        parts: &[String],
+        param_ty_hint: Option<&dekker_front::ast::TypeRef>,
+    ) -> Option<SsaSort> {
+        if parts.len() < 2 {
+            return None;
+        }
+        let root = &parts[0];
+        let mut cur_ty_name = param_ty_hint
+            .map(|t| dekker_dir::refinement::unwrap_alias_type_ref(t, &self.dir.type_aliases).name)
+            .or_else(|| {
+                self.sorts.get(root).and_then(|sort| match sort {
+                    SsaSort::Region(name) => Some(name.clone()),
+                    _ => None,
+                })
+            })
+            .or_else(|| {
+                self.f.params.iter().find(|p| p.name == *root).map(|p| {
+                    dekker_dir::refinement::unwrap_alias_type_ref(&p.ty, &self.dir.type_aliases)
+                        .name
+                })
+            })?;
+
+        for (step_idx, fname) in parts[1..].iter().enumerate() {
+            let is_last = step_idx + 2 == parts.len();
+            if let Some(&s_idx) = self.dir.struct_index.get(&cur_ty_name) {
+                let field = self.module.structs[s_idx]
+                    .fields
+                    .iter()
+                    .find(|f| f.name == *fname)?;
+                let base = dekker_dir::refinement::unwrap_alias_type_ref(
+                    &field.ty,
+                    &self.dir.type_aliases,
+                );
+                if is_last {
+                    return sort_of_type(&base.name);
+                }
+                cur_ty_name = base.name;
+            } else if is_last {
+                if let Some(&r_idx) = self.dir.region_index.get(&cur_ty_name) {
+                    if matches!(
+                        fname.as_str(),
+                        "Capacity" | "LiveCount" | "RetiredCount" | "DeltaCount"
+                    ) {
+                        return Some(SsaSort::Int {
+                            signed: false,
+                            bits: 32,
+                        });
+                    }
+                    let col = self.dir.regions[r_idx]
+                        .columns
+                        .iter()
+                        .find(|c| c.name == *fname)?;
+                    let base = dekker_dir::refinement::unwrap_alias_type_ref(
+                        &col.ty,
+                        &self.dir.type_aliases,
+                    );
+                    return sort_of_type(&base.name);
+                }
+                return None;
+            } else {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn receiver_field_sort(&self, root: &str, fname: &str) -> Option<SsaSort> {
+        self.resolve_path_field_sort(&[root.to_string(), fname.to_string()], None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_subst_expr(
+        &mut self,
+        eid: ExprId,
+        subst: &BTreeMap<String, SsaExpr>,
+        old_subst: &BTreeMap<String, SsaExpr>,
+        arg_roots: &BTreeMap<String, (String, dekker_front::ast::TypeRef)>,
+        recv_root: Option<&str>,
+        old_fields: &BTreeMap<String, SsaVar>,
+        in_old: bool,
+    ) -> Option<SsaExpr> {
+        match self.module.arena.expr(eid).clone() {
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(sym);
+                if in_old {
+                    if let Some(v) = old_subst.get(name) {
+                        return Some(v.clone());
+                    }
+                }
+                if let Some(v) = subst.get(name) {
+                    return Some(v.clone());
+                }
+                match self.dir.const_values.get(name) {
+                    Some(dekker_dir::comptime::ConstValue::Int(v)) => Some(SsaExpr::IntConst(*v)),
+                    Some(dekker_dir::comptime::ConstValue::Bool(b)) => Some(SsaExpr::BoolConst(*b)),
+                    None => None,
+                }
+            }
+            Expr::IntLit(s) => parse_int_lit(&s).map(SsaExpr::IntConst),
+            Expr::BoolLit(b) => Some(SsaExpr::BoolConst(b)),
+            Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => self.lower_subst_expr(
+                inner, subst, old_subst, arg_roots, recv_root, old_fields, in_old,
+            ),
+            Expr::Call { callee, args } => {
+                let cu = match self.module.arena.expr(callee) {
+                    Expr::Grouped(inner) => *inner,
+                    _ => callee,
+                };
+                if matches!(
+                    self.module.arena.expr(cu),
+                    Expr::Ident(sym) if self.module.arena.text.resolve(*sym) == "old"
+                ) && args.len() == 1
+                {
+                    return self.lower_subst_expr(
+                        args[0], subst, old_subst, arg_roots, recv_root, old_fields, true,
+                    );
+                }
+                None
+            }
+            Expr::Unary { op, rhs } => {
+                if op == dekker_front::ast::UnaryOp::Neg {
+                    if let Expr::IntLit(s) = self.module.arena.expr(rhs) {
+                        if let Some(v) = parse_int_lit(s).and_then(i128::checked_neg) {
+                            return Some(SsaExpr::IntConst(v));
+                        }
+                    }
+                }
+                let rhs = self.lower_subst_expr(
+                    rhs, subst, old_subst, arg_roots, recv_root, old_fields, in_old,
+                )?;
+                Some(SsaExpr::Unary {
+                    op: match op {
+                        dekker_front::ast::UnaryOp::Neg => SsaUnOp::Neg,
+                        dekker_front::ast::UnaryOp::Not => SsaUnOp::Not,
+                    },
+                    rhs: Box::new(rhs.clone()),
+                    sort: if matches!(op, dekker_front::ast::UnaryOp::Not) {
+                        SsaSort::Bool
+                    } else {
+                        rhs.sort()
+                    },
+                })
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                let l = self.lower_subst_expr(
+                    lhs, subst, old_subst, arg_roots, recv_root, old_fields, in_old,
+                )?;
+                let r = self.lower_subst_expr(
+                    rhs, subst, old_subst, arg_roots, recv_root, old_fields, in_old,
+                )?;
+                let ssa_op = map_bin_op(op)?;
+                let sort = if matches!(
+                    ssa_op,
+                    SsaBinOp::Eq
+                        | SsaBinOp::Ne
+                        | SsaBinOp::Lt
+                        | SsaBinOp::Le
+                        | SsaBinOp::Gt
+                        | SsaBinOp::Ge
+                        | SsaBinOp::And
+                        | SsaBinOp::Or
+                        | SsaBinOp::Implies
+                ) {
+                    SsaSort::Bool
+                } else if matches!(l.sort(), SsaSort::Int { .. }) {
+                    l.sort()
+                } else {
+                    r.sort()
+                };
+                Some(bin(ssa_op, l, r, sort))
+            }
+            Expr::Field { base, field } => {
+                let fname = self.module.arena.text.resolve(field);
+                if fname == "MaxValue" || fname == "MinValue" {
+                    if let Expr::Ident(sym) = self.module.arena.expr(base) {
+                        let ty = self.module.arena.text.resolve(*sym);
+                        if let Some(sort) = sort_of_type(ty) {
+                            if let Some((lo, hi)) = sort.int_bounds() {
+                                return Some(SsaExpr::IntConst(if fname == "MaxValue" {
+                                    hi
+                                } else {
+                                    lo
+                                }));
+                            }
+                        }
+                    }
+                }
+                if matches!(
+                    fname,
+                    "Len" | "Length" | "len" | "UsedBytes" | "CapacityBytes"
+                ) {
+                    if let Some(SsaExpr::Var(v)) = self.lower_subst_expr(
+                        base, subst, old_subst, arg_roots, recv_root, old_fields, in_old,
+                    ) {
+                        return Some(match fname {
+                            "UsedBytes" => SsaExpr::ArenaUsed(v),
+                            "CapacityBytes" => SsaExpr::ArenaCap(v),
+                            _ => SsaExpr::SpanLen(v),
+                        });
+                    }
+                }
+                if let Some(parts) = field_path_parts(eid, &self.module.arena) {
+                    if parts.len() >= 2 {
+                        let head = parts[0].as_str();
+                        if head == "self" {
+                            if let Some(root) = recv_root {
+                                let mut key_parts = vec![root.to_string()];
+                                key_parts.extend(parts.into_iter().skip(1));
+                                return self.subst_receiver_path(
+                                    eid, &key_parts, fname, None, in_old, old_fields,
+                                );
+                            }
