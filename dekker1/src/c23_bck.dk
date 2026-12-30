@@ -14450,6 +14450,386 @@ void C23bEmitFailStmt(
     in C23bSFields sfields,
     in C23bVariants variants,
     in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
+    C23bTypes types,
+    C23bComposites comps,
+    C23bLocals locals,
+    C23bSecrets secrets,
+    C23bDefers defers,
+    C23bLoopBase loopBase,
+    C23bCapSub capSub,
+    Text text,
+    u32 errExprSlot,
+    u32 indent,
+    Arena outBuf,
+) {
+    u32 curRetTy = 0;
+    if (ctx.TryGetAt(0, out var c0)) {
+        curRetTy = c0.CurRetTy;
+    }
+    u32 unwrapE = errExprSlot;
+    if (unwrapE != u32.MaxValue) {
+        if (exprs.TryGetAt(unwrapE, out var ue)) {
+            if (ue.Tag == ExprsTag.ErrVal) {
+                unwrapE = ue.InnerExpr;
+            }
+        }
+    }
+    u32 expErr = u32.MaxValue;
+    if (C23bTypeKind(types, curRetTy) == 14) {
+        expErr = C23bTypeErr(types, curRetTy);
+    }
+    var ev = C23bEmitExprDepth(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        ctx,
+        types,
+        comps,
+        locals,
+        secrets,
+        defers,
+        loopBase,
+        capSub,
+        text,
+        unwrapE,
+        expErr,
+        indent,
+        outBuf,
+        0,
+    );
+
+    if (C23bTypeKind(types, curRetTy) == 14) {
+        C23bVisitCompositeType(schemas, variants, types, comps, text, curRetTy);
+        TextId errC = C23bCoerceVal(schemas, variants, types, comps, text, ev, expErr);
+        TextId tmpF = C23bFreshTmp(ctx, text, "fail");
+        C23hEmitIndent(outBuf, indent);
+        C23bEmitTypeC(types, text, curRetTy, outBuf);
+        C23hPushByte(outBuf, 32);
+        C23hPushStr(outBuf, text.Get(tmpF));
+        C23hPushStr(outBuf, " = ");
+        C23bEmitTypeC(types, text, curRetTy, outBuf);
+        C23hPushStr(outBuf, "_err(");
+        C23hPushStr(outBuf, text.Get(errC));
+        C23hEmitLn(outBuf, ");");
+        C23bEmitDefersAndZeroize(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            0,
+            indent,
+            outBuf,
+        );
+
+        C23hEmitIndent(outBuf, indent);
+        C23hPushStr(outBuf, "return ");
+        C23hPushStr(outBuf, text.Get(tmpF));
+        C23hEmitLn(outBuf, ";");
+        return;
+    }
+    C23hEmitIndent(outBuf, indent);
+    C23hPushStr(outBuf, "(void)(");
+    C23hPushStr(outBuf, text.Get(ev.ExprSym));
+    C23hEmitLn(outBuf, ");");
+    C23bEmitDefersAndZeroize(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        ctx,
+        types,
+        comps,
+        locals,
+        secrets,
+        defers,
+        loopBase,
+        capSub,
+        text,
+        0,
+        indent,
+        outBuf,
+    );
+
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "dk_bck_trap(\"fail in non-result function\");");
+}
+
+void C23bEmitReturnStmt(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
+    C23bTypes types,
+    C23bComposites comps,
+    C23bLocals locals,
+    C23bSecrets secrets,
+    C23bDefers defers,
+    C23bLoopBase loopBase,
+    C23bCapSub capSub,
+    Text text,
+    u32 valExprSlot,
+    u32 indent,
+    Arena outBuf,
+) {
+    u32 curRetTy = 0;
+    if (ctx.TryGetAt(0, out var c0)) {
+        curRetTy = c0.CurRetTy;
+    }
+    u32 rk = C23bTypeKind(types, curRetTy);
+    u32 scopeD = C23bCurScopeDepth(ctx);
+
+    if (rk == 0) {
+        if (valExprSlot != u32.MaxValue) {
+            var ev = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                valExprSlot,
+                0,
+                indent,
+                outBuf,
+                0,
+            );
+
+            if (C23bTypeKind(types, ev.TyId) != 0) {
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "(void)(");
+                C23hPushStr(outBuf, text.Get(ev.ExprSym));
+                C23hEmitLn(outBuf, ");");
+            }
+        }
+        C23bEmitDefersAndZeroize(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            0,
+            indent,
+            outBuf,
+        );
+
+        C23hEmitIndent(outBuf, indent);
+        C23hEmitLn(outBuf, "return;");
+        return;
+    }
+
+    if (rk == 14) {
+        u32 okTy = C23bTypeInner(types, curRetTy);
+        C23bVisitCompositeType(schemas, variants, types, comps, text, curRetTy);
+        if (valExprSlot == u32.MaxValue) {
+            TextId z = C23bMaterializeZero(
+                ctx,
+                types,
+                schemas,
+                variants,
+                comps,
+                text,
+                okTy,
+                indent,
+                outBuf,
+            );
+
+            TextId rt = C23bFreshTmp(ctx, text, "ret");
+            C23hEmitIndent(outBuf, indent);
+            C23bEmitTypeC(types, text, curRetTy, outBuf);
+            C23hPushByte(outBuf, 32);
+            C23hPushStr(outBuf, text.Get(rt));
+            C23hPushStr(outBuf, " = ");
+            C23bEmitTypeC(types, text, curRetTy, outBuf);
+            C23hPushStr(outBuf, "_ok(");
+            C23hPushStr(outBuf, text.Get(z));
+            C23hEmitLn(outBuf, ");");
+            C23bEmitDefersAndZeroize(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                0,
+                indent,
+                outBuf,
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "return ");
+            C23hPushStr(outBuf, text.Get(rt));
+            C23hEmitLn(outBuf, ";");
+            return;
+        }
+        if (exprs.TryGetAt(valExprSlot, out var ve)) {
+            if (ve.Tag == ExprsTag.ErrVal) {
+                C23bEmitFailStmt(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    ve.InnerExpr,
+                    indent,
+                    outBuf,
+                );
+
+                return;
+            }
+        }
+        var evR = C23bEmitExprDepth(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
