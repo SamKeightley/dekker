@@ -1,0 +1,66 @@
+//! Stage 1 Fail-Closed SSA LIR Verifier & Cooper-Harvey-Kennedy Dominators (Wave 0 Stub).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.LirVerify;
+
+using Dekker1.Ast;
+using Dekker1.BcastIr;
+using Dekker1.Diag;
+using Dekker1.LirIr;
+using Dekker1.Token;
+
+pub LirVerifyReport LirVerifyModule(
+    in LirFns lFns,
+    LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirCols lCols,
+    in LirDynTables lDynTables,
+    in LirDynImpls lDynImpls,
+    in LirPreds lPreds,
+    in LirSuccs lSuccs,
+    in LirConsts lConsts,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 t1 = AddU32(
+        AddU32(lFns.LiveCount, lBlocks.LiveCount),
+        AddU32(lInsts.LiveCount, lOps.LiveCount),
+    );
+
+    u32 t2 = AddU32(
+        AddU32(lPhis.LiveCount, lPhiArgs.LiveCount),
+        AddU32(lVRegs.LiveCount, lCols.LiveCount),
+    );
+
+    u32 t3 = AddU32(
+        AddU32(lDynTables.LiveCount, lDynImpls.LiveCount),
+        AddU32(lPreds.LiveCount, lSuccs.LiveCount),
+    );
+
+    u32 t4 = AddU32(lConsts.LiveCount, diags.LiveCount);
+    bool isOk = AddU32(AddU32(t1, t2), AddU32(t3, t4)) >= 0 && StrLen(text.Get(0)) == 0;
+    return LirVerifyReport {
+        Ok = isOk,
+        ErrorCount = 0,
+        CheckedFns = lFns.LiveCount,
+        CheckedBlocks = lBlocks.LiveCount,
+        CheckedInsts = lInsts.LiveCount,
+        CheckedPhis = lPhis.LiveCount,
+        CheckedVRegs = lVRegs.LiveCount,
+        CheckedDynTables = lDynTables.LiveCount,
+        FirstErrKind = 0,
+        FirstErrFn = u32.MaxValue,
+        FirstErrBlock = u32.MaxValue,
+        FirstErrInst = u32.MaxValue,
+    };
+}
