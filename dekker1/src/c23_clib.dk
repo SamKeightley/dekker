@@ -1151,6 +1151,386 @@ u32 C23lResolveExprRegionIdx(
         return C23lResolveExprRegionIdx(
             exprs,
             regs,
+            binds,
+            bindCur,
+            text,
+            e.InnerExpr,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Field && ce.BaseExpr != u32.MaxValue) {
+                str mName = text.Get(ce.FieldName);
+                if (
+                    StrEq(mName, "Init")
+                    || StrEq(mName, "InitEager")
+                    || StrEq(mName, "OpenPersistent")
+                    || StrEq(mName, "OpenShared")
+                ) {
+                    return C23lResolveExprRegionIdx(
+                        exprs,
+                        regs,
+                        binds,
+                        bindCur,
+                        text,
+                        ce.BaseExpr,
+                        AddU32(depth, 1),
+                    );
+                }
+            }
+        }
+    }
+
+    return u32.MaxValue;
+}
+
+u32 C23lResolveExprCursorRegionIdx(
+    in Exprs exprs,
+    in C23lRegTable regs,
+    in C23lLocalBind binds,
+    in C23lCursor bindCur,
+    in Text text,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 16) {
+        return u32.MaxValue;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return u32.MaxValue;
+    }
+    if (e.Tag == ExprsTag.IndexExpr) {
+        return C23lResolveExprRegionIdx(
+            exprs,
+            regs,
+            binds,
+            bindCur,
+            text,
+            e.LhsExpr,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (
+                ce.Tag == ExprsTag.Field
+                && ce.BaseExpr != u32.MaxValue
+                && C23lIsCursorReturningMethod(text.Get(ce.FieldName))
+            ) {
+                return C23lResolveExprRegionIdx(
+                    exprs,
+                    regs,
+                    binds,
+                    bindCur,
+                    text,
+                    ce.BaseExpr,
+                    AddU32(depth, 1),
+                );
+            }
+        }
+    }
+
+    if (e.Tag == ExprsTag.Ident) {
+        u32 bIdx = C23lLookupLocalBind(binds, bindCur, e.Sym);
+        if (bIdx != u32.MaxValue) {
+            if (binds.TryGetAt(bIdx, out var b)) {
+                if (b.Kind == 1) {
+                    return b.RegIdx;
+                }
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+bool C23lExprProducesCursor(in Exprs exprs, in Text text, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.IndexExpr) {
+        return true;
+    }
+    if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Field) {
+                return C23lIsCursorReturningMethod(text.Get(ce.FieldName));
+            }
+        }
+    }
+    return false;
+}
+
+void C23lWalkReachExpr(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    C23lRegTable regs,
+    in C23lColTable cols,
+    C23lLocalBind binds,
+    C23lCursor bindCur,
+    TextId fnHasSchema,
+    in Text text,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 48) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.BaseExpr,
+            nextD,
+        );
+
+        str fieldStr = text.Get(e.FieldName);
+        if (e.BaseExpr == u32.MaxValue) {
+            return;
+        }
+        u32 cursorReg = C23lResolveExprCursorRegionIdx(
+            exprs,
+            regs,
+            binds,
+            bindCur,
+            text,
+            e.BaseExpr,
+            0,
+        );
+
+        if (cursorReg != u32.MaxValue) {
+            C23lMarkColOnRegion(regs, cols, text, cursorReg, fieldStr);
+            return;
+        }
+        if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                u32 bIdx = C23lLookupLocalBind(binds, bindCur, be.Sym);
+                if (bIdx != u32.MaxValue) {
+                    if (binds.TryGetAt(bIdx, out var b)) {
+                        if (b.Kind == 0 || b.Kind == 2) {
+                            // Region handle property/method or non-region struct/scalar
+                            return;
+                        }
+                        if (b.Kind == 1) {
+                            // Generic/unknown cursor variable
+                            C23lMarkColMatchingRegions(
+                                decls,
+                                members,
+                                regs,
+                                cols,
+                                text,
+                                fieldStr,
+                                fnHasSchema,
+                            );
+
+                            return;
+                        }
+                    }
+                }
+                str baseStr = text.Get(be.Sym);
+                if (
+                    C23lFindRegInTable(regs, text, baseStr) != u32.MaxValue
+                    || C23lFindDeclByTag(decls, text, DeclsTag.EnumDecl, baseStr) != u32.MaxValue
+                    || C23lFindDeclByTag(decls, text, DeclsTag.StructDecl, baseStr) != u32.MaxValue
+                    || C23lIsPrimitiveScalarName(baseStr)
+                ) {
+                    return;
+                }
+
+                // Conservative sound fallback for untracked cursor identifier
+                C23lMarkColMatchingRegions(decls, members, regs, cols, text, fieldStr, fnHasSchema);
+
+                return;
+            }
+            if (be.Tag == ExprsTag.IndexExpr || C23lExprProducesCursor(exprs, text, e.BaseExpr)) {
+                // IndexExpr / Get on generic or unknown region
+                C23lMarkColMatchingRegions(decls, members, regs, cols, text, fieldStr, fnHasSchema);
+            }
+        }
+    } else if (e.Tag == ExprsTag.Call) {
+        // Walk callee carefully: skip marking method name as column when callee is Field
+        u32 callRegIdx = u32.MaxValue;
+        str callMethodStr = "";
+        bool isMethodCall = false;
+        if (e.CalleeExpr != u32.MaxValue) {
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    isMethodCall = true;
+                    callMethodStr = text.Get(ce.FieldName);
+                    C23lWalkReachExpr(
+                        decls,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        regs,
+                        cols,
+                        binds,
+                        bindCur,
+                        fnHasSchema,
+                        text,
+                        ce.BaseExpr,
+                        nextD,
+                    );
+
+                    callRegIdx = C23lResolveExprRegionIdx(
+                        exprs,
+                        regs,
+                        binds,
+                        bindCur,
+                        text,
+                        ce.BaseExpr,
+                        0,
+                    );
+                } else {
+                    C23lWalkReachExpr(
+                        decls,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        regs,
+                        cols,
+                        binds,
+                        bindCur,
+                        fnHasSchema,
+                        text,
+                        e.CalleeExpr,
+                        nextD,
+                    );
+                }
+            }
+        }
+
+        // Handle column-name argument methods: Sum(Col), ColumnSpan(Col), AdviseCold(Col), etc.
+        if (isMethodCall && C23lIsColArgMethodName(callMethodStr) && e.ArgFirst != u32.MaxValue) {
+            if (args.TryGetAt(e.ArgFirst, out var a0)) {
+                if (a0.ExprSlot != u32.MaxValue) {
+                    if (exprs.TryGetAt(a0.ExprSlot, out var ae0)) {
+                        str colArgStr = "";
+                        if (ae0.Tag == ExprsTag.Ident) {
+                            colArgStr = text.Get(ae0.Sym);
+                        } else if (ae0.Tag == ExprsTag.Field) {
+                            colArgStr = text.Get(ae0.FieldName);
+                        }
+                        if (StrLen(colArgStr) > 0) {
+                            if (callRegIdx != u32.MaxValue) {
+                                C23lMarkColOnRegion(regs, cols, text, callRegIdx, colArgStr);
+                            } else {
+                                C23lMarkColMatchingRegions(
+                                    decls,
+                                    members,
+                                    regs,
+                                    cols,
+                                    text,
+                                    colArgStr,
+                                    fnHasSchema,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Walk all call arguments and capture `TryGet(..., out var cursor)` bindings
+        u32 curA = e.ArgFirst;
+        u32 aGuard = 0;
+        while (curA != u32.MaxValue && aGuard < 128) {
+            if (!args.TryGetAt(curA, out var al)) {
+                break;
+            }
+            if (al.ExprSlot != u32.MaxValue) {
+                if (isMethodCall && C23lIsTryGetMethodName(callMethodStr)) {
+                    if (exprs.TryGetAt(al.ExprSlot, out var outE)) {
+                        if (outE.Tag == ExprsTag.OutVar) {
+                            C23lPushLocalBind(binds, bindCur, outE.Sym, callRegIdx, 1);
+                        }
+                    }
+                }
+                C23lWalkReachExpr(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    regs,
+                    cols,
+                    binds,
+                    bindCur,
+                    fnHasSchema,
+                    text,
+                    al.ExprSlot,
+                    nextD,
+                );
+            }
+
+            curA = al.NextArg;
+            aGuard = AddU32(aGuard, 1);
+        }
+    } else if (e.Tag == ExprsTag.Query) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.SourceExpr,
+            nextD,
+        );
+
+        u32 srcReg = C23lResolveExprRegionIdx(exprs, regs, binds, bindCur, text, e.SourceExpr, 0);
+        u32 joinReg = u32.MaxValue;
+        if (e.JoinTarget != u32.MaxValue) {
+            C23lWalkReachExpr(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                e.JoinTarget,
+                nextD,
+            );
 pub void C23lComputeReachableCols(
     in Decls decls,
     in Params params,
