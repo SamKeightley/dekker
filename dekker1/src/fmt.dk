@@ -3477,6 +3477,386 @@ void FmtFormatStmtListClassic(
                 rawBuf.AppendByte(10);
             }
         }
+        FmtFlushCommentsBefore(srcBuf, cmts, cur, stmtStart, indentSpaces, idx > 0, rawBuf);
+        FmtFormatStmtClassic(
+            curS,
+            indentSpaces,
+            srcBuf,
+            cmts,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            text,
+            cur,
+            logParts,
+            scratch,
+            rawBuf,
+            depth,
+        );
+
+        prevEnd = FmtStmtEndOffset(curS, stmts, exprs, eaux, contracts, meta, srcBuf, 0);
+        hasPrev = true;
+        idx = AddU32(idx, 1);
+        curS = s.NextStmt;
+    }
+}
+
+void FmtFormatColumnDeclClassic(
+    u32 memSlot,
+    u32 indentSpaces,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastMembers members,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    Arena rawBuf,
+) {
+    if (memSlot == u32.MaxValue) {
+        return;
+    }
+    if (!members.TryGetAt(memSlot, out var m)) {
+        return;
+    }
+    FmtPushSpaces(rawBuf, indentSpaces);
+    if (m.AttrFirst != u32.MaxValue) {
+        rawBuf.AppendByte(91);
+        FmtRenderAttrsClassic(attrs, aargs, text, m.AttrFirst, rawBuf);
+        rawBuf.AppendStr("] ");
+    }
+    if ((m.Flags & 4) != 0) {
+        CastFormatLatticeSpec(aargs, text, m.AuxSym, m.SubFirst, true, true, rawBuf);
+    }
+    if ((m.Flags & 1) != 0) {
+        rawBuf.AppendStr("ghost ");
+    }
+    if ((m.Flags & 2) != 0 && m.ExprSlot != u32.MaxValue) {
+        rawBuf.AppendStr("derived ");
+        CastFormatTypeRef(types, text, m.TySlot, rawBuf);
+        rawBuf.AppendByte(32);
+        rawBuf.AppendStr(text.Get(m.Name));
+        rawBuf.AppendStr(" = ");
+        CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, m.ExprSlot, rawBuf);
+        rawBuf.AppendStr(";\n");
+    } else {
+        CastFormatTypeRef(types, text, m.TySlot, rawBuf);
+        rawBuf.AppendByte(32);
+        rawBuf.AppendStr(text.Get(m.Name));
+        rawBuf.AppendStr(";\n");
+    }
+}
+
+void FmtFormatRegionMemberClassic(
+    u32 memSlot,
+    u32 indentSpaces,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastMembers members,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    Arena rawBuf,
+) {
+    if (memSlot == u32.MaxValue) {
+        return;
+    }
+    if (!members.TryGetAt(memSlot, out var m)) {
+        return;
+    }
+    if (m.Kind == 2) {
+        FmtPushSpaces(rawBuf, indentSpaces);
+        rawBuf.AppendStr("include ");
+        rawBuf.AppendStr(text.Get(m.Name));
+        rawBuf.AppendStr(";\n");
+    } else {
+        FmtFormatColumnDeclClassic(
+            memSlot,
+            indentSpaces,
+            attrs,
+            aargs,
+            types,
+            meta,
+            contracts,
+            members,
+            stmts,
+            exprs,
+            eaux,
+            text,
+            rawBuf,
+        );
+    }
+}
+
+void FmtFormatFnClassic(
+    u32 declSlot,
+    u32 indentSpaces,
+    str kwPrefix,
+    in Arena srcBuf,
+    in CastComments cmts,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    FmtCursor cur,
+    FmtLogicalParts logParts,
+    Arena scratch,
+    Arena rawBuf,
+) {
+    if (declSlot == u32.MaxValue) {
+        return;
+    }
+    if (!decls.TryGetAt(declSlot, out var f)) {
+        return;
+    }
+    FmtFormatAttrsLineClassic(attrs, aargs, text, f.AttrFirst, indentSpaces, rawBuf);
+
+    u32 headMark = scratch.Mark();
+    FmtPushSpaces(scratch, indentSpaces);
+    if (f.IsPub != 0) {
+        scratch.AppendStr("pub ");
+    }
+    scratch.AppendStr(kwPrefix);
+    if ((f.Flags & 1) != 0) {
+        scratch.AppendStr("ghost ");
+    }
+    CastFormatTypeRef(types, text, f.RetTySlot, scratch);
+    scratch.AppendByte(32);
+    scratch.AppendStr(text.Get(f.Name));
+    if (f.GenFirst != u32.MaxValue) {
+        CastFormatGenericParams(meta, types, text, f.GenFirst, scratch);
+    }
+    u32 headEnd = scratch.UsedBytes;
+
+    scratch.AppendByte(40);
+    FmtRenderParamsClassic(meta, types, text, f.ParamFirst, scratch);
+    scratch.AppendByte(41);
+    FmtRenderWhereClassic(meta, text, f.WhereFirst, scratch);
+    u32 singleSigLen = SubU32(scratch.UsedBytes, headMark);
+
+    bool hasClauses = f.EffFirst != u32.MaxValue || f.ContractFirst != u32.MaxValue;
+    bool isTodo = (f.Flags & 2) != 0;
+    u32 tailLen = 0;
+    if (!hasClauses) {
+        if (isTodo) {
+            tailLen = 6;
+        } else {
+            tailLen = 2;
+        }
+    }
+
+    if (AddU32(singleSigLen, tailLen) <= 100 || f.ParamFirst == u32.MaxValue) {
+        FmtCopyRange(scratch, headMark, scratch.UsedBytes, rawBuf);
+    } else {
+        FmtCopyRange(scratch, headMark, headEnd, rawBuf);
+        rawBuf.AppendStr("(\n");
+        u32 pIndent = AddU32(indentSpaces, 4);
+        u32 curP = f.ParamFirst;
+        while (curP != u32.MaxValue) {
+            if (!meta.TryGetAt(curP, out var p)) {
+                break;
+            }
+            FmtPushSpaces(rawBuf, pIndent);
+            FmtAppendParamModePrefix(p.Mode, rawBuf);
+            CastFormatTypeRef(types, text, p.TySlot, rawBuf);
+            rawBuf.AppendByte(32);
+            rawBuf.AppendStr(text.Get(p.Name));
+            rawBuf.AppendStr(",\n");
+            curP = p.NextNode;
+        }
+        FmtPushSpaces(rawBuf, indentSpaces);
+        rawBuf.AppendByte(41);
+        FmtRenderWhereClassic(meta, text, f.WhereFirst, rawBuf);
+    }
+    scratch.Restore(headMark);
+
+    u32 clauseIndent = AddU32(indentSpaces, 4);
+    if (hasClauses) {
+        u32 total = 0;
+        u32 cntE = f.EffFirst;
+        while (cntE != u32.MaxValue) {
+            if (!meta.TryGetAt(cntE, out var me)) {
+                break;
+            }
+            total = AddU32(total, 1);
+            cntE = me.NextNode;
+        }
+        u32 cntC = f.ContractFirst;
+        while (cntC != u32.MaxValue) {
+            if (!contracts.TryGetAt(cntC, out var mc)) {
+                break;
+            }
+            total = AddU32(total, 1);
+            cntC = mc.NextContract;
+        }
+        rawBuf.AppendByte(10);
+        u32 idx = 0;
+        u32 curE = f.EffFirst;
+        while (curE != u32.MaxValue) {
+            if (!meta.TryGetAt(curE, out var ef)) {
+                break;
+            }
+            idx = AddU32(idx, 1);
+            FmtPushSpaces(rawBuf, clauseIndent);
+            FmtRenderEffectClassic(meta, text, curE, rawBuf);
+            if (idx < total) {
+                rawBuf.AppendByte(10);
+            }
+            curE = ef.NextNode;
+        }
+        u32 curC = f.ContractFirst;
+        while (curC != u32.MaxValue) {
+            if (!contracts.TryGetAt(curC, out var ct)) {
+                break;
+            }
+            idx = AddU32(idx, 1);
+            FmtPushSpaces(rawBuf, clauseIndent);
+            FmtRenderContractClassic(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                curC,
+                rawBuf,
+            );
+
+            if (idx < total) {
+                rawBuf.AppendByte(10);
+            }
+            curC = ct.NextContract;
+        }
+    }
+
+    if (isTodo) {
+        if (hasClauses) {
+            rawBuf.AppendByte(10);
+            FmtPushSpaces(rawBuf, clauseIndent);
+            rawBuf.AppendStr("todo;\n");
+        } else {
+            rawBuf.AppendStr(" todo;\n");
+        }
+    } else {
+        rawBuf.AppendStr(" {\n");
+        FmtFormatStmtListClassic(
+            f.BodyFirst,
+            AddU32(indentSpaces, 4),
+            srcBuf,
+            cmts,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            text,
+            cur,
+            logParts,
+            scratch,
+            rawBuf,
+            0,
+        );
+
+        FmtPushSpaces(rawBuf, indentSpaces);
+        rawBuf.AppendStr("}\n");
+    }
+}
+
+void FmtFormatTopItemClassic(
+    u32 declSlot,
+    in Arena srcBuf,
+    in CastComments cmts,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    FmtCursor cur,
+    FmtLogicalParts logParts,
+    Arena scratch,
+    Arena rawBuf,
+) {
+    if (declSlot == u32.MaxValue) {
+        return;
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    switch (d.Kind) {
+        case 1: {
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            rawBuf.AppendStr("unit ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            if ((d.Flags & 1) != 0) {
+                rawBuf.AppendStr(" = ");
+                CastCanonicalizeFragment(text.Get(d.AuxSym), rawBuf);
+            }
+            rawBuf.AppendStr(";\n");
+        }
+        case 2: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            rawBuf.AppendStr("type ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            rawBuf.AppendStr(" = ");
+            CastFormatTypeRef(types, text, d.RetTySlot, rawBuf);
+            rawBuf.AppendStr(";\n");
+        }
+        case 3: {
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            rawBuf.AppendStr("const ");
+            CastFormatTypeRef(types, text, d.RetTySlot, rawBuf);
+            rawBuf.AppendByte(32);
+            rawBuf.AppendStr(text.Get(d.Name));
+            rawBuf.AppendStr(" = ");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, d.BodyFirst, rawBuf);
+            rawBuf.AppendStr(";\n");
+        }
+        case 4: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            rawBuf.AppendStr("enum ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            if ((d.Flags & 1) != 0) {
+                rawBuf.AppendStr(" : ");
+                rawBuf.AppendStr(text.Get(d.AuxSym));
+            }
+            rawBuf.AppendStr(" {\n");
+            u32 curV = d.MemberFirst;
+            while (curV != u32.MaxValue) {
+                if (!members.TryGetAt(curV, out var vm)) {
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
